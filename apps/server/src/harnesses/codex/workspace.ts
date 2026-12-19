@@ -12,6 +12,8 @@ import { renderRules } from "./rules.ts";
 /** Codex's own bundled skills in `CODEX_HOME/skills`, kept by the scrub. */
 const CODEX_SYSTEM_SKILLS = ".system";
 const RULES = "brownie.rules";
+/** Always forbidden, whatever the settings say: a logout by one agent signs out every agent on the account. */
+const ALWAYS_FORBIDDEN = [["codex", "logout"]];
 
 /** `<CODEX_HOME>/AGENTS.md`: Codex's global instruction file, the analogue of Claude's `CLAUDE.md` in its config dir. */
 export const codexContextFile = (processDir: string) => path.join(processDir, "AGENTS.md");
@@ -65,7 +67,7 @@ export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<Prep
   // Spec §5.5a: a forbidden prefix also holds under `bwn run`; the twins exist only in the generated rules.
   await ctx.writeGenerated(
     `${configFolder}/rules/${RULES}`,
-    renderRules(mirrorCodexPrefixes(perms.forbidden, ctx.bwnPath)),
+    renderRules(mirrorCodexPrefixes([...perms.forbidden, ...ALWAYS_FORBIDDEN], ctx.bwnPath)),
   );
   return {
     env: { CODEX_HOME: home },

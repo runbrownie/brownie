@@ -75,6 +75,18 @@ describe("prepareCodexWorkspace", () => {
     expect(await text("/agents/dev/AGENTS.md")).toBe("my notes");
   });
 
+  it("the generated rules forbid codex logout", async () => {
+    for (const settings of [{}, { forbidden_commands: [["git", "push", "--force"]] }]) {
+      await prepareCodexWorkspace(ctx({ settings }));
+      const rules = ((await text(`${HOME}/rules/brownie.rules`)) ?? "").split("\n").filter(Boolean);
+      const parsed = rules.map((l) => {
+        const m = /^prefix_rule\(pattern=(\[.*\]), decision="(\w+)"\)$/.exec(l);
+        return { pattern: JSON.parse(m?.[1] ?? "null") as string[], decision: m?.[2] };
+      });
+      expect(parsed).toContainEqual({ pattern: ["codex", "logout"], decision: "forbidden" });
+    }
+  });
+
   it("Codex's generated config always marks the cwd untrusted", async () => {
     for (const host of [false, true]) {
       const c = ctx({ host });
@@ -93,6 +105,13 @@ describe("prepareCodexWorkspace", () => {
     const rule = (p: string[]) =>
       `prefix_rule(pattern=[${p.map((t) => JSON.stringify(t)).join(", ")}], decision="forbidden")\n`;
     const g = ["git", "push", "--force"];
+    const logout = [
+      ["codex", "logout"],
+      ["bwn", "run", "codex", "logout"],
+      ["bwn", "run", "--", "codex", "logout"],
+      ["/usr/local/bin/bwn", "run", "codex", "logout"],
+      ["/usr/local/bin/bwn", "run", "--", "codex", "logout"],
+    ];
     expect(await text(`${HOME}/rules/brownie.rules`)).toBe(
       [
         g,
@@ -100,6 +119,7 @@ describe("prepareCodexWorkspace", () => {
         ["bwn", "run", "--", ...g],
         ["/usr/local/bin/bwn", "run", ...g],
         ["/usr/local/bin/bwn", "run", "--", ...g],
+        ...logout,
       ]
         .map(rule)
         .join(""),

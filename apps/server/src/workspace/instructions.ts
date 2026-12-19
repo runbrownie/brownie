@@ -319,6 +319,10 @@ function notesSection(notes: InstructionsInput["notes"], by?: "import" | "inline
   return [];
 }
 
+/** A Codex agent's line about `codex logout` (a logout ends the shared sign-in); the Codex adapter lists it in its notes. */
+export const CODEX_LOGOUT_NOTE =
+  "- Never run `codex logout`: it signs out every agent on the account.";
+
 export function buildInstructions(
   i: InstructionsInput,
   h: {
