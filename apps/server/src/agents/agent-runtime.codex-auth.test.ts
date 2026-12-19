@@ -8,6 +8,7 @@ import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
 import type { RuntimeDeps } from "./agent-runtime.ts";
+import { SignInLostStartError } from "./errors.ts";
 import { okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
 
 /**
@@ -283,4 +284,31 @@ test("a second refresh failure on an unchanged file, after the server's refresh 
   expect(f.raised).toEqual([]);
   await h.rt.settled();
   expect((await credRow())?.rejected_at).toBeNull();
+});
+
+test("a start that finds the account file unusable errors the agent with the same quiet notice row", async () => {
+  await runWith("chatgpt", [REPLY]);
+  await vi.waitFor(async () => expect(await turnEnds()).toBe(2), { timeout: 20_000 });
+  await h.rt.stop();
+  const message = "The ChatGPT sign-in for this credential is gone. Sign in again.";
+  h.startError = new SignInLostStartError(message, message, "team-chatgpt");
+  try {
+    // The start's error reaches the sender too.
+    await expect(h.send("again")).rejects.toThrow(message);
+    await vi.waitFor(async () => expect((await agentRow())?.status).toBe("errored"), {
+      timeout: 20_000,
+    });
+  } finally {
+    h.startError = undefined;
+  }
+  expect((await agentRow())?.last_error).toBe(message);
+  const notices = await h.t
+    .sql`select payload from session_events where agent_id = ${h.agentId} and type = 'notice'`;
+  expect(notices.map((r) => r.payload)).toEqual([
+    expect.objectContaining({
+      nativeType: "chatgpt_sign_in_lost",
+      level: "warning",
+      text: "ChatGPT sign-in for team-chatgpt expired, sign in again",
+    }),
+  ]);
 });

@@ -91,6 +91,7 @@ import {
   NoOpenTurnError,
   RecoveryRefusedError,
   SelfCommandPendingError,
+  SignInLostStartError,
   type StartFix,
   StopCronsError,
   type TakeoverBackgroundTask,
@@ -256,6 +257,17 @@ export function mergeSnapshot(prev: ProcessPart | undefined, snap: ProcessPart):
   const byPid = new Map(prev.descendants.map((d) => [d.pid, d]));
   for (const d of snap.descendants) byPid.set(d.pid, d);
   return { proc: snap.proc, descendants: [...byPid.values()] };
+}
+
+/** Runners spec §10.3: the agent's quiet notice row for a lost ChatGPT sign-in; it links to Settings → Credentials. */
+function signInLostNotice(harness: HarnessId, credential: string) {
+  return {
+    type: "notice" as const,
+    harness,
+    nativeType: SIGN_IN_LOST_NOTICE,
+    text: `ChatGPT sign-in for ${credential} expired, sign in again`,
+    level: "warning" as const,
+  };
 }
 
 /** The process part with the carried pids added to its descendants (the process's own entry wins on a shared pid). */
@@ -4465,6 +4477,10 @@ export class AgentRuntime {
       ...(known && err.fix ? { fix: err.fix } : {}),
       ...(known && err.detail ? { detail: err.detail } : {}),
     });
+    // Runners spec §10.3: a start that found the account file unusable gets the same quiet notice row as a stream that
+    // lost the sign-in.
+    if (raw instanceof SignInLostStartError)
+      await this.append(null, signInLostNotice("codex", raw.credential));
     await this.setErrored(message, "start");
     this.publishStatus();
     return known ? err : new AgentStartError(message);
@@ -5163,13 +5179,7 @@ export class AgentRuntime {
       // Runners spec §10.3: no retry (the sign-in is gone). The agent errors, its quiet notice row links to Settings →
       // Credentials, and the account's one Inbox item counts it (`SignInLost` marks the credential lost).
       await this.setErrored(bad.message, "start");
-      await this.append(this.openTurnId, {
-        type: "notice",
-        harness: this.procHarness,
-        nativeType: SIGN_IN_LOST_NOTICE,
-        text: `ChatGPT sign-in for ${credential.name} expired, sign in again`,
-        level: "warning",
-      });
+      await this.append(this.openTurnId, signInLostNotice(this.procHarness, credential.name));
       // A sign-in already marked lost raises here; one the server's refresh just found lost was raised by it.
       if (bad.lostSignIn !== undefined)
         await signIn

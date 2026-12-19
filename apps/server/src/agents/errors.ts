@@ -18,6 +18,21 @@ export class AgentStartError extends Error {
     this.diagnosis = diagnosis ?? message;
   }
 }
+/**
+ * A start that found its ChatGPT account file unusable (runners spec §10.3): the sign-in is lost. Besides the start's
+ * error, the agent gets the same quiet notice row its stream adds when Codex loses the sign-in, naming `credential`.
+ */
+export class SignInLostStartError extends AgentStartError {
+  constructor(
+    message: string,
+    diagnosis: string,
+    readonly credential: string,
+  ) {
+    super(message, "credentials", diagnosis);
+    this.name = "SignInLostStartError";
+  }
+}
+
 /** A `secrets:` entry whose env name isn't plain enough to echo (spec §6): one constant for every failure kind. */
 export const SECRET_ENTRY_INVALID = "A secret entry in this agent's config is invalid.";
 
