@@ -321,7 +321,7 @@ test("an import groups several of a kind, then Library skills and the credential
   const r = await importZip("/api/profiles/import", zip);
   expect(r.statusCode).toBe(400);
   expect(r.json().error.message).toBe(
-    "This profile needs the secrets SEC_A and SEC_B, the kits a-kit and b-kit, the Library skills nada and nope and the credential team-key, which this server doesn't have. Add them first.",
+    "This profile needs the secrets SEC_A and SEC_B, the kits a-kit and b-kit, the Library skills nada and nope, and the credential team-key, which this server doesn't have. Add them first.",
   );
 });
 

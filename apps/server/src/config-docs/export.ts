@@ -148,13 +148,16 @@ export function checkTree(kind: ExportKind, files: Map<string, Uint8Array>): voi
   }
 }
 
+/** "A", "A and B", "A, B and C". */
 const list = (items: string[]) =>
   items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 
 /**
  * An import that names what this server lacks (CPO clarification 17): one sentence naming every missing item, grouped
  * as secrets, kits, Library skills, credential: "This profile needs the secret GITHUB_TOKEN and the kit research,
- * which this server doesn't have. Add them first." `lead` is "This profile needs" or "This kit needs".
+ * which this server doesn't have. Add them first." `lead` is "This profile needs" or "This kit needs". Several of a
+ * kind read "the secrets A and B"; the kinds are joined with commas and "and", with a comma before that "and" when a
+ * kind already has its own ("the secrets A and B, and the kit research"), so no "and" reads as joining two kinds.
  */
 export function missingMessage(lead: string, m: References): string {
   const groups: [string, string[]][] = [
@@ -162,11 +165,16 @@ export function missingMessage(lead: string, m: References): string {
     ["kit", m.kits],
     ["Library skill", m.skills],
     ["credential", m.credentials],
-  ];
-  const parts = groups.flatMap(([noun, names]) =>
-    names.length ? [`the ${noun}${names.length > 1 ? "s" : ""} ${list(names)}`] : [],
+  ].filter(([, names]) => names.length > 0) as [string, string[]][];
+  const parts = groups.map(
+    ([noun, names]) => `the ${noun}${names.length > 1 ? "s" : ""} ${list(names)}`,
   );
-  return `${lead} ${list(parts)}, which this server doesn't have. Add them first.`;
+  const several = groups.some(([, names]) => names.length > 1);
+  const joined =
+    several && parts.length > 1
+      ? `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`
+      : list(parts);
+  return `${lead} ${joined}, which this server doesn't have. Add them first.`;
 }
 
 export const hasMissing = (m: References) =>

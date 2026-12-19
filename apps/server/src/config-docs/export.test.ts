@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from "fflate";
 import { expect, test } from "vitest";
-import { exportBundle, importBundle, MAX_UNPACKED_BYTES } from "./export.ts";
+import { exportBundle, importBundle, MAX_UNPACKED_BYTES, missingMessage } from "./export.ts";
 
 const manifest = (over: object) =>
   strToU8(JSON.stringify({ format: 1, kind: "profile", name: "writer", documents: {}, ...over }));
@@ -77,5 +77,26 @@ test("an entry declaring more than the unpacked cap is refused before it is infl
       code: "bad_export",
       message: "This export is too large to import.",
     }),
+  );
+});
+
+test("the missing-items message: single items as clarification 17 words it, several of a kind kept apart from the kinds", () => {
+  const none = { secrets: [], kits: [], skills: [], credentials: [] };
+  const say = (m: Partial<typeof none>) => missingMessage("This profile needs", { ...none, ...m });
+  const tail = ", which this server doesn't have. Add them first.";
+  expect(say({ secrets: ["GITHUB_TOKEN"], kits: ["research"] })).toBe(
+    `This profile needs the secret GITHUB_TOKEN and the kit research${tail}`,
+  );
+  expect(say({ secrets: ["A"], kits: ["k"], skills: ["s"] })).toBe(
+    `This profile needs the secret A, the kit k and the Library skill s${tail}`,
+  );
+  expect(say({ secrets: ["A", "B", "C"] })).toBe(
+    `This profile needs the secrets A, B and C${tail}`,
+  );
+  expect(say({ secrets: ["A", "B"], kits: ["k"] })).toBe(
+    `This profile needs the secrets A and B, and the kit k${tail}`,
+  );
+  expect(say({ kits: ["k"], skills: ["s", "t"], credentials: ["c"] })).toBe(
+    `This profile needs the kit k, the Library skills s and t, and the credential c${tail}`,
   );
 });
