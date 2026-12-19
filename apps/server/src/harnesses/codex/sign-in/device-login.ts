@@ -18,7 +18,7 @@ import { ensurePrivateDir } from "../../../runtime-dir.ts";
 
 export const CODEX_LOGIN_TTL_MS = 5 * 60_000;
 /** The refusal when this machine has no Codex binary: the device-code sign-in runs it here (runners spec §12.3). */
-export const CODEX_SIGN_IN_NEEDS_HOST = "Signing in needs the Codex binary on this machine.";
+export const CODEX_SIGN_IN_NEEDS_HOST = "Codex isn't installed on the Brownie server, so ChatGPT sign-in isn't available yet. Ask whoever runs the server to install it.";
 /** Older than any attempt can live (its TTL, then the keep): a home this old is a crash's leftover. */
 const STALE_MS = 15 * 60_000;
 const CAP = 3;

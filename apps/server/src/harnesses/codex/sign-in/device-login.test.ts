@@ -318,7 +318,7 @@ describe("CodexDeviceLogin", () => {
     logins.push(none);
     await expect(none.start("u1", {})).rejects.toMatchObject({
       code: "sign_in_needs_codex",
-      message: "Signing in needs the Codex binary on this machine.",
+      message: "Codex isn't installed on the Brownie server, so ChatGPT sign-in isn't available yet. Ask whoever runs the server to install it.",
     });
     expect(existsSync(path.join(loginDir, "att-none"))).toBe(false);
     expect(none.view("u1")).toBeNull();
