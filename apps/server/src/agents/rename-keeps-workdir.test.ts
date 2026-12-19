@@ -1,4 +1,3 @@
-import path from "node:path";
 import { createFakeClaude } from "@brownie/harness/testing";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { makeTestApp } from "../test/helpers.ts";

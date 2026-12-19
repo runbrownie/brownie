@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
@@ -163,7 +163,7 @@ import { createGitCredentialFetch } from "./secrets/git-credentials.ts";
 import { SecretService, secretValue } from "./secrets/secret-service.ts";
 import { SessionService } from "./sessions/session-service.ts";
 import { moveToEndedSession } from "./sessions/start-over.ts";
-import { sid6, TeamSettings } from "./settings/team-settings.ts";
+import { TeamSettings } from "./settings/team-settings.ts";
 import { maySpawn } from "./spawning/may-spawn.ts";
 import { Reaper } from "./spawning/reaper.ts";
 import { SpawnService } from "./spawning/spawn-service.ts";
@@ -1191,13 +1191,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       ...(e?.addFailed ? { addFailed: e.addFailed } : {}),
     });
   };
+  // One staging folder per running app, so another server of this user (or a test app) never sweeps this one's previews.
+  // Previews live in memory only, so nothing in it outlives the app.
+  const libraryStaging = path.join(runtimeRootPath(), `library-${randomUUID()}`);
   const skillSources: SourcesService = new SourcesService({
     store: sourcesStore,
     usedByAny: (names, viewer) => library.usedByAny(names, viewer),
     usersForRefusal: (names, viewer) => library.usersForRefusal(names, viewer),
     drive,
-    // One staging folder per server, so another server of this user (or a test app) never sweeps this one's previews.
-    tmpRoot: path.join(runtimeRootPath(), `library-${sid6(await settings.serverId())}`),
+    tmpRoot: libraryStaging,
     hostClaudeDir: config.hostClaudeDir,
     forbidden: {
       home: os.homedir(),
@@ -1232,6 +1234,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await push.stop();
     expiryCheck.stop();
     chatgptRefresh.stop();
+    await rm(libraryStaging, { recursive: true, force: true });
     reaper.stop();
     uploadSweep.stop();
     scheduler.stop();
