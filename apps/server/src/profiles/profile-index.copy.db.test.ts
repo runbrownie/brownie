@@ -6,6 +6,7 @@ import { localRefusalFor } from "../agents/config-validate.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { agentDoc, docAt, seedConfigAgent, setAgentDocs } from "../agents/testing/config-agents.ts";
 import { agentFolder, avatarFile, profileFolder } from "../drive/layout.ts";
+import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { seedTestUser } from "../test/principals.ts";
 import type { ProfileIndex } from "./profile-index.ts";
@@ -546,12 +547,12 @@ test.each(kinds)("copy of a local profile: %s", async (_n, who, allowed) => {
 function failCopyAt(n: number, before: () => Promise<void> = async () => {}) {
   const real = h.drive.copy.bind(h.drive);
   let calls = 0;
-  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to) => {
+  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to, o) => {
     if (++calls === n) {
       await before();
       throw new Error("copy failed");
     }
-    await real(from, to);
+    await real(from, to, o);
   });
 }
 const FA_YAML = "harness: claude\nrunner: this-machine-docker\n";
@@ -602,4 +603,27 @@ test("fromAgent that fails removes the folder it created", async () => {
   ).rejects.toThrow("copy failed");
   spy.mockRestore();
   expect(await h.drive.stat(dirOf("fa-own-dst"))).toBeUndefined();
+});
+
+test("a profile copy whose name was taken meanwhile (a stale save) removes nothing: the folder is the other process's", async () => {
+  await source("src-race", { [skill("one")]: SKILL });
+  await idx.scan();
+  const spy = vi
+    .spyOn(idx as unknown as { saveNewRaw: () => Promise<never> }, "saveNewRaw")
+    .mockRejectedValue(new ApiError(409, "config_stale", "stale"));
+  await expect(idx.copyFrom(b("src-race", "dst-race"), human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  spy.mockRestore();
+  expect(await read("dst-race", skill("one"))).toBe(SKILL);
+});
+
+test("a profile copy onto a file that is already there fails as the name taken and never replaces it", async () => {
+  await source("src-over", { [skill("one")]: SKILL });
+  await idx.scan();
+  await h.drive.write(fileOf("dst-over", skill("one")), Buffer.from("mine"));
+  await expect(idx.copyFrom(b("src-over", "dst-over"), human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect(await read("dst-over", skill("one"))).toBe("mine");
 });

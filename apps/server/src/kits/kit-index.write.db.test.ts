@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { kitFolder } from "../drive/layout.ts";
+import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { agent, human, type KitHarness, makeKitHarness } from "./testing/kit-harness.ts";
 
@@ -285,12 +286,12 @@ test("a write that leaves an existing issue in place is not refused for it", asy
 function failCopyAt(n: number, before: () => Promise<void> = async () => {}) {
   const real = h.drive.copy.bind(h.drive);
   let calls = 0;
-  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to) => {
+  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to, o) => {
     if (++calls === n) {
       await before();
       throw new Error("copy failed");
     }
-    await real(from, to);
+    await real(from, to, o);
   });
 }
 
@@ -316,4 +317,29 @@ test("a kit copy that fails removes the folder it created", async () => {
   failCopyAt(2);
   await expect(h.idx.create({ name: "dst2", from: "src2" }, human)).rejects.toThrow("copy failed");
   expect(await h.drive.stat(kitFolder("dst2"))).toBeUndefined();
+});
+
+test("a kit copy whose name was taken meanwhile (a stale save) removes nothing: the folder is the other process's", async () => {
+  await h.bundle("src3", "one");
+  await h.write("src3");
+  await h.idx.scan();
+  vi.spyOn(h.idx as unknown as { save: () => Promise<never> }, "save").mockRejectedValue(
+    new ApiError(409, "config_stale", "stale"),
+  );
+  await expect(h.idx.create({ name: "dst3", from: "src3" }, human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect(await h.drive.stat(`${kitFolder("dst3")}/skills/one/SKILL.md`)).toBeDefined();
+});
+
+test("a kit copy onto a file that is already there fails as the name taken and never replaces it", async () => {
+  await h.bundle("src4", "one");
+  await h.write("src4");
+  await h.idx.scan();
+  const dst = `${kitFolder("dst4")}/skills/one/SKILL.md`;
+  await h.drive.write(dst, Buffer.from("mine"));
+  await expect(h.idx.create({ name: "dst4", from: "src4" }, human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect((await h.drive.read(dst))?.body.toString()).toBe("mine");
 });

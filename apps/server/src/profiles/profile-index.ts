@@ -1118,16 +1118,27 @@ export class ProfileIndex {
   /** A new profile's documents and row; a name taken meanwhile (by another server process) is the 409 on `name`. */
   private async saveNew(name: string, texts: ProfileTexts, ctx: ValidationContext) {
     try {
-      return await this.save(
-        name,
-        texts,
-        Object.fromEntries(PROFILE_FILES.map((f) => [f, null])),
-        ctx,
-      );
+      return await this.saveNewRaw(name, texts, ctx);
     } catch (e) {
       if (e instanceof ApiError && e.code === "config_stale") throw exists();
       throw e;
     }
+  }
+
+  /** `saveNew` without the 409 mapping: a copy tells the lost race (nothing to remove) from its own failure. */
+  private saveNewRaw(name: string, texts: ProfileTexts, ctx: ValidationContext) {
+    return this.save(name, texts, Object.fromEntries(PROFILE_FILES.map((f) => [f, null])), ctx);
+  }
+
+  /**
+   * The failure path of a copy: removes what the copy wrote, unless the name was taken meanwhile (the folder is
+   * that other process's now: nothing is removed). A file already there (`If-None-Match: *`) is the same 409.
+   */
+  private async undoCopy(e: unknown, dir: string, written: string[]): Promise<never> {
+    const lost = e instanceof ApiError && e.code === "config_stale";
+    if (!lost) await removeWritten(this.drive, dir, written);
+    if (lost || (e as { code?: unknown }).code === "stale") throw exists();
+    throw e;
   }
 
   /**
@@ -1192,14 +1203,13 @@ export class ProfileIndex {
       const written: string[] = [];
       try {
         for (const rel of files) {
-          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
           written.push(rel);
         }
         if (!actsAsHuman(actor)) await this.refuseCopied(src.doc, texts, b.name, actor, ctx);
-        return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
+        return { issues: (await this.saveNewRaw(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        await removeWritten(this.drive, dir, written);
-        throw e;
+        return await this.undoCopy(e, dir, written);
       }
     });
     await this.emit(actor, "profile_created", b.name);
@@ -1372,17 +1382,16 @@ export class ProfileIndex {
         ]);
         if (issues.length) throw invalidConfig(issues);
         for (const rel of files) {
-          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
           written.push(rel);
         }
         if (avatar) {
-          await this.drive.copy(avatarFile(b.agentRef), `${dir}/avatar.svg`);
+          await this.drive.copy(avatarFile(b.agentRef), `${dir}/avatar.svg`, { ifNoneMatch: "*" });
           written.push("avatar.svg");
         }
-        return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
+        return { issues: (await this.saveNewRaw(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        await removeWritten(this.drive, dir, written);
-        throw e;
+        return await this.undoCopy(e, dir, written);
       }
     });
     await this.emit(actor, "profile_created", b.name);

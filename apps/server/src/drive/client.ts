@@ -39,7 +39,8 @@ export interface DriveClient {
     body: Buffer | NodeJS.ReadableStream,
     o?: { ifMatch?: string; ifNoneMatch?: "*" },
   ): Promise<{ etag: string }>;
-  copy(from: string, to: string): Promise<void>;
+  /** `ifNoneMatch: "*"`: a file already at `to` fails the copy (the drive's `stale`) and is never replaced. */
+  copy(from: string, to: string, o?: { ifNoneMatch?: "*" }): Promise<void>;
   move(from: string, to: string): Promise<void>;
   /** A missing path is success. */
   remove(path: string): Promise<void>;
@@ -216,10 +217,10 @@ export function httpDriveClient(o: {
       const meta = await json<EntryMeta>(res);
       return { etag: meta.etag ?? "" };
     },
-    async copy(from, to) {
-      await ok(
-        await call("PUT", file(to), { headers: { "x-mindmount-copy-source": encodePath(from) } }),
-      );
+    async copy(from, to, opts = {}) {
+      const headers: Record<string, string> = { "x-mindmount-copy-source": encodePath(from) };
+      if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
+      await ok(await call("PUT", file(to), { headers }));
     },
     async move(from, to) {
       await ok(await call("POST", "/v1/move", { json: { from, to } }));

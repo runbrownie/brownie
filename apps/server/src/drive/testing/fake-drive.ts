@@ -162,10 +162,10 @@ export function createFakeDrive(o: { missingFolder?: "404" } = {}): DriveClient 
       for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
       return { etag: put(to, bytes, o) };
     },
-    async copy(from, to) {
+    async copy(from, to, o) {
       const f = files.get(from);
       if (!f) throw notFound();
-      put(to, Buffer.from(f.body));
+      put(to, Buffer.from(f.body), o);
     },
     async move(from, to) {
       checkName(to);
