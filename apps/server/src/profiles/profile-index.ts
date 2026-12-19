@@ -1103,7 +1103,8 @@ export class ProfileIndex {
       const written: string[] = [];
       try {
         await writeNewTree(this.drive, this.folder(name), files, written);
-        // `config_stale` (the documents changed under the import) passes through as the stale-config error.
+        // `config_stale` here means the name appeared, or its documents changed, under the import (another process,
+        // between the read and the write); it passes through as the stale-config error.
         return { issues: (await this.saveNewRaw(name, texts, ctx)).row.issues };
       } catch (e) {
         await removeWritten(this.drive, this.folder(name), written);

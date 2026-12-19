@@ -1084,8 +1084,10 @@ export class EventStore {
       .orderBy(asc(sessionEvents.seq))
       .limit(q.limit);
     const events = await this.rowsToDto(agentId, rows);
-    const first = events[0]?.seq ?? from;
-    const lastShown = events.at(-1)?.seq ?? 0;
+    // The edges come from the rows read, not the events kept: a row left out (unreadable) is still behind the window,
+    // so newest rows that no longer parse don't leave `hasMore.after` true for good.
+    const first = rows[0]?.seq ?? from;
+    const lastShown = rows.at(-1)?.seq ?? 0;
     return { events, from, hasMore: { before: first > floor, after: lastShown < last } };
   }
 
