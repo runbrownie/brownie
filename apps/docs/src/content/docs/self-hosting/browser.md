@@ -10,7 +10,7 @@ Removed: `register_viewport` and bring-your-own browsers (the agent-browser stre
 
 The Browser setting is off by default, and only people can change it: the **Browser** checkbox in the agent's Configuration (or a profile's Configuration tab), or `browser: { enabled: true }` in the agent's `agent.yaml` or a profile's `profile.yaml`. An agent can't turn it on for itself, and an agent looking at a configuration never sees the section. An agent that needs the browser can ask for it with the `request_access` tool (capability `browser`); a person approves the request from chat or the Inbox, and the setting is turned on the same way. See [Requesting access](../../concepts/form-requests/#requesting-access). The Browser view of an agent with the setting off links straight to it (Open configuration), and Agent details shows the browser's state (Awake, Sleeping, Starting…, Off, Can't reach or Unavailable) with a link to the view or, when it's off, to the setting. On a setup that can't run the browser (see [Supported setups](#supported-setups)), the setting shows a warning; saving it on is still allowed. Changing it restarts the agent's session to apply it. A profile's setting is copied into an agent when the agent is created from it, so editing a profile later changes no existing agent.
 
-Turning it off removes the browser container: at once for an agent that is not running, or when a running agent's session restarts. The browser's profile (cookies and sign-ins) stays with the agent's workspace until the workspace is deleted.
+Turning it off removes the browser container: at once for an agent that is not running, or when a running agent's session restarts. The browser's profile (cookies and sign-ins) stays with the agent's drive folder until the drive folder is deleted.
 
 ## What the agent gets
 
@@ -90,8 +90,8 @@ Each awake browser uses about 580 MB of memory. There is no cap. The browser ima
 
 ## Files
 
-- The agent's workspace is mounted into the browser read-only, at the same path the agent sees. `agent-browser upload <selector> <path>` works with any file in the workspace.
-- Downloads land in `downloads/` in the workspace. There is no size cap and no cleanup.
+- The agent's drive folder is mounted into the browser read-only, at the same path the agent sees. `agent-browser upload <selector> <path>` works with any file in the workspace.
+- Downloads land in `downloads/` in the drive folder. There is no size cap and no cleanup.
 - `agent-browser download <selector> <path>` is refused over CDP. The agent clicks the download link instead, then reads the file from `downloads/`.
 
 ## Supported setups

@@ -33,16 +33,17 @@ export const harnessesQueryOptions = queryOptions({
   staleTime: Number.POSITIVE_INFINITY,
   queryFn: () => apiFetch("/api/harnesses", { schema: harnessListSchema }).then((r) => r.harnesses),
 });
-/** A harness's models (spec §13.6), keyed by harness: one request per harness, a slow or failed one reads as no list. */
-export const harnessModelsQueryOptions = (id: HarnessId) =>
+/** A harness's models (spec §13.6), keyed by harness and credential (Codex lists per credential): a slow or failed one reads as no list. */
+export const harnessModelsQueryOptions = (id: HarnessId, credential?: string) =>
   queryOptions({
-    queryKey: ["harnesses", id, "models"],
+    queryKey: credential ? ["harnesses", id, "models", credential] : ["harnesses", id, "models"],
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: () =>
-      apiFetch(`/api/harnesses/${enc(id)}/models`, { schema: harnessModelsSchema }).then(
-        (r) => r.models,
-      ),
+      apiFetch(
+        `/api/harnesses/${enc(id)}/models${credential ? `?credential=${enc(credential)}` : ""}`,
+        { schema: harnessModelsSchema },
+      ).then((r) => r.models),
   });
 export const createCredential = (body: {
   name: string;

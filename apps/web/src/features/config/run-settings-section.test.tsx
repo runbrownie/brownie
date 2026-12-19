@@ -424,6 +424,31 @@ test("a Codex agent's Model reads the default model's name, and lists the harnes
   expect(screen.queryByRole("option", { name: "opus" })).toBeNull();
 });
 
+test("a Codex agent's model list is the one for its credential, and follows a change of it", async () => {
+  const api = mockApi({
+    "GET /api/settings/team": () => json(teamSettings),
+    "GET /api/runners": () => json(runnersBody()),
+    "GET /api/credentials": () =>
+      json({ credentials: [credential("work", "codex"), credential("other", "codex")] }),
+    "GET /api/harnesses/codex/models?credential=work": () =>
+      json({ models: [{ id: "gpt-work", default: true }] }),
+    "GET /api/harnesses/codex/models?credential=other": () =>
+      json({ models: [{ id: "gpt-other", default: true }] }),
+  });
+  show({
+    harness: "codex",
+    yaml: { runner: "this-machine-docker", credential: "work" },
+  });
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(model).toHaveTextContent("Codex default (gpt-work)"));
+  await pickOption(screen.getByRole("combobox", { name: "Credential" }), "other");
+  await waitFor(() => expect(model).toHaveTextContent("Codex default (gpt-other)"));
+  expect(api.calls.map((c) => c.url).filter((u) => u.includes("/models"))).toEqual([
+    "/api/harnesses/codex/models?credential=work",
+    "/api/harnesses/codex/models?credential=other",
+  ]);
+});
+
 test("a Codex agent's Effort lists the efforts of its model (the default model's when unset)", async () => {
   withCodexModels(() => json(codexModels));
   show({ harness: "codex", yaml: { runner: "this-machine-docker" } });
