@@ -376,6 +376,26 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   expect(at("create brownie-abc123-relay")).toBeLessThan(at(`create ${names.mount}`));
 });
 
+test("the drive token reaches the sidecar's stdin only, never the agent container", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  const [minted] = [...(docker.tokens.get(sidecarId()) ?? [])];
+  expect(minted).toBe(`token-${OWNER.ownerId}-g3-1`);
+
+  // The agent container's create options (env, binds, command, anything) never carry it.
+  expect(JSON.stringify(created(names.container))).not.toContain(minted as string);
+  // Neither does anything run in it (command, env or stdin).
+  const intoAgent = docker.calls.filter(
+    (c) => c.op === "execRun" && (c.args[0] as string) === w.containerId,
+  );
+  expect(intoAgent.length).toBeGreaterThan(0);
+  expect(JSON.stringify(intoAgent)).not.toContain(minted as string);
+  // The one place it appears among all calls is the stdin write into the sidecar.
+  const carrying = docker.calls.filter((c) => JSON.stringify(c.args).includes(minted as string));
+  expect(carrying.map((c) => [c.op, c.args[0]])).toEqual([["execRun", sidecarId()]]);
+});
+
 test("a sidecar that never reports ready fails the start with the mount message", async () => {
   const { iso } = driveIsolation({ mountReadyMs: 300 });
   docker.mountReady = () => false;

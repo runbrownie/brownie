@@ -20,8 +20,8 @@ const { agents, principals } = schema;
 type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
 
 /** A start that would move a workspace while another of its processes runs there (runners spec §6.6: none may run). */
-export const MOVE_WAITS_FOR_SESSIONS =
-  "This agent moves to another runner once its other sessions stop.";
+export const moveWaitsForSessions = (runnerName: string): string =>
+  `Moves to ${runnerName} once its other sessions stop.`;
 
 export type MoveDeps = {
   /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
@@ -203,7 +203,7 @@ export function createMoveOnStart(d: {
       const to = name === undefined ? undefined : d.runners.get(name);
       if (!recorded || !to || to.id === recorded) return;
       if (d.hosts?.othersLive(ownerId, agent.id))
-        throw new AgentStartError(MOVE_WAITS_FOR_SESSIONS);
+        throw new AgentStartError(moveWaitsForSessions(to.name));
       await moveWorkload(
         {
           from: d.runners.byId(recorded),

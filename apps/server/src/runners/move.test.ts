@@ -20,7 +20,7 @@ import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { createMoveOnStart, MOVE_WAITS_FOR_SESSIONS, moveWorkload, runnerWriter } from "./move.ts";
+import { createMoveOnStart, moveWorkload, runnerWriter } from "./move.ts";
 import { reconcileRunner } from "./reconcile.ts";
 import { RunnerRegistry } from "./registry.ts";
 import { upsertThisMachineRunners } from "./runners-service.ts";
@@ -297,7 +297,9 @@ test("a start whose agent names another runner than its runner of record moves f
 
   // Another process of the workspace still runs: the start is refused and nothing moves.
   hosts.acquire(a.id, s.id);
-  await expect(moveOnStart(await record(a.id))).rejects.toThrow(MOVE_WAITS_FOR_SESSIONS);
+  await expect(moveOnStart(await record(a.id))).rejects.toThrow(
+    "Moves to this-machine-docker once its other sessions stop.",
+  );
   expect((await record(a.id)).workloadRunnerId).toBe(host.id);
   hosts.release(a.id, s.id);
 

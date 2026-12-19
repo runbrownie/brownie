@@ -19,7 +19,7 @@ import { createFakeRunner } from "./testing/fake-runner.ts";
 
 /**
  * Review focus 6 against a real mindmount that trusts BROWNIE_SECRET_KEY's issuer key (as `client.int.test.ts`): a
- * workload still holding a token of the generation before a move can't write the agent's own folder, its report's folder
+ * workload still holding a token of the generation before a move can't write or read the agent's own folder, its report's folder
  * (a manager's view) or `/team`, while the new generation's token works. Run with BROWNIE_DRIVE_TESTS=1
  * BROWNIE_DRIVE_URL=http://127.0.0.1:<port> BROWNIE_SECRET_KEY=<test secret> and a pinned DATABASE_URL.
  */
@@ -35,7 +35,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
   });
   afterAll(() => t?.close());
 
-  test("a workload holding the old generation's token can no longer write anywhere it reached", async () => {
+  test("a workload holding the old generation's token can no longer write or read anywhere it reached", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
     const admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
     const as = (id: string, generation: number) => {
@@ -92,35 +92,22 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
       .toBe(404);
     expect(await status(old.write(team, Buffer.from("zombie")))).toBe(404);
     expect(await status(old.write(reports, Buffer.from("zombie")))).toBe(404);
+    // A refused read, stat or list is a 404: the client resolves it to undefined (an empty list), it doesn't throw.
+    // rc.1 filters API reads by ACL, so the old generation sees none of what the move took from it.
+    for (const p of [own, reports, team]) {
+      await expect.poll(() => old.read(p), { timeout: 5000 }).toBeUndefined();
+      expect(await old.stat(p)).toBeUndefined();
+    }
+    expect(await old.list(agentFolder(testRef(agent)))).toEqual([]);
+    expect(await old.list(agentFolder(testRef(report)))).toEqual([]);
     const now = as(agent, 1);
+    expect((await now.stat(own))?.name).toBe("notes.md");
+    expect((await now.list(agentFolder(testRef(agent)))).map((e) => e.name)).toContain("notes.md");
     expect((await now.read(own))?.body.toString()).toBe("mine");
     expect((await now.read(reports))?.body.toString()).toBe("report");
     expect((await now.read(team))?.body.toString()).toBe("team");
     await admin.removeFolder(agentFolder(testRef(agent)));
     await admin.removeFolder(agentFolder(testRef(report)));
     await admin.remove(team);
-  });
-
-  // A gap of mindmount rc.1, kept here so this turns red when it closes: reads through the API aren't filtered by ACL
-  // for a workload token, so an old generation's token still reads until it expires (1 h). Writes are refused (above).
-  test.fails("an old generation's token can't read the agent's folder either", async () => {
-    const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
-    const ref = testRef(randomUUID());
-    const file = `${agentFolder(ref)}/notes.md`;
-    await admin.setAcl(agentFolder(ref), [{ principal: "user:someone.g1", write: true }]);
-    await admin.write(file, Buffer.from("private"));
-    const stale = tokens.workload("someone", 0);
-    const old = httpDriveClient({ url: url as string, token: async () => stale });
-    try {
-      await new Promise((r) => setTimeout(r, 1500));
-      const refused = await old.read(file).then(
-        () => false,
-        (e) => e.status === 403 || e.status === 404,
-      );
-      expect(refused).toBe(true);
-    } finally {
-      await admin.removeFolder(agentFolder(ref));
-    }
   });
 });
