@@ -1,0 +1,224 @@
+import { type Db, schema } from "@brownie/db";
+import { claudeProjectDirName } from "@brownie/harness";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { parseDocument } from "yaml";
+import { AgentStartError } from "../agents/errors.ts";
+import { workspaceOwner } from "../agents/workspace-owner.ts";
+import type { AclSync } from "../drive/acl-sync.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { claudeConfigFolder } from "../drive/layout.ts";
+import type { AgentTokens } from "../mcp/tokens.ts";
+import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
+import { SYSTEM } from "../principals/viewer.ts";
+import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
+import type { KeyedMutex } from "../workspace/lock.ts";
+import type { RunnerRegistry } from "./registry.ts";
+import type { Runner } from "./types.ts";
+
+const { agents, principals } = schema;
+
+type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+
+/** A start that would move a workspace while another of its processes runs there (runners spec §6.6: none may run). */
+export const MOVE_WAITS_FOR_SESSIONS =
+  "This agent moves to another runner once its other sessions stop.";
+
+export type MoveDeps = {
+  /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
+  from: Runner | undefined;
+  to: Runner;
+  drive: DriveClient;
+  db: Db;
+  acl: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam" | "syncSkills">;
+  tokens: Pick<AgentTokens, "revokeAgent">;
+  /** Whether a runner is ready now (the registry's status); its Connection's state when absent. */
+  ready?: (r: Runner) => boolean;
+  /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
+  setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
+  log?: Log;
+};
+
+/**
+ * Moves an agent's workload from one runner to another (runners spec §6.6). The caller holds the workspace lock and no
+ * process of the workspace runs. Then:
+ * 1. a ready `from` stops the workload;
+ * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
+ *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
+ * 3. a ready `from` removes the workload; a `"user"` home (This machine (Host)) is the host user's own, and nothing of
+ *    it is deleted;
+ * 4. the drive generation is bumped and `to` recorded as the runner of record, then every ACL naming the agent is
+ *    rewritten under the new subject (its folder, its reports' folders, `/team`, the skills), so a token of the old
+ *    workload matches no entry; the listener tokens of the agent and its sessions are revoked;
+ * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation.
+ * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
+ * The caller's start then runs on `to`.
+ */
+export async function moveWorkload(
+  d: MoveDeps,
+  agent: AgentRecord,
+  sessions: { id: string; ref: string }[],
+): Promise<void> {
+  const ready = d.from && (d.ready ? d.ready(d.from) : d.from.connection.state.state === "ready");
+  const workload = { ownerId: agent.id, ownerRef: agent.ref };
+  if (d.from && ready) await d.from.isolation.stop(workload);
+  if (d.from) {
+    const oldCwd = d.from.isolation.paths(agent.ref).cwd;
+    const newCwd = d.to.isolation.paths(agent.ref).cwd;
+    if (oldCwd !== newCwd)
+      for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
+        const projects = `${claudeConfigFolder(agent.ref, session)}/projects`;
+        await moveFolder(
+          d.drive,
+          `${projects}/${claudeProjectDirName(oldCwd)}`,
+          `${projects}/${claudeProjectDirName(newCwd)}`,
+        );
+      }
+  } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
+  if (d.from && ready && d.from.isolation.capabilities.home !== "user")
+    await d.from.isolation.remove(workload);
+  await d.db
+    .update(agents)
+    .set({ driveGeneration: sql`${agents.driveGeneration} + 1`, workloadRunnerId: d.to.id })
+    .where(eq(agents.id, agent.id));
+  await d.acl.syncAgent(agent.id);
+  await d.acl.syncReportsOf(agent.id);
+  await d.acl.syncTeam();
+  await d.acl.syncSkills();
+  d.tokens.revokeAgent(agent.id);
+  for (const s of sessions) d.tokens.revokeAgent(s.id);
+  d.log?.info(
+    { agent: agent.id, from: d.from?.name, to: d.to.name, ready: Boolean(ready) },
+    "moved a workload",
+  );
+  for (const child of await liveSpawnedOf(d.db, agent.id)) {
+    await d.setRunner?.(child, d.to.name);
+    await moveWorkload(d, child, await sessionsOf(d.db, child.id));
+  }
+}
+
+/**
+ * A folder renamed on the drive. A missing source is nothing to move; an existing target (a start on the new cwd
+ * already wrote there) gets the source's entries it doesn't have yet, and what is left of the source stays.
+ */
+async function moveFolder(drive: DriveClient, from: string, to: string): Promise<void> {
+  if (!(await drive.stat(from))) return;
+  if (!(await drive.stat(to))) return drive.move(from, to);
+  for (const e of await drive.list(from))
+    if (!(await drive.stat(`${to}/${e.name}`))) await drive.move(e.path, `${to}/${e.name}`);
+}
+
+/** The owner's sessions that aren't deleted: each has its own config folder in the owner's folder. */
+export async function sessionsOf(
+  db: Pick<Db, "select">,
+  ownerId: string,
+): Promise<{ id: string; ref: string }[]> {
+  return db
+    .select({ id: agents.id, ref: principals.ref })
+    .from(agents)
+    .innerJoin(principals, eq(principals.id, agents.id))
+    .where(and(eq(agents.reportsTo, ownerId), eq(agents.kind, "session"), isNull(agents.deletedAt)))
+    .orderBy(asc(principals.ref));
+}
+
+/** The live spawned agents of the agent and of its sessions (a session spawns on its owner's runner). */
+async function liveSpawnedOf(db: Db, agentId: string): Promise<AgentRecord[]> {
+  return agentRecords(
+    db,
+    SYSTEM,
+    and(
+      or(
+        eq(agents.reportsTo, agentId),
+        inArray(
+          agents.reportsTo,
+          db
+            .select({ id: agents.id })
+            .from(agents)
+            .where(and(eq(agents.reportsTo, agentId), eq(agents.kind, "session"))),
+        ),
+      ),
+      eq(agents.kind, "ephemeral"),
+      isNull(agents.terminatedAt),
+      isNull(agents.archivedAt),
+    ),
+  ).orderBy(asc(agents.id));
+}
+
+/** The config reads and writes a move needs: the agent.yaml documents, by ref. */
+export type MoveConfigs = {
+  runnerOf(ref: string): Promise<string | undefined>;
+  read(ref: string): Promise<{ "agent.yaml": { content: string | null; hash: string | null } }>;
+  write(
+    ref: string,
+    changes: { "agent.yaml": { content: string; baseHash: string | null } },
+  ): Promise<unknown>;
+};
+
+/** A spawned agent's agent.yaml `runner` set to its spawner's new runner, under the child's own lock. */
+export function runnerWriter(
+  configs: MoveConfigs,
+  lock: KeyedMutex,
+): (child: AgentRecord, runner: string) => Promise<void> {
+  return (child, runner) =>
+    lock.run(child.ref, async () => {
+      const yaml = (await configs.read(child.ref))["agent.yaml"];
+      if (yaml.content === null) return;
+      const doc = parseDocument(yaml.content);
+      if (doc.get("runner") === runner) return;
+      doc.set("runner", runner);
+      await configs.write(child.ref, {
+        "agent.yaml": { content: doc.toString({ lineWidth: 0 }), baseHash: yaml.hash },
+      });
+    });
+}
+
+/**
+ * The move a start runs first (runners spec §6.6: a runner change is a restart that moves). Under the workspace lock:
+ * when the owner's agent.yaml names a runner other than its runner of record, the workload moves there. Nothing moves
+ * when no runner is recorded yet (the first `ensure` records it), when the named runner isn't live (the start fails on
+ * it), or for a spawned agent (it moves with its spawner). Another live process of the workspace refuses the start.
+ */
+export function createMoveOnStart(d: {
+  db: Db;
+  runners: Pick<RunnerRegistry, "get" | "byId" | "status">;
+  lock: KeyedMutex;
+  hosts?: Pick<WorkspaceHosts, "othersLive">;
+  configs: MoveConfigs;
+  drive: DriveClient;
+  acl: MoveDeps["acl"];
+  tokens: MoveDeps["tokens"];
+  log?: Log;
+}): (agent: AgentRecord) => Promise<void> {
+  return async (agent) => {
+    if (agent.kind === "ephemeral") return;
+    const ownerId = workspaceOwner(agent);
+    const [owner] = await agentRecords(d.db, SYSTEM, eq(agents.id, ownerId));
+    if (!owner) return;
+    await d.lock.run(owner.ref, async () => {
+      const [row] = await d.db
+        .select({ workloadRunnerId: agents.workloadRunnerId })
+        .from(agents)
+        .where(eq(agents.id, ownerId));
+      const recorded = row?.workloadRunnerId;
+      const name = await d.configs.runnerOf(owner.ref);
+      const to = name === undefined ? undefined : d.runners.get(name);
+      if (!recorded || !to || to.id === recorded) return;
+      if (d.hosts?.othersLive(ownerId, agent.id))
+        throw new AgentStartError(MOVE_WAITS_FOR_SESSIONS);
+      await moveWorkload(
+        {
+          from: d.runners.byId(recorded),
+          to,
+          drive: d.drive,
+          db: d.db,
+          acl: d.acl,
+          tokens: d.tokens,
+          ready: (r) => d.runners.status(r.name).state === "ready",
+          setRunner: runnerWriter(d.configs, d.lock),
+          ...(d.log ? { log: d.log } : {}),
+        },
+        owner,
+        await sessionsOf(d.db, ownerId),
+      );
+    });
+  };
+}

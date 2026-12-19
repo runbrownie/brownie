@@ -1,0 +1,315 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { schema } from "@brownie/db";
+import { claudeProjectDirName } from "@brownie/harness";
+import { eq } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { agentDoc, docAt, setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
+import { insertAgent } from "../agents/testing/rows.ts";
+import { AclSync } from "../drive/acl-sync.ts";
+import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { subjectOf } from "../drive/tokens.ts";
+import { startAgentListener } from "../mcp/listener.ts";
+import { AgentTokens } from "../mcp/tokens.ts";
+import { agentRecords } from "../principals/principal-store.ts";
+import { SYSTEM } from "../principals/viewer.ts";
+import { WorkspaceHosts } from "../runtime/workspace-host.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { testRef } from "../test/principals.ts";
+import { KeyedMutex } from "../workspace/lock.ts";
+import { createMoveOnStart, MOVE_WAITS_FOR_SESSIONS, moveWorkload, runnerWriter } from "./move.ts";
+import { reconcileRunner } from "./reconcile.ts";
+import { RunnerRegistry } from "./registry.ts";
+import { upsertThisMachineRunners } from "./runners-service.ts";
+import { createFakeRunner, type FakeRunner } from "./testing/fake-runner.ts";
+import type { WorkloadSpec } from "./types.ts";
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+let ids: Record<"docker" | "host", string>;
+beforeAll(async () => {
+  t = await createTestDb();
+  await upsertThisMachineRunners(t.db);
+  const rows = await t.db.select().from(schema.runners);
+  const idOf = (n: string) => rows.find((r) => r.name === n)?.id as string;
+  ids = { docker: idOf("this-machine-docker"), host: idOf("this-machine-host") };
+});
+afterAll(() => t.close());
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((c) => c()));
+});
+
+const log = { debug() {}, info() {}, warn() {}, error() {} };
+const listenerLog = {
+  ...log,
+  fatal() {},
+  trace() {},
+  silent() {},
+  level: "info",
+  child() {
+    return listenerLog;
+  },
+} as never;
+const HOST_CWD = (ref: string) => `/fake/${ref}/brownie/agents/${ref}`;
+const DOCKER_CWD = "/home/agent";
+
+const runner = (kind: "docker" | "host"): FakeRunner =>
+  createFakeRunner({ isolation: kind, id: ids[kind], name: `this-machine-${kind}` });
+
+/** An agent row recorded on `on` (null: nothing recorded), with a workload there when `on` is given. */
+async function agent(
+  o: {
+    on?: FakeRunner | null;
+    kind?: "persistent" | "ephemeral" | "session";
+    reportsTo?: string;
+    terminated?: boolean;
+  } = {},
+) {
+  const id = randomUUID();
+  await insertAgent(t.sql, {
+    id,
+    handle: `a-${id.slice(0, 8)}`,
+    ...(o.kind ? { kind: o.kind } : {}),
+    ...(o.reportsTo ? { reportsTo: o.reportsTo } : {}),
+    ...(o.terminated ? { terminatedAt: new Date() } : {}),
+  });
+  const ref = testRef(id);
+  if (o.on) {
+    await t.db
+      .update(schema.agents)
+      .set({ workloadRunnerId: o.on.id })
+      .where(eq(schema.agents.id, id));
+    await o.on.isolation.ensure(
+      { ownerId: id, ownerRef: ref, agentId: id } as WorkloadSpec,
+      new AbortController().signal,
+    );
+  }
+  return { id, ref };
+}
+
+const record = async (id: string) => {
+  const [r] = await agentRecords(t.db, SYSTEM, eq(schema.agents.id, id));
+  if (!r) throw new Error(`no agent ${id}`);
+  return r;
+};
+
+function setup(from: FakeRunner | undefined, to: FakeRunner) {
+  const drive = createFakeDrive();
+  const acl = new AclSync({ db: t.db, drive });
+  const tokens = new AgentTokens();
+  const lock = new KeyedMutex();
+  const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
+  const deps = {
+    from,
+    to,
+    drive,
+    db: t.db,
+    acl,
+    tokens,
+    setRunner: runnerWriter(configs, lock),
+  };
+  const move = async (a: { id: string }, sessions: { id: string; ref: string }[] = []) =>
+    moveWorkload(deps, await record(a.id), sessions);
+  return { drive, acl, tokens, lock, configs, move };
+}
+
+const transcript = (ref: string, cwd: string, session?: string) =>
+  `${claudeConfigFolder(ref, session)}/projects/${claudeProjectDirName(cwd)}/s1.jsonl`;
+
+test("a move renames the Claude transcript folders to the new cwd", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, move } = setup(host, docker);
+  const a = await agent({ on: host });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  await drive.write(transcript(a.ref, HOST_CWD(a.ref)), Buffer.from("main"));
+  await drive.write(transcript(a.ref, HOST_CWD(a.ref), s.ref), Buffer.from("session"));
+
+  await move(a, [s]);
+
+  expect((await drive.read(transcript(a.ref, DOCKER_CWD)))?.body.toString()).toBe("main");
+  expect((await drive.read(transcript(a.ref, DOCKER_CWD, s.ref)))?.body.toString()).toBe("session");
+  expect(await drive.stat(transcript(a.ref, HOST_CWD(a.ref)))).toBeUndefined();
+  expect(await drive.stat(transcript(a.ref, HOST_CWD(a.ref), s.ref))).toBeUndefined();
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
+
+test("moving off This machine (Host) deletes nothing", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, move } = setup(host, docker);
+  const a = await agent({ on: host });
+  await drive.write(`${agentFolder(a.ref)}/notes.md`, Buffer.from("keep"));
+
+  await move(a);
+
+  // Stopped (its processes end, the mount detaches), never removed: the home is the host user's own.
+  expect(host.isolation.stopCalls.map((c) => c.ownerId)).toEqual([a.id]);
+  expect(host.isolation.removeCalls).toEqual([]);
+  expect((await drive.read(`${agentFolder(a.ref)}/notes.md`))?.body.toString()).toBe("keep");
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
+
+test("moving off an unreachable runner skips its stop and remove and still moves", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { drive, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  await drive.write(transcript(a.ref, DOCKER_CWD), Buffer.from("main"));
+  docker.connection.setState({ state: "unreachable", reason: "connection refused" });
+
+  await move(a);
+
+  expect(docker.isolation.stopCalls).toEqual([]);
+  expect(docker.isolation.removeCalls).toEqual([]);
+  expect((await drive.read(transcript(a.ref, HOST_CWD(a.ref))))?.body.toString()).toBe("main");
+  expect((await record(a.id)).workloadRunnerId).toBe(host.id);
+  expect((await record(a.id)).driveGeneration).toBe(1);
+
+  // The old runner comes back: its reconcile removes the old workload, since the agent's runner of record is another.
+  docker.connection.setState({ state: "ready" });
+  const back = await reconcileRunner({ runner: docker, db: t.db, serverId: "s", log });
+  expect(back.removed).toBe(1);
+  expect(docker.isolation.workloads.has(a.id)).toBe(false);
+});
+
+test("after a move the old drive token matches no ACL entry", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, acl, move } = setup(host, docker);
+  const a = await agent({ on: host });
+  const report = await agent({ reportsTo: a.id });
+  await acl.syncAll();
+  /** Every ACL entry on the agent's own folder, its report's folder (a manager's view) and `/team`. */
+  const principals = () =>
+    [agentFolder(a.ref), agentFolder(report.ref), TEAM].flatMap((p) =>
+      (drive.acl(p) ?? []).map((e) => e.principal),
+    );
+  const before = principals();
+  expect(before.filter((p) => p === `user:${subjectOf(a.id, 0)}`)).toHaveLength(3);
+
+  await move(a);
+
+  const after = principals();
+  expect(after).not.toContain(`user:${subjectOf(a.id, 0)}`);
+  expect(after.filter((p) => p === `user:${subjectOf(a.id, 1)}`)).toHaveLength(3);
+  // The report's own subject didn't change.
+  expect(after).toContain(`user:${subjectOf(report.id, 0)}`);
+});
+
+test("after a move the old agent token is refused by the listener", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { tokens, move } = setup(host, docker);
+  const listener = await startAgentListener({
+    hosts: ["127.0.0.1"],
+    port: 0,
+    allowedSources: ["127.0.0.0/8", "::1/128"],
+    version: "9.9.9",
+    serverId: async () => "11111111-2222-4333-8444-555555555555",
+    tokens,
+    isEnded: async () => false,
+    mcp: async () => new Response("{}", { status: 200 }),
+    secrets: async () => ({ ok: true, secrets: [] }),
+    gitCredential: async () => undefined,
+    log: listenerLog,
+  });
+  closers.push(listener.close);
+  const a = await agent({ on: host });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  const own = tokens.mint(a.id).token;
+  const session = tokens.mint(s.id).token;
+  const other = tokens.mint(randomUUID()).token;
+  const call = (token: string) =>
+    fetch(`http://127.0.0.1:${listener.port}/mcp`, {
+      method: "POST",
+      body: "{}",
+      headers: { authorization: `Bearer ${token}` },
+    }).then((r) => r.status);
+  expect(await call(own)).toBe(200);
+
+  await move(a, [s]);
+
+  expect(await call(own)).toBe(401);
+  expect(await call(session)).toBe(401);
+  // Only the moved agent's tokens go.
+  expect(await call(other)).toBe(200);
+});
+
+test("a move takes the agent's live spawned agents along", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  const ofSession = await agent({ on: docker, kind: "ephemeral", reportsTo: s.id });
+  const ended = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id, terminated: true });
+  for (const c of [child, ofSession])
+    await setAgentDocs(t.db, c.ref, {
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+    });
+  await drive.write(transcript(child.ref, DOCKER_CWD), Buffer.from("child"));
+
+  await move(a, [s]);
+
+  for (const c of [child, ofSession]) {
+    expect((await record(c.id)).workloadRunnerId).toBe(host.id);
+    expect((await record(c.id)).driveGeneration).toBe(1);
+    expect(docker.isolation.workloads.has(c.id)).toBe(false);
+    expect(await agentDoc(docAt(t.db, c.ref, "agent.yaml"))).toContain("runner: this-machine-host");
+  }
+  expect((await drive.read(transcript(child.ref, HOST_CWD(child.ref))))?.body.toString()).toBe(
+    "child",
+  );
+  // A terminated spawned agent stays where it was: the reaper removes its workload.
+  expect((await record(ended.id)).workloadRunnerId).toBe(docker.id);
+  expect(docker.isolation.workloads.has(ended.id)).toBe(true);
+});
+
+test("a start whose agent names another runner than its runner of record moves first", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const drive = createFakeDrive();
+  const lock = new KeyedMutex();
+  const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
+  const hosts = new WorkspaceHosts();
+  const moveOnStart = createMoveOnStart({
+    db: t.db,
+    runners: RunnerRegistry.fixed([{ runner: host }, { runner: docker }]),
+    lock,
+    hosts,
+    configs,
+    drive,
+    acl: new AclSync({ db: t.db, drive }),
+    tokens: new AgentTokens(),
+  });
+  const a = await agent({ on: host });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  const fresh = await agent({ on: null });
+  for (const x of [a, fresh])
+    await setAgentDocs(t.db, x.ref, {
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+    });
+
+  // Another process of the workspace still runs: the start is refused and nothing moves.
+  hosts.acquire(a.id, s.id);
+  await expect(moveOnStart(await record(a.id))).rejects.toThrow(MOVE_WAITS_FOR_SESSIONS);
+  expect((await record(a.id)).workloadRunnerId).toBe(host.id);
+  hosts.release(a.id, s.id);
+
+  // A session's start moves its owner's workspace.
+  await moveOnStart(await record(s.id));
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+  expect(host.isolation.stopCalls.map((c) => c.ownerId)).toEqual([a.id]);
+  // On its runner of record now: the next start moves nothing.
+  await moveOnStart(await record(a.id));
+  expect((await record(a.id)).driveGeneration).toBe(1);
+  // Nothing recorded yet: the first ensure records the runner, nothing moves.
+  await moveOnStart(await record(fresh.id));
+  expect((await record(fresh.id)).workloadRunnerId).toBeNull();
+  expect((await record(fresh.id)).driveGeneration).toBe(0);
+});

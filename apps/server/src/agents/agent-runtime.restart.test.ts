@@ -736,3 +736,42 @@ test("credential change, idle: restarts at once, with the applied row only", asy
   const kinds = (await types()).filter((t) => t === "restart_pending" || t === "restart_applied");
   expect(kinds).toEqual(["restart_applied"]);
 });
+
+test("a runner change's restart moves the workload before the next start, ahead of its token", async () => {
+  const calls: string[] = [];
+  let moveError: Error | undefined;
+  await h.makeRuntime({
+    moveOnStart: async (a) => {
+      calls.push(`move ${a.id}`);
+      if (moveError) throw moveError;
+    },
+  });
+  ({ driver, rt, agentId } = h);
+  const tokensSeen = () => h.tokenCalls.filter((c) => c[0] === "mint").length;
+  await idle();
+  expect(calls).toEqual([`move ${agentId}`]);
+  expect(tokensSeen()).toBe(1);
+  await rt.requestRestart({ changes: ["runner"] });
+  await rt.settled();
+  // The next start moves first (a move revokes the agent's tokens, so the launch's own is minted after it).
+  calls.length = 0;
+  await send("again");
+  await h.answeredTurn("sess-1");
+  expect(calls).toEqual([`move ${agentId}`]);
+  expect(driver.starts).toHaveLength(2);
+  expect(tokensSeen()).toBe(2);
+  // A move that fails fails the start: no token, no process, the error shown.
+  await rt.requestRestart({ changes: ["runner"] });
+  await rt.settled();
+  moveError = new AgentStartError(
+    "This agent moves to another runner once its other sessions stop.",
+  );
+  await send("third").catch(() => {});
+  await rt.settled();
+  expect(driver.starts).toHaveLength(2);
+  expect(tokensSeen()).toBe(2);
+  expect(rt.live()).toMatchObject({
+    status: "errored",
+    lastError: "This agent moves to another runner once its other sessions stop.",
+  });
+});

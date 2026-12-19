@@ -141,6 +141,7 @@ import { ContainerManager } from "./runners/isolation/docker/agent-container.ts"
 import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
+import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
@@ -693,6 +694,18 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     sysbox: sysboxPort({ docker }),
     bus,
     prepareStart,
+    // Runners spec §6.6: a start whose agent names another runner than its runner of record moves its workspace first.
+    moveOnStart: createMoveOnStart({
+      db: deps.db,
+      runners,
+      lock,
+      hosts,
+      configs: configStore,
+      drive,
+      acl,
+      tokens,
+      log: app.log,
+    }),
     tokens,
     log: app.log,
     // S10 §8.2: read live; `settingsChanged()` below re-arms the runtimes' timers on a change.
