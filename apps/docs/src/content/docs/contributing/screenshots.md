@@ -15,7 +15,7 @@ Needs Chromium: `pnpm exec playwright-core install chromium` (and `install-deps`
 
 ## What the runner does
 
-- Picks free ports, a `mktemp` `BROWNIE_HOME` and a new database `shots_<random>`; refuses a Postgres on port 5432 (where your live Brownie's database runs).
+- Picks free ports, a `mktemp` working folder and a new database `shots_<random>`; refuses a Postgres on port 5432 (where your live Brownie's database runs).
 - Uses the test fakes from `packages/harness/testing` as `BROWNIE_CLAUDE_BIN` / `BROWNIE_CODEX_BIN` (scenarios `reply` and `codex-login-ok`; override with `fakes`). `BROWNIE_DEFAULT_IMAGE` points at an image that is never pulled, so Docker "can't say" and the host fakes alone decide a harness is installed: the screens show a normal team, with no "image missing" or "not installed" state.
 - Waits for readiness by polling `/api/me` (401 means up) with a 60 s timeout.
 - Signs up the first user (`dana`, no invite needed), runs your `seed`, then captures.

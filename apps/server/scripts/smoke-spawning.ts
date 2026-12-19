@@ -6,7 +6,8 @@
 // credential and is never printed: everything this script prints goes through `redact`.
 // Uses a throwaway database and a temp folder; the human server and the agent listener listen on loopback.
 // Model: haiku.
-// git repo `app`).
+// git repo `app`). The repo steps (the plan and the developer's commit) need a rewrite for the file model: agents can't
+// reach a host path, so they can't read or write that repo as written.
 // Part 1 (Task 10): one spawn (`helper-one-<random>`), the brief, the child's `send_message` to the spawner, one terminate.
 // Spawned handles end in 5 random characters, so every later brief uses the handle read back from the database.
 // Part 2 (Task 21): spec §17.3 with real models. The lead spawns a proxy-reviewer (suffix r1) and then a tech-lead
@@ -97,7 +98,7 @@ const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-spawn-")));
 const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
-/** The granted project `app`: a real git repo with one commit on main. */
+/** A git repo `app` with one commit on main. Agents can't reach a host path in the file model; its steps need a rewrite. */
 const repo = path.join(root, "app");
 const WORD = `SPAWN-${randomBytes(3).toString("hex").toUpperCase()}`;
 const PLAN = path.join(repo, "plan.md");

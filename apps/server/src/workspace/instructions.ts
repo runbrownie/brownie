@@ -164,7 +164,7 @@ function lifecycleSection(spawnerP: Mentioned): string[] {
     `- Your first message is your brief from ${spawner}.`,
     `- When the work is done, send the result to ${spawner} with \`send_message\`; your text isn't forwarded.`,
     `- ${spawner} (or a human) terminates you when the work is done, and idle agents are terminated after 3 days; terminating ends this session for good.`,
-    "- Send durable results in a message: your working directory is deleted 3 days after you are terminated.",
+    "- Before you are terminated, push your branches and send durable results in a message: a Docker agent's home volume is deleted at termination, and only your drive folder is kept 3 days.",
     "- You can't spawn agents.",
     "",
   ];
@@ -204,7 +204,7 @@ function spawningSection(): string[] {
     "- The brief is the child's whole context besides its profile, so make it complete, and name the collaborators it will work with, by mention.",
     "- `mcp__brownie__spawn_agent` returns at once; the child tells you with `send_message`, and you can message it or read its session with `mcp__brownie__read_session`.",
     "- Terminate a child with `mcp__brownie__terminate_agent` when its phase is done; idle ones are terminated after 3 days anyway.",
-    "- Termination discards the child's session, and its working directory is deleted 3 days later: ask it to send anything worth keeping in a message first.",
+    "- Termination discards the child's session, and a Docker agent's home volume is deleted with it (only its drive folder is kept 3 days): ask it to push its branches and send anything worth keeping in a message first.",
     "",
   ];
 }

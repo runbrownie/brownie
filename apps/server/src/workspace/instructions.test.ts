@@ -367,7 +367,7 @@ test("spawned agent: identity, quoted description, lifecycle, no Spawning", () =
     `- Your first message is your brief from ${T("lead")}.`,
     `- When the work is done, send the result to ${T("lead")} with \`send_message\`; your text isn't forwarded.`,
     `- ${T("lead")} (or a human) terminates you when the work is done, and idle agents are terminated after 3 days; terminating ends this session for good.`,
-    "- Send durable results in a message: your working directory is deleted 3 days after you are terminated.",
+    "- Before you are terminated, push your branches and send durable results in a message: a Docker agent's home volume is deleted at termination, and only your drive folder is kept 3 days.",
     "- You can't spawn agents.",
   ])
     expect(md).toContain(line);

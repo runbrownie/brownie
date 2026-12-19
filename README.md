@@ -56,7 +56,7 @@ Arrange agents in a reporting line. An agent that manages others hears what they
 Each agent shows as Working, Waiting or Idle. Idle agents hibernate and wake on the next message, in the same session. Every message and session event has a link you can share.
 
 **Build the org once.**
-A **profile** is a reusable role: a persona, harness, model, skills, MCP servers, kits, permissions and run settings. A **kit** is a shared bundle of MCP servers, skills, secrets and projects that many agents carry. Schedules wake agents on a cron.
+A **profile** is a reusable role: a persona, harness, model, skills, MCP servers, kits, permissions and run settings. A **kit** is a shared bundle of MCP servers, skills and secrets that many agents carry. Schedules wake agents on a cron.
 
 ## Quickstart
 

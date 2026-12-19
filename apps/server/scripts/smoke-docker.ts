@@ -1,3 +1,13 @@
+// Live Docker check for S5 (spec §18.5). Not part of `pnpm test`.
+// Needs Postgres (pnpm compose up -d), Docker with the local image brownie-base:dev, a real `claude` on the
+// host PATH (credential verification runs there), the CLI bundle (pnpm build) and the
+// OAuth token in ~/.brownie-spike/oauth-token. The token is read from that file at run time into a Brownie
+// credential and is never printed: everything this script prints goes through `redact`.
+// Uses a throwaway database, a temp home folder and a host skill; the server
+// listens on 127.0.0.1 (Docker Desktop reaches it at host.docker.internal; on plain Linux set HOST per the README).
+// It creates a Docker agent, runs its turns in the container (first turn, hibernation after the warm window, wake on a
+// message, a background process keeping it awake, recovery) and checks each step.
+// Model: haiku. Warm window: 1 minute.
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
