@@ -225,11 +225,14 @@ test("Claude's instructions import the notes by their real path on this runner",
   );
   expect(docker).toContain("- Your working directory is /home/agent.");
 
-  const host = { driveRoot: "/home/u/brownie/dev", cwd: "/home/u/brownie/dev/agents/dev" };
+  const host = {
+    driveRoot: "/home/u/.brownie/drive/dev",
+    cwd: "/home/u/.brownie/drive/dev/agents/dev",
+  };
   await prepareOf().prepare(input("dev", host));
   const md = (await text("/agents/dev/.claude-config/CLAUDE.md")) ?? "";
-  expect(md).toContain("\n@/home/u/brownie/dev/agents/dev/AGENTS.md\n");
-  expect(md).toContain("- Your working directory is /home/u/brownie/dev/agents/dev.");
+  expect(md).toContain("\n@/home/u/.brownie/drive/dev/agents/dev/AGENTS.md\n");
+  expect(md).toContain("- Your working directory is /home/u/.brownie/drive/dev/agents/dev.");
   // The notes file exists, empty, so the import resolves; the agent's own text is never overwritten.
   expect(await text("/agents/dev/AGENTS.md")).toBe("");
   await drive.write("/agents/dev/AGENTS.md", Buffer.from("Ship on Fridays.\n"));
@@ -248,14 +251,14 @@ test("Codex carries the notes inline, except on a Host runner", async () => {
   await prepareOf().prepare(
     input("dev", {
       harness: "codex",
-      driveRoot: "/home/u/brownie/dev",
-      cwd: "/home/u/brownie/dev/agents/dev",
+      driveRoot: "/home/u/.brownie/drive/dev",
+      cwd: "/home/u/.brownie/drive/dev/agents/dev",
     }),
   );
   const host = (await text("/agents/dev/.codex-home/AGENTS.md")) ?? "";
   expect(host).not.toContain("Ship on Fridays.");
   expect(host).not.toContain("## Your notes");
-  expect(host).toContain("- Your notes: `/home/u/brownie/dev/agents/dev/AGENTS.md`.");
+  expect(host).toContain("- Your notes: `/home/u/.brownie/drive/dev/agents/dev/AGENTS.md`.");
 });
 
 test("Claude's generated CLAUDE.md tells it to read a repo's CLAUDE.md or AGENTS.md first", async () => {

@@ -1,6 +1,6 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
-import { access, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,7 +36,10 @@ import type {
   WorkloadRef,
   WorkloadSpec,
 } from "../types.ts";
+import { ROOT_EXEC_ENV } from "./docker/container-spec.ts";
 
+/** The system's `fusermount3`, by absolute path (the PATH is never searched). */
+const FUSERMOUNT3 = "/usr/bin/fusermount3";
 /** How long a start waits for the mount's status file (spec §7.5). */
 const MOUNT_READY_MS = 15_000;
 /** The token file is rewritten this often, well inside the token's hour (spec §7.2). */
@@ -102,6 +105,10 @@ export class HostIsolation implements RunnerIsolation {
       drive: HostDrive;
       /** The host user's home, where the mount point is; default `os.homedir()`. */
       home?: string;
+      /** The `fusermount3` that unmounts a dead mount at the mount point; default `/usr/bin/fusermount3`. */
+      fusermountBin?: string;
+      /** `fs.stat`, for the mount point's check; a test makes a dead mount with it. */
+      stat?: typeof stat;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
       /**
@@ -174,7 +181,7 @@ export class HostIsolation implements RunnerIsolation {
       () => undefined,
     );
     if (stale) await this.journal.reap({ proc: stale, descendants: [] });
-    await mkdir(mountPoint, { recursive: true });
+    await this.prepareMountPoint(mountPoint);
     const configFile = path.join(runDir, `${w.ownerRef}.mount.toml`);
     await writeFile(configFile, mountConfigToml(), { mode: 0o600 });
     writeTokenFileSync(tokenFile, await this.tokenFor(w.ownerId, drive));
@@ -265,6 +272,41 @@ export class HostIsolation implements RunnerIsolation {
     throw text.includes("user_allow_other")
       ? new AgentStartError(FUSE_ALLOW_OTHER)
       : new AgentStartError(MOUNT_FAILED, undefined, undefined, text.slice(0, 500) || undefined);
+  }
+
+  /**
+   * Before mounting: a dead FUSE mount (`stat` fails with ENOTCONN, a crashed mount's leftover) is lazily unmounted; a
+   * missing folder is made. Anything but a live mount or an empty folder fails the start, and the reason goes to the
+   * log (`detail`), not the user's message. Files are never mounted over, moved or copied.
+   */
+  private async prepareMountPoint(mountPoint: string): Promise<void> {
+    const statOf = this.d.stat ?? stat;
+    const refuse = (reason: string) =>
+      new AgentStartError(MOUNT_FAILED, undefined, undefined, `${mountPoint}: ${reason}`);
+    const look = () => statOf(mountPoint).catch((e: NodeJS.ErrnoException) => e);
+    let st = await look();
+    if (st instanceof Error && st.code === "ENOTCONN") {
+      await new Promise<void>((resolve, reject) =>
+        execFile(
+          this.d.fusermountBin ?? FUSERMOUNT3,
+          ["-uz", mountPoint],
+          { env: Object.fromEntries(ROOT_EXEC_ENV.map((e) => e.split("=") as [string, string])) },
+          (err) =>
+            err ? reject(refuse(`unmounting the dead mount failed: ${err.message}`)) : resolve(),
+        ),
+      );
+      st = await look();
+    }
+    if (st instanceof Error) {
+      if (st.code !== "ENOENT") throw refuse(`can't be read: ${st.message}`);
+      await mkdir(mountPoint, { recursive: true });
+      return;
+    }
+    if (!st.isDirectory()) throw refuse("not a folder");
+    // A live mount is on another device than its parent: left to mindmount. A plain folder must be empty.
+    const parent = await statOf(path.dirname(mountPoint)).catch(() => undefined);
+    if (parent && parent.dev !== st.dev) return;
+    if ((await readdir(mountPoint)).length > 0) throw refuse("not empty and not a mount");
   }
 
   /**

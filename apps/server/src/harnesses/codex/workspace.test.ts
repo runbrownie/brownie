@@ -29,7 +29,7 @@ function ctx(
     host?: boolean;
   } = {},
 ): WorkspaceContext {
-  const driveRoot = o.host ? "/home/u/brownie/dev" : "/home/agent/brownie";
+  const driveRoot = o.host ? "/home/u/.brownie/drive/dev" : "/home/agent/brownie";
   return {
     drive,
     agentFolder: "/agents/dev",

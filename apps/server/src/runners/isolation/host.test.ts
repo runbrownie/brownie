@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
@@ -192,6 +201,7 @@ while true; do sleep 0.05; done`;
 function hostWith(
   bin: string,
   tokens = { workload: (id: string, g: number) => `tok:${id}:g${g}` },
+  extra: Partial<ConstructorParameters<typeof HostIsolation>[0]> = {},
 ) {
   const home = mkdtempSync(path.join(scratch, "home-"));
   const hosts = new WorkspaceHosts();
@@ -208,6 +218,7 @@ function hostWith(
     journal: new ProcessJournal({ sleep: async () => {} }),
     drive: { url: "http://127.0.0.1:7070", tokens, mindmountBin: bin },
     mountReadyMs: 3000,
+    ...extra,
   });
   started.push({ host, hosts });
   return { host, home, hosts };
@@ -246,6 +257,89 @@ test("a Host start waits for the mount's status file", async () => {
   const first = mm.pid();
   await host.ensure(spec(), new AbortController().signal);
   expect(mm.pid()).toBe(first);
+});
+
+/** A fake `fusermount3`: records its argv and its PATH, and leaves a marker. */
+function fakeFusermount() {
+  const dir = path.join(scratch, `fm-${n++}`);
+  mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, "fusermount3");
+  const argv = path.join(dir, "argv");
+  writeFileSync(bin, `#!/bin/sh\necho "$@" > "${argv}"\necho "$PATH" > "${argv}.path"\n`, {
+    mode: 0o755,
+  });
+  return {
+    bin,
+    argv: () => readFileSync(argv, "utf8").trim(),
+    path: () => readFileSync(`${argv}.path`, "utf8").trim(),
+    ran: () => existsSync(argv),
+  };
+}
+
+test("a mount point holding files fails the start and mounts nothing", async () => {
+  const mm = fakeMindmount(SERVE);
+  const fm = fakeFusermount();
+  const { host, home } = hostWith(mm.bin, undefined, { fusermountBin: fm.bin });
+  const mp = hostMountPoint("ada", home);
+  mkdirSync(mp, { recursive: true });
+  writeFileSync(path.join(mp, "keep"), "mine");
+  const err = await host.ensure(spec(), new AbortController().signal).catch((e) => e);
+  expect(err).toBeInstanceOf(AgentStartError);
+  // The user's message stays the plain one; the log names the reason.
+  expect(err.message).toBe(MOUNT_FAILED);
+  expect(err.detail).toContain(mp);
+  expect(err.detail).toMatch(/not empty/);
+  expect(existsSync(mm.dir + "/argv")).toBe(false);
+  expect(fm.ran()).toBe(false);
+  expect(readFileSync(path.join(mp, "keep"), "utf8")).toBe("mine");
+
+  // A file where the folder should be is refused the same way.
+  const f = hostWith(mm.bin, undefined, { fusermountBin: fm.bin });
+  const fmp = hostMountPoint("ada", f.home);
+  mkdirSync(path.dirname(fmp), { recursive: true });
+  writeFileSync(fmp, "x");
+  const err2 = await f.host.ensure(spec(), new AbortController().signal).catch((e) => e);
+  expect(err2.message).toBe(MOUNT_FAILED);
+  expect(err2.detail).toMatch(/not a folder/);
+  expect(existsSync(mm.dir + "/argv")).toBe(false);
+  expect(readFileSync(fmp, "utf8")).toBe("x");
+});
+
+test("a dead mount at the mount point is unmounted before mounting", async () => {
+  const mm = fakeMindmount(SERVE);
+  const fm = fakeFusermount();
+  // A dead FUSE mount can't be made here: `stat` fails with ENOTCONN until the fake fusermount3 has run.
+  const dead = async (p: string) => {
+    if (!fm.ran())
+      throw Object.assign(new Error("Transport endpoint is not connected"), { code: "ENOTCONN" });
+    return stat(p);
+  };
+  const { host, home } = hostWith(mm.bin, undefined, {
+    fusermountBin: fm.bin,
+    stat: dead as never,
+  });
+  const mp = hostMountPoint("ada", home);
+  mkdirSync(mp, { recursive: true });
+  await host.ensure(spec(), new AbortController().signal);
+  expect(fm.argv()).toBe(`-uz ${mp}`);
+  // It runs with a fixed system PATH, not the server's.
+  expect(fm.path()).toBe("/usr/sbin:/usr/bin:/sbin:/bin");
+  expect(mm.argv()).toContain(`mount ${mp} `);
+});
+
+test("an empty folder or a missing one is a good mount point, and the folder is made", async () => {
+  const fm = fakeFusermount();
+  const a = hostWith(fakeMindmount(SERVE).bin, undefined, { fusermountBin: fm.bin });
+  const amp = hostMountPoint("ada", a.home);
+  mkdirSync(amp, { recursive: true });
+  await a.host.ensure(spec(), new AbortController().signal);
+  expect(statSync(path.join(amp, ".mindmount", "status")).isFile()).toBe(true);
+  const b = hostWith(fakeMindmount(SERVE).bin, undefined, { fusermountBin: fm.bin });
+  await b.host.ensure(spec(), new AbortController().signal);
+  expect(statSync(path.join(hostMountPoint("ada", b.home), ".mindmount", "status")).isFile()).toBe(
+    true,
+  );
+  expect(fm.ran()).toBe(false);
 });
 
 test("a missing user_allow_other fails the start with the fuse.conf line", async () => {

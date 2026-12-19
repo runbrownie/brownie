@@ -565,6 +565,12 @@ test("the notes: imported by their path, copied in, or (read by the harness itse
   }
 });
 
+test("a Host agent's notes are at ~/.brownie/drive/<ref>/agents/<ref>/AGENTS.md", () => {
+  const path = "/home/u/.brownie/drive/lead/agents/lead/AGENTS.md";
+  const md = build({ ...input, notes: { path } }, { ...harness, notesBy: "import" as const });
+  expect(md.endsWith(`\n## Your notes\n\n@${path}\n`)).toBe(true);
+});
+
 test("the scheduling section teaches CronCreate only when the harness has crons", () => {
   const md = build(input, { ...harness, caps: { ...caps, crons: false } });
   expect(md).not.toContain("CronCreate");

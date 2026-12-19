@@ -54,7 +54,7 @@ export type WorkspaceContext = {
   agentFolder: string;
   /** This process's config folder (Claude: its `CLAUDE_CONFIG_DIR`; Codex: its `CODEX_HOME`), under `agentFolder`. */
   configFolder: string;
-  /** Where the runner mounts the drive (Docker `/home/agent/brownie`, Host `~/brownie/<ref>`). */
+  /** Where the runner mounts the drive (Docker `/home/agent/brownie`, Host `~/.brownie/drive/<ref>`). */
   driveRoot: string;
   /** The process's cwd on the runner. */
   cwd: string;
