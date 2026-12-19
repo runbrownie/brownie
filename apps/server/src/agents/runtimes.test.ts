@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { insertAgent } from "./testing/rows.ts";
@@ -7,7 +8,8 @@ import { sendAs } from "./testing/runtime-harness.ts";
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 const driver = new FakeDriver();
 beforeAll(async () => {
-  t = await makeTestApp({ harnesses: { claude: { driver } } });
+  // The Browser setting test removes a browser: Docker lists no containers.
+  t = await makeTestApp({ harnesses: { claude: { driver } }, docker: new FakeDockerClient() });
   await t.seedAgent();
 });
 afterAll(() => t.close());

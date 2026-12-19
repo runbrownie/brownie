@@ -22,7 +22,8 @@ const scenario = (s: FakeCodexScenario) =>
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
 beforeAll(async () => {
-  t = await makeTestApp({ env: { BROWNIE_CODEX_BIN: fake.bin } });
+  // The server's fetch is the global one, which the API-key test below stubs.
+  t = await makeTestApp({ env: { BROWNIE_CODEX_BIN: fake.bin }, fetch: (...a) => fetch(...a) });
   cookie = (await t.signUpUser({ handle: "or" })).cookie;
 });
 afterAll(async () => {

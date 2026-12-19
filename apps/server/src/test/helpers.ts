@@ -22,6 +22,7 @@ import {
   fakeMindmount,
   fakeMountState,
 } from "../runners/testing/fake-mindmount.ts";
+import type { DockerClient } from "../runtime/docker/client.ts";
 import type { TeamSettingsValues } from "../settings/team-settings.ts";
 import { hashToken } from "../users/invites.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
@@ -40,6 +41,64 @@ const versionOnlyClaude = () => {
 /** The boot probe's Docker: no daemon is consulted, so the image check is unknown and the fake `claude` decides. */
 const noImageInfo = { imageId: async () => undefined, imageLabel: async () => undefined };
 
+export const NO_NETWORK_IN_TESTS = "network not allowed in tests";
+export const NO_DOCKER_IN_TESTS = "Docker not allowed in tests: pass a fake DockerClient";
+
+/** A test app's `fetch` unless the test passes its own: every call rejects, so no test reaches Anthropic or OpenAI. */
+export const noNetworkFetch: typeof fetch = async () => {
+  throw new Error(NO_NETWORK_IN_TESTS);
+};
+
+/**
+ * Which `DockerClient` calls only read (true) and which would change the daemon (false). A read rejects as an
+ * unreachable daemon (`ENOENT`), so the app sees Docker as not available, the same as a machine with no daemon; a
+ * change rejects with a plain error. Both carry `NO_DOCKER_IN_TESTS`.
+ */
+const DOCKER_READS: Record<keyof DockerClient, boolean> = {
+  imageId: true,
+  imageLabel: true,
+  findContainer: true,
+  listByLabel: true,
+  listByVolume: true,
+  logsTail: true,
+  bridgeNetwork: true,
+  hostPort: true,
+  info: true,
+  inspectContainer: true,
+  volumeInspect: true,
+  listVolumesByLabel: true,
+  volumeSizes: true,
+  wait: true,
+  pull: false,
+  create: false,
+  start: false,
+  stop: false,
+  remove: false,
+  execRun: false,
+  execStream: false,
+  ensureNetwork: false,
+  networkConnect: false,
+  volumeCreate: false,
+  volumeRemove: false,
+  networkCreate: false,
+  networkRemove: false,
+  runToExit: false,
+};
+
+/** A test app's Docker unless the test passes its own: no call reaches a daemon, so no test starts a real container. */
+export function noDocker(): DockerClient {
+  return Object.fromEntries(
+    Object.entries(DOCKER_READS).map(([op, read]) => [
+      op,
+      async () => {
+        throw read
+          ? Object.assign(new Error(NO_DOCKER_IN_TESTS), { code: "ENOENT" })
+          : new Error(NO_DOCKER_IN_TESTS);
+      },
+    ]),
+  ) as unknown as DockerClient;
+}
+
 /** Each test app's database, so `signUp(app)` can mint an invite without changing its call sites. */
 const appDbs = new WeakMap<FastifyInstance, Db>();
 
@@ -47,7 +106,7 @@ export interface TestAppOptions {
   webRoot?: string;
   env?: Record<string, string>;
   harnesses?: AppDeps["harnesses"];
-  /** A fake Docker client for the whole app (images, containers); the real one when absent. */
+  /** A fake Docker client for the whole app (images, containers); `noDocker()` when absent, never the real one. */
   docker?: AppDeps["docker"];
   /** The scheduling clock and timer functions (S9); real ones when absent. */
   clock?: AppDeps["clock"];
@@ -68,7 +127,7 @@ export interface TestAppOptions {
   drive?: AppDeps["drive"];
   /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
   chatgptRefresh?: boolean;
-  /** The server's calls to Anthropic and OpenAI; the global `fetch` (which a test may stub) when absent. */
+  /** The server's calls to Anthropic and OpenAI; `noNetworkFetch` when absent, never the global `fetch`. */
   fetch?: AppDeps["fetch"];
 }
 
@@ -138,13 +197,13 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       hostHome: home,
       hostMountState: fakeMountState(mindmountBin),
       hostFusermountBin: fakeFusermount(mindmountBin),
-      ...(o.docker ? { docker: o.docker } : {}),
+      docker: o.docker ?? noDocker(),
       ...(o.signInSpawn ? { signInSpawn: o.signInSpawn } : {}),
       ...(o.codexReadAuth ? { codexReadAuth: o.codexReadAuth } : {}),
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
       chatgptRefresh: o.chatgptRefresh === true,
-      ...(o.fetch ? { fetch: o.fetch } : {}),
+      fetch: o.fetch ?? noNetworkFetch,
       // No test starts a throwaway container on the real daemon: the server's own harness calls use the host binary.
       harnessCallsOnHost: true,
     }).catch(async (e) => {
