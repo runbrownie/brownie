@@ -175,6 +175,9 @@ test("/team lists every live agent's current subject with history on; config fol
   const ended = await agent("t", { reportsTo: a.id, terminated: true });
   const archived = await agent("z", { archived: true });
 
+  // A start made the Claude folders (the owner's and the session's); no Codex folder exists.
+  await drive.write(`${claudeConfigFolder(a.ref)}/settings.json`, Buffer.from("{}"));
+  await drive.write(`${claudeConfigFolder(a.ref, session.ref)}/settings.json`, Buffer.from("{}"));
   await acl.syncAll();
 
   const team = drive.acl(TEAM) ?? [];
@@ -184,13 +187,11 @@ test("/team lists every live agent's current subject with history on; config fol
   for (const e of team)
     expect(e).toEqual({ principal: expect.stringMatching(/^user:.+\.g\d+$/), write: true });
   expect(drive.anchor(TEAM)).toBe("on");
-  for (const folder of [
-    claudeConfigFolder(a.ref),
-    codexHomeFolder(a.ref),
-    claudeConfigFolder(a.ref, session.ref),
-    codexHomeFolder(a.ref, session.ref),
-  ])
+  for (const folder of [claudeConfigFolder(a.ref), claudeConfigFolder(a.ref, session.ref)])
     expect(drive.anchor(folder)).toBe("off");
+  // The other harness's folder is not made empty for an agent that never uses it.
+  for (const folder of [codexHomeFolder(a.ref), codexHomeFolder(a.ref, session.ref)])
+    expect(await drive.stat(folder)).toBeUndefined();
   // A session works in its owner's folder: it has none of its own.
   expect(drive.acl(agentFolder(session.ref))).toBeUndefined();
   for (const root of ADMIN_ONLY_ROOTS) expect(drive.acl(root)).toEqual([]);

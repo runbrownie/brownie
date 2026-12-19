@@ -199,6 +199,9 @@ export class AclSync {
         claudeConfigFolder(row.ref, session),
         codexHomeFolder(row.ref, session),
       ]) {
+        // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
+        // `setAnchor` would create the other harness's folder as an empty one.
+        if (!(await drive.stat(folder))) continue;
         await drive.setAnchor(folder, "off");
         for (const file of await this.#generatedFiles(row.ref, folder))
           await drive.setAcl(file, generated);
