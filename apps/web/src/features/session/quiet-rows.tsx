@@ -100,7 +100,7 @@ export function NoticeRowView({
             {" · "}
             <Link
               to="/settings/credentials"
-              className="text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring"
+              className="whitespace-nowrap text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring"
             >
               Open Settings → Credentials
             </Link>
