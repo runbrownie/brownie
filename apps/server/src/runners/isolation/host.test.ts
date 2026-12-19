@@ -217,6 +217,10 @@ test("a Host start waits for the mount's status file", async () => {
     `mount ${mp} --server http://127.0.0.1:7070 --token-file ${tokenFile} --config `,
   );
   expect(argv).toContain(`--uid ${process.getuid?.()} --gid ${process.getgid?.()}`);
+  // mindmount's own default cache (/var/cache/mindmount) isn't the host user's to create: the cache is in its home.
+  const cache = path.join(home, ".cache", "brownie", "mindmount");
+  expect(argv).toContain(`--cache-dir ${cache}`);
+  expect(statSync(cache).isDirectory()).toBe(true);
   // A second ensure keeps the same mount process.
   const first = mm.pid();
   await host.ensure(spec(), new AbortController().signal);

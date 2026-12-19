@@ -185,6 +185,13 @@ export class HostIsolation implements RunnerIsolation {
     const configFile = path.join(runDir, `${w.ownerRef}.mount.toml`);
     await writeFile(configFile, mountConfigToml(), { mode: 0o600 });
     writeTokenFileSync(tokenFile, await this.tokenFor(w.ownerId, drive));
+    // mindmount's default cache, /var/cache/mindmount, is root's to create: the host user's own cache holds it.
+    const cacheDir = path.join(
+      env.XDG_CACHE_HOME || path.join(this.d.home ?? os.homedir(), ".cache"),
+      "brownie",
+      "mindmount",
+    );
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 });
 
     const args = [
       "mount",
@@ -195,6 +202,8 @@ export class HostIsolation implements RunnerIsolation {
       tokenFile,
       "--config",
       configFile,
+      "--cache-dir",
+      cacheDir,
       "--uid",
       String(process.getuid?.() ?? 0),
       "--gid",
