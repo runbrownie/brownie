@@ -408,8 +408,8 @@ export class EventStore {
     return Boolean(r);
   }
   /**
-   * S7 §10.3 step 2: which of `ids` (agents with a container still listed) are terminated. Bounded by the listed
-   * containers, so the sweep never reads every terminated agent.
+   * S7 §10.3 step 2: which of `ids` (agents with a workload still listed: a container, or what a removal left) are
+   * terminated. Bounded by the listed workloads, so the sweep never reads every terminated agent.
    */
   async terminatedAmong(ids: string[]): Promise<AgentRecord[]> {
     if (!ids.length) return [];

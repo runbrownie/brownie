@@ -2816,10 +2816,11 @@ export class AgentRuntime {
    * S7 §8 step 5 and §10.3 step 2, as a job: the sweep's pass over a terminated agent. First a missing `terminated`
    * event is appended (a crash after the commit). A stop still under way (a live process, a start, a `stop()`) is never
    * stuck: "still", nothing done. A process a failed stop left gets one more escalation (its exit cleans up). With no
-   * process, a `stop_failed` agent, a journal that names processes, or (Docker) a container still listed for it gets
-   * the cleanup again: the journal reap or the container removal; on success the slot goes back. "none": nothing was
+   * process, a `stop_failed` agent, a journal that names processes, or (Docker) a workload still listed for it gets
+   * the cleanup again: the journal reap or the workload removal; on success the slot goes back. "none": nothing was
    * left. `listedOn`: the runners whose listing this sweep shows a workload of this agent on (a container labelled
-   * for it), so it is removed there whatever runner the agent last ran on (the row may have changed since).
+   * for it, or the sidecar or volumes a failed removal left), so it is removed there whatever runner the agent last
+   * ran on (the row may have changed since).
    */
   sweepStuck(o: { listedOn?: Runner[] } = {}): Promise<"none" | "cleared" | "still"> {
     return this.run(async () => {

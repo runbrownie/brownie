@@ -21,8 +21,10 @@ export type RunnerReconcile = {
 
 /**
  * One runner's leftover workloads, at boot and whenever the runner turns `ready` (runners spec §10.3). The runner's
- * own `list()` names this server's workloads (Docker: the containers labelled with an agent id this database knows, so
- * another server's are never listed; a workload of an owner this database has no agent for is left alone here too).
+ * own `list()` names this server's workloads (Docker: the agent containers, and the owners a removal left a sidecar or
+ * volumes of, by this server's label and of an agent this database knows, so another server's are never listed; a
+ * workload of an owner this database has no agent for is left alone here too). A removal that failed part-way is
+ * listed again, so the next reconcile removes the rest.
  *
  * - A workload of a terminated agent, or of an agent recorded on a different runner (it moved away and the old
  *   workload outlived the move), is force-removed, running or stopped. A moved agent's old workload must never keep
