@@ -1,6 +1,7 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -16,13 +17,13 @@ import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { LABEL_SPEC_HASH } from "../runners/isolation/docker/container-spec.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserRunDir } from "../workspace/paths.ts";
 import {
   type BrowserHolds,
   BrowserManager,
   BrowserStartError,
   type BrowserState,
 } from "./manager.ts";
+import { browserRunDir } from "./run-dir.ts";
 import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
 import { folderStorage, profileOf } from "./testing/storage.ts";
@@ -32,7 +33,7 @@ const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 const NAME = browserContainerName(REF);
 
-let home: string;
+let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let cdp: FakeCdpBrowser;
@@ -53,13 +54,14 @@ const holds: BrowserHolds = {
   requestOpen: (id) => held.request.has(id),
 };
 
-const runDir = () => browserRunDir(home, REF);
+const runDir = () => browserRunDir(runRoot, REF);
 const tokenFile = () => path.join(runDir(), "token");
 
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds,
@@ -84,8 +86,8 @@ const exitOnBrowserClose = (b: FakeCdpBrowser) =>
 const count = (op: string) => docker.ops().filter((o) => o === op).length;
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-home-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-work-")));
+  runRoot = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-run-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
   cdp = await createFakeCdpBrowser();
@@ -125,7 +127,7 @@ afterEach(async () => {
   vi.useRealTimers();
   await cdp.close();
   for (const b of extraCdps) await b.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(runRoot, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
@@ -933,6 +935,21 @@ describe("the proxy (spec §10)", () => {
     };
     secretValues = new Map([["proxy-pw", PW]]);
     problems = [];
+  });
+
+  test("a start keeps its token and proxy.conf in the server's run folder (0700), and a remove deletes them", async () => {
+    const m = proxied();
+    await m.ensureAwake(AGENT, "agent");
+
+    const mount = containerOf()?.opts.HostConfig?.Mounts?.find((x) => x.Target === "/run/browser");
+    expect(mount?.Source).toBe(path.join(runRoot, REF));
+    expect(readdirSync(runDir()).sort()).toEqual(["proxy.conf", "token"]);
+    expect(statSync(runDir()).mode & 0o777).toBe(0o700);
+    // Nothing of it lands in the agent's folder: only its downloads folder is there.
+    expect(readdirSync(workdir)).toEqual(["downloads"]);
+
+    await m.remove(AGENT, "ended");
+    expect(existsSync(runDir())).toBe(false);
   });
 
   test("proxy.conf is 0600 and the password appears in no log line and in no container env or Cmd", async () => {

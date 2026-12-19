@@ -29,7 +29,7 @@ const endpoint = (): BrowserEndpoint => ({
 });
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-home-")));
+  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-work-")));
   cdp = await createFakeCdpBrowser();
   logCalls = [];
@@ -648,7 +648,8 @@ describe("BrowserManager with the controller", () => {
     };
     const m = new BrowserManager({
       docker,
-      config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+      runRoot: home,
+      config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
       uid: 1000,
       gid: 1000,
       holds: { agentAwake: () => true, takenOver: () => false, requestOpen: () => false },

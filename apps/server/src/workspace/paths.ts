@@ -21,9 +21,6 @@ export const codexHomeOf = (workdir: string, ref: string, owner: boolean) =>
 export const agentStateDir = (brownieHome: string, ref: string) =>
   path.join(brownieHome, "state", "agents", ref);
 
-/** The browser's token and proxy.conf, mounted read-only into its container. */
-export const browserRunDir = (brownieHome: string, ref: string) =>
-  path.join(agentStateDir(brownieHome, ref), "browser-run");
 /** The inner Docker's data folder (`/var/lib/docker`) of a Docker inside agent. Under state, never in the workdir. */
 export const dockerDataDir = (brownieHome: string, ref: string) =>
   path.join(agentStateDir(brownieHome, ref), "docker");

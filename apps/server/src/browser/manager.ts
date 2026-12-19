@@ -13,7 +13,6 @@ import {
 import type { ContainerInfo, DockerClient } from "../runtime/docker/client.ts";
 import type { SessionClock } from "../viewports/sessions.ts";
 import { withTimeout } from "../with-timeout.ts";
-import { browserRunDir } from "../workspace/paths.ts";
 import { fetchJsonVersion } from "./cdp-client.ts";
 import { BrowserController } from "./controller.ts";
 import { readForwarderToken, writeForwarderToken } from "./forwarder-token.ts";
@@ -23,6 +22,7 @@ import {
   renderProxyConf,
   writeProxyConf,
 } from "./proxy-conf.ts";
+import { browserRunDir, browserRunRoot, removeRunDir } from "./run-dir.ts";
 import {
   BROWSER_NETWORK,
   BROWSER_PORT,
@@ -155,7 +155,9 @@ type Entry = {
 
 export type BrowserManagerDeps = {
   docker: DockerClient;
-  config: Pick<Config, "brownieHome" | "browserImage" | "teamTimezone">;
+  config: Pick<Config, "browserImage" | "teamTimezone">;
+  /** Where the run state lives; defaults to `browserRunRoot()` (a server runtime folder, 0700). */
+  runRoot?: string;
   uid: number;
   gid: number;
   holds: BrowserHolds;
@@ -350,7 +352,7 @@ export class BrowserManager {
       }
       this.dropController(e);
       e.containerId = undefined;
-      await this.dropProxyConf(agentId);
+      await this.dropRunState(agentId);
       // Again at the end: a drop that landed during the close never decides over it.
       e.epoch++;
       this.set(agentId, e, why === "setting_off" ? "off" : "sleeping");
@@ -368,11 +370,15 @@ export class BrowserManager {
     });
   }
 
-  /** A removed browser leaves no proxy password on disk (spec §10). Best effort: never fails the remove. */
-  private async dropProxyConf(agentId: string): Promise<void> {
+  private runDirOf(ref: string): string {
+    return browserRunDir(this.d.runRoot ?? browserRunRoot(), ref);
+  }
+
+  /** A removed browser leaves no token and no proxy password on disk (spec §10). Best effort: never fails the remove. */
+  private async dropRunState(agentId: string): Promise<void> {
     try {
       const agent = await this.d.agentOf(agentId);
-      if (agent) await removeProxyConf(browserRunDir(this.d.config.brownieHome, agent.ref));
+      if (agent) await removeRunDir(this.runDirOf(agent.ref));
     } catch (err) {
       this.d.log.warn(
         { agent: agentId, code: browserErrorCode(err) },
@@ -580,7 +586,7 @@ export class BrowserManager {
     await this.docker("network", docker.ensureNetwork(BROWSER_NETWORK, { iccOff: true }));
 
     const { storage } = agent;
-    const runDir = browserRunDir(config.brownieHome, agent.ref);
+    const runDir = this.runDirOf(agent.ref);
     const downloadsDir = downloadsDirOf(storage.files);
     // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).
     const labels = { [LABEL_SERVER]: storage.serverId, [LABEL_WORKLOAD_OF]: storage.ownerId };
@@ -781,7 +787,7 @@ export class BrowserManager {
     try {
       const agent = await this.d.agentOf(agentId);
       if (!agent) return undefined;
-      const token = await readForwarderToken(browserRunDir(this.d.config.brownieHome, agent.ref));
+      const token = await readForwarderToken(this.runDirOf(agent.ref));
       const port = await this.docker("inspect", this.d.docker.hostPort(containerId, BROWSER_PORT));
       if (!token || port === undefined) return undefined;
       const wsPath = await versionPath(port, token);

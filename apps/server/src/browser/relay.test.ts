@@ -39,7 +39,7 @@ let log: FastifyBaseLogger;
 const closers: (() => Promise<void>)[] = [];
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-home-")));
+  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-work-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
@@ -81,7 +81,8 @@ afterEach(async () => {
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot: home,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds: { agentAwake: () => false, takenOver: () => false, requestOpen: () => false },

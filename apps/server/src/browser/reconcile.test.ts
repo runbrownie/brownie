@@ -5,9 +5,9 @@ import path from "node:path";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserRunDir } from "../workspace/paths.ts";
 import { type BrowserHolds, BrowserManager } from "./manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
+import { browserRunDir } from "./run-dir.ts";
 import { browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
 import { folderStorage, profileOf } from "./testing/storage.ts";
@@ -24,7 +24,7 @@ type Agent = {
   cdp: FakeCdpBrowser;
 };
 
-let home: string;
+let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let agents: Map<string, Agent>;
@@ -41,7 +41,8 @@ const holds: BrowserHolds = {
 function manager() {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds,
@@ -83,7 +84,7 @@ async function seed(
     cdp,
   };
   agents.set(id, a);
-  const run = browserRunDir(home, ref);
+  const run = browserRunDir(runRoot, ref);
   mkdirSync(run, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
@@ -117,7 +118,7 @@ const opsOn = (op: string, a: Agent) =>
   docker.calls.filter((c) => c.op === op && c.args[0] === `c-${a.id}`).length;
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-home-")));
+  runRoot = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-work-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
@@ -144,7 +145,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   for (const a of agents.values()) await a.cdp.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(runRoot, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
@@ -317,7 +318,7 @@ describe("closeBrowsersForShutdown (spec §4.6)", () => {
     // Like the manager's tests: each start's host port is the agent's fake browser, which accepts the fresh token.
     docker.portFor = (c) => {
       const x = c.labels[LABEL_BROWSER_OF] === a.id ? a : b;
-      x.cdp.token = readFileSync(path.join(browserRunDir(home, x.ref), "token"), "utf8");
+      x.cdp.token = readFileSync(path.join(browserRunDir(runRoot, x.ref), "token"), "utf8");
       return x.cdp.port;
     };
     const start = (x: Agent) => m.ensureAwake(x.id, "takeover");

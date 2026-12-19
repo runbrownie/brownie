@@ -9,7 +9,7 @@ const base = {
     profile: "brownie-abc123-browser-ref1",
     files: { kind: "folder" as const, path: "/home/u/brownie/ref1" },
   },
-  runDir: "/home/u/brownie/state/agents/abc123/browser-run",
+  runDir: "/home/u/brownie/brownie-1000/browser-run/abc123",
   uid: 1000,
   gid: 1001,
   tz: "Europe/Berlin",
