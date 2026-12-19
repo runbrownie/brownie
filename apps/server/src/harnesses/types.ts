@@ -82,7 +82,12 @@ export type PreparedWorkspace = {
   configDir: string;
   /** The MCP servers the generated config left out for a secret reference (spec §5.5); the start posts them as a notice. */
   mcpLeftOut: { server: string; message: string }[];
+  /** A ChatGPT agent's account file's etag as this start read it (runners spec §10.3): a later failure is weighed by it. */
+  accountEtag?: string;
 };
+
+/** Why Codex couldn't refresh a ChatGPT sign-in, from its fixed words (`classifyCodexCredentialError`). */
+export type RefreshFailure = "expired" | "reused" | "revoked" | "other";
 
 /** The harness's own lines in the generated instructions: no builder session names a harness. */
 export type InstructionLines = {
@@ -127,8 +132,10 @@ export interface HarnessAdapter {
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).
    * Undefined: an ordinary error. `rejected`: the credential is marked rejected. `retryOnce`: the first such failure
    * restarts the agent silently (a sign-in whose tokens Codex refreshes); the second shows the message. `lostSignIn`:
-   * the ChatGPT sign-in of this account is lost (runners spec §10.3): the agent gets its notice and the account its
-   * Inbox item, and nothing retries it.
+   * the ChatGPT sign-in of this account is already marked lost (runners spec §10.3): the agent gets its notice and the
+   * account its Inbox item, and nothing retries it. `refreshFailed`: Codex says it couldn't refresh the sign-in; the
+   * runtime weighs that against the account file (`SignInLost.confirm`) before anything is marked. `unmatched`: an
+   * auth failure of a sign-in that isn't a lost one, logged under this name.
    */
   classifyCredentialError?(
     e: Extract<HarnessEvent, { type: "error" }>,
@@ -141,7 +148,16 @@ export interface HarnessAdapter {
         account?: { key: string } & SignInState;
       };
     },
-  ): { message: string; rejected: boolean; retryOnce?: boolean; lostSignIn?: string } | undefined;
+  ):
+    | {
+        message: string;
+        rejected: boolean;
+        retryOnce?: boolean;
+        lostSignIn?: string;
+        refreshFailed?: { account: string; reason: RefreshFailure };
+        unmatched?: "chatgpt.account_mismatch" | "chatgpt.auth_unmatched";
+      }
+    | undefined;
   verifyCredential(kind: string, value: string): Promise<VerifyResult>;
   driver: HarnessDriver;
   /** Writes the harness's files into the workspace (skills, settings, MCP) and names the env it needs. */

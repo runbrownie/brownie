@@ -40,14 +40,7 @@ export function refreshDue(auth: Buffer, now: Date): boolean {
 }
 
 /** What one account's refresh came to; nothing of it is shown to people unless the sign-in is lost. */
-export type RefreshOutcome =
-  | "fresh"
-  | "missing"
-  | "written"
-  | "raced"
-  | "unchanged"
-  | "lost"
-  | "failed";
+export type RefreshOutcome = "fresh" | "written" | "raced" | "unchanged" | "lost" | "failed";
 
 /**
  * The server's refresh of every ChatGPT sign-in (runners spec §10.3, CPO clarification 28, check 4). Codex saves a
@@ -136,10 +129,12 @@ export class ChatgptRefresh {
    * at once: the file is read again under the lock (another one may have just refreshed it), and run through Codex
    * only when still due. A refreshed copy is written back with `If-Match`: a 412 means someone wrote a newer file
    * meanwhile, which is kept, with no retry. Likewise a sign-in Codex reports lost is marked only when the file is
-   * still the one it ran on: a fresh sign-in written meanwhile stays good.
+   * still the one it ran on: a fresh sign-in written meanwhile stays good. An account file that is missing, won't parse
+   * or has no refresh token is lost the same way. `force`: run Codex even when the file isn't due (an agent's Codex
+   * said it couldn't refresh this file, `SignInLost.confirm`).
    */
-  async refresh(accountKey: string): Promise<RefreshOutcome> {
-    const outcome = await this.refreshLocked(accountKey);
+  async refresh(accountKey: string, o: { force?: boolean } = {}): Promise<RefreshOutcome> {
+    const outcome = await this.refreshLocked(accountKey, o.force === true);
     if (outcome === "lost")
       await this.d
         .onLost?.(accountKey)
@@ -149,19 +144,15 @@ export class ChatgptRefresh {
     return outcome;
   }
 
-  private async refreshLocked(accountKey: string): Promise<RefreshOutcome> {
+  private async refreshLocked(accountKey: string, force: boolean): Promise<RefreshOutcome> {
     const { drive, log } = this.d;
     return this.d.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
       const file = accountFile(accountKey);
       const cur = await drive.read(file);
-      if (!cur) return "missing";
-      if (!refreshDue(cur.body, this.d.now())) return "fresh";
-      const before = parseAuth(cur.body);
-      const r = await this.d.runner()(cur.body);
-      if (r.kind === "lost") {
-        // A fresh sign-in while Codex ran wrote a new file (and cleared the mark): it is never marked lost.
-        if ((await drive.stat(file))?.etag !== cur.etag) {
+      // A fresh sign-in written meanwhile (a new file, and the mark cleared) is never marked lost.
+      const markLost = async (msg: string, reason?: string): Promise<RefreshOutcome> => {
+        if ((await drive.stat(file))?.etag !== cur?.etag) {
           log.info({ account: accountKey }, "chatgpt.refresh_raced");
           return "raced";
         }
@@ -169,9 +160,15 @@ export class ChatgptRefresh {
           .update(schema.credentials)
           .set({ rejectedAt: this.d.now(), lastError: CHATGPT_SIGN_IN_LOST })
           .where(byAccount(accountKey));
-        log.warn({ account: accountKey }, "chatgpt.refresh_failed");
+        log.warn({ account: accountKey, ...(reason ? { reason } : {}) }, msg);
         return "lost";
-      }
+      };
+      if (!cur) return markLost("chatgpt.account_file_unusable", "missing");
+      const before = parseAuth(cur.body);
+      if (!before) return markLost("chatgpt.account_file_unusable", "unreadable");
+      if (!force && !refreshDue(cur.body, this.d.now())) return "fresh";
+      const r = await this.d.runner()(cur.body);
+      if (r.kind === "lost") return markLost("chatgpt.refresh_failed");
       if (r.kind === "failed") {
         log.warn({ account: accountKey, reason: r.reason }, "chatgpt.refresh_retry");
         return "failed";
@@ -181,11 +178,7 @@ export class ChatgptRefresh {
         log.warn({ account: accountKey, reason: "other_account" }, "chatgpt.refresh_retry");
         return "failed";
       }
-      if (
-        before &&
-        after.refreshToken === before.refreshToken &&
-        after.accessToken === before.accessToken
-      ) {
+      if (after.refreshToken === before.refreshToken && after.accessToken === before.accessToken) {
         log.warn({ account: accountKey, reason: "not_refreshed" }, "chatgpt.refresh_retry");
         return "unchanged";
       }

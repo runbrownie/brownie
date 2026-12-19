@@ -5,6 +5,7 @@ import { createFakeCodex, type FakeCodexLogEntry } from "@brownie/harness/testin
 import type { Actor } from "@brownie/shared";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { HOST_RUNNERS_OFF } from "../config.ts";
+import { renderRules } from "../harnesses/codex/rules.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { hostBwnDir } from "../runners/isolation/host-bin.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
@@ -119,11 +120,14 @@ describe("a local Codex agent", () => {
       if (was === undefined) delete process.env.HOME;
       else process.env.HOME = was;
     }
-    // The same settings as Docker's; the forbidden rules are rendered (here the default none).
+    // The same settings as Docker's; the forbidden rules are rendered (here only `codex logout`, always forbidden).
     const toml = await onDrive(a.ref, ".codex-home/config.toml");
     expect(toml).toContain('approval_policy = "never"');
     expect(toml).toContain('sandbox_mode = "danger-full-access"');
-    expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe("");
+    const bwn = path.join(hostBwnDir(sid6(await t.app.teamSettings.serverId())), "bwn");
+    expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(
+      renderRules(mirrorCodexPrefixes([["codex", "logout"]], bwn)),
+    );
     // The host user's home is never touched (no scrub).
     expect(readFileSync(path.join(hostHome, ".agents", "skills", "mine", "SKILL.md"), "utf8")).toBe(
       "mine",
@@ -154,8 +158,15 @@ describe("a local Codex agent", () => {
     const bwn = path.join(hostBwnDir(sid6(await t.app.teamSettings.serverId())), "bwn");
     const pat = (p: string[]) =>
       `prefix_rule(pattern=${JSON.stringify(p).replace(/,/g, ", ")}, decision="forbidden")\n`;
+    // `codex logout` is always forbidden, after the settings' own.
     expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(
-      mirrorCodexPrefixes([["git", "push", "--force"]], bwn)
+      mirrorCodexPrefixes(
+        [
+          ["git", "push", "--force"],
+          ["codex", "logout"],
+        ],
+        bwn,
+      )
         .map(pat)
         .join(""),
     );

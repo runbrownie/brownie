@@ -71,6 +71,8 @@ export type PreparedSpec = AgentRuntimeSpec & {
   credentialId: string;
   /** The credential's `generation` when its value was read: events from this process are void once a replace bumps it. */
   credentialGeneration: number;
+  /** A ChatGPT sign-in's account file's etag as this start read it (runners spec §10.3). */
+  accountEtag?: string;
   /** The config this start prepared; the runtime keeps it as `started` (spec §6.2). It holds env values: never log it. */
   effective: Effective;
   /** A passive notice for the runtime to queue before the launch (browser spec §4.5, §6.1); never fails the start. */
@@ -520,6 +522,7 @@ export function createPrepareStart(d: {
         workload,
         credentialId,
         credentialGeneration: cred.generation,
+        ...(prepared.accountEtag !== undefined ? { accountEtag: prepared.accountEtag } : {}),
         effective,
       };
     };

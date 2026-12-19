@@ -444,6 +444,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     carriers: async () => (accounts ? accounts() : []),
     // The clock is set further down; read when the item is written.
     now: () => clock(),
+    // Built further down; read when an agent reports a refresh failure.
+    refresh: () => chatgptRefresh,
+    log: app.log,
   });
   app.decorate("signInLost", signInLost);
   const vault = new Vault(config.secretKey);
@@ -639,6 +642,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
     log: app.log,
+    onSignInLost: (accountKey) => signInLost.raise(accountKey),
   });
   const prepareStart = createPrepareStart({
     db: deps.db,

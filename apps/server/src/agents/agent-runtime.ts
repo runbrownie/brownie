@@ -162,9 +162,10 @@ export interface RuntimeDeps {
   moveOnStart?: (agent: AgentRecord) => Promise<void>;
   /**
    * Runners spec §10.3: what the server knows of a ChatGPT sign-in when Codex fails on it, and the account's Inbox
-   * item once it is lost. Absent: a ChatGPT auth failure is classified from the stream alone, and no item is raised.
+   * item once it is lost; a refresh failure Codex reports is weighed against the account file (`confirm`). Absent: a
+   * ChatGPT auth failure is classified from the stream alone, nothing is marked lost, and no item is raised.
    */
-  signInLost?: Pick<SignInLost, "stateOf" | "raise">;
+  signInLost?: Pick<SignInLost, "stateOf" | "raise" | "confirm">;
   /** Per-launch agent tokens (spec §5.2): minted before each start, revoked when that process exits. */
   tokens: Pick<AgentTokens, "mint" | "revoke">;
   log: RuntimeLog;
@@ -676,6 +677,8 @@ export class AgentRuntime {
   private procCredentialId: string | undefined;
   /** That credential's generation when the process read its value: a replace since makes the process's rate-limit events stale. */
   private procCredentialGeneration: number | undefined;
+  /** A ChatGPT sign-in's account file's etag when the live process started: a later refresh failure is weighed by it. */
+  private procAccountEtag: string | undefined;
   /** A ChatGPT credential's auth failure already restarted this agent; reset by any successful turn (spec §8.3). */
   private authRestarted = false;
   private lastUsage: Extract<HarnessEvent, { type: "usage" }> | undefined;
@@ -4191,6 +4194,7 @@ export class AgentRuntime {
       workload: workloadSpec,
       credentialId,
       credentialGeneration,
+      accountEtag,
       effective,
       browserNotice,
       mcpNotice,
@@ -4332,6 +4336,7 @@ export class AgentRuntime {
     this.configChanges = [];
     this.otherRestartCause = false;
     this.procCredentialGeneration = credentialGeneration;
+    this.procAccountEtag = accountEtag;
     this.procCredentialId = credentialId; // what prepareStart launched on, not the row (a spawned agent's differs)
     this.procRunner = runner;
     this.sessionStarted = false;
@@ -5117,6 +5122,7 @@ export class AgentRuntime {
     e: Extract<HarnessEvent, { type: "error" }>,
   ): Promise<boolean> {
     if (this.procHarness === undefined || e.fix !== "credentials") return false;
+    const startEtag = this.procAccountEtag;
     const identity = this.procCredentialId
       ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
       : undefined;
@@ -5125,9 +5131,7 @@ export class AgentRuntime {
       identity?.kind === "chatgpt" && identity.accountKey && signIn
         ? {
             key: identity.accountKey,
-            ...(await signIn
-              .stateOf(identity.accountKey)
-              .catch(() => ({ marked: false, fileUnusable: false }))),
+            ...(await signIn.stateOf(identity.accountKey).catch(() => ({ marked: false }))),
           }
         : undefined;
     const credential = identity
@@ -5138,7 +5142,24 @@ export class AgentRuntime {
       ...(credential ? { credential } : {}),
     });
     if (!bad) return false;
-    if (bad.lostSignIn !== undefined && credential) {
+    if (bad.unmatched) this.d.log.info({ agent: this.agent.handle }, bad.unmatched);
+    // Runners spec §10.3: a refresh failure never marks a fresher sign-in lost. `confirm` ignores a report the account
+    // file has moved on from, and otherwise has the server refresh the account; only that refresh marks it lost (and
+    // raises the item). Anything short of lost restarts the agent once, which adopts the file from disk.
+    let lost = bad.lostSignIn !== undefined;
+    if (bad.refreshFailed && signIn) {
+      const { account: key, reason } = bad.refreshFailed;
+      this.d.log.info(
+        { agent: this.agent.handle, account: key, reason },
+        "chatgpt.refresh_reported",
+      );
+      const verdict = await signIn.confirm(key, startEtag).catch((err: unknown) => {
+        this.d.log.error({ err, agent: this.agent.handle }, "could not weigh the refresh failure");
+        return "good" as const;
+      });
+      lost = verdict === "lost";
+    }
+    if (lost && credential) {
       // Runners spec §10.3: no retry (the sign-in is gone). The agent errors, its quiet notice row links to Settings →
       // Credentials, and the account's one Inbox item counts it (`SignInLost` marks the credential lost).
       await this.setErrored(bad.message, "start");
@@ -5149,14 +5170,16 @@ export class AgentRuntime {
         text: `ChatGPT sign-in for ${credential.name} expired, sign in again`,
         level: "warning",
       });
-      await signIn
-        ?.raise(bad.lostSignIn)
-        .catch((err: unknown) =>
-          this.d.log.error(
-            { err, agent: this.agent.handle },
-            "could not raise the lost sign-in's Inbox item",
-          ),
-        );
+      // A sign-in already marked lost raises here; one the server's refresh just found lost was raised by it.
+      if (bad.lostSignIn !== undefined)
+        await signIn
+          ?.raise(bad.lostSignIn)
+          .catch((err: unknown) =>
+            this.d.log.error(
+              { err, agent: this.agent.handle },
+              "could not raise the lost sign-in's Inbox item",
+            ),
+          );
       this.stopFailing(proc);
       return true;
     }
@@ -5297,6 +5320,7 @@ export class AgentRuntime {
       this.proc = undefined;
       this.procCredentialId = undefined;
       this.procCredentialGeneration = undefined;
+      this.procAccountEtag = undefined;
       this.started = undefined;
       this.runningImage = undefined;
       this.procStartedAt = undefined;

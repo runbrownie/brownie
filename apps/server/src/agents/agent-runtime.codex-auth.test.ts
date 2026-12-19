@@ -33,7 +33,7 @@ const REPLY = "reply";
 async function runWith(
   kind: "chatgpt" | "api_key",
   scenarios: (string | FakeCodexScenario)[],
-  o: { signInLost?: RuntimeDeps["signInLost"] } = {},
+  o: { signInLost?: RuntimeDeps["signInLost"]; accountEtag?: string } = {},
 ) {
   const fakes: ReturnType<typeof createFakeCodex>[] = [];
   for (const scenario of scenarios) {
@@ -71,6 +71,7 @@ async function runWith(
       bin: fakes[0]?.bin ?? "",
       env: { PATH: process.env.PATH ?? "" },
       harness: { id: "codex", permissionMode: "bypass" },
+      ...(o.accountEtag ? { accountEtag: o.accountEtag } : {}),
     }),
   });
   await h.rt.settled();
@@ -182,7 +183,7 @@ test("an auth failure arriving while a stop is in flight neither overrides it no
   rt.afterExit = before.afterExit;
 });
 
-/** An auth failure whose message says the refresh token was already used (OpenAI's `refresh_token_reused`). */
+/** Codex's permanent refresh failure for a refresh token already used (Codex 0.172.0, verbatim). */
 const REUSED: FakeCodexScenario = {
   onTurn: [
     { emit: { fixture: "synthetic/auth-failure", lines: [1, 4] } },
@@ -193,7 +194,7 @@ const REUSED: FakeCodexScenario = {
           error: {
             message:
               "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
-            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+            codexErrorInfo: "unauthorized",
             additionalDetails: null,
           },
           willRetry: false,
@@ -206,22 +207,40 @@ const REUSED: FakeCodexScenario = {
   ],
 };
 
-test("a lost ChatGPT sign-in errors the agent at once, with its notice row and the account's Inbox item", async () => {
+/** A `SignInLost` whose `confirm` answers `verdict`, recording what it was asked and what it raised. */
+function fakeSignInLost(verdict: "stale" | "good" | "lost") {
+  const confirmed: [string, string | undefined][] = [];
   const raised: string[] = [];
-  const signInLost = {
-    stateOf: async () => ({ marked: false, fileUnusable: false }),
-    raise: async (account: string) => void raised.push(account),
+  return {
+    confirmed,
+    raised,
+    signInLost: {
+      stateOf: async () => ({ marked: false }),
+      raise: async (account: string) => void raised.push(account),
+      // A server refresh that finds the sign-in lost raises the item itself (`ChatgptRefresh.onLost`).
+      confirm: async (account: string, etag: string | undefined) => {
+        confirmed.push([account, etag]);
+        if (verdict === "lost") raised.push(account);
+        return verdict;
+      },
+    },
   };
-  await runWith("chatgpt", [REUSED, REPLY], { signInLost });
+}
+
+test("a refresh failure the server's refresh confirms errors the agent at once, with its notice row and the account's Inbox item", async () => {
+  const f = fakeSignInLost("lost");
+  await runWith("chatgpt", [REUSED, REPLY], { signInLost: f.signInLost, accountEtag: "etag-1" });
   await vi.waitFor(async () => expect((await agentRow())?.status).toBe("errored"), {
     timeout: 20_000,
   });
   expect((await agentRow())?.last_error).toBe(
     "Codex credential team-chatgpt needs you to sign in again.",
   );
+  // Weighed by the etag the process started with.
+  expect(f.confirmed).toEqual([[`acct-${h.agentId}`, "etag-1"]]);
   // No silent restart: the sign-in is gone.
   expect(starts).toBe(1);
-  await vi.waitFor(() => expect(raised).toEqual([`acct-${h.agentId}`]));
+  await vi.waitFor(() => expect(f.raised).toEqual([`acct-${h.agentId}`]));
   const notices = await h.t
     .sql`select payload from session_events where agent_id = ${h.agentId} and type = 'notice'`;
   expect(notices.map((r) => r.payload)).toEqual([
@@ -232,3 +251,20 @@ test("a lost ChatGPT sign-in errors the agent at once, with its notice row and t
     }),
   ]);
 });
+
+test.each(["stale", "good"] as const)(
+  "a refresh failure the server finds %s restarts the agent once and marks nothing",
+  async (verdict) => {
+    const f = fakeSignInLost(verdict);
+    await runWith("chatgpt", [REUSED, REPLY], { signInLost: f.signInLost, accountEtag: "etag-1" });
+    await vi.waitFor(async () => expect(await turnEnds()).toBe(1), { timeout: 20_000 });
+    expect(f.confirmed).toEqual([[`acct-${h.agentId}`, "etag-1"]]);
+    expect(starts).toBe(2);
+    expect(await started()).toEqual(["message", "auth_retry"]);
+    expect(f.raised).toEqual([]);
+    expect((await credRow())?.rejected_at).toBeNull();
+    const notices = await h.t
+      .sql`select 1 from session_events where agent_id = ${h.agentId} and type = 'notice'`;
+    expect(notices).toEqual([]);
+  },
+);

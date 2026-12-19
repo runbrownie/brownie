@@ -7,7 +7,7 @@ import {
 import { CODEX } from "@brownie/shared";
 import { codexHomeOf } from "../../drive/layout.ts";
 import { CODEX_LOGOUT_NOTE } from "../../workspace/instructions.ts";
-import type { HarnessAdapter } from "../types.ts";
+import type { HarnessAdapter, RefreshFailure } from "../types.ts";
 import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
 import { type CodexModelSource, codexModelLister } from "./models.ts";
@@ -32,16 +32,35 @@ export const codexSpendLimitMessage = (handle: string) =>
   `OpenAI spend limit reached for this key. Raise it on platform.openai.com, then restart @${handle}.`;
 export const CODEX_KEY_REJECTED = "OpenAI rejected this key.";
 
-/** Codex's words for a refresh token another process already used (OpenAI's `refresh_token_reused`). */
-const REFRESH_TOKEN_REUSED = /refresh_token_reused|refresh token was already used/i;
+/**
+ * Codex 0.172.0's fixed words for a permanent refresh failure (`login/src/auth/manager.rs`): an `unauthorized` error
+ * whose message starts with this. The reason is told by the phrase after it.
+ */
+const REFRESH_FAILED = "Your access token could not be refreshed";
+const REFRESH_REASONS: [string, RefreshFailure][] = [
+  ["has expired", "expired"],
+  ["was already used", "reused"],
+  ["was revoked", "revoked"],
+];
+/** The one refresh failure that isn't a lost sign-in: the file now holds another account, or none. */
+const ACCOUNT_MISMATCH = "you have since logged out or signed in to another account";
+
+/** Why Codex couldn't refresh, from its message; `mismatch` for another account; undefined for any other words. */
+function refreshFailureOf(message: string): RefreshFailure | "mismatch" | undefined {
+  if (!message.startsWith(REFRESH_FAILED)) return undefined;
+  if (message.includes(ACCOUNT_MISMATCH)) return "mismatch";
+  return REFRESH_REASONS.find(([phrase]) => message.includes(phrase))?.[1] ?? "other";
+}
 
 /**
  * Spec §8.3, API key: a spend limit or an `auth` error (a 401 after retries) with `fix: "credentials"` errors the agent.
  * A rate limit isn't here: the mapper turns it into `rate_limited`, which pauses the credential. The message is the
  * adapter's own copy, never Codex's text (which could echo a key).
  *
- * Runners spec §10.3, a ChatGPT sign-in: the 401 is a lost sign-in (`lostSignIn`, no retry) when Codex says its refresh
- * token was reused, when the account file is empty or won't parse, or when the server's refresh already marked it lost.
+ * Runners spec §10.3, a ChatGPT sign-in: the 401 is a lost sign-in (`lostSignIn`, no retry) when the server already
+ * marked it lost. When Codex says it couldn't refresh the sign-in (`refreshFailed`), the runtime weighs that against the
+ * account file before anything is marked, and restarts the agent once if it isn't lost. Any other 401 restarts once and
+ * is logged as unmatched (`unmatched`).
  */
 export const classifyCodexCredentialError: NonNullable<
   HarnessAdapter["classifyCredentialError"]
@@ -55,14 +74,13 @@ export const classifyCodexCredentialError: NonNullable<
     if (who.credential?.kind === "chatgpt") {
       const message = `Codex credential ${who.credential.name} needs you to sign in again.`;
       const account = who.credential.account;
-      if (
-        account &&
-        (account.marked ||
-          account.fileUnusable ||
-          REFRESH_TOKEN_REUSED.test(`${e.message}\n${e.detail ?? ""}`))
-      )
-        return { message, rejected: true, lostSignIn: account.key };
-      return { message, rejected: true, retryOnce: true };
+      if (account?.marked) return { message, rejected: true, lostSignIn: account.key };
+      const reason = refreshFailureOf(e.message);
+      const retry = { message, rejected: true, retryOnce: true };
+      if (reason === "mismatch") return { ...retry, unmatched: "chatgpt.account_mismatch" };
+      if (reason)
+        return account ? { ...retry, refreshFailed: { account: account.key, reason } } : retry;
+      return { ...retry, unmatched: "chatgpt.auth_unmatched" };
     }
     return { message: CODEX_KEY_REJECTED, rejected: true };
   }

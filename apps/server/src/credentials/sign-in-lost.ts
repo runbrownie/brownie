@@ -5,9 +5,8 @@ import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { accountFile } from "../drive/layout.ts";
-import { parseAuth } from "../harnesses/codex/sign-in/refresh-run.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
-import { CHATGPT_SIGN_IN_LOST } from "./chatgpt-refresh.ts";
+import { CHATGPT_SIGN_IN_LOST, type ChatgptRefresh } from "./chatgpt-refresh.ts";
 
 const { credentials, messages } = schema;
 
@@ -19,9 +18,14 @@ const body = (n: number) =>
 export type SignInState = {
   /** The server's refresh (or an earlier agent) marked the sign-in lost. */
   marked: boolean;
-  /** The account file is empty, or isn't an `auth.json` Codex can read. */
-  fileUnusable: boolean;
 };
+
+/**
+ * What an agent's report that Codex couldn't refresh its sign-in comes to (`confirm`): `stale`, the account file has
+ * changed since the process started (someone refreshed it, and the agent adopts it from disk); `good`, the server's own
+ * refresh of the file didn't find it lost; `lost`, it did, and the sign-in is marked lost and its Inbox item raised.
+ */
+export type RefreshVerdict = "stale" | "good" | "lost";
 
 /**
  * A lost ChatGPT sign-in (runners spec §10.3, designer A7, CPO clarification 11): one Inbox item per account, kind
@@ -33,27 +37,43 @@ export class SignInLost {
   constructor(
     private readonly d: {
       db: Db;
-      /** The drive with the admin token: the account file is read to tell an emptied or broken one. */
-      drive: Pick<DriveClient, "read">;
+      /** The drive with the admin token: the account file's etag tells a stale report. */
+      drive: Pick<DriveClient, "stat">;
       inbox: Pick<InboxStore, "createHumanMessage" | "changed">;
       /** Who is on each account (`accountCarriers`). */
       carriers: () => Promise<AccountCarrier[]>;
       now: () => Date;
+      /** The server's refresh (built later, so read when asked); its `onLost` raises this item. */
+      refresh: () => Pick<ChatgptRefresh, "refresh"> | undefined;
+      log: { info(o: object, msg: string): void };
     },
   ) {}
 
-  /** Whether the account's sign-in is already marked lost, and whether its file is still one Codex can read. */
+  /** Whether the account's sign-in is already marked lost. */
   async stateOf(accountKey: string): Promise<SignInState> {
     const [row] = await this.d.db
       .select({ rejectedAt: credentials.rejectedAt, lastError: credentials.lastError })
       .from(credentials)
       .where(byAccount(accountKey));
-    const file = await this.d.drive.read(accountFile(accountKey)).catch(() => undefined);
-    return {
-      marked: Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST,
-      // A missing file is a link problem the start repairs, not a lost sign-in.
-      fileUnusable: file !== undefined && (file.body.length === 0 || !parseAuth(file.body)),
-    };
+    return { marked: Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST };
+  }
+
+  /**
+   * An agent's Codex said it couldn't refresh the account's sign-in (runners spec §10.3, check 4). A report never marks
+   * a fresher sign-in lost: when the account file's etag differs from the one the process started with (`startEtag`),
+   * someone refreshed it since, and the report is only logged (`chatgpt.stale_failure`). Otherwise the server refreshes
+   * the account now, under its lock (`ChatgptRefresh.refresh`, forced), and the sign-in is lost only when that refresh
+   * finds it lost; that refresh marks it and raises the item.
+   */
+  async confirm(accountKey: string, startEtag: string | undefined): Promise<RefreshVerdict> {
+    const now = await this.d.drive.stat(accountFile(accountKey));
+    if (startEtag !== undefined && now !== undefined && now.etag !== startEtag) {
+      this.d.log.info({ account: accountKey }, "chatgpt.stale_failure");
+      return "stale";
+    }
+    const refresh = this.d.refresh();
+    if (!refresh) return "good";
+    return (await refresh.refresh(accountKey, { force: true })) === "lost" ? "lost" : "good";
   }
 
   /**
