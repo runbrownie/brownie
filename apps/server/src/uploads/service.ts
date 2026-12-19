@@ -3,7 +3,6 @@ import { type Db, schema, type UploadRow } from "@brownie/db";
 import type { MessageAttachment } from "@brownie/shared";
 import { and, count, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { RuntimeLog } from "../agents/agent-runtime.ts";
-import type { AgentConfigStore } from "../agents/config-store.ts";
 import { ownerRef } from "../agents/workspace-owner.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { onRunner } from "../drive/folders.ts";
@@ -69,8 +68,11 @@ export interface UploadServiceDeps {
   /** The workspace lock: a terminated agent's workspace is deleted under it. */
   lock: KeyedMutex;
   log: RuntimeLog;
-  /** The agents' config folders: an agent.yaml names the runner its upload paths are shown on. */
-  configs: Pick<AgentConfigStore, "parsed">;
+  /**
+   * The runner the agent's workspace runs on, as the session code reads it (`cwdOf`): the running process's, else its
+   * agent.yaml's; undefined while that doesn't parse.
+   */
+  runnerOf: (agentId: string) => Promise<string | undefined>;
   /** The live runners: where the drive is mounted on an agent's runner. */
   runners: Pick<RunnerRegistry, "get">;
   now?: () => Date;
@@ -103,16 +105,16 @@ export class UploadService {
   }
 
   /**
-   * The uploads' paths as the agent's runner shows them (`<driveRoot>/agents/<ref>/uploads/<stored>`), from the runner
-   * its agent.yaml names; or why they can't be shown (that runner doesn't exist).
+   * The uploads' paths as the agent's runner shows them (`<driveRoot>/agents/<ref>/uploads/<stored>`), on the runner
+   * its workspace runs on now (a running process keeps the runner it started on); or why they can't be shown.
    */
   async attachedPaths(agentId: string, rows: UploadRow[]): Promise<string[] | { refused: string }> {
     const ref = await this.ref(agentId);
-    const parsed = await this.d.configs.parsed(ref);
-    if ("issues" in parsed)
+    const name = await this.d.runnerOf(agentId);
+    if (name === undefined)
       return { refused: "This agent's config has errors; fix it before sending files." };
-    const runner = this.d.runners.get(parsed.yaml.runner);
-    if (!runner) return { refused: UNKNOWN_RUNNER(parsed.yaml.runner) };
+    const runner = this.d.runners.get(name);
+    if (!runner) return { refused: UNKNOWN_RUNNER(name) };
     const { driveRoot } = runner.isolation.paths(ref);
     return rows.map((r) => onRunner(driveRoot, r.storedPath));
   }

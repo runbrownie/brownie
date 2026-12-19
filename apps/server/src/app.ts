@@ -1144,7 +1144,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     drive,
     lock,
     log: app.log,
-    configs: configStore,
+    // As `cwdOf`: the running process's runner, else agent.yaml's.
+    runnerOf: async (id) => {
+      const a = await store.agentByIdSystem(id);
+      return a ? resolver.runnerOf(a, runtimes.startedOf(workspaceOwner(a))) : undefined;
+    },
     runners,
     now: clock,
   });

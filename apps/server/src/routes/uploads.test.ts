@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { schema } from "@brownie/db";
+import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
@@ -540,4 +541,29 @@ test("an attached line names the upload's path as the agent's runner sees it", a
   expect(sent.statusCode).toBe(202);
   const [msg] = await t.sql`select body from messages where id = ${sent.json().results[0].item.id}`;
   expect(msg?.body).toBe(`look\n\n[attached: ${shown}]`);
+});
+
+test("a running agent's attached line names the path on the runner it runs on, not the one agent.yaml names now", async () => {
+  const a = (await upload("dev", Buffer.from("moved\n"), "moved.txt")).json();
+  const [row] = await t.db.select().from(schema.uploads).where(eq(schema.uploads.id, a.uploadId));
+  const [agent] = await agentRecords(t.db, SYSTEM, eq(schema.principals.handle, "dev"));
+  if (!row || !agent) throw new Error("seed");
+  const effective = await t.app.resolver.effective(agent);
+  const named = effective.config.runner;
+  const running = named === THIS_MACHINE_HOST ? THIS_MACHINE_DOCKER : THIS_MACHINE_HOST;
+  const runner = t.app.runners.get(running);
+  if (!runner) throw new Error("seed");
+  const started = { ...effective, config: { ...effective.config, runner: running } };
+  const startedOf = vi
+    .spyOn(t.app.runtimes, "startedOf")
+    .mockImplementation((id) => (id === agent.id ? started : undefined));
+  try {
+    const { driveRoot } = runner.isolation.paths(ref("dev"));
+    expect(driveRoot).not.toBe(t.app.runners.get(named)?.isolation.paths(ref("dev")).driveRoot);
+    expect(await t.app.uploads.attachedPaths(agent.id, [row])).toEqual([
+      `${driveRoot}/agents/${ref("dev")}/uploads/${row.storedPath.split("/").pop()}`,
+    ]);
+  } finally {
+    startedOf.mockRestore();
+  }
 });
