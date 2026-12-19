@@ -1,6 +1,9 @@
 import { mkdir, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { ProfileConfig } from "@brownie/shared";
+import type { DriveClient } from "../drive/client.ts";
+import { DriveFs } from "../drive/drive-fs.ts";
+import { agentFolder, claudeConfigFolder, codexHomeFolder } from "../drive/layout.ts";
 import { FieldError } from "../errors.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
@@ -8,14 +11,7 @@ import { profileTargets, writeTargets } from "./files.ts";
 import type { ManagerRef } from "./instructions.ts";
 import { linkProjects, resolveSkills } from "./links.ts";
 import type { KeyedMutex } from "./lock.ts";
-import {
-  agentDir,
-  agentStateDir,
-  agentWorkdir,
-  claudeConfigDirOf,
-  codexHomeOf,
-  workspaceKeysDir,
-} from "./paths.ts";
+import { agentDir, agentStateDir, agentWorkdir, workspaceKeysDir } from "./paths.ts";
 import { SafeFs } from "./safe-fs.ts";
 
 /** What `seedWorkspace` checks at a create: the agent as its start will see it, and the profile's config. */
@@ -40,6 +36,8 @@ export class Workspace {
   constructor(
     private readonly d: {
       brownieHome: string;
+      /** The drive, with the admin token: a session's files are in its owner's drive folder. */
+      drive: DriveClient;
       /** Every listed skill resolves through the Library (spec §6.4). */
       library: Pick<LibraryIndex, "resolveSkill">;
       lock: KeyedMutex;
@@ -110,18 +108,18 @@ export class Workspace {
   }
 
   /**
-   * B3 §8.5: a deleted session's own files in its owner's workspace, each by its absolute path through `SafeFs`: its
-   * per-process dirs (Claude's holds its snapshot, Codex's its copied rollout; a link inside, such as the shared memory
-   * link, is removed, never followed) and its key file. Nothing else of the workspace. Callers hold `lock.run(ownerRef)`.
+   * B3 §8.5: a deleted session's own files: its config folders in its owner's drive folder, through a `DriveFs`
+   * (Claude's holds its snapshot, Codex's its copied rollout; a link inside, such as the shared memory link, is removed
+   * as a link, never followed), and its key file. Nothing else of the workspace. Callers hold `lock.run(ownerRef)`.
    */
   async removeSessionFiles(ownerRef: string, sessionRef: string): Promise<void> {
-    const workdir = this.workdir(ownerRef);
-    const safe = new SafeFs(workdir);
-    for (const dir of [
-      claudeConfigDirOf(workdir, sessionRef, false),
-      codexHomeOf(workdir, sessionRef, false),
+    const root = agentFolder(ownerRef);
+    const fs = new DriveFs(this.d.drive, root);
+    for (const folder of [
+      claudeConfigFolder(ownerRef, sessionRef),
+      codexHomeFolder(ownerRef, sessionRef),
     ])
-      await safe.remove(path.relative(workdir, dir));
+      await fs.removeTree(path.posix.relative(root, folder));
     await new SafeFs(workspaceKeysDir(this.d.brownieHome, ownerRef)).remove(`${sessionRef}.json`);
   }
 }

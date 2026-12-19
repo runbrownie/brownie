@@ -71,6 +71,16 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.read(`${root}/deep/er/to.txt`))?.body.toString()).toBe("m");
     });
 
+    test("move of a folder carries everything under it", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/a/x.jsonl`, Buffer.from("x"));
+      await drive.write(`${root}/a/sub/y.jsonl`, Buffer.from("y"));
+      await drive.move(`${root}/a`, `${root}/b/a`);
+      expect(await drive.stat(`${root}/a`)).toBeUndefined();
+      expect((await drive.read(`${root}/b/a/x.jsonl`))?.body.toString()).toBe("x");
+      expect((await drive.read(`${root}/b/a/sub/y.jsonl`))?.body.toString()).toBe("y");
+    });
+
     test("copy of one file leaves the source", async () => {
       const { drive, root } = fresh();
       await drive.write(`${root}/a`, Buffer.from("c"));

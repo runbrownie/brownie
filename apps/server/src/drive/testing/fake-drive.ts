@@ -161,14 +161,41 @@ export function createFakeDrive(): DriveClient & {
       put(to, Buffer.from(f.body));
     },
     async move(from, to) {
-      const f = files.get(from);
-      if (!f) throw notFound();
       checkName(to);
-      files.delete(from);
-      record(from, null);
-      files.set(to, f);
+      const f = files.get(from);
+      if (f) {
+        files.delete(from);
+        record(from, null);
+        files.set(to, f);
+        mkdirs(to);
+        record(to, f.body);
+        return;
+      }
+      const e = entry(from);
+      if (!e) throw notFound();
+      // A link or a folder: the folder with everything under it, its anchors and ACLs included.
+      const moved = (k: string) => `${to}${k.slice(from.length)}`;
+      const inside = (k: string) => k === from || under(k, from);
+      for (const [k, v] of [...files]) {
+        if (!inside(k)) continue;
+        files.delete(k);
+        record(k, null);
+        files.set(moved(k), v);
+        record(moved(k), v.body);
+      }
+      for (const m of [links, acls, anchors] as Map<string, unknown>[])
+        for (const [k, v] of [...m])
+          if (inside(k)) {
+            m.delete(k);
+            m.set(moved(k), v);
+          }
+      for (const k of [...dirs])
+        if (inside(k)) {
+          dirs.delete(k);
+          dirs.add(moved(k));
+        }
+      if (e.kind === "dir") dirs.add(to);
       mkdirs(to);
-      record(to, f.body);
     },
     async remove(p) {
       if (files.delete(p)) record(p, null);
@@ -182,6 +209,9 @@ export function createFakeDrive(): DriveClient & {
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
       for (const k of [...dirs]) if (k === p || under(k, p)) dirs.delete(k);
+      // The folder's own anchors and ACLs go with it.
+      for (const m of [acls, anchors] as Map<string, unknown>[])
+        for (const k of [...m.keys()]) if (k === p || under(k, p)) m.delete(k);
     },
     async link(p, target) {
       checkName(p);

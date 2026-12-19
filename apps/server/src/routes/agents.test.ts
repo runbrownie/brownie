@@ -16,7 +16,13 @@ import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { claudeProjectDir, claudeSession, completeTurn, writeFile } from "../sessions/testing.ts";
+import {
+  claudeProjectDir,
+  claudeSession,
+  completeTurn,
+  driveConfigOf,
+  putDriveFile,
+} from "../sessions/testing.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { principalSql, seedTestUser, UNKNOWN_REF } from "../test/principals.ts";
@@ -133,9 +139,12 @@ describe("POST /api/agents/:ref/sessions and GET /api/agents/:ref/session-info",
       cookie,
       sessionId: "sess-lead",
     });
-    const workdir = t.seededWorkdir("lead-b");
-    writeFile(
-      path.join(claudeProjectDir(path.join(workdir, ".claude-config"), workdir), "sess-lead.jsonl"),
+    await putDriveFile(
+      t.drive,
+      path.join(
+        claudeProjectDir(driveConfigOf(leadRef), t.seededWorkdir("lead-b")),
+        "sess-lead.jsonl",
+      ),
       claudeSession("a-1"),
     );
   });

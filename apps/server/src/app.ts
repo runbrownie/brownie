@@ -92,7 +92,7 @@ import { Router } from "./messaging/router.ts";
 import { agentActor } from "./principals/agent-actor.ts";
 import { managerChain } from "./principals/manager-chain.ts";
 import { type PublishPrincipal, publishPrincipal } from "./principals/principal-events.ts";
-import { agentRecords, principalById } from "./principals/principal-store.ts";
+import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
 import { ProjectService } from "./projects/project-service.ts";
@@ -554,7 +554,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     parentOf: async (session) =>
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
-  const workspace = new Workspace({ brownieHome: config.brownieHome, library, lock });
+  const workspace = new Workspace({ brownieHome: config.brownieHome, drive, library, lock });
   // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
@@ -662,6 +662,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     },
     log: app.log,
   });
+  // Runners spec §7.7: a workspace's cwd on its runner keys Claude's transcript folders, which the session code reads
+  // and writes on the drive.
+  const cwdOf = async (owner: AgentRecord): Promise<string | undefined> => {
+    const name = await resolver.runnerOf(owner, runtimes.startedOf(owner.id));
+    return name ? runners.get(name)?.isolation.paths(owner.ref).cwd : undefined;
+  };
   const runtimes = new AgentRuntimes({
     store,
     handoffs,
@@ -689,7 +695,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           harnesses,
           resolver,
           runtimes,
-          brownieHome: config.brownieHome,
+          drive,
+          cwdOf,
           log: app.log,
         },
         main,
@@ -1035,7 +1042,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runtimes,
     router,
     actions: orgActions,
-    brownieHome: config.brownieHome,
+    drive,
+    cwdOf,
     log: app.log,
     publishPrincipal: publishPrincipalFrame,
     closing: () => runtimes.supervisor.closing(),

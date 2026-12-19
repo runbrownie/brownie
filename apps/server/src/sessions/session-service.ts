@@ -1,4 +1,3 @@
-import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import {
@@ -19,6 +18,9 @@ import type { EventStore, PendingRow } from "../agents/event-store.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
 import { ownerRef } from "../agents/workspace-owner.ts";
 import type { OrgActions } from "../chief-of-staff/org-actions.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { DriveFs } from "../drive/drive-fs.ts";
+import { agentFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { SessionStarter } from "../messaging/peer-body.ts";
@@ -33,8 +35,6 @@ import {
 import { resolveText } from "../principals/principal-text.ts";
 import { type Viewer, viewerOfAgent } from "../principals/viewer.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { agentWorkdir } from "../workspace/paths.ts";
-import { SafeFs } from "../workspace/safe-fs.ts";
 import { firstMessagesOf } from "./first-message.ts";
 import { claimSessionHandle, type SessionHandleFailure, sessionDisplayName } from "./handle.ts";
 
@@ -92,8 +92,43 @@ const refuse = (status: number, code: string, message: string, extra?: Record<st
   new ApiError(status, code, message, extra);
 const unavailable = (message: string) => refuse(409, "sessions_unavailable", message);
 
-/** `<from>`'s path relative to `root`, for `SafeFs` (which refuses one outside it). */
-const rel = (root: string, abs: string) => path.relative(root, abs);
+/**
+ * Where a workspace's sessions keep their files (runners spec §7.7): the owner's drive folder, read and written through
+ * a `DriveFs`, holds every process's config folder. Claude keys its transcripts by the workspace's cwd on its runner
+ * (`projects/<encoded cwd>`), which `cwdOf` gives for the workspace owner.
+ */
+export type SessionFiles = {
+  drive: DriveClient;
+  harnesses: HarnessRegistry;
+  /** The workspace's cwd on its runner (`RunnerIsolation.paths`); undefined when its runner isn't known. */
+  cwdOf(owner: AgentRecord): Promise<string | undefined>;
+};
+
+/** One workspace's files on the drive: its `DriveFs`, a process's config folder in it, and Claude's project folder. */
+export type WorkspaceFiles = {
+  fs: DriveFs;
+  /** A process's config folder (Claude's config dir, Codex's home), relative to the owner's folder. */
+  configOf(ref: string, owner: boolean): string;
+  /** `projects/<encoded cwd>`: where Claude keeps a conversation of this workspace, in any of its config folders. */
+  project: string;
+};
+
+/** The files of the workspace `owner` owns, with `harness`'s config folders. Throws when its runner isn't known. */
+export async function workspaceFiles(
+  d: SessionFiles,
+  owner: AgentRecord,
+  harness: HarnessId,
+): Promise<WorkspaceFiles> {
+  const cwd = await d.cwdOf(owner);
+  if (cwd === undefined) throw new Error(`@${owner.handle}'s runner isn't known`);
+  const root = agentFolder(owner.ref);
+  const adapter = d.harnesses.get(harness);
+  return {
+    fs: new DriveFs(d.drive, root),
+    configOf: (ref, isOwner) => path.posix.relative(root, adapter.processDir(root, ref, isOwner)),
+    project: path.posix.join("projects", claudeProjectDirName(cwd)),
+  };
+}
 
 /**
  * `SessionService.start` (B2 §7.3): checks, the row, the snapshot of the source session at its last completed turn,
@@ -114,7 +149,9 @@ export class SessionService {
       runtimes: Pick<AgentRuntimes, "startedOf" | "load" | "byId">;
       router: Pick<Router, "persistPeerEvents" | "handOffRows" | "send">;
       actions: Pick<OrgActions, "chatRows">;
-      brownieHome: string;
+      drive: DriveClient;
+      /** The workspace's cwd on its runner, which Claude's transcript folders are keyed by. */
+      cwdOf(owner: AgentRecord): Promise<string | undefined>;
       log: RuntimeLog;
       publishPrincipal: PublishPrincipal;
       closing(): boolean;
@@ -221,7 +258,7 @@ export class SessionService {
     return { session, peers, fork };
   }
 
-  /** A refused start's leftovers: the session's row and principal, and its process dir. */
+  /** A refused start's leftovers: the session's row and principal, and its config folder on the drive. */
   private async discard(parent: AgentRecord, session: AgentRecord, harness: HarnessId) {
     await this.d.db
       .transaction(async (tx) => {
@@ -231,11 +268,16 @@ export class SessionService {
       .catch((err: unknown) =>
         this.d.log.error({ err, agent: session.handle }, "removing a refused session failed"),
       );
-    const workdir = agentWorkdir(this.d.brownieHome, parent.ref);
-    await rm(this.d.harnesses.get(harness).processDir(workdir, session.ref, false), {
-      recursive: true,
-      force: true,
-    }).catch(() => undefined);
+    const root = agentFolder(parent.ref);
+    const folder = this.d.harnesses.get(harness).processDir(root, session.ref, false);
+    await new DriveFs(this.d.drive, root)
+      .removeTree(path.posix.relative(root, folder))
+      .catch((err: unknown) =>
+        this.d.log.warn(
+          { err, agent: session.handle },
+          "removing a refused session's files failed",
+        ),
+      );
   }
 
   /**
@@ -329,15 +371,10 @@ export class SessionService {
     harness: HarnessId,
   ): Promise<Cut | undefined> {
     if (harness !== "claude") return undefined;
-    const workdir = agentWorkdir(this.d.brownieHome, parent.ref);
-    const sessionDir = this.d.harnesses.get(harness).processDir(workdir, session.ref, false);
-    const file = path.join(
-      sessionDir,
-      "projects",
-      claudeProjectDirName(workdir),
-      `${session.id}.jsonl`,
+    const w = await workspaceFiles(this.d, parent, harness);
+    const text = await w.fs.readText(
+      path.posix.join(w.configOf(session.ref, false), w.project, `${session.id}.jsonl`),
     );
-    const text = (await new SafeFs(workdir).readIfRegular(rel(workdir, file)))?.toString("utf8");
     if (!text) return undefined;
     // The snapshot ends at the clean point it was cut at, so cutting it again finds that same point.
     const cut = cutClaudeSession(text);
@@ -361,31 +398,20 @@ export class SessionService {
       ? await this.d.store.agentByIdSystem(i.agent.reportsTo)
       : undefined;
     if (!parent) return "unverifiable";
-    const workdir = agentWorkdir(this.d.brownieHome, parent.ref);
-    const sessionDir = this.d.harnesses.get(i.harness).processDir(workdir, i.agent.ref, false);
-    const file = path.join(
-      sessionDir,
-      "projects",
-      claudeProjectDirName(workdir),
-      `${i.sessionId}.jsonl`,
+    const w = await workspaceFiles(this.d, parent, i.harness);
+    const text = await w.fs.readText(
+      path.posix.join(w.configOf(i.agent.ref, false), w.project, `${i.sessionId}.jsonl`),
     );
-    const safe = new SafeFs(workdir);
-    const text = await safe.readIfRegular(rel(workdir, file));
     if (text === undefined) return "unverifiable";
     // D61: the source's own session file, read once, for the uuids it wrote after the anchor.
-    const source = await this.sourceFile(parent, i.harness, i.sourceId);
-    const sourceText = source ? await safe.readIfRegular(rel(workdir, source)) : undefined;
+    const source = await this.sourceFile(parent, w, i.sourceId);
+    const sourceText = source ? await w.fs.readText(source) : undefined;
     if (sourceText === undefined)
       this.d.log.warn(
         { agent: i.agent.handle },
         "a session's source session wasn't found to check",
       );
-    return checkForkedSession(
-      text.toString("utf8"),
-      i.anchor,
-      i.sessionId,
-      sourceText?.toString("utf8"),
-    );
+    return checkForkedSession(text, i.anchor, i.sessionId, sourceText);
   }
 
   /**
@@ -395,18 +421,15 @@ export class SessionService {
    */
   private async sourceFile(
     parent: AgentRecord,
-    harness: HarnessId,
+    w: WorkspaceFiles,
     sourceId: string | undefined,
   ): Promise<string | undefined> {
     const source =
       sourceId && sourceId !== parent.id ? await this.d.store.agentByIdSystem(sourceId) : parent;
     if (!source?.sessionId || !(source.id === parent.id || source.reportsTo === parent.id))
       return undefined;
-    const workdir = agentWorkdir(this.d.brownieHome, parent.ref);
-    const dir = this.d.harnesses
-      .get(harness)
-      .processDir(workdir, source.ref, source.id === parent.id);
-    return path.join(dir, "projects", claudeProjectDirName(workdir), `${source.sessionId}.jsonl`);
+    const dir = w.configOf(source.ref, source.id === parent.id);
+    return path.posix.join(dir, w.project, `${source.sessionId}.jsonl`);
   }
 
   /**
@@ -482,36 +505,30 @@ export class SessionService {
     session: AgentRecord,
     harness: HarnessId,
   ): Promise<Cut> {
-    const adapter = this.d.harnesses.get(harness);
-    const workdir = agentWorkdir(this.d.brownieHome, source.ref);
-    const safe = new SafeFs(workdir);
-    const sourceDir = adapter.processDir(workdir, source.ref, true);
-    const sessionDir = adapter.processDir(workdir, session.ref, false);
     const missing = { ok: false as const, reason: anchorMissing(source.handle) };
     if (!source.sessionId) return missing;
+    const { fs, configOf, project } = await workspaceFiles(this.d, source, harness);
+    const sourceDir = configOf(source.ref, true);
+    const sessionDir = configOf(session.ref, false);
     if (harness === "codex") {
-      const found = await findRollout(
-        safe,
-        rel(workdir, path.join(sourceDir, "sessions")),
-        source.sessionId,
-      );
+      const sessions = path.posix.join(sourceDir, "sessions");
+      const found = await findRollout(fs, sessions, source.sessionId);
       if (!found) return missing;
-      const text = await safe.readIfRegular(path.join(rel(workdir, sourceDir), "sessions", found));
+      const text = await fs.readText(path.posix.join(sessions, found));
       if (text === undefined) return missing;
-      const last = lastCompletedTurn(text.toString("utf8"));
+      const last = lastCompletedTurn(text);
       if (!last) return missing;
-      await safe.writeFile(rel(workdir, path.join(sessionDir, "sessions", found)), text);
+      await fs.writeText(path.posix.join(sessionDir, "sessions", found), text);
       return {
         ok: true,
         from: { threadId: source.sessionId, lastTurnId: last.turnId, ...sizeOf(last) },
       };
     }
-    const project = path.join("projects", claudeProjectDirName(workdir));
-    const text = await safe.readIfRegular(
-      rel(workdir, path.join(sourceDir, project, `${source.sessionId}.jsonl`)),
+    const text = await fs.readText(
+      path.posix.join(sourceDir, project, `${source.sessionId}.jsonl`),
     );
     if (text === undefined) return missing;
-    const cut = cutClaudeSession(text.toString("utf8"));
+    const cut = cutClaudeSession(text);
     if ("error" in cut) {
       this.d.log.warn(
         { agent: session.handle, error: cut.error },
@@ -521,13 +538,12 @@ export class SessionService {
     }
     // Named by the session, so a Restart finds it (Q90); kept until the session is deleted.
     const snapshotId = session.id;
-    const sessionProject = path.join(sessionDir, project);
-    await safe.writeFile(rel(workdir, path.join(sessionProject, `${snapshotId}.jsonl`)), cut.lines);
-    // The session's sidecar folder (subagents' transcripts), when it has one.
-    await copyTree(
-      safe,
-      rel(workdir, path.join(sourceDir, project, source.sessionId)),
-      rel(workdir, path.join(sessionProject, snapshotId)),
+    const sessionProject = path.posix.join(sessionDir, project);
+    await fs.writeText(path.posix.join(sessionProject, `${snapshotId}.jsonl`), cut.lines);
+    // The session's sidecar folder (subagents' transcripts), when it has one: a server-side copy per file.
+    await fs.copyTree(
+      path.posix.join(sourceDir, project, source.sessionId),
+      path.posix.join(sessionProject, snapshotId),
     );
     await this.linkMemory(source, session, harness);
     return {
@@ -771,26 +787,22 @@ function handleRefusal(f: SessionHandleFailure): ApiError {
 
 /**
  * Shared memory (Q1, Claude only: Brownie runs Codex with its memories feature off, `--disable memories`, so there is
- * no folder to share): the session's memory folder is the owner's, created if missing; a relative link, so it holds
- * in the container (the workdir is mounted at its own path) and outside it alike.
+ * no folder to share): the session's memory folder is a server link to the owner's, which is created if missing (a
+ * link's target must exist). The mount shows it as a link relative to its folder, so it holds on every runner.
  */
 export async function linkSessionMemory(
-  d: { harnesses: HarnessRegistry; brownieHome: string },
+  d: SessionFiles,
   parent: AgentRecord,
   session: AgentRecord,
   harness: HarnessId,
 ): Promise<void> {
   if (harness !== "claude") return;
-  const adapter = d.harnesses.get(harness);
-  const workdir = agentWorkdir(d.brownieHome, parent.ref);
-  const safe = new SafeFs(workdir);
-  const project = path.join("projects", claudeProjectDirName(workdir));
-  const sessionProject = path.join(adapter.processDir(workdir, session.ref, false), project);
-  const ownerMemory = path.join(adapter.processDir(workdir, parent.ref, true), project, "memory");
-  await safe.mkdirp(rel(workdir, ownerMemory));
-  await safe.link(
-    rel(workdir, path.join(sessionProject, "memory")),
-    path.relative(sessionProject, ownerMemory),
+  const { fs, configOf, project } = await workspaceFiles(d, parent, harness);
+  const ownerMemory = path.posix.join(configOf(parent.ref, true), project, "memory");
+  await fs.mkdirOff(ownerMemory);
+  await fs.link(
+    path.posix.join(configOf(session.ref, false), project, "memory"),
+    fs.abs(ownerMemory),
   );
 }
 
@@ -802,46 +814,31 @@ const sizeOf = (c: { contextTokens: number; contextWindow?: number }) => ({
 
 /**
  * `<sessions>/<Y>/<M>/<D>/rollout-*-<threadId>.jsonl` (Codex's fixed layout), relative to `sessions` (itself relative
- * to the workdir); undefined when there is none. I1: the agent can write these folders, so each level is checked
- * with `SafeFs` and must be a real folder; a link (at `sessions` or any level) is never followed or listed.
+ * to the `DriveFs` root), listed through the drive; undefined when there is none. I1: the agent can write these
+ * folders, so each level must be a real folder; a link (at `sessions` or any level) is never followed or listed.
  */
 export async function findRollout(
-  safe: SafeFs,
+  fs: DriveFs,
   sessions: string,
   threadId: string,
 ): Promise<string | undefined> {
-  const isDir = async (rel: string) => (await safe.entry(rel).catch(() => null))?.isDirectory();
-  const list = (rel: string) =>
-    readdir(path.join(safe.root, rel), { withFileTypes: true }).catch(() => []);
-  if (!(await isDir(sessions))) return undefined;
+  const list = (rel: string) => fs.list(path.posix.join(sessions, rel)).catch(() => []);
   let level = [""];
   for (let depth = 0; depth < 3; depth++) {
     const next: string[] = [];
-    // A Dirent is the entry's own type: a link is never a directory here.
+    // A listed entry is its own kind: a link is never a folder here.
     for (const dir of level)
-      for (const e of await list(path.join(sessions, dir)))
-        if (e.isDirectory() && (await isDir(path.join(sessions, dir, e.name))))
-          next.push(path.join(dir, e.name));
+      for (const e of await list(dir))
+        if (e.kind === "dir") next.push(path.posix.join(dir, e.name));
     level = next;
   }
   for (const dir of level)
-    for (const e of await list(path.join(sessions, dir)))
-      if (e.isFile() && e.name.startsWith("rollout-") && e.name.endsWith(`-${threadId}.jsonl`))
-        return path.join(dir, e.name);
+    for (const e of await list(dir))
+      if (
+        e.kind === "file" &&
+        e.name.startsWith("rollout-") &&
+        e.name.endsWith(`-${threadId}.jsonl`)
+      )
+        return path.posix.join(dir, e.name);
   return undefined;
-}
-
-/** Copies the regular files under `from` to `to` (both relative to the workdir); links are never followed. */
-async function copyTree(safe: SafeFs, from: string, to: string): Promise<void> {
-  const st = await safe.entry(from);
-  if (!st?.isDirectory()) return;
-  for (const name of await readdir(path.join(safe.root, from))) {
-    const child = path.join(from, name);
-    const cst = await safe.entry(child);
-    if (cst?.isDirectory()) await copyTree(safe, child, path.join(to, name));
-    else if (cst?.isFile()) {
-      const data = await safe.readIfRegular(child);
-      if (data !== undefined) await safe.writeFile(path.join(to, name), data);
-    }
-  }
 }

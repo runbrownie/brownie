@@ -70,7 +70,7 @@ export async function makeAgentServiceHarness() {
     kits,
   });
   const claude = testHarnesses(new FakeDriver());
-  const workspace = new Workspace({ brownieHome: home, library, lock });
+  const workspace = new Workspace({ brownieHome: home, drive, library, lock });
   const runtimes = {
     get: vi.fn(async (_id: string) => undefined),
     refresh: vi.fn(async (_id: string) => {}),

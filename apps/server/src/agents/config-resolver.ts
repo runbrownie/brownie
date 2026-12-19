@@ -390,6 +390,15 @@ export class ConfigResolver {
     return parsed && "yaml" in parsed ? parsed.yaml.harness : undefined;
   }
 
+  /** The runner the agent's workspace runs on, as `harnessOf` reads its harness (a session's is its owner's). */
+  async runnerOf(agent: AgentRecord, started: Effective | undefined): Promise<string | undefined> {
+    if (started) return started.config.runner;
+    const parsed = await this.subject(agent)
+      .then((a) => this.d.configs.parsed(a.ref))
+      .catch(() => undefined);
+    return parsed && "yaml" in parsed ? parsed.yaml.runner : undefined;
+  }
+
   /**
    * I2 §6.2: the skills of the running process (`started`), else those the next start would have. None when the config
    * can't be read (an invalid config, no credential): that start fails closed anyway.

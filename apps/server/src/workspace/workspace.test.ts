@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { profileYamlSchema } from "@brownie/shared";
 import { expect, test } from "vitest";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { FieldError } from "../errors.ts";
 import { localLibrary, writeHostSkill } from "../test/library.ts";
 import { KeyedMutex } from "./lock.ts";
@@ -22,6 +23,7 @@ function setup() {
   mkdirSync(configDir, { recursive: true });
   const ws = new Workspace({
     brownieHome: home,
+    drive: createFakeDrive(),
     library: localLibrary(claude),
     lock: new KeyedMutex(),
   });
@@ -70,6 +72,7 @@ function deletionSetup() {
   const claude = mkdtempSync(path.join(tmpdir(), "claude-delete-"));
   const ws = new Workspace({
     brownieHome: home,
+    drive: createFakeDrive(),
     library: localLibrary(claude),
     lock: new KeyedMutex(),
   });

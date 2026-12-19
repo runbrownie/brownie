@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { profileYamlSchema } from "@brownie/shared";
 import { beforeEach, expect, test } from "vitest";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { localLibrary, writeHostSkill } from "../test/library.ts";
 import { KeyedMutex } from "./lock.ts";
 import { Workspace } from "./workspace.ts";
@@ -30,7 +31,12 @@ beforeEach(async () => {
   writeHostSkill(claude, "grilling");
   const tdir = path.join(home, "profiles/lead");
   mkdirSync(tdir, { recursive: true });
-  ws = new Workspace({ brownieHome: home, library: localLibrary(claude), lock: new KeyedMutex() });
+  ws = new Workspace({
+    brownieHome: home,
+    drive: createFakeDrive(),
+    library: localLibrary(claude),
+    lock: new KeyedMutex(),
+  });
   await ws.seedWorkspace(
     "p3dh8vcn",
     { dir: tdir },
