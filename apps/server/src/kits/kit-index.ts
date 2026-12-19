@@ -45,8 +45,9 @@ import {
   planSkillFiles,
   readTree,
   removeTree,
+  removeWritten,
   type TreeView,
-  writeTree,
+  writeNewTree,
 } from "../drive/trees.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
@@ -840,16 +841,19 @@ export class KitIndex {
       });
       const errors = v.issues.filter((i) => i.severity === "error");
       if (errors.length) throw invalidConfig(dedupe(errors));
+      // Only what this import wrote is removed on a failure: a kit of that name made meanwhile elsewhere stays.
+      const written: string[] = [];
       try {
-        await writeTree(this.drive, this.folder(name), files);
+        await writeNewTree(this.drive, this.folder(name), files, written);
         return {
           issues: (
             await this.save(name, texts, Object.fromEntries(KIT_FILES.map((f) => [f, null])), refs)
           ).row.issues,
         };
       } catch (e) {
-        if (files.size) await removeTree(this.drive, this.folder(name));
+        await removeWritten(this.drive, this.folder(name), written);
         if (e instanceof ApiError && e.code === "config_stale") throw importExists(name);
+        if ((e as { code?: unknown }).code === "stale") throw importExists(name);
         throw e;
       }
     });

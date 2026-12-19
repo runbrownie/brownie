@@ -1,5 +1,5 @@
 import { strFromU8, unzipSync } from "fflate";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { ConfigDocuments } from "../config-docs/documents.ts";
 import { exportBundle } from "../config-docs/export.ts";
 import { makeTestApp } from "../test/helpers.ts";
@@ -160,6 +160,42 @@ test("an export carries the profile's files and an import writes them to the dri
   expect((await h.drive.read("/profiles/carrier/files/README.md"))?.body.toString()).toBe(
     "# readme",
   );
+});
+
+test("an import that meets a profile of that name made meanwhile removes only its own files", async () => {
+  expect(
+    (
+      await json("POST", "/api/profiles", {
+        name: "racer",
+        description: "Races.",
+        harness: "claude",
+      })
+    ).statusCode,
+  ).toBe(201);
+  await put("/profiles/racer/files/docs/notes.txt", "ours");
+  await put("/profiles/racer/files/README.md", "# ours");
+  const out = await json("GET", "/api/profiles/racer/export");
+  expect((await json("DELETE", "/api/profiles/racer")).statusCode).toBe(204);
+  // Another server creates a profile of the same name while this import writes its files.
+  const write = h.drive.write.bind(h.drive);
+  let raced = false;
+  const spy = vi.spyOn(h.drive, "write").mockImplementation(async (p, body, o) => {
+    if (!raced && p.startsWith("/profiles/racer/")) {
+      raced = true;
+      await write("/profiles/racer/files/README.md", Buffer.from("# theirs"));
+      await write("/profiles/racer/files/theirs.txt", Buffer.from("theirs"));
+    }
+    return write(p, body, o);
+  });
+  try {
+    const back = await importZip("/api/profiles/import", out.rawPayload);
+    expect(back.statusCode).toBe(409);
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await h.drive.read("/profiles/racer/files/README.md"))?.body.toString()).toBe("# theirs");
+  expect((await h.drive.read("/profiles/racer/files/theirs.txt"))?.body.toString()).toBe("theirs");
+  expect(await h.drive.read("/profiles/racer/files/docs/notes.txt")).toBeUndefined();
 });
 
 test("a profile export carries files/, its own skills and its avatar; a Library skill stays a reference", async () => {

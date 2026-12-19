@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { DriveClient } from "./client.ts";
 import { checkDriveName } from "./names.ts";
 
@@ -48,6 +49,46 @@ export async function writeTree(
   const list = [...files];
   for (const [rel] of list) checkDriveName(rel);
   for (const [rel, body] of list) await drive.write(`${folder}/${rel}`, Buffer.from(body));
+}
+
+/**
+ * Writes `files` below `folder` as new files only (`If-None-Match: *`): a file already there fails the write (the
+ * drive's `stale`) and is never replaced. Each path is added to `written` once it landed, so a failed create removes
+ * only its own files (`removeWritten`).
+ */
+export async function writeNewTree(
+  drive: DriveClient,
+  folder: string,
+  files: Iterable<[string, Uint8Array]>,
+  written: string[],
+): Promise<void> {
+  const list = [...files];
+  for (const [rel] of list) checkDriveName(rel);
+  for (const [rel, body] of list) {
+    await drive.write(`${folder}/${rel}`, Buffer.from(body), { ifNoneMatch: "*" });
+    written.push(rel);
+  }
+}
+
+/**
+ * Undoes `writeNewTree`: removes the files `written` below `folder`, then every folder above them that is left empty,
+ * deepest first, `folder` included. Anything someone else put there stays, and so do the folders holding it.
+ */
+export async function removeWritten(
+  drive: DriveClient,
+  folder: string,
+  written: string[],
+): Promise<void> {
+  if (!written.length) return;
+  for (const rel of written) await drive.remove(`${folder}/${rel}`);
+  const dirs = new Set<string>();
+  for (const rel of written)
+    for (let d = path.posix.dirname(rel); d !== "."; d = path.posix.dirname(d)) dirs.add(d);
+  const deepestFirst = [...dirs].sort((a, b) => b.split("/").length - a.split("/").length);
+  for (const at of [...deepestFirst.map((d) => `${folder}/${d}`), folder]) {
+    const left = await drive.list(at).catch(() => undefined);
+    if (left?.length === 0) await drive.removeFolder(at);
+  }
 }
 
 /** Copies every file under `from` to `to`, one server-side copy per file. `keep` filters by relative path. */

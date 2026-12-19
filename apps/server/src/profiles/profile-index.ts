@@ -68,8 +68,9 @@ import {
   planSkillFiles,
   readTree,
   removeTree,
+  removeWritten,
   type TreeView,
-  writeTree,
+  writeNewTree,
 } from "../drive/trees.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG } from "../field-messages.ts";
@@ -1099,12 +1100,15 @@ export class ProfileIndex {
       });
       const errors = v.issues.filter((i) => i.severity === "error");
       if (errors.length) throw invalidConfig(errors);
+      // Only what this import wrote is removed on a failure: a profile of that name made meanwhile elsewhere stays.
+      const written: string[] = [];
       try {
-        await writeTree(this.drive, this.folder(name), files);
+        await writeNewTree(this.drive, this.folder(name), files, written);
         return { issues: (await this.saveNew(name, texts, ctx)).row.issues };
       } catch (e) {
-        if (files.size) await removeTree(this.drive, this.folder(name));
+        await removeWritten(this.drive, this.folder(name), written);
         if (e instanceof FieldError && e.code === "folder_exists") throw importExists(name);
+        if ((e as { code?: unknown }).code === "stale") throw importExists(name);
         throw e;
       }
     });
