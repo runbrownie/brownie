@@ -233,12 +233,13 @@ const list = (items: string[]) =>
  * kind already has its own ("the secrets A and B, and the kit research"), so no "and" reads as joining two kinds.
  */
 export function missingMessage(lead: string, m: References): string {
-  const groups: [string, string[]][] = [
+  const all: [string, string[]][] = [
     ["secret", m.secrets],
     ["kit", m.kits],
     ["Library skill", m.skills],
     ["credential", m.credentials],
-  ].filter(([, names]) => names.length > 0) as [string, string[]][];
+  ];
+  const groups = all.filter(([, names]) => names.length > 0);
   const parts = groups.map(
     ([noun, names]) => `the ${noun}${names.length > 1 ? "s" : ""} ${list(names)}`,
   );

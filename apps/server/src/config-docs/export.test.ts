@@ -6,6 +6,7 @@ import {
   importBundle,
   MAX_UNPACKED_BYTES,
   missingMessage,
+  type References,
 } from "./export.ts";
 
 const manifest = (over: object) =>
@@ -87,7 +88,7 @@ test("an entry declaring more than the unpacked cap is refused before it is infl
 });
 
 test("the missing-items message: single items as clarification 17 words it, several of a kind kept apart from the kinds", () => {
-  const none = { secrets: [], kits: [], skills: [], credentials: [] };
+  const none: References = { secrets: [], kits: [], skills: [], credentials: [] };
   const say = (m: Partial<typeof none>) => missingMessage("This profile needs", { ...none, ...m });
   const tail = ", which this server doesn't have. Add them first.";
   expect(say({ secrets: ["GITHUB_TOKEN"], kits: ["research"] })).toBe(
