@@ -2903,7 +2903,6 @@ export class AgentRuntime {
       await this.setErrored(stopFailedMessage(undefined), "stop_failed");
       return false;
     }
-    await this.releaseCredential("remove");
     this.journalProc = undefined;
     this.carriedPids = [];
     this.journalWork = { tasks: [], crons: [] };
@@ -3418,9 +3417,6 @@ export class AgentRuntime {
         if (this.proc && this.openTurnId && !this.archived) await this.markTurnCut();
         // After the stop begins, so no write slips in between: `stopping` holds them from here.
         this.beginHibernate(this.archived ? "archived" : "shutdown", opts);
-        // No process (never started since a server restart, a paused start): no exit will remove the key an earlier
-        // run left, so an archive removes it here.
-        if (!this.proc && this.archived) await this.releaseCredential("remove");
         this.clearRestartNow();
         this.publishStatus();
         // The stop under way is the one to wait for: this one, or a Restart's or a failed start's (each with its own
@@ -4176,8 +4172,6 @@ export class AgentRuntime {
       prepared = await this.d.prepareStart(this.agent, { agentToken });
     } catch (err) {
       if (err instanceof AgentArchivedError) this.archived = true;
-      // The prepare may have written the key before it failed: nothing launches, so nothing else releases it.
-      await this.releaseUnlaunchedCredential();
       if (err instanceof AgentArchivedError) throw err;
       // Terminated during prepare: not a start failure to record (and nothing to forward).
       if (this.terminated) throw new AgentStartError(TERMINATED_START);
@@ -4202,7 +4196,6 @@ export class AgentRuntime {
     if (workloadSpec.image !== undefined && workloadSpec.image !== this.nextImage) {
       this.nextImage = workloadSpec.image;
       this.leaveWorkspace(); // nothing was ensured: the workload is left as the start found it
-      await this.releaseUnlaunchedCredential();
       return false;
     }
     const spec: AgentRuntimeSpec = prepSpec;
@@ -4215,7 +4208,6 @@ export class AgentRuntime {
       );
     } catch (err) {
       this.leaveWorkspace(); // nothing was ensured: no process of it runs
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     // The workload (spec §10 step 4; Docker: the container), outside the workspace lock; any throw from here to the
@@ -4226,7 +4218,6 @@ export class AgentRuntime {
     } catch (err) {
       // A failed ensure already stopped (or left, for another process) the workload; an invariant's throw didn't.
       this.leaveWorkspace();
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     const container = workload.container
@@ -4244,12 +4235,10 @@ export class AgentRuntime {
       this.refuseBeforeLaunch();
     } catch (err) {
       await this.stopUnlaunchedWorkload(runner);
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     if (this.held()) {
       await this.stopUnlaunchedWorkload(runner);
-      await this.releaseUnlaunchedCredential();
       return false;
     }
     // Browser spec §6.1 (T19): a passive notice for a missing or mismatched agent-browser; it never fails the start.
@@ -5153,26 +5142,6 @@ export class AgentRuntime {
     return true;
   }
 
-  /** Spec §8.1: what the adapter wrote for the credential is emptied at stop and removed at terminate and archive. */
-  private async releaseCredential(how: "stop" | "remove") {
-    // Every adapter's hook, not just the last process's: the hooks are idempotent and touch only this process's own
-    // file (never a sibling's in the same workspace), and after a server restart (or a start that never launched) no
-    // process says which harness wrote it.
-    try {
-      const ref = await this.ref();
-      const ownerRef = (await this.owner()).ref;
-      for (const adapter of this.d.harnesses.all())
-        await adapter.releaseCredential?.({ ref, ownerRef, how });
-    } catch (err) {
-      this.d.log.error({ err, agent: this.agent.handle }, "releasing the credential file failed");
-    }
-  }
-
-  /** A start whose prepare wrote the key but launched no process: nothing will exit to release it later. */
-  private releaseUnlaunchedCredential() {
-    return this.releaseCredential(this.archived ? "remove" : "stop");
-  }
-
   /**
    * I1 §6.3: an exit closes the open turn, stamping the written batch it started with (a message-started turn). A
    * written batch with no turn opened gets a zero-length errored turn, so the message still has an outcome.
@@ -5315,10 +5284,6 @@ export class AgentRuntime {
       else if (reap || stopsEveryExit) keepSlot = !(await this.cleanUpLeftovers(crash, forced));
       else this.journalProc = undefined; // a clean exit: nothing of it is left to reap
       this.leaveWorkspace(); // the process is gone from its workspace's count (the Docker stop already took it out)
-      // The process is gone and its container stopped: its credential file is emptied (removed for a terminated or
-      // archived agent). A failed cleanup keeps it (the container may still run).
-      if (!keepSlot && !terminating)
-        await this.releaseCredential(this.archived ? "remove" : "stop");
       if (!terminating) await this.oweNoticeIfCutOff(); // the exit ended a turn the rate limit cut off
       for (const batch of rolledBack) {
         const ids = batch.map((m) => m.row.id);

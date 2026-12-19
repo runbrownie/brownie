@@ -121,9 +121,6 @@ export interface HarnessAdapter {
   models(): Promise<ModelInfo[]>;
   efforts(model?: string): readonly string[];
   deliverCredential(c: ResolvedCredential): CredentialDelivery;
-  /** Takes back what `deliverCredential` left behind for this one process: `stop` at a stop, `remove` at terminate
-   *  and archive. No adapter leaves anything behind since credentials became env only (runners spec §10). */
-  releaseCredential?(i: { ref: string; ownerRef: string; how: "stop" | "remove" }): Promise<void>;
   /**
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).
    * Undefined: an ordinary error. `rejected`: the credential is marked rejected. `retryOnce`: the first such failure
