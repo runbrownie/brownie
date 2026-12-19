@@ -13,11 +13,10 @@ import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.
 import { generatedFile } from "../drive/testing/home-drive.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "../mcp/testing/mcp-client.ts";
-import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { agentRefOf, agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
-import { A_HUMAN, seedTestUser } from "../test/principals.ts";
+import { seedTestUser } from "../test/principals.ts";
 import { grantedNames } from "../test/secrets-line.ts";
 
 /** The secret names a process's instructions name (its Claude config dir's CLAUDE.md): none is `[]`. */
@@ -25,16 +24,6 @@ const namedIn = (p: FakeProcess): string[] => {
   const md = generatedFile(p.spec.env.CLAUDE_CONFIG_DIR ?? "", "CLAUDE.md") ?? "";
   expect(md).not.toContain("Environment variables provided to you");
   return grantedNames(md) ?? [];
-};
-
-/** The projects an agent's generated instructions grant it, in order (its Claude or Codex instruction file). */
-const projectsIn = (h: { drive: { files(): Map<string, Buffer> } }, ref: string): string[] => {
-  const files = h.drive.files();
-  const text =
-    files.get(`/agents/${ref}/.claude-config/CLAUDE.md`)?.toString("utf8") ??
-    files.get(`/agents/${ref}/.codex-home/AGENTS.md`)?.toString("utf8") ??
-    "";
-  return [...text.matchAll(/`\.\/projects\/([^`]+)`/g)].map((m) => m[1] ?? "");
 };
 
 let t: Awaited<ReturnType<typeof makeTestApp>> | undefined;
@@ -53,8 +42,8 @@ afterEach(async () => {
 
 /** An envelope sender is a mention; the scenario reads its handle. */
 const handleOf = (from: string) => from.replace(/^<@[0-9a-z]{8}\|(.+)>$/, "@$1");
-const writeProfile = (app: { db: Db; brownieHome: string }, name: string, extraYaml = "") =>
-  writeProfileFiles(app.db, app.brownieHome, name, {
+const writeProfile = (app: { db: Db; home: string }, name: string, extraYaml = "") =>
+  writeProfileFiles(app.db, app.home, name, {
     "profile.yaml": `description: The ${name}.\nharness: claude\nrunner: this-machine-host\n${extraYaml}`,
     "AGENTS.md": `# ${name}\n`,
   });
@@ -74,13 +63,12 @@ test("S7 scenario: a lead spawns a pair, they collaborate, it terminates them an
   await seedTestUser(h.db, "or");
   const url = `http://127.0.0.1:${h.app.agentListener.port}`;
 
-  // The project is a real git repo with one commit.
+  // The team's repo, a real git repo with one commit (the test stands in for the agents' Bash tool there).
   const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-scn-")));
   git(repo, "init", "-q", "-b", "main");
   writeFileSync(path.join(repo, "README.md"), "# app\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
-  await h.app.projects.create({ name: "app", hostPath: repo }, SYSTEM, A_HUMAN);
 
   for (const n of ["lead", "tech-lead", "proxy-reviewer", "developer"]) await writeProfile(h, n);
   await h.app.profiles.scan();
@@ -100,7 +88,6 @@ test("S7 scenario: a lead spawns a pair, they collaborate, it terminates them an
       description: "",
       reportsTo: "or",
       credential: "scn-cred",
-      projects: ["app"],
       maySpawn: ["tech-lead", "proxy-reviewer", "developer"],
     },
     { kind: "human", ref: "k7x2m9qd", handle: "or" },
@@ -312,7 +299,7 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
     displayName: "Kit key",
     valueEnc: h.app.vault.seal("kit-value", `secrets:${other}`),
   });
-  await writeKitFiles(h.db, h.brownieHome, "design", {
+  await writeKitFiles(h.db, h.home, "design", {
     "kit.yaml": "description: Design.\nsecrets:\n  KIT_TOKEN: kit-key\n",
   });
   await writeProfile(h, "designer", "kits: [design]\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n");
@@ -333,7 +320,6 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
       description: "",
       reportsTo: "or",
       credential: "fig-cred",
-      projects: [],
       maySpawn: ["designer"],
     },
     { kind: "human", ref: "k7x2m9qd", handle: "or" },
@@ -378,8 +364,8 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
 
 // ---------- kits (T-4 PR 4 done-whens 3 and 4): the real KitIndex, resolver, spawn service and start ----------
 
-const writeKit = (app: { db: Db; brownieHome: string }, name: string, yaml: string) =>
-  writeKitFiles(app.db, app.brownieHome, name, { "kit.yaml": yaml });
+const writeKit = (app: { db: Db; home: string }, name: string, yaml: string) =>
+  writeKitFiles(app.db, app.home, name, { "kit.yaml": yaml });
 const seedSecret = async (h: NonNullable<typeof t>, key: string, value: string) => {
   const id = randomUUID();
   await h.db.insert(schema.secrets).values({
@@ -390,7 +376,7 @@ const seedSecret = async (h: NonNullable<typeof t>, key: string, value: string) 
   });
 };
 /** A CTO that may spawn `designer`, started by a human message; the test spawns through its MCP token. */
-const startCto = async (h: NonNullable<typeof t>, driver: FakeDriver, projects: string[]) => {
+const startCto = async (h: NonNullable<typeof t>, driver: FakeDriver) => {
   await h.app.profiles.scan();
   const credentialId = randomUUID();
   await h.db.insert(schema.credentials).values({
@@ -408,7 +394,6 @@ const startCto = async (h: NonNullable<typeof t>, driver: FakeDriver, projects: 
       description: "",
       reportsTo: "or",
       credential: "cto-cred",
-      projects,
       maySpawn: ["designer"],
     },
     { kind: "human", ref: "k7x2m9qd", handle: "or" },
@@ -432,7 +417,7 @@ const spawnDesigner = async (h: NonNullable<typeof t>, driver: FakeDriver, cto: 
     { profile: "designer", suffix: "d1", description: "Designs", prompt: "Design it" },
   );
   expect(r.isError ?? false).toBe(false);
-  const out = JSON.parse(r.content[0]?.text ?? "null") as { handle: string; note?: string };
+  const out = JSON.parse(r.content[0]?.text ?? "null") as { handle: string };
   await (await runtimeOf(h.app, out.handle))?.settled();
   const child = driver.startsOf(out.handle).at(-1);
   if (!child) throw new Error("child not started");
@@ -457,7 +442,7 @@ test("designer is told of FIGMA_TOKEN: the kit design maps it, the CTO has none 
   await writeProfile(h, "cto");
   // The profile carries the kit; FIGMA_TOKEN is the kit's, not the profile's own.
   await writeProfile(h, "designer", "kits: [design]\n");
-  const cto = await startCto(h, driver, []);
+  const cto = await startCto(h, driver);
   const { child } = await spawnDesigner(h, driver, cto);
 
   for (const p of [child, cto]) {
@@ -468,45 +453,8 @@ test("designer is told of FIGMA_TOKEN: the kit design maps it, the CTO has none 
   expect(namedIn(cto)).toEqual(["EVERYONE_TOKEN"]);
 });
 
-test("kit projects stay with the spawner: kit design lists acme-web; the CTO holds acme-api only; the child gets acme-api, and the note names acme-web", async () => {
-  const driver = new FakeDriver();
-  t = await makeTestApp({ harnesses: { claude: { driver } } });
-  const h = t;
-  await seedTestUser(h.db, "or");
-  // A kit may list only projects that exist.
-  for (const name of ["acme-web", "acme-api"])
-    await h.app.projects.create(
-      {
-        name,
-        hostPath: realpathSync(mkdtempSync(path.join(tmpdir(), `bwn-${name}-`))),
-      },
-      SYSTEM,
-      A_HUMAN,
-    );
-  await writeKit(h, "design", "description: Design.\nprojects: [acme-web]\n");
-  await writeProfile(h, "cto");
-  await writeProfile(h, "designer", "kits: [design]\n");
-  const cto = await startCto(h, driver, ["acme-api"]);
-  const { out, child } = await spawnDesigner(h, driver, cto);
-
-  expect(out.note).toBe("Not passed on, because you don't hold them: projects acme-web.");
-  const childRow = await agentRowOf(h.app, out.handle);
-  if (!childRow) throw new Error("no child row");
-  expect(child.spec.ref).toBe(childRow.ref);
-  // The child's instructions name the projects it was granted: the spawner's only.
-  expect(projectsIn(h, childRow.ref)).toEqual(["acme-api"]);
-  const ctoRow = await agentRowOf(h.app, "cto");
-  expect(projectsIn(h, ctoRow?.ref ?? "")).toEqual(["acme-api"]);
-});
-
-const cliBundle = () => {
-  const file = path.join(tmpDir("bwn-cli-"), "cli.js");
-  writeFileSync(file, "");
-  return file;
-};
-
 /**
- * A lead on `leadHarness` (running, credentialed, holding project `app`) that may spawn `cross`, a profile of the other
+ * A lead on `leadHarness` (running, credentialed) that may spawn `cross`, a profile of the other
  * harness with its own credential; both harnesses run on fake drivers. `spawn` is the lead's own `spawn_agent` call.
  */
 async function crossSetup(
@@ -523,8 +471,6 @@ async function crossSetup(
     env: {
       BROWNIE_CODEX_BIN: createFakeCodex({ scenario: { onTurn: [] }, dir: tmpDir("fake-codex-") })
         .bin,
-      // A Docker child mounts the CLI bundle: a file is enough for the start's check.
-      BROWNIE_CLI_BUNDLE: cliBundle(),
     },
     harnesses: { claude: { driver: drivers.claude }, codex: { driver: drivers.codex } },
     // A Docker child must not reach the host's daemon.
@@ -533,8 +479,6 @@ async function crossSetup(
   const h = t;
   await seedTestUser(h.db, "or");
   const url = `http://127.0.0.1:${h.app.agentListener.port}`;
-  const repo = realpathSync(tmpDir("bwn-xh-"));
-  await h.app.projects.create({ name: "app", hostPath: repo }, SYSTEM, A_HUMAN);
   const seedCredential = async (name: string, harness: "claude" | "codex") => {
     const id = randomUUID();
     await h.db.insert(schema.credentials).values({
@@ -547,11 +491,11 @@ async function crossSetup(
   };
   await seedCredential("lead-cred", leadHarness);
   await seedCredential("child-cred", childHarness);
-  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+  await writeProfileFiles(h.db, h.home, "lead", {
     "profile.yaml": `description: The lead.\nharness: ${leadHarness}\nrunner: ${runner}\n`,
     "AGENTS.md": "# lead\n",
   });
-  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+  await writeProfileFiles(h.db, h.home, "cross", {
     "profile.yaml": `description: The cross.\nharness: ${childHarness}\nrunner: ${runner}\ncredential: child-cred\n${profileYaml}`,
     "AGENTS.md": "# cross\n",
   });
@@ -572,7 +516,6 @@ async function startLead(
       description: "",
       reportsTo: "or",
       credential: "lead-cred",
-      projects: ["app"],
       maySpawn: ["cross"],
       // A local Codex lead is the human's risk to take (spec §13.1).
       ...(leadHarness === "codex" ? { acknowledgedRisk: "codex-local" } : {}),
@@ -614,7 +557,7 @@ const onDrive = (h: { drive: { files(): Map<string, Buffer> } }, ref: string, re
 test("a Claude Code lead spawns a Codex profile and the child runs on Codex with its profile's permissions", async () => {
   const s = await crossSetup("claude", "", "this-machine-docker");
   const { h, drivers } = s;
-  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+  await writeProfileFiles(h.db, h.home, "cross", {
     "codex.toml": 'forbidden_commands = [["git", "push"], ["rm", "-rf"]]\n',
   });
   const { spawn } = await startLead(s, "claude");
@@ -660,8 +603,6 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
       expect(body.toString("latin1"), f).not.toContain("lead-only-deny");
   for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
     expect(d.content ?? "", f).not.toContain("lead-only-deny");
-  // The child's grants are the lead's.
-  expect(projectsIn(h, childRef)).toEqual(["app"]);
 
   // The child answers its brief; the answer reaches the lead.
   childProc.emit(ev.session("sess-child"), ev.turn(), ev.text("Hello from Codex."));
@@ -673,7 +614,7 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
 test("a Codex lead spawns a Claude Code profile in bypass and the child runs bypass", async () => {
   const s = await crossSetup("codex", "permission_mode: bypass\n", "this-machine-docker");
   const { h, drivers } = s;
-  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+  await writeProfileFiles(h.db, h.home, "cross", {
     "settings.json": JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
   });
   const { spawn } = await startLead(s, "codex");
@@ -705,21 +646,4 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
       expect(body.toString("latin1"), f).not.toContain("lead-only-deny");
   for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
     expect(d.content ?? "", f).not.toContain("lead-only-deny");
-});
-
-test("a cross-harness child gets its spawner's projects, not its profile's kit's", async () => {
-  const s = await crossSetup("claude", "kits: [extra]\n", "this-machine-docker");
-  const { h } = s;
-  await h.app.projects.create(
-    { name: "other", hostPath: realpathSync(tmpDir("bwn-xh-")) },
-    SYSTEM,
-    A_HUMAN,
-  );
-  await writeKit(h, "extra", "description: Extra.\nprojects: [other]\n");
-  const { spawn } = await startLead(s, "claude");
-  const r = await spawn();
-  expect(r.isError).toBe(false);
-  const childRow = await agentRowOf(h.app, r.out.handle);
-  await (await runtimeOf(h.app, r.out.handle))?.settled();
-  expect(projectsIn(h, childRow?.ref ?? "")).toEqual(["app"]);
 });

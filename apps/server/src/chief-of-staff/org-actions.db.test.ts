@@ -115,9 +115,6 @@ beforeAll(async () => {
     displayName: "Doomed label",
     valueEnc: t.app.vault.seal("ghp-doomed-value", `secrets:${doomedId}`),
   });
-  for (const name of ["old-site", "doomed-site", "held-site"])
-    await t.db.insert(schema.projects).values({ id: randomUUID(), name, hostPath: folder() });
-  await t.seedAgent({ handle: "holder", reportsTo: ownerId, yaml: { projects: ["held-site"] } });
   // An archived agent whose manager is archived too: unarchiving it is refused (manager_archived).
   const boss = await t.seedAgent({ handle: "gone-boss", reportsTo: ownerId });
   const orphan = await t.seedAgent({ handle: "orphan", reportsTo: boss.id });
@@ -373,15 +370,6 @@ test.each([
     "scaffold",
   ],
   ["create_kit", { name: "tools" }, "kit_created", "kit", "tools"],
-  ["create_project", { name: "site", host_path: "<folder>" }, "project_created", "project", "site"],
-  [
-    "update_project",
-    { name: "old-site", host_path: "<folder>" },
-    "project_updated",
-    "project",
-    "old-site",
-  ],
-  ["delete_project", { name: "doomed-site" }, "project_deleted", "project", "doomed-site"],
   ["delete_secret", { key: "doomed-secret" }, "secret_deleted", "secret", "Doomed label"],
   [
     "rename_secret",
@@ -399,20 +387,16 @@ test.each([
     "team",
   ],
 ])("a Chief of Staff's %s stores one %s row", async (tool, args, verb, subjectKind, named) => {
-  const dir = folder();
-  const a = Object.fromEntries(
-    Object.entries(args).map(([k, v]) => [k, v === "<folder>" ? dir : v]),
-  );
   const rows = await added(async () => {
-    const r = await call("chief", tool, a);
+    const r = await call("chief", tool, args);
     expect(r.err, r.text).toBe(false);
   });
   // An agent is its ref (the web shows its current handle); everything else its name.
   const subject = named.startsWith("@") ? await t.refOf(named.slice(1)) : named;
   expect(rows.map((r) => r.action)).toMatchObject([{ verb, subjectKind, subject, failed: false }]);
-  // Names only: a secret is its display name, never its value; a project never its path.
+  // Names only: a secret is its display name, never its value.
   const stored = JSON.stringify(rows);
-  for (const value of ["ghp-secret-value", "ghp-doomed-value", "sk-ant-oat01-spare", dir])
+  for (const value of ["ghp-secret-value", "ghp-doomed-value", "sk-ant-oat01-spare"])
     expect(stored).not.toContain(value);
 });
 
@@ -653,9 +637,7 @@ test("every write tool a Chief of Staff is offered has a TOOL_ACTIONS entry", as
 const subjectOf = async (s: string) => (s.startsWith("<ref:") ? t.refOf(s.slice(5, -1)) : s);
 
 test.each([
-  // An ApiError of any kind: in use, stale, a manager archived, not found, invalid settings.
-  ["delete_project", { name: "held-site" }, "project_deleted", "held-site", null],
-  ["delete_project", { name: "ghost-site" }, "project_deleted", "ghost-site", null],
+  // An ApiError of any kind: stale, a manager archived, not found, invalid settings.
   ["update_skill_source", { id: randomUUID() }, "source_updated", "", null],
   ["unarchive_agent", { target: "orphan" }, "agent_unarchived", "<ref:orphan>", null],
   ["update_agent", { target: "@ghost-agent", display_name: "G" }, "agent_updated", "", null],

@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import type { ServerMessage } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
@@ -11,7 +8,6 @@ import { parse } from "yaml";
 import { agentDoc, docAt, setAgentDoc, testConfigStore } from "../agents/testing/config-agents.ts";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { ConfigDocuments } from "../config-docs/documents.ts";
-import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { type AgentRecord, principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
@@ -28,8 +24,8 @@ afterEach(async () => {
   t = undefined;
 });
 
-const writeProfile = (app: { db: Db; brownieHome: string }, name: string, y: string) =>
-  writeProfileFiles(app.db, app.brownieHome, name, {
+const writeProfile = (app: { db: Db; home: string }, name: string, y: string) =>
+  writeProfileFiles(app.db, app.home, name, {
     "profile.yaml": y,
     "AGENTS.md": `# ${name}\n`,
   });
@@ -43,20 +39,13 @@ function deferred() {
 }
 
 /**
- * An app with projects app/web/docs, secrets gh-work/npm, a spawner `lead` (projects app, web; GH_TOKEN: gh-work;
- * may spawn tech-lead and dev) and `pm`, which reports to it.
+ * An app with secrets gh-work/npm, a spawner `lead` (GH_TOKEN: gh-work; may spawn tech-lead and dev) and `pm`, which
+ * reports to it.
  */
 async function setup() {
   const driver = new FakeDriver();
   t = await makeTestApp({ harnesses: { claude: { driver } } });
   const app = t;
-  for (const name of ["app", "web", "docs"]) {
-    await app.db.insert(schema.projects).values({
-      id: randomUUID(),
-      name,
-      hostPath: mkdtempSync(path.join(tmpdir(), `bwn-${name}-`)),
-    });
-  }
   for (const key of ["gh-work", "npm"]) {
     const id = randomUUID();
     await app.db
@@ -83,7 +72,6 @@ async function setup() {
 const LEAD = {
   may_spawn: ["tech-lead", "dev"],
   secrets: { GH_TOKEN: "gh-work" },
-  projects: ["app", "web"],
 };
 /** Hand-edits an agent's agent.yaml: its current config (the running process keeps what it started with). */
 async function writeYaml(app: T, a: AgentRecord, text: string) {
@@ -128,7 +116,8 @@ async function messagesTo(app: T, agentId: string) {
     .from(schema.messages)
     .where(and(eq(schema.messages.toId, agentId), eq(schema.messages.kind, "message")));
 }
-const folders = (app: T) => readdirSync(path.join(app.brownieHome, "agents")).sort();
+/** The agents whose config exists (documents in Postgres): what a spawn makes, and a refused one removes. */
+const folders = (app: T) => new ConfigDocuments(app.db).owners("agent");
 const agentCount = async (app: T) => (await app.db.select().from(schema.agents)).length;
 
 /** A spawned child row inserted directly (no folder): seeds children to show a spawn isn't refused for them. */
@@ -148,7 +137,7 @@ async function seedChild(
   });
 }
 
-test("spawn: child row, a config copy without projects or credential, brief, spawned event, peer rows (spawner excluded), no note", async () => {
+test("spawn: child row, a config copy without credential, brief, spawned event, peer rows (spawner excluded)", async () => {
   const { t, lead, pm } = await setup();
   const r = await fixed(t).spawn(lead.id, args({ suffix: "x1" }), "toolu_1");
   expect(r).toMatchObject({
@@ -166,9 +155,8 @@ test("spawn: child row, a config copy without projects or credential, brief, spa
     description: "Plans the work",
   });
   if (!child) throw new Error("no child");
-  // The profile copied, display_name and description out; projects and credential follow the spawner live (spec §9).
+  // The profile copied, display_name and description out; the credential follows the spawner live (spec §9).
   // The profile's own secrets map, NPM_TOKEN included though the spawner doesn't hold it (spec §9).
-  expect(r.ok && "note" in r).toBe(false);
   expect(await childYaml(t, child.ref)).toEqual({
     harness: "claude",
     runner: "this-machine-host",
@@ -179,10 +167,9 @@ test("spawn: child row, a config copy without projects or credential, brief, spa
     NPM_TOKEN: "npm",
   });
   expect(await agentDoc(docAt(t.db, child.ref, "persona.md"))).toBe("# tech-lead\n");
-  // Every project the spawner holds (a profile lists none); its credential.
+  // Its spawner's credential.
   const leadNow = await t.app.resolver.effective(lead);
   expect((await t.app.resolver.effective(child, lead)).config).toMatchObject({
-    projects: ["app", "web"],
     credential: leadNow.config.credential,
   });
   // The brief is a message from the spawner (it may already be delivered: the hand-off is not awaited).
@@ -242,13 +229,13 @@ test("a bypass profile is refused for a spawner whose runner isn't sandboxed, an
   );
   await writeLead(t, lead, { ...LEAD, may_spawn: ["free"] });
   await asRunning(t.app, lead);
-  const before = { folders: folders(t), agents: await agentCount(t) };
+  const before = { folders: await folders(t), agents: await agentCount(t) };
   expect(await fixed(t).spawn(lead.id, args({ profile: "free" }), null)).toEqual({
     ok: false,
     message:
       "Profile free runs in bypass mode, which needs a sandboxed runner. Spawned agents run on your runner, which isn't sandboxed, so you can't spawn it.",
   });
-  expect(folders(t)).toEqual(before.folders);
+  expect(await folders(t)).toEqual(before.folders);
   expect(await agentCount(t)).toBe(before.agents);
   // On a sandboxed runner the same profile spawns.
   await writeLead(t, lead, { ...LEAD, may_spawn: ["free"], runner: "this-machine-docker" });
@@ -301,7 +288,6 @@ test("the handle is <profile>-<5 random>, or <profile>-<suffix>-<5 random>; the 
   if (!r.ok) throw new Error(r.message);
   expect(r.handle).toMatch(/^designer-[a-z0-9]{5}$/);
   expect(r.mention).toMatch(new RegExp(`\\|${r.handle}>$`));
-  expect(r.note).toBeUndefined();
   const withSuffix = await t.app.spawner.spawn(
     lead.id,
     args({ profile: "designer", suffix: "ux" }),
@@ -322,9 +308,9 @@ test("refusals spend nothing: profile not allowed, bad suffix, shutdown", async 
     "description: Other.\nharness: claude\nrunner: this-machine-host\n",
   );
   const solo = await t.seedAgent({ handle: "solo" });
-  const before = { folders: folders(t), agents: await agentCount(t) };
+  const before = { folders: await folders(t), agents: await agentCount(t) };
   const unchanged = async () => {
-    expect(folders(t)).toEqual(before.folders);
+    expect(await folders(t)).toEqual(before.folders);
     expect(await agentCount(t)).toBe(before.agents);
   };
   const spawn = (a: Parameters<typeof args>[0], id = lead.id) => fixed(t).spawn(id, args(a), null);
@@ -360,12 +346,12 @@ test("refusals spend nothing: profile not allowed, bad suffix, shutdown", async 
 
   // Shutdown.
   const closing = new SpawnService({ ...serviceDeps(t), closing: () => true });
-  const n = { folders: folders(t), agents: await agentCount(t) };
+  const n = { folders: await folders(t), agents: await agentCount(t) };
   expect(await closing.spawn(lead.id, args({ suffix: "late" }), null)).toEqual({
     ok: false,
     message: "Brownie is shutting down; spawn again after it restarts.",
   });
-  expect(folders(t)).toEqual(n.folders);
+  expect(await folders(t)).toEqual(n.folders);
   expect(await agentCount(t)).toBe(n.agents);
 });
 
@@ -383,7 +369,7 @@ test("an auto lead with deny rules spawns a bypass profile; the child's copy kee
     "dev",
     "display_name: Dev\ndescription: Runs free.\nharness: claude\nrunner: this-machine-docker\npermission_mode: bypass\n",
   );
-  await writeProfileFiles(t.db, t.brownieHome, "dev", {
+  await writeProfileFiles(t.db, t.home, "dev", {
     "settings.json": JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
   });
   const r = await fixed(t).spawn(lead.id, args({ profile: "dev" }), null);
@@ -407,13 +393,13 @@ test("a Codex profile is refused for a spawner on a Host runner, allowed on a sa
   await t.app.profiles.scanOne("cx");
   await writeLead(t, lead, { ...LEAD, may_spawn: ["cx", "dev"], runner: "this-machine-host" });
   await asRunning(t.app, lead);
-  const before = { folders: folders(t), agents: await agentCount(t) };
+  const before = { folders: await folders(t), agents: await agentCount(t) };
   expect(await fixed(t).spawn(lead.id, args({ profile: "cx" }), null)).toEqual({
     ok: false,
     message:
       "Profile cx uses Codex, which needs a person's confirmation on a Host runner. Spawned agents run on your runner, which is a Host runner, so you can't spawn it.",
   });
-  expect(folders(t)).toEqual(before.folders);
+  expect(await folders(t)).toEqual(before.folders);
   expect(await agentCount(t)).toBe(before.agents);
   // A Claude profile from the same Host spawner is allowed.
   expect(await fixed(t).spawn(lead.id, args({ profile: "dev", suffix: "c" }), null)).toMatchObject({
@@ -469,13 +455,13 @@ test("a Claude Code lead spawning a Codex profile with no credential is refused 
   await t.app.profiles.scanOne("cx-local");
   await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-host" });
   await asRunning(t.app, lead);
-  const foldersBefore = folders(t);
+  const foldersBefore = await folders(t);
   const agentsBefore = await agentCount(t);
   expect(await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null)).toEqual({
     ok: false,
     message: "Profile cx-local has no credential for Codex. Set one on the profile.",
   });
-  expect(folders(t)).toEqual(foldersBefore);
+  expect(await folders(t)).toEqual(foldersBefore);
   expect(await agentCount(t)).toBe(agentsBefore);
 });
 
@@ -515,13 +501,13 @@ test("Review Focus 1: a profile credential deleted by hand after the spawn list 
   await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-docker" });
   await asRunning(t.app, lead);
   await t.db.delete(schema.credentials).where(eq(schema.credentials.name, "team-key"));
-  const foldersBefore = folders(t);
+  const foldersBefore = await folders(t);
   const agentsBefore = await agentCount(t);
   expect(await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null)).toEqual({
     ok: false,
     message: "Profile cx-local is missing or invalid; ask your manager to fix it.",
   });
-  expect(folders(t)).toEqual(foldersBefore);
+  expect(await folders(t)).toEqual(foldersBefore);
   expect(await agentCount(t)).toBe(agentsBefore);
 });
 
@@ -559,16 +545,16 @@ test("an ephemeral caller can't spawn, whatever its agent.yaml says", async () =
   });
 });
 
-/** Gates `workspace.seedWorkspace`: each call seeds for real, then waits for `gate`. */
+/** Gates `workspace.checkCreate` (materialize's last step): each call checks for real, then waits for `gate`. */
 function gateMaterialize(app: T) {
   const gate = deferred();
-  const started: string[] = [];
+  const started: string[][] = [];
   const entered = deferred();
-  const real = app.app.workspace.seedWorkspace.bind(app.app.workspace);
+  const real = app.app.workspace.checkCreate.bind(app.app.workspace);
   let want = 1;
-  vi.spyOn(app.app.workspace, "seedWorkspace").mockImplementation(async (...a) => {
+  vi.spyOn(app.app.workspace, "checkCreate").mockImplementation(async (...a) => {
     await real(...a);
-    started.push(a[2].handle);
+    started.push(a[0]);
     if (started.length >= want) entered.resolve();
     await gate.promise;
   });
@@ -590,6 +576,7 @@ test("a spawn racing an archive of its spawner: the archive refuses or the spawn
     .update(schema.agents)
     .set({ reportsTo: lead.reportsTo })
     .where(eq(schema.agents.id, pm.id));
+  const before = await folders(t);
   const g = gateMaterialize(t);
   const spawning = fixed(t).spawn(lead.id, args({ suffix: "race" }), null);
   await g.waitFor(1);
@@ -602,7 +589,7 @@ test("a spawn racing an archive of its spawner: the archive refuses or the spawn
   g.gate.resolve();
   expect(await spawning).toEqual({ ok: false, message: "You can't spawn agents." });
   expect(await agentRowOf(t.app, "tech-lead-race-abcde")).toBeUndefined();
-  expect(folders(t)).not.toContain("tech-lead-race-abcde");
+  expect(await folders(t)).toEqual(before);
 
   // The other order: a committed spawn makes the archive refuse.
   vi.restoreAllMocks();
@@ -619,28 +606,28 @@ test("a spawn racing an archive of its spawner: the archive refuses or the spawn
   expect((await agentRowOf(t.app, "lead2"))?.archivedAt).toBeNull();
 });
 
-test("a failed seed removes the child's config/ too: nothing is left behind", async () => {
+test("a failed materialize removes the child's config too: nothing is left behind", async () => {
   const { t, lead } = await setup();
-  const before = { folders: folders(t), agents: await agentCount(t) };
-  vi.spyOn(t.app.workspace, "seedWorkspace").mockRejectedValue(new Error("disk full"));
+  const before = { folders: await folders(t), agents: await agentCount(t) };
+  vi.spyOn(t.app.workspace, "checkCreate").mockRejectedValue(new Error("disk full"));
   expect(await fixed(t).spawn(lead.id, args({ suffix: "f" }), null)).toEqual({
     ok: false,
     message: "Setting up @tech-lead-f-abcde failed; ask your manager to check the server log.",
   });
-  expect(folders(t)).toEqual(before.folders);
+  expect(await folders(t)).toEqual(before.folders);
   expect(await agentCount(t)).toBe(before.agents);
 });
 
 test("five taken names in a row: the spawn gives up, with nothing created", async () => {
   const { t, lead } = await setup();
   await seedTestPrincipal(t.db, "human", "tech-lead-aaaaa");
-  const before = { folders: folders(t), agents: await agentCount(t) };
+  const before = { folders: await folders(t), agents: await agentCount(t) };
   const stuck = new SpawnService({ ...serviceDeps(t), random: () => "aaaaa" });
   expect(await stuck.spawn(lead.id, args(), null)).toEqual({
     ok: false,
     message: "Couldn't find a free name for tech-lead; try again.",
   });
-  expect(folders(t)).toEqual(before.folders);
+  expect(await folders(t)).toEqual(before.folders);
   expect(await agentCount(t)).toBe(before.agents);
 });
 
@@ -650,12 +637,12 @@ test("a profile name too long to spawn from is refused with nothing created", as
   await writeProfile(t, long, "description: Long.\nharness: claude\nrunner: this-machine-host\n");
   await writeLead(t, lead, { ...LEAD, may_spawn: [long] });
   await asRunning(t.app, lead);
-  const before = { folders: folders(t), agents: await agentCount(t) };
+  const before = { folders: await folders(t), agents: await agentCount(t) };
   expect(await fixed(t).spawn(lead.id, args({ profile: long }), null)).toEqual({
     ok: false,
     message: `Profile ${long}'s name is too long to spawn from.`,
   });
-  expect(folders(t)).toEqual(before.folders);
+  expect(await folders(t)).toEqual(before.folders);
   expect(await agentCount(t)).toBe(before.agents);
 });
 
@@ -664,13 +651,14 @@ test("a taken handle retries a new random ending: a human holds one at the pre-r
   // A human's handle holds the first name: the pre-read skips it.
   await seedTestPrincipal(t.db, "human", "tech-lead-aaaaa");
   // A human's handle lands after the pre-read (during materialize): the principal insert in the transaction refuses it.
-  const realMaterialize = t.app.workspace.seedWorkspace.bind(t.app.workspace);
-  vi.spyOn(t.app.workspace, "seedWorkspace").mockImplementation(async (...a) => {
-    if (a[2].handle === "tech-lead-bbbbb")
-      await seedTestPrincipal(t.db, "human", "tech-lead-bbbbb");
+  // The pre-read skips aaaaa, so the first materialize is bbbbb's.
+  const realMaterialize = t.app.workspace.checkCreate.bind(t.app.workspace);
+  let calls = 0;
+  vi.spyOn(t.app.workspace, "checkCreate").mockImplementation(async (...a) => {
+    if (++calls === 1) await seedTestPrincipal(t.db, "human", "tech-lead-bbbbb");
     return realMaterialize(...a);
   });
-  const before = folders(t);
+  const before = await folders(t);
   const suffixes = ["aaaaa", "bbbbb", "ddddd"];
   const svc = new SpawnService({ ...serviceDeps(t), random: () => suffixes.shift() ?? "zzzz" });
   expect(await svc.spawn(lead.id, args(), null)).toMatchObject({
@@ -678,7 +666,7 @@ test("a taken handle retries a new random ending: a human holds one at the pre-r
     handle: "tech-lead-ddddd",
   });
   // Only the winner's folder was added: the one made for the refused name was removed.
-  expect(folders(t)).toHaveLength(before.length + 1);
+  expect(await folders(t)).toHaveLength(before.length + 1);
   const holder = (await principalsByHandles(t.db, ["tech-lead-ddddd"], SYSTEM)).get(
     "tech-lead-ddddd",
   );
@@ -688,11 +676,11 @@ test("a taken handle retries a new random ending: a human holds one at the pre-r
 test("an agent that takes the name after the pre-read: the spawn retries, the winner's workspace stays and the loser's folder goes", async () => {
   const { t, lead } = await setup();
   let winner: AgentRecord | undefined;
-  const before = folders(t);
-  const realMaterialize = t.app.workspace.seedWorkspace.bind(t.app.workspace);
-  vi.spyOn(t.app.workspace, "seedWorkspace").mockImplementation(async (...a) => {
+  const before = await folders(t);
+  const realMaterialize = t.app.workspace.checkCreate.bind(t.app.workspace);
+  vi.spyOn(t.app.workspace, "checkCreate").mockImplementation(async (...a) => {
     const made = await realMaterialize(...a);
-    // The winner commits its agent (and writes its workspace) before the loser's transaction.
+    // The winner commits its agent (and writes its config) before the loser's transaction.
     winner ??= await t.seedAgent({ handle: "tech-lead-mine-aaaaa" });
     return made;
   });
@@ -702,9 +690,8 @@ test("an agent that takes the name after the pre-read: the spawn retries, the wi
     ok: true,
     handle: "tech-lead-mine-bbbbb",
   });
-  const refs = [await t.app.store.refOfAgent(winner?.id ?? "")];
-  expect(folders(t)).toHaveLength(before.length + 2);
-  expect(folders(t)).toContain(refs[0]);
+  expect(await folders(t)).toHaveLength(before.length + 2);
+  expect(await folders(t)).toContain(winner?.id);
 });
 
 test("a refusal under the lock leaves no principal behind", async () => {
@@ -727,7 +714,7 @@ test("a refusal under the lock leaves no principal behind", async () => {
 
 test("Review Focus 4: a profile that turned invalid or went missing after the spawner started is refused before anything is made", async () => {
   const { t, lead } = await setup();
-  const before = folders(t);
+  const before = await folders(t);
   // A leftover template key makes the profile invalid (Review Focus 1).
   await writeProfile(
     t,
@@ -743,18 +730,7 @@ test("Review Focus 4: a profile that turned invalid or went missing after the sp
     ok: false,
     message: "Profile tech-lead is missing or invalid; ask your manager to fix it.",
   });
-  expect(folders(t)).toEqual(before);
-});
-
-test("I2 §6.2: a spawner whose current config can't be read refuses before anything is made", async () => {
-  const { t, lead } = await setup();
-  await writeYaml(t, lead, "runner: [local\n");
-  const before = folders(t);
-  expect(await fixed(t).spawn(lead.id, args(), null)).toEqual({
-    ok: false,
-    message: "Your configuration can't be read; ask your manager to fix it.",
-  });
-  expect(folders(t)).toEqual(before);
+  expect(await folders(t)).toEqual(before);
 });
 
 test("I2 §6.2: the allowlist is started's; the spawner's secrets don't gate a spawn", async () => {
@@ -763,8 +739,6 @@ test("I2 §6.2: the allowlist is started's; the spawner's secrets don't gate a s
   await writeLead(t, lead, { ...LEAD, may_spawn: ["dev"], secrets: {} });
   const r = await fixed(t).spawn(lead.id, args({ suffix: "s1" }), null);
   if (!r.ok) throw new Error(r.message);
-  // tech-lead's own secrets are granted whatever the spawner holds: nothing to note.
-  expect(r.note).toBeUndefined();
   // Once the process restarts on the new config, tech-lead is no longer allowed.
   await asRunning(t.app, lead);
   expect(await fixed(t).spawn(lead.id, args({ suffix: "s2" }), null)).toEqual({
@@ -782,11 +756,6 @@ test("a caller with a manager is told to ask its manager", async () => {
     ok: false,
     message: "Profile dev is missing or invalid; ask your manager to fix it.",
   });
-  await writeYaml(t, lead, "runner: [local\n");
-  expect(await fixed(t).spawn(lead.id, args(), null)).toEqual({
-    ok: false,
-    message: "Your configuration can't be read; ask your manager to fix it.",
-  });
 });
 
 /** A spawner whose random ending is always `abcde`, so a handle is `<profile>[-<suffix>]-abcde`. */
@@ -797,52 +766,16 @@ function serviceDeps(app: T): ConstructorParameters<typeof SpawnService>[0] {
     db: app.db,
     store: app.app.store,
     profiles: app.app.profiles,
-    kits: app.app.kits,
     workspace: app.app.workspace,
-    configs: testConfigStore(app.app.db, app.brownieHome, app.app.workspaceLock),
+    configs: testConfigStore(app.app.db, app.home, app.app.workspaceLock),
     router: app.app.router,
     runtimes: app.app.runtimes,
     runners: app.app.runners,
-    resolver: app.app.resolver,
     log: app.app.log,
     closing: () => false,
     publishPrincipal: app.app.publishPrincipal,
   };
 }
-
-test("a profile's kit lists projects the spawner doesn't hold: the note names them, sorted, and the child's grants are the spawner's", async () => {
-  const { t, lead } = await setup();
-  // A kit may list only projects that exist; the spawner holds app and web alone.
-  for (const name of ["acme-web", "acme-api"])
-    await t.db.insert(schema.projects).values({
-      id: randomUUID(),
-      name,
-      hostPath: mkdtempSync(path.join(tmpdir(), `bwn-${name}-`)),
-    });
-  await writeKitFiles(t.db, t.brownieHome, "design", {
-    "kit.yaml":
-      "description: Design.\nprojects: [web, acme-web, acme-api]\nsecrets:\n  FIGMA_TOKEN: npm\n",
-  });
-  await writeProfile(
-    t,
-    "designer",
-    "description: Designs.\nharness: claude\nrunner: this-machine-host\nkits: [design]\n",
-  );
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["designer"] });
-  await asRunning(t.app, lead);
-  const r = await fixed(t).spawn(lead.id, args({ profile: "designer", suffix: "k1" }), null);
-  if (!r.ok) throw new Error(r.message);
-  expect(r.note).toBe("Not passed on, because you don't hold them: projects acme-api, acme-web.");
-  const child = await agentRowOf(t.app, r.handle);
-  if (!child) throw new Error("no child");
-  // The copy keeps the profile's kits, and none of the kit's projects.
-  expect((await childYaml(t, child.ref)).kits).toEqual(["design"]);
-  const effective = await t.app.resolver.effective(
-    (await t.app.store.agentByIdSystem(child.id)) as AgentRecord,
-    lead,
-  );
-  expect(effective.config.projects).toEqual(["app", "web"]);
-});
 
 test("a Chief of Staff can't spawn: nothing reports to it, and nothing is created", async () => {
   const { t: app, lead } = await setup();

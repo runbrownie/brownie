@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { type BrownieMessage, renderEnvelopes } from "@brownie/harness";
 import type { Actor, ChatPage } from "@brownie/shared";
@@ -12,7 +11,6 @@ import { agentActor } from "../principals/agent-actor.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
-import { workspaceKeysDir } from "../workspace/paths.ts";
 import {
   claudeProjectDir,
   claudeSession,
@@ -20,7 +18,6 @@ import {
   driveConfigOf,
   driveTree,
   putDriveFile,
-  writeFile,
 } from "./testing.ts";
 
 // B3 §8.1: ending a session (archive), the confirm protocol and the parent cascade, against real Postgres and the
@@ -1039,12 +1036,9 @@ test("a human deletes an archived session: its own data and config dir go, every
   await t.app.router.send({ agentId: session.id }, [`<@${or.ref}>`], "Prices are in.", false);
   const made = await t.app.tasks.create(asSession, { title: "Check the price" });
   await t.app.tasks.comment(asSession, made.task.key, `Started on it, <@${or.ref}>.`);
-  // Its own: a loop hold with its parent, and a key file next to the owner's.
+  // Its own: a loop hold with its parent.
   const [lo, hi] = [session.id, cpo.id].sort();
   await t.sql`insert into loop_holds (id, agent_a, agent_b, opened_at) values ('hold-1', ${lo ?? ""}, ${hi ?? ""}, now())`;
-  const keys = workspaceKeysDir(t.brownieHome, cpo.ref);
-  writeFile(path.join(keys, `${session.ref}.json`), "{}");
-  writeFile(path.join(keys, `${cpo.ref}.json`), "{}");
   const cwd = t.seededWorkdir("cpo");
   const folder = `/agents/${cpo.ref}`;
   await putDriveFile(t.drive, path.join(folder, "notes.md"), "shared work");
@@ -1094,8 +1088,6 @@ test("a human deletes an archived session: its own data and config dir go, every
     from_it: before?.from_it,
   });
   expect(await exists(sessionCfg)).toBe(false);
-  expect(existsSync(path.join(keys, `${session.ref}.json`))).toBe(false);
-  expect(existsSync(path.join(keys, `${cpo.ref}.json`))).toBe(true);
   expect(await readText(path.join(folder, "notes.md"))).toBe("shared work");
   expect(await readText(ownerSession)).toBe(claudeSession("a-1"));
   // The owner's memory folder, which the session's project linked to, is untouched.

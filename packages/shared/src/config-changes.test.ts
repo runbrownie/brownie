@@ -123,26 +123,23 @@ describe("describeDocChanges", () => {
     for (const v of ["debug", "info", "ghp_", "sk-ant"]) expect(text).not.toContain(v);
   });
 
-  it("names the credential, projects, may_spawn and permission mode changes", () => {
+  it("names the credential, may_spawn and permission mode changes", () => {
     expect(
       diff(
-        { yaml: { credential: "work", projects: ["a"], may_spawn: ["dev"] } },
+        { yaml: { credential: "work", may_spawn: ["dev"] } },
         {
           yaml: {
             credential: "team",
-            projects: ["b"],
             may_spawn: ["designer"],
             permission_mode: "bypass",
           },
         },
       ),
     ).toEqual([
-      "added project b",
       "credential: work → team",
       "may spawn: added designer",
       "may spawn: removed dev",
       "permission mode: default → bypass",
-      "removed project a",
     ]);
   });
 
@@ -322,10 +319,8 @@ describe("summarizeChanges", () => {
       ]),
     ).toBe("warm window, max live spawns, permission mode"));
 
-  it("names may spawn, project and persona kinds", () =>
-    expect(summarizeChanges(["may spawn: added x", "added project p", "persona changed"])).toBe(
-      "may spawn, 1 project, persona",
-    ));
+  it("names may spawn and persona kinds", () =>
+    expect(summarizeChanges(["may spawn: added x", "persona changed"])).toBe("may spawn, persona"));
 
   it("is empty for no lines", () => expect(summarizeChanges([])).toBe(""));
 });
@@ -397,7 +392,6 @@ describe("describeChanges with capabilities (what kits add)", () => {
     git: {},
     mcpServers: {},
     skills: [],
-    projects: [],
     ...o,
   });
   const own = (o: Partial<Omit<Layer, "source">> = {}): Layer => ({
@@ -411,14 +405,13 @@ describe("describeChanges with capabilities (what kits add)", () => {
   });
   const VALUE = "lit-VALUE-never-shown";
 
-  it("names a kit's added, removed and re-keyed secrets, its env, MCP servers, skills and projects by name only", () => {
+  it("names a kit's added, removed and re-keyed secrets, its env, MCP servers and skills by name only", () => {
     const before = side(
       kit({
         env: { KEEP: "a", GONE: VALUE, FLIP: VALUE },
         secrets: { OLD: "k1", MOVED: "k1" },
         mcpServers: { gh: { url: VALUE } },
         skills: [{ name: "tdd", kind: "library" }],
-        projects: ["app"],
       }),
     );
     const after = side(
@@ -430,7 +423,6 @@ describe("describeChanges with capabilities (what kits add)", () => {
           { name: "tdd", kind: "bundled", dir: "/x" },
           { name: "gh", kind: "library" },
         ],
-        projects: ["web"],
       }),
     );
     const lines = describeChanges(before, after);
@@ -447,8 +439,6 @@ describe("describeChanges with capabilities (what kits add)", () => {
         "MCP server jira added",
         "added skill gh",
         "skill tdd now from another source",
-        "added project web",
-        "removed project app",
       ].sort(),
     );
     const text = lines.join("\n");

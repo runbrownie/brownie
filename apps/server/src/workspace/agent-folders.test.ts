@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import type { LinkedSkill } from "../harnesses/types.ts";
 import { checkOwnSkillHooks } from "./agent-folders.ts";
-import { WorkspaceError } from "./safe-fs.ts";
+import { WorkspaceError } from "./errors.ts";
 
 let drive: ReturnType<typeof createFakeDrive>;
 beforeEach(() => {

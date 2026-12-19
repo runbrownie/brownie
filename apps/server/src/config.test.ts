@@ -17,20 +17,15 @@ describe("loadConfig", () => {
       publicOrigin: "http://localhost:3000",
       devWebOrigin: "http://localhost:5173",
       isProduction: false,
-      brownieHome: path.join(os.homedir(), "brownie"),
     });
   });
-  test("PUBLIC_URL defaults follow PORT; BROWNIE_HOME expands ~ and resolves", () => {
-    const c = loadConfig({ ...ok, PORT: "4000", BROWNIE_HOME: "~/x/../y" });
+  test("PUBLIC_URL defaults follow PORT", () => {
+    const c = loadConfig({ ...ok, PORT: "4000" });
     expect(c.publicUrl).toBe("http://localhost:4000");
-    expect(c.brownieHome).toBe(path.join(os.homedir(), "y"));
   });
   test("BROWNIE_SECRET_KEY is required", () => {
     const { BROWNIE_SECRET_KEY: _omit, ...okWithout } = ok;
     expect(() => loadConfig(okWithout)).toThrow(/BROWNIE_SECRET_KEY/);
-  });
-  test("BROWNIE_HOME defaults to ~/brownie", () => {
-    expect(loadConfig(ok).brownieHome).toBe(path.join(os.homedir(), "brownie"));
   });
   test("S5 defaults", () => {
     const c = loadConfig(ok);
@@ -136,7 +131,6 @@ describe("loadConfig", () => {
       host: "127.0.0.1",
       logLevel: "info",
       devWebOrigin: "http://localhost:5173",
-      brownieHome: path.join(os.homedir(), "brownie"),
       isProduction: false,
     });
     expect(() => loadConfig({ ...ok, DATABASE_URL: "" })).toThrow(/DATABASE_URL is required/);

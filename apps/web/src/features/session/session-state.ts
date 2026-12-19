@@ -618,28 +618,22 @@ const EDITED_KEYS = [
   "description",
   "reportsTo",
   "credential",
-  "projects",
   "restartPending",
 ] as const;
 export type EditedFields = Pick<AgentSummary, (typeof EDITED_KEYS)[number]>;
 export function editedFields(a: AgentSummary): EditedFields {
-  const { displayName, description, reportsTo, credential, projects } = a;
+  const { displayName, description, reportsTo, credential } = a;
   const { restartPending } = a;
   return {
     displayName,
     description,
     reportsTo,
     credential,
-    projects,
     restartPending,
   };
 }
 export function sameEdited(a: EditedFields, b: EditedFields): boolean {
-  return EDITED_KEYS.every((k) =>
-    k === "projects"
-      ? a.projects.length === b.projects.length && a.projects.every((p, i) => p === b.projects[i])
-      : a[k] === b[k],
-  );
+  return EDITED_KEYS.every((k) => a[k] === b[k]);
 }
 
 /** The state with `agent` replaced, counting a `turnOpen` change in `turnEpoch`. */

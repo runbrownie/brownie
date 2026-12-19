@@ -897,7 +897,6 @@ const errorPage = (event: Parameters<typeof se>[0]) => () => {
 test.each([
   ["secrets", "Open Settings → Secrets", "/settings/secrets"],
   ["credentials", "Open Settings → Credentials", "/settings/credentials"],
-  ["projects", "Open Settings → Projects", "/settings/projects"],
   ["config", "Configure", `/agents/${refFor("dev")}/config`],
   ["credential", "Configure", `/agents/${refFor("dev")}/config?section=run-settings`],
 ] as const)("an error with fix %s links to %s", async (fix, linkName, href) => {

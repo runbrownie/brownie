@@ -81,7 +81,7 @@ beforeAll(async () => {
     ["personal-token", "Personal", PERSONAL_VALUE],
   ] as const)
     await t.app.secrets.create({ key, displayName, value }, SYSTEM);
-  await writeProfileFiles(t.db, t.brownieHome, "dev", {
+  await writeProfileFiles(t.db, t.home, "dev", {
     "profile.yaml": "description: Dev\nharness: claude\nrunner: this-machine-docker\n",
     "AGENTS.md": "# dev\n",
   });
@@ -195,7 +195,7 @@ test("a Chief of Staff creates kit design and maps FIGMA_TOKEN to a vault secret
     carried_by: { agents: [], profiles: [] },
   });
   expect(got.json).not.toHaveProperty("path");
-  expect(got.text).not.toContain(t.brownieHome);
+  expect(got.text).not.toContain(t.home);
 
   // The secret's used_by now counts the kit mapping it.
   const res = await call("hr-bot", "list_org_resources", {});
@@ -252,7 +252,7 @@ test("delete_kit default is refused; a carried kit names its carriers; a free ki
   });
 
   // A kit a docker profile carries: refused, naming the profile.
-  await writeProfileFiles(t.db, t.brownieHome, "designer", {
+  await writeProfileFiles(t.db, t.home, "designer", {
     "profile.yaml":
       "description: Designs\nharness: claude\nrunner: this-machine-docker\nkits: [design-2]\n",
     "AGENTS.md": "# designer\n",
@@ -358,7 +358,7 @@ test("the value scan: no kit tool result holds a secret value, a credential toke
     await call("hr-bot", name, args);
   expect(results.length).toBeGreaterThan(25);
   for (const r of results)
-    for (const bad of [...VALUES, t.brownieHome, homedir()])
+    for (const bad of [...VALUES, t.home, homedir()])
       expect(r.text, `${r.name} leaked ${bad}`).not.toContain(bad);
 });
 

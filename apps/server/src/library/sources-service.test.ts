@@ -145,7 +145,7 @@ function setup(o: { users?: Users; fileWalkCap?: number } = {}): Setup {
     tmpRoot: fh,
     hostClaudeDir: claude,
     home,
-    forbidden: { home, brownieHome: fh, dockerSockets: [] },
+    forbidden: { home, dockerSockets: [] },
     githubUrl: `file://${tmp}/gh`,
     now: () => new Date(nowMs),
     fileWalkCap: o.fileWalkCap,

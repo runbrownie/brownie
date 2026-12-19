@@ -1,5 +1,5 @@
 import path from "node:path";
-import { UnsafePathError, WorkspaceError } from "../workspace/safe-fs.ts";
+import { UnsafePathError, WorkspaceError } from "../workspace/errors.ts";
 import type { DriveClient, DriveEntry } from "./client.ts";
 import { removeEntry } from "./folders.ts";
 

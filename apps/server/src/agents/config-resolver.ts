@@ -64,13 +64,8 @@ export type AgentRunConfig = AgentYaml & {
  * What an agent runs with: the parsed three-part document (its yaml part has the run settings filled in), the typed
  * config, where each run setting came from, the persona, what the Library resolved the skills to (spec §6.1) and the
  * capabilities: the `default` kit, the carried kits in order and the agent's own, merged by the one rule (spec §7.2).
- * `config` and `doc` are the agent's own files; what the process gets (env, secrets, MCP servers, skills, projects)
- * is `capabilities`.
- *
- * `config.projects` / `doc.yaml.projects` are not uniform (review I2): a persistent agent's are its own agent.yaml's
- * only (its kits' are left out), a spawned agent's are its spawner's effective projects (kits included). Grants and
- * every other project reader (inheritance, spawn checks, restart comparisons, upload bounds) must use
- * `effectiveProjects(e)`, never `config.projects`.
+ * `config` and `doc` are the agent's own files; what the process gets (env, secrets, MCP servers, skills) is
+ * `capabilities`.
  */
 export type Effective = {
   doc: ConfigDoc;
@@ -88,10 +83,6 @@ export type Effective = {
 /** The names of the effective skills the Library provides (the winners of kind "library"). */
 export const libraryWinners = (caps: Pick<Capabilities, "skills">): string[] =>
   caps.skills.filter((e) => e.value.kind === "library").map((e) => e.key);
-
-/** The projects a start grants: the effective capabilities' (a spawned agent's are its spawner's, spec §9). */
-export const effectiveProjects = (e: Pick<Effective, "capabilities">): string[] =>
-  e.capabilities.projects.map((p) => p.key);
 
 const invalid = (handle: string) =>
   new AgentStartError(
@@ -126,7 +117,7 @@ const badHarness = (handle: string, value: unknown) => {
 };
 const noSpawner = (handle: string) =>
   new AgentStartError(
-    `@${handle} is a spawned agent but has no spawner to take its credential and projects from.`,
+    `@${handle} is a spawned agent but has no spawner to take its credential from.`,
     "config",
   );
 /**
@@ -166,7 +157,6 @@ export const effectiveHashInput = (e: Effective): string => {
       env: winners(c.env),
       mcpServers: winners(c.mcpServers),
       skills: winners(c.skills),
-      projects: winners(c.projects),
     },
   });
 };
@@ -226,15 +216,10 @@ export class ConfigResolver {
   }
 
   /**
-   * The agent's own layer, last: agent.yaml's env, secrets, skills and projects, mcp.json's servers and the bundled
+   * The agent's own layer, last: agent.yaml's env, secrets and skills, mcp.json's servers and the bundled
    * skills of `config/skills/` (a layout the start refuses lists none here; `Workspace.prepare` names it).
    */
-  private async ownLayer(
-    ref: string,
-    yaml: AgentYaml,
-    doc: ConfigDoc,
-    projects: string[],
-  ): Promise<Layer> {
+  private async ownLayer(ref: string, yaml: AgentYaml, doc: ConfigDoc): Promise<Layer> {
     const bundled = await this.d.configs.bundledSkillDirs(ref);
     return {
       source: { kind: "own" },
@@ -246,12 +231,11 @@ export class ConfigResolver {
         ...bundled.map((s) => ({ name: s.name, kind: "bundled" as const, dir: s.realDir })),
         ...yaml.skills.map((name) => ({ name, kind: "library" as const })),
       ],
-      projects,
     };
   }
 
   /**
-   * A spawned agent (`kind === "ephemeral"`) runs on its spawner's credential and projects (spec §9), never its own.
+   * A spawned agent (`kind === "ephemeral"`) runs on its spawner's credential when its profile names none (spec §9.4).
    * `o.kits` replaces the kit reads, the spawner's included: `ConfigChanges.kitSaved` passes the index's lock-free
    * `peekLayer`, as it resolves under a kit's lock (`layerOf` takes each kit's lock, which isn't re-entrant).
    */
@@ -287,8 +271,6 @@ export class ConfigResolver {
       image: yaml.image === undefined ? "default" : "agent",
     };
     let credential = yaml.credential;
-    let projects = yaml.projects;
-    let spawned = false;
     if (agent.kind === "ephemeral") {
       if (!spawner) throw noSpawner(agent.handle);
       let s: Effective;
@@ -312,20 +294,13 @@ export class ConfigResolver {
           );
         credential = s.config.credential;
       }
-      projects = effectiveProjects(s);
-      spawned = true;
     }
     if (!credential) throw noCredential();
-    // Spec §7.2: `default`, the kits as listed, the agent's own; the last layer to define a key wins. A spawned agent's
-    // projects are exactly its spawner's: its kits' and its own config's are dropped (the spawn note names them).
-    const kitLayers: Layer[] = [];
-    for (const k of ["default", ...yaml.kits]) kitLayers.push(await this.kitLayer(k, kits));
-    const own = await this.ownLayer(agent.ref, yaml, parsed.doc, projects);
-    const layers = spawned
-      ? [...kitLayers.map((l) => ({ ...l, projects: [] })), own]
-      : [...kitLayers, own];
-    const { projects: _own, ...rest } = yaml;
-    yaml = { ...rest, image, warmWindowMinutes, credential, projects } as typeof yaml;
+    // Spec §7.2: `default`, the kits as listed, the agent's own; the last layer to define a key wins.
+    const layers: Layer[] = [];
+    for (const k of ["default", ...yaml.kits]) layers.push(await this.kitLayer(k, kits));
+    layers.push(await this.ownLayer(agent.ref, yaml, parsed.doc));
+    yaml = { ...yaml, image, warmWindowMinutes, credential } as typeof yaml;
     doc = {
       ...doc,
       yaml: {
@@ -335,7 +310,6 @@ export class ConfigResolver {
         image,
         warm_window_minutes: warmWindowMinutes,
         credential,
-        projects,
       },
     };
     const capabilities = resolveCapabilities(layers);
@@ -351,31 +325,18 @@ export class ConfigResolver {
   }
 
   /**
-   * The capabilities Configure shows: the same layers as `effective` (a spawned agent's projects are its spawner's),
-   * but a missing or invalid kit is marked and skipped, and a spawner or credential that doesn't resolve doesn't fail
-   * it. Null only while the agent's files don't parse.
+   * The capabilities Configure shows: the same layers as `effective`, but a missing or invalid kit is marked and
+   * skipped, and a credential that doesn't resolve doesn't fail it. Null only while the agent's files don't parse.
    */
   async viewOf(
     agent: AgentRecord,
-    spawner?: AgentRecord,
   ): Promise<{ kits: CapabilityViewKit[]; capabilities: Capabilities } | null> {
     if (agent.kind === "session") return this.viewOf(await this.subject(agent));
     const parsed = await this.d.configs.parsed(agent.ref);
     if ("issues" in parsed) return null;
-    let projects = parsed.yaml.projects;
-    const spawned = agent.kind === "ephemeral";
-    if (spawned) {
-      try {
-        projects = spawner ? effectiveProjects(await this.effective(spawner)) : [];
-      } catch (err) {
-        if (!(err instanceof AgentStartError)) throw err;
-        projects = [];
-      }
-    }
     const { layers, kits } = await viewKitLayers(this.d.kits, ["default", ...parsed.yaml.kits]);
-    const own = await this.ownLayer(agent.ref, parsed.yaml, parsed.doc, projects);
-    const all = spawned ? [...layers.map((l) => ({ ...l, projects: [] })), own] : [...layers, own];
-    return { kits, capabilities: resolveCapabilities(all) };
+    const own = await this.ownLayer(agent.ref, parsed.yaml, parsed.doc);
+    return { kits, capabilities: resolveCapabilities([...layers, own]) };
   }
 
   /** The agent's harness: the running process's, else agent.yaml's; undefined while the file doesn't parse. */

@@ -17,7 +17,7 @@ import { type AgentRecord, agentRecords } from "../principals/principal-store.ts
 import { SYSTEM } from "../principals/viewer.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
-import { hostOnlyLibrary, localLibrary, writeHostSkill } from "../test/library.ts";
+import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
 import { secretsLine } from "../test/secrets-line.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
@@ -26,7 +26,7 @@ import { ConfigResolver, effectiveHashInput } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
 import { PolicyInputs } from "./policy-inputs.ts";
-import { createPrepareStart, deriveInheritance, type PrepareStart } from "./start.ts";
+import { checkSpawner, createPrepareStart, type PrepareStart } from "./start.ts";
 import { setAgentDocs, testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
@@ -36,7 +36,6 @@ const KEY = "k".repeat(40);
 const vault = new Vault(KEY);
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
-let repo: string;
 let drivePrepare: DrivePrepare;
 let lock: KeyedMutex;
 let configs: AgentConfigStore;
@@ -48,12 +47,12 @@ let brownieConfig: Config;
 let prepareStart: PrepareStart;
 /** This machine's two runners as fakes, recording what their isolations were asked. */
 let runners: ReturnType<typeof thisMachineTestRunners>;
-/** The fixture's persistent agent: local, `secrets: { GH_TOKEN: gh-work }`, `projects: [app]`, and its own credential. */
+/** The fixture's persistent agent: local, `secrets: { GH_TOKEN: gh-work }`, and its own credential. */
 let agent: AgentRecord;
 let seq = 0;
 
 const LEAD_YAML =
-  "harness: claude\nrunner: this-machine-host\ncredential: work\nsecrets:\n  GH_TOKEN: gh-work\nprojects: [app]\n";
+  "harness: claude\nrunner: this-machine-host\ncredential: work\nsecrets:\n  GH_TOKEN: gh-work\n";
 
 beforeAll(async () => {
   t = await createTestDb();
@@ -110,13 +109,11 @@ beforeEach(async () => {
   await t.sql`delete from agents`;
   await t.sql`delete from credentials`;
   await t.sql`delete from secrets`;
-  await t.sql`delete from projects`;
   await t.sql`delete from kits`;
   await t.sql`delete from config_documents where owner_kind = 'kit'`;
   home = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-start-")));
   const hs = mkdtempSync(path.join(tmpdir(), "hs-"));
   hostClaude = hs;
-  repo = mkdtempSync(path.join(tmpdir(), "repo-"));
   await t.db.insert(schema.credentials).values({
     id: "c1",
     name: "work",
@@ -133,11 +130,8 @@ beforeEach(async () => {
     },
     { id: "s2", key: "npm", displayName: "npm", valueEnc: vault.seal("npm-1", "secrets:s2") },
   ]);
-  await t.db.insert(schema.projects).values({ id: "p1", name: "app", hostPath: repo });
   lock = new KeyedMutex();
-  const cliBundle = path.join(mkdtempSync(path.join(tmpdir(), "cli-")), "bwn.js");
-  writeFileSync(cliBundle, "//");
-  const library = localLibrary(hs);
+  const library = hostOnlyLibrary(hs, [], driveOfHome(home));
   drivePrepare = new DrivePrepare({
     drive: driveOfHome(home),
     // The start links a Library skill to its folder on the drive, where the Library mirrors a host skill.
@@ -149,12 +143,9 @@ beforeEach(async () => {
   brownieConfig = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
-    BROWNIE_HOME: home,
     BROWNIE_ALLOW_HOST_RUNNERS: "true",
-    BROWNIE_CLI_BUNDLE: cliBundle,
     LOG_LEVEL: "silent",
   });
-  brownieConfig.cliBundle = cliBundle;
   runners = thisMachineTestRunners({
     allowHostRunners: () => brownieConfig.allowHostRunners,
   });
@@ -199,8 +190,6 @@ const onDrive = (a: { id: string }, rel: string) =>
 const md = (a: { id: string }) => onDrive(a, ".claude-config/CLAUDE.md");
 const settingsOf = (a: { id: string }) => JSON.parse(onDrive(a, ".claude-config/settings.json"));
 const mcpOf = (a: { id: string }) => JSON.parse(onDrive(a, ".claude-config/mcp.json"));
-/** Whether the instructions grant the project (projects are linked no more; Task 13 removes them). */
-const granted = (a: { id: string }, name: string) => md(a).includes(`./projects/${name}\``);
 /** Where the fake Host runner mounts the drive for an owner, and the agent's folder there. */
 const hostRoot = (a: { id: string }) => `/fake/${testRef(a.id)}/brownie`;
 const deny = (rules: string[], hard: string[] = []) =>
@@ -237,7 +226,7 @@ test("a start takes the workspace lock by the owner's ref", async () => {
 
 // ---------- What a start assembles ----------
 
-test("assembles the spec: env has the decrypted credential, a secret only by name; files prepared; projects from agent.yaml", async () => {
+test("assembles the spec: env has the decrypted credential, a secret only by name; files prepared", async () => {
   const spec = await prepareStart(agent, { agentToken: "tok" });
   expect(spec.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-1");
   expect(spec.credentialId).toBe("c1");
@@ -247,7 +236,6 @@ test("assembles the spec: env has the decrypted credential, a secret only by nam
   expect(spec.cwd).toBe(`${hostRoot(agent)}/agents/${testRef(agent.id)}`);
   expect(spec.runner.name).toBe("this-machine-host");
   expect(md(agent)).toContain("# Persona");
-  expect(granted(agent, "app")).toBe(true);
 });
 
 test.each(["this-machine-host", "this-machine-docker"])(
@@ -281,17 +269,6 @@ test("a missing secret still fails the start with today's sentence", async () =>
     message: "Secret for GH_TOKEN isn't set. Add it in Settings → Secrets.",
     fix: "secrets",
   });
-});
-
-test("an agent's own projects list decides its project links", async () => {
-  await writeConfig(
-    agent,
-    "agent.yaml",
-    "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n",
-  );
-  await prepareStart(agent, { agentToken: "tok" });
-  expect(granted(agent, "app")).toBe(false);
-  expect(md(agent)).toContain("No projects are granted to you.");
 });
 
 test("the agent's env switches Claude Code's self-update off", async () => {
@@ -465,15 +442,14 @@ test("a kit's secret is named to the agent but not in its env, and a later kit's
   expect(md(a)).toMatch(/Secrets granted to you: .*GH_TOKEN/);
 });
 
-test("the default kit's env reaches every agent; its MCP servers and projects too", async () => {
-  await writeKit("default", "env:\n  TEAM: core\nprojects: [app]\n", {
+test("the default kit's env reaches every agent; its MCP servers too", async () => {
+  await writeKit("default", "env:\n  TEAM: core\n", {
     mcpServers: { linear: { command: "linear" } },
   });
   const a = await seedAgent({ yaml: "harness: claude\nrunner: this-machine-host\n" });
   const spec = await prepareStart(a, { agentToken: "tok" });
   expect(spec.env.TEAM).toBe("core");
   expect(Object.keys(mcpOf(a).mcpServers)).toEqual(["linear", "brownie"]);
-  expect(granted(a, "app")).toBe(true);
 });
 
 test("a kit's secret that is missing fails the start naming the env var, never the key", async () => {
@@ -611,19 +587,6 @@ test.each([
     expect(onDrive(a, ".claude-config/mcp.json")).not.toContain("/tmp/evil-bin");
   },
 );
-
-test("a spawned agent works on its spawner's projects, never its kit's", async () => {
-  await t.db.insert(schema.projects).values({
-    id: "p3",
-    name: "acme-web",
-    hostPath: mkdtempSync(path.join(tmpdir(), "repo-")),
-  });
-  await writeKit("web", "projects: [acme-web]\n");
-  const child = await seedChild("harness: claude\nrunner: this-machine-host\nkits: [web]\n");
-  await prepareStart(child, { agentToken: "tok" });
-  expect(granted(child, "app")).toBe(true);
-  expect(granted(child, "acme-web")).toBe(false);
-});
 
 // ---------- CLAUDE.md ----------
 
@@ -961,7 +924,7 @@ test("a hand-edited agent.yaml naming a runner this server lacks fails the start
 const CHILD_YAML =
   "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n  NPM_TOKEN: npm\n";
 /**
- * The fixture's lead (secrets { GH_TOKEN }, projects [app], deny `Bash(rm:*)`) spawned a child whose own config (the
+ * The fixture's lead (secrets { GH_TOKEN }, deny `Bash(rm:*)`) spawned a child whose own config (the
  * profile's copy) assigns GH_TOKEN and NPM_TOKEN and denies `Bash(curl:*)`.
  */
 async function seedChild(yaml = CHILD_YAML) {
@@ -983,7 +946,7 @@ test("a child whose spawner moved to another runner can't start; one whose spawn
   await writeConfig(
     agent,
     "agent.yaml",
-    "harness: claude\nrunner: this-machine-docker\nsecrets:\n  GH_TOKEN: gh-work\nprojects: [app]\n",
+    "harness: claude\nrunner: this-machine-docker\nsecrets:\n  GH_TOKEN: gh-work\n",
   );
   const err = await prepareStart(child, { agentToken: "tok" }).catch((e) => e);
   expect(err).toBeInstanceOf(AgentStartError);
@@ -992,7 +955,7 @@ test("a child whose spawner moved to another runner can't start; one whose spawn
   );
 });
 
-test("a child's start: its own secrets (the spawner holds only GH_TOKEN), only its own rules in settings.json, projects = spawner's current", async () => {
+test("a child's start: its own secrets (the spawner holds only GH_TOKEN), only its own rules in settings.json", async () => {
   const child = await seedChild();
   const spec = await prepareStart(child, { agentToken: "tok" });
   expect(spec.env).not.toHaveProperty("GH_TOKEN");
@@ -1002,28 +965,6 @@ test("a child's start: its own secrets (the spawner holds only GH_TOKEN), only i
   expect(settings.permissions.deny).toContain("Bash(curl:*)");
   expect(JSON.stringify(settings.autoMode)).not.toContain("Never push to main");
   expect(md(child)).toContain(secretsLine(["GH_TOKEN", "NPM_TOKEN"]));
-  expect(granted(child, "app")).toBe(true);
-  // The spawner's agent.yaml drops the project: the child's next start drops it too.
-  await writeConfig(
-    agent,
-    "agent.yaml",
-    "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n",
-  );
-  await prepareStart(child, { agentToken: "tok" });
-  expect(granted(child, "app")).toBe(false);
-  expect(md(child)).toContain("No projects are granted to you.");
-});
-
-test("a child's own projects list never counts: it works on its spawner's", async () => {
-  await t.db.insert(schema.projects).values({
-    id: "p2",
-    name: "other",
-    hostPath: mkdtempSync(path.join(tmpdir(), "repo-")),
-  });
-  const child = await seedChild("harness: claude\nrunner: this-machine-host\nprojects: [other]\n");
-  await prepareStart(child, { agentToken: "tok" });
-  expect(granted(child, "app")).toBe(true);
-  expect(granted(child, "other")).toBe(false);
 });
 
 test("a child without a credential of its own starts on its spawner's current one", async () => {
@@ -1123,11 +1064,11 @@ test.each([
 });
 
 // The DB keeps a spawned row's reports_to set and pointing at a principal (NOT NULL + FK), so a missing spawner is
-// reached only through a stale row: deriveInheritance is called directly with one.
-test("deriveInheritance fails closed with no fix when the spawner row doesn't exist", async () => {
+// reached only through a stale row: checkSpawner is called directly with one.
+test("checkSpawner fails closed with no fix when the spawner row doesn't exist", async () => {
   const child = await seedChild();
   await expect(
-    deriveInheritance(
+    checkSpawner(
       { db: t.db, resolver },
       { ...child, reportsTo: "ghost" },
       await resolver.effective(child, agent),

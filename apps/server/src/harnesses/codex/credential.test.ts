@@ -60,7 +60,6 @@ const input = (credential: PrepareInput["credential"]): PrepareInput => ({
   } as unknown as Effective,
   fromImage: true,
   manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
-  grants: [],
   peers: [],
   reports: [],
   humans: [],

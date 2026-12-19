@@ -65,7 +65,6 @@ const RESERVED_FILES = [
   ".claude-config",
   ".mcp.json",
   ".brownie",
-  "projects",
 ].map((n) => n.toLowerCase());
 
 /** A profile's documents by name, as stored or as they would be written; an absent one is missing. */

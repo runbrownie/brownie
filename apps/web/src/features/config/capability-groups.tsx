@@ -10,7 +10,7 @@ import { readAt, readList } from "./tolerant";
 
 const OWN: LayerSource = { kind: "own" };
 
-type Kind = "env" | "mcpServers" | "skills" | "projects";
+type Kind = "env" | "mcpServers" | "skills";
 /** A view entry's value for one section. */
 export type ValueOf<K extends Kind> = CapabilityView[K][number]["value"];
 /** One layer's value for a key. */

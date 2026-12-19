@@ -14,7 +14,6 @@ const layer = (source: Layer["source"], p: Partial<Layer> = {}): Layer => ({
   git: {},
   mcpServers: {},
   skills: [],
-  projects: [],
   ...p,
 });
 const kit = (name: string, p: Partial<Layer> = {}) => layer({ kind: "kit", name }, p);
@@ -84,17 +83,6 @@ describe("resolveCapabilities", () => {
     ]);
   });
 
-  it("unions projects; a duplicate lists the earlier layer as overridden", () => {
-    const k1 = kit("k1", { projects: ["p", "q"] });
-    const own = layer({ kind: "own" }, { projects: ["p"] });
-    const r = resolveCapabilities([k1, own]).projects;
-    expect(r.map((e) => [e.key, e.source.kind])).toEqual([
-      ["q", "kit"],
-      ["p", "own"],
-    ]);
-    expect(r[1]?.overridden).toEqual([{ source: { kind: "kit", name: "k1" }, value: true }]);
-  });
-
   it("orders by the winner's layer, then key; default first", () => {
     const d = layer({ kind: "default" }, { env: { Z: "1" } });
     const k = kit("k", { env: { A: "1", B: "1" } });
@@ -113,7 +101,7 @@ describe("capabilityChanges", () => {
   });
 
   it("includes added and removed keys, sorted, across kinds, without values", () => {
-    const before = resolveCapabilities([kit("a", { env: { B: "secret-v" }, projects: ["p"] })]);
+    const before = resolveCapabilities([kit("a", { env: { B: "secret-v" } })]);
     const after = resolveCapabilities([
       kit("a", {
         env: { B: "other-v" },
@@ -122,7 +110,7 @@ describe("capabilityChanges", () => {
       }),
     ]);
     const out = capabilityChanges(before, after);
-    expect(out).toEqual(["B", "m", "p", "s"]);
+    expect(out).toEqual(["B", "m", "s"]);
     expect(out).not.toContain("secret-v");
     expect(out).not.toContain("other-v");
   });
@@ -138,18 +126,6 @@ describe("capabilityChanges", () => {
     const b = kit("b", { env: { A: "1" }, secrets: { S: "k" } });
     expect(capabilityChanges(resolveCapabilities([a, b]), resolveCapabilities([b, a]))).toEqual([]);
   });
-
-  it("ignores a project duplicated across kits when reordered", () => {
-    const a = kit("a", { projects: ["p"] });
-    const b = kit("b", { projects: ["p"] });
-    expect(capabilityChanges(resolveCapabilities([a, b]), resolveCapabilities([b, a]))).toEqual([]);
-  });
-
-  it("adding a kit that merely duplicates an existing project changes nothing", () => {
-    const a = kit("a", { projects: ["p"] });
-    const b = kit("b", { projects: ["p"] });
-    expect(capabilityChanges(resolveCapabilities([a]), resolveCapabilities([a, b]))).toEqual([]);
-  });
 });
 
 test("capabilityView: secrets by key and display name (missing marked), MCP summarised with env names only, no skill dirs", () => {
@@ -161,7 +137,6 @@ test("capabilityView: secrets by key and display name (missing marked), MCP summ
       git: {},
       mcpServers: { gh: { command: "gh-mcp", args: ["serve"], env: { TOKEN: "LITERAL-VALUE" } } },
       skills: [{ name: "rel", kind: "bundled", dir: "/host/kits/github/skills/rel" }],
-      projects: ["app"],
     },
     {
       source: { kind: "own" },
@@ -170,7 +145,6 @@ test("capabilityView: secrets by key and display name (missing marked), MCP summ
       git: {},
       mcpServers: {},
       skills: [],
-      projects: [],
     },
   ]);
   const v = capabilityView(

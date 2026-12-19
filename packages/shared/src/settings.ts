@@ -90,21 +90,6 @@ export const patchSecretBodySchema = strict({ displayName: secretDisplayNameSche
 export const replaceSecretValueBodySchema = z.object({ value: secretValueSchema });
 export const secretKeyParamsSchema = z.object({ key: secretKeySchema });
 
-export const projectSummarySchema = z.object({
-  name: z.string(),
-  hostPath: z.string(),
-  grantedTo: z.array(z.string()),
-  archivedGrantedTo: z.array(z.string()),
-});
-export type ProjectSummary = z.infer<typeof projectSummarySchema>;
-export const projectsListSchema = z.object({ projects: z.array(projectSummarySchema) });
-export const createProjectBodySchema = z.object({
-  name: nameSchema,
-  hostPath: z.string().trim().min(1),
-});
-export const patchProjectBodySchema = z.object({ hostPath: z.string().trim().min(1) });
-export const projectResponseSchema = z.object({ project: projectSummarySchema });
-
 export const TEAM_BOUNDS = {
   warmWindowMinutes: [1, 1440],
   loopGuardMessages: [2, 1000],

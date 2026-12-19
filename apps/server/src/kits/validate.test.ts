@@ -11,7 +11,6 @@ import { type KitTexts, readKit, validateKit } from "./validate.ts";
 const claude = mkdtempSync(path.join(tmpdir(), "claude-"));
 const refs = {
   secrets: new Set<string>(),
-  projects: new Set<string>(),
   library: hostOnlyLibrary(claude),
 };
 

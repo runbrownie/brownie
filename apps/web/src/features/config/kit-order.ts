@@ -19,7 +19,7 @@ function layersOf(view: CapabilityView): Map<string, Layer> {
     const k = sourceKey(source);
     let l = layers.get(k);
     if (!l) {
-      l = { source, env: {}, secrets: {}, git: {}, mcpServers: {}, skills: [], projects: [] };
+      l = { source, env: {}, secrets: {}, git: {}, mcpServers: {}, skills: [] };
       layers.set(k, l);
     }
     return l;
@@ -38,7 +38,6 @@ function layersOf(view: CapabilityView): Map<string, Layer> {
     for (const d of every(e)) at(d.source).mcpServers[e.key] = d.value;
   for (const e of view.skills)
     for (const d of every(e)) at(d.source).skills.push({ name: e.key, kind: d.value.kind });
-  for (const e of view.projects) for (const d of every(e)) at(d.source).projects.push(e.key);
   return layers;
 }
 
@@ -49,7 +48,6 @@ const EMPTY = (source: LayerSource): Layer => ({
   git: {},
   mcpServers: {},
   skills: [],
-  projects: [],
 });
 
 /**

@@ -41,7 +41,6 @@ function world(extra: Record<string, Handler> = {}, initial = settings()) {
   const api = mockApi({
     "GET /api/credentials": () => json({ credentials: [] }),
     "GET /api/secrets": () => json({ secrets: [] }),
-    "GET /api/projects": () => json({ projects: [] }),
     "GET /api/users": () => json({ users: [] }),
     "GET /api/invites": () => json({ invites: [] }),
     "GET /api/usage/daily?": () => json({ timezone: "Europe/Berlin", days: [] }),

@@ -131,7 +131,6 @@ test("the validator's lookup loads the list first, so the check reaches Codex's 
     actor: { kind: "human", ref: "k7x2m9qd", handle: "or" },
     handle: "dev",
     refs: {
-      projects: new Set(),
       credentials: new Map([["openai-key", "codex"]]),
       profiles: new Set(),
       secrets: new Set(),

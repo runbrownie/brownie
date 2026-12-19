@@ -260,7 +260,6 @@ test("plan Task 6: a kit's capability change the doc doesn't show (a secret adde
           git: {},
           mcpServers: {},
           skills: [],
-          projects: [],
         },
       ]),
     }),

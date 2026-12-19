@@ -34,11 +34,10 @@ export const AGENT_EDITABLE = {
     "secrets",
     "env",
     "credential",
-    "projects",
     "may_spawn",
   ],
   /** `kit.yaml`: every key a kit holds (a kit has no frozen fields and no settings.json). */
-  kitYaml: ["display_name", "description", "skills", "env", "secrets", "projects"],
+  kitYaml: ["display_name", "description", "skills", "env", "secrets"],
   /** Judged against `frozen` (rule 3), not byte-equality. */
   frozen: ["runner", "image", "permission_mode"],
   // The harness-owned file's editable paths are the harness's own (`HarnessMeta.agentEditable`).

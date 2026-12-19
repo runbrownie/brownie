@@ -10,7 +10,7 @@ import { type DraftKey, draftGeneration, useSheetDraft } from "./drafts";
 type Guard = { dirty(): boolean; attend(): void };
 
 /**
- * The inline prerequisites a form hosts (Add credential, Add project, Add secret). Its submit asks `block()`: an open
+ * The inline prerequisites a form hosts (Add credential, Add secret). Its submit asks `block()`: an open
  * expansion that holds input takes focus, says to add it or cancel it, and the submit does not go ahead.
  */
 export function usePrerequisiteGuards() {

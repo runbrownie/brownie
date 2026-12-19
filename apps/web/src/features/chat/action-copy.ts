@@ -45,9 +45,6 @@ export const ACTION_COPY: Readonly<Record<ActionVerb, ActionCopy>> = {
   kit_created: copy(Plus, "Created kit", "create kit"),
   kit_updated: copy(Pencil, "Updated kit", "update kit"),
   kit_deleted: copy(Trash2, "Deleted kit", "delete kit"),
-  project_created: copy(Plus, "Added project", "add project"),
-  project_updated: copy(Pencil, "Changed project", "change project"),
-  project_deleted: copy(Trash2, "Removed project", "remove project"),
   source_added: copy(Plus, "Added skills from", "add skills from"),
   source_updated: copy(Pencil, "Updated skills from", "update skills from"),
   source_removed: copy(Trash2, "Removed skills from", "remove skills from"),
@@ -136,8 +133,6 @@ export function listPath(kind: ActionSubjectKind): string {
       return "/profiles";
     case "kit":
       return "/kits";
-    case "project":
-      return "/settings/projects";
     case "source":
       return "/skills";
     case "secret":

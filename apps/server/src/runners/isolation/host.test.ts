@@ -11,10 +11,16 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
-import { hostBinDir } from "../../workspace/paths.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
 import type { WorkloadSpec } from "../types.ts";
 import { HostIsolation } from "./host.ts";
+
+/** A drive for a Host that never mounts in its test (a stop, the base env). */
+const NO_MOUNT = {
+  url: "http://127.0.0.1:7070",
+  tokens: { workload: () => "tok" },
+  mindmountBin: "/nonexistent/mindmount",
+};
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let store: EventStore;
@@ -64,7 +70,13 @@ test("a Host stop reaps the journaled processes whose start time still matches",
     },
     sleep: async () => {},
   });
-  const host = new HostIsolation({ connection, store, brownieHome: "/nonexistent", journal });
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: NO_MOUNT,
+    journal,
+  });
 
   expect(await host.stop({ ownerId: "agent-host", ownerRef: ref }, "agent-host")).toEqual({
     killedProcesses: 2,
@@ -89,7 +101,8 @@ test("a Host stop names the database when the journal can't be read, and signals
       },
       listAgents: async () => [],
     },
-    brownieHome: "/nonexistent",
+    bwnDir: "/nonexistent/bin",
+    drive: NO_MOUNT,
     journal: new ProcessJournal({ kill: (pid) => kills.push(pid), sleep: async () => {} }),
   });
   await expect(host.stop({ ownerId: "a", ownerRef: "r" }, "a")).rejects.toThrow(
@@ -102,7 +115,8 @@ test("a Host base env is the server's allowlisted names only, with the bwn folde
   const host = new HostIsolation({
     connection: new FakeConnection(),
     store,
-    brownieHome: "/bh",
+    bwnDir: "/bh/bin",
+    drive: NO_MOUNT,
     serverEnv: {
       PATH: "/usr/bin",
       HOME: "/home/u",
@@ -116,7 +130,7 @@ test("a Host base env is the server's allowlisted names only, with the bwn folde
     },
   });
   expect(host.baseEnv()).toEqual({
-    PATH: `${hostBinDir("/bh")}:/usr/bin`,
+    PATH: "/bh/bin:/usr/bin",
     HOME: "/home/u",
     LANG: "en_US.UTF-8",
   });
@@ -124,10 +138,11 @@ test("a Host base env is the server's allowlisted names only, with the bwn folde
   const bare = new HostIsolation({
     connection: new FakeConnection(),
     store,
-    brownieHome: "/bh",
+    bwnDir: "/bh/bin",
+    drive: NO_MOUNT,
     serverEnv: {},
   });
-  expect(bare.baseEnv()).toEqual({ PATH: hostBinDir("/bh") });
+  expect(bare.baseEnv()).toEqual({ PATH: "/bh/bin" });
 });
 
 // The drive mount: `BROWNIE_MINDMOUNT_BIN` is a fake script that does what the real one does at the edges.
@@ -187,7 +202,7 @@ function hostWith(
       agentByIdSystem: async () => ({ driveGeneration: 3 }) as never,
       listAgents: async () => [],
     },
-    brownieHome: "/nonexistent",
+    bwnDir: "/nonexistent/bin",
     home,
     serverEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
     journal: new ProcessJournal({ sleep: async () => {} }),

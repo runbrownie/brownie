@@ -14,7 +14,6 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 test.each([
-  ["projects", ["projects"]],
   ["profiles", ["profiles", "dev"]],
   ["library", ["library", "skills"]],
 ])("a rename refetches %s, whose rows name agents by handle", (_name, key) => {

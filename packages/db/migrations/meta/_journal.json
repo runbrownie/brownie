@@ -85,6 +85,13 @@
       "when": 1797662710825,
       "tag": "0011_common_plazm",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797705420254,
+      "tag": "0012_fixed_tattoo",
+      "breakpoints": true
     }
   ]
 }

@@ -148,32 +148,27 @@ describe("ConfigResolver.effective", () => {
     },
   );
 
-  test("a spawned agent without a credential of its own takes its spawner's, and its spawner's projects", async () => {
+  test("a spawned agent without a credential of its own takes its spawner's", async () => {
     await create("boss", {
-      "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\n",
     });
     await create("kid", {
-      "agent.yaml": "harness: claude\nrunner: this-machine-docker\nprojects: [p2]\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
     });
     const boss = rec("boss");
     const e = await resolver().effective(rec("kid", { kind: "ephemeral" }), boss);
     expect(e.config.credential).toBe("boss-cred");
-    expect(e.config.projects).toEqual(["p1"]);
   });
 
-  test("a spawned agent whose yaml names a credential keeps it (spec §9.4), and still takes its spawner's projects", async () => {
+  test("a spawned agent whose yaml names a credential keeps it (spec §9.4)", async () => {
     await create("boss", {
-      "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\n",
     });
     await create("kid", {
-      "agent.yaml":
-        "harness: codex\nrunner: this-machine-docker\ncredential: own\nprojects: [p2]\n",
+      "agent.yaml": "harness: codex\nrunner: this-machine-docker\ncredential: own\n",
     });
     const e = await resolver().effective(rec("kid", { kind: "ephemeral" }), rec("boss"));
     expect(e.config.credential).toBe("own");
-    expect(e.config.projects).toEqual(["p1"]);
   });
 
   test("a spawned agent of another harness with no credential of its own fails with the no-credential copy", async () => {
@@ -216,8 +211,7 @@ describe("ConfigResolver.effective", () => {
 
   test("an ephemeral agent without a spawner throws and never uses its own yaml", async () => {
     await create("kid", {
-      "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: own\nprojects: [p2]\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: own\n",
     });
     await expect(resolver().effective(rec("kid", { kind: "ephemeral" }))).rejects.toBeInstanceOf(
       AgentStartError,
@@ -276,7 +270,7 @@ describe("ConfigResolver.effective", () => {
     });
     await create("bo", {
       "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: team\npermission_mode: auto\nprojects: []\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\npermission_mode: auto\n",
     });
     await create("cy", {
       "agent.yaml":
@@ -353,16 +347,16 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     expect(capabilityChanges(before.capabilities, after.capabilities)).toEqual(["GH_TOKEN"]);
   });
 
-  test("the own layer: agent.yaml env, secrets, skills and projects, mcp.json and the skills on the drive", async () => {
+  test("the own layer: agent.yaml env, secrets and skills, mcp.json and the skills on the drive", async () => {
     await create("ana", {
       "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: team\nenv:\n  LOG: debug\nsecrets:\n  GH_TOKEN: gh-work\nskills: [tdd]\nprojects: [app]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nenv:\n  LOG: debug\nsecrets:\n  GH_TOKEN: gh-work\nskills: [tdd]\n",
       "mcp.json": JSON.stringify({ mcpServers: { figma: { command: "figma" } } }),
     });
     const skillDir = `/agents/ana/skills/mine`;
     await driveOfHome(home).write(`${skillDir}/SKILL.md`, Buffer.from("x"));
     const kits = fakeKits({
-      default: { projects: ["shared"], mcpServers: { linear: { command: "linear" } } },
+      default: { mcpServers: { linear: { command: "linear" } } },
     });
     const e = await resolver(kits).effective(rec("ana"));
     expect(e.capabilities.env.map((x) => [x.key, x.value])).toEqual([
@@ -377,12 +371,11 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
       ["mine", { kind: "bundled", dir: skillDir }],
       ["tdd", { kind: "library" }],
     ]);
-    expect(e.capabilities.projects.map((x) => x.key)).toEqual(["shared", "app"]);
   });
 
-  test("a session resolves its parent's config, credential and projects, and has no config of its own", async () => {
+  test("a session resolves its parent's config and credential, and has no config of its own", async () => {
     const parentFiles =
-      "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\nenv:\n  LOG: debug\nskills: [tdd]\nmodel: sonnet\n";
+      "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nenv:\n  LOG: debug\nskills: [tdd]\nmodel: sonnet\n";
     await create("boss", { "agent.yaml": parentFiles });
     const skillDir = `/agents/boss/skills/mine`;
     await driveOfHome(home).write(`${skillDir}/SKILL.md`, Buffer.from("x"));
@@ -393,7 +386,6 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     expect(e.config).toMatchObject({
       harness: "claude",
       credential: "boss-cred",
-      projects: ["p1"],
       model: "sonnet",
     });
     expect(effectiveHash(e)).toBe(effectiveHash(own));
@@ -403,7 +395,10 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     ]);
     // The view Configure draws, the harness and the skills follow the parent too; a changed parent applies at the next resolve.
     expect(await r.harnessOf(session, undefined)).toBe("claude");
-    expect((await r.viewOf(session))?.capabilities.projects.map((x) => x.key)).toEqual(["p1"]);
+    expect((await r.viewOf(session))?.capabilities.skills.map((x) => x.key)).toEqual([
+      "mine",
+      "tdd",
+    ]);
     expect(await r.skillsOf(session, undefined)).toEqual(await r.skillsOf(rec("boss"), undefined));
   });
 
@@ -417,24 +412,6 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
         undefined,
       ),
     ).toBeUndefined();
-  });
-
-  test("a spawned agent's projects are its spawner's, even when its kit lists acme-web", async () => {
-    const kits = fakeKits({
-      web: { projects: ["acme-web", "app"] },
-      boss: { projects: ["infra"] },
-    });
-    await create("boss", {
-      "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nkits: [boss]\nprojects: [app]\n",
-    });
-    await create("kid", {
-      "agent.yaml":
-        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [web]\nprojects: [zeta]\n",
-    });
-    const e = await resolver(kits).effective(rec("kid", { kind: "ephemeral" }), rec("boss"));
-    expect(e.capabilities.projects.map((p) => p.key).sort()).toEqual(["app", "infra"]);
-    expect(e.config.projects.sort()).toEqual(["app", "infra"]);
   });
 
   test("Review Focus 3: a missing kit fails with the constant copy, which names no kit", async () => {
@@ -561,7 +538,7 @@ describe("effectiveHash hashes effective values only", () => {
   test("reordering kits with the same winners, an empty kit, or an overridden kit edit leave it unchanged", async () => {
     const kits = fakeKits({
       alpha: { env: { A: "a" }, skills: [{ name: "tdd", kind: "library" }] },
-      beta: { env: { B: "b" }, projects: ["p"] },
+      beta: { env: { B: "b" } },
       blank: {},
       over: { env: { OWN: "kit-1" } },
       overtwo: { env: { OWN: "kit-2" } },

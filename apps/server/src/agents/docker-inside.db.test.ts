@@ -205,7 +205,7 @@ async function setup(o: {
     containers,
     hosts,
     store,
-    brownieHome: home,
+    home: home,
     refOf: async (id) => (await principalById(t.db, id))?.ref,
     dockerBin: brownieConfig.harnessBins.claude.docker,
   });

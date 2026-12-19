@@ -60,7 +60,6 @@ function world(w: World = {}) {
   const api = mockApi({
     "GET /api/credentials": () => json({ credentials: [] }),
     "GET /api/secrets": () => json({ secrets: [] }),
-    "GET /api/projects": () => json({ projects: [] }),
     "GET /api/usage/daily?": () => json({ timezone: "Europe/Berlin", days: [] }),
     "GET /api/usage/agents?": () => json({ agents: [] }),
     "GET /api/usage/credentials?": () =>

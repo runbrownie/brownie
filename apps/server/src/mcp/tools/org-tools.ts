@@ -8,11 +8,9 @@ import {
   createAgentToolSchema,
   createKitToolSchema,
   createProfileToolSchema,
-  createProjectToolSchema,
   deleteCredentialToolSchema,
   deleteKitToolSchema,
   deleteProfileToolSchema,
-  deleteProjectToolSchema,
   deleteSecretToolSchema,
   getAgentToolSchema,
   getKitToolSchema,
@@ -25,7 +23,6 @@ import {
   skillSourceAddBodySchema,
   skillSourcePreviewBodySchema,
   updateAgentToolSchema,
-  updateProjectToolSchema,
   updateSkillSourceToolSchema,
   updateTeamSettingsToolSchema,
   writeAgentFileToolSchema,
@@ -53,7 +50,6 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import type { AgentFacing } from "../../principals/principal-text.ts";
 import type { Viewer } from "../../principals/viewer.ts";
 import type { ProfileIndex } from "../../profiles/profile-index.ts";
-import type { ProjectService } from "../../projects/project-service.ts";
 import type { SecretService } from "../../secrets/secret-service.ts";
 import type { TeamSettings } from "../../settings/team-settings.ts";
 import { parseTeamSettingsPatch } from "../../settings/team-settings.ts";
@@ -82,7 +78,6 @@ export type OrgToolDeps = {
   sources: Pick<SourcesService, "preview" | "add" | "check" | "detailOf" | "update" | "remove">;
   credentials: CredentialService;
   secrets: SecretService;
-  projects: ProjectService;
   settings: Pick<TeamSettings, "get" | "update">;
   /** `update_team_settings` tells the browsers here. */
   bus: Pick<EventBus, "publishAll">;
@@ -124,7 +119,7 @@ const secretOf = (v: EnvView) =>
 
 /**
  * `get_agent`'s capability sources and collisions (plan Task 11), from the effective view: the kits in layer order,
- * then per effective env name, secret, MCP server, skill and project the layer it comes from. A collision is an entry
+ * then per effective env name, secret, MCP server and skill the layer it comes from. A collision is an entry
  * an earlier layer also set, with those layers oldest first. Names only: a literal env value or an MCP server's
  * command never appears, and a secret is its env name, key and display name, never its value.
  */
@@ -169,7 +164,6 @@ function capabilitySources(view: CapabilityView) {
       secrets: secret.map((s) => s.row),
       mcp_servers: byName(view.mcpServers),
       skills: byName(view.skills),
-      projects: byName(view.projects),
     },
     collisions: {
       env: literal
@@ -184,7 +178,6 @@ function capabilitySources(view: CapabilityView) {
         .map((s) => ({ ...s.row, overridden: s.entry.overridden.map(overriddenEnv) })),
       mcp_servers: collided(view.mcpServers),
       skills: collided(view.skills),
-      projects: collided(view.projects),
     },
   };
 }
@@ -205,9 +198,6 @@ function effectiveOf(cfg: Pick<AgentConfigResponse, "effective" | "capabilities"
 
 /** The tools that work only for a Chief of Staff whose owner may act as a human (an enabled owner). */
 const OWNER_GATED_TOOLS: ReadonlySet<string> = new Set([
-  "create_project",
-  "update_project",
-  "delete_project",
   "get_team_settings",
   "update_team_settings",
   "delete_credential",
@@ -411,7 +401,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "create_profile",
-      "Create a profile: a new scaffold, a copy of a profile (from) with its files and skills, or an agent's config saved as a profile (from_agent), without its credential, projects and may_spawn. A copy of a local profile or agent on a harness that asks for an acknowledgement needs its risk id as acknowledged_risk, as a human would. The name can't be changed later; the description is one line. Returns its name and issues. Every human sees a toast.",
+      "Create a profile: a new scaffold, a copy of a profile (from) with its files and skills, or an agent's config saved as a profile (from_agent), without its credential and may_spawn. A copy of a local profile or agent on a harness that asks for an acknowledgement needs its risk id as acknowledged_risk, as a human would. The name can't be changed later; the description is one line. Returns its name and issues. Every human sees a toast.",
       createProfileToolSchema,
       async (a, actor) => {
         const b = {
@@ -593,7 +583,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "get_agent",
-      "Read an agent: its identity and manager, its four config files (agent.yaml, settings.json, mcp.json, persona.md) each with its hash (pass it back as base_hash to write_agent_file), its effective run settings with where each comes from (agent or default), where each effective capability comes from (sources: the kits in order, then each env name, secret, MCP server, skill and project with its layer, kit:<name> or agent) and its collisions (a capability an earlier layer also set, with the layers it overrides; names only), its own secrets (the `secrets:` of its own agent.yaml: each env name with its secret key and that secret's display name, null when no such secret exists yet; a kit's secrets are under effective.sources.secrets), and the issues in its files. References, never secret or credential values.",
+      "Read an agent: its identity and manager, its four config files (agent.yaml, settings.json, mcp.json, persona.md) each with its hash (pass it back as base_hash to write_agent_file), its effective run settings with where each comes from (agent or default), where each effective capability comes from (sources: the kits in order, then each env name, secret, MCP server and skill with its layer, kit:<name> or agent) and its collisions (a capability an earlier layer also set, with the layers it overrides; names only), its own secrets (the `secrets:` of its own agent.yaml: each env name with its secret key and that secret's display name, null when no such secret exists yet; a kit's secrets are under effective.sources.secrets), and the issues in its files. References, never secret or credential values.",
       getAgentToolSchema,
       async ({ target }) => {
         const { ref, mention, warning } = await d.agents.agentOf(target, d.viewer);
@@ -647,7 +637,6 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
             ...(a.description !== undefined ? { description: a.description } : {}),
             reportsTo: manager.handle,
             ...(a.credential !== undefined ? { credential: a.credential.trim() } : {}),
-            ...(a.projects ? { projects: a.projects } : {}),
             ...(a.kits ? { kits: a.kits } : {}),
             ...(a.may_spawn ? { maySpawn: a.may_spawn } : {}),
             ...(a.runner !== undefined ? { runner: a.runner.trim() } : {}),
@@ -768,37 +757,6 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
       },
     ),
     tool(
-      "create_project",
-      "Create a project: a name for an existing folder on the host, which agents can then be given. The folder can't be one another project already has. Returns the name; the path is never returned.",
-      createProjectToolSchema,
-      async ({ name, host_path }, actor) => {
-        const p = await d.projects.create(
-          { name: name.trim(), hostPath: host_path },
-          d.viewer,
-          actor,
-        );
-        return { name: p.name, created: true };
-      },
-    ),
-    tool(
-      "update_project",
-      "Point a project at another folder on the host. Agents that hold it restart at their next start.",
-      updateProjectToolSchema,
-      async ({ name, host_path }, actor) => {
-        const p = await d.projects.update(name.trim(), host_path, d.viewer, actor);
-        return { name: p.name, updated: true };
-      },
-    ),
-    tool(
-      "delete_project",
-      "Delete a project. Refused while an agent holds it or a kit names it; the refusal says which.",
-      deleteProjectToolSchema,
-      async ({ name }, actor) => {
-        await d.projects.remove(name.trim(), d.viewer, actor);
-        return { name: name.trim(), deleted: true };
-      },
-    ),
-    tool(
       "get_team_settings",
       "Read the team settings: name, warmWindowMinutes, loopGuardMessages and loopGuardWindowMinutes.",
       noArgs,
@@ -907,13 +865,12 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "list_org_resources",
-      "List the credentials (name and kind), secrets (display_name, key, and used_by: how many kits, profiles and agents use it) and projects you can give an agent, by name. Never values or paths.",
+      "List the credentials (name and kind), secrets (display_name, key, and used_by: how many kits, profiles and agents use it) you can give an agent, by name. Never values.",
       noArgs,
       async () => {
-        const [credentials, secrets, projects] = await Promise.all([
+        const [credentials, secrets] = await Promise.all([
           d.credentials.list(d.viewer),
           d.secrets.list(d.viewer),
-          d.projects.list(d.viewer),
         ]);
         return {
           credentials: credentials.map((c) => ({ name: c.name, kind: c.kind })),
@@ -922,7 +879,6 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
             key: s.key,
             used_by: s.usedBy.kits.length + s.usedBy.profiles.length + s.usedBy.agents.length,
           })),
-          projects: projects.map((p) => ({ name: p.name })),
         };
       },
     ),

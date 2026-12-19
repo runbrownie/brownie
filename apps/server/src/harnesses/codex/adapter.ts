@@ -5,7 +5,7 @@ import {
   isCodexResumeUnrecoverable,
 } from "@brownie/harness";
 import { CODEX } from "@brownie/shared";
-import { codexHomeOf } from "../../workspace/paths.ts";
+import { codexHomeOf } from "../../drive/layout.ts";
 import type { HarnessAdapter } from "../types.ts";
 import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";

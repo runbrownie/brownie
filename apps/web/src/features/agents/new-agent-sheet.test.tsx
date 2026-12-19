@@ -134,13 +134,12 @@ test("empty: the More options summary reads a line of the defaults, and describe
   expect(more()).toHaveAccessibleDescription("No description · default kit · spawning off");
 });
 
-test("More options holds Description, Kits and May spawn and no Projects", async () => {
+test("More options holds Description, Kits and May spawn", async () => {
   await open();
   await openMore();
   expect(screen.getByRole("textbox", { name: "Description" })).toBeInTheDocument();
   expect(screen.getByText("Kits", { selector: "p" })).toBeInTheDocument();
   expect(screen.getByText("May spawn", { selector: "p" })).toBeInTheDocument();
-  expect(screen.queryByText("Projects")).toBeNull();
   expect(screen.queryByRole("checkbox", { name: /manage the org/i })).toBeNull();
 });
 

@@ -169,30 +169,19 @@ test("a missing secret key: refused at write, a warning at scan (the kit stays v
   );
 });
 
-test("projects must be registered; a Library skill must exist", async () => {
+test("a Library skill must exist", async () => {
   await h.write("proj");
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(
       "proj",
       "kit.yaml",
-      "projects: [acme-api]\nskills: [nope]\n",
+      "skills: [nope]\n",
       await h.hashOf("proj", "kit.yaml"),
       human,
     ),
   );
-  expect(issues.map((i) => i.message).sort()).toEqual([
-    "Project acme-api isn't registered.",
-    "Skill nope hasn't been added in Skills.",
-  ]);
-  await h.project("acme-api");
-  await h.idx.writeFile(
-    "proj",
-    "kit.yaml",
-    "projects: [acme-api]\nskills: [gh]\n",
-    await h.hashOf("proj", "kit.yaml"),
-    human,
-  );
+  expect(issues.map((i) => i.message)).toEqual(["Skill nope hasn't been added in Skills."]);
 });
 
 test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", async () => {

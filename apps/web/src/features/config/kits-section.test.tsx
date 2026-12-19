@@ -66,7 +66,6 @@ const GH_VIEW: CapabilityView = {
   ],
   mcpServers: [],
   skills: [],
-  projects: [],
 };
 
 let off = () => {};

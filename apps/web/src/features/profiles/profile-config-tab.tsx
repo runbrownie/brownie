@@ -74,7 +74,7 @@ export const PROFILE_IDENTITY_COPY = {
 } as const;
 
 /** The profile.yaml fields the profile form renders that own their issues (the Browser setting); the rest of its
- *  profile.yaml issues (credential, projects, spawning, unknown keys) show in the issues block. */
+ *  profile.yaml issues (credential, spawning, unknown keys) show in the issues block. */
 const PROFILE_FIELDS: ReadonlySet<ConfigField> = new Set([
   "browserEnabled",
   "proxyServer",
@@ -85,7 +85,7 @@ const PROFILE_FIELDS: ReadonlySet<ConfigField> = new Set([
 
 /**
  * A profile's Configuration form (spec §13.5): the same sections as an agent's Configure in profile mode, under the
- * profile's identity. Run settings read "Claude Code default" for an unset model and effort; there's no credential, projects, persona
+ * profile's identity. Run settings read "Claude Code default" for an unset model and effort; there's no credential, persona
  * (AGENTS.md is its own tab) or spawning. The profile's own `skills/` folders are its bundled skills, and its Browser
  * setting is copied into each agent made from it.
  */

@@ -40,7 +40,6 @@ const view = (over: Partial<CapabilityView> = {}): CapabilityView => ({
   env: [],
   mcpServers: [],
   skills: [],
-  projects: [],
   ...over,
 });
 const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
@@ -151,7 +150,7 @@ test("an outline Save as profile button in the Configure header opens the sheet,
   expect(within(d).getByText("Can't be changed later.")).toBeInTheDocument();
   expect(
     within(d).getByText(
-      "Saved: persona, settings, MCP, skills, env, secrets, kits. Not saved: credential, projects, spawning, notes.",
+      "Saved: persona, settings, MCP, skills, env, secrets, kits. Not saved: credential, spawning, notes.",
     ),
   ).toBeInTheDocument();
 });

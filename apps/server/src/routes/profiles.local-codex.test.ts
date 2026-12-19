@@ -13,7 +13,7 @@ const yaml = (runtime: string) =>
 let h: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
 const write = (n: string, runtime: string, harness = "codex") =>
-  writeProfileFiles(h.app.db, h.brownieHome, n, {
+  writeProfileFiles(h.app.db, h.home, n, {
     "profile.yaml": yaml(runtime).replace("harness: codex", `harness: ${harness}`),
     "AGENTS.md": "# Cx\n",
   });
@@ -139,7 +139,7 @@ test("an agent actor's write to a local Codex profile is human-only", async () =
 
 test("a raw edit onto a stored file naming no harness (runtime local) still needs the acknowledgement", async () => {
   const bare = "display_name: Cx\ndescription: d\nrunner: this-machine-host\n";
-  await writeProfileFiles(h.app.db, h.brownieHome, "cx-bare", {
+  await writeProfileFiles(h.app.db, h.home, "cx-bare", {
     "profile.yaml": bare,
     "AGENTS.md": "# Cx\n",
   });

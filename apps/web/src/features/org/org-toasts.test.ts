@@ -381,11 +381,6 @@ test.each([
   ],
   [frame("kit_deleted", "github", "kit"), "Chief of Staff deleted kit github", "/kits/github"],
   [
-    frame("project_created", "site", "project"),
-    "Chief of Staff added project site",
-    "/settings/projects",
-  ],
-  [
     { ...frame("task_status", "T-12", "task"), detail: "done" },
     "Chief of Staff moved T-12 to Done",
     "/tasks/T-12",

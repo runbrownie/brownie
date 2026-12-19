@@ -13,7 +13,6 @@ export type Layer = {
   /** Whole entries. */
   mcpServers: Record<string, unknown>;
   skills: { name: string; kind: "library" | "bundled"; dir?: string }[];
-  projects: string[];
 };
 export type Entry<V> = {
   key: string;
@@ -29,7 +28,6 @@ export type Capabilities = {
   git: Entry<string>[];
   mcpServers: Entry<unknown>[];
   skills: Entry<SkillValue>[];
-  projects: Entry<true>[];
 };
 
 type Defined<V> = { key: string; value: V };
@@ -90,7 +88,6 @@ export function resolveCapabilities(layers: Layer[]): Capabilities {
         value: s.dir === undefined ? { kind: s.kind } : { kind: s.kind, dir: s.dir },
       })),
     ),
-    projects: merge<true>(layers, (l) => l.projects.map((key) => ({ key, value: true as const }))),
   };
 }
 
@@ -116,7 +113,6 @@ export function capabilityChanges(before: Capabilities, after: Capabilities): st
     ...changed(before.git, after.git, canonicalJson),
     ...changed(before.mcpServers, after.mcpServers, canonicalJson),
     ...changed(before.skills, after.skills, canonicalJson),
-    ...changed(before.projects, after.projects, canonicalJson),
   ]);
   return [...names].sort();
 }
@@ -176,7 +172,6 @@ export const capabilityViewSchema = z.object({
   env: z.array(viewEntrySchema(envViewValueSchema)),
   mcpServers: z.array(viewEntrySchema(mcpViewValueSchema)),
   skills: z.array(viewEntrySchema(z.object({ kind: z.enum(["library", "bundled"]) }))),
-  projects: z.array(viewEntrySchema(z.literal(true))),
 });
 export type CapabilityView = z.infer<typeof capabilityViewSchema>;
 export type CapabilityViewKit = CapabilityView["kits"][number];
@@ -225,6 +220,5 @@ export function capabilityView(
     ),
     mcpServers: map(caps.mcpServers, mcpViewValue),
     skills: map(caps.skills, (v) => ({ kind: v.kind })),
-    projects: map(caps.projects, () => true as const),
   };
 }

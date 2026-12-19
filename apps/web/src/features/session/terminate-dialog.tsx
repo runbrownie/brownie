@@ -1,7 +1,7 @@
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
 export const TERMINATE_BODY =
-  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its workspace is deleted 3 days later unless you pin it; worktrees it made in projects stay.";
+  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its workspace is deleted 3 days later unless you pin it.";
 
 /** S7 UI design §5.2: names what is lost; the button names the action. A failure keeps it open
  *  with the error in ConfirmDialog's own alert line. */

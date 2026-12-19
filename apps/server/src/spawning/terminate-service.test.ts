@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { mentionOf } from "@brownie/shared/mentions";
 import { and, eq } from "drizzle-orm";
@@ -24,22 +21,17 @@ afterEach(async () => {
   t = undefined;
 });
 
-const writeProfile = (app: { db: Db; brownieHome: string }, name: string, y: string) =>
-  writeProfileFiles(app.db, app.brownieHome, name, {
+const writeProfile = (app: { db: Db; home: string }, name: string, y: string) =>
+  writeProfileFiles(app.db, app.home, name, {
     "profile.yaml": y,
     "AGENTS.md": `# ${name}\n`,
   });
 
-/** A spawner `lead` (project app, may spawn `dev`, which asks for app) and `pm`, which reports to lead. */
+/** A spawner `lead` (may spawn `dev`) and `pm`, which reports to lead. */
 async function setup() {
   const driver = new FakeDriver();
   t = await makeTestApp({ harnesses: { claude: { driver } } });
   const app = t;
-  await app.db.insert(schema.projects).values({
-    id: randomUUID(),
-    name: "app",
-    hostPath: mkdtempSync(path.join(tmpdir(), "bwn-app-")),
-  });
   await writeProfile(
     app,
     "dev",
@@ -47,7 +39,7 @@ async function setup() {
   );
   const lead = await app.seedAgent({
     handle: "lead",
-    yaml: { may_spawn: ["dev"], projects: ["app"] },
+    yaml: { may_spawn: ["dev"] },
   });
   // I2 §6.2: spawning follows the spawner's running process.
   await asRunning(app.app, lead);

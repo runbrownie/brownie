@@ -164,7 +164,7 @@ const Row = memo(function Row({
   );
 });
 
-/** Every list on the Configuration form (spec §13.3): skills, projects, spawnable profiles. */
+/** Every list on the Configuration form (spec §13.3): skills, spawnable profiles. */
 export function ConfigList({
   name,
   label,

@@ -68,7 +68,6 @@ export type WorkspaceContext = {
   log: { info(o: object, msg: string): void };
   handle: string;
   effective: Effective;
-  grants: { name: string; hostPath: string }[];
   mcpUrl: string;
   /** The absolute `bwn` path the process sees (Docker: the image's; Host: the server's launcher): a wrapped MCP
    *  server's command (spec §5.5). */

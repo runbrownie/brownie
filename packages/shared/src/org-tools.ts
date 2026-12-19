@@ -69,7 +69,6 @@ export const createAgentToolSchema = z.strictObject({
     .describe(
       "A credential's name. Optional when the team has exactly one credential; otherwise required.",
     ),
-  projects: z.array(ref).optional().describe("Project names (default: the profile's)"),
   kits: z
     .array(ref)
     .optional()
@@ -187,7 +186,7 @@ export const createProfileToolSchema = z
     from_agent: principalRef
       .optional()
       .describe(
-        "An agent to copy its config from, without its credential, projects and may_spawn: their mention <@ref|handle>, ref, or @handle (not with from)",
+        "An agent to copy its config from, without its credential and may_spawn: their mention <@ref|handle>, ref, or @handle (not with from)",
       ),
     acknowledged_risk: acknowledgedRisk,
   })
@@ -250,21 +249,6 @@ export const writeKitFileToolSchema = z.strictObject({
     .nullable()
     .describe("The hash get_kit gave you; null only for a file that doesn't exist yet"),
 });
-
-/** A project is a host folder an agent can be granted; the service judges the name and the path (the REST sentences). */
-export const createProjectToolSchema = z.strictObject({
-  name: ref.describe("The project's name"),
-  host_path: z
-    .string()
-    .trim()
-    .min(1)
-    .max(4096)
-    .describe("The absolute path of an existing folder on the host"),
-});
-export const updateProjectToolSchema = createProjectToolSchema.describe(
-  "Point an existing project at another folder; agents that hold it restart at their next start",
-);
-export const deleteProjectToolSchema = z.strictObject({ name: ref.describe("The project's name") });
 
 /**
  * The patch is judged by `patchTeamSettingsSchema` in the handler, so a bad value answers with the same range

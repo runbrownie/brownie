@@ -73,7 +73,6 @@ export const testEffective = (config: Partial<AgentRunConfig> = {}): Effective =
   config: {
     runner: "this-machine-host",
     permissionMode: "auto",
-    projects: [],
     maySpawn: [],
     skills: [],
     env: {},

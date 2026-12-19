@@ -14,7 +14,7 @@ import { makeTestApp, TEST_ORIGIN } from "../../test/helpers.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
 
 /**
- * The org tools for projects, team settings and credential removal, as a Chief of Staff, against what the human
+ * The org tools for team settings and credential removal, as a Chief of Staff, against what the human
  * routes answer: the same effects and the same refusal sentences, and never a credential value.
  */
 type T = Awaited<ReturnType<typeof makeTestApp>>;
@@ -23,9 +23,6 @@ let url: string;
 let chiefToken: string;
 let plainToken: string;
 const NEW_TOOLS = [
-  "create_project",
-  "update_project",
-  "delete_project",
   "get_team_settings",
   "update_team_settings",
   "delete_credential",
@@ -54,12 +51,6 @@ const tool = async (name: string, args: object = {}) => {
   const text = r.content[0]?.text ?? "";
   return { err: r.isError === true, text, json: r.isError ? undefined : JSON.parse(text) };
 };
-const projects = async () =>
-  (
-    (await as("owner", "GET", "/api/projects")).json() as {
-      projects: { name: string; hostPath: string }[];
-    }
-  ).projects;
 
 beforeAll(async () => {
   ghTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-parity-gh-")));
@@ -86,13 +77,6 @@ beforeAll(async () => {
   const c = await t.seedAgent({ handle: C_HANDLE, reportsTo: o.user.id });
   await t.db.update(schema.agents).set({ chiefOfStaff: true }).where(eq(schema.agents.id, c.id));
   await t.seedAgent({ handle: "bea-dev", reportsTo: b.user.id, yaml: { credential: "shared" } });
-  for (const name of ["held-by-dev", "held-by-chief"])
-    await t.db.insert(schema.projects).values({ id: randomUUID(), name, hostPath: folder() });
-  await t.seedAgent({
-    handle: "bea-holder",
-    reportsTo: b.user.id,
-    yaml: { projects: ["held-by-dev"] },
-  });
   chiefToken = t.app.agentTokens.mint(c.id).token;
   const plain = await t.seedAgent({ handle: "plain-dev", reportsTo: o.user.id });
   plainToken = t.app.agentTokens.mint(plain.id).token;
@@ -102,7 +86,6 @@ beforeAll(async () => {
     reportsTo: b.user.id,
     yaml: {
       credential: "hidden-cred",
-      projects: ["held-by-chief"],
       skills: ["hidden-used-s", "gh-drop-s"],
       secrets: { TOK_A: "delete-me", TOK_B: "counted" },
     },
@@ -113,59 +96,6 @@ beforeAll(async () => {
     .where(eq(schema.agents.id, hidden.id));
 });
 afterAll(async () => t.close());
-
-describe("projects", () => {
-  test("create, update and delete change what the REST list returns", async () => {
-    const a = folder();
-    const created = await tool("create_project", { name: "site", host_path: a });
-    expect(created.err).toBe(false);
-    expect((await projects()).map((p) => p.name)).toContain("site");
-    const b = folder();
-    expect((await tool("update_project", { name: "site", host_path: b })).err).toBe(false);
-    expect((await projects()).find((p) => p.name === "site")?.hostPath).toBe(b);
-    expect((await tool("delete_project", { name: "site" })).json).toEqual({
-      name: "site",
-      deleted: true,
-    });
-    expect((await projects()).map((p) => p.name)).not.toContain("site");
-  });
-
-  test("a duplicate name is refused with the REST sentence", async () => {
-    const dir = folder();
-    expect((await tool("create_project", { name: "dup", host_path: dir })).err).toBe(false);
-    const rest = await as("owner", "POST", "/api/projects", { name: "dup", hostPath: folder() });
-    expect(rest.statusCode).toBe(409);
-    const r = await tool("create_project", { name: "dup", host_path: folder() });
-    expect(r.err).toBe(true);
-    expect(r.text).toBe(rest.json().error.message);
-    expect(r.text).toBe("A project named dup already exists.");
-  });
-
-  test("delete_project is refused while an agent holds it, with the REST sentence", async () => {
-    const rest = await as("owner", "DELETE", "/api/projects/held-by-dev");
-    expect(rest.statusCode).toBe(409);
-    const r = await tool("delete_project", { name: "held-by-dev" });
-    expect(r.err).toBe(true);
-    expect(r.text).toBe(rest.json().error.message);
-    expect(r.text).toContain("@bea-holder");
-    expect((await projects()).map((p) => p.name)).toContain("held-by-dev");
-  });
-
-  test("delete_project names a hidden Chief of Staff holder by its label only", async () => {
-    const r = await tool("delete_project", { name: "held-by-chief" });
-    expect(r.err).toBe(true);
-    expect(r.text).toBe("Granted to: Bea's Chief of Staff.");
-    expect(r.text).not.toContain("bea-hidden-chief");
-    expect(r.text).not.toContain(await t.refOf("bea-hidden-chief"));
-    expect((await projects()).map((p) => p.name)).toContain("held-by-chief");
-  });
-
-  test("a missing project is refused like REST", async () => {
-    const r = await tool("delete_project", { name: "ghost" });
-    expect(r.err).toBe(true);
-    expect(r.text).toBe((await as("owner", "DELETE", "/api/projects/ghost")).json().error.message);
-  });
-});
 
 describe("team settings", () => {
   test("get and update agree with the REST GET", async () => {
@@ -252,21 +182,12 @@ describe("credentials", () => {
   });
 
   test("results of every tool here are free of the credential value", async () => {
-    const SENTINEL = "SENTINEL-NOT-A-SECRET-98765";
-    const dir = folder();
     for (const [n, a] of [
-      ["create_project", { name: SENTINEL, host_path: dir }],
-      ["update_project", { name: SENTINEL, host_path: folder() }],
       ["get_team_settings", {}],
       ["delete_credential", { name: "nope" }],
       ["list_org_resources", {}],
     ] as const)
       expect((await tool(n, a)).text).not.toContain(CRED_VALUE);
-    // Nothing a caller passes in lands in a credential's stored value.
-    const rows = await t.db.select().from(schema.credentials);
-    for (const r of rows)
-      expect((r.valueEnc ?? Buffer.alloc(0)).toString("utf8")).not.toContain(SENTINEL);
-    await tool("delete_project", { name: SENTINEL });
   });
 });
 
@@ -619,7 +540,6 @@ describe("no tool can set a secret value", () => {
     const byTool = () => {
       if (tool.includes("profile")) return "real-prof";
       if (tool.includes("kit")) return "real-kit";
-      if (tool.includes("project")) return "held-by-dev";
       if (tool.includes("credential")) return "shared";
       if (tool.includes("secret")) return "s-one";
       return undefined;
@@ -641,8 +561,6 @@ describe("no tool can set a secret value", () => {
         return "real-prof";
       case "kits":
         return "real-kit";
-      case "projects":
-        return "held-by-dev";
       case "name":
       case "from":
         return byTool();
@@ -686,13 +604,13 @@ describe("no tool can set a secret value", () => {
         (await as("owner", "POST", "/api/secrets", { key, displayName: `S ${key}`, value: BASE }))
           .statusCode,
       ).toBe(201);
-    await writeProfileFiles(t.db, t.brownieHome, "real-prof", {
+    await writeProfileFiles(t.db, t.home, "real-prof", {
       "profile.yaml":
         "description: Real\nharness: claude\nrunner: this-machine-docker\nsecrets: { TOK: s-one }\n",
       "AGENTS.md": "# real\n",
     });
     await t.app.profiles.scan();
-    await writeKitFiles(t.db, t.brownieHome, "real-kit", {
+    await writeKitFiles(t.db, t.home, "real-kit", {
       "kit.yaml": "description: Real.\nsecrets: { TOK2: s-two }\n",
     });
     await t.app.kits.scan();

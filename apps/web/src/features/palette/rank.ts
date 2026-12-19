@@ -127,7 +127,7 @@ export const GO_TO: readonly GoToItem[] = [
   { id: "usage", label: "Usage", to: "/usage" },
   { id: "settings-credentials", label: "Settings: Credentials", to: "/settings/credentials" },
   { id: "settings-secrets", label: "Settings: Secrets", to: "/settings/secrets" },
-  { id: "settings-projects", label: "Settings: Projects", to: "/settings/projects" },
+  { id: "settings-runners", label: "Settings: Runners", to: "/settings/runners" },
   { id: "settings-users", label: "Settings: Users", to: "/settings/users" },
   { id: "settings-team", label: "Settings: Team", to: "/settings/team" },
 ];

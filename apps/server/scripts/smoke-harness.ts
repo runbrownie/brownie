@@ -54,8 +54,8 @@ const config = loadConfig({
   ...process.env,
   DATABASE_URL: tdb.url,
   BROWNIE_SECRET_KEY: "s".repeat(40),
-  BROWNIE_HOME: mkdtempSync(path.join(tmpdir(), "bwn-smoke-")),
 });
+const home = mkdtempSync(path.join(tmpdir(), "bwn-smoke-"));
 await sql.unsafe(principalSql("smoke", "human", "smoke"));
 await sql`insert into users (id, name, email) values ('smoke', 'Smoke', 'smoke@example.invalid')`;
 const vault = new Vault(config.secretKey);
@@ -97,7 +97,7 @@ const profiles: ProfileIndex = new ProfileIndex({
   kits,
 });
 const agent = await seedTestAgent(
-  { db, config, vault, lock },
+  { db, vault, lock, home },
   {
     yaml: { model: "haiku" },
     ...(process.env.CLAUDE_CODE_OAUTH_TOKEN

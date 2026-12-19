@@ -1,5 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
@@ -11,19 +10,6 @@ import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
 import { writeProfileFiles } from "./profiles/testing/profile-files.ts";
 import { agentRowOf, makeTestApp, runtimeOf, signUp } from "./test/helpers.ts";
-
-test("buildApp canonicalizes BROWNIE_HOME with realpath", async () => {
-  const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-link-")));
-  mkdirSync(path.join(tmp, "real"));
-  symlinkSync(path.join(tmp, "real"), path.join(tmp, "link"));
-  const t = await makeTestApp({ env: { BROWNIE_HOME: path.join(tmp, "link") } });
-  try {
-    expect(t.app.config.brownieHome).toBe(realpathSync(path.join(tmp, "link")));
-    expect(t.app.config.brownieHome).toBe(path.join(tmp, "real"));
-  } finally {
-    await t.close();
-  }
-});
 
 test("boot fails with the issuer message when the drive refuses the token", async () => {
   const drive = {
@@ -122,7 +108,7 @@ test("tools per caller: spawner sees two more with the enum, others the messagin
       ["tech-lead", "Tech Lead"],
       ["developer", "Developer"],
     ]) {
-      await writeProfileFiles(t.db, t.brownieHome, name as string, {
+      await writeProfileFiles(t.db, t.home, name as string, {
         "profile.yaml": `display_name: ${display}\ndescription: ${display}.\nharness: claude\nrunner: this-machine-host\n`,
         "AGENTS.md": `# ${display}\n`,
       });
@@ -179,7 +165,7 @@ test("a spawner's spawn_agent lists exactly its allowed profiles that exist and 
   const t = await makeTestApp({ harnesses: { claude: { driver } } });
   try {
     const profile = (name: string, yaml: string) =>
-      writeProfileFiles(t.db, t.brownieHome, name, {
+      writeProfileFiles(t.db, t.home, name, {
         "profile.yaml": yaml,
         "AGENTS.md": `# ${name}\n`,
       });
@@ -272,7 +258,7 @@ test("boot creates the default kit's kit.yaml, and leaves an existing default as
   try {
     const yaml = async () => (await kitDoc(t.db, "default", "kit.yaml"))?.content;
     expect(await yaml()).toBe("description: Every agent carries this kit first.\n");
-    await writeKitFiles(t.db, t.brownieHome, "default", { "kit.yaml": "description: [\n" });
+    await writeKitFiles(t.db, t.home, "default", { "kit.yaml": "description: [\n" });
     const next = await t.reopen();
     expect(await yaml()).toBe("description: [\n");
     expect(next.app.kits).toBeDefined();

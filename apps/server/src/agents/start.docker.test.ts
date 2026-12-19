@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -31,7 +31,7 @@ import {
 } from "../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { createTestDb } from "../test/helpers.ts";
-import { localLibrary } from "../test/library.ts";
+import { hostOnlyLibrary } from "../test/library.ts";
 import {
   principalSql,
   refOfHandle,
@@ -110,7 +110,6 @@ interface World {
   prepare: DrivePrepare;
   configs: AgentConfigStore;
   prepareStart: PrepareStart;
-  cliBundle: string;
   fakeBin: string;
   fakeLog: () => { kind: string; code?: number }[];
   ref: string;
@@ -143,8 +142,6 @@ async function setup(
   await t.sql`delete from credentials`;
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-dstart-")));
   const hs = realpathSync(mkdtempSync(path.join(tmpdir(), "hs-")));
-  const cliBundle = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "cli-"))), "bwn.js");
-  writeFileSync(cliBundle, "//");
   const handle = `dock-${seq}`;
   await t.db.insert(schema.credentials).values({
     id: "c1",
@@ -165,7 +162,7 @@ async function setup(
   if (!agent) throw new Error("seed failed");
   const lock = new KeyedMutex();
   const fake = createFakeClaude({ scenario });
-  const library = localLibrary(hs);
+  const library = hostOnlyLibrary(hs, [], driveOfHome(home));
   const prepare = new DrivePrepare({
     drive: driveOfHome(home),
     library,
@@ -184,10 +181,8 @@ async function setup(
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
-    BROWNIE_HOME: home,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
     BROWNIE_DOCKER_CLAUDE_BIN: fake.bin,
-    BROWNIE_CLI_BUNDLE: cliBundle,
     BROWNIE_CLAUDE_BIN: fake.bin,
     LOG_LEVEL: "silent",
     ...env,
@@ -224,7 +219,7 @@ async function setup(
     containers,
     hosts,
     store,
-    brownieHome: home,
+    home: home,
     refOf: async (id) => (await principalById(t.db, id))?.ref,
     dockerBin: brownieConfig.harnessBins.claude.docker,
     ownerOf: (id) => {
@@ -276,7 +271,6 @@ async function setup(
     prepare,
     configs,
     prepareStart,
-    cliBundle,
     fakeBin: fake.bin,
     fakeLog: () => fake.log(),
     ref,
@@ -794,17 +788,6 @@ test("Docker unreachable: start fails with the DOCKER_HOST message", async () =>
   await send(w);
   await until(() => expect(w.rt.live().status).toBe("errored"));
   expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: message });
-});
-
-test("missing CLI bundle: 'Build the CLI first (pnpm build).'", async () => {
-  const w = await setup();
-  rmSync(w.cliBundle);
-  await expect(w.prepareStart(w.agent, { agentToken: "tok" })).rejects.toMatchObject({
-    name: "AgentStartError",
-    message: "Build the CLI first (pnpm build).",
-  });
-  expect(w.prepare.prepare).not.toHaveBeenCalled();
-  expect(w.docker.calls).toEqual([]);
 });
 
 test.each(["abc", "0", "-5", "12345678901"])(

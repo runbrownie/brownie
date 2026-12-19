@@ -390,7 +390,6 @@ function FixLink({
   const target = {
     credentials: { to: "/settings/credentials", label: "Credentials" },
     secrets: { to: "/settings/secrets", label: "Secrets" },
-    projects: { to: "/settings/projects", label: "Projects" },
   } as const;
   const { to, label } = target[fix];
   return (

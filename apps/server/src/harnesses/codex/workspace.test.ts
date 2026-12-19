@@ -3,7 +3,7 @@ import { parse } from "smol-toml";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Effective } from "../../agents/config-resolver.ts";
 import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
-import { WorkspaceError } from "../../workspace/safe-fs.ts";
+import { WorkspaceError } from "../../workspace/errors.ts";
 import type { WorkspaceContext } from "../types.ts";
 import { prepareCodexWorkspace } from "./workspace.ts";
 
@@ -43,7 +43,6 @@ function ctx(
     credential: { kind: "api_key" },
     log: { info() {} },
     handle: "dev",
-    grants: [],
     mcpUrl: "http://host/mcp",
     bwnPath: "/usr/local/bin/bwn",
     effective: {

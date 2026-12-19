@@ -387,7 +387,6 @@ export class ProfileIndex {
             ...(kit.skills ?? []).map((s) => ({ name: s, kind: "library" as const })),
             ...bundled.map((s) => ({ name: s, kind: "bundled" as const })),
           ],
-          projects: [],
         });
       }
       layers.push({
@@ -400,7 +399,6 @@ export class ProfileIndex {
           ...c.bundledSkills.map((s) => ({ name: s, kind: "bundled" as const })),
           ...c.skills.map((s) => ({ name: s, kind: "library" as const })),
         ],
-        projects: [],
       });
       out.push({
         name,
@@ -799,7 +797,6 @@ export class ProfileIndex {
       after,
       actor,
       refs: {
-        projects: new Set(),
         credentials: ctx.credentials,
         profiles: new Set(),
         secrets: ctx.secrets,
@@ -1263,7 +1260,7 @@ export class ProfileIndex {
 
   /**
    * Save as profile (spec §8.2): a new profile from a non-terminated agent's config. profile.yaml is its agent.yaml
-   * without `credential`, `projects` and `may_spawn` (`runner` kept), with the description and `display_name` (given,
+   * without `credential` and `may_spawn` (`runner` kept), with the description and `display_name` (given,
    * else the agent's display name). Its documents (`persona.md` as `AGENTS.md`, `settings.json`, `mcp.json`,
    * `codex.toml`) are copied, and from disk `avatar.svg` and `skills/`, every entry `lstat`ed (a link refuses the whole
    * save); the agent's `workspace/` is never read. The trees are built in a hidden staging folder and the profile is

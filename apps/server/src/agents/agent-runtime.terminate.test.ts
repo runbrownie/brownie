@@ -17,7 +17,6 @@ import {
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { TerminateService } from "../spawning/terminate-service.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
-import type { MountCheckContext } from "../workspace/mounts.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { AgentTerminatedError } from "./errors.ts";
 import { EventBus } from "./event-bus.ts";
@@ -443,19 +442,6 @@ function deferred(): Deferred {
 }
 
 const IMAGE = "brownie-base:test";
-const MOUNT_CHECK: MountCheckContext = {
-  workdir: "/nonexistent/of-test/workdir",
-  grantedPaths: [],
-  skillPaths: [],
-  bundledSkillPaths: [],
-  configDir: "/nonexistent/of-test/home/agents/a/config",
-  kits: [],
-  cliBundle: "/nonexistent/of-test/cli.mjs",
-  brownieHome: "/nonexistent/of-test/home",
-  home: "/nonexistent/of-test/user",
-  dockerSockets: [],
-};
-
 /** Fake Docker whose container stop or removal ends the fake Claude exec'd in it, as a real one does (V8). */
 class Docker extends FakeDockerClient {
   constructor(private readonly driver: FakeDriver) {
@@ -540,7 +526,6 @@ async function world() {
           workload: {
             ...testWorkload(a),
             image: IMAGE,
-            mounts: { mounts: [], check: MOUNT_CHECK },
           },
         }
       : { ...okSpec(a), runner: hostRunner, workload: testWorkload(a) };

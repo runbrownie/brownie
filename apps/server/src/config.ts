@@ -13,7 +13,6 @@ export const PLACEHOLDER_SECRET = "change-me-to-a-random-string-of-32-chars-or-m
 export interface Config {
   databaseUrl: string;
   secretKey: string;
-  brownieHome: string;
   publicUrl: string;
   publicOrigin: string;
   devWebOrigin: string;
@@ -40,6 +39,7 @@ export interface Config {
   relayImage: string;
   /** Each harness's binary: on the host (`BROWNIE_<ID>_BIN`) and in the image (`BROWNIE_DOCKER_<ID>_BIN`). */
   harnessBins: Record<HarnessId, { host: string; docker: string }>;
+  /** `BROWNIE_CLI_BUNDLE`: the CLI bundle the Host `bwn` launcher points at (Docker images carry their own). */
   cliBundle: string;
   agentUrl: string;
   /** `BROWNIE_DRIVE_URL`: the mindmount drive server. */
@@ -84,7 +84,6 @@ const envSchema = z.object({
       (v) => v !== PLACEHOLDER_SECRET,
       "is still the .env.example placeholder; generate one with `openssl rand -base64 32`",
     ),
-  BROWNIE_HOME: z.string().min(1).default("~/brownie"),
   PUBLIC_URL: httpUrl.optional(),
   DEV_WEB_ORIGIN: httpUrl.default("http://localhost:5173"),
   PORT: z.coerce.number({ message: "must be a port number" }).int().min(1).max(65535).default(3000),
@@ -238,7 +237,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   return {
     databaseUrl: e.DATABASE_URL,
     secretKey: e.BROWNIE_SECRET_KEY,
-    brownieHome: path.resolve(expandHome(e.BROWNIE_HOME)),
     publicUrl,
     publicOrigin: new URL(publicUrl).origin,
     devWebOrigin: new URL(e.DEV_WEB_ORIGIN).origin,

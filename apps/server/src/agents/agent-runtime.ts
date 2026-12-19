@@ -76,7 +76,7 @@ import { TTL_MS as SYSBOX_TTL_MS, type SysboxPort } from "../runtime/docker/sysb
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { SlotPort, WakeReason } from "../supervisor/slots.ts";
 import type { HandoffPort, OpenHandoff } from "../viewports/handoffs.ts";
-import { WorkspaceError } from "../workspace/links.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import { BackgroundTasks } from "./background-tasks.ts";
 import type { Effective } from "./config-resolver.ts";
 import {

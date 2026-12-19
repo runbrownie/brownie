@@ -1,12 +1,3 @@
-// Live Docker check for S5 (spec §18.5). Not part of `pnpm test`.
-// Needs Postgres (pnpm compose up -d), Docker with the local image brownie-base:dev, a real `claude` on the
-// host PATH (credential verification runs there), the CLI bundle (pnpm build) and the
-// OAuth token in ~/.brownie-spike/oauth-token. The token is read from that file at run time into a Brownie
-// credential and is never printed: everything this script prints goes through `redact`.
-// Uses a throwaway database, a temp BROWNIE_HOME, a temp git repo and a host skill; the server
-// listens on 127.0.0.1 (Docker Desktop reaches it at host.docker.internal; on plain Linux set HOST per the README).
-// Model: haiku. Warm window: 1 minute.
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -15,7 +6,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import net, { type AddressInfo } from "node:net";
@@ -24,16 +14,15 @@ import path from "node:path";
 import { Writable } from "node:stream";
 import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { createTestDatabase } from "@brownie/db/testing";
-import { type AnyEvent, refOf, type SessionEvent } from "@brownie/shared";
+import type { AnyEvent, SessionEvent } from "@brownie/shared";
 import Docker from "dockerode";
 import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
-import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
+import { AGENT_HOME, LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
 import { dockerodeClient } from "../src/runtime/docker/client.ts";
-import { A_HUMAN, principalSql, testRef } from "../src/test/principals.ts";
-import { agentConfigDir, agentWorkdir } from "../src/workspace/paths.ts";
+import { principalSql, testRef } from "../src/test/principals.ts";
 import { byHandle } from "./by-handle.ts";
 
 const IMAGE = "brownie-base:dev";
@@ -86,10 +75,9 @@ const must = (name: string, cond: boolean, detail?: string) => {
 // ---------- temp dirs ----------
 // realpath: macOS tmpdir is a /var symlink; Brownie works with canonical paths (spec §10).
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-docker-")));
-const brownieHome = path.join(root, "home");
+const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
-const repoDir = path.join(root, "smoke-repo");
 const WORD = `OSPREY-${randomBytes(3).toString("hex").toUpperCase()}`;
 const HERON_FACT = "HERON-DOCKER-OK";
 
@@ -307,7 +295,7 @@ async function procs() {
 
 /** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  return writeProfileFiles(app.db, brownieHome, name, files);
+  return writeProfileFiles(app.db, home, name, files);
 }
 
 try {
@@ -319,25 +307,17 @@ try {
     ...process.env,
     DATABASE_URL: tdb.url,
     BROWNIE_SECRET_KEY: "s".repeat(40),
-    BROWNIE_HOME: brownieHome,
     BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
     HOST: process.env.HOST ?? "127.0.0.1",
     PORT: String(port),
     NODE_ENV: "development",
   });
-  await step("0. setup: CLI bundle, image, temp repo and host skill", async () => {
+  await step("0. setup: CLI bundle, image and host skill", async () => {
     if (!existsSync(config.cliBundle))
       throw new Error(`no CLI bundle at ${config.cliBundle}: run pnpm build first`);
     await dk.getImage(IMAGE).inspect();
     mkdirSync(hostSkillsDir, { recursive: true });
-    // A git repo with one commit, at a canonical path.
-    mkdirSync(repoDir);
-    writeFileSync(path.join(repoDir, "README.md"), "# smoke repo\n");
-    const git = (...a: string[]) => execFileSync("git", ["-C", repoDir, ...a], { stdio: "ignore" });
-    git("init", "-q", "-b", "main");
-    git("add", ".");
-    git("-c", "user.name=smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "init");
     // A host skill the profile lists.
     mkdirSync(path.join(hostSkillsDir, "heron-fact"), { recursive: true });
     writeFileSync(
@@ -370,9 +350,6 @@ try {
       SYSTEM,
     ),
   );
-  await step("0. temp git repo registered as project smoke-repo", () =>
-    app.projects.create({ name: "smoke-repo", hostPath: repoDir }, SYSTEM, A_HUMAN),
-  );
   await step("0. docker profile (haiku, warm window 1 min, one skill) is valid", async () => {
     await writeProfile("dock", {
       "profile.yaml": [
@@ -400,7 +377,6 @@ try {
         displayName: "Smoke Dock",
         description: "Smoke Docker agent",
         reportsTo: "smoke",
-        projects: ["smoke-repo"],
         credential: "smoke",
       },
       { kind: "human", ref: testRef("smoke"), handle: "smoke" },
@@ -411,7 +387,8 @@ try {
       await conn.sql`select a.id from agents a join principals p on p.id = a.id where p.handle = ${HANDLE}`
     )[0]?.id ?? "",
   );
-  const workdir = agentWorkdir(config.brownieHome, refOf(agentId));
+  // A Docker agent works in its home volume.
+  const workdir = AGENT_HOME;
 
   // 1. Remember a word, use the skill.
   const t1 = await step("1. first turn (container created, real claude in it) completes", () =>
@@ -463,43 +440,6 @@ try {
     `tools: ${toolTrace(t1.events) || "none"}`,
   );
 
-  // 1b. Spec §10.3: the agent's config/ is never mounted. Run while the container is still warm from turn 1.
-  // The in-container `test ! -e` proves something only because the workspace is mounted at its host path, so that is
-  // asserted first. This agent has no bundled skills, so no mount source may be at or under config/ at all.
-  // To see this step fail (once, by hand): in src/workspace/mounts.ts add
-  // `{ source: path.join(path.dirname(i.workdir), "config"), target: path.join(path.dirname(i.workdir), "config"),
-  // readOnly: true }` to `buildMounts` and make `checkMounts` return `mounts` as its first line; run, then revert.
-  const configDir = agentConfigDir(config.brownieHome, refOf(agentId));
-  const STEP_1B = "1b. config/ is not visible in the container";
-  must(`${STEP_1B}: config/ exists on the host`, existsSync(configDir), configDir);
-  const wsDir = await exec(["test", "-d", workdir]);
-  must(
-    `${STEP_1B}: the workspace is mounted at its host path`,
-    wsDir.code === 0,
-    `test -d ${workdir} → exit ${wsDir.code}`,
-  );
-  const noConfig = await exec(["sh", "-c", `test ! -e '${configDir}'`]);
-  check(
-    `${STEP_1B}: config/ doesn't exist inside`,
-    noConfig.code === 0,
-    `test ! -e ${configDir} → exit ${noConfig.code}`,
-  );
-  const lsWs = await exec(["ls", workdir]);
-  check(
-    `${STEP_1B}: ls of the workspace succeeds`,
-    lsWs.code === 0,
-    `ls ${workdir} → exit ${lsWs.code}: ${brief(lsWs.stdout)}`,
-  );
-  const sources = ((await inspect()).Mounts ?? []).map((m) => m.Source ?? "");
-  const configMounts = sources.filter(
-    (s) => s === configDir || s.startsWith(`${configDir}${path.sep}`),
-  );
-  check(
-    `${STEP_1B}: docker inspect shows no mount source at or under config/`,
-    sources.length > 0 && configMounts.length === 0,
-    `mount sources: ${sources.join(", ")}`,
-  );
-
   // 2. Hibernate after the 1-minute warm window; the container is stopped (kept).
   const hib = await step("2. hibernates after the warm window (≤ 3 min)", () =>
     until(
@@ -542,48 +482,6 @@ try {
     "3. AC1: recalls the word from before hibernation",
     t3Text.includes(WORD),
     `reply: ${brief(t3Text)}`,
-  );
-
-  // 4. AC5: a file in the granted repo and a worktree; owner and `git worktree list` parity.
-  // In the agent's own worktree: Brownie's CLAUDE.md tells agents not to change the main checkout.
-  const wt = path.join(repoDir, ".worktrees", "smoke-wt");
-  const ownedFile = path.join(wt, "smoke-owned.txt");
-  const t4 = await step(
-    "4. agent creates a worktree in the granted repo and writes a file in it",
-    () =>
-      turn(
-        [
-          "Run this one Bash command exactly as written, in a single Bash call, then reply DONE:",
-          `git -C ${repoDir} worktree add -q -b smoke-wt ${wt} && echo SMOKE-OWNED > ${ownedFile}`,
-        ].join("\n"),
-      ),
-  );
-  const uid = process.getuid?.() ?? -1;
-  const gid = process.getgid?.() ?? -1;
-  say(`    tools: ${toolTrace(t4.events)}`);
-  say(`    reply: ${brief(textOf(t4.events))}`);
-  say(
-    `    events: ${t4.events.map((e) => (e.type === "turn_end" ? `turn_end(${JSON.stringify(e)})` : e.type)).join(", ")}`,
-  );
-  const fst = existsSync(ownedFile) ? statSync(ownedFile) : undefined;
-  check(
-    "4. AC5: host stat owner of the agent's file = id -u (and the group = id -g)",
-    fst?.uid === uid && fst?.gid === gid,
-    `file uid:gid ${fst?.uid}:${fst?.gid}; host id -u:-g ${uid}:${gid}`,
-  );
-  const inUid = (await exec(["stat", "-c", "%u:%g", ownedFile])).stdout.trim();
-  const ctrUid = (await exec(["id", "-u"])).stdout.trim();
-  check(
-    "4. AC5: in the container the file is owned by the host uid and the agent user is the host uid",
-    inUid === `${uid}:${gid}` && ctrUid === String(uid),
-    `container stat ${inUid}; container id -u ${ctrUid}`,
-  );
-  const hostList = execFileSync("git", ["-C", repoDir, "worktree", "list"]).toString();
-  const ctrList = (await exec(["git", "-C", repoDir, "worktree", "list"])).stdout;
-  check(
-    "4. AC5: git worktree list is the same on the host and in the container",
-    hostList === ctrList && hostList.includes(wt),
-    `host:\n      ${hostList.trim().split("\n").join("\n      ")}\n    container:\n      ${ctrList.trim().split("\n").join("\n      ")}`,
   );
 
   // 5. AC2: a background `sleep 600` keeps the agent awake past the warm window.

@@ -9,7 +9,7 @@ import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
-import { WorkspaceError } from "../workspace/safe-fs.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
 import type { AclEntry } from "./client.ts";
 import { DrivePrepare, type PrepareInput } from "./prepare.ts";
@@ -97,7 +97,6 @@ function input(
     } as unknown as Effective,
     fromImage: true,
     manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
-    grants: [],
     peers: [],
     reports: [],
     humans: [],

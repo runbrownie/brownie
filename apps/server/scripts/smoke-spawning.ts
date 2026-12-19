@@ -4,7 +4,7 @@
 // brownie-base:dev and the CLI bundle (pnpm build). `--local` runs the agents on the host instead
 // (BROWNIE_ALLOW_HOST_RUNNERS=true for this run only). The token is read from that file at run time into a Brownie
 // credential and is never printed: everything this script prints goes through `redact`.
-// Uses a throwaway database and a temp BROWNIE_HOME; the human server and the agent listener listen on loopback.
+// Uses a throwaway database and a temp folder; the human server and the agent listener listen on loopback.
 // Model: haiku.
 // git repo `app`).
 // Part 1 (Task 10): one spawn (`helper-one-<random>`), the brief, the child's `send_message` to the spawner, one terminate.
@@ -37,7 +37,6 @@ import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
-import { A_HUMAN } from "../src/test/principals.ts";
 import { byHandle } from "./by-handle.ts";
 
 const LOCAL = process.argv.includes("--local");
@@ -95,7 +94,7 @@ async function step<T>(name: string, fn: () => Promise<T>): Promise<T> {
 // ---------- temp dirs ----------
 // realpath: macOS tmpdir is a /var symlink; Brownie works with canonical paths.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-spawn-")));
-const brownieHome = path.join(root, "home");
+const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
 /** The granted project `app`: a real git repo with one commit on main. */
@@ -371,7 +370,7 @@ const agentRow = async (handle: string) =>
 
 /** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  return writeProfileFiles(app.db, brownieHome, name, files);
+  return writeProfileFiles(app.db, home, name, files);
 }
 
 async function signUp(handle: string, name: string) {
@@ -417,7 +416,6 @@ try {
     ...process.env,
     DATABASE_URL: tdb.url,
     BROWNIE_SECRET_KEY: "s".repeat(40),
-    BROWNIE_HOME: brownieHome,
     BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
     BROWNIE_ALLOW_HOST_RUNNERS: LOCAL ? "true" : "false",
@@ -467,9 +465,6 @@ try {
       },
       SYSTEM,
     ),
-  );
-  await step("0. temp git repo registered as project app", () =>
-    app.projects.create({ name: "app", hostPath: repo }, SYSTEM, A_HUMAN),
   );
   const PROFILES = ["lead", "helper", "tech-lead", "proxy-reviewer", "developer"];
   await step(`0. profiles ${PROFILES.join(", ")} (${runtime}, haiku) are valid`, async () => {
@@ -540,7 +535,6 @@ try {
       headers: { cookie: or.cookie, origin: app.config.publicOrigin },
       payload: {
         profile: "lead",
-        projects: ["app"],
         handle: "lead",
         displayName: "Lead",
         description: "Smoke spawning lead",

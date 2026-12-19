@@ -11,9 +11,9 @@ import { libraryQueryOptions } from "@/lib/library";
 const rowName = z.string().min(1).max(256).optional().catch(undefined);
 
 export const Route = createFileRoute("/_app/kits/$name")({
-  // A deep link's row (DESIGN.md → Rows): `?env=NAME`, `?mcp=NAME`, `?skill=NAME` or `?project=NAME` scrolls to it and
+  // A deep link's row (DESIGN.md → Rows): `?env=NAME`, `?mcp=NAME` or `?skill=NAME` scrolls to it and
   // tints it.
-  validateSearch: z.object({ env: rowName, mcp: rowName, skill: rowName, project: rowName }),
+  validateSearch: z.object({ env: rowName, mcp: rowName, skill: rowName }),
   // Only so the first load shows the pending mark and an unknown name the not-found state.
   loader: async ({ context, params, preload }) => {
     const opts = kitQueryOptions(params.name);
@@ -39,7 +39,7 @@ export const Route = createFileRoute("/_app/kits/$name")({
 
 function KitPage() {
   const { name } = Route.useParams();
-  const { env, mcp, skill, project } = Route.useSearch();
+  const { env, mcp, skill } = Route.useSearch();
   const { data, isError } = useQuery(kitQueryOptions(name));
   if (!data) {
     return (
@@ -56,5 +56,5 @@ function KitPage() {
     );
   }
   // Seeded once per kit; the draft keeps what is being typed across refetches.
-  return <KitEditor key={name} kit={data} target={{ env, mcp, skill, project }} />;
+  return <KitEditor key={name} kit={data} target={{ env, mcp, skill }} />;
 }

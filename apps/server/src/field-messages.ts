@@ -7,7 +7,6 @@ export const FIELD_MSG = {
   projectRemoved: "A chosen project was removed.",
   handleInvalid: "Invalid handle.",
   handleTaken: "Handle taken.",
-  handleFolderExists: "This agent's folder already exists.",
   profileExists: "A profile with this name exists.",
   reportsCycle: "Can't report to its own report.",
   invalidTime: "Not a valid time.",

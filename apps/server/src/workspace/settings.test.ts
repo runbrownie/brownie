@@ -6,7 +6,6 @@ const base = {
   handle: "lead",
   workdir: "/h/of/agents/lead/workspace",
   permissionMode: "auto" as const,
-  grantedPaths: ["/code/app"],
   mcpUrl: "http://127.0.0.1:3001/mcp",
   bwnPath: "/opt/brownie/bin/bwn",
 };
@@ -25,7 +24,7 @@ test("rebuild: the agent's hooks and permissions are kept, and Brownie's own are
   expect(s.permissions).toEqual({
     deny: mirrorClaudeRules(["Bash(curl:*)", "SendMessage", "ListAgents"], base.bwnPath),
     defaultMode: "auto",
-    additionalDirectories: ["/data", "/code/app"],
+    additionalDirectories: ["/data"],
   });
 });
 
@@ -46,20 +45,14 @@ test("autoMode: $defaults first in every list, deduped; Brownie environment appe
   expect(am.environment).toEqual([
     "$defaults",
     "Team env.",
-    ...brownieEnvironment("lead", base.workdir, ["/code/app"], base.mcpUrl),
+    ...brownieEnvironment("lead", base.workdir, base.mcpUrl),
   ]);
   expect(am).not.toHaveProperty("allow");
 });
 
-test("bypass sets bypassPermissions; no grants → 'none' in the environment entry", () => {
-  const s = buildSettings({
-    ...base,
-    permissionMode: "bypass",
-    grantedPaths: [],
-    own: {},
-  });
+test("bypass sets bypassPermissions", () => {
+  const s = buildSettings({ ...base, permissionMode: "bypass", own: {} });
   expect((s.permissions as { defaultMode: string }).defaultMode).toBe("bypassPermissions");
-  expect(brownieEnvironment("lead", "/w", [], "http://127.0.0.1:3001/mcp")[1]).toContain("(none)");
 });
 
 test("claudeMdExcludes: every ancestor's four files plus the workspace's own CLAUDE.md files; the notes load", () => {
@@ -132,7 +125,7 @@ test("no ask rules: the generated settings hold no ask list", () => {
 test("autoMode.environment carries the bwn run line", () => {
   const s = buildSettings({ ...base, own: {} }) as { autoMode: { environment: string[] } };
   expect(s.autoMode.environment).toContain(BWN_LINE);
-  expect(brownieEnvironment("lead", "/w", [], base.mcpUrl)).toContain(BWN_LINE);
+  expect(brownieEnvironment("lead", "/w", base.mcpUrl)).toContain(BWN_LINE);
 });
 
 test("the user's own settings document is not mutated", () => {

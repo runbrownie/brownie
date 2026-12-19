@@ -94,7 +94,6 @@ export const agentSummary = (over: Partial<AgentSummary> = {}): AgentSummary => 
   canStartFromMain: false,
   openTasks: 0,
   credential: "work",
-  projects: [],
   depth: 0,
   archivedAt: null,
   restartPending: false,

@@ -26,7 +26,6 @@ export const CONFIG_SECTIONS = [
   { id: "env", title: "Environment and secrets" },
   { id: "mcp", title: "MCP servers" },
   { id: "skills", title: "Skills" },
-  { id: "projects", title: "Projects" },
   { id: "browser", title: BROWSER_SETTING_COPY.title },
   { id: "docker", title: DOCKER_SETTING_COPY.title },
   { id: "permissions", title: CONFIG_COPY.permissionsTitle, nav: CONFIG_COPY.permissionsNav },
@@ -48,7 +47,6 @@ const YAML_KEYS: Partial<Record<SectionId, readonly string[]>> = {
   kits: ["kits"],
   env: ["env", "secrets"],
   skills: ["skills"],
-  projects: ["projects"],
   permissions: ["permission_mode"],
   spawning: ["may_spawn"],
 };

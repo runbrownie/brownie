@@ -62,7 +62,6 @@ export const MSG = {
   signInOAuthOnly: "Only OAuth tokens can sign in again.",
   credentialDeleted: "That credential was deleted.",
   folderHome: "Can't share your home folder.",
-  folderFactory: "Can't share Brownie's folder.",
   folderShare: "Can't share this folder.",
   repoFormat: "Use owner/repo or a github.com URL.",
   repoUnreachable: "Couldn't reach this repo.",

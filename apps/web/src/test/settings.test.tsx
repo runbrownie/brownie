@@ -1,9 +1,4 @@
-import {
-  type CredentialSummary,
-  MSG,
-  type ProjectSummary,
-  type SecretSummary,
-} from "@brownie/shared";
+import type { CredentialSummary, SecretSummary } from "@brownie/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
@@ -17,9 +12,7 @@ import { longPress } from "@/test/long-press";
 import { type Handler, json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { agentSummary } from "@/test/session-fixtures";
-
-const agentRow = (handle: string) => agentSummary({ handle: handle, displayName: handle });
+import { runnersBody } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 let pushFrame: (m: unknown) => void = () => {};
@@ -58,18 +51,10 @@ const secret = (o: Partial<SecretSummary> = {}): SecretSummary => ({
   usedBy: { kits: [], profiles: [], agents: [] },
   ...o,
 });
-const project = (o: Partial<ProjectSummary> = {}): ProjectSummary => ({
-  name: "app",
-  hostPath: "/Users/or/code/app",
-  grantedTo: [],
-  archivedGrantedTo: [],
-  ...o,
-});
 
 type World = {
   credentials?: CredentialSummary[];
   secrets?: SecretSummary[];
-  projects?: ProjectSummary[];
   extra?: Record<string, Handler>;
 };
 /** Lists are live arrays: mutation handlers push or splice, and the refetch sees it. */
@@ -77,13 +62,12 @@ function world(w: World = {}) {
   const state = {
     credentials: w.credentials ?? [],
     secrets: w.secrets ?? [],
-    projects: w.projects ?? [],
   };
   const api = mockApi({
     "GET /api/host": () => json({ platform: "linux", hostname: "box", home: "/home/or" }),
     "GET /api/credentials": () => json({ credentials: state.credentials }),
     "GET /api/secrets": () => json({ secrets: state.secrets }),
-    "GET /api/projects": () => json({ projects: state.projects }),
+    "GET /api/runners": () => json(runnersBody()),
     "GET /api/principals": () => json({ principals: [principal(refFor("lead"), "lead")] }),
     ...w.extra,
   });
@@ -92,7 +76,7 @@ function world(w: World = {}) {
 const settingsCalls = (api: { calls: { method: string; url: string }[] }) =>
   api.calls
     .filter((c) =>
-      /^\/api\/(credentials|secrets|projects|users|invites|settings\/team)$/.test(c.url),
+      /^\/api\/(credentials|secrets|runners|users|invites|settings\/team)$/.test(c.url),
     )
     .map((c) => `${c.method} ${c.url}`);
 const section = (name: string) => screen.findByRole("region", { name });
@@ -434,32 +418,6 @@ test.each([["credentials", "Credentials", "work"]] as const)(
   },
 );
 
-test("projects: the full path, grant wording, and Remove disabled with its reason", async () => {
-  world({
-    projects: [
-      project({ name: "app", grantedTo: ["a"], archivedGrantedTo: ["c"] }),
-      project({ name: "docs", hostPath: "/srv/docs" }),
-    ],
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  const r = row(region, "app");
-  expect(within(r).getByText("/Users/or/code/app")).toBeInTheDocument();
-  expect(r).toHaveTextContent("Granted to @a · archived: @c");
-  expect(row(region, "docs")).toHaveTextContent("Not granted");
-  await userEvent.click(within(r).getByRole("button", { name: "Actions for app" }));
-  expect(screen.getByRole("menuitem", { name: "Change path" })).toBeInTheDocument();
-  expect(screen.getByRole("menuitem", { name: "Remove (granted to @a)" })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
-  expect(screen.getByRole("menuitem", { name: "Remove (granted to @a)" })).toHaveAttribute(
-    "data-variant",
-    "destructive",
-  );
-});
-
 test.each([false, true])(
   "credentials: a Delete blocked by many agents names three and counts the rest (drawer %s)",
   async (phone) => {
@@ -521,325 +479,10 @@ test.each([false, true])(
   },
 );
 
-test("projects: the loader asks for host info, and the page renders when it 404s", async () => {
-  const { api } = world({
-    projects: [project({ name: "app" })],
-    extra: {
-      "GET /api/host": () => json({ error: { code: "not_found", message: "Not found." } }, 404),
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  expect(api.calls.some((c) => c.url === "/api/host")).toBe(true);
-});
-
-test("projects: a Remove blocked by many grantees names three and counts the rest", async () => {
-  world({
-    projects: [project({ name: "app", grantedTo: ["a", "b", "c", "d", "e"] })],
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  await userEvent.click(
-    within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-  );
-  expect(
-    screen.getByRole("menuitem", { name: "Remove (granted to @a, @b, @c +2 more)" }),
-  ).toHaveAttribute("aria-disabled", "true");
-});
-
-test.each([
-  ["an agent", "lead", "@lead"],
-  // A Chief of Staff the viewer can't see: the server's handle field holds its owner label, never shown as a handle.
-  ["a hidden Chief of Staff", "Or's Chief of Staff", "Or's Chief of Staff"],
-])(
-  "projects: a live spawned grantee is named through its spawner (%s) in Remove's reason",
-  async (_who, spawnerHandle, shown) => {
-    world({
-      projects: [project({ name: "app", grantedTo: ["tech-lead-ab12"] })],
-      extra: {
-        "GET /api/agents?ended=exclude": () =>
-          json({
-            agents: [
-              {
-                ...agentRow("lead"),
-                kind: "persistent",
-                reportsTo: { kind: "human", ref: refFor("or"), handle: "or" },
-              },
-              {
-                ...agentRow("tech-lead-ab12"),
-                kind: "ephemeral",
-                reportsTo: { kind: "agent", ref: refFor("lead"), handle: spawnerHandle },
-              },
-            ],
-            running: { count: 0 },
-          }),
-      },
-    });
-    renderApp("/settings/projects", alice);
-    const region = await section("Projects");
-    await waitFor(() => expect(row(region, "app")).toBeDefined());
-    await userEvent.click(
-      within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-    );
-    expect(
-      await screen.findByRole("menuitem", {
-        name: `Remove (granted to @tech-lead-ab12, spawned by ${shown})`,
-      }),
-    ).toHaveAttribute("aria-disabled", "true");
-  },
-);
-
-test("a project granted only to a Chief of Staff the viewer can't see: Remove's refusal names its owner label", async () => {
-  world({
-    projects: [project({ name: "app" })],
-    extra: {
-      "DELETE /api/projects/app": () =>
-        json(
-          {
-            error: {
-              code: "project_in_use",
-              message: "Granted to: Or's Chief of Staff.",
-              grantedTo: [],
-              archivedGrantedTo: [],
-              kits: [],
-              chiefsOfStaff: ["Or's Chief of Staff"],
-            },
-          },
-          409,
-        ),
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  await userEvent.click(
-    within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-  );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
-  const alert = await waitFor(() => {
-    const a = within(row(region, "app"))
-      .getAllByRole("alert")
-      .find((x) => x.textContent?.includes("Or's Chief of Staff"));
-    expect(a).toBeDefined();
-    return a as HTMLElement;
-  });
-  expect(alert).toHaveTextContent(/^Granted to: Or's Chief of Staff\.$/);
-  expect(within(alert).queryByRole("link")).toBeNull();
-});
-
-test("removing an unused project offers Undo, and Undo re-adds it", async () => {
-  const { api, state } = world({
-    projects: [project({ name: "app" })],
-    extra: {
-      "DELETE /api/projects/app": () => {
-        state.projects = [];
-        return json(null, 204);
-      },
-      "POST /api/projects": () => {
-        const p = project({ name: "app" });
-        state.projects = [p];
-        return json({ project: p }, 201);
-      },
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  await userEvent.click(
-    within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-  );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
-  const undo = await within(region).findByRole("button", { name: "Undo" });
-  await waitFor(() => expect(undo).toHaveFocus());
-  const line = undo.parentElement as HTMLElement;
-  expect(line).toHaveTextContent(/^Removed app\.Undo$/);
-  await userEvent.click(undo);
-  expect(await within(region).findByText("Restored app.")).toBeInTheDocument();
-  expect(api.calls.find((c) => c.method === "POST")?.body).toEqual({
-    name: "app",
-    hostPath: "/Users/or/code/app",
-  });
-});
-
-test("Change path saves with the restart warning; a missing folder is a field error", async () => {
-  world({
-    projects: [project({ name: "app", grantedTo: ["a"] })],
-    extra: {
-      "PATCH /api/projects/app": (body) => {
-        const hostPath = (body as { hostPath: string }).hostPath;
-        return hostPath === "/x"
-          ? json(
-              {
-                error: {
-                  code: "validation_error",
-                  message: "No folder at /x.",
-                  fields: { hostPath: "No folder at /x." },
-                },
-              },
-              400,
-            )
-          : json({ project: project({ name: "app", hostPath, grantedTo: ["a"] }) });
-      },
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  await userEvent.click(
-    within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-  );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Change path" }));
-  const path = within(region).getByLabelText("Path");
-  await waitFor(() => expect(path).toHaveFocus());
-  await userEvent.clear(path);
-  await userEvent.type(path, "/x");
-  await userEvent.click(within(region).getByRole("button", { name: "Save path" }));
-  await waitFor(() => expect(path).toHaveAttribute("aria-invalid", "true"));
-  expect(describedText(path)).toBe("No folder at /x.");
-  await userEvent.clear(path);
-  await userEvent.type(path, "/srv/app");
-  await userEvent.click(within(region).getByRole("button", { name: "Save path" }));
-  expect(
-    await within(region).findByText(
-      "Saved. Granted agents restart when idle to use the new path. Their crons from this session stop.",
-    ),
-  ).toBeInTheDocument();
-});
-
-test("Change path has the help button, accepts ~/x, and Esc in the popover keeps the form open", async () => {
-  const { api } = world({
-    projects: [project({ name: "app" })],
-    extra: {
-      "PATCH /api/projects/app": (body) =>
-        json({
-          project: project({ name: "app", hostPath: (body as { hostPath: string }).hostPath }),
-        }),
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  await userEvent.click(
-    within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-  );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Change path" }));
-  const help = await within(region).findByRole("button", { name: "How do I find this path?" });
-  await userEvent.click(help);
-  expect(await screen.findByRole("dialog")).toBeInTheDocument();
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  const path = within(region).getByLabelText("Path");
-  expect(path).toBeInTheDocument();
-  await userEvent.clear(path);
-  await userEvent.type(path, "~/x");
-  await userEvent.click(within(region).getByRole("button", { name: "Save path" }));
-  await waitFor(() =>
-    expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({ hostPath: "~/x" }),
-  );
-});
-
-test.each([
-  ["Shift+Tab", () => userEvent.keyboard("{Shift>}{Tab}{/Shift}")],
-  [
-    "a click",
-    () => userEvent.click(screen.getByRole("button", { name: "How do I find this path?" })),
-  ],
-])(
-  "Change path (AC6): moving from a half-typed Path to the help by %s flags nothing",
-  async (_, toHelp) => {
-    world({ projects: [project({ name: "app" })] });
-    renderApp("/settings/projects", alice);
-    const region = await section("Projects");
-    await waitFor(() => expect(row(region, "app")).toBeDefined());
-    await userEvent.click(
-      within(row(region, "app")).getByRole("button", { name: "Actions for app" }),
-    );
-    await userEvent.click(screen.getByRole("menuitem", { name: "Change path" }));
-    const path = within(region).getByLabelText("Path");
-    await waitFor(() => expect(path).toHaveFocus());
-    await userEvent.clear(path);
-    await userEvent.type(path, "code");
-    await toHelp();
-    expect(path).not.toHaveAttribute("aria-invalid");
-    expect(describedText(path)).not.toContain(MSG.hostPathStart);
-    // Control: tabbing from Path to Save path (not a skip target) does flag it.
-    await userEvent.click(path);
-    await userEvent.tab();
-    expect(within(region).getByRole("button", { name: "Save path" })).toHaveFocus();
-    await waitFor(() => expect(path).toHaveAttribute("aria-invalid", "true"));
-    expect(describedText(path)).toBe(MSG.hostPathStart);
-  },
-);
-
-test("add project: a missing folder lands under Path, then the row appears", async () => {
-  const { api, state } = world({
-    extra: {
-      "POST /api/projects": () =>
-        json(
-          {
-            error: {
-              code: "validation_error",
-              message: "No folder at /x.",
-              fields: { hostPath: "No folder at /x." },
-            },
-          },
-          400,
-        ),
-    },
-  });
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  await userEvent.click(within(region).getByRole("button", { name: "Add project" }));
-  await userEvent.type(within(region).getByLabelText("Name"), "app");
-  const path = within(region).getByLabelText("Path");
-  expect(describedText(path)).toBe("A folder on this server, like ~/code/web.");
-  expect(
-    within(region).getByRole("button", { name: "How do I find this path?" }),
-  ).toBeInTheDocument();
-  await userEvent.type(path, "/x");
-  await userEvent.click(within(region).getByRole("button", { name: "Add project" }));
-  await waitFor(() => expect(path).toHaveAttribute("aria-invalid", "true"));
-  expect(describedText(path)).toBe("No folder at /x.");
-  expect(path).toHaveFocus();
-  api.on("POST /api/projects", (body) => {
-    const p = project({ ...(body as { name: string; hostPath: string }) });
-    state.projects.push(p);
-    return json({ project: p }, 201);
-  });
-  await userEvent.clear(path);
-  await userEvent.type(path, "/Users/or/code/app");
-  await userEvent.click(within(region).getByRole("button", { name: "Add project" }));
-  await waitFor(() => expect(row(region, "app")).toBeDefined());
-  expect(await within(region).findByText("Added app.")).toBeInTheDocument();
-});
-
-test("inline forms focus their first field; Cancel and Escape return focus to the opener", async () => {
-  world();
-  renderApp("/settings/projects", alice);
-  const region = await section("Projects");
-  const add = within(region).getByRole("button", { name: "Add project" });
-  await userEvent.click(add);
-  expect(within(region).getByLabelText("Name")).toHaveFocus();
-  await userEvent.click(within(region).getByRole("button", { name: "Cancel" }));
-  await waitFor(() =>
-    expect(within(region).getByRole("button", { name: "Add project" })).toHaveFocus(),
-  );
-  await userEvent.click(within(region).getByRole("button", { name: "Add project" }));
-  await userEvent.type(within(region).getByLabelText("Path"), "/tmp");
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() =>
-    expect(within(region).getByRole("button", { name: "Add project" })).toHaveFocus(),
-  );
-  expect(within(region).queryByLabelText("Path")).not.toBeInTheDocument();
-});
-
 test("Add secret waits for the secrets list: a failed load shows no add button or form", async () => {
   mockApi({
     "GET /api/credentials": () => json({ credentials: [] }),
     "GET /api/secrets": () => json({ error: { code: "internal", message: "boom" } }, 500),
-    "GET /api/projects": () => json({ projects: [] }),
   });
   renderApp("/settings/secrets?addSecret=GH_TOKEN", alice);
   const region = await section("Secrets");
@@ -871,11 +514,11 @@ test("a failing section shows its own error line, with Retry", async () => {
   expect(within(region).queryByText("Couldn't load credentials.")).not.toBeInTheDocument();
 });
 
-test("secrets and projects show their own error lines", async () => {
+test("secrets and runners show their own error lines", async () => {
   world({
     extra: {
       "GET /api/secrets": () => json({ error: { code: "internal", message: "boom" } }, 500),
-      "GET /api/projects": () => json({ error: { code: "internal", message: "boom" } }, 500),
+      "GET /api/runners": () => json({ error: { code: "internal", message: "boom" } }, 500),
     },
   });
   renderApp("/settings/secrets", alice);
@@ -884,11 +527,11 @@ test("secrets and projects show their own error lines", async () => {
   ).toBeInTheDocument();
   await userEvent.click(
     within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", {
-      name: "Projects",
+      name: "Runners",
     }),
   );
   expect(
-    await within(await section("Projects")).findByText("Couldn't load projects."),
+    await within(await section("Runners")).findByText("Couldn't load runners."),
   ).toBeInTheDocument();
 });
 
@@ -936,7 +579,7 @@ test("credential rows show the rate-limit line", async () => {
 test.each([
   ["/settings/credentials", ["GET /api/credentials"]],
   ["/settings/secrets", ["GET /api/secrets"]],
-  ["/settings/projects", ["GET /api/projects"]],
+  ["/settings/runners", ["GET /api/runners"]],
   ["/settings/users", ["GET /api/users", "GET /api/invites"]],
   ["/settings/team", ["GET /api/settings/team"]],
 ])("%s loads only its own queries", async (path, expected) => {
@@ -968,23 +611,43 @@ test("a hover preload warms a list once; entering the page then reuses it", asyn
 
 test("sub-nav lists the five pages; the current one is aria-current", async () => {
   world();
-  renderApp("/settings/projects", alice);
+  renderApp("/settings/runners", alice);
   const nav = await screen.findByRole("navigation", { name: "Settings" });
   const links = within(nav).getAllByRole("link");
   expect(links.map((l) => l.textContent)).toEqual([
     "Credentials",
     "Secrets",
-    "Projects",
+    "Runners",
     "Users",
     "Team",
   ]);
   const current = links.filter((l) => l.getAttribute("aria-current") === "page");
-  expect(current.map((l) => l.textContent)).toEqual(["Projects"]);
+  expect(current.map((l) => l.textContent)).toEqual(["Runners"]);
   await userEvent.click(within(nav).getByRole("link", { name: "Secrets" }));
   expect(await section("Secrets")).toBeInTheDocument();
   expect(within(nav).getByRole("link", { name: "Secrets" })).toHaveAttribute(
     "aria-current",
     "page",
+  );
+});
+
+test("Runners lists every runner by its label, with the reason one isn't ready", async () => {
+  world({
+    extra: {
+      "GET /api/runners": () =>
+        json(
+          runnersBody({
+            host: { status: "unavailable", reason: "Host runners are turned off on this server." },
+          }),
+        ),
+    },
+  });
+  renderApp("/settings/runners", alice);
+  const region = await section("Runners");
+  await waitFor(() => expect(row(region, "this-machine-docker")).toBeDefined());
+  expect(row(region, "this-machine-docker")).toHaveTextContent(/^This machine \(Docker\)$/);
+  expect(row(region, "this-machine-host")).toHaveTextContent(
+    "This machine (Host)Host runners are turned off on this server.",
   );
 });
 
@@ -995,21 +658,18 @@ test("the Section select shows the current page, and picking another navigates",
   const select = await screen.findByRole("combobox", { name: "Section" });
   expect(select).toHaveTextContent("Secrets");
   await userEvent.click(select);
-  await userEvent.click(await screen.findByRole("option", { name: "Projects" }));
-  expect(await section("Projects")).toBeInTheDocument();
-  expect(router.state.location.pathname).toBe("/settings/projects");
+  await userEvent.click(await screen.findByRole("option", { name: "Runners" }));
+  expect(await section("Runners")).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/settings/runners");
 });
 
-test.each([
-  ["credentials", "Credentials", "work", ["Replace token", "Delete…"]],
-  ["projects", "Projects", "app", ["Change path", "Remove"]],
-] as const)(
+test.each([["credentials", "Credentials", "work", ["Replace token", "Delete…"]]] as const)(
   "phone: a %s row's menu is a drawer titled with its name",
   async (path, name, item, items) => {
     const original = window.matchMedia;
     fakeMatchMedia.install(true, { coarse: true });
     try {
-      world({ credentials: [cred({ name: "work" })], projects: [project({ name: "app" })] });
+      world({ credentials: [cred({ name: "work" })] });
       renderApp(`/settings/${path}`, alice);
       const region = await section(name);
       await waitFor(() => expect(row(region, item)).toBeDefined());
@@ -1027,13 +687,10 @@ test.each([
   },
 );
 
-test.each([
-  ["credentials", "Credentials", "work"],
-  ["projects", "Projects", "app"],
-] as const)(
+test.each([["credentials", "Credentials", "work"]] as const)(
   "touch: a 500ms press on a %s row opens its menu at the point",
   async (path, name, item) => {
-    world({ credentials: [cred({ name: "work" })], projects: [project({ name: "app" })] });
+    world({ credentials: [cred({ name: "work" })] });
     renderApp(`/settings/${path}`, alice);
     const region = await section(name);
     await waitFor(() => expect(row(region, item)).toBeDefined());
@@ -1055,16 +712,14 @@ test.each([
 
 test.each([
   ["credentials", "Credentials", "work", false],
-  ["projects", "Projects", "app", false],
   ["credentials", "Credentials", "work", true],
-  ["projects", "Projects", "app", true],
 ] as const)(
   "touch: closing a long-pressed %s row's menu returns focus to its ⋯, not <body> (%s %s, drawer %s)",
   async (path, name, item, phone) => {
     const original = window.matchMedia;
     if (phone) fakeMatchMedia.install(true, { coarse: true });
     try {
-      world({ credentials: [cred({ name: "work" })], projects: [project({ name: "app" })] });
+      world({ credentials: [cred({ name: "work" })] });
       renderApp(`/settings/${path}`, alice);
       const region = await section(name);
       await waitFor(() => expect(row(region, item)).toBeDefined());

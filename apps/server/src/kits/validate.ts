@@ -31,7 +31,6 @@ export type KitDoc = {
 /** What a kit's references must name. */
 export type KitRefs = {
   secrets: Set<string>;
-  projects: Set<string>;
   /** Listed skills are resolved through the Library (spec §6.6). */
   library: Pick<LibraryIndex, "resolveSkill">;
 };
@@ -155,7 +154,7 @@ export type KitValidation = {
 
 /**
  * The one kit validator (spec §10.2), for every actor and every path, in order: the schema; links in `skills/`;
- * in-layer duplicates; env tier 1, then tier 2 for agents; secret keys and projects; for agent actors the
+ * in-layer duplicates; env tier 1, then tier 2 for agents; secret keys; for agent actors the
  * rule-1 allow-list over the kit keys (the local-runtime rule is `KitIndex`'s, before any write). Messages never carry a value from a file: an env name
  * only when it is plain (`isStrictEnvDisplayName`), a secret key never.
  */
@@ -218,7 +217,7 @@ export async function validateKit(i: KitValidation): Promise<{
       });
   }
 
-  // 5. References: secret keys (refused at a write, a warning at a scan), registered projects, Library skills.
+  // 5. References: secret keys (refused at a write, a warning at a scan), Library skills.
   for (const [name, key] of Object.entries(config.secrets ?? {}))
     if (!isReservedEnvName(name) && !i.refs.secrets.has(key))
       issues.push({
@@ -227,9 +226,6 @@ export async function validateKit(i: KitValidation): Promise<{
         message: MSG.noSuchSecret,
         path: plainPath(`kit.secrets.${name}`),
       });
-  for (const [n, p] of (config.projects ?? []).entries())
-    if (!i.refs.projects.has(p))
-      at("kit.yaml", "kit", ["projects", n], `Project ${p} isn't registered.`);
   for (const [n, s] of listed.entries()) {
     if (bundled.has(s)) continue;
     const found = await i.refs.library.resolveSkill(s);

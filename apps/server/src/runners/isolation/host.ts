@@ -22,7 +22,6 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
-import { agentWorkdir, hostBinDir } from "../../workspace/paths.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -88,7 +87,8 @@ export class HostIsolation implements RunnerIsolation {
     private readonly d: {
       connection: RunnerConnection;
       store: Pick<EventStore, "agentByIdSystem" | "listAgents">;
-      brownieHome: string;
+      /** The folder holding the Host `bwn` launcher (`writeHostBwn`), first on every Host process's PATH. */
+      bwnDir: string;
       /** The snapshots and the verified reap; by default a `ProcessJournal` whose `ps` runs over `connection`. */
       journal?: Pick<ProcessJournal, "reap" | "snapshot">;
       /** The server's env, whose allowlisted names start every harness process (`baseEnv`); default `process.env`. */
@@ -98,12 +98,8 @@ export class HostIsolation implements RunnerIsolation {
        * a fake process's pid isn't ours, and must never be journaled or signalled.
        */
       trackProcesses?: boolean;
-      /**
-       * The drive mount (spec §7.4): a `mindmount mount` child of the server at `~/brownie/<ref>`, and the workload's cwd
-       * inside it. Absent (a test without a drive), `ensure` keeps the workdir under `brownieHome` the legacy start
-       * pipeline still writes, until the data folder goes.
-       */
-      drive?: HostDrive;
+      /** The drive mount (spec §7.4): a `mindmount mount` child of the server, and the workload's cwd inside it. */
+      drive: HostDrive;
       /** The host user's home, where the mount point is; default `os.homedir()`. */
       home?: string;
       /** How long a start waits for the mount's status file; default 15 s. */
@@ -120,42 +116,33 @@ export class HostIsolation implements RunnerIsolation {
     if (d.trackProcesses ?? true) this.snapshot = (pid) => journal.snapshot(pid);
   }
 
-  /**
-   * The owner's mount point `~/brownie/<ref>` is the drive root, and its own folder there the cwd. Without a drive (a
-   * test's fake drive, with no server to mount) nothing is mounted: the cwd is the data-folder workdir and the drive
-   * root a name under `brownieHome`, so a test never touches the user's own home. That fallback goes with the data
-   * folder.
-   */
+  /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */
   paths(ownerRef: string): WorkloadPaths {
-    const bwn = path.join(hostBinDir(this.d.brownieHome), "bwn");
-    if (!this.d.drive)
-      return {
-        cwd: agentWorkdir(this.d.brownieHome, ownerRef),
-        driveRoot: path.join(this.d.brownieHome, "drive", ownerRef),
-        bwn,
-      };
     const driveRoot = hostMountPoint(ownerRef, this.d.home ?? os.homedir());
-    return { cwd: path.join(driveRoot, "agents", ownerRef), driveRoot, bwn };
+    return {
+      cwd: path.join(driveRoot, "agents", ownerRef),
+      driveRoot,
+      bwn: path.join(this.d.bwnDir, "bwn"),
+    };
   }
 
   /**
    * Mounts the drive for the owner (once; a live mount is kept and its token file rewritten) and returns the workload
-   * at `paths`: cwd `~/brownie/<ref>/agents/<ref>`, drive root `~/brownie/<ref>`. Without a drive, no mount.
+   * at `paths`: the cwd is the owner's folder on the mounted drive.
    */
   async ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload> {
     signal.throwIfAborted();
     const home = this.d.home ?? os.homedir();
     const { cwd, driveRoot } = this.paths(w.ownerRef);
-    const drive = this.d.drive;
-    if (drive) {
-      const key = w.ownerRef;
-      let pending = this.starting.get(key);
-      if (!pending) {
-        pending = this.mount(w, drive, driveRoot, signal).finally(() => this.starting.delete(key));
-        this.starting.set(key, pending);
-      }
-      await pending;
+    const key = w.ownerRef;
+    let pending = this.starting.get(key);
+    if (!pending) {
+      pending = this.mount(w, this.d.drive, driveRoot, signal).finally(() =>
+        this.starting.delete(key),
+      );
+      this.starting.set(key, pending);
     }
+    await pending;
     await mkdir(cwd, { recursive: true });
     return { ownerId: w.ownerId, ownerRef: w.ownerRef, cwd, driveRoot, home };
   }
@@ -312,7 +299,7 @@ export class HostIsolation implements RunnerIsolation {
     await Promise.all([rm(m.tokenFile, { force: true }), rm(m.pidFile, { force: true })]);
   }
 
-  /** The server's allowlisted names, with the folder holding the host `bwn` link first on PATH. */
+  /** The server's allowlisted names, with the folder holding the Host `bwn` launcher first on PATH. */
   baseEnv(): Record<string, string> {
     const serverEnv = this.d.serverEnv ?? process.env;
     const env: Record<string, string> = {};
@@ -320,7 +307,7 @@ export class HostIsolation implements RunnerIsolation {
       const v = serverEnv[k];
       if (v) env[k] = v;
     }
-    const bin = hostBinDir(this.d.brownieHome);
+    const bin = this.d.bwnDir;
     env.PATH = env.PATH ? `${bin}:${env.PATH}` : bin;
     return env;
   }

@@ -595,7 +595,7 @@ const UNSAFE_CLASS =
 /**
  * Spec §6.2 "a subject that no longer exists": which of `actions`' subjects exist now, as `viewer` sees them, in one
  * read per kind. An agent is its ref, and an agent the viewer can't see counts as gone (so its ref links nowhere).
- * Profiles, kits, projects and credentials are names; a secret is its display name; a source its repo or folder name
+ * Profiles, kits and credentials are names; a secret is its display name; a source its repo or folder name
  * (not removed); a schedule (not deleted) and a task are keys. The settings always exist (whatever the row names
  * them); any other empty subject never does.
  */
@@ -618,7 +618,7 @@ export async function existingSubjects(
     });
   const found = new Map<ActionSubjectKind, Set<string>>();
   const put = (k: ActionSubjectKind, xs: Iterable<string>) => found.set(k, new Set(xs));
-  const { profiles, kits, projects, credentials, secrets, skillSources, schedules, tasks } = schema;
+  const { profiles, kits, credentials, secrets, skillSources, schedules, tasks } = schema;
   await Promise.all([
     list("agent").length &&
       principalsByRefs(db, list("agent"), viewer).then((m) =>
@@ -641,13 +641,6 @@ export async function existingSubjects(
           .from(kits)
           .where(inArray(kits.name, list("kit"))),
       ).then((xs) => put("kit", xs)),
-    list("project").length &&
-      names(
-        db
-          .select({ name: projects.name })
-          .from(projects)
-          .where(inArray(projects.name, list("project"))),
-      ).then((xs) => put("project", xs)),
     list("credential").length &&
       names(
         db

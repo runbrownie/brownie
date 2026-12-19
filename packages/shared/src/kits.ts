@@ -62,7 +62,6 @@ export const kitYamlSchema = strict({
   env: envMapSchema.optional(),
   secrets: secretsMapSchema.optional(),
   git: gitMapSchema.optional(),
-  projects: z.array(nameSchema).max(CONFIG_LIMITS.listItems).optional(),
   /** A creation-time seed for a new agent's runner (runners spec §6.3), never a run-time layer. */
   runner: nameSchema.optional(),
 }).superRefine((y, ctx) =>

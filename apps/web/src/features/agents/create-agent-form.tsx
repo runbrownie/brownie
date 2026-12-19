@@ -575,7 +575,7 @@ function ModelEffort() {
 
 /**
  * More options: the toggle, then one muted line summarising the defaults it hides (derived, never stored), then
- * Description, Kits and May spawn. Projects are set in Configure.
+ * Description, Kits and May spawn.
  */
 function More() {
   const s = useCreate();

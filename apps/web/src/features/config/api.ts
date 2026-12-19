@@ -39,19 +39,6 @@ export const dockerUsageQueryOptions = (ref: string) =>
     retry: false,
   });
 
-/** `GET /api/agents/:ref/tools-usage` (T-12): the agent's tools folder, measured like the Docker data folder. */
-export const toolsUsageQueryOptions = (ref: string) =>
-  queryOptions({
-    queryKey: ["agent-tools-usage", ref],
-    queryFn: () =>
-      apiFetch(`/api/agents/${encodeURIComponent(ref)}/tools-usage`, {
-        schema: dockerUsageSchema,
-      }),
-    staleTime: 0,
-    // A failed measure shows its dash on the first failure, not after retries.
-    retry: false,
-  });
-
 export const profileConfigQueryOptions = (name: string) =>
   queryOptions({
     queryKey: ["profile-config", name],

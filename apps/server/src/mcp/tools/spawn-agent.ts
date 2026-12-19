@@ -18,7 +18,6 @@ export type SpawnResult =
       mention: string;
       agentId: string;
       status: AgentStatus;
-      note?: string;
       warnings?: string[];
     }
   | { ok: false; message: string };
@@ -86,7 +85,6 @@ export function spawnAgentTool(d: {
             mention: r.mention,
             agent_id: r.agentId,
             status: r.status,
-            ...(r.note ? { note: r.note } : {}),
             ...(r.warnings?.length ? { warnings: r.warnings } : {}),
           });
         },

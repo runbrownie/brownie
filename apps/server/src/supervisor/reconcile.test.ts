@@ -109,7 +109,12 @@ class Boot {
       isolation: new HostIsolation({
         connection,
         store,
-        brownieHome: home,
+        bwnDir: path.join(home, "bin"),
+        drive: {
+          url: "http://127.0.0.1:7070",
+          tokens: { workload: () => "tok" },
+          mindmountBin: "/nonexistent/mindmount",
+        },
         journal: {
           reap: (j) => this.journal.reap(j),
           snapshot: (pid) => this.journal.snapshot(pid),

@@ -50,7 +50,7 @@ const names = async (who: string) =>
 test("a spawner lists the spawn tools only while its process runs with them", async () => {
   const base = await names("qa"); // the full base list is asserted in app.test.ts
   // I2 §6.2: the spawn tools follow the config the running process started with.
-  await writeProfileFiles(h.db, h.brownieHome, "test", {
+  await writeProfileFiles(h.db, h.home, "test", {
     "profile.yaml": TEST_PROFILE_YAML,
     "AGENTS.md": "# Test\n",
   });

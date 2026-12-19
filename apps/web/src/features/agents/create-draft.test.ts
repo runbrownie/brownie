@@ -291,12 +291,6 @@ describe("toCreateBody", () => {
     expect(toCreateBody(d, { harness: "claude", handle: "dev" }).credential).toBe("team");
   });
 
-  test("projects are never in the body", () => {
-    const d = pickProfile({ ...base, displayName: "Dev" }, dev, ALLOW);
-    const body = toCreateBody(d, { harness: "codex", handle: "dev" });
-    expect(body).not.toHaveProperty("projects");
-  });
-
   test("without a profile, the harness's own model, effort and credential are sent", () => {
     const d = setChoice({ ...base, displayName: "Dev" }, "codex", {
       model: "gpt-6-luna",
@@ -350,5 +344,5 @@ test("moreSummary: description, kits and spawning; kits at most three then + N m
   );
   expect(moreSummary({ ...base, maySpawn: ["x"] })).toContain("may spawn 1 profile");
   expect(moreSummary({ ...base, maySpawn: ["x", "y"] })).toContain("may spawn 2 profiles");
-  expect(moreSummary(base)).not.toMatch(/Docker|project|org/);
+  expect(moreSummary(base)).not.toMatch(/Docker|org/);
 });

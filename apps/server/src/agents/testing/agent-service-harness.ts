@@ -9,6 +9,7 @@ import { OrgActions } from "../../chief-of-staff/org-actions.ts";
 import { loadConfig } from "../../config.ts";
 import { AclSync } from "../../drive/acl-sync.ts";
 import { driveOfHome } from "../../drive/testing/home-drive.ts";
+import { Workspace } from "../../drive/workspace.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import type { PeerChange } from "../../messaging/router.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
@@ -18,7 +19,6 @@ import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
-import { Workspace } from "../../workspace/workspace.ts";
 import { AgentService } from "../agent-service.ts";
 import { PolicyInputs } from "../policy-inputs.ts";
 import { agentDoc, type DocAt, setAgentDocs, testConfigStore } from "./config-agents.ts";
@@ -28,7 +28,7 @@ import { testHarnesses } from "./harnesses.ts";
 const silent = { debug() {}, info() {}, warn() {}, error() {} };
 
 /**
- * An `AgentService` over a fresh test database and `BROWNIE_HOME`, with the real profile index, workspace and config
+ * An `AgentService` over a fresh test database and a test home's fake drive, with the real profile index, workspace and config
  * store, and recording stand-ins for the runtimes, the router and the bus (no process ever starts). Brownie's
  * local-runtime gate is the mutable `defaults.allowLocal`.
  */
@@ -39,7 +39,6 @@ export async function makeAgentServiceHarness() {
   const config = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: "k".repeat(40),
-    BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
   const library = hostOnlyLibrary(hostClaude);
@@ -70,7 +69,7 @@ export async function makeAgentServiceHarness() {
     kits,
   });
   const claude = testHarnesses(new FakeDriver());
-  const workspace = new Workspace({ brownieHome: home, drive, library, lock });
+  const workspace = new Workspace({ drive, library, lock });
   const runtimes = {
     get: vi.fn(async (_id: string) => undefined),
     refresh: vi.fn(async (_id: string) => {}),
@@ -143,14 +142,12 @@ export async function makeAgentServiceHarness() {
     drive,
     defaults,
     runners,
-    configDir: (ref: string) => path.join(home, "agents", ref, "config"),
     docAt: (ref: string, name: AgentConfigFile): DocAt => ({ ref, name }),
     /** An agent's config document's text; absent throws. */
     doc: (at: DocAt) => agentDoc({ ...at, db: t.db }),
     /** Writes (null: deletes) an agent's config document as it is, past the save path's checks (a hand edit). */
     setDoc: (at: DocAt, content: string | null) =>
       setAgentDocs(t.db, at.ref, { [at.name]: content }),
-    workdir: (ref: string) => path.join(home, "agents", ref, "workspace"),
     /**
      * A profile with the given profile.yaml text and an AGENTS.md, plus any other files (`writeProfileFiles`: documents,
      * and tree paths on disk). Returns its folder of trees.
@@ -169,11 +166,6 @@ export async function makeAgentServiceHarness() {
         .insert(schema.credentials)
         .values({ id, name, harness: "claude", kind: "oauth_token", valueEnc: Buffer.from("x") });
       return id;
-    },
-    async addProject(name: string) {
-      const hostPath = mkdtempSync(path.join(tmpdir(), "agent-svc-repo-"));
-      await t.db.insert(schema.projects).values({ id: randomUUID(), name, hostPath });
-      return hostPath;
     },
     close: () => t.close(),
   };

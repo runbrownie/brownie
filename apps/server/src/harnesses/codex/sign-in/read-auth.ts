@@ -31,8 +31,8 @@ export type AuthReadResult = { ok: true; accountId: string; bytes: Buffer } | { 
 /**
  * Reads a Codex `auth.json` back without following links. Every failure is
  * `{ ok: false }`; no error text or file content ever leaves this function.
- * `file` must already be realpath-resolved (config.brownieHome is realpath'd
- * at startup, apps/server/src/app.ts, `config.brownieHome = await realpath(...)`).
+ * `file` must already be realpath-resolved (the login dir is realpath'd when
+ * the server builds `CodexDeviceLogin`, apps/server/src/app.ts).
  */
 export async function readAuthFile(file: string, owner: { uid: number }): Promise<AuthReadResult> {
   try {

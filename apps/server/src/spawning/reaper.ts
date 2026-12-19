@@ -4,9 +4,9 @@ import type { AgentService } from "../agents/agent-service.ts";
 import type { EventStore } from "../agents/event-store.ts";
 import { notices } from "../agents/notices.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
+import type { Workspace } from "../drive/workspace.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { Runner } from "../runners/types.ts";
-import type { Workspace } from "../workspace/workspace.ts";
 import {
   EPHEMERAL_TTL_MS,
   SESSION_IDLE_MS,

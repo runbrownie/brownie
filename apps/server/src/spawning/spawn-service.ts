@@ -12,11 +12,7 @@ import {
 } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import type { RuntimeLog } from "../agents/agent-runtime.ts";
-import {
-  type ConfigResolver,
-  type Effective,
-  effectiveProjects,
-} from "../agents/config-resolver.ts";
+import type { Effective } from "../agents/config-resolver.ts";
 import type { AgentConfigStore, ConfigAgent } from "../agents/config-store.ts";
 import type { EventStore, Exec, PendingRow } from "../agents/event-store.ts";
 import {
@@ -26,10 +22,9 @@ import {
   readProfileCopy,
 } from "../agents/profile-copy.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
-import { projectsNamed } from "../agents/start.ts";
 import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
-import { ApiError, FieldError } from "../errors.ts";
-import type { KitIndex } from "../kits/kit-index.ts";
+import type { Workspace } from "../drive/workspace.ts";
+import { FieldError } from "../errors.ts";
 import type { SpawnArgs, SpawnResult } from "../mcp/tools/spawn-agent.ts";
 import type { Router } from "../messaging/router.ts";
 import type { PublishPrincipal } from "../principals/principal-events.ts";
@@ -39,35 +34,29 @@ import {
   createPrincipal,
   HandleTakenError,
   mentionOfPrincipal,
-  principalById,
   principalsByHandles,
 } from "../principals/principal-store.ts";
 import { resolveText, UnknownMentionsError } from "../principals/principal-text.ts";
 import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
 import type { ProfileIndex } from "../profiles/profile-index.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
-import { WorkspaceError } from "../workspace/links.ts";
-import type { Workspace } from "../workspace/workspace.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import { spawnHandle } from "./handle.ts";
-import { type ChildConfig, droppedNote, type Inherited, inheritFrom } from "./inherit.ts";
 import { maySpawn } from "./may-spawn.ts";
 
 type Profile = Awaited<ReturnType<ProfileIndex["loadValid"]>>;
 /**
- * What a spawn copies (spec §8.1): the profile's files, with agent.yaml lacking `projects` (they follow the spawner
- * live, spec §9) and keeping the profile's own `credential` (§9.4), and the child as the inheritance rule judges it.
+ * What a spawn copies (spec §8.1): the profile's files, with agent.yaml keeping the profile's own `credential` (§9.4).
  */
 type Copy = {
   profileName: string;
   profile: Profile;
   copy: ProfileCopy;
   files: Partial<Record<AgentConfigFile, string>>;
-  /** The copy's agent.yaml as parsed (a profile lists no projects). */
-  child: ChildConfig;
+  /** The profile's own credential, if it names one. */
+  credential: string | undefined;
   /** The copy runs in bypass mode, which needs a sandboxed runner: its spawner's must be one. */
   bypass: boolean;
-  /** The projects the child's kits list: a spawned agent's are its spawner's, so these only show in the note. */
-  kitProjects: string[];
 };
 
 type Refused = { ok: false; message: string };
@@ -87,10 +76,8 @@ const notRunning = (handle: string) => fail(`@${handle} isn't running.`);
 
 /**
  * `spawn_agent` (S7 §5.2): pre-checks without a lock, materialize outside any lock, then one locked transaction that
- * re-checks everything and writes the child, its brief, its `spawned` event and the peer rows. The child's `config/` is a
- * profile copy without `projects`, which it takes from its spawner at each start, as it does the credential when the
- * profile names none. A spawned agent
- * never holds anything its spawner lacks (§6, `inheritFrom`).
+ * re-checks everything and writes the child, its brief, its `spawned` event and the peer rows. The child's config is a
+ * profile copy; it takes its spawner's credential at each start when the profile names none.
  */
 export class SpawnService {
   private readonly now: () => number;
@@ -100,16 +87,12 @@ export class SpawnService {
       db: Db;
       store: EventStore;
       profiles: ProfileIndex;
-      /** The profile's kits, read for the projects they list (the child doesn't get them). */
-      kits: Pick<KitIndex, "layerOf">;
       workspace: Workspace;
       configs: Pick<AgentConfigStore, "create" | "discard" | "parse">;
       router: Pick<Router, "persistPeerEvents" | "handOffRows" | "handOffBrief">;
       runtimes: Pick<AgentRuntimes, "startedOf">;
       /** The live runners: whether the spawner's runner, which the child runs on, is sandboxed (bypass needs it). */
       runners: Pick<RunnerRegistry, "get">;
-      /** The spawner's current effective config, the other half of what it passes on (I2 §6.2). */
-      resolver: Pick<ConfigResolver, "effective">;
       log: RuntimeLog;
       /** The closing latch (spec §5.2 step 1). */
       closing(): boolean;
@@ -135,13 +118,6 @@ export class SpawnService {
     if (!started) return notRunning(caller.handle);
     if (!maySpawn(caller, started.config)) return fail(CANT_SPAWN);
     if (!started.config.maySpawn.includes(args.profile)) return fail(cantSpawn(args.profile));
-    let current: Effective;
-    try {
-      current = await this.d.resolver.effective(caller);
-    } catch (err) {
-      this.d.log.warn({ err, agent: caller.handle }, "resolving the spawner's config failed");
-      return fail(`Your configuration can't be read; ask your manager to fix it.`);
-    }
     const rawDesc = args.description.trim();
     if (!rawDesc || rawDesc.length > 500) return fail("Give a description of 1 to 500 characters.");
     const body = sendMessagesBodySchema.shape.body.safeParse(args.prompt);
@@ -167,7 +143,7 @@ export class SpawnService {
     const copy = await this.copyOf(args.profile, started.config.runner);
     if (!copy) return fail(missingOrInvalid(args.profile));
     // Pre-checks without a lock (spec §5.2 step 2): nothing is materialized for a refused spawn.
-    const pre = await this.check(started, current, copy, this.d.db);
+    const pre = await this.check(started, copy, this.d.db);
     if (!pre.ok) return pre;
     for (let attempt = 0; attempt < 5; attempt++) {
       const named = spawnHandle(args.profile, args.suffix, this.d.random);
@@ -178,16 +154,9 @@ export class SpawnService {
       // created from this id only once nothing can refuse any more.
       const id = randomUUID();
       const ref = refOf(id);
-      const made = await this.materialize(
-        { id, ref },
-        named.handle,
-        desc,
-        copy,
-        caller,
-        pre.inherited,
-      );
+      const made = await this.materialize({ id, ref }, named.handle, copy);
       if (made !== "ok") return made;
-      const done = await this.insert(caller, current, id, named.handle, desc, prompt, copy, callId);
+      const done = await this.insert(caller, id, named.handle, desc, prompt, copy, callId);
       if (done === "taken") continue;
       return done.ok && warnings.length ? { ...done, warnings } : done;
     }
@@ -202,7 +171,7 @@ export class SpawnService {
     try {
       const profile = await this.d.profiles.loadValid(name);
       const copy = readProfileCopy(profile, name);
-      const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runner }, ["projects"]));
+      const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runner }));
       const parsed = this.d.configs.parse(
         Object.fromEntries(Object.entries(files).map(([k, content]) => [k, { content }])) as Record<
           AgentConfigFile,
@@ -215,9 +184,8 @@ export class SpawnService {
         profile,
         copy,
         files: Object.fromEntries(Object.entries(files).filter(([, c]) => c !== null)),
-        child: parsed.yaml,
+        credential: parsed.yaml.credential,
         bypass: parsed.yaml.permissionMode === "bypass",
-        kitProjects: await this.kitProjects(parsed.yaml.kits),
       };
     } catch (err) {
       this.d.log.warn({ err, profile: name }, "reading a profile for a spawn failed");
@@ -226,16 +194,11 @@ export class SpawnService {
   }
 
   /**
-   * The inheritance rule (§6) against the spawner's current state. Its projects are read by name through `db` (the
-   * pool for the pre-check, the locked transaction for the re-check). The spawn check (the credential, §9.4) judges the
-   * harness of the running process (`started`), and bypass its runner.
+   * The spawn check (the credential, §9.4) against the harness of the running process (`started`), and bypass against
+   * its runner. The profile's credential is read through `db` (the pool for the pre-check, the locked transaction for
+   * the re-check).
    */
-  private async check(
-    started: Effective,
-    current: Effective,
-    copy: Copy,
-    db: Exec,
-  ): Promise<{ ok: true; inherited: Inherited } | Refused> {
+  private async check(started: Effective, copy: Copy, db: Exec): Promise<{ ok: true } | Refused> {
     const harness = harnessIdSchema.safeParse(copy.profile.doc.yaml.harness);
     if (!harness.success) return fail(missingOrInvalid(copy.profileName));
     // One check for the web and the server (spec §17.6): the credential (§9.4).
@@ -244,7 +207,7 @@ export class SpawnService {
       profile: {
         name: copy.profileName,
         harness: harness.data,
-        ...(copy.child.credential ? { credential: copy.child.credential } : {}),
+        ...(copy.credential ? { credential: copy.credential } : {}),
       },
     });
     if (refused) return fail(agentText(refused));
@@ -257,7 +220,7 @@ export class SpawnService {
     }
     // The profile's credential must still exist, for the profile's harness: a scan only warns about a deleted one,
     // and the child would fail at its start. Judged again under the lock with the rest.
-    const named = copy.child.credential;
+    const named = copy.credential;
     if (named !== undefined) {
       const [cred] = await db
         .select({ harness: schema.credentials.harness })
@@ -265,78 +228,29 @@ export class SpawnService {
         .where(eq(schema.credentials.name, named));
       if (cred?.harness !== harness.data) return fail(missingOrInvalid(copy.profileName));
     }
-    const inherited = inheritFrom(
-      { grants: await projectsNamed(db, effectiveProjects(current)) },
-      { ...copy.child, projects: [...copy.child.projects, ...copy.kitProjects] },
-    );
-    return { ok: true, inherited };
+    return { ok: true };
   }
 
   /**
-   * The projects `default` and the listed kits name. A kit that is missing or invalid adds none: the spawn still
-   * works, and the child's own start refuses it there.
-   */
-  private async kitProjects(kits: string[]): Promise<string[]> {
-    const out: string[] = [];
-    for (const k of ["default", ...kits]) {
-      try {
-        out.push(...(await this.d.kits.layerOf(k)).projects);
-      } catch (err) {
-        if (!(err instanceof ApiError)) throw err;
-      }
-    }
-    return out;
-  }
-
-  /**
-   * S4's materialize under the agent's lock: `config/` (the copy), then `workspace/`. `folder_exists` leaves the folder
-   * that isn't ours alone; any other failure removes what this spawn made.
+   * S4's materialize under the agent's lock: its config (the copy, and the profile's trees on the drive), then the
+   * check that its own skills resolve. A failure removes what this spawn made.
    */
   private async materialize(
     agent: ConfigAgent,
     handle: string,
-    description: string,
     copy: Copy,
-    caller: AgentRecord,
-    inherited: Inherited,
   ): Promise<"ok" | Refused> {
     const { workspace, configs } = this.d;
-    const { ref } = agent;
     const made = { config: false };
     try {
-      const spawner = await principalById(this.d.db, caller.id);
-      if (!spawner) throw new Error(`No principal ${caller.id}`);
-      await workspace.lock.run(ref, async () => {
+      await workspace.lock.run(agent.ref, async () => {
         await configs.create(agent, copy.files, copy.copy.fromProfile);
         made.config = true;
-        await workspace.seedWorkspace(ref, copy.profile, {
-          handle,
-          // Spec §5.2: a profile's display name labels the profile, not each agent made from it.
-          displayName: handle,
-          description,
-          config: copy.profile.config,
-          manager: {
-            kind: "agent",
-            ref: spawner.ref,
-            handle: spawner.handle,
-            displayName: caller.displayName,
-          },
-          grants: inherited.grants.map((g) => ({ name: g.name, hostPath: g.hostPath })),
-        });
+        await workspace.checkCreate(copy.profile.config.skills);
       });
       return "ok";
     } catch (err) {
-      // folder_exists: that folder isn't ours (a crash's leftover or a human's); never remove it.
-      const foreign = err instanceof FieldError && err.code === "folder_exists";
-      if (made.config || !foreign)
-        await this.discard(agent, { workspace: made.config && !foreign });
-      if (foreign) {
-        this.d.log.error(
-          { err, agent: handle },
-          "a spawned agent's folder already exists; leaving it",
-        );
-        return fail(`Setting up @${handle} failed; ask your manager to check the server log.`);
-      }
+      if (made.config) await this.discard(agent);
       if (err instanceof WorkspaceError || err instanceof FieldError) return fail(err.message);
       this.d.log.error({ err, agent: handle }, "materializing a spawned agent failed");
       return fail(`Setting up @${handle} failed; ask your manager to check the server log.`);
@@ -346,7 +260,6 @@ export class SpawnService {
   /** §5.2 step 4: one transaction under the spawner's row lock; a failed re-check removes the folder. */
   private async insert(
     caller: AgentRecord,
-    current: Effective,
     newId: string,
     handle: string,
     description: string,
@@ -361,7 +274,6 @@ export class SpawnService {
       child: AgentRecord;
       brief: PendingRow;
       peers: PendingRow[];
-      inherited: Inherited;
     };
     let out: Done | Refused | "taken";
     try {
@@ -380,10 +292,7 @@ export class SpawnService {
         if (!maySpawn(spawner, started.config)) return fail(CANT_SPAWN);
         if (!started.config.maySpawn.includes(copy.profileName))
           return fail(cantSpawn(copy.profileName));
-        // `current` was resolved before materialize (a disk read, kept out of this transaction). A config save in
-        // between can make the dropped note look one edit old, but that is never unsafe: nothing about the spawner is
-        // stored, and the child's own start re-derives everything from its spawner (`deriveInheritance`).
-        const c = await this.check(started, current, copy, tx);
+        const c = await this.check(started, copy, tx);
         if (!c.ok) return c;
         // Create the principal only once nothing can refuse any more: a refusal returns and commits, which would orphan it.
         const principal = await createPrincipal(tx, "agent", handle, () => newId).catch((e) => {
@@ -434,7 +343,7 @@ export class SpawnService {
           { managerId: null, peerIds: [] },
           { excludeManager: true },
         );
-        return { ok: true, child, brief, peers, inherited: c.inherited };
+        return { ok: true, child, brief, peers };
       });
     } catch (err) {
       await this.discard({ id: newId, ref: refOf(newId) });
@@ -455,26 +364,20 @@ export class SpawnService {
     // §5.2 step 5: the status before the hand-off; both hand-offs are enqueued after boot, never awaited.
     const status = await router.handOffBrief(out.brief, out.child);
     router.handOffRows(out.peers);
-    const note = droppedNote(out.inherited.dropped);
     return {
       ok: true,
       handle,
       mention: await store.agentMention(out.child.id),
       agentId: out.child.id,
       status,
-      ...(note ? { note } : {}),
     };
   }
 
-  /** Best effort: the folders were made by this spawn's materialize (`workspace: false` keeps a workspace that isn't ours). */
-  private async discard(
-    agent: ConfigAgent,
-    o: { workspace: boolean } = { workspace: true },
-  ): Promise<void> {
+  /** Best effort: the config was made by this spawn's materialize. */
+  private async discard(agent: ConfigAgent): Promise<void> {
     const { ref } = agent;
     try {
       await this.d.workspace.lock.run(ref, async () => {
-        if (o.workspace) await this.d.workspace.discard(ref);
         await this.d.configs.discard(agent);
       });
     } catch (err) {

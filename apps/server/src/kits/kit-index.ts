@@ -214,13 +214,9 @@ export class KitIndex {
 
   /** What a kit's references must name, read now. */
   async refs(): Promise<KitRefs> {
-    const [secrets, projects] = await Promise.all([
-      this.db.select({ key: schema.secrets.key }).from(schema.secrets),
-      this.db.select({ name: schema.projects.name }).from(schema.projects),
-    ]);
+    const secrets = await this.db.select({ key: schema.secrets.key }).from(schema.secrets);
     return {
       secrets: new Set(secrets.map((s) => s.key)),
-      projects: new Set(projects.map((p) => p.name)),
       library: this.library,
     };
   }
@@ -360,8 +356,8 @@ export class KitIndex {
 
   /**
    * Every indexed kit whose kit.yaml parsed, valid or not, sorted by name: a lock-free read of the `kits` rows for the
-   * used-by and in-use checks (secrets, projects, the Library), which may run while their own locks are held. A kit
-   * listing a key, project or skill that went missing still lists it.
+   * used-by and in-use checks (secrets, the Library), which may run while their own locks are held. A kit
+   * listing a key or skill that went missing still lists it.
    */
   async indexed(): Promise<{ name: string; valid: boolean; config: KitYaml }[]> {
     const rows = await this.db
@@ -565,7 +561,6 @@ export class KitIndex {
       git: config.git ?? {},
       mcpServers: doc.mcp.mcpServers,
       skills,
-      projects: config.projects ?? [],
     };
   }
 

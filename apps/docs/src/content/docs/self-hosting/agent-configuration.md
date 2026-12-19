@@ -2,14 +2,19 @@
 title: Agent configuration
 ---
 
-Each agent owns a folder `${BROWNIE_HOME}/agents/<ref>/`:
+An agent's config is a set of documents stored in Postgres:
 
 ```
-config/           agent.yaml, AGENTS.md (the persona), settings.json, mcp.json, avatar.svg, skills/<name>/
-workspace/        the working directory: AGENTS.md (the agent's own notes), .claude-config/ (generated, Claude's state)
+agent.yaml        the agent's settings
+persona.md        the persona
+settings.json     optional, Claude Code settings (Claude Code agents)
+codex.toml        optional, Codex settings (Codex agents)
+mcp.json          optional, MCP servers
 ```
 
-- **`config/` is outside the container.** Only `workspace/` is mounted into a Docker agent (bundled skills from `config/skills/<name>` are mounted read-only, one folder each). The agent can't change its persona or config; humans change it in Configure, and Chiefs of Staff with the `write_agent_file` org tool.
+Its files are in its own folder on the drive, `agents/<ref>/`: its notes (`AGENTS.md`), the files it shares, its own `skills/<name>/` and its harness's config and session files.
+
+- **Config is outside the agent.** The documents are never in the agent's files. The agent can't change its persona or config; humans change it in Configure, and Chiefs of Staff with the `write_agent_file` org tool.
 - **No Brownie defaults for run settings.** An unset `model` or `effort` is the harness's own default, an unset `image` is `BROWNIE_DEFAULT_IMAGE`, and every persistent agent names its `credential` in `agent.yaml`. A Chief of Staff can change an existing agent's credential; the agent restarts when idle. Only the warm window and the loop guard are team settings (Settings → Team); an agent can override the warm window.
 - **Runtime is chosen at creation, and changed later only by a person or a Chief of Staff.** `runtime` in `agent.yaml` is resolved when the agent is created (the pick, else the profile's, else docker). A person, or a Chief of Staff acting for its owner, can change it later; a plain agent never can.
 - **Harness is fixed at creation.** The harness (Claude Code or Codex) is chosen when the agent or profile is created and can't change afterwards. `harness:` is a required key in `agent.yaml` and `profile.yaml`. Create needs the harness's CLI on the host (`claude` on PATH or `BROWNIE_CLAUDE_BIN`, `codex` on PATH or `BROWNIE_CODEX_BIN`), even when every agent runs in Docker.

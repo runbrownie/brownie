@@ -53,7 +53,7 @@ const doc = async (name: string, file: string) =>
   (await kitDoc(t.app.db, name, file))?.content ?? null;
 /** A hand edit of a kit's documents, past the index's checks. */
 const setDocs = (name: string, files: Record<string, string | null>) =>
-  writeKitFiles(t.app.db, t.brownieHome, name, files);
+  writeKitFiles(t.app.db, t.home, name, files);
 const hashes = async (name: string): Promise<Record<string, string | null>> =>
   Object.fromEntries(
     (await call("GET", `/api/kits/${name}`))
@@ -326,7 +326,7 @@ test("the profile detail carries the same view, with the default kit as its firs
   await setDocs("default", {
     "kit.yaml": "description: Every agent carries this kit first.\nenv:\n  TEAM_WIDE: enabled\n",
   });
-  await writeProfileFiles(t.app.db, t.brownieHome, "reviewer", {
+  await writeProfileFiles(t.app.db, t.home, "reviewer", {
     "profile.yaml":
       "description: Reviews.\nharness: claude\nrunner: this-machine-docker\nkits: [prof-kit]\nsecrets:\n  GH_TOKEN: acme-bot-token\n",
     "AGENTS.md": "# reviewer\n",

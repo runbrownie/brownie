@@ -2,7 +2,7 @@ import path from "node:path";
 import { codexPermissions } from "@brownie/shared";
 import { emptyFolder, onRunner, removeEntry, syncLinks } from "../../drive/folders.ts";
 import { mirrorCodexPrefixes } from "../../workspace/bwn-rules.ts";
-import { WorkspaceError } from "../../workspace/safe-fs.ts";
+import { WorkspaceError } from "../../workspace/errors.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { renderConfigToml } from "./config-toml.ts";
 import { syncAccountLink } from "./credential.ts";

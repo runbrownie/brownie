@@ -39,7 +39,6 @@ test("a missing default is re-created on the next scan and loads valid (an agent
     git: {},
     mcpServers: {},
     skills: [],
-    projects: [],
   });
 });
 
@@ -127,9 +126,8 @@ test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf ref
   await expect(idx.layerOf("deep")).rejects.toMatchObject({ code: "kit_invalid" });
 });
 
-test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and bundled skills (their drive folders)", async () => {
+test("layerOf a valid kit: its env, secrets, MCP servers, Library and bundled skills (their drive folders)", async () => {
   await h.secret("acme-bot-token");
-  await h.project("acme-api");
   await h.write("acme", {
     "kit.yaml": [
       "description: Acme.",
@@ -138,7 +136,6 @@ test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and 
       "  GH_HOST: github.com",
       "secrets:",
       "  GH_TOKEN: acme-bot-token",
-      "projects: [acme-api]",
       "",
     ].join("\n"),
     "mcp.json": '{"mcpServers":{"acme":{"command":"acme-mcp"}}}\n',
@@ -160,7 +157,6 @@ test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and 
         dir: "/kits/acme/skills/release-notes",
       },
     ],
-    projects: ["acme-api"],
   });
   await expect(idx.layerOf("ghost")).rejects.toMatchObject({ status: 409, code: "kit_missing" });
 });

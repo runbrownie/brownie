@@ -15,6 +15,6 @@ Fresh context is how work gets delegated in Brownie. Instead of carrying one lon
 ## Rules
 
 - **Opt-in.** An agent can spawn only from the profiles you allow it, listed in its `may_spawn`. Spawning is off by default.
-- **A spawned agent is a copy of a profile:** persona, harness, model, skills, MCP servers, kits, permissions and run settings. It works on all of its spawner's projects, and it uses the profile's credential, or its spawner's if the profile names none. Its first message is the spawner's brief.
+- **A spawned agent is a copy of a profile:** persona, harness, model, skills, MCP servers, kits, permissions and run settings. It uses the profile's credential, or its spawner's if the profile names none. Its first message is the spawner's brief.
 - **It reports to its spawner,** and it can't spawn agents itself.
-- **Ending it.** The spawner, a person, or 3 days without activity terminates a spawned agent. Its session stays readable. Its working directory is deleted 3 days later unless you pin it. Git branches, and worktrees it made in your projects, are never deleted.
+- **Ending it.** The spawner, a person, or 3 days without activity terminates a spawned agent. Its session stays readable. Its working directory is deleted 3 days later unless you pin it.

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { UnsafePathError } from "../workspace/safe-fs.ts";
+import { UnsafePathError } from "../workspace/errors.ts";
 import { DriveFs } from "./drive-fs.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 

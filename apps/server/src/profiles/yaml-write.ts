@@ -119,10 +119,10 @@ export function copyIdentityToYaml(
 }
 
 /** The agent.yaml keys Save as profile leaves behind: who the agent is wired to, not what it is (spec §8.2). */
-export const AGENT_ONLY_KEYS = ["credential", "projects", "may_spawn"] as const;
+export const AGENT_ONLY_KEYS = ["credential", "may_spawn"] as const;
 
 /**
- * An agent's `agent.yaml` text (a mapping that parses) as a new profile.yaml: `credential`, `projects` and `may_spawn`
+ * An agent's `agent.yaml` text (a mapping that parses) as a new profile.yaml: `credential` and `may_spawn`
  * removed, `display_name` and `description` set first, through the YAML Document so comments and every other key
  * (`runner` included) survive.
  */

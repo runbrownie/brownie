@@ -28,11 +28,11 @@ To roll back, deploy the previous tag the same way.
 
 After the server restarts on a new version, each Docker agent on Brownie's default image gets the new image on its next start: its container is recreated, and the agent is told "Your image was updated to v0.0.N; your workspace and tools are kept." A hibernated agent moves over when it next wakes. The first start after an upgrade pulls the new image, so the agent shows as queued ("Pulling the image…") for a moment.
 
-An agent's workspace, its projects and its tools folder are kept. Agents that set their own `image:` are never changed by an upgrade.
+An agent's home, with its tools, and its files on the drive are kept. Agents that set their own `image:` are never changed by an upgrade.
 
 ## Custom images
 
-Build custom images `FROM ghcr.io/usebrownie/brownie/base:0.0.N`, matching the Brownie version you run, and rebuild them after each upgrade: Brownie never rebuilds or updates a custom image. Install system-wide in your Dockerfile and leave the tools folder empty; the [base image README](https://github.com/usebrownie/brownie/blob/main/images/base/README.md#extending) shows how.
+Build custom images `FROM ghcr.io/usebrownie/brownie/base:0.0.N`, matching the Brownie version you run, and rebuild them after each upgrade: Brownie never rebuilds or updates a custom image. Install system-wide in your Dockerfile; the [base image README](https://github.com/usebrownie/brownie/blob/main/images/base/README.md#extending) shows how.
 
 ## Making a release
 

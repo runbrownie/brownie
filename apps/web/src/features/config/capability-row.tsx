@@ -14,7 +14,7 @@ import { CAPABILITY_COPY } from "./messages";
 import { sourceName } from "./override-disclosure";
 
 /** Which kit-editor row a link names (`/kits/acme?env=GH_TOKEN`): the section's search key. */
-export type RowParam = "env" | "mcp" | "skill" | "project";
+export type RowParam = "env" | "mcp" | "skill";
 
 /**
  * A row's source as words (spec §13.0): "default kit", "kit acme" with the name in mono linked to that kit's row, or the

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import path from "node:path";
+import { homedir } from "node:os";
 import { schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -12,7 +10,7 @@ import { agentRecords } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { profileDoc, writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../../test/helpers.ts";
-import { A_HUMAN, seedTestUser } from "../../test/principals.ts";
+import { seedTestUser } from "../../test/principals.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
 
 const PROFILE_TOOLS = [
@@ -27,7 +25,6 @@ const SECRET = "sekrit-profile-1";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 let url: string;
-let repo: string;
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 const tok: Record<string, string> = {};
 const row = async (handle: string) => {
@@ -61,12 +58,12 @@ const orgFrames = (spy: ReturnType<typeof frames>) =>
 const hashOf = async (who: string, name: string, file: string) =>
   (await call(who, "get_profile", { name })).json.files[file].hash as string;
 const writeProfile = (name: string, yaml: string, files: Record<string, string> = {}) =>
-  writeProfileFiles(t.db, t.brownieHome, name, {
+  writeProfileFiles(t.db, t.home, name, {
     "profile.yaml": yaml,
     "AGENTS.md": `# ${name}\n`,
     ...files,
   });
-const leaks = () => [TOKEN, SECRET, t.brownieHome, t.config.hostClaudeDir, homedir(), repo];
+const leaks = () => [TOKEN, SECRET, t.home, t.config.hostClaudeDir, homedir()];
 
 beforeAll(async () => {
   t = await makeTestApp();
@@ -88,8 +85,6 @@ beforeAll(async () => {
     valueEnc: Buffer.from("x"),
   });
   await t.app.secrets.create({ key: "gh-key", displayName: "GitHub bot", value: SECRET }, SYSTEM);
-  repo = mkdtempSync(path.join(tmpdir(), "repo-"));
-  await t.app.projects.create({ name: "site", hostPath: repo }, SYSTEM, A_HUMAN);
   // A valid source profile with a skill and a files/ folder (which a copy leaves behind).
   await writeProfile(
     "dev",
@@ -118,8 +113,8 @@ beforeAll(async () => {
     );
   await create("hr-bot");
   await create("plain");
-  // The agent Save as profile copies: a credential, a project and a spawn list, none of which a profile keeps.
-  await create("seasoned", { displayName: "Seasoned", projects: ["site"], maySpawn: ["lead"] });
+  // The agent Save as profile copies: a credential and a spawn list, none of which a profile keeps.
+  await create("seasoned", { displayName: "Seasoned", maySpawn: ["lead"] });
   // Chiefs of Staff list the org tools: one of the enabled owner "or", and two whose owners are disabled ("gone",
   // "hr-gone"), which are plain agent actors again. hr-bot is the last: the agent the refusals below are asserted on.
   await create("cos");
@@ -263,7 +258,7 @@ test("create_profile with from copies the files and skills, rewrites the identit
   expect(await t.drive.stat(`${dirOf("copy-of-dev")}/files`)).toBeUndefined();
 });
 
-test("create_profile from_agent saves the agent as a profile without its credential, projects and may_spawn", async () => {
+test("create_profile from_agent saves the agent as a profile without its credential and may_spawn", async () => {
   const spy = frames();
   try {
     const r = await call("hr-bot", "create_profile", {
@@ -280,8 +275,7 @@ test("create_profile from_agent saves the agent as a profile without its credent
       description: "Saved from an agent",
       runner: "this-machine-docker",
     });
-    for (const gone of ["credential", "projects", "may_spawn"])
-      expect(yaml).not.toHaveProperty(gone);
+    for (const gone of ["credential", "may_spawn"]) expect(yaml).not.toHaveProperty(gone);
     expect(await read("seasoned-dev", "AGENTS.md")).toBe(await read("dev", "AGENTS.md"));
     expect((await call("hr-bot", "list_profiles", {})).json).toContainEqual(
       expect.objectContaining({ name: "seasoned-dev", valid: true }),
@@ -518,7 +512,7 @@ test("delete_profile deletes a profile nobody may spawn; a second delete is not 
 });
 
 test("no profile tool result holds a secret value, a credential token or a host path", async () => {
-  await writeProfileFiles(t.db, t.brownieHome, "lead", {
+  await writeProfileFiles(t.db, t.home, "lead", {
     "mcp.json": JSON.stringify({ mcpServers: { gh: { command: "gh", env: { T: "$" + "{S}" } } } }),
   });
   await t.app.profiles.scan();

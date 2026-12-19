@@ -494,7 +494,7 @@ const addClaudeCredential = async (name: string) => {
 };
 /** A profile that sets its own model, effort, image and description. */
 const seedTunedProfile = () =>
-  writeProfileFiles(t.db, t.brownieHome, "tuned", {
+  writeProfileFiles(t.db, t.home, "tuned", {
     "profile.yaml":
       "description: Tuned.\nharness: claude\nmodel: opus\neffort: high\nimage: ghcr.io/x/y:1\n",
     "AGENTS.md": "# Tuned\n",
@@ -596,7 +596,7 @@ test("agent management routes: create, patch, archive, unarchive, list filter, b
       const version = (await call("GET", `/api/agents/${ref}/config`)).json().identity.version;
       return call("PUT", `/api/agents/${ref}/configure`, { identity: { ...identity, version } });
     };
-    await writeProfileFiles(t2.db, t2.brownieHome, "lead", {
+    await writeProfileFiles(t2.db, t2.home, "lead", {
       "profile.yaml":
         "display_name: Lead\ndescription: Leads.\nharness: claude\nrunner: this-machine-host\n",
       "AGENTS.md": "# Lead\n",
@@ -742,7 +742,7 @@ describe("S7: terminate, workspace pin, the ended list, summary fields", () => {
     await s.sql`insert into agents (id, display_name, kind, reports_to)
       select ${id}, 'Kid', 'ephemeral', id
       from agents where id = ${bossId}`;
-    mkdirSync(path.join(s.brownieHome, "agents", handle), { recursive: true });
+    mkdirSync(path.join(s.home, "agents", handle), { recursive: true });
   };
 
   test("terminate: 200 with the terminated summary, idempotent; 409 not_ephemeral; 404", async () => {
@@ -1650,23 +1650,6 @@ describe("GET /api/agents/:ref/docker-usage (T-11 spec §6.6)", () => {
     const res = await usage(UNKNOWN_REF);
     expect(res.statusCode).toBe(404);
     expect(res.json().error.code).toBe("agent_not_found");
-  });
-
-  test("tools-usage: no home volume is {folder: false}, a volume gets the bytes Docker reports, an unknown agent is 404", async () => {
-    const ref = d.seededRef("dev");
-    const tools = (r: string, headers: Record<string, string> = { cookie: dockerCookie }) =>
-      d.app.inject({ method: "GET", url: `/api/agents/${r}/tools-usage`, headers });
-    expect((await tools(ref)).json()).toEqual({ folder: false });
-
-    const { home } = await d.app.containers.names(ref);
-    dockerClient.volumes.set(home, {});
-    dockerClient.volumeBytes.set(home, 2048);
-    expect((await tools(ref)).json()).toEqual({ bytes: 2048 });
-
-    expect((await tools(UNKNOWN_REF)).statusCode).toBe(404);
-    const row = await d.seedAgent({ handle: "tooltoken" });
-    const { token } = d.app.agentTokens.mint(row.id);
-    expect((await tools(ref, { authorization: `Bearer ${token}` })).statusCode).toBe(401);
   });
 
   test("an agent token is refused like any unsigned request, and nothing is measured", async () => {

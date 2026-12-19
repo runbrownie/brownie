@@ -1,8 +1,8 @@
 import path from "node:path";
 import type { HarnessDriver } from "@brownie/harness";
 import { CLAUDE_BUILTINS, HARNESSES } from "@brownie/shared";
+import { claudeConfigDirOf } from "../../drive/layout.ts";
 import { FIELD_MSG } from "../../field-messages.ts";
-import { claudeConfigDirOf } from "../../workspace/paths.ts";
 import type { HarnessAdapter } from "../types.ts";
 import { deliverClaudeCredential } from "./credentials.ts";
 import { verifyCredential } from "./verify.ts";

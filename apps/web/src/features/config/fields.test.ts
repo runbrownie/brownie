@@ -7,7 +7,6 @@ test("issue paths map to their field, with the item for a list row", () => {
   expect(fieldForPath("yaml.env.GH_X")).toEqual({ field: "env", item: "GH_X" });
   expect(fieldForPath("yaml.secrets.1")).toEqual({ field: "envSecrets", item: "1" });
   expect(fieldForPath("yaml.may_spawn.0")).toEqual({ field: "maySpawn", item: "0" });
-  expect(fieldForPath("yaml.projects.2")).toEqual({ field: "projects", item: "2" });
   expect(fieldForPath("mcp.mcpServers.github.env.TOKEN")).toEqual({
     field: "mcp",
     item: "github.env.TOKEN",

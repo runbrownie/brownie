@@ -30,7 +30,6 @@ export async function prepareClaudeWorkspace(ctx: WorkspaceContext): Promise<Pre
     handle: ctx.handle,
     workdir: ctx.cwd,
     permissionMode: config.permissionMode,
-    grantedPaths: ctx.grants.map((g) => g.hostPath),
     mcpUrl: ctx.mcpUrl,
     bwnPath: ctx.bwnPath,
   });

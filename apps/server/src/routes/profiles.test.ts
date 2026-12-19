@@ -21,7 +21,7 @@ const post = (url: string, payload: object) => call("POST", url, payload);
 const del = (url: string) => call("DELETE", url);
 /** A profile's documents (and tree files) as they are, past the index's checks. */
 const seedProfile = (name: string, files: Record<string, string>) =>
-  writeProfileFiles(h.app.db, h.brownieHome, name, files);
+  writeProfileFiles(h.app.db, h.home, name, files);
 
 test("list rescans; summaries carry counts and optional fields for unparseable profiles", async () => {
   await seedProfile("broken", { "profile.yaml": "name: [" });
@@ -63,7 +63,7 @@ test("secretEnvNames adds the env names of the profile's kits; the default kit's
     ["design", "description: Design.\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n"],
     ["default", "secrets:\n  DEFAULT_ONLY: default-key\n"],
   ] as const)
-    await writeKitFiles(h.app.db, h.brownieHome, n, { "kit.yaml": yaml });
+    await writeKitFiles(h.app.db, h.home, n, { "kit.yaml": yaml });
   expect((await get("/api/kits")).statusCode).toBe(200);
   await seedProfile("kitted", {
     "profile.yaml":
@@ -233,7 +233,7 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
   });
 
   // The avatar is in the profile's folder of trees on the drive.
-  await writeProfileFiles(h.app.db, h.brownieHome, "test", {
+  await writeProfileFiles(h.app.db, h.home, "test", {
     "avatar.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
   });
   const r = await get("/api/profiles/test/avatar.svg");

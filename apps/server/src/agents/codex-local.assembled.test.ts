@@ -136,10 +136,10 @@ describe("a local Codex agent", () => {
     expect(JSON.stringify(started?.argv)).not.toContain("sk-test-FAKE");
     // No file on the drive or under the server's home holds it.
     for (const [p, body] of t.drive.files()) expect(body.includes("sk-test-FAKE"), p).toBe(false);
-    expect(filesHolding(t.brownieHome, "sk-test-FAKE")).toEqual([]);
+    expect(filesHolding(t.home, "sk-test-FAKE")).toEqual([]);
 
     await (await runtimeOf(t.app, "cxl-start"))?.stop();
-    expect(filesHolding(t.brownieHome, "sk-test-FAKE")).toEqual([]);
+    expect(filesHolding(t.home, "sk-test-FAKE")).toEqual([]);
   });
 
   test("a forbidden command from codex.toml is rendered into the rules", async () => {
@@ -149,7 +149,7 @@ describe("a local Codex agent", () => {
     await send(a.ref, "hello");
     await until(async () => (await sessionId(a.id)) !== null);
     // The rule first, then its `bwn run` twins (spec §5.5a), as bare `bwn` and as the absolute path.
-    const bwn = path.join(t.brownieHome, "bin", "bwn");
+    const bwn = path.join(t.home, "bin", "bwn");
     const pat = (p: string[]) =>
       `prefix_rule(pattern=${JSON.stringify(p).replace(/,/g, ", ")}, decision="forbidden")\n`;
     expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(
