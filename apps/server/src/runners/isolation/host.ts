@@ -21,6 +21,7 @@ import type { DriveTokens } from "../../drive/tokens.ts";
 import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
+import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { agentWorkdir, hostBinDir } from "../../workspace/paths.ts";
 import type {
   IsolationCapabilities,
@@ -107,6 +108,11 @@ export class HostIsolation implements RunnerIsolation {
       home?: string;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /**
+       * The live processes of each workspace (the runtime counts them in and out): the mount ends only when the last
+       * one leaves. Absent (a test with no drive), every stop is the last.
+       */
+      hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
     },
   ) {
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
@@ -315,14 +321,21 @@ export class HostIsolation implements RunnerIsolation {
 
   /**
    * Spec §9.2 step 1, §12: reaps the processes the agent's `runtime_journal` names now, each only while its start time
-   * still matches. `agentId` is the process that left; absent, the owner's own. Undefined when nothing was signalled.
+   * still matches. `agentId` is the process that left; absent, the owner's own. The mount ends with the last process
+   * of the workspace. Undefined when nothing was signalled.
    */
-  async stop(owner: WorkloadRef, agentId: string = owner.ownerId): Promise<StopResult> {
-    // The owner leaving ends the workload, so its mount; a session leaving keeps it.
-    if (agentId === owner.ownerId) await this.stopMount(owner.ownerRef);
+  async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
+    // The mount is the workspace's: the last process out ends it, whether the owner's or a session's (the runtime
+    // counts a process out after its stop). With no process leaving (a reconcile, a move), only an empty workspace's.
+    const hosts = this.d.hosts;
+    const othersLive =
+      agentId === undefined
+        ? (hosts?.live(owner.ownerId).size ?? 0) > 0
+        : (hosts?.othersLive(owner.ownerId, agentId) ?? false);
+    if (!othersLive) await this.stopMount(owner.ownerRef);
     let j: AgentRecord["runtimeJournal"] | undefined;
     try {
-      j = (await this.d.store.agentByIdSystem(agentId))?.runtimeJournal;
+      j = (await this.d.store.agentByIdSystem(agentId ?? owner.ownerId))?.runtimeJournal;
     } catch (err) {
       // The process did exit: what failed is the DB read, so nothing could be verified or reaped.
       throw new Error("Reading the runtime journal from the database failed; nothing was reaped", {

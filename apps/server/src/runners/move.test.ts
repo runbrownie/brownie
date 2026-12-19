@@ -96,7 +96,11 @@ const record = async (id: string) => {
   return r;
 };
 
-function setup(from: FakeRunner | undefined, to: FakeRunner) {
+function setup(
+  from: FakeRunner | undefined,
+  to: FakeRunner,
+  o: { browsers?: { remove(agentId: string, why: "ended"): Promise<void> } } = {},
+) {
   const drive = createFakeDrive();
   const acl = new AclSync({ db: t.db, drive });
   const tokens = new AgentTokens();
@@ -110,6 +114,7 @@ function setup(from: FakeRunner | undefined, to: FakeRunner) {
     acl,
     tokens,
     setRunner: runnerWriter(configs, lock),
+    ...(o.browsers ? { browsers: o.browsers } : {}),
   };
   const move = async (a: { id: string }, sessions: { id: string; ref: string }[] = []) =>
     moveWorkload(deps, await record(a.id), sessions);
@@ -165,6 +170,8 @@ test("moving off an unreachable runner skips its stop and remove and still moves
 
   expect(docker.isolation.stopCalls).toEqual([]);
   expect(docker.isolation.removeCalls).toEqual([]);
+  // What the server still did for the old workload (Docker: its token writes) stops, with no call to the runner.
+  expect(docker.isolation.forgetCalls).toEqual([{ ownerId: a.id, ownerRef: a.ref }]);
   expect((await drive.read(transcript(a.ref, HOST_CWD(a.ref))))?.body.toString()).toBe("main");
   expect((await record(a.id)).workloadRunnerId).toBe(host.id);
   expect((await record(a.id)).driveGeneration).toBe(1);
@@ -268,6 +275,64 @@ test("a move takes the agent's live spawned agents along", async () => {
   // A terminated spawned agent stays where it was: the reaper removes its workload.
   expect((await record(ended.id)).workloadRunnerId).toBe(docker.id);
   expect(docker.isolation.workloads.has(ended.id)).toBe(true);
+});
+
+test("a move stops its running spawned agents before renaming any transcript folder", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { drive, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  await setAgentDocs(t.db, child.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+  });
+  await drive.write(transcript(a.ref, DOCKER_CWD), Buffer.from("main"));
+  await drive.write(transcript(child.ref, DOCKER_CWD), Buffer.from("child"));
+  const steps: string[] = [];
+  docker.isolation.onStop = async (w, agentId) => {
+    steps.push(
+      `stop ${w.ownerId === child.id ? "child" : "agent"} by ${agentId === child.id ? "child" : (agentId ?? "-")}`,
+    );
+    return undefined;
+  };
+  const rename = drive.move.bind(drive);
+  drive.move = async (from, to) => {
+    steps.push("rename");
+    return rename(from, to);
+  };
+
+  await move(a);
+
+  // The running child is stopped as its own process leaving (a workload stop alone would leave it running), before
+  // the first rename.
+  expect(steps.indexOf("stop child by child")).toBeGreaterThanOrEqual(0);
+  expect(steps.indexOf("stop child by child")).toBeLessThan(steps.indexOf("rename"));
+  expect((await drive.read(transcript(child.ref, HOST_CWD(child.ref))))?.body.toString()).toBe(
+    "child",
+  );
+});
+
+test("a move closes the browsers of the agent and its sessions before removing its workload", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const steps: string[] = [];
+  const { move } = setup(docker, host, {
+    browsers: {
+      remove: async (id) => {
+        steps.push(`browser ${id}`);
+      },
+    },
+  });
+  const a = await agent({ on: docker });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  docker.isolation.onRemove = async () => {
+    steps.push("remove");
+    return { container: "removed" };
+  };
+
+  await move(a, [s]);
+
+  expect(steps).toEqual([`browser ${a.id}`, `browser ${s.id}`, "remove"]);
 });
 
 test("a start whose agent names another runner than its runner of record moves first", async () => {

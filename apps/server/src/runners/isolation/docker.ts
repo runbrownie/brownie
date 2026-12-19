@@ -44,7 +44,7 @@ import {
   waitMounted,
   writeMountToken,
 } from "./docker/sidecar.ts";
-import { ensureVolumes, removeVolumes } from "./docker/volumes.ts";
+import { ensureVolumes, REMOVE_BOUND_MS, removeVolumes, volumesOf } from "./docker/volumes.ts";
 
 export const NO_DOCKER_CLIENT = "This runner's Docker Engine isn't reachable.";
 /** The token is rewritten this often while the workload is awake, well inside its hour (spec §7.2). */
@@ -210,9 +210,12 @@ export class DockerIsolation implements RunnerIsolation {
       serverId,
       ownerId: w.ownerId,
     });
-    await writeMountToken(docker, sidecarId, await this.tokenFor(drive, w.ownerId));
+    // The generation is read once: every token this workload gets names the subject it started with, so a move's bump
+    // is never minted into a workload left on the old runner (spec §6.6).
+    const generation = await drive.generationOf(w.ownerId);
+    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation));
     await waitMounted(docker, sidecarId, names.mount, this.d.mountReadyMs ?? MOUNT_READY_MS);
-    this.keepAwake(docker, drive, w, sidecarId);
+    this.keepAwake(docker, drive, w, sidecarId, generation);
     const link = await docker.execRun(containerId, {
       cmd: DRIVE_LINK_CMD,
       user: AGENT_USER,
@@ -222,24 +225,24 @@ export class DockerIsolation implements RunnerIsolation {
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
   }
 
-  private async tokenFor(drive: DockerDrive, ownerId: string): Promise<string> {
-    return drive.tokens.workload(ownerId, await drive.generationOf(ownerId));
-  }
-
   /**
    * While the workload is awake: the token is rewritten every 30 min, and the mount is checked every few seconds. A
    * failed check (a restarted sidecar has an empty tmpfs, so its mount has no token) gets the token written again.
+   * Every token is minted for `generation`, the one the workload started with.
    */
   private keepAwake(
     docker: DockerClient,
     drive: DockerDrive,
     w: WorkloadRef,
     sidecarId: string,
+    generation: number,
   ): void {
     this.sleep(w.ownerRef);
     const write = () =>
-      this.tokenFor(drive, w.ownerId)
-        .then((t) => writeMountToken(docker, sidecarId, t))
+      Promise.resolve()
+        .then(() =>
+          writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)),
+        )
         .catch((err: unknown) =>
           // The next check tries again; the token in the sidecar still has the rest of its hour.
           this.d.log?.warn({ err, ref: w.ownerRef }, "writing the drive token failed"),
@@ -258,6 +261,14 @@ export class DockerIsolation implements RunnerIsolation {
     rotate.unref();
     health.unref();
     this.awake.set(w.ownerRef, { sidecarId, rotate, health });
+  }
+
+  /**
+   * The workload moved to another runner while this one couldn't be reached (spec §6.6): its token writes and checks
+   * stop, with no call to the runner. Its reconcile removes the workload when the runner is back.
+   */
+  forget(owner: WorkloadRef): void {
+    this.sleep(owner.ownerRef);
   }
 
   /** The workload went to sleep: no more token writes or checks. */
@@ -291,13 +302,15 @@ export class DockerIsolation implements RunnerIsolation {
 
   /**
    * Everything of the workload beside its container (spec §8.1, §7.5): the sidecar (stopped gracefully first, then
-   * removed), the volumes, then the share folder through the cleanup helper.
+   * removed, bounded), the share folder through the cleanup helper, then the volumes (with any browser container that
+   * holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
+   * sidecar and no volume, nothing of the workload was ever here: no helper runs (nor its image is pulled).
    */
   private async removeRest(owner: WorkloadRef): Promise<void> {
     const docker = this.docker();
     const names = await this.d.containers.names(owner.ownerRef);
+    this.sleep(owner.ownerRef);
     if (this.d.drive) {
-      this.sleep(owner.ownerRef);
       const c = await this.sidecarOf(docker, owner, names);
       if (c) {
         if (c.running)
@@ -309,18 +322,23 @@ export class DockerIsolation implements RunnerIsolation {
             // Removed by force below; the cleanup unmounts what a hard kill leaves.
             this.d.log?.warn({ err, ref: owner.ownerRef }, "stopping the drive's mount failed"),
           );
-        await docker.remove(c.id, { force: true });
+        await withTimeout(
+          docker.remove(c.id, { force: true }),
+          REMOVE_BOUND_MS,
+          `Removing the drive's mount ${c.id} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+        );
+      }
+      const volumes = await Promise.all(volumesOf(names).map((v) => docker.volumeInspect(v)));
+      if (c || volumes.some(Boolean)) {
+        const { serverId } = await this.d.containers.identity();
+        const image = this.d.drive.mountImage;
+        await this.d.containers.ensureImage(image, AbortSignal.timeout(5 * 60_000));
+        const imageId = await docker.imageId(image);
+        if (!imageId) throw new Error(`The mount image ${image} isn't available.`);
+        await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
     await removeVolumes(docker, names);
-    if (this.d.drive) {
-      const { serverId } = await this.d.containers.identity();
-      const image = this.d.drive.mountImage;
-      await this.d.containers.ensureImage(image, AbortSignal.timeout(5 * 60_000));
-      const imageId = await docker.imageId(image);
-      if (!imageId) throw new Error(`The mount image ${image} isn't available.`);
-      await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
-    }
   }
 
   /**
@@ -355,6 +373,8 @@ export class DockerIsolation implements RunnerIsolation {
     const { hosts, containers } = this.d;
     const { listedId } = owner;
     const stop = async () => {
+      // First: a stop that fails (the caller makes the agent stop_failed) never leaves the token writes running.
+      this.sleep(owner.ownerRef);
       let stopped: boolean;
       if (listedId) {
         await containers.stopListed(listedId);
@@ -392,6 +412,7 @@ export class DockerIsolation implements RunnerIsolation {
     const { hosts, containers } = this.d;
     const { listedId } = owner;
     const remove = async () => {
+      this.sleep(owner.ownerRef);
       let removed: boolean;
       if (listedId) {
         await containers.removeListed(listedId);

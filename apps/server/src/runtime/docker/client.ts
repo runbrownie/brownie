@@ -31,6 +31,8 @@ export interface DockerClient {
   /** The container with exactly this name, running or not. */
   findContainer(name: string): Promise<ContainerInfo | undefined>;
   listByLabel(label: string): Promise<ContainerInfo[]>;
+  /** Every container, running or not, that mounts this volume (a volume in use can't be removed). */
+  listByVolume(volume: string): Promise<ContainerInfo[]>;
   create(opts: ContainerCreateOptions): Promise<string>;
   start(id: string): Promise<void>;
   stop(id: string, t: number): Promise<void>;
@@ -78,8 +80,14 @@ export interface DockerClient {
   listVolumesByLabel(label: string): Promise<{ name: string; labels: Record<string, string> }[]>;
   /** Each volume's size in bytes, from the daemon's disk usage (`GET /system/df?type=volume`). */
   volumeSizes(): Promise<Map<string, number>>;
-  /** Creates a bridge network with these labels; an existing one of that name is left as it is. */
-  networkCreate(name: string, opts: { labels: Record<string, string> }): Promise<void>;
+  /**
+   * Creates a bridge network with these labels; an existing one of that name is left as it is. `internal` cuts it off
+   * from everything outside it: its containers reach each other and nothing else.
+   */
+  networkCreate(
+    name: string,
+    opts: { labels: Record<string, string>; internal?: boolean },
+  ): Promise<void>;
   /** Removes a network; a missing one is fine. */
   networkRemove(name: string): Promise<void>;
   /** Waits for the container to exit, or gives up after `timeoutMs`. */
@@ -185,6 +193,12 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
 
     async listByLabel(label) {
       return (await docker.listContainers({ all: true, filters: { label: [label] } })).map(toInfo);
+    },
+
+    async listByVolume(volume) {
+      return (await docker.listContainers({ all: true, filters: { volume: [volume] } })).map(
+        toInfo,
+      );
     },
 
     async create(opts) {
@@ -441,6 +455,7 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
           Driver: "bridge",
           CheckDuplicate: true,
           Labels: opts.labels,
+          ...(opts.internal ? { Internal: true } : {}),
         });
       } catch (err) {
         if (statusOf(err) !== 409) throw err; // created concurrently

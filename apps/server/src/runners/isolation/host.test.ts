@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
@@ -7,6 +8,7 @@ import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
 import { FUSE_ALLOW_OTHER, hostMountPoint, MOUNT_FAILED } from "../../drive/mount-config.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
+import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
 import { hostBinDir } from "../../workspace/paths.ts";
@@ -129,9 +131,8 @@ test("a Host base env is the server's allowlisted names only, with the bwn folde
 });
 
 // The drive mount: `BROWNIE_MINDMOUNT_BIN` is a fake script that does what the real one does at the edges.
-const SCRATCH = "/tmp/dev-runners-pr4a";
-mkdirSync(SCRATCH, { recursive: true });
-const scratch = mkdtempSync(path.join(SCRATCH, "host-mount-"));
+const scratch = mkdtempSync(path.join(tmpdir(), "host-mount-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 let n = 0;
 const pidAlive = (pid: number) => {
   try {
@@ -141,10 +142,13 @@ const pidAlive = (pid: number) => {
     return false;
   }
 };
-const started: HostIsolation[] = [];
+const started: { host: HostIsolation; hosts: WorkspaceHosts }[] = [];
 afterEach(async () => {
   vi.useRealTimers();
-  for (const h of started.splice(0)) await h.stop({ ownerId: "o1", ownerRef: "ada" });
+  for (const { host, hosts } of started.splice(0)) {
+    for (const id of hosts.live("o1")) hosts.release("o1", id);
+    await host.stop({ ownerId: "o1", ownerRef: "ada" });
+  }
 });
 
 /** A fake `mindmount`: records its argv and pid, then runs `body`. */
@@ -175,7 +179,9 @@ function hostWith(
   tokens = { workload: (id: string, g: number) => `tok:${id}:g${g}` },
 ) {
   const home = mkdtempSync(path.join(scratch, "home-"));
+  const hosts = new WorkspaceHosts();
   const host = new HostIsolation({
+    hosts,
     connection: new FakeConnection(),
     store: {
       agentByIdSystem: async () => ({ driveGeneration: 3 }) as never,
@@ -188,8 +194,8 @@ function hostWith(
     drive: { url: "http://127.0.0.1:7070", tokens, mindmountBin: bin },
     mountReadyMs: 3000,
   });
-  started.push(host);
-  return { host, home };
+  started.push({ host, hosts });
+  return { host, home, hosts };
 }
 const spec = (): WorkloadSpec => ({
   ownerId: "o1",
@@ -256,10 +262,31 @@ test("stop ends the mount process", async () => {
 
 test("a session leaving keeps the owner's mount", async () => {
   const mm = fakeMindmount(SERVE);
-  const { host } = hostWith(mm.bin);
+  const { host, hosts } = hostWith(mm.bin);
+  hosts.acquire("o1", "o1");
+  hosts.acquire("o1", "session-1");
   await host.ensure(spec(), new AbortController().signal);
   await host.stop({ ownerId: "o1", ownerRef: "ada" }, "session-1");
   expect(pidAlive(mm.pid())).toBe(true);
+});
+
+test("the owner leaving keeps the mount while a session runs in it, and the last one out ends it", async () => {
+  const mm = fakeMindmount(SERVE);
+  const { host, hosts } = hostWith(mm.bin);
+  hosts.acquire("o1", "o1");
+  hosts.acquire("o1", "session-1");
+  await host.ensure(spec(), new AbortController().signal);
+  const pid = mm.pid();
+
+  await host.stop({ ownerId: "o1", ownerRef: "ada" }, "o1");
+  hosts.release("o1", "o1"); // as the runtime does once its process left
+  expect(pidAlive(pid)).toBe(true);
+  // A stop with no process leaving (a reconcile's) keeps it too while the session runs.
+  await host.stop({ ownerId: "o1", ownerRef: "ada" });
+  expect(pidAlive(pid)).toBe(true);
+
+  await host.stop({ ownerId: "o1", ownerRef: "ada" }, "session-1");
+  await vi.waitFor(() => expect(pidAlive(pid)).toBe(false));
 });
 
 test("a mount a crashed server left is reaped before the next one starts", async () => {

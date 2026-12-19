@@ -112,6 +112,11 @@ export interface RunnerIsolation {
    */
   remove(owner: WorkloadRef, o?: { agentId?: string; force?: true }): Promise<StopResult>;
   /**
+   * The workload moved to another runner while this one couldn't be reached (spec §6.6): whatever the server still
+   * does for it here (Docker: its token writes) stops, with no call to the runner. Absent where nothing runs for it.
+   */
+  forget?(owner: WorkloadRef): void;
+  /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
    * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't
    * Brownie's to track (a test's fake driver).

@@ -481,6 +481,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         connection: thisMachine,
         store,
         brownieHome: config.brownieHome,
+        hosts,
         // An injected drive (a test's fake) has no server to mount: that Host keeps the local workdir.
         ...(deps.drive
           ? {}
@@ -719,6 +720,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       drive,
       acl,
       tokens,
+      browsers,
       log: app.log,
     }),
     tokens,

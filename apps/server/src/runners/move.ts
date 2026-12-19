@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { parseDocument } from "yaml";
 import { AgentStartError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
+import type { BrowserManager } from "../browser/manager.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { claudeConfigFolder } from "../drive/layout.ts";
@@ -35,16 +36,19 @@ export type MoveDeps = {
   ready?: (r: Runner) => boolean;
   /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
   setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
+  /** The built-in browsers: an agent's (and each session's) is closed and removed before its workload is. */
+  browsers?: Pick<BrowserManager, "remove">;
   log?: Log;
 };
 
 /**
  * Moves an agent's workload from one runner to another (runners spec §6.6). The caller holds the workspace lock and no
  * process of the workspace runs. Then:
- * 1. a ready `from` stops the workload;
+ * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped, not waited for), then the
+ *    workload; an unreachable one only forgets it (no more token writes);
  * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
  *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
- * 3. a ready `from` removes the workload; a `"user"` home (This machine (Host)) is the host user's own, and nothing of
+ * 3. the browsers of the agent and its sessions are closed and removed; a ready `from` removes the workload; a `"user"` home (This machine (Host)) is the host user's own, and nothing of
  *    it is deleted;
  * 4. the drive generation is bumped and `to` recorded as the runner of record, then every ACL naming the agent is
  *    rewritten under the new subject (its folder, its reports' folders, `/team`, the skills), so a token of the old
@@ -60,7 +64,15 @@ export async function moveWorkload(
 ): Promise<void> {
   const ready = d.from && (d.ready ? d.ready(d.from) : d.from.connection.state.state === "ready");
   const workload = { ownerId: agent.id, ownerRef: agent.ref };
-  if (d.from && ready) await d.from.isolation.stop(workload);
+  const spawned = await liveSpawnedOf(d.db, agent.id);
+  if (d.from && ready) {
+    // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
+    // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one).
+    for (const child of spawned)
+      for (const id of [child.id, ...(await sessionsOf(d.db, child.id)).map((s) => s.id)])
+        await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
+    await d.from.isolation.stop(workload);
+  } else d.from?.isolation.forget?.(workload);
   if (d.from) {
     const oldCwd = d.from.isolation.paths(agent.ref).cwd;
     const newCwd = d.to.isolation.paths(agent.ref).cwd;
@@ -74,6 +86,12 @@ export async function moveWorkload(
         );
       }
   } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
+  // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
+  for (const id of [agent.id, ...sessions.map((s) => s.id)])
+    await d.browsers?.remove(id, "ended").catch((err: unknown) =>
+      // The workload's remove takes a browser container that still holds its volumes.
+      d.log?.warn({ err, agent: id }, "closing the browser of a moving agent failed"),
+    );
   if (d.from && ready && d.from.isolation.capabilities.home !== "user")
     await d.from.isolation.remove(workload);
   await d.db
@@ -90,7 +108,7 @@ export async function moveWorkload(
     { agent: agent.id, from: d.from?.name, to: d.to.name, ready: Boolean(ready) },
     "moved a workload",
   );
-  for (const child of await liveSpawnedOf(d.db, agent.id)) {
+  for (const child of spawned) {
     await d.setRunner?.(child, d.to.name);
     await moveWorkload(d, child, await sessionsOf(d.db, child.id));
   }
@@ -186,6 +204,7 @@ export function createMoveOnStart(d: {
   drive: DriveClient;
   acl: MoveDeps["acl"];
   tokens: MoveDeps["tokens"];
+  browsers?: MoveDeps["browsers"];
   log?: Log;
 }): (agent: AgentRecord) => Promise<void> {
   return async (agent) => {
@@ -214,6 +233,7 @@ export function createMoveOnStart(d: {
           tokens: d.tokens,
           ready: (r) => d.runners.status(r.name).state === "ready",
           setRunner: runnerWriter(d.configs, d.lock),
+          ...(d.browsers ? { browsers: d.browsers } : {}),
           ...(d.log ? { log: d.log } : {}),
         },
         owner,

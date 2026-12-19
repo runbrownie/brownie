@@ -227,7 +227,7 @@ const SPEC: WorkloadSpec = {
 const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 
 /** A Docker isolation with the drive, over a daemon that has the images and no workload yet. */
-function driveIsolation(o: { mountReadyMs?: number } = {}) {
+function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number } = {}) {
   docker.containers.clear();
   docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
   docker.images.set(MOUNT_IMAGE, { id: "sha256:mm", labels: {} });
@@ -246,6 +246,7 @@ function driveIsolation(o: { mountReadyMs?: number } = {}) {
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
     transport: { commOf: () => "claude", binOf: () => "claude" },
+    log,
     drive: {
       tokens: {
         workload: (id, generation) => {
@@ -253,7 +254,7 @@ function driveIsolation(o: { mountReadyMs?: number } = {}) {
           return `token-${id}-g${generation}-${++minted}`;
         },
       },
-      generationOf: async () => 3,
+      generationOf: async () => o.generationOf?.() ?? 3,
       mountImage: MOUNT_IMAGE,
       relay: {
         image: "relay:test",
@@ -454,7 +455,7 @@ test("a sidecar whose status check fails gets its token written again", async ()
   expect(tokenWrites()).toHaveLength(3);
 });
 
-test("remove deletes the volumes and runs the share cleanup", async () => {
+test("remove runs the share cleanup, then deletes the volumes", async () => {
   const { iso } = driveIsolation();
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   const w = await iso.ensure(SPEC, new AbortController().signal);
@@ -469,10 +470,10 @@ test("remove deletes the volumes and runs the share cleanup", async () => {
     ["remove", w.containerId, undefined],
     ["stop", sidecar, 30],
     ["remove", sidecar, { force: true }],
+    "runToExit",
     ["volumeRemove", names.home, undefined],
     ["volumeRemove", names.downloads, undefined],
     ["volumeRemove", names.docker, undefined],
-    "runToExit",
   ]);
   expect(docker.volumes.size).toBe(0);
   expect(docker.containers.has(names.container)).toBe(false);
@@ -483,4 +484,160 @@ test("remove deletes the volumes and runs the share cleanup", async () => {
     Cmd: [OWNER.ownerRef],
     HostConfig: { Binds: ["/var/lib/brownie-share/abc123:/share:rshared"], NetworkMode: "none" },
   });
+});
+
+const browserOf = (agentId: string, ref: string) => ({
+  name: `brownie-browser-${ref}`,
+  running: false,
+  labels: { "io.brownie.browser-of": agentId },
+  opts: {
+    HostConfig: {
+      Mounts: [
+        { Type: "volume" as const, Source: names.home, Target: "/home/agent", ReadOnly: true },
+        { Type: "volume" as const, Source: names.downloads, Target: "/downloads", ReadOnly: false },
+      ],
+    },
+  },
+});
+
+test("remove takes away a stopped browser container holding the workload's volumes, then deletes them", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  // The owner's and a session's browsers ran on the home and downloads volumes, and stopped.
+  docker.containers.set("brownie-browser-p3dh8vcn", {
+    id: "c-browser",
+    ...browserOf(OWNER.ownerId, OWNER.ownerRef),
+  });
+  docker.containers.set("brownie-browser-s1", { id: "c-browser-s", ...browserOf(SESSION, "s1") });
+
+  expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
+
+  expect(docker.volumes.size).toBe(0);
+  expect(docker.containers.has("brownie-browser-p3dh8vcn")).toBe(false);
+  expect(docker.containers.has("brownie-browser-s1")).toBe(false);
+});
+
+test("remove leaves a container Brownie didn't make that holds the volume, and fails", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.containers.set("someone-elses", {
+    id: "c-foreign",
+    ...browserOf(OWNER.ownerId, OWNER.ownerRef),
+    name: "someone-elses",
+    labels: {},
+  });
+
+  await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow("in use");
+  expect(docker.containers.has("someone-elses")).toBe(true);
+});
+
+test("two workloads ensured at once after a relay change share one new relay", async () => {
+  const { iso } = driveIsolation();
+  const relay = "brownie-abc123-relay";
+  // A relay an earlier version of this server made: its spec hash differs, so the next ensure recreates it.
+  docker.containers.set(relay, {
+    id: "c-old-relay",
+    name: relay,
+    running: true,
+    labels: { "io.brownie.server": TEST_SERVER_ID, "io.brownie.relay-spec": "stale" },
+    opts: {},
+  });
+  const two = { ownerId: "agent-two", ownerRef: "q4ek7x4z" };
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  hosts.acquire(two.ownerId, two.ownerId);
+
+  await Promise.all([
+    iso.ensure(SPEC, new AbortController().signal),
+    iso.ensure({ ...SPEC, ...two, agentId: two.ownerId }, new AbortController().signal),
+  ]);
+
+  const relays = docker.calls.filter(
+    (c) => c.op === "create" && (c.args[0] as { name?: string }).name === relay,
+  );
+  expect(relays).toHaveLength(1);
+  expect(docker.containers.get(relay)?.id).not.toBe("c-old-relay");
+  expect(docker.containers.get(relay)?.running).toBe(true);
+});
+
+test("the rotated token keeps the drive generation the workload started with", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let generation = 3;
+  const { iso } = driveIsolation({ generationOf: () => generation });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  // A move bumped the owner's generation: this workload's tokens never name the new subject.
+  generation = 4;
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(MOUNT_HEALTH_MS);
+  expect(tokenWrites().map((c) => (c.args[1] as { stdin: string }).stdin)).toEqual([
+    `token-${OWNER.ownerId}-g3-1`,
+    `token-${OWNER.ownerId}-g3-2`,
+    `token-${OWNER.ownerId}-g3-3`,
+  ]);
+});
+
+test("a stop that fails still ends the token writes", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.stopError = new Error("daemon hung");
+  await expect(iso.stop(OWNER, OWNER.ownerId)).rejects.toThrow("daemon hung");
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(tokenWrites()).toHaveLength(1);
+});
+
+test("a workload moved away gets no more tokens, with no call to its runner", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.calls = [];
+  iso.forget(OWNER);
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(docker.calls).toEqual([]);
+});
+
+test("removing a workload that never ran on this runner runs no share cleanup", async () => {
+  const { iso } = driveIsolation();
+  docker.images.delete(MOUNT_IMAGE);
+  expect(await iso.remove(OWNER)).toBeUndefined();
+  expect(docker.ops()).not.toContain("pull");
+  expect(docker.ops()).not.toContain("runToExit");
+});
+
+test("a share cleanup that failed keeps the volumes, so the next remove runs it again", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.helperRun = () => ({ code: 1 });
+  await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow(
+    "Cleaning up the share folder",
+  );
+  expect([...docker.volumes.keys()].sort()).toEqual([names.downloads, names.home].sort());
+
+  docker.helperRun = undefined;
+  docker.calls = [];
+  await iso.remove(OWNER);
+  expect(docker.ops()).toContain("runToExit");
+  expect(docker.volumes.size).toBe(0);
+});
+
+test("a sidecar remove that never answers fails the remove within its bound", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const sidecar = sidecarId();
+  docker.exit(sidecar);
+  const remove = docker.remove.bind(docker);
+  docker.remove = (id, o) => (id === sidecar ? new Promise(() => {}) : remove(id, o));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const removing = iso.remove(OWNER, { agentId: OWNER.ownerId });
+  const failed = expect(removing).rejects.toThrow("Removing the drive's mount");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await failed;
 });

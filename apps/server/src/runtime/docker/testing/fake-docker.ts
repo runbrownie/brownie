@@ -55,7 +55,10 @@ export class FakeDockerClient implements DockerClient {
   pidFile: string | undefined;
   logs = "";
   /** Networks by name, with the options they were created with. */
-  networks = new Map<string, { iccOff: boolean; labels?: Record<string, string> }>();
+  networks = new Map<
+    string,
+    { iccOff: boolean; labels?: Record<string, string>; internal?: boolean }
+  >();
   /** Volumes by name, with their labels. */
   volumes = new Map<string, Record<string, string>>();
   /** What `volumeSizes` reports, by volume name. */
@@ -155,10 +158,25 @@ export class FakeDockerClient implements DockerClient {
       .filter((c) => hasLabel(c.labels, label))
       .map((c) => this.toInfo(c));
   }
+  /** The containers that mount a volume, by their create options (`Mounts` of type volume, or a named `Binds`). */
+  private usingVolume(volume: string): FakeContainer[] {
+    return [...this.containers.values()].filter(
+      (c) =>
+        c.opts.HostConfig?.Mounts?.some((m) => m.Type === "volume" && m.Source === volume) ||
+        c.opts.HostConfig?.Binds?.some((b) => b.startsWith(`${volume}:`)),
+    );
+  }
+  async listByVolume(volume: string) {
+    this.rec("listByVolume", volume);
+    return this.usingVolume(volume).map((c) => this.toInfo(c));
+  }
   async create(opts: ContainerCreateOptions) {
     this.rec("create", opts);
     const id = `c${++this.seq}`;
     const name = opts.name ?? id;
+    // As the daemon: a name is one container's.
+    if (this.containers.has(name))
+      throw Object.assign(new Error(`name ${name} is already in use`), { statusCode: 409 });
     this.containers.set(name, {
       id,
       name,
@@ -299,6 +317,9 @@ export class FakeDockerClient implements DockerClient {
   }
   async volumeRemove(name: string) {
     this.rec("volumeRemove", name);
+    // As the daemon: a volume a container (running or stopped) mounts is in use.
+    if (this.volumes.has(name) && this.usingVolume(name).length)
+      throw Object.assign(new Error(`volume ${name} is in use`), { statusCode: 409 });
     this.volumes.delete(name);
   }
   async volumeInspect(name: string) {
@@ -316,9 +337,14 @@ export class FakeDockerClient implements DockerClient {
     this.rec("volumeSizes");
     return new Map(this.volumeBytes);
   }
-  async networkCreate(name: string, opts: { labels: Record<string, string> }) {
+  async networkCreate(name: string, opts: { labels: Record<string, string>; internal?: boolean }) {
     this.rec("networkCreate", name, opts);
-    if (!this.networks.has(name)) this.networks.set(name, { iccOff: false, labels: opts.labels });
+    if (!this.networks.has(name))
+      this.networks.set(name, {
+        iccOff: false,
+        labels: opts.labels,
+        ...(opts.internal ? { internal: true } : {}),
+      });
   }
   async networkRemove(name: string) {
     this.rec("networkRemove", name);

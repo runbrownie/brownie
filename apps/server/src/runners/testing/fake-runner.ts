@@ -101,6 +101,8 @@ export class FakeIsolation implements RunnerIsolation {
   readonly stopCalls: (WorkloadRef & { agentId?: string })[] = [];
   /** Every `remove`, with its options. */
   readonly removeCalls: (WorkloadRef & { agentId?: string; force?: true })[] = [];
+  /** Every `forget`. */
+  readonly forgetCalls: WorkloadRef[] = [];
   readonly transports: {
     workload: Workload;
     spec: AgentRuntimeSpec;
@@ -188,6 +190,9 @@ export class FakeIsolation implements RunnerIsolation {
     if (this.onRemove) return this.onRemove(owner, o);
     const had = this.workloads.delete(owner.ownerId);
     return this.kind === "docker" && had ? { container: "removed" } : undefined;
+  }
+  forget(owner: WorkloadRef): void {
+    this.forgetCalls.push(owner);
   }
   async list(): Promise<WorkloadInfo[]> {
     return [...this.workloads.values()].map(({ workload, running }) => ({

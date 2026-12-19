@@ -64,9 +64,11 @@ describe("ensureRelay", () => {
     });
     expect(o.NetworkingConfig.EndpointsConfig["brownie-abc123-drive"]?.Aliases).toEqual(["drive"]);
     expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
+    // The drive network reaches nothing outside it: the sidecars reach the relay and only the relay (spec §9.4).
     expect(docker.networks.get("brownie-abc123-drive")).toEqual({
       iccOff: false,
       labels: { "io.brownie.server": "srv-1" },
+      internal: true,
     });
   });
 
@@ -113,10 +115,48 @@ describe("ensureRelay", () => {
     const o = creates()[0] as unknown as { Cmd: string[]; HostConfig: { Mounts?: unknown[] } };
     expect(o.Cmd).toEqual(["TCP-LISTEN:7070,fork,reuseaddr", "TCP:host.docker.internal:7071"]);
     expect(o.HostConfig.Mounts).toBeUndefined();
-    expect(docker.networks.has("brownie-abc123-relay-out")).toBe(true);
+    // Its way out to the host is its own network, the one that isn't internal.
+    expect(docker.networks.get("brownie-abc123-relay-out")?.internal).toBeUndefined();
+    expect(docker.networks.get("brownie-abc123-drive")?.internal).toBe(true);
     const connect = docker.calls.find((c) => c.op === "networkConnect");
     expect(connect?.args.slice(1)).toEqual(["brownie-abc123-relay-out", undefined]);
     // The connect happens before the relay starts, so it never runs without its way out.
     expect(docker.ops().indexOf("networkConnect")).toBeLessThan(docker.ops().indexOf("start"));
+  });
+
+  test("a relay named like ours that another server made is never removed", async () => {
+    docker.containers.set("brownie-abc123-relay", {
+      id: "c-theirs",
+      name: "brownie-abc123-relay",
+      running: true,
+      labels: { "io.brownie.server": "srv-other", "io.brownie.relay-spec": "theirs" },
+      opts: {},
+    });
+
+    await expect(ensureRelay(docker, base())).rejects.toThrow("another server");
+    expect(docker.containers.get("brownie-abc123-relay")?.id).toBe("c-theirs");
+    expect(docker.ops()).not.toContain("stop");
+    expect(docker.ops()).not.toContain("remove");
+  });
+
+  test("a relay another process created meanwhile is used, not refused", async () => {
+    // Another process of this server creates the same relay between this one's look and its create.
+    const create = docker.create.bind(docker);
+    docker.create = async (opts) => {
+      if (opts.name === "brownie-abc123-relay" && !docker.containers.has(opts.name))
+        docker.containers.set(opts.name, {
+          id: "c-other",
+          name: opts.name,
+          running: false,
+          labels: opts.Labels ?? {},
+          opts,
+        });
+      return create(opts);
+    };
+
+    const id = await ensureRelay(docker, base());
+
+    expect(id).toBe("c-other");
+    expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
   });
 });

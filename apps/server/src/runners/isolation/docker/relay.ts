@@ -46,15 +46,36 @@ function socketIdentity(file: string): string {
   }
 }
 
+/** The tail of each relay's ensures (`ensureRelay`); dropped once it settles with nothing after it. */
+const relayChains = new Map<string, Promise<void>>();
+
+const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
+
 /**
  * The drive half of the relay (spec §9.2): one container per Docker runner, `brownie-<sid6>-relay`, run as the server's
  * own uid:gid so it can open the server's 0600 socket, with nothing else: no capabilities, a read-only root,
  * no-new-privileges. On the runner's drive network, as `drive`, it forwards port 7070 and only that port to the drive
  * socket. On macOS unix sockets don't cross into Docker's VM, so it forwards over TCP to `host.docker.internal` on its own
  * `relay-out` network instead. A relay whose spec differs from what's wanted is recreated; a stopped one of the same spec
- * is started. Returns the container id.
+ * is started; one another server labelled is never touched. Ensures of one relay run one at a time in this process, and
+ * one another process created meanwhile is used. Returns the container id.
  */
-export async function ensureRelay(docker: DockerClient, i: RelayInputs): Promise<string> {
+export function ensureRelay(docker: DockerClient, i: RelayInputs): Promise<string> {
+  // One at a time per relay in this process: two workloads ensured at once would both recreate a changed relay.
+  const name = relayName(i.sid6, i.prefix);
+  const run = (relayChains.get(name) ?? Promise.resolve()).then(() => ensureRelayNow(docker, i));
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  relayChains.set(name, tail);
+  void tail.then(() => {
+    if (relayChains.get(name) === tail) relayChains.delete(name);
+  });
+  return run;
+}
+
+async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<string> {
   const darwin = (i.platform ?? process.platform) === "darwin";
   const name = relayName(i.sid6, i.prefix);
   const driveNet = driveNetworkName(i.sid6, i.prefix);
@@ -92,24 +113,43 @@ export async function ensureRelay(docker: DockerClient, i: RelayInputs): Promise
     .update(stableJson({ spec, socket: darwin ? null : socketIdentity(i.driveSocket) }))
     .digest("hex");
 
+  const started = async (c: { id: string; running: boolean }) => {
+    if (!c.running) await docker.start(c.id);
+    return c.id;
+  };
   const existing = await docker.findContainer(name);
   if (existing) {
-    if (existing.labels[LABEL_RELAY_SPEC] === hash) {
-      if (!existing.running) await docker.start(existing.id);
-      return existing.id;
-    }
+    // Never another server's: two servers on one daemon can't share a relay, and this one doesn't remove theirs.
+    if (existing.labels[LABEL_RELAY_SERVER] !== i.serverId)
+      throw new Error(`A container named ${name} exists that belongs to another server.`);
+    if (existing.labels[LABEL_RELAY_SPEC] === hash) return started(existing);
     await docker.stop(existing.id, 5);
     await docker.remove(existing.id, { force: true });
   }
 
   const labels = { [LABEL_RELAY_SERVER]: i.serverId };
-  await docker.networkCreate(driveNet, { labels });
+  // Internal: the drive network reaches nothing outside it (spec §9.4). On macOS the relay's way out is `relay-out`.
+  await docker.networkCreate(driveNet, { labels, internal: true });
   if (darwin) await docker.networkCreate(relayOutNetworkName(i.sid6, i.prefix), { labels });
-  const id = await docker.create({
-    name,
-    ...spec,
-    Labels: { [LABEL_RELAY_SERVER]: i.serverId, [LABEL_RELAY_SPEC]: hash },
-  });
+  let id: string;
+  try {
+    id = await docker.create({
+      name,
+      ...spec,
+      Labels: { [LABEL_RELAY_SERVER]: i.serverId, [LABEL_RELAY_SPEC]: hash },
+    });
+  } catch (err) {
+    // Created meanwhile by another process of this server: that one is used when it has this spec.
+    if (statusOf(err) !== 409) throw err;
+    const raced = await docker.findContainer(name);
+    if (
+      !raced ||
+      raced.labels[LABEL_RELAY_SERVER] !== i.serverId ||
+      raced.labels[LABEL_RELAY_SPEC] !== hash
+    )
+      throw err;
+    return started(raced);
+  }
   if (darwin) await docker.networkConnect(id, relayOutNetworkName(i.sid6, i.prefix));
   await docker.start(id);
   return id;
