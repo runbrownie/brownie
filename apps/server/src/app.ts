@@ -470,20 +470,21 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // the workspace counts and the exec transport's reads; the Host one the process journal, whose reap is real whatever
   // the driver (it only ever signals a pid whose start time matches).
   const thisMachine = new ThisMachineConnection({ docker, agentPort: config.agentPort });
+  const hostIsolation = new HostIsolation({
+    connection: thisMachine,
+    store,
+    bwnDir: hostBwnDir,
+    hosts,
+    ...(deps.hostHome ? { home: deps.hostHome } : {}),
+    drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
+    // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
+    trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
+  });
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
     isolations: {
-      host: new HostIsolation({
-        connection: thisMachine,
-        store,
-        bwnDir: hostBwnDir,
-        hosts,
-        ...(deps.hostHome ? { home: deps.hostHome } : {}),
-        drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
-        // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
-        trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
-      }),
+      host: hostIsolation,
       docker: new DockerIsolation({
         connection: thisMachine,
         containers,
@@ -1215,6 +1216,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await librarySweep.stop();
     // The closing latch first (spec §5.6): nothing may start once shutdown has begun. Then hibernate("shutdown").
     await runtimes.close();
+    // The Host drive mounts are the server's children: none outlives it.
+    await hostIsolation.close();
     // Browser spec §4.6: then every awake browser closes gracefully, except one with an open handoff request.
     await closeBrowsersForShutdown(
       browsers,

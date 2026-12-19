@@ -385,6 +385,18 @@ test("stop ends the mount process", async () => {
   expect(() => statSync(path.join(home, ".brownie", "run", "ada.token"))).toThrow();
 });
 
+test("close ends every mount, whoever still runs in it", async () => {
+  const mm = fakeMindmount(SERVE);
+  const { host, home, hosts } = hostWith(mm.bin);
+  hosts.acquire("o1", "o1");
+  await host.ensure(spec(), new AbortController().signal);
+  const pid = mm.pid();
+  expect(pidAlive(pid)).toBe(true);
+  await host.close();
+  expect(pidAlive(pid)).toBe(false);
+  expect(() => statSync(path.join(home, ".brownie", "run", "ada.token"))).toThrow();
+});
+
 test("a session leaving keeps the owner's mount", async () => {
   const mm = fakeMindmount(SERVE);
   const { host, hosts } = hostWith(mm.bin);

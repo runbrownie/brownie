@@ -318,6 +318,11 @@ export class HostIsolation implements RunnerIsolation {
     await rmdir(mountPoint).catch(() => {});
   }
 
+  /** The server is closing: every mount this Host holds ends (the agents' own stops don't end one a clean exit leaves). */
+  async close(): Promise<void> {
+    await Promise.all([...this.mounts].map(([ownerRef, m]) => this.endMount(ownerRef, m)));
+  }
+
   /** SIGTERM and wait (30 s, then SIGKILL); the token file and the journal entry go with it. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
