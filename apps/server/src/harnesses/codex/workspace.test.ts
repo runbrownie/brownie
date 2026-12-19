@@ -40,6 +40,8 @@ function ctx(
       await drive.write(p, Buffer.from(text));
     },
     skills: [{ name: "review", dir: SKILL, own: false }],
+    credential: { kind: "api_key" },
+    log: { info() {} },
     handle: "dev",
     grants: [],
     mcpUrl: "http://host/mcp",

@@ -847,7 +847,6 @@ describe("the harness's own config issues (spec §13.4)", () => {
       harnesses: createHarnessRegistry([
         createCodexAdapter({
           bins: { host: "codex", docker: "codex" },
-          stateDir: home,
         }),
         createClaudeAdapter({
           bins: { host: "claude", docker: "claude" },

@@ -39,7 +39,7 @@ const harnesses = createHarnessRegistry([
     driver: new FakeDriver(),
     verifyDriver: new FakeDriver(),
   }),
-  createCodexAdapter({ bins: { host: "codex", docker: "codex" }, stateDir: "/nonexistent" }),
+  createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
 ]);
 
 /** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
@@ -108,6 +108,7 @@ function input(
     secretNames: [],
     descriptionWrittenBy: null,
     chiefOfStaff: null,
+    credential: { kind: "api_key" },
   };
 }
 

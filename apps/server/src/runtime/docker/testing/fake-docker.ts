@@ -348,13 +348,15 @@ export class FakeDockerClient implements DockerClient {
   }
 
   /**
-   * What a short-lived helper container (`runToExit`) does, by its create options: how long it runs, its exit code and
-   * its stdout. Unset: it exits 0 at once with no output.
+   * What a short-lived helper container (`runToExit`) does, by its create options and what was written to its stdin:
+   * how long it runs, its exit code and its stdout. Unset: it exits 0 at once with no output.
    */
-  helperRun: ((opts: ContainerCreateOptions) => HelperRun | undefined) | undefined;
-  async runToExit(opts: ContainerCreateOptions, timeoutMs: number) {
+  helperRun:
+    | ((opts: ContainerCreateOptions, stdin?: string) => HelperRun | Promise<HelperRun> | undefined)
+    | undefined;
+  async runToExit(opts: ContainerCreateOptions, timeoutMs: number, o?: { stdin?: string }) {
     this.rec("runToExit", opts, timeoutMs);
-    const run = this.helperRun?.(opts) ?? {};
+    const run = (await this.helperRun?.(opts, o?.stdin)) ?? {};
     const delayMs = run.delayMs ?? 0;
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, timeoutMs)));
     if (delayMs > timeoutMs) return "timeout" as const;

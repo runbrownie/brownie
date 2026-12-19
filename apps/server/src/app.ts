@@ -4,7 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
-import type { HarnessId, SysboxSupport } from "@brownie/shared";
+import { type HarnessId, type SysboxSupport, THIS_MACHINE_DOCKER } from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -40,12 +40,14 @@ import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions
 import { OrgActions } from "./chief-of-staff/org-actions.ts";
 import type { Config } from "./config.ts";
 import { ConfigDocuments } from "./config-docs/documents.ts";
+import { ChatgptRefresh } from "./credentials/chatgpt-refresh.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
 import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { Vault } from "./crypto/vault.ts";
+import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient } from "./drive/client.ts";
 import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
@@ -58,6 +60,10 @@ import { FormService } from "./forms/form-service.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
 import { readAuthFile } from "./harnesses/codex/sign-in/read-auth.ts";
+import {
+  containerRefreshRunner,
+  hostRefreshRunner,
+} from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
 import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses/types.ts";
 import { corsHook } from "./http/cors.ts";
@@ -294,6 +300,8 @@ export interface AppDeps {
   /** The drive (mindmount) with the server's admin token; the HTTP client at `BROWNIE_DRIVE_URL` unless a test
    *  injects a fake. */
   drive?: DriveClient;
+  /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
+  chatgptRefresh?: boolean;
 }
 
 export function loggerOptions(config: Config) {
@@ -324,6 +332,9 @@ export function loggerOptions(config: Config) {
         "*.ANTHROPIC_API_KEY",
         "*.env.ANTHROPIC_API_KEY",
         "*.*.ANTHROPIC_API_KEY",
+        "*.OPENAI_API_KEY",
+        "*.env.OPENAI_API_KEY",
+        "*.*.OPENAI_API_KEY",
         "*.value",
         "*.*.value",
         // A form answer (Chief of Staff spec §9.4): one level per wildcard, so the paths above don't reach it.
@@ -361,10 +372,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
   // The skills' carriers read the config store, the kits and the Library, which exist further down.
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
+  let accounts: (() => Promise<AccountCarrier[]>) | undefined;
   const acl = new AclSync({
     db: deps.db,
     drive,
     skillCarriers: async () => (carriers ? carriers() : []),
+    // Unknown until the read model exists: no account's list is written before then.
+    accountCarriers: async () => (accounts ? accounts() : null),
   });
   await acl.syncAll();
 
@@ -383,6 +397,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   // Who uses a credential, secret, project or skill: read from the agents' config files.
   const readModel = new ConfigReadModel({ db: deps.db, configs: configStore });
+  accounts = accountCarriers({ db: deps.db, readModel });
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
   const settings = await TeamSettings.load(deps.db, app.log, () => orgActions);
   app.decorate("teamSettings", settings);
@@ -526,7 +541,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     bins: config.harnessBins,
     image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
     log: app.log,
-    stateDir: path.join(config.brownieHome, "state"),
     ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
@@ -562,6 +576,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     library,
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
+    log: app.log,
   });
   const prepareStart = createPrepareStart({
     db: deps.db,
@@ -779,13 +794,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     secretNames: dbSecretNames(deps.db),
     hiddenCarriers: dbHiddenCarriers(deps.db),
-    skillsChanged: () => acl.syncSkills(),
+    carriersChanged: async () => {
+      await acl.syncSkills();
+      await acl.syncAccounts();
+    },
     // Docker inside spec §5.4: a capability turned on resolves the agent's open request for it.
     onCapabilityOn: (agentId, capability, actor) =>
       forms.resolveAlreadyOn(agentId, capability, actor),
   });
   carriers = skillCarriers({ configs: configStore, kits, library });
   await acl.syncSkills();
+  await acl.syncAccounts();
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.
   const clock = deps.clock ?? (() => new Date());
   const scheduleStore = new ScheduleStore();
@@ -907,7 +926,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ brownieHome: config.brownieHome }),
+    accounts: new ChatgptAccounts({ drive }),
     harnesses,
     readModel,
     runtimes,
@@ -1129,6 +1148,24 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   app.decorate("uploads", uploads);
   const uploadSweep = new UploadSweep({ uploads, log: app.log, now: clock });
+  // Runners spec §10.3: the server refreshes every ChatGPT sign-in before Codex would, every 10 minutes and at boot.
+  const chatgptRefresh = new ChatgptRefresh({
+    db: deps.db,
+    drive,
+    carriers: async () => (accounts ? accounts() : []),
+    runner: () =>
+      runners.status(THIS_MACHINE_DOCKER).state === "ready"
+        ? containerRefreshRunner({
+            docker,
+            image: config.defaultImage,
+            bin: config.harnessBins.codex.docker,
+            log: app.log,
+          })
+        : hostRefreshRunner({ bin: config.harnessBins.codex.host }),
+    lock,
+    now: clock,
+    log: app.log,
+  });
   const expiryCheck = new ExpiryCheck({
     db: deps.db,
     inbox,
@@ -1183,6 +1220,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     unwatchRunners?.();
     await push.stop();
     expiryCheck.stop();
+    chatgptRefresh.stop();
     reaper.stop();
     uploadSweep.stop();
     scheduler.stop();
@@ -1205,6 +1243,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await reaper.idle();
     await uploadSweep.idle();
     await expiryCheck.idle();
+    await chatgptRefresh.idle();
     await scheduler.idle();
     await skillSources.idle();
   });
@@ -1356,6 +1395,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     uploadSweep.start();
     void expiryCheck.run();
     expiryCheck.start();
+    if (deps.chatgptRefresh !== false) {
+      void chatgptRefresh.run();
+      chatgptRefresh.start();
+    }
     scheduler.start();
     // I5 §9.4: no Undo survives a restart; interrupted GitHub adds finish in the background. A failed purge is logged, not fatal.
     await librarySweep

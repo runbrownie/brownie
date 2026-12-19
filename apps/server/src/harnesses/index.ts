@@ -12,8 +12,6 @@ import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./types.ts"
 export function buildHarnessRegistry(o: {
   bins: Record<HarnessId, { host: string; docker: string }>;
   log?: DriverLog;
-  /** `<BROWNIE_HOME>/state`: where a file-delivered credential lives (Codex's key, spec §8.1). */
-  stateDir: string;
   serverEnv?: NodeJS.ProcessEnv;
   /** What the boot probe checks the image with. */
   image: { docker: ImageLabels; ref: string };
@@ -29,7 +27,6 @@ export function buildHarnessRegistry(o: {
   });
   const codex = createCodexAdapter({
     bins: o.bins.codex,
-    stateDir: o.stateDir,
     ...(o.log ? { log: o.log } : {}),
   });
   return createHarnessRegistry([claude, codex], o.overrides, {

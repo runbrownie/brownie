@@ -7,5 +7,5 @@ export function deliverClaudeCredential(c: ResolvedCredential): CredentialDelive
     c.kind === "api_key"
       ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
       : ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
-  return { env: { [credVar as string]: c.value }, files: [], unset: [otherVar as string] };
+  return { env: { [credVar as string]: c.value }, unset: [otherVar as string] };
 }

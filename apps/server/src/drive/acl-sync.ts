@@ -2,9 +2,12 @@ import { type Db, schema } from "@brownie/db";
 import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import { managerChain } from "../principals/manager-chain.ts";
+import type { AccountCarrier } from "./account-carriers.ts";
 import type { AclEntry, DriveClient } from "./client.ts";
 import {
+  ACCOUNTS,
   ADMIN_ONLY_ROOTS,
+  accountFolder,
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
@@ -47,7 +50,7 @@ export function aclFor(row: AgentAclRow, chain: Subject[]): AclEntry[] {
 export async function syncAfterOrgChange(
   acl:
     | (Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam"> &
-        Partial<Pick<AclSync, "syncSkills">>)
+        Partial<Pick<AclSync, "syncSkills" | "syncAccounts">>)
     | undefined,
   log: { error(o: object, msg: string): void },
   agentId: string,
@@ -59,6 +62,7 @@ export async function syncAfterOrgChange(
     if (o.reports) await acl.syncReportsOf(agentId);
     if (o.team) await acl.syncTeam();
     await acl.syncSkills?.();
+    await acl.syncAccounts?.();
   } catch (err) {
     log.error({ err, agent: agentId }, "Writing the drive's ACLs failed");
   }
@@ -80,6 +84,11 @@ export class AclSync {
       drive: DriveClient;
       /** Who has each shared skill (spec §7.3), read fresh at every `syncSkills`; without it no skill ACL is written. */
       skillCarriers?: () => Promise<SkillCarrier[]>;
+      /**
+       * Who is on each ChatGPT account (spec §7.3), read fresh at every `syncAccounts`; without it, or while it answers
+       * null (not known yet), no account's list is written.
+       */
+      accountCarriers?: () => Promise<AccountCarrier[] | null>;
     },
   ) {}
 
@@ -110,6 +119,15 @@ export class AclSync {
   }
 
   /**
+   * Every ChatGPT account's folder (`/accounts/chatgpt/<account>`): `user:<a>=rw` for each live agent whose effective
+   * credential is the account, and no manager (spec §7.3, CPO). An account folder no credential names gets an empty
+   * list. After an effective-config change, an org change and at boot.
+   */
+  syncAccounts(): Promise<void> {
+    return this.#serial(() => this.#accounts());
+  }
+
+  /**
    * A generated file's carrier (spec §7.3, §7.6): the agent and every live manager up its chain read it, and nobody but
    * the server writes it. Read fresh at each start; an ended agent's lists only its managers.
    */
@@ -123,10 +141,13 @@ export class AclSync {
   syncAll(): Promise<void> {
     return this.#serial(async () => {
       for (const root of ADMIN_ONLY_ROOTS) await this.d.drive.setAcl(root, []);
+      // The live sign-ins keep no history (spec §7.3).
+      await this.d.drive.setAnchor(ACCOUNTS, "off");
       await this.#team();
       for (const r of await this.#rows(ne(agents.kind, "session")))
         if (!r.gone) await this.#write(r);
       await this.#skills();
+      await this.#accounts();
     });
   }
 
@@ -203,6 +224,30 @@ export class AclSync {
       const subjects = [...refs].flatMap((ref) => {
         const r = live.get(ref);
         return r ? [entry(r, false)] : [];
+      });
+      await drive.setAcl(
+        folder,
+        subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
+      );
+    }
+  }
+
+  async #accounts(): Promise<void> {
+    const { drive, accountCarriers } = this.d;
+    const carriers = await accountCarriers?.();
+    if (!carriers) return;
+    const live = new Map(
+      (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
+    );
+    const byFolder = new Map<string, Set<string>>();
+    for (const c of carriers)
+      byFolder.set(accountFolder(c.accountKey), new Set(c.agents.map((a) => a.id)));
+    for (const e of await drive.list(`${ACCOUNTS}/chatgpt`))
+      if (e.kind === "dir" && !byFolder.has(e.path)) byFolder.set(e.path, new Set());
+    for (const [folder, ids] of byFolder) {
+      const subjects = [...ids].flatMap((id) => {
+        const r = live.get(id);
+        return r ? [entry(r, true)] : [];
       });
       await drive.setAcl(
         folder,

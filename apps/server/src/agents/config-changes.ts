@@ -223,10 +223,10 @@ export class ConfigChanges {
        */
       runners?: Pick<RunnerRegistry, "get">;
       /**
-       * Runners spec §7.3: the shared skills' ACLs follow an effective-config, Library or kit change. Run after the
-       * change is stored; a failure is logged, never the change's.
+       * Runners spec §7.3: the shared skills' and the ChatGPT accounts' ACLs follow an effective-config, Library or kit
+       * change. Run after the change is stored; a failure is logged, never the change's.
        */
-      skillsChanged?: () => Promise<void>;
+      carriersChanged?: () => Promise<void>;
       /** Secrets' display names by key, for a grant's or a revoke's sentence (`dbSecretNames`). */
       secretNames?: (keys: string[]) => Promise<ReadonlyMap<string, string>>;
       /** Of these agents, the ones the actor's owner can't see (`dbHiddenCarriers`): a kit row neither counts nor names them. */
@@ -236,9 +236,9 @@ export class ConfigChanges {
 
   private async syncSkills(): Promise<void> {
     try {
-      await this.d.skillsChanged?.();
+      await this.d.carriersChanged?.();
     } catch (err) {
-      this.d.log.error({ ...errorClass(err) }, "writing the skills' ACLs failed");
+      this.d.log.error({ ...errorClass(err) }, "writing the skills' and accounts' ACLs failed");
     }
   }
 

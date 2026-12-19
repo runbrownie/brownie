@@ -1,6 +1,3 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { CODEX } from "@brownie/shared";
 import { describe, expect, it } from "vitest";
 import { buildInstructions } from "../../workspace/instructions.ts";
@@ -89,38 +86,10 @@ describe("codex credential hooks (spec §8)", () => {
     ).toBeUndefined();
   });
 
-  it("deliver writes the key file in the owner's keys/ and mounts that folder at <workdir>/.bwn-keys; release empties then removes it", async () => {
-    const state = path.join(mkdtempSync(path.join(tmpdir(), "codex-hooks-")), "state");
-    const hooks = codexCredentialHooks({ stateDir: state });
-    const d = hooks.deliverCredential(
-      { kind: "api_key", value: "sk-test-FAKE-hooks" },
-      {
-        ref: "r9",
-        ownerRef: "r9",
-        workdir: "/fh/agents/r9/workspace",
-        processDir: "/fh/agents/r9/workspace/.codex-home",
-      },
+  it("a credential kind Codex doesn't take is refused before anything reaches the process", () => {
+    const hooks = codexCredentialHooks({});
+    expect(() => hooks.deliverCredential({ kind: "oauth_token", value: "x" })).toThrow(
+      "Codex has no oauth_token credentials.",
     );
-    const file = path.join(state, "workspaces", "r9", "keys", "r9.json");
-    expect(d.files).toEqual([
-      {
-        hostPath: path.dirname(file),
-        mountTarget: "/fh/agents/r9/workspace/.bwn-keys",
-        readOnly: true,
-        keys: { file: "r9.json", link: "/fh/agents/r9/workspace/.codex-home/auth.json" },
-      },
-    ]);
-    expect(readFileSync(file, "utf8")).toContain("sk-test-FAKE-hooks");
-    await hooks.releaseCredential?.({ ref: "r9", ownerRef: "r9", how: "stop" });
-    expect(readFileSync(file, "utf8")).toBe("");
-    await hooks.releaseCredential?.({ ref: "r9", ownerRef: "r9", how: "remove" });
-    expect(existsSync(file)).toBe(false);
-    expect(() =>
-      hooks.deliverCredential(
-        { kind: "oauth_token", value: "x" },
-        { ref: "r9", ownerRef: "r9", workdir: "/w", processDir: "/w/.codex-home" },
-      ),
-    ).toThrow();
-    rmSync(path.dirname(state), { recursive: true, force: true });
   });
 });

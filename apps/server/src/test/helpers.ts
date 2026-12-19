@@ -61,6 +61,8 @@ export interface TestAppOptions {
   pushSender?: AppDeps["pushSender"];
   /** The drive; a fresh `createFakeDrive()` when absent, so no test reaches a real mindmount. */
   drive?: AppDeps["drive"];
+  /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
+  chatgptRefresh?: boolean;
 }
 
 /**
@@ -129,6 +131,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       ...(o.codexReadAuth ? { codexReadAuth: o.codexReadAuth } : {}),
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
+      chatgptRefresh: o.chatgptRefresh === true,
     }).catch(async (e) => {
       await closeDb();
       throw e;

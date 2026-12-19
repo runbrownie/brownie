@@ -11,17 +11,13 @@ import { okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
 
 /**
  * Spec §8.3: the Codex API-key failures, end to end through the Codex adapter Brownie registers (its driver, mapper
- * and credential hooks) over the fake app-server. Only the start count and the release calls are observed.
+ * and credential hooks) over the fake app-server. Only the start count is observed.
  */
 const h = new RuntimeHarness();
-const released: { ref: string; how: string }[] = [];
 let starts = 0;
-let stateDir: string;
 
 beforeAll(async () => {
   await h.setup();
-  // `<BROWNIE_HOME>/state`: the keys sit at `<BROWNIE_HOME>/state/workspaces/<owner>/keys`.
-  stateDir = path.join(mkdtempSync(path.join(tmpdir(), "codex-rt-home-")), "state");
 });
 afterAll(() => h.close());
 
@@ -35,7 +31,6 @@ async function runWith(scenario: string | FakeCodexScenario) {
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-rt-"));
   const real = createCodexAdapter({
     bins: { host: fake.bin, docker: fake.bin },
-    stateDir,
   });
   const codex: HarnessAdapter = {
     ...real,
@@ -44,10 +39,6 @@ async function runWith(scenario: string | FakeCodexScenario) {
         starts += 1;
         return real.driver.start(spec, opts);
       },
-    },
-    releaseCredential: async (i) => {
-      released.push(i);
-      await real.releaseCredential?.(i);
     },
   };
   await h.makeRuntime({
@@ -62,8 +53,7 @@ async function runWith(scenario: string | FakeCodexScenario) {
     }),
   });
   await h.rt.settled();
-  // makeRuntime stopped the previous test's runtime first: whatever it released and started is not this test's.
-  released.length = 0;
+  // makeRuntime stopped the previous test's runtime first: whatever it started is not this test's.
   starts = 0;
   await h.send("Say hello.");
 }
@@ -88,7 +78,6 @@ test("spend-limit: the agent goes Errored with the spend-limit copy, and nothing
   expect(r?.last_error).toBe(
     `OpenAI spend limit reached for this key. Raise it on platform.openai.com, then restart @dev${h.agentId.slice(1)}.`,
   );
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["stop"]), { timeout: 15_000 });
   expect(starts).toBe(1);
   expect((await credRow())?.rejected_at).toBeNull();
 });
@@ -117,29 +106,4 @@ test("rateLimitExceeded: rate_limited and the credential pause with the 30-minut
   expect(until).toBeGreaterThan(before + 29 * 60_000);
   expect(until).toBeLessThan(Date.now() + 31 * 60_000);
   expect((await agentRow())?.status).not.toBe("errored");
-});
-
-test("a stop empties the credential file; an archive's exit removes it", async () => {
-  await runWith("reply");
-  await vi.waitFor(async () => expect(starts).toBe(1), { timeout: 15_000 });
-  await vi.waitFor(
-    async () =>
-      expect(
-        (
-          await h.t
-            .sql`select 1 from session_events where agent_id = ${h.agentId} and type = 'turn_end'`
-        ).length,
-      ).toBe(2), // the turn, then the end-of-loop reminder's
-    { timeout: 15_000 },
-  );
-  await h.rt.stop();
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["stop"]), { timeout: 15_000 });
-  released.length = 0;
-  await h.send("again");
-  await vi.waitFor(() => expect(starts).toBe(2), { timeout: 15_000 });
-  h.rt.markArchived();
-  await h.rt.stop();
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["remove"]), {
-    timeout: 15_000,
-  });
 });

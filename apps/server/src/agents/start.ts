@@ -355,8 +355,6 @@ export function createPrepareStart(d: {
       const isOwner = workspaceOwner(agent) === agent.id;
       // Where the workload works and sees the drive on its runner (spec §7.3): every path the agent is shown is these.
       const paths = runner.isolation.paths(workRef);
-      // This process's own config folder (Claude's config dir, Codex's home) as the runner shows it.
-      const processDir = adapter.processDir(`${paths.driveRoot}/agents/${workRef}`, ref, isOwner);
       let manager: ManagerRef | undefined;
       const [m] = await d.db
         .select({ displayName: schema.agents.displayName })
@@ -448,13 +446,14 @@ export function createPrepareStart(d: {
         acquired = true;
       }
 
-      // The credential as the adapter delivers it: its env reaches the process. A file it writes (Codex's key file and
-      // account link) reaches no workload on the drive: Codex's credentials move into the file model separately
-      // (runners spec §10). Env-only adapters (Claude Code) write none.
-      const credential = adapter.deliverCredential(
-        { kind: cred.kind, value: credentialValue, accountKey: cred.accountKey ?? undefined },
-        { ref, ownerRef: workRef, workdir: paths.cwd, processDir },
-      );
+      // The credential as the adapter delivers it (runners spec §10): env only. A ChatGPT sign-in's link to its
+      // account file is the prepare's, which gets the credential without its value.
+      const accountKey = cred.accountKey ?? undefined;
+      const credential = adapter.deliverCredential({
+        kind: cred.kind,
+        value: credentialValue,
+        ...(accountKey !== undefined ? { accountKey } : {}),
+      });
       let prepared: Prepared;
       try {
         prepared = await d.prepare.prepare({
@@ -490,13 +489,12 @@ export function createPrepareStart(d: {
           secretNames,
           descriptionWrittenBy: writtenBy(agent) ?? null,
           browser: browserOn,
+          credential: { kind: cred.kind, ...(accountKey !== undefined ? { accountKey } : {}) },
           chiefOfStaff:
             agent.chiefOfStaff && manager.kind === "human" ? { ownerName: manager.name } : null,
           mcpUrl: `${listenerUrl}/mcp`,
         });
       } catch (err) {
-        // A start that fails here never runs, so the key it just wrote doesn't wait for a stop to be emptied.
-        await adapter.releaseCredential?.({ ref, ownerRef: workRef, how: "stop" }).catch(() => {});
         if (err instanceof WorkspaceError)
           throw new AgentStartError(err.message, err.fix, err.diagnosis);
         throw err;

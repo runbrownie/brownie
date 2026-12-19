@@ -73,10 +73,13 @@ export function buildAgentEnv(
   }
   // Last, so nothing a user names can override it. Never log it.
   env.BROWNIE_AGENT_TOKEN = extra.agentToken;
-  // The list in shared is what agent configs and profiles may never set; it must name everything set here.
+  // The list in shared is what agent configs and profiles may never set; it must name everything set here, except a
+  // credential's own variable that a human may also set for other uses (a Codex key's `OPENAI_API_KEY`, which an
+  // agent can't set: spec §7.4 tier 2). The credential's value wins over the yaml's.
   for (const k of Object.keys(env))
     if (
       !(k in yamlEnv) &&
+      !(k in extra.credential.env) &&
       !(ENV_ALLOWLIST as readonly string[]).includes(k) &&
       !isBrownieEnvName(k)
     )

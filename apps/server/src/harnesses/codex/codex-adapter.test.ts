@@ -1,4 +1,3 @@
-import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex } from "@brownie/harness/testing";
@@ -13,7 +12,6 @@ import { createCodexAdapter } from "./adapter.ts";
 const adapter = () =>
   createCodexAdapter({
     bins: { host: "codex", docker: "/usr/local/bin/codex" },
-    stateDir: mkdtempSync(path.join(tmpdir(), "codex-state-")),
   });
 
 test("a resume is unrecoverable only for a -32600 'no rollout found' resume error", () => {
@@ -45,7 +43,6 @@ const registry = (codexHost: string, label: string | undefined) =>
       claude: { host: fakeBin(), docker: "claude" },
       codex: { host: codexHost, docker: "codex" },
     },
-    stateDir: mkdtempSync(path.join(tmpdir(), "codex-state-")),
     image: {
       docker: {
         imageId: async () => "sha256:x",

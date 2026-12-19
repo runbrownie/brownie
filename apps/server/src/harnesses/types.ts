@@ -15,31 +15,18 @@ export type VerifyResult =
   | { ok: true }
   | { ok: false; kind: "rejected" | "unreachable"; message: string };
 
-/** A credential as Brownie stores it: its kind (per harness) and its decrypted value. */
-/** `value` is absent for a ChatGPT sign-in: its tokens live in the account's auth.json, not the database. */
-/** `accountKey` names a ChatGPT account (`state/credentials/codex/<key>/auth.json`); such a credential has no `value`. */
+/**
+ * A credential as Brownie stores it: its kind (per harness) and its decrypted value. A ChatGPT sign-in has no `value`:
+ * its tokens live in the account's file on the drive (`/accounts/chatgpt/<accountKey>/auth.json`, runners spec §10.3).
+ */
 export type ResolvedCredential = { kind: string; value?: string; accountKey?: string };
 
-/** A credential file the adapter wrote on the host (outside the workspace) and where the harness expects to read it. */
-export type CredentialFile = {
-  hostPath: string;
-  mountTarget: string;
-  /** Whether the Docker bind mount is read-only (an API key is; a login the harness refreshes would not be). */
-  readOnly: boolean;
-  /** True for a host-owned ChatGPT account file shared by every agent on that credential (not written per agent):
-   *  `checkMounts` allows it only at exactly `state/credentials/codex/<account id>/auth.json`. */
-  account?: boolean;
-  /** Set for a folder of per-process key files (a Codex workspace's `keys/`, mounted once for every process):
-   *  `file` is this process's file in it, and `link` the path linked to it (Docker: through the mount; local: on the
-   *  host). `checkMounts` allows the folder only read-only at exactly `state/workspaces/<owner ref>/keys`. */
-  keys?: { file: string; link: string };
-};
-
-/** What a credential becomes in a harness process: env variables and/or files (spec §8). Claude Code: env only. */
+/**
+ * What a credential becomes in a harness process: env (runners spec §10). Nothing is written for it here: a ChatGPT
+ * sign-in reaches Codex through its account file's link, which the start's prepare keeps (`WorkspaceContext.credential`).
+ */
 export type CredentialDelivery = {
   env: Record<string, string>;
-  /** Files already written by the adapter, each bind-mounted (Docker) or symlinked (local) at `mountTarget`. */
-  files: CredentialFile[];
   /** Env names the harness must not see, whatever a secret or the yaml `env:` calls them (the other credential's variable). */
   unset?: string[];
 };
@@ -75,6 +62,10 @@ export type WorkspaceContext = {
   writeGenerated(path: string, text: string): Promise<void>;
   /** The effective skills, resolved and checked. */
   skills: LinkedSkill[];
+  /** The credential the process runs on, without its value: a ChatGPT sign-in names its account (spec §10.3). */
+  credential: { kind: string; accountKey?: string };
+  /** Where a harness reports what a start repaired (a ChatGPT link restored). Never given a secret. */
+  log: { info(o: object, msg: string): void };
   handle: string;
   effective: Effective;
   grants: { name: string; hostPath: string }[];
@@ -130,14 +121,9 @@ export interface HarnessAdapter {
   preStartCommands: readonly Command[];
   models(): Promise<ModelInfo[]>;
   efforts(model?: string): readonly string[];
-  /** `where` is what a file-delivering harness needs (Codex writes `state/workspaces/<ownerRef>/keys/<ref>.json`);
-   *  env-only adapters ignore it. `ownerRef` is the workspace owner's ref (the process's own in B1). */
-  deliverCredential(
-    c: ResolvedCredential,
-    where: { ref: string; ownerRef: string; workdir: string; processDir: string },
-  ): CredentialDelivery;
-  /** Takes back what `deliverCredential` wrote for this one process: `stop` empties it, `remove` (terminate, archive)
-   *  deletes it. Another process's file in the same workspace is never touched. */
+  deliverCredential(c: ResolvedCredential): CredentialDelivery;
+  /** Takes back what `deliverCredential` left behind for this one process: `stop` at a stop, `remove` at terminate
+   *  and archive. No adapter leaves anything behind since credentials became env only (runners spec §10). */
   releaseCredential?(i: { ref: string; ownerRef: string; how: "stop" | "remove" }): Promise<void>;
   /**
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).

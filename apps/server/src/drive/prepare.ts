@@ -56,6 +56,8 @@ export interface PrepareInput {
   descriptionWrittenBy: Writer | null;
   /** The Browser setting is on: the instructions carry the browser lines (browser spec §13). */
   browser?: boolean;
+  /** The credential the process runs on, without its value: a ChatGPT sign-in gets its account link (spec §10.3). */
+  credential: { kind: string; accountKey?: string };
   /** Set for a Chief of Staff: the human it works for (its built-in instructions, spec §3.4). */
   chiefOfStaff: { ownerName: string } | null;
 }
@@ -75,7 +77,8 @@ const KIT_SKILL_CHANGED = "A kit this agent carries has errors.";
 /**
  * Runners spec §7.6: what the server writes for a start, through the drive with the admin token, into the process's
  * config folder (`/agents/<owner>/.claude-config[-<session>]`, `.codex-home[-<session>]`): the harness's settings, MCP
- * config, rules and instruction file, each read-only for the agent (`generatedAcl`), and its skills as server links.
+ * config, rules and instruction file, each read-only for the agent (`generatedAcl`), its skills as server links, and
+ * a ChatGPT agent's `auth.json` link to its account file, re-created when missing (spec §10.3).
  * The config folder's history is off. Nothing is copied, and nothing is written to the runner itself.
  *
  * Lock contract: callers hold the workspace lock (`lock.run(ownerRef, …)`), as `createPrepareStart` does.
@@ -89,6 +92,8 @@ export class DrivePrepare {
       harnesses: HarnessRegistry;
       /** A generated file's ACL: the owner and every manager up its chain, all read-only (`AclSync.generatedAcl`). */
       generatedAcl: (ownerId: string) => Promise<AclEntry[]>;
+      /** What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`). */
+      log?: { info(o: object, msg: string): void };
     },
   ) {}
 
@@ -114,6 +119,8 @@ export class DrivePrepare {
       cwd: i.cwd,
       writeGenerated,
       skills,
+      credential: i.credential,
+      log: this.d.log ?? { info() {} },
       handle: i.handle,
       effective: i.effective,
       grants: i.grants,

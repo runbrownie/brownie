@@ -5,6 +5,7 @@ import { mirrorCodexPrefixes } from "../../workspace/bwn-rules.ts";
 import { WorkspaceError } from "../../workspace/safe-fs.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { renderConfigToml } from "./config-toml.ts";
+import { syncAccountLink } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
 import { renderRules } from "./rules.ts";
 
@@ -20,7 +21,9 @@ export const codexContextFile = (processDir: string) => path.join(processDir, "A
  * marked untrusted, so a project's `.codex/` never loads) and `rules/brownie.rules`, both read-only for the agent, and
  * its skills as server links in `skills/` (Codex's own `.system` kept). An agent can't plant a rule or a hook beside
  * Brownie's: `rules/` holds only Brownie's file and `hooks.json` goes. The instruction file (`AGENTS.md`) is written
- * by `DrivePrepare`. `auth.json` is the credential's (spec §10), not written here.
+ * by `DrivePrepare`. `auth.json` is the credential's (spec §10.3): a ChatGPT agent's is a server link to its account's
+ * file, re-created when a refresh Codex made on its own deleted it (logged as `chatgpt.link_restored`), and any other
+ * agent has none.
  */
 export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<PreparedWorkspace> {
   const { drive, configFolder } = ctx;
@@ -45,9 +48,19 @@ export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<Prep
   await emptyFolder(drive, `${configFolder}/rules`, [RULES]);
   const hooks = await drive.stat(`${configFolder}/hooks.json`);
   if (hooks) await removeEntry(drive, hooks);
+  // An earlier start wrote config.toml here: a link missing now was deleted by an agent's own refresh (check 4).
+  const started = (await drive.stat(`${configFolder}/config.toml`)) !== undefined;
+  const account = ctx.credential.kind === "chatgpt" ? ctx.credential.accountKey : undefined;
+  const link = await syncAccountLink(drive, configFolder, account, { started });
+  if (link === "restored") ctx.log.info({ agent: ctx.handle, account }, "chatgpt.link_restored");
   await ctx.writeGenerated(
     `${configFolder}/config.toml`,
-    renderConfigToml({ webSearch: perms.webSearch, mcp: mcp.tables, cwd: ctx.cwd }),
+    renderConfigToml({
+      webSearch: perms.webSearch,
+      mcp: mcp.tables,
+      cwd: ctx.cwd,
+      apiKey: ctx.credential.kind === "api_key",
+    }),
   );
   // Spec §5.5a: a forbidden prefix also holds under `bwn run`; the twins exist only in the generated rules.
   await ctx.writeGenerated(

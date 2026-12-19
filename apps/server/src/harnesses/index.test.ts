@@ -28,7 +28,6 @@ const base = () => ({
     claude: { host: "claude", docker: "/usr/local/bin/claude" },
     codex: { host: "codex", docker: "/usr/local/bin/codex" },
   },
-  stateDir: "/nonexistent/state",
   image: { docker: { imageLabels: async () => ({}) } as never, ref: "img" },
 });
 

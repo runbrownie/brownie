@@ -19,7 +19,9 @@ describe("renderConfigToml", () => {
       gh: { command: "node", args: ["s.js"], env: { LEVEL: "debug" }, env_vars: ["GH_TOKEN"] },
       brownie: { url: "http://host/mcp", bearer_token_env_var: "BROWNIE_AGENT_TOKEN" },
     };
-    expect(parse(renderConfigToml({ webSearch: "live", mcp, cwd: "/home/agent" }))).toEqual({
+    expect(
+      parse(renderConfigToml({ webSearch: "live", mcp, cwd: "/home/agent", apiKey: false })),
+    ).toEqual({
       approval_policy: "never",
       sandbox_mode: "danger-full-access",
       cli_auth_credentials_store: "file",
@@ -33,9 +35,10 @@ describe("renderConfigToml", () => {
   });
 
   it("carries web_search disabled", () => {
-    expect(parse(renderConfigToml({ webSearch: "disabled", mcp: {}, cwd: "/w" })).web_search).toBe(
-      "disabled",
-    );
+    expect(
+      parse(renderConfigToml({ webSearch: "disabled", mcp: {}, cwd: "/w", apiKey: false }))
+        .web_search,
+    ).toBe("disabled");
   });
 
   it("never writes a secret value", () => {
@@ -45,6 +48,7 @@ describe("renderConfigToml", () => {
         webSearch: "live",
         mcp: { gh: { command: "node", env_vars: ["GH_TOKEN"] } },
         cwd: "/w",
+        apiKey: true,
       });
       expect(out).not.toContain("sk-test-SECRET");
       expect(out).toContain("GH_TOKEN");

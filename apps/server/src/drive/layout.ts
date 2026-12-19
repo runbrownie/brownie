@@ -50,7 +50,12 @@ export function avatarFile(ref: string): string {
   return `${AVATARS}/${ref}.svg`;
 }
 
+/** One ChatGPT account's folder: its ACL names the agents on the account (spec §7.3). */
+export function accountFolder(accountKey: string): string {
+  return `${ACCOUNTS}/chatgpt/${accountKey}`;
+}
+
 /** The live ChatGPT sign-in of one account. */
 export function accountFile(accountKey: string): string {
-  return `${ACCOUNTS}/chatgpt/${accountKey}/auth.json`;
+  return `${accountFolder(accountKey)}/auth.json`;
 }

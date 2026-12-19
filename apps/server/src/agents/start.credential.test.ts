@@ -16,7 +16,6 @@ import { SYSTEM } from "../principals/viewer.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
-import { WorkspaceError } from "../workspace/links.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -40,11 +39,9 @@ afterAll(() => t.close());
 
 /** Prepare without a drive: this file is about the credential a start resolves and records. */
 const prepared: Record<string, unknown>[] = [];
-let prepareError: Error | undefined;
 const stubPrepare = {
   prepare: async (i: Record<string, unknown>) => {
     prepared.push(i);
-    if (prepareError) throw prepareError;
     return {
       configDir: "/w/.claude-config",
       skillsDir: "/w/.claude-config/skills",
@@ -54,9 +51,6 @@ const stubPrepare = {
   },
 } as unknown as Pick<DrivePrepare, "prepare">;
 
-/** What the registry's adapter does for a credential, when a test replaces it (Claude's by default). */
-let deliverHook: HarnessAdapter["deliverCredential"] | undefined;
-const released: { ref: string; how: string }[] = [];
 const baseAdapter = testHarnesses(new FakeDriver()).get("claude");
 /** Every credential either adapter was asked to deliver: a credential for the other harness must never be. */
 const delivered: { harness: string; name: string }[] = [];
@@ -65,29 +59,23 @@ const codexStub: HarnessAdapter = {
   id: "codex",
   deliverCredential: (c) => {
     delivered.push({ harness: "codex", name: c.value ?? "" });
-    return { env: {}, files: [] };
+    return { env: {} };
   },
 };
 const registry = createHarnessRegistry([
   codexStub,
   {
     ...baseAdapter,
-    deliverCredential: (c, where) => {
+    deliverCredential: (c) => {
       delivered.push({ harness: "claude", name: c.value ?? "" });
-      return (deliverHook ?? baseAdapter.deliverCredential)(c, where);
-    },
-    releaseCredential: async (i) => {
-      released.push(i);
+      return baseAdapter.deliverCredential(c);
     },
   },
 ]);
 
 beforeEach(async () => {
   prepared.length = 0;
-  released.length = 0;
   delivered.length = 0;
-  prepareError = undefined;
-  deliverHook = undefined;
   await t.sql`delete from agents`;
   await t.sql`delete from credentials`;
   for (const [id, name] of [
@@ -272,30 +260,12 @@ test("a start whose credential is gone fails and records nothing", async () => {
   expect((await reload(a.id)).startedCredentialId).toBeNull();
 });
 
-test("a credential's files stay out of the env; the delivery gets the agent's ref and its paths on the runner", async () => {
-  const files = [
-    { hostPath: "/fh/state/agents/r/key.json", mountTarget: "/w/.home/auth.json", readOnly: true },
-  ];
-  const seen: { ref: string; workdir: string; processDir: string }[] = [];
-  deliverHook = (_c, where) => {
-    seen.push(where);
-    return { env: {}, files };
-  };
+test("the prepare gets the start's credential by kind, never its value", async () => {
   const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   const spec = await prepareStart(a, { agentToken: "tok" });
-  const ref = testRef(a.id);
-  expect(seen[0]?.ref).toBe(ref);
-  expect(seen[0]?.workdir).toBe(`/fake/${ref}/brownie/agents/${ref}`);
-  expect(seen[0]?.processDir).toBe(`/fake/${ref}/brownie/agents/${ref}/.claude-config`);
-  expect(JSON.stringify(spec.env)).not.toContain("key.json");
-  expect(spec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-});
-
-test("a prepare that fails empties what the credential delivery just wrote", async () => {
-  prepareError = new WorkspaceError("no", "config");
-  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
-  await expect(prepareStart(a, { agentToken: "tok" })).rejects.toThrow();
-  expect(released).toEqual([{ ref: testRef(a.id), ownerRef: testRef(a.id), how: "stop" }]);
+  expect(prepared[0]?.credential).toEqual({ kind: "oauth_token" });
+  expect(JSON.stringify(prepared[0])).not.toContain("tok-c-work");
+  expect(spec.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-c-work");
 });
 
 test("a spawned agent never starts on a credential of another harness (a hand edit): nothing is delivered or marked rejected", async () => {

@@ -88,11 +88,12 @@ export interface DockerClient {
    * Runs a short-lived container to its exit and reads its stdout, then removes it (T-11 §6.6 helper containers). The
    * image must be present. "timeout" when it runs past `timeoutMs`; the container is removed either way. A failed
    * removal never replaces the run's result or error: it goes to `onRemoveError` (a container already gone is removed).
+   * `stdin` is written to the container's stdin, which is then closed (a throwaway's input that must not be in env).
    */
   runToExit(
     opts: ContainerCreateOptions,
     timeoutMs: number,
-    o?: { onRemoveError?: (err: unknown) => void },
+    o?: { onRemoveError?: (err: unknown) => void; stdin?: string },
   ): Promise<{ code: number | null; stdout: string } | "timeout">;
 }
 
@@ -333,10 +334,18 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
     },
 
     async runToExit(opts, timeoutMs, o) {
-      const container = await docker.createContainer(opts);
+      const withStdin = o?.stdin !== undefined;
+      const container = await docker.createContainer(
+        withStdin ? { ...opts, OpenStdin: true, StdinOnce: true, AttachStdin: true } : opts,
+      );
       let timer: NodeJS.Timeout | undefined;
       try {
+        // Attached before the start, so nothing the process reads is lost; closing it is the process's EOF.
+        const input = withStdin
+          ? await container.attach({ stream: true, hijack: true, stdin: true })
+          : undefined;
         await container.start();
+        if (input) input.end(o?.stdin ?? "");
         const timeout = new Promise<"timeout">((resolve) => {
           timer = setTimeout(() => resolve("timeout"), timeoutMs);
         });

@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { schema } from "@brownie/db";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { testKitIndex } from "../kits/testing/fake-kits.ts";
@@ -10,10 +12,13 @@ import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import { testRef } from "../test/principals.ts";
+import { accountCarriers } from "./account-carriers.ts";
 import { AclSync } from "./acl-sync.ts";
 import type { AclEntry } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
+  accountFile,
+  accountFolder,
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
@@ -253,4 +258,75 @@ test("the boot sync leaves an agent whose workspace is deleted out, so its folde
   // A change to that agent doesn't write it either.
   await acl.syncAgent(gone.id);
   expect(await drive.stat(agentFolder(gone.ref))).toBeUndefined();
+});
+
+/** A ChatGPT credential on a fresh account, and an AclSync whose account carriers read the agents' agent.yaml. */
+async function chatgptSetup() {
+  const drive = createFakeDrive();
+  const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "acl-accounts-")));
+  const readModel = new ConfigReadModel({ db: t.db, configs });
+  const suffix = randomUUID().slice(0, 8);
+  const credential = async (name: string) => {
+    const account = `acct-${name}-${suffix}`;
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: `${name}-${suffix}`,
+      harness: "codex",
+      kind: "chatgpt",
+      valueEnc: null,
+      accountKey: account,
+    });
+    await drive.write(accountFile(account), Buffer.from("{}"));
+    return { name: `${name}-${suffix}`, folder: accountFolder(account) };
+  };
+  const onCredential = (a: Agent, name: string) =>
+    setAgentDocs(t.db, a.ref, {
+      "agent.yaml": `harness: codex\nrunner: this-machine-docker\ncredential: ${name}\n`,
+    });
+  const acl = new AclSync({
+    db: t.db,
+    drive,
+    accountCarriers: accountCarriers({ db: t.db, readModel }),
+  });
+  return { drive, acl, credential, onCredential };
+}
+
+test("only the agents on an account can read its file; managers can't", async () => {
+  const { drive, acl, credential, onCredential } = await chatgptSetup();
+  const work = await credential("work");
+  const mgr = await agent("mgr");
+  const a = await agent("on-acct", { reportsTo: mgr.id });
+  const b = await agent("also-on", { reportsTo: mgr.id });
+  const other = await agent("elsewhere");
+  const archived = await agent("archived", { archived: true });
+  for (const x of [a, b, archived]) await onCredential(x, work.name);
+  await onCredential(other, "some-key");
+  await onCredential(mgr, "some-key");
+
+  await acl.syncAll();
+
+  const list = drive.acl(work.folder) ?? [];
+  expect(list.map((e) => e.principal).sort()).toEqual(
+    [rw(a), rw(b)].map((e) => e.principal).sort(),
+  );
+  expect(list.every((e) => e.write)).toBe(true);
+  for (const x of [mgr, other, archived]) expect(names(list, x), x.ref).toBe(false);
+  expect(drive.acl("/accounts")).toEqual([]);
+  expect(drive.anchor("/accounts")).toBe("off");
+});
+
+test("changing an agent's credential moves its account ACL", async () => {
+  const { drive, acl, credential, onCredential } = await chatgptSetup();
+  const one = await credential("one");
+  const two = await credential("two");
+  const a = await agent("mover");
+  await onCredential(a, one.name);
+  await acl.syncAccounts();
+  expect(drive.acl(one.folder)).toEqual([rw(a)]);
+  expect(drive.acl(two.folder)).toEqual([]);
+
+  await onCredential(a, two.name);
+  await acl.syncAccounts();
+  expect(drive.acl(one.folder)).toEqual([]);
+  expect(drive.acl(two.folder)).toEqual([rw(a)]);
 });

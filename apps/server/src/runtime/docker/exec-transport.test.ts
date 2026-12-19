@@ -165,7 +165,6 @@ test("a Codex agent: terminate signals a `codex` pid and refuses any other, by t
       claude: { host: "claude", docker: "claude" },
       codex: { host: "codex", docker: "codex" },
     },
-    stateDir: "/nonexistent/state",
     image: {
       docker: { imageId: async () => undefined, imageLabel: async () => undefined },
       ref: "i",
