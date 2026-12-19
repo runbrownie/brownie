@@ -247,7 +247,7 @@ G2 **[COPY→CPO / TL] Delete: undo over confirm.** DESIGN says to prefer undo: 
 TL: can mindmount rc.1 restore a deleted path from history?
 
 G3 **[COPY→CPO] The empty-state copy** has two problems:
-- `~/brownie/team` is wrong for agents on Host runners, whose drive is at `~/brownie/<ref>` (§7.3), so their team folder is `~/brownie/<ref>/team`. Option: "Agents find this folder at `$BROWNIE_DRIVE/team`." The approved copy is fine if Host agents are accepted as an exception.
+- `~/brownie/team` is wrong for agents on Host runners, whose drive is at `~/.brownie/drive/<ref>` (§7.3), so their team folder is `~/.brownie/drive/<ref>/team`. Option: "Agents find this folder at `$BROWNIE_DRIVE/team`." The approved copy is fine if Host agents are accepted as an exception.
 - "Drop files here" is wrong on touch screens. On coarse pointers use "Upload files to share them with every agent."
 
 It's also a **[DESIGN.md]** amendment: DESIGN's empty states are "one plain line in muted text". This one is a heading (Archivo 16/600), a muted line and an outline "Upload files", centred in the listing pane, not the page. Record it as the file browser's empty-root state.

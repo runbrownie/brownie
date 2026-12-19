@@ -177,7 +177,7 @@ Every comparison of `"local"`/`"docker"` goes, with the old `runtime` field and 
 |---|---|---|---|---|
 | Connection | `this_machine`: `child_process`, the local Docker socket (`DOCKER_HOST` honoured), `net.connect` | same | `ssh2`: exec channels, dockerode over the SSH connection to the remote `docker.sock`, `forwardOut`, a reverse streamlocal tunnel | same |
 | Workload | the host user's home; cwd = the agent's drive folder | a container (§8) with home volume, own network, mount sidecar | same as this machine, Docker | a home folder `~/.brownie/homes/<ref>` of the SSH user; cwd = the drive folder |
-| Drive mount | `mindmount mount` child process at `~/brownie/<ref>` (fusermount3) | the sidecar (§7.5) | the sidecar | `mindmount mount` over an exec channel at `~/brownie/<ref>` |
+| Drive mount | `mindmount mount` child process at `~/.brownie/drive/<ref>` (fusermount3) | the sidecar (§7.5) | the sidecar | `mindmount mount` over an exec channel at `~/.brownie/drive/<ref>` |
 | Sandboxed | no | yes | yes | no |
 | Docker inside / Browser | no Docker inside / today's browser container (§11) | yes / yes | yes / yes | no / no (**Or**) |
 | Opt-in | `BROWNIE_ALLOW_HOST_RUNNERS` (today's `BROWNIE_ALLOW_LOCAL_RUNTIME`, renamed) | Docker present | — | the same opt-in, the same risk note (**Or**) |
@@ -300,7 +300,8 @@ The drive API's 72 MiB bodies stream through the pipe; nothing in the server par
 
 Everything is keyed on stable refs and ids, never names (**P**). Paths are drive paths. Each workload mounts the drive root, ACL-filtered, and `BROWNIE_DRIVE` names that path in the agent's env (**Or**: one env var):
 - **containers:** `/home/agent/brownie`, a link in the home to `/home/agent/.drive/fs` (§7.5);
-- **Host:** `~/brownie/<ref>`.
+- **Host:** `~/.brownie/drive/<ref>`, beside `~/.brownie/run`. It isn't `~/brownie`, because `git clone …/brownie` lands there by default (TL, D54).
+  - Before mounting, a dead FUSE mount at the mount point is lazily unmounted (`fusermount3 -uz`). A mount point that is neither a mount nor an empty folder fails the start with `MOUNT_FAILED`, and the log says why. Nothing is ever mounted over files.
 
 An agent's own folder is `$BROWNIE_DRIVE/agents/<ref>`. Every path the server shows an agent (instructions, upload lines, notes) is that agent's real path, computed from its runner (CPO clarification 11).
 
@@ -331,7 +332,7 @@ Links are relative inside the root mount, so they resolve, and nothing is copied
 
 ### 7.4 Host mounts (Or, CPO clarification 1)
 
-`mindmount mount ~/brownie/<ref> --server <drive address, §7.1> --token-file <file> --config <brownie tuning> --uid/--gid (own)`:
+`mindmount mount ~/.brownie/drive/<ref> --server <drive address, §7.1> --token-file <file> --config <brownie tuning> --uid/--gid (own)`:
 - **This machine:** a child of the server, recorded in the process journal.
 - **SSH Host:** on an exec channel, so it ends with the connection.
 
@@ -864,7 +865,7 @@ Stack 2 runs end to end against a stand-in remote on this host: a Sysbox contain
 - The `config_documents` API on `ConfigStore`.
 - The export format. Export and import get a minimal screen in PR 8 (CPO clarification 15): "Export" on the profile and kit pages downloads `<name>.brownie-profile.zip` / `<name>.brownie-kit.zip`; "Import" on the Profiles and Kits lists takes that zip and confirms with a toast ("Imported profile research"); a name clash is refused with "A profile named research already exists. Rename or delete it first." No merge and no overwrite in v1.
 - The repo's dev compose uses the fixed volume name `brownie-pgdata`, so tests on a shared host use their own stack, never that compose (TL).
-- Host mounts at `~/brownie/<ref>` sit where the old default `BROWNIE_HOME` (`~/brownie`) was. Pre-release, no migration; the self-hosting docs say to clear the old folder (TL).
+- Host mounts are at `~/.brownie/drive/<ref>`, away from the old default `BROWNIE_HOME` (`~/brownie`) and from a `brownie` checkout (D54). Pre-release, no migration; the self-hosting docs say the old `~/brownie` data folder can be deleted (TL).
 - The Codex skills path.
 - The check rows' copy (designer).
 - The relay image's base and size.
