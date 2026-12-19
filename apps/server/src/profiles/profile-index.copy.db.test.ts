@@ -232,7 +232,6 @@ harness: claude
 runner: this-machine-docker
 model: opus
 credential: team
-projects: [factory]
 may_spawn: [designer]
 skills: [tdd]
 `;
@@ -255,7 +254,7 @@ async function sourceAgent(handle: string, yaml = AGENT_YAML) {
   return a;
 }
 
-test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets the description, and never copies the agent's other files", async () => {
+test("fromAgent drops credential and may_spawn, keeps runtime, sets the description, and never copies the agent's other files", async () => {
   const a = await sourceAgent("saver");
   const { issues } = await idx.fromAgent(
     { name: "saved", description: "Saved from an agent.", agentRef: a.ref },
@@ -263,7 +262,7 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
   const text = await read("saved", "profile.yaml");
-  expect(text).not.toMatch(/^(credential|projects|may_spawn):/m);
+  expect(text).not.toMatch(/^(credential|may_spawn):/m);
   expect(text).toMatch(/^runner: this-machine-docker$/m);
   expect(text).toMatch(/^model: opus$/m);
   expect(text).toMatch(/^description: Saved from an agent\.$/m);
