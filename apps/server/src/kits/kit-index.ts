@@ -730,7 +730,8 @@ export class KitIndex {
 
     const done = await this.locks.run(b.name, async () => {
       if (await this.taken(b.name)) throw exists();
-      let placed = false;
+      // Only what this copy wrote is removed on a failure: the folder may hold other content by then.
+      const written: string[] = [];
       try {
         const refs = await this.refs();
         // Validated as the copy would be (the files of the source's tree), before anything is written.
@@ -743,8 +744,10 @@ export class KitIndex {
         });
         const errors = v.issues.filter((i) => i.severity === "error");
         if (errors.length) throw invalidConfig(dedupe(errors));
-        placed = srcFiles.length > 0;
-        for (const rel of srcFiles) await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+        for (const rel of srcFiles) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+          written.push(rel);
+        }
         try {
           const saved = await this.save(
             b.name,
@@ -759,7 +762,7 @@ export class KitIndex {
           throw e;
         }
       } catch (e) {
-        if (placed) await removeTree(this.drive, dir);
+        await removeWritten(this.drive, dir, written);
         throw e;
       }
     });

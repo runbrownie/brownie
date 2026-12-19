@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { OrgRefusedError } from "../agents/errors.ts";
+import { kitFolder } from "../drive/layout.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { agent, human, type KitHarness, makeKitHarness } from "./testing/kit-harness.ts";
 
@@ -278,4 +279,41 @@ test("a write that leaves an existing issue in place is not refused for it", asy
   await h.idx.scan();
   await h.idx.writeFile("pre", "mcp.json", '{"mcpServers":{"x":{"command":"y"}}}\n', null, agent);
   expect(await h.read("pre", "mcp.json")).toContain('"x"');
+});
+
+/** Makes the nth `drive.copy` call (1-based) fail, the others go through. */
+function failCopyAt(n: number, before: () => Promise<void> = async () => {}) {
+  const real = h.drive.copy.bind(h.drive);
+  let calls = 0;
+  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to) => {
+    if (++calls === n) {
+      await before();
+      throw new Error("copy failed");
+    }
+    await real(from, to);
+  });
+}
+
+test("a kit copy that fails halfway removes only the files it wrote and leaves what was already in the folder", async () => {
+  await h.bundle("src", "one");
+  await h.bundle("src", "two");
+  await h.write("src");
+  await h.idx.scan();
+  const dst = `${kitFolder("dst")}/skills/other/SKILL.md`;
+  // Someone else puts a file into the target folder after the name check, while the copy runs.
+  failCopyAt(2, () => h.drive.write(dst, Buffer.from("mine")).then(() => undefined));
+  await expect(h.idx.create({ name: "dst", from: "src" }, human)).rejects.toThrow("copy failed");
+  expect((await h.drive.read(dst))?.body.toString()).toBe("mine");
+  const left = (await h.drive.list(`${kitFolder("dst")}/skills`)).map((e) => e.name);
+  expect(left).toEqual(["other"]);
+});
+
+test("a kit copy that fails removes the folder it created", async () => {
+  await h.bundle("src2", "one");
+  await h.bundle("src2", "two");
+  await h.write("src2");
+  await h.idx.scan();
+  failCopyAt(2);
+  await expect(h.idx.create({ name: "dst2", from: "src2" }, human)).rejects.toThrow("copy failed");
+  expect(await h.drive.stat(kitFolder("dst2"))).toBeUndefined();
 });

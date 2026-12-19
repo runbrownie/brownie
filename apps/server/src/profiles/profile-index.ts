@@ -1188,12 +1188,17 @@ export class ProfileIndex {
     };
     const done = await this.locks.run(b.name, async () => {
       if (await this.taken(b.name)) throw exists();
+      // Only what this copy wrote is removed on a failure: the folder may hold other content by then.
+      const written: string[] = [];
       try {
-        for (const rel of files) await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+        for (const rel of files) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+          written.push(rel);
+        }
         if (!actsAsHuman(actor)) await this.refuseCopied(src.doc, texts, b.name, actor, ctx);
         return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        await removeTree(this.drive, dir);
+        await removeWritten(this.drive, dir, written);
         throw e;
       }
     });
@@ -1349,7 +1354,8 @@ export class ProfileIndex {
     const done = await this.locks.run(b.name, async () => {
       if (await this.taken(b.name)) throw exists();
       const ctx = await this.context("write");
-      let placed = false;
+      // Only what this save wrote is removed on a failure: the folder may hold other content by then.
+      const written: string[] = [];
       try {
         // Validated as the copy would be (the skills' files and the avatar), before anything is written.
         const v = await validateProfile(
@@ -1365,12 +1371,17 @@ export class ProfileIndex {
             : []),
         ]);
         if (issues.length) throw invalidConfig(issues);
-        placed = files.length > 0 || !!avatar;
-        for (const rel of files) await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
-        if (avatar) await this.drive.copy(avatarFile(b.agentRef), `${dir}/avatar.svg`);
+        for (const rel of files) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+          written.push(rel);
+        }
+        if (avatar) {
+          await this.drive.copy(avatarFile(b.agentRef), `${dir}/avatar.svg`);
+          written.push("avatar.svg");
+        }
         return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        if (placed) await removeTree(this.drive, dir);
+        await removeWritten(this.drive, dir, written);
         throw e;
       }
     });
