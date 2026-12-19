@@ -56,6 +56,7 @@ import {
   renderConfigNotice,
   SESSION_PROOF_NOTICES,
 } from "./notices.ts";
+import { type UnreadableLog, UnreadableRows } from "./unreadable-rows.ts";
 
 /**
  * Only an instant `inboxPage` minted (UTC ISO, microseconds kept) is accepted, so nothing malformed reaches Postgres;
@@ -158,7 +159,14 @@ export interface TurnClose {
 }
 
 export class EventStore {
-  constructor(private readonly db: Db) {}
+  private readonly unreadable: UnreadableRows;
+
+  constructor(
+    private readonly db: Db,
+    log?: UnreadableLog,
+  ) {
+    this.unreadable = new UnreadableRows(log);
+  }
 
   /** For a tool result shown to `viewer`: mentions for these handles and a renderer for stored text (spec §4.4). */
   facing(
@@ -1010,12 +1018,18 @@ export class EventStore {
         if (!messages.length) return [];
         rest.messages = messages;
       }
+      // A row that no longer parses (a removed value, as `fix: "projects"`) is left out and logged once.
+      const parsed = anyEventSchema.safeParse({ type: r.type, ...rest });
+      if (!parsed.success) {
+        this.unreadable.note("session_events", `${agentId}:${r.seq}`, parsed.error);
+        return [];
+      }
       return {
         seq: r.seq,
         agentRef,
         turnId: r.turnId,
         at: r.at.toISOString(),
-        event: anyEventSchema.parse({ type: r.type, ...rest }),
+        event: parsed.data,
         ...(truncated ? { truncated } : {}),
       };
     });

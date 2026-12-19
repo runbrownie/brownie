@@ -408,7 +408,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     : undefined;
   await ensureHostBwn?.();
 
-  const store = new EventStore(deps.db);
+  const store = new EventStore(deps.db, app.log);
   const bus = new EventBus();
   const orgActions = new OrgActions({
     db: deps.db,
@@ -1033,7 +1033,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("containers", containers);
   app.decorate("store", store);
   app.decorate("inbox", inbox);
-  app.decorate("chat", new ChatStore(deps.db));
+  app.decorate("chat", new ChatStore(deps.db, app.log));
   app.decorate("bus", bus);
   const presence = new Presence(() => Date.now());
   app.decorate("presence", presence);

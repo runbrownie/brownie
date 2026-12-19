@@ -1931,3 +1931,20 @@ describe("GET /api/agents/:ref/sessions: paging 51", () => {
     expect(new Set(all).size).toBe(51);
   });
 });
+
+test("an event that no longer parses is skipped and the page still answers", async () => {
+  const agent = await t.seedAgent({ handle: "legacy-events" });
+  const ref = await t.refOf("legacy-events");
+  const stored = [
+    { type: "error", source: "spawn", message: "old", fix: "projects" },
+    { type: "error", source: "spawn", message: "new", fix: "runner" },
+  ];
+  for (const [i, p] of stored.entries())
+    await t.sql`insert into session_events (agent_id, seq, type, payload)
+      values (${agent.id}, ${i + 1}, 'error', ${JSON.stringify(p)}::jsonb)`;
+  const res = await req("GET", `/api/agents/${ref}/events`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().events.map((e: { event: { message: string } }) => e.event.message)).toEqual([
+    "new",
+  ]);
+});
