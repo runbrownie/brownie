@@ -8,7 +8,7 @@ import type { Readable } from "node:stream";
 import type { FileEntry, FolderListing, OpenFile } from "@brownie/shared";
 import type { DriveClient, DriveEntry } from "../drive/client.ts";
 import { ApiError } from "../errors.ts";
-import { parseWalkedPath } from "../files/walked-path.ts";
+import { parseDrivePath } from "../files/drive-files.ts";
 import { fileHash } from "../profiles/profile-index.ts";
 import { type ImageMime, isSvg, sniffType } from "../uploads/sniff.ts";
 
@@ -71,7 +71,7 @@ export async function walkSkill(drive: DriveClient, dir: string): Promise<SkillW
  * segment's entry. "" is the skill folder itself.
  */
 async function resolveSkillPath(drive: DriveClient, dir: string, rel: string) {
-  const segments = parseWalkedPath(rel);
+  const segments = parseDrivePath(rel);
   if (segments.some(isGit)) throw notFound();
   let cur = dir;
   let st = await drive.stat(cur);
