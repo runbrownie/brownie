@@ -35,6 +35,7 @@ import {
   checkTree,
   EXPORT_MSG,
   type References,
+  readExportTree,
   referencesOf,
 } from "../config-docs/export.ts";
 import type { DriveClient } from "../drive/client.ts";
@@ -43,7 +44,6 @@ import {
   driveTree,
   plannedTree,
   planSkillFiles,
-  readTree,
   removeTree,
   removeWritten,
   type TreeView,
@@ -781,11 +781,9 @@ export class KitIndex {
     return Object.fromEntries([...docs].map(([f, d]) => [f, d.content]));
   }
 
-  /** A kit's own skills for an export: its `skills/` tree by path below the kit's folder. */
+  /** A kit's own skills for an export: its `skills/` tree by path below the kit's folder, held to the import's limits. */
   async exportTree(name: string): Promise<Map<string, Buffer>> {
-    this.folder(name);
-    const tree = await readTree(this.drive, this.folder(name));
-    return new Map([...tree].filter(([p]) => p.startsWith("skills/")));
+    return readExportTree("kit", this.drive, this.folder(name), (p) => p.startsWith("skills/"));
   }
 
   /**

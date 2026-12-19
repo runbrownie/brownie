@@ -58,6 +58,7 @@ import {
   checkTree,
   EXPORT_MSG,
   type References,
+  readExportTree,
   referencesOf,
 } from "../config-docs/export.ts";
 import type { DriveClient } from "../drive/client.ts";
@@ -66,7 +67,6 @@ import {
   driveTree,
   plannedTree,
   planSkillFiles,
-  readTree,
   removeTree,
   removeWritten,
   type TreeView,
@@ -1031,14 +1031,16 @@ export class ProfileIndex {
     return readAvatar(this.drive, `${this.folder(name)}/avatar.svg`);
   }
 
-  /** A profile's trees for an export: `files/`, `skills/` and `avatar.svg` by path below the profile's folder. */
+  /**
+   * A profile's trees for an export: `files/`, `skills/` and `avatar.svg` by path below the profile's folder. One an
+   * import would refuse is a 413 before it is read (`readExportTree`).
+   */
   async exportTree(name: string): Promise<Map<string, Buffer>> {
-    const folder = this.folder(name);
-    const tree = await readTree(this.drive, folder);
-    return new Map(
-      [...tree].filter(
-        ([p]) => p.startsWith("files/") || p.startsWith("skills/") || p === "avatar.svg",
-      ),
+    return readExportTree(
+      "profile",
+      this.drive,
+      this.folder(name),
+      (p) => p.startsWith("files/") || p.startsWith("skills/") || p === "avatar.svg",
     );
   }
 

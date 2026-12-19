@@ -1,7 +1,7 @@
 import { strFromU8, unzipSync } from "fflate";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { ConfigDocuments } from "../config-docs/documents.ts";
-import { exportBundle } from "../config-docs/export.ts";
+import { exportBundle, MAX_UNPACKED_BYTES } from "../config-docs/export.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { writeHostSkill } from "../test/library.ts";
 import { KIT_IMPORT_NEEDS } from "./kits.ts";
@@ -196,6 +196,38 @@ test("an import that meets a profile of that name made meanwhile removes only it
   expect((await h.drive.read("/profiles/racer/files/README.md"))?.body.toString()).toBe("# theirs");
   expect((await h.drive.read("/profiles/racer/files/theirs.txt"))?.body.toString()).toBe("theirs");
   expect(await h.drive.read("/profiles/racer/files/docs/notes.txt")).toBeUndefined();
+});
+
+test("a profile whose files an import would refuse is 413 on export, before any file is read", async () => {
+  expect(
+    (
+      await json("POST", "/api/profiles", {
+        name: "hoarder",
+        description: "Hoards.",
+        harness: "claude",
+      })
+    ).statusCode,
+  ).toBe(201);
+  await put("/profiles/hoarder/files/big.bin", "x");
+  // The listing reports the file one byte over the import's unpacked cap.
+  const list = h.drive.list.bind(h.drive);
+  const listed = vi
+    .spyOn(h.drive, "list")
+    .mockImplementation(async (p) =>
+      (await list(p)).map((e) =>
+        e.name === "big.bin" ? { ...e, size: MAX_UNPACKED_BYTES + 1 } : e,
+      ),
+    );
+  const read = vi.spyOn(h.drive, "read");
+  try {
+    const r = await json("GET", "/api/profiles/hoarder/export");
+    expect(r.statusCode).toBe(413);
+    expect(r.json().error.code).toBe("export_too_large");
+    expect(read.mock.calls.filter(([p]) => p.endsWith("big.bin"))).toEqual([]);
+  } finally {
+    listed.mockRestore();
+    read.mockRestore();
+  }
 });
 
 test("a profile export carries files/, its own skills and its avatar; a Library skill stays a reference", async () => {

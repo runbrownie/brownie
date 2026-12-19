@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { z } from "zod";
+import type { DriveClient } from "../drive/client.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { MAX_AVATAR_BYTES } from "../profiles/avatar.ts";
@@ -34,6 +35,8 @@ export const EXPORT_MSG = {
   unsafePath: (p: string) => `This export holds a path that isn't allowed: ${p}`,
   unknownEntry: (p: string) => `This export holds a file that doesn't belong: ${p}`,
   tooLarge: "This export is too large to import.",
+  tooLargeToExport: (kind: ExportKind) =>
+    `This ${kind} is too large to export: an import takes at most ${MAX_EXPORT_ZIP_BYTES / 1024 / 1024} MB zipped, ${MAX_UNPACKED_BYTES / 1024 / 1024} MB unzipped and ${MAX_ENTRIES.toLocaleString("en-US")} files.`,
   wrongKind: (got: ExportKind, want: ExportKind) =>
     `This is a ${got} export, not a ${want} export. Import it as a ${got}.`,
   exists: (kind: ExportKind, name: string) =>
@@ -107,27 +110,97 @@ export const bundledOf = (paths: Iterable<string>): string[] => [
   ),
 ];
 
+/** The import's limits an export is held to, so every export can be imported again. Tests pass smaller ones. */
+export type ExportLimits = {
+  zipBytes: number;
+  unpackedBytes: number;
+  manifestBytes: number;
+  entries: number;
+};
+export const EXPORT_LIMITS: ExportLimits = {
+  zipBytes: MAX_EXPORT_ZIP_BYTES,
+  unpackedBytes: MAX_UNPACKED_BYTES,
+  manifestBytes: MAX_MANIFEST_BYTES,
+  entries: MAX_ENTRIES,
+};
+
+const tooLargeToExport = (kind: ExportKind) =>
+  new ApiError(413, "export_too_large", EXPORT_MSG.tooLargeToExport(kind));
+
+/**
+ * An item's drive tree for an export, the files `keep` takes by path below `folder`. Their sizes are summed from the
+ * listing before any is read: a tree an import would refuse (too many files, too many bytes) is a 413
+ * `export_too_large`, and nothing of it is held in memory.
+ */
+export async function readExportTree(
+  kind: ExportKind,
+  drive: DriveClient,
+  folder: string,
+  keep: (rel: string) => boolean,
+  limits: ExportLimits = EXPORT_LIMITS,
+): Promise<Map<string, Buffer>> {
+  const found: string[] = [];
+  let bytes = 0;
+  const walk = async (dir: string, rel: string) => {
+    for (const e of await drive.list(dir)) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.kind === "dir") await walk(e.path, r);
+      else if (e.kind === "file" && keep(r)) {
+        found.push(r);
+        bytes += e.size ?? 0;
+        if (found.length + 1 > limits.entries || bytes > limits.unpackedBytes)
+          throw tooLargeToExport(kind);
+      }
+    }
+  };
+  await walk(folder, "");
+  const out = new Map<string, Buffer>();
+  for (const rel of found.sort()) {
+    const f = await drive.read(`${folder}/${rel}`);
+    if (f) out.set(rel, f.body);
+  }
+  return out;
+}
+
 /**
  * The zip of a profile's or a kit's documents and its drive tree (`files`, by path below the item's folder). Secrets
- * are named by their key, never by a value: the documents hold none.
+ * are named by their key, never by a value: the documents hold none. A zip an import would refuse (over the request's
+ * body limit, the unpacked cap or the manifest's) is a 413 `export_too_large`.
  */
 export function exportBundle(
   kind: ExportKind,
   name: string,
   docs: Record<string, string>,
   files: Map<string, Uint8Array> = new Map(),
+  limits: ExportLimits = EXPORT_LIMITS,
 ): Uint8Array {
-  const manifest = {
-    format: 1,
-    kind,
-    name,
-    documents: docs,
-    needs: referencesOf(kind, docs, bundledOf(files.keys())),
-  };
-  return zipSync({
-    [MANIFEST]: strToU8(JSON.stringify(manifest, null, 2)),
+  const manifest = strToU8(
+    JSON.stringify(
+      {
+        format: 1,
+        kind,
+        name,
+        documents: docs,
+        needs: referencesOf(kind, docs, bundledOf(files.keys())),
+      },
+      null,
+      2,
+    ),
+  );
+  let unpacked = manifest.length;
+  for (const body of files.values()) unpacked += body.length;
+  if (
+    manifest.length > limits.manifestBytes ||
+    unpacked > limits.unpackedBytes ||
+    files.size + 1 > limits.entries
+  )
+    throw tooLargeToExport(kind);
+  const zip = zipSync({
+    [MANIFEST]: manifest,
     ...Object.fromEntries([...files].map(([p, body]) => [`${FILES_PREFIX}${p}`, body])),
   });
+  if (zip.length > limits.zipBytes) throw tooLargeToExport(kind);
+  return zip;
 }
 
 /**

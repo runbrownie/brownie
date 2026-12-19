@@ -1,6 +1,12 @@
 import { strToU8, zipSync } from "fflate";
 import { expect, test } from "vitest";
-import { exportBundle, importBundle, MAX_UNPACKED_BYTES, missingMessage } from "./export.ts";
+import {
+  EXPORT_LIMITS,
+  exportBundle,
+  importBundle,
+  MAX_UNPACKED_BYTES,
+  missingMessage,
+} from "./export.ts";
 
 const manifest = (over: object) =>
   strToU8(JSON.stringify({ format: 1, kind: "profile", name: "writer", documents: {}, ...over }));
@@ -99,4 +105,36 @@ test("the missing-items message: single items as clarification 17 words it, seve
   expect(say({ kits: ["k"], skills: ["s", "t"], credentials: ["c"] })).toBe(
     `This profile needs the kit k, the Library skills s and t, and the credential c${tail}`,
   );
+});
+
+test("an export an import would refuse is refused as too large to export, by the import's own limits", () => {
+  const docs = { "profile.yaml": "description: D.\nharness: claude\n" };
+  const small = { zipBytes: 4096, unpackedBytes: 8192, manifestBytes: 2048, entries: 3 };
+  const refused = (files: [string, Uint8Array][], limits = small) => {
+    try {
+      exportBundle("profile", "p", docs, new Map(files), limits);
+      return undefined;
+    } catch (e) {
+      return e as { status: number; code: string; message: string };
+    }
+  };
+  // Within every limit, the export imports again.
+  const ok = exportBundle("profile", "p", docs, new Map([["files/a", new Uint8Array(10)]]), small);
+  expect(importBundle(ok).files.get("files/a")).toHaveLength(10);
+  // Too many bytes unzipped, too many files, and a zip over the import's body limit (random bytes don't compress).
+  expect(refused([["files/a", new Uint8Array(9000)]])).toMatchObject({
+    status: 413,
+    code: "export_too_large",
+  });
+  expect(
+    refused([
+      ["files/a", new Uint8Array(1)],
+      ["files/b", new Uint8Array(1)],
+      ["files/c", new Uint8Array(1)],
+    ])?.code,
+  ).toBe("export_too_large");
+  const noise = new Uint8Array(6000).map(() => Math.floor(Math.random() * 256));
+  expect(refused([["files/n", noise]])?.code).toBe("export_too_large");
+  // The defaults are the import's.
+  expect(EXPORT_LIMITS.unpackedBytes).toBe(MAX_UNPACKED_BYTES);
 });
