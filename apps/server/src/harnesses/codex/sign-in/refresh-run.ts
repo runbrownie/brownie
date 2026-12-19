@@ -1,10 +1,10 @@
 import { constants } from "node:fs";
-import { chmod, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdtemp, open, rm } from "node:fs/promises";
 import path from "node:path";
 import { type AgentRuntimeSpec, localTransport, RpcClient, type Transport } from "@brownie/harness";
 import { z } from "zod";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
+import { ensurePrivateDir, runtimeDir, writeSecretFile } from "../../../runtime-dir.ts";
 import { runThrowaway, THROWAWAY_HOME } from "../../throwaway.ts";
 import { isAccountId } from "./accounts.ts";
 
@@ -196,7 +196,7 @@ export function containerRefreshRunner(o: {
 
 /**
  * Codex as the host binary (runners spec §12.3), when Docker isn't ready: in a private `CODEX_HOME` made 0700 under
- * `os.tmpdir()/brownie-<uid>/`, deleted after the call whatever happens.
+ * the server's checked runtime folder (`runtimeDir`), deleted after the call whatever happens.
  */
 export function hostRefreshRunner(o: {
   bin: string;
@@ -207,14 +207,13 @@ export function hostRefreshRunner(o: {
   const spawn = (args: string[], s: { cwd: string; env: Record<string, string> }) =>
     localTransport({ bin: o.bin, cwd: s.cwd, env: s.env } as AgentRuntimeSpec, args);
   return async (auth) => {
-    const root = o.tmpRoot ?? path.join(tmpdir(), `brownie-${process.getuid?.() ?? "u"}`);
-    await mkdir(root, { recursive: true, mode: 0o700 });
+    const root = o.tmpRoot ? await ensurePrivateDir(o.tmpRoot) : await runtimeDir();
     const home = await mkdtemp(path.join(root, "codex-refresh-"));
     let transport: Transport | undefined;
     try {
       await chmod(home, 0o700);
-      await writeFile(path.join(home, "auth.json"), auth, { mode: 0o600 });
-      await writeFile(path.join(home, "config.toml"), CONFIG_TOML, { mode: 0o600 });
+      await writeSecretFile(path.join(home, "auth.json"), auth);
+      await writeSecretFile(path.join(home, "config.toml"), CONFIG_TOML);
       transport = (o.transport ?? spawn)(ARGS, {
         cwd: home,
         env: { PATH: process.env.PATH ?? "", HOME: home, CODEX_HOME: home },

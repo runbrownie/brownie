@@ -5,7 +5,6 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { type Db, type SkillSourceRow, schema } from "@brownie/db";
 import {
@@ -27,6 +26,7 @@ import type { DriveClient } from "../drive/client.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { resolveHostFolder } from "../host-path.ts";
 import type { Viewer } from "../principals/viewer.ts";
+import { ensurePrivateDir, runtimeDir, runtimeRootPath } from "../runtime-dir.ts";
 import {
   CHECKOUT_CAP_BYTES,
   checkErrorText,
@@ -76,6 +76,8 @@ export const SOURCE_MSG = {
 } as const;
 
 const CHECK_CONCURRENCY = 4;
+/** The staging folder's name in the server's runtime folder. */
+const LIBRARY_RUN = "library";
 const FILE_WALK_CAP = 2000;
 const BAD_NAME = "Name has characters skills can't use.";
 
@@ -169,7 +171,7 @@ export interface SourcesDeps {
   ): Promise<{ kits: string[]; profiles: string[]; agents: string[]; chiefsOfStaff: string[] }>;
   /** The drive: an added GitHub skill is written to `/library/<source id>/<skill>` (spec §7.4). */
   drive: DriveClient;
-  /** Where previews and fetches are staged, deleted after use; defaults to `<os.tmpdir()>/brownie-<uid>/library`. */
+  /** Where previews and fetches are staged, deleted after use; defaults to `<runtime root>/library` (`runtimeDir`). */
   tmpRoot?: string;
   hostClaudeDir: string;
   /** For `resolveHostFolder`; defaults to `os.homedir()`. */
@@ -328,17 +330,17 @@ export class SourcesService {
 
   // Paths ---------------------------------------------------------------------------------
 
-  /** Staged checkouts (0700, under the temp folder): a fetch is written to the drive and the folder deleted. */
+  /** Staged checkouts (0700, in the server's runtime folder): a fetch is written to the drive and the folder deleted. */
   get previewRoot(): string {
-    return path.join(
-      this.d.tmpRoot ?? path.join(os.tmpdir(), `brownie-${process.getuid?.() ?? 0}`, "library"),
-      "preview",
-    );
+    return path.join(this.d.tmpRoot ?? path.join(runtimeRootPath(), LIBRARY_RUN), "preview");
   }
 
+  /** The staging folder for `name`, every folder above it checked first (a link or another user's fails closed). */
   private async stage(name: string): Promise<string> {
-    await mkdir(this.previewRoot, { recursive: true, mode: 0o700 });
-    return path.join(this.previewRoot, name);
+    const root = this.d.tmpRoot
+      ? await ensurePrivateDir(this.d.tmpRoot)
+      : await runtimeDir(LIBRARY_RUN);
+    return path.join(await ensurePrivateDir(path.join(root, "preview")), name);
   }
 
   private fetchOpts(label: string, signal?: AbortSignal): GitFetchOptions {

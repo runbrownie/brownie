@@ -5,6 +5,7 @@ import { type HarnessId, teamZoneDefault, zoneSchema } from "@brownie/shared";
 import { z } from "zod";
 import { DEFAULT_CLIENT_ORIGIN } from "./auth/origins.ts";
 import { expandHome } from "./host-path.ts";
+import { runtimeRootPath } from "./runtime-dir.ts";
 import { BROWNIE_IMAGE_TAG } from "./version.ts";
 
 export const PLACEHOLDER_SECRET = "change-me-to-a-random-string-of-32-chars-or-more";
@@ -45,7 +46,7 @@ export interface Config {
   driveUrl: string;
   /**
    * `BROWNIE_DRIVE_SOCKET`: the unix socket the server pipes to the drive for Docker runners' relay (default
-   * `$XDG_RUNTIME_DIR/brownie/drive.sock`, else `/tmp/brownie-<uid>/drive.sock`).
+   * `$XDG_RUNTIME_DIR/brownie/drive.sock` when that folder is usable, else `<os.tmpdir()>/brownie-<uid>/drive.sock`).
    */
   driveSocket: string;
   /** `BROWNIE_MINDMOUNT_BIN`: the `mindmount` binary a Host runner's drive mount starts. */
@@ -177,10 +178,9 @@ export function hostSkillsDirOf(c: Pick<Config, "hostClaudeDir">): string {
   return path.join(c.hostClaudeDir, "skills");
 }
 
-/** The drive socket's default: next to the other run files, `$XDG_RUNTIME_DIR/brownie`, else `/tmp/brownie-<uid>`. */
+/** The drive socket's default: next to the other run files, in the server's runtime folder (`runtimeRootPath`). */
 function defaultDriveSocket(env: NodeJS.ProcessEnv): string {
-  if (env.XDG_RUNTIME_DIR) return path.join(env.XDG_RUNTIME_DIR, "brownie", "drive.sock");
-  return path.join("/tmp", `brownie-${process.getuid?.() ?? "user"}`, "drive.sock");
+  return path.join(runtimeRootPath(env), "drive.sock");
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {

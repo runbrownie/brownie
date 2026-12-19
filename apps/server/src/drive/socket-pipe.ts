@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { ensurePrivateDir } from "../runtime-dir.ts";
 
 export interface DriveSocket {
   readonly path: string;
@@ -20,7 +21,9 @@ export async function startDriveSocket(o: {
   const url = new URL(o.driveUrl);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
-  fs.mkdirSync(path.dirname(o.socketPath), { recursive: true, mode: 0o700 });
+  // The socket's folder is ours and private: in a shared temp folder another user could otherwise own it and swap the
+  // socket for one of theirs.
+  await ensurePrivateDir(path.dirname(o.socketPath));
   // A socket file left by a crashed server would make the listen fail with EADDRINUSE.
   try {
     if (fs.lstatSync(o.socketPath).isSocket()) fs.rmSync(o.socketPath);

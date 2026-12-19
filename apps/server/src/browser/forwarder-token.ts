@@ -1,14 +1,26 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { ensurePrivateDir, writeSecretFile } from "../runtime-dir.ts";
 
 /** The forwarder token's file in `browser-run/`, mounted at `/run/browser/token` (spec §6.3). */
 const TOKEN_FILE = "token";
 
-/** Makes `browser-run/` (0700) when missing and tightens it when it isn't. */
+/**
+ * Makes an agent's run folder and its parent (0700) when missing and tightens them when they aren't; a link or a
+ * folder of another user fails closed (`ensurePrivateDir`).
+ */
 export async function ensureRunDir(runDir: string): Promise<void> {
-  await mkdir(runDir, { recursive: true, mode: 0o700 });
-  await chmod(runDir, 0o700);
+  await ensurePrivateDir(path.dirname(runDir));
+  await ensurePrivateDir(runDir);
+}
+
+/** Replaces `file` with `text` (0600) by a rename: the temp file is new, never a link or a leftover's. */
+export async function replaceSecretFile(file: string, text: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await rm(tmp, { force: true });
+  await writeSecretFile(tmp, text);
+  await rename(tmp, file);
 }
 
 /**
@@ -18,11 +30,7 @@ export async function ensureRunDir(runDir: string): Promise<void> {
 export async function writeForwarderToken(runDir: string): Promise<string> {
   await ensureRunDir(runDir);
   const token = randomBytes(32).toString("base64url");
-  const file = path.join(runDir, TOKEN_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, token, { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, file);
+  await replaceSecretFile(path.join(runDir, TOKEN_FILE), token);
   return token;
 }
 

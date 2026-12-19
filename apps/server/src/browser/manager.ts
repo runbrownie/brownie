@@ -11,6 +11,7 @@ import {
   LABEL_WORKLOAD_OF,
 } from "../runners/isolation/docker/container-spec.ts";
 import type { ContainerInfo, DockerClient } from "../runtime/docker/client.ts";
+import { ensurePrivateDir, runtimeDir } from "../runtime-dir.ts";
 import type { SessionClock } from "../viewports/sessions.ts";
 import { withTimeout } from "../with-timeout.ts";
 import { fetchJsonVersion } from "./cdp-client.ts";
@@ -22,7 +23,7 @@ import {
   renderProxyConf,
   writeProxyConf,
 } from "./proxy-conf.ts";
-import { browserRunDir, browserRunRoot, removeRunDir } from "./run-dir.ts";
+import { BROWSER_RUN, browserRunDir, browserRunRoot, removeRunDir } from "./run-dir.ts";
 import {
   BROWSER_NETWORK,
   BROWSER_PORT,
@@ -586,6 +587,9 @@ export class BrowserManager {
     await this.docker("network", docker.ensureNetwork(BROWSER_NETWORK, { iccOff: true }));
 
     const { storage } = agent;
+    // The run state's root is checked before anything is written there (a link or another user's folder fails).
+    if (this.d.runRoot) await ensurePrivateDir(this.d.runRoot);
+    else await runtimeDir(BROWSER_RUN);
     const runDir = this.runDirOf(agent.ref);
     const downloadsDir = downloadsDirOf(storage.files);
     // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).

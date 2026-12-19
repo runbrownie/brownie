@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -475,6 +476,20 @@ describe("sleep, reevaluate, remove", () => {
     expect(containerOf()?.opts.User).toBe("1000:1000");
     // Nothing of the browser's storage is a folder on the server's disk.
     expect(existsSync(path.join(workdir, "downloads"))).toBe(false);
+  });
+
+  test("a run-state root that is a link fails the start, and no token is written through it", async () => {
+    const target = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-other-")));
+    const link = path.join(workdir, "run-link");
+    symlinkSync(target, link);
+    const m = manager({ runRoot: link });
+
+    const err = await m.ensureAwake(AGENT, "agent").catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BrowserStartError);
+    expect(readdirSync(target)).toEqual([]);
+    expect(docker.containers.size).toBe(0);
+    await rm(target, { recursive: true, force: true });
   });
 
   test("a removed agent's browser profile volume is deleted, after its container", async () => {

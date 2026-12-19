@@ -1,3 +1,4 @@
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -71,10 +72,20 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...ok, BROWNIE_DRIVE_URL: "ftp://x" })).toThrow(/BROWNIE_DRIVE_URL/);
   });
   test("BROWNIE_DRIVE_SOCKET defaults next to the run files and can be set", () => {
-    expect(loadConfig({ ...ok, XDG_RUNTIME_DIR: "/run/user/7" }).driveSocket).toBe(
-      "/run/user/7/brownie/drive.sock",
+    const xdg = mkdtempSync(path.join(os.tmpdir(), "bwn-xdg-"));
+    const fallback = path.join(
+      os.tmpdir(),
+      `brownie-${process.getuid?.() ?? "user"}`,
+      "drive.sock",
     );
-    expect(loadConfig(ok).driveSocket).toMatch(/^\/tmp\/brownie-[^/]+\/drive\.sock$/);
+    expect(loadConfig({ ...ok, XDG_RUNTIME_DIR: xdg }).driveSocket).toBe(
+      path.join(xdg, "brownie", "drive.sock"),
+    );
+    // An XDG_RUNTIME_DIR that isn't a private folder of ours is passed over for the temp folder.
+    expect(loadConfig({ ...ok, XDG_RUNTIME_DIR: path.join(xdg, "missing") }).driveSocket).toBe(
+      fallback,
+    );
+    expect(loadConfig(ok).driveSocket).toBe(fallback);
     expect(loadConfig({ ...ok, BROWNIE_DRIVE_SOCKET: "/srv/d.sock" }).driveSocket).toBe(
       "/srv/d.sock",
     );
