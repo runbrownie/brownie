@@ -704,6 +704,7 @@ They run on add, on demand (Check again), on reconnect, and the server-address a
 5. The file browser gains Team files as a root, plus Upload, New folder and Delete (with Undo), which don't exist today.
 6. The empty-root state of the file browser: a heading, a muted line and an outline button, centred in the listing pane.
 7. The host-key re-pin uses the Risk acknowledgement pattern, not a dialog.
+8. File browser order: folders, then dot folders, then files, in every root (CPO clarification 30).
 
 ## 15. Must-pass checks (Or: before feature code)
 
