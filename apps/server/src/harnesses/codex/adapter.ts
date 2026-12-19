@@ -6,6 +6,7 @@ import {
 } from "@brownie/harness";
 import { CODEX } from "@brownie/shared";
 import { codexHomeOf } from "../../drive/layout.ts";
+import { CODEX_LOGOUT_NOTE } from "../../workspace/instructions.ts";
 import type { HarnessAdapter } from "../types.ts";
 import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
@@ -17,6 +18,7 @@ import { codexContextFile, prepareCodexWorkspace } from "./workspace.ts";
 export const codexInstructionNotes: readonly string[] = [
   "- Some commands are blocked by policy; if you need one, ask your manager.",
   "- No one can answer here. Use send_message to ask your manager, or decide yourself.",
+  CODEX_LOGOUT_NOTE,
 ];
 
 const SPEND_LIMITS = new Set([

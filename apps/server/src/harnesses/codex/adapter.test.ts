@@ -138,3 +138,11 @@ describe("codex credential hooks (spec §8)", () => {
     );
   });
 });
+
+describe("Codex instruction notes", () => {
+  it("tell the agent never to run codex logout", () => {
+    expect(codexInstructionNotes).toContain(
+      "- Never run `codex logout`: it signs out every agent on the account.",
+    );
+  });
+});
