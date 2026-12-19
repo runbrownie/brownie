@@ -244,14 +244,16 @@ A runner change is a restart at the next safe moment, like any config change (**
 3. Removes the old workload (`isolation.remove`). An owned home is deleted. This machine's Host home is the host user's own (`capabilities.home: "user"`), so nothing there is deleted (designer A2).
 4. **Rotates the agent's tokens** (the drive token and the agent listener token), so an old workload that comes back can neither write to the drive nor call the server (**P**, 3). rc.1 can't revoke a token, so drive rotation works by subject: a drive token's `sub` is `<principal id>.g<drive generation>`, the move bumps the agent's `drive_generation` and rewrites its ACL entries under the new subject, and the old token stops matching any entry within ~1 s (TL; proxy, 4). This stands in for revocation, which rc.1 lacks (§18). The listener token is revoked on the move too.
 5. Starts on the new runner, which resumes the session from the drive.
-6. **Moves its live spawned agents too**, each as its own move in the same operation, because a spawned agent runs on its spawner's runner (TL). A spawned agent left on another runner is refused at start (PR3's guard).
+6. **Moves its live spawned agents too**, each as its own move in the same operation, because a spawned agent runs on its spawner's runner (TL). A running spawned agent is stopped, not waited for (CPO clarification 29). A spawned agent left on another runner is refused at start (PR3's guard).
+
+**A move waits for the workspace's other sessions** (CPO clarification 29). A move runs with no process running, so while another session of the workspace is live the move is pending, not an error. The agent shows "Moves to <runner> once its other sessions stop.", with the target runner's name (e.g. "Moves to gpu-box once its other sessions stop."), as a neutral notice. If PR4 has only the errored state for it, it uses this copy there, and PR8 makes it neutral.
 
 **Moving away from an unreachable runner is allowed** (**P**, 4; designer A3). A move is an explicit human action, not failover. Steps 1 and 3 are skipped, step 2 runs (the drive is reachable), and the old workload is removed by the reconcile when that runner reconnects (§6.5). Writes still queued in the old sidecar's memory are lost; that's at most the last seconds of a transcript.
 
 **The confirm** (**Or**; wording CPO clarification 11). It is shown on Save, not when the runner is chosen. While the page has an unsaved runner change, the save bar reads "Moves @dev to gpu-box when idle.":
 - title "Move @dev to gpu-box?";
 - body "Files in its home on <old runner> are deleted. Push code first.", where <old runner> is the runner it leaves;
-- the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Their homes are deleted too." (CPO clarification 21);
+- the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Running ones are stopped, and their homes are deleted too.", with the real count (CPO clarifications 21 and 29);
 - button "Move @dev".
 - **Old runner unreachable:** add "<old runner> is unreachable; its home is deleted when it's back.".
 - **Old runner's home is `"user"`** (This machine (Host)): no confirm.
