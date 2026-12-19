@@ -1103,7 +1103,8 @@ export class ProfileIndex {
       const written: string[] = [];
       try {
         await writeNewTree(this.drive, this.folder(name), files, written);
-        return { issues: (await this.saveNew(name, texts, ctx)).row.issues };
+        // `config_stale` (the documents changed under the import) passes through as the stale-config error.
+        return { issues: (await this.saveNewRaw(name, texts, ctx)).row.issues };
       } catch (e) {
         await removeWritten(this.drive, this.folder(name), written);
         if (e instanceof FieldError && e.code === "folder_exists") throw importExists(name);

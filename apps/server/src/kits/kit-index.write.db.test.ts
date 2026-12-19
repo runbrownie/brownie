@@ -343,3 +343,19 @@ test("a kit copy onto a file that is already there fails as the name taken and n
   });
   expect((await h.drive.read(dst))?.body.toString()).toBe("mine");
 });
+
+test("an import that hits config_stale says so, and leaves no files", async () => {
+  vi.spyOn(h.idx as unknown as { save: () => Promise<never> }, "save").mockRejectedValue(
+    new ApiError(409, "config_stale", "stale"),
+  );
+  const skill = Buffer.from("---\nname: one\ndescription: x\n---\n");
+  await expect(
+    h.idx.importDocuments(
+      "imp-stale",
+      { "kit.yaml": "description: Imported.\n" },
+      human,
+      new Map([["skills/one/SKILL.md", skill]]),
+    ),
+  ).rejects.toMatchObject({ status: 409, code: "config_stale" });
+  expect(await h.drive.stat(`${kitFolder("imp-stale")}/skills/one/SKILL.md`)).toBeUndefined();
+});
