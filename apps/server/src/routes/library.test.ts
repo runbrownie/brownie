@@ -562,13 +562,7 @@ test("a failed background GitHub add removes the row and the frame names the rep
   const p = await call("POST", "/api/library/sources/preview", { kind: "github", repo: "acme/y" });
   const previewId = p.json().previewId as string;
   // A swept preview makes the add re-fetch in the background; the repo is gone by then.
-  await rm(
-    path.join(tmpdir(), `brownie-${process.getuid?.() ?? 0}`, "library", "preview", previewId),
-    {
-      recursive: true,
-      force: true,
-    },
-  );
+  await rm(path.join(h.app.skillSources.previewRoot, previewId), { recursive: true, force: true });
   await rm(repo, { recursive: true, force: true });
   const added = await call("POST", "/api/library/sources", {
     kind: "github",

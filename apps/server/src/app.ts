@@ -154,6 +154,7 @@ import { bootRunners } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
+import { runtimeRootPath } from "./runtime-dir.ts";
 import { ScheduleService } from "./scheduling/schedule-service.ts";
 import { ScheduleStore } from "./scheduling/schedule-store.ts";
 import { Scheduler } from "./scheduling/scheduler.ts";
@@ -162,7 +163,7 @@ import { createGitCredentialFetch } from "./secrets/git-credentials.ts";
 import { SecretService, secretValue } from "./secrets/secret-service.ts";
 import { SessionService } from "./sessions/session-service.ts";
 import { moveToEndedSession } from "./sessions/start-over.ts";
-import { TeamSettings } from "./settings/team-settings.ts";
+import { sid6, TeamSettings } from "./settings/team-settings.ts";
 import { maySpawn } from "./spawning/may-spawn.ts";
 import { Reaper } from "./spawning/reaper.ts";
 import { SpawnService } from "./spawning/spawn-service.ts";
@@ -1195,6 +1196,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     usedByAny: (names, viewer) => library.usedByAny(names, viewer),
     usersForRefusal: (names, viewer) => library.usersForRefusal(names, viewer),
     drive,
+    // One staging folder per server, so another server of this user (or a test app) never sweeps this one's previews.
+    tmpRoot: path.join(runtimeRootPath(), `library-${sid6(await settings.serverId())}`),
     hostClaudeDir: config.hostClaudeDir,
     forbidden: {
       home: os.homedir(),
