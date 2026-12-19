@@ -1,5 +1,13 @@
 import { expect, test } from "vitest";
-import { containerSpec, mapThrough, specHash, workloadNames } from "./container-spec.ts";
+import type { ContainerCreateOptions } from "../../../runtime/docker/client.ts";
+import {
+  FakeDockerClient,
+  TEST_SERVER_ID,
+  testImageLabels,
+  testServerId,
+} from "../../../runtime/docker/testing/fake-docker.ts";
+import { ContainerManager } from "./agent-container.ts";
+import { containerSpec, hashOf, mapThrough, specHash, workloadNames } from "./container-spec.ts";
 
 const names = workloadNames({ sid6: "abc123", ref: "p3dh8vcn" });
 const base = { imageId: "sha256:img1", names, drive: true };
@@ -25,7 +33,7 @@ test("a workload's names carry the server's sid6, and a test prefix replaces bro
   });
 });
 
-test("off: the agent from the first process, tini and sleep, the home and downloads volumes, the share folder rslave", () => {
+test("off: the agent from the first process, tini and sleep, the home and downloads volumes, the share folder rslave, the hardening", () => {
   const spec = containerSpec({ ...base, dockerInside: "off" });
   expect(spec).toEqual({
     Image: "sha256:img1",
@@ -43,9 +51,13 @@ test("off: the agent from the first process, tini and sleep, the home and downlo
         },
       ],
       Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
-      Tmpfs: { "/run/brownie": "" },
-      ExtraHosts: ["host.docker.internal:host-gateway"],
+      Tmpfs: {
+        "/tmp": "rw,nosuid,nodev,exec,size=1g",
+        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m",
+      },
+      CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
+      ReadonlyRootfs: true,
     },
   });
   // No bind of anything on the server's machine but the share folder: no data folder, no tools, no CLI bundle.
@@ -116,4 +128,100 @@ test("the agent's id maps through a user namespace's map, and the identity map k
   expect(mapThrough("         0          0 4294967295\n", 1000)).toBe(1000);
   expect(mapThrough("0 100000 500\n500 200000 1000\n", 1000)).toBe(200500);
   expect(() => mapThrough("0 165536 999\n", 1000)).toThrow(/isn't mapped/);
+});
+
+// ---------- PR6 Task 1: the hardened container spec (spec §8.2, §8.3) ----------
+
+const tmpfsOptions = (spec: ReturnType<typeof containerSpec>, target: string) =>
+  (spec.HostConfig?.Tmpfs?.[target] ?? "").split(",");
+
+test("a plain agent runs as 1000 with no capabilities, no new privileges and a read-only root", () => {
+  for (const dockerInside of ["off", "unavailable:no_sysbox", "unavailable:unknown"] as const) {
+    const spec = containerSpec({ ...base, dockerInside });
+    expect(spec.User).toBe("1000:1000");
+    expect(spec.Entrypoint).toEqual(["/usr/bin/tini", "--", "/usr/bin/sleep", "infinity"]);
+    expect(spec.HostConfig?.CapDrop).toEqual(["ALL"]);
+    expect(spec.HostConfig?.CapAdd).toBeUndefined();
+    expect(spec.HostConfig?.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(spec.HostConfig?.ReadonlyRootfs).toBe(true);
+    expect(spec.HostConfig?.Privileged).toBeUndefined();
+    // The agent reaches Brownie on its own network (spec §9.1), never through the host's gateway.
+    expect(spec.HostConfig?.ExtraHosts).toBeUndefined();
+    expect(JSON.stringify(spec)).not.toContain("host.docker.internal");
+    // /run/brownie holds nothing to run.
+    expect(tmpfsOptions(spec, "/run/brownie")).toEqual(
+      expect.arrayContaining(["rw", "nosuid", "nodev", "noexec"]),
+    );
+  }
+});
+
+test("/tmp allows exec and is nosuid, nodev", () => {
+  for (const dockerInside of ["off", "on"] as const) {
+    const opts = tmpfsOptions(containerSpec({ ...base, dockerInside }), "/tmp");
+    expect(opts).toEqual(expect.arrayContaining(["rw", "nosuid", "nodev", "exec"]));
+    expect(opts).not.toContain("noexec");
+    expect(opts.some((o) => o.startsWith("size="))).toBe(true);
+  }
+});
+
+test("Docker inside keeps no-new-privileges and has a writable root", () => {
+  const spec = containerSpec({ ...base, dockerInside: "on" });
+  expect(spec.HostConfig?.Runtime).toBe("sysbox-runc");
+  expect(spec.HostConfig?.SecurityOpt).toEqual(["no-new-privileges:true"]);
+  // Read-only, Sysbox mounts the cgroup tree read-only and inner containers can't start (check 6).
+  expect(spec.HostConfig?.ReadonlyRootfs).toBe(false);
+  // dockerd needs its (namespaced) capabilities; the root entrypoint drops to the agent with setpriv.
+  expect(spec.HostConfig?.CapDrop).toBeUndefined();
+  expect(spec.User).toBe("0:0");
+  expect(spec.HostConfig?.Mounts?.map((m) => m.Target)).toContain("/var/lib/docker");
+  expect(spec.HostConfig?.ExtraHosts).toBeUndefined();
+  expect(spec.HostConfig?.Privileged).toBeUndefined();
+});
+
+test("a spec change changes the hash and recreates the container", async () => {
+  const docker = new FakeDockerClient();
+  docker.images.set("brownie-base:dev", { id: "sha256:img1", labels: {} });
+  const mgr = new ContainerManager({
+    docker,
+    log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    imageLabels: testImageLabels,
+    serverId: testServerId,
+  });
+  const agentId = "0123456789abcdef-agent";
+  // A container made before the hardening: same inputs, the earlier options.
+  const before = containerSpec(base);
+  const { CapDrop: _c, ReadonlyRootfs: _r, ...earlierHost } = before.HostConfig ?? {};
+  const earlier = {
+    ...before,
+    HostConfig: {
+      ...earlierHost,
+      Tmpfs: { "/run/brownie": "" },
+      ExtraHosts: ["host.docker.internal:host-gateway"],
+    },
+  };
+  expect(hashOf(earlier)).not.toBe(specHash(base));
+  const old = await docker.create({
+    name: names.container,
+    ...earlier,
+    Labels: {
+      "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.agent-id": agentId,
+      "io.brownie.spec-hash": hashOf(earlier),
+      "io.brownie.image-id": "sha256:img1",
+    },
+  });
+  docker.calls = [];
+  const r = await mgr.ensure({
+    agentId,
+    ref: "p3dh8vcn",
+    image: "brownie-base:dev",
+    names,
+    drive: true,
+  });
+  expect(r.action).toBe("recreated");
+  expect(docker.calls.find((c) => c.op === "remove")?.args[0]).toBe(old);
+  const create = docker.calls.find((c) => c.op === "create")?.args[0] as ContainerCreateOptions;
+  expect(create.HostConfig?.CapDrop).toEqual(["ALL"]);
+  expect(create.HostConfig?.ReadonlyRootfs).toBe(true);
+  expect(create.Labels?.["io.brownie.spec-hash"]).toBe(specHash(base));
 });

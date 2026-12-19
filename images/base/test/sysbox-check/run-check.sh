@@ -44,15 +44,13 @@ start_agent() { # start_agent NAME
     --runtime=sysbox-runc \
     --security-opt no-new-privileges:true \
     --tmpfs /run/brownie \
-    --add-host host.docker.internal:host-gateway \
     --user 0:0 -e BROWNIE_DOCKER_INSIDE=1 \
     --mount "type=volume,src=sbxchk-home-$n,dst=/home/agent" \
     --mount "type=volume,src=sbxchk-docker-$n,dst=/var/lib/docker" \
     --label io.brownie.check=sbxchk \
     --entrypoint /usr/bin/tini \
     "$IMG" -- /usr/local/bin/brownie-entrypoint /usr/bin/sleep infinity >/dev/null || return 1 # by path: step 9a puts a sleep on PATH
-  # The entrypoint marks /run/brownie/ready even when dockerd failed, so a failure marker
-  # ends the wait at once instead of waiting for the info probe to time out.
+  # A failure marker ends the wait at once instead of waiting for the info probe to time out.
   for _ in $(seq 1 120); do
     if docker exec "sbxchk-$n" /usr/bin/test -e /run/brownie/docker-failed 2>/dev/null; then
       echo "dockerd failed in sbxchk-$n:"
@@ -60,8 +58,7 @@ start_agent() { # start_agent NAME
       docker exec "sbxchk-$n" /usr/bin/cat /var/log/dockerd.log 2>/dev/null | tr -d '\000' || true
       return 1
     fi
-    docker exec "sbxchk-$n" /usr/bin/test -f /run/brownie/ready 2>/dev/null &&
-      docker exec -u 0 "sbxchk-$n" "${DROP[@]}" /bin/mkdir -p "$WS" &&
+    docker exec -u 0 "sbxchk-$n" "${DROP[@]}" /bin/mkdir -p "$WS" &&
       docker exec -u 0 "sbxchk-$n" "${DROP[@]}" docker info >/dev/null 2>&1 && return 0
     sleep 0.5
   done

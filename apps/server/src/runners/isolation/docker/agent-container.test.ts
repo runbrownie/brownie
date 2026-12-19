@@ -78,9 +78,13 @@ test("pinned create options (changed? check the hardening, then update the pin)"
         },
       ],
       Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
-      Tmpfs: { "/run/brownie": "" },
-      ExtraHosts: ["host.docker.internal:host-gateway"],
+      Tmpfs: {
+        "/tmp": "rw,nosuid,nodev,exec,size=1g",
+        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m",
+      },
+      CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
+      ReadonlyRootfs: true,
     },
   });
   // Extra properties (an agent id, a handle, an image ref) never reach the hash.
@@ -189,6 +193,28 @@ test("the Docker inside probe is a root exec with an absolute binary and a syste
     user: "root",
     env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
   });
+});
+
+test("an on start waits, as the agent, for its daemon to answer or the failed marker; no ready marker", async () => {
+  await mgr.ensure({
+    agentId: AGENT,
+    ref: "p3dh8vcn",
+    image: IMAGE,
+    names,
+    drive: true,
+    dockerInside: "on",
+  });
+  const wait = docker.calls.find((c) => c.op === "execRun")?.args[1] as {
+    cmd: string[];
+    user: string;
+    env: string[];
+  };
+  expect(wait.user).toBe("1000:1000");
+  expect(wait.env).toEqual(["PATH=/usr/sbin:/usr/bin:/sbin:/bin"]);
+  expect(wait.cmd.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+  expect(wait.cmd[2]).toContain(`/usr/bin/test -e ${DOCKER_FAILED_MARKER} ||`);
+  expect(wait.cmd[2]).toContain("/usr/bin/docker -H unix:///var/run/docker.sock version");
+  expect(JSON.stringify(docker.calls)).not.toContain("/run/brownie/ready");
 });
 
 test("re-creates on hash change, starts on match", async () => {

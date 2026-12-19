@@ -1,7 +1,7 @@
 import os from "node:os";
 import Docker from "dockerode";
 import { expect, test } from "vitest";
-import { EXTRA_HOSTS, SECURITY_OPT } from "../runners/isolation/docker/container-spec.ts";
+import { SECURITY_OPT } from "../runners/isolation/docker/container-spec.ts";
 import { dockerodeClient } from "../runtime/docker/client.ts";
 import { bridgeInfo, resolveAgentBindHosts } from "./bind-hosts.ts";
 import { startAgentListener } from "./listener.ts";
@@ -87,8 +87,8 @@ run(
       log,
     });
     try {
-      // Mirrors ContainerManager's network options (the same constants spec-hash.ts builds its create options from);
-      // no NetworkMode, so the default bridge.
+      // The listener as a default-bridge container reaches it through the host's gateway; agent containers reach
+      // Brownie through the relay instead (runners spec §9.1).
       const out = await runIn(
         docker,
         IMAGE,
@@ -97,7 +97,7 @@ run(
           "-c",
           `wget -qO- http://host.docker.internal:${l.port}/api/status; echo; wget -S -O- --post-data='{}' http://host.docker.internal:${l.port}/mcp 2>&1 | grep 'HTTP/'`,
         ],
-        { ExtraHosts: [...EXTRA_HOSTS], SecurityOpt: [...SECURITY_OPT] },
+        { ExtraHosts: ["host.docker.internal:host-gateway"], SecurityOpt: [...SECURITY_OPT] },
       );
       expect(out).toContain('"version":"ci"');
       expect(out).toContain('"serverId":"11111111-2222-4333-8444-555555555555"');

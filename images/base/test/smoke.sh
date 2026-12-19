@@ -68,7 +68,7 @@ new_home() {
 INSIDE_ARGS=(--user 0:0 -e BROWNIE_DOCKER_INSIDE=1 --entrypoint /usr/bin/tini)
 INSIDE_CMD=(-- /usr/local/bin/brownie-entrypoint /usr/bin/sleep infinity)
 
-wait_exec() { # wait_exec CONTAINER: a plain container is ready once an exec as the agent answers (no ready marker)
+wait_exec() { # wait_exec CONTAINER: a plain container is ready once an exec as the agent answers
   local c="$1" _
   for _ in $(seq 1 60); do
     if docker exec -u 1000:1000 "$c" /usr/bin/true 2>/dev/null; then return 0; fi
@@ -78,19 +78,21 @@ wait_exec() { # wait_exec CONTAINER: a plain container is ready once an exec as 
   fail "$c: no exec answered after 30s"
 }
 
-wait_ready() { # wait_ready CONTAINER [ITERATIONS=60]  (0.5s each): a Docker-inside container's ready marker
+wait_ready() { # wait_ready CONTAINER [ITERATIONS=60]  (0.5s each): a Docker-inside container's daemon answers, or failed
   local c="$1" n="${2:-60}" _
   for _ in $(seq 1 "$n"); do
-    # The factory's own ready check: an absolute binary and a system-only PATH (see check_root_path).
-    if docker exec -u root -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /usr/bin/test -f /run/brownie/ready 2>/dev/null; then return 0; fi
+    # The factory's own check (DOCKER_INSIDE_ANSWER_CHECK): as the agent, absolute binaries and a system-only PATH.
+    if docker exec -u 1000:1000 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/sh -c \
+      '/usr/bin/test -e /run/brownie/docker-failed || /usr/bin/env -u DOCKER_HOST -u DOCKER_CONTEXT /usr/bin/docker -H unix:///var/run/docker.sock version >/dev/null 2>&1' \
+      2>/dev/null; then return 0; fi
     if [ "$(docker inspect -f '{{.State.Running}}' "$c")" != true ]; then
       docker logs "$c" >&2 || true
-      fail "$c exited before the ready marker appeared"
+      fail "$c exited before its Docker answered or failed"
     fi
     sleep 0.5
   done
   docker logs "$c" >&2 || true
-  fail "$c: no ready marker after $((n / 2))s"
+  fail "$c: Docker neither answered nor failed after $((n / 2))s"
 }
 
 check_tools() {
@@ -206,7 +208,6 @@ check_contract() {
     'for p in /proc/[0-9]*; do /usr/bin/awk -v p="$p" '"'"'/^Uid:/ { print p, $2 }'"'"' "$p/status" 2>/dev/null; done')"
   echo "$out"
   want "PID 1 runs as 1000" '^/proc/1 1000$' "$out"
-  reject_fixed "no ready marker in a plain container" "ready" "$(docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/ls -A /run/brownie)"
 
   step "non-root proof (Claude's own root check)"
   agent_out="$(timeout 120 docker exec -u 1000:1000 "$c" claude --dangerously-skip-permissions -p x 2>&1 || true)"

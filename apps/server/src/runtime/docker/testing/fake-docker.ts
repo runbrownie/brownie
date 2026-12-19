@@ -47,7 +47,7 @@ export class FakeDockerClient implements DockerClient {
   stopError: Error | undefined;
   /** When set, `execStream` throws it (after recording the call). */
   execError: Error | undefined;
-  /** What `test -f /run/brownie/ready` answers. */
+  /** What a start's answer check (`/usr/bin/true`, or Docker inside's daemon check) answers. */
   ready: (c: FakeContainer) => boolean = () => true;
   /** Whether the entrypoint's failed-dockerd marker exists in a container (`test -f`, T-11 proxy C1). */
   dockerFailed: (c: FakeContainer) => boolean = () => false;

@@ -30,22 +30,31 @@ export const STOP_T_SECONDS = 5;
 export const STOP_BOUND_MS = STOP_T_SECONDS * 1000 + 10_000;
 export const READY_POLL_MS = 200;
 export const READY_TIMEOUT_MS = 30_000;
-/** An `on` container's ready wait (T-11 spec §6.3): dockerd's own wait is 45 s, and a failed dockerd still becomes ready. */
+/** An `on` container's wait (T-11 spec §6.3): dockerd's own wait in the entrypoint is 45 s. */
 export const DOCKER_INSIDE_READY_TIMEOUT_MS = 60_000;
-/** Docker inside's entrypoint marks this once dockerd is up or has failed (spec §8.3). */
-export const READY_MARKER = "/run/brownie/ready";
 /** The image label of an image that carries Docker Engine (T-11 spec §6.7; PR 2 writes it). */
 export const DOCKER_ENGINE_LABEL = "io.brownie.docker-engine";
-/** Written by the entrypoint when dockerd doesn't come up; the container is ready all the same (T-11 proxy C1). */
+/** Written by the entrypoint when dockerd doesn't come up; the container starts all the same (T-11 proxy C1). */
 export const DOCKER_FAILED_MARKER = "/run/brownie/docker-failed";
-/** Docker inside's ready check, as root: the entrypoint's marker. */
-export const READY_CHECK = {
-  cmd: ["/usr/bin/test", "-f", READY_MARKER],
-  user: "root",
+/**
+ * The container has no entrypoint work to wait for (spec §8.2): it is ready once an exec as the agent answers. Every
+ * binary is named by absolute path and the PATH is the system's.
+ */
+export const ANSWER_CHECK = { cmd: ["/usr/bin/true"], user: AGENT_USER, env: ROOT_EXEC_ENV };
+/**
+ * Docker inside's answer, as the agent (spec §8.3): its daemon answers on the socket the entrypoint gave the agent's
+ * group, or the entrypoint marked it failed (`/run/brownie` is a tmpfs, so a marker never outlives a stop; a stale
+ * socket left by an earlier start answers nothing).
+ */
+export const DOCKER_INSIDE_ANSWER_CHECK = {
+  cmd: [
+    "/bin/sh",
+    "-c",
+    `/usr/bin/test -e ${DOCKER_FAILED_MARKER} || /usr/bin/env -u DOCKER_HOST -u DOCKER_CONTEXT /usr/bin/docker -H unix:///var/run/docker.sock version >/dev/null 2>&1`,
+  ],
+  user: AGENT_USER,
   env: ROOT_EXEC_ENV,
 };
-/** A plain container has no entrypoint work (spec §8.2): it is ready once an exec as the agent answers. */
-export const ANSWER_CHECK = { cmd: ["/usr/bin/true"], user: AGENT_USER, env: ROOT_EXEC_ENV };
 const LOG_TAIL_LINES = 50;
 const LOGS_BOUND_MS = 5_000;
 const LIST_BOUND_MS = 10_000;
@@ -254,7 +263,7 @@ export class ContainerManager {
       id,
       name,
       dockerInside === "on"
-        ? { check: READY_CHECK, timeoutMs: DOCKER_INSIDE_READY_TIMEOUT_MS }
+        ? { check: DOCKER_INSIDE_ANSWER_CHECK, timeoutMs: DOCKER_INSIDE_READY_TIMEOUT_MS }
         : { check: ANSWER_CHECK, timeoutMs: READY_TIMEOUT_MS },
     );
 
@@ -277,8 +286,8 @@ export class ContainerManager {
   }
 
   /**
-   * T-11 §6.7: an `on` container's Docker state after it is ready. The engine label says the image can run dockerd; only
-   * then can the entrypoint's failed marker exist (one exec as root, bounded like the ready check).
+   * T-11 §6.7: an `on` container's Docker state once it answers. The engine label says the image can run dockerd; only
+   * then can the entrypoint's failed marker exist (one exec as root, bounded like the answer check).
    */
   private async dockerInsideProbe(
     imageId: string,
@@ -395,7 +404,7 @@ export class ContainerManager {
     );
   }
 
-  /** Polls the ready check (an exec that answers, or Docker inside's marker); fails with the last 50 log lines on timeout or exit. */
+  /** Polls the answer check (an exec as the agent; Docker inside's also waits for its daemon); fails with the last 50 log lines on timeout or exit. */
   private async waitReady(
     id: string,
     name: string,
