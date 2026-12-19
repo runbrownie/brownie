@@ -61,7 +61,8 @@ const toEntry = (m: EntryMeta): DriveEntry => ({
   kind: m.kind,
   size: m.size_bytes ?? null,
   etag: m.etag ?? "",
-  modifiedAt: m.modified_at ?? "",
+  // The drive's own form may carry an offset or microseconds: the API's is always ISO in UTC, to the millisecond.
+  modifiedAt: m.modified_at ? new Date(m.modified_at).toISOString() : "",
   canWrite: m.can_write,
   linkTarget: m.link_target ?? null,
 });
@@ -94,6 +95,17 @@ async function failure(res: Response): Promise<DriveError> {
     code || "drive_error",
     message || `The drive answered ${res.status}.`,
   );
+}
+
+/**
+ * A write whose request failed before an answer: the body's own error (a stream that refused to go on, e.g. over a
+ * cap) is the failure; anything else (the drive closed the connection mid-stream) is a drive error, never a 500.
+ */
+function sendFailure(e: unknown): unknown {
+  for (let c: unknown = e; c instanceof Error; c = c.cause) if (c instanceof DriveError) return c;
+  if (e instanceof TypeError)
+    return new DriveError(502, "drive_error", "The drive closed the connection during the write.");
+  return e;
 }
 
 export function httpDriveClient(o: {
@@ -198,7 +210,10 @@ export function httpDriveClient(o: {
       const headers: Record<string, string> = {};
       if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
-      const meta = await json<EntryMeta>(await call("PUT", file(p), { body, headers }));
+      const res = await call("PUT", file(p), { body, headers }).catch((e: unknown) => {
+        throw sendFailure(e);
+      });
+      const meta = await json<EntryMeta>(res);
       return { etag: meta.etag ?? "" };
     },
     async copy(from, to) {

@@ -21,6 +21,7 @@ import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
 import { type ImageMime, sniffType } from "../uploads/sniff.ts";
+import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
 
 export const MAX_LIST_ENTRIES = 1000;
 
@@ -69,6 +70,19 @@ export function driveFailure(e: unknown): unknown {
       return new ApiError(404, "path_not_found", "Nothing at this path.");
     default:
       return new ApiError(502, "drive_error", e.message);
+  }
+}
+
+/**
+ * The body as it streams, refused with the drive's own too-large error once it passes the drive's limit: the server
+ * counts itself rather than trusting the drive to refuse mid-stream.
+ */
+async function* capped(body: AsyncIterable<Buffer>, limit: number): AsyncIterable<Buffer> {
+  let n = 0;
+  for await (const chunk of body) {
+    n += chunk.length;
+    if (n > limit) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+    yield chunk;
   }
 }
 
@@ -399,7 +413,8 @@ export class DriveFiles {
 
   /**
    * Puts a file's bytes (a stream, so a big one is never held) at the path. One already there is an `exists`
-   * answer unless `replace` says so. The drive's own limit and name rules answer for themselves.
+   * answer unless `replace` says so. A stream over the drive's limit is cut off here with the drive's too-large
+   * answer; the drive's name rules answer for themselves.
    */
   async upload(
     segments: string[],
@@ -421,7 +436,7 @@ export class DriveFiles {
       await this.drive
         .write(
           r.abs,
-          Buffer.isBuffer(body) ? body : Readable.from(body),
+          Buffer.isBuffer(body) ? body : Readable.from(capped(body, MAX_UPLOAD_BYTES)),
           r.entry && o.replace ? {} : { ifNoneMatch: "*" },
         )
         .catch((e) => {

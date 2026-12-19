@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import type { DeletedFile, FolderListing, OpenFile } from "@brownie/shared";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE } from "../drive/client.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
@@ -112,6 +113,29 @@ describe("Team files", () => {
     expect(res.statusCode).toBe(413);
     expect(res.json().error).toMatchObject({ code: "too_large", message: DRIVE_TOO_LARGE });
     expect(await t.drive.stat("/team/huge.bin")).toBeUndefined();
+  });
+
+  test("a chunked team upload over 72 MiB is cut off by the server with the size message, whatever the drive takes", async () => {
+    // A drive that takes any size: the server's own count must refuse it.
+    const write = vi.spyOn(t.drive, "write").mockImplementation(async (_p, body) => {
+      for await (const _ of body as AsyncIterable<Buffer>);
+      return { etag: '"e"' };
+    });
+    try {
+      async function* chunks() {
+        for (let i = 0; i < 73; i++) yield Buffer.alloc(MiB, 1);
+      }
+      const res = await t.app.inject({
+        method: "PUT",
+        url: "/api/team-files/huge-chunked.bin",
+        headers: { cookie, "content-type": "application/octet-stream" },
+        payload: Readable.from(chunks()),
+      });
+      expect(res.statusCode).toBe(413);
+      expect(res.json().error).toMatchObject({ code: "too_large", message: DRIVE_TOO_LARGE });
+    } finally {
+      write.mockRestore();
+    }
   });
 
   test("a team file deleted is back after undo", async () => {

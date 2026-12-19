@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
-import { DRIVE_NAME_REFUSED, type DriveClient, DriveError } from "../client.ts";
+import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE, type DriveClient, DriveError } from "../client.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,7 +24,6 @@ export function driveContract(make: () => DriveClient) {
 
     test("a stream write reads back and readStream reports its size", async () => {
       const { drive, root } = fresh();
-      const { Readable } = await import("node:stream");
       await drive.write(`${root}/s.bin`, Readable.from([Buffer.from("ab"), Buffer.from("cde")]));
       const s = await drive.readStream(`${root}/s.bin`);
       const chunks: Buffer[] = [];
@@ -176,6 +176,21 @@ export function driveContract(make: () => DriveClient) {
       await drive.write(`${root}/l`, Buffer.from("X"));
       expect((await drive.read(`${root}/t.txt`))?.body.toString()).toBe("X");
       expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+    });
+
+    test("a stream that fails mid-write rejects with its own error and leaves no file", async () => {
+      const { drive, root } = fresh();
+      async function* refusing() {
+        yield Buffer.alloc(1024 * 1024, 1);
+        throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+      }
+      await expect(drive.write(`${root}/cut.bin`, Readable.from(refusing()))).rejects.toMatchObject(
+        {
+          status: 413,
+          code: "too_large",
+        },
+      );
+      expect(await drive.stat(`${root}/cut.bin`)).toBeUndefined();
     });
 
     test("setAcl on a file keeps it the same file", async () => {

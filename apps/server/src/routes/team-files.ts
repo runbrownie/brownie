@@ -17,9 +17,7 @@ import { DriveFiles, parseDrivePath } from "../files/drive-files.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { FILE_MIME } from "../uploads/sniff.ts";
-
-/** The drive's own size limit (spec §7.1), the cap on one upload. */
-const MAX_UPLOAD_BYTES = 72 * 1024 * 1024;
+import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
 
 const wildcard = z.object({ "*": z.string().default("") });
 
@@ -32,7 +30,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
   const files = new DriveFiles(app.library.drive, TEAM);
 
   // Scoped to this plugin: the editor sends a file's text as text/plain; an upload is a raw octet-stream body that the
-  // route streams to the drive itself (a stream parser bypasses Fastify's bodyLimit, so the route counts).
+  // route streams to the drive itself (a stream parser bypasses Fastify's bodyLimit: `DriveFiles.upload` counts).
   app.addContentTypeParser("text/plain", { parseAs: "buffer" }, (_req, body, done) =>
     done(null, body),
   );
