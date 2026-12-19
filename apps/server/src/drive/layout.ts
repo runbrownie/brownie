@@ -18,6 +18,16 @@ export function codexHomeFolder(ref: string, sessionRef?: string): string {
   return `${agentFolder(ref)}/.codex-home${sessionRef ? `-${sessionRef}` : ""}`;
 }
 
+/**
+ * The files Brownie writes in a config folder (spec §7.6), relative to the agent's folder: each is read-only for the
+ * agent and its managers (`AclSync.generatedAcl`), and the file browser shows it but never saves it.
+ */
+const GENERATED =
+  /^(\.claude-config(-[^/]+)?\/(CLAUDE\.md|settings\.json|mcp\.json)|\.codex-home(-[^/]+)?\/(config\.toml|AGENTS\.md|rules\/.+))$/;
+
+/** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
+export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
+
 /** Team files: every live agent reads and writes here, and it keeps history. */
 export const TEAM = "/team";
 

@@ -72,12 +72,11 @@ export const newFolderSchema = z.object({ path: z.string().min(1) });
 export type NewFolder = z.infer<typeof newFolderSchema>;
 
 /**
- * A delete in Team files, answered at once. `at` is the moment before it, what the undo restores to; the undo is
- * accepted until `undoUntil`.
+ * A delete in Team files, answered at once. `undo.at` is the moment before it, what the undo restores to; the undo is
+ * accepted until `undo.undoUntil`. A link's delete has no undo (null): the drive keeps no history of links.
  */
 export const deletedFileSchema = z.object({
-  undoUntil: z.iso.datetime(),
-  at: z.iso.datetime(),
+  undo: z.object({ undoUntil: z.iso.datetime(), at: z.iso.datetime() }).nullable(),
 });
 export type DeletedFile = z.infer<typeof deletedFileSchema>;
 

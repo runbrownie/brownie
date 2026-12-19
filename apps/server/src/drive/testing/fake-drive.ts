@@ -198,7 +198,10 @@ export function createFakeDrive(): DriveClient & {
       mkdirs(to);
     },
     async remove(p) {
-      if (files.delete(p)) record(p, null);
+      if (!files.delete(p)) return;
+      record(p, null);
+      // The file's own list goes with it.
+      acls.delete(p);
     },
     async removeFolder(p) {
       for (const k of [...files.keys()]) {
@@ -224,7 +227,8 @@ export function createFakeDrive(): DriveClient & {
     },
     async setAcl(p, entries) {
       checkName(p);
-      dirs.add(p);
+      // A file carries its own list; any other missing path becomes a folder.
+      if (!files.has(p)) dirs.add(p);
       mkdirs(p);
       acls.set(p, entries);
     },
@@ -234,10 +238,17 @@ export function createFakeDrive(): DriveClient & {
       mkdirs(p);
       anchors.set(p, h);
     },
+    // A file comes back as it was at `at`; a folder with every file under it that existed then. A link has no history.
     async restore(p, at) {
-      const state = (versions.get(p) ?? []).filter((v) => v.at <= at.getTime()).at(-1);
-      if (!state?.body) throw notFound();
-      put(p, Buffer.from(state.body));
+      const then = (k: string) =>
+        (versions.get(k) ?? []).filter((v) => v.at <= at.getTime()).at(-1);
+      const paths = [...versions.keys()].filter((k) => k === p || under(k, p));
+      const back = paths.flatMap((k) => {
+        const body = then(k)?.body;
+        return body ? [[k, body] as const] : [];
+      });
+      if (back.length === 0) throw notFound();
+      for (const [k, body] of back) put(k, Buffer.from(body));
     },
     acl: (p) => acls.get(p),
     anchor: (p) => anchors.get(p),

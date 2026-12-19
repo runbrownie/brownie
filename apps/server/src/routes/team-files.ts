@@ -134,12 +134,11 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
     return reply.code(201).send(out);
   });
 
-  /** Deletes at once; the answer carries what the undo needs. */
+  /** Deletes at once; the answer carries what the undo needs, or no undo for a link. */
   app.delete("/api/team-files/*", { schema: { params: wildcard } }, async (req) => {
-    const { at, undoUntil } = await files.remove(parseDrivePath(req.params["*"]));
+    const { undo } = await files.remove(parseDrivePath(req.params["*"]));
     return deletedFileSchema.parse({
-      at: at.toISOString(),
-      undoUntil: undoUntil.toISOString(),
+      undo: undo && { at: undo.at.toISOString(), undoUntil: undo.undoUntil.toISOString() },
     });
   });
 

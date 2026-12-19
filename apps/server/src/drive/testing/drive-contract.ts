@@ -142,6 +142,42 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.read(`${root}/r.txt`))?.body.toString()).toBe("before");
     });
 
+    test("restore of a deleted folder brings back every file under it", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      await drive.write(`${root}/d/a.txt`, Buffer.from("A"));
+      await drive.write(`${root}/d/sub/b.txt`, Buffer.from("B"));
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.removeFolder(`${root}/d`);
+      await drive.restore(`${root}/d`, at);
+      expect((await drive.read(`${root}/d/a.txt`))?.body.toString()).toBe("A");
+      expect((await drive.read(`${root}/d/sub/b.txt`))?.body.toString()).toBe("B");
+    });
+
+    test("restore of a deleted link rejects: a link keeps no history", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      await drive.write(`${root}/t.txt`, Buffer.from("T"));
+      await drive.link(`${root}/l`, `${root}/t.txt`);
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.unlink(`${root}/l`);
+      await expect(drive.restore(`${root}/l`, at)).rejects.toMatchObject({ status: 404 });
+      expect(await drive.stat(`${root}/l`)).toBeUndefined();
+    });
+
+    test("setAcl on a file keeps it the same file", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/f.txt`, Buffer.from("f"));
+      await drive.setAcl(`${root}/f.txt`, []);
+      expect(await drive.stat(`${root}/f.txt`)).toMatchObject({ kind: "file", size: 1 });
+      await drive.remove(`${root}/f.txt`);
+      expect(await drive.stat(`${root}/f.txt`)).toBeUndefined();
+    });
+
     test("restore of a path with no history rejects", async () => {
       const { drive, root } = fresh();
       await drive.write(`${root}/n.txt`, Buffer.from("x"));

@@ -119,7 +119,8 @@ describe("Team files", () => {
     await wait(10);
     const del = await api("DELETE", "/undo-me.txt");
     expect(del.statusCode).toBe(200);
-    const gone = del.json<DeletedFile>();
+    const gone = del.json<DeletedFile>().undo;
+    if (!gone) throw new Error("a file's delete has an undo");
     expect(new Date(gone.undoUntil).getTime()).toBeGreaterThan(Date.now());
     expect(await t.drive.stat("/team/undo-me.txt")).toBeUndefined();
     expect((await api("GET", "/undo-me.txt")).statusCode).toBe(404);
@@ -130,6 +131,40 @@ describe("Team files", () => {
     });
     expect(undo.statusCode).toBe(204);
     expect((await t.drive.read("/team/undo-me.txt"))?.body.toString()).toBe("precious");
+  });
+
+  test("a team folder deleted is back with everything in it after undo", async () => {
+    await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir" }),
+    });
+    await upload("undo-dir/a.txt", "A");
+    await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir/sub" }),
+    });
+    await upload("undo-dir/sub/b.txt", "B");
+    await wait(10);
+    const gone = (await api("DELETE", "/undo-dir")).json<DeletedFile>().undo;
+    if (!gone) throw new Error("a folder's delete has an undo");
+    expect(await t.drive.stat("/team/undo-dir/a.txt")).toBeUndefined();
+    const undo = await api("POST", "/undo", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir", at: gone.at }),
+    });
+    expect(undo.statusCode).toBe(204);
+    expect((await t.drive.read("/team/undo-dir/a.txt"))?.body.toString()).toBe("A");
+    expect((await t.drive.read("/team/undo-dir/sub/b.txt"))?.body.toString()).toBe("B");
+  });
+
+  test("a link's delete removes only the link and offers no undo", async () => {
+    await upload("link-target.txt", "kept");
+    await t.drive.link("/team/a-link", "/team/link-target.txt");
+    const del = await api("DELETE", "/a-link");
+    expect(del.statusCode).toBe(200);
+    expect(del.json<DeletedFile>()).toEqual({ undo: null });
+    expect(await t.drive.stat("/team/a-link")).toBeUndefined();
+    expect((await t.drive.read("/team/link-target.txt"))?.body.toString()).toBe("kept");
   });
 
   test("an undo for a moment long past is refused", async () => {
@@ -148,6 +183,72 @@ describe("Team files", () => {
       const res = await api("GET", `/${p}?as=list`);
       expect(res.statusCode).toBe(400);
     }
+  });
+
+  describe("a link out of Team files into an agent's folder", () => {
+    const other = "/agents/someone-else";
+    beforeAll(async () => {
+      await t.drive.write(`${other}/transcript.md`, Buffer.from("private\n"));
+      await t.drive.link("/team/to-agent", other);
+      await t.drive.link("/team/to-agent-file.md", `${other}/transcript.md`);
+      await t.drive.link("/team/to-accounts", "/accounts");
+    });
+    const untouched = async () => {
+      expect((await t.drive.read(`${other}/transcript.md`))?.body.toString()).toBe("private\n");
+      expect((await t.drive.list(other)).map((e) => e.name)).toEqual(["transcript.md"]);
+    };
+
+    test.each([
+      "to-agent?as=list",
+      "to-agent/transcript.md",
+      "to-agent-file.md",
+      "to-agent-file.md?as=raw",
+    ])("%s is refused to read and sends nothing of it", async (tail) => {
+      const res = await api("GET", `/${tail}`);
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("private");
+    });
+
+    test("a save through it is refused", async () => {
+      for (const p of ["to-agent-file.md", "to-agent/transcript.md", "to-agent/new.md"]) {
+        const res = await api(
+          "PUT",
+          `/${p}?ifMatch=${p.endsWith("new.md") ? "none" : sha256("private\n")}`,
+          {
+            type: "text/plain",
+            body: "overwritten",
+          },
+        );
+        expect(res.statusCode, p).toBe(403);
+        expect(res.json().error.code).toBe("link_outside");
+      }
+      await untouched();
+    });
+
+    test("an upload that replaces through it is refused", async () => {
+      for (const p of ["to-agent-file.md", "to-agent/transcript.md"]) {
+        const res = await upload(p, "overwritten", "?replace=1");
+        expect(res.statusCode, p).toBe(403);
+        expect(res.json().error.code).toBe("link_outside");
+      }
+      await untouched();
+    });
+
+    test("a delete through it is refused; deleting the link itself leaves its target", async () => {
+      const res = await api("DELETE", "/to-agent/transcript.md");
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      await untouched();
+      expect((await api("DELETE", "/to-agent")).statusCode).toBe(200);
+      expect(await t.drive.stat("/team/to-agent")).toBeUndefined();
+      await untouched();
+    });
+
+    test("a link to a server-only root is refused too", async () => {
+      const res = await api("GET", "/to-accounts?as=list");
+      expect(res.statusCode).toBe(403);
+    });
   });
 
   test("it needs a session", async () => {

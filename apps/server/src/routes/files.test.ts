@@ -373,6 +373,91 @@ describe("PUT /files/file", () => {
   });
 });
 
+describe("links that leave the agent's folder", () => {
+  const save = (p: string, body: string, baseHash: string) =>
+    t.app.inject({
+      method: "PUT",
+      url: url("ada", `file?path=${encodeURIComponent(p)}&baseHash=${baseHash}`),
+      headers: { cookie, "content-type": "text/plain" },
+      payload: body,
+    });
+  const read = (p: string) =>
+    Promise.all([list(p), open(p), call("GET", url("ada", `raw?path=${encodeURIComponent(p)}`))]);
+
+  beforeAll(async () => {
+    const f = folder("ada");
+    await t.drive.write("/library/src1/skill-a/SKILL.md", Buffer.from("library skill\n"));
+    await t.drive.link(`${f}/other-agent`, folder("ada2"));
+    await t.drive.link(`${f}/other-notes.md`, `${folder("ada2")}/notes/todo.md`);
+    await t.drive.link(`${f}/library-skill`, "/library/src1/skill-a");
+    // A link into Team files, and a Team files link that leads on into another agent's folder.
+    await t.drive.link(`${f}/team-notes.md`, "/team/shared/secret.txt");
+    await t.drive.link("/team/shared/to-ada2", folder("ada2"));
+  });
+
+  test.each([
+    ["another agent's folder", "other-agent"],
+    ["a file in another agent's folder", "other-notes.md"],
+    ["through it", "other-agent/notes/todo.md"],
+    ["a server-only root", "library-skill"],
+    ["a server-only root's file", "library-skill/SKILL.md"],
+    ["a Team files link onward", "shared/to-ada2/notes/todo.md"],
+  ])("a link to %s is refused for every read, and nothing of it is sent", async (_, p) => {
+    for (const [i, res] of (await read(p)).entries()) {
+      expect(res.statusCode, ["list", "file", "raw"][i]).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toMatch(/- one|library skill/);
+    }
+  });
+
+  test("a save or an overwrite through a link that leaves the folder is refused, and the target is untouched", async () => {
+    for (const p of ["other-notes.md", "other-agent/notes/todo.md", "team-notes.md"]) {
+      const res = await save(
+        p,
+        "overwritten",
+        sha256(p === "team-notes.md" ? "secret\n" : "- one\n"),
+      );
+      expect(res.statusCode, p).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+    }
+    const created = await save("other-agent/new.md", "x", "none");
+    expect(created.statusCode).toBe(403);
+    expect((await t.drive.read(`${folder("ada2")}/notes/todo.md`))?.body.toString()).toBe(
+      "- one\n",
+    );
+    expect(await t.drive.stat(`${folder("ada2")}/new.md`)).toBeUndefined();
+    expect((await t.drive.read("/team/shared/secret.txt"))?.body.toString()).toBe("secret\n");
+  });
+
+  test("a link into Team files opens to read", async () => {
+    const res = await open("team-notes.md");
+    expect(res.statusCode).toBe(200);
+    expect(res.json<OpenFile>().view).toMatchObject({ kind: "text", content: "secret\n" });
+  });
+
+  test("a link that leaves the folder lists as a file with nothing of its target", async () => {
+    const rows = (await list("")).json<FolderListing>().entries;
+    for (const name of ["other-agent", "other-notes.md", "library-skill"])
+      expect(rows.find((e) => e.name === name)).toEqual({
+        name,
+        kind: "file",
+        isLink: true,
+        linkTarget: expect.any(String),
+      });
+  });
+
+  test("a link to a generated file is generated: shown read-only, never saved", async () => {
+    const f = folder("ada");
+    await t.drive.write(`${f}/.claude-config/CLAUDE.md`, Buffer.from("x"));
+    await t.drive.link(`${f}/cfg`, `${f}/.claude-config`);
+    expect((await open("cfg/CLAUDE.md")).json<OpenFile>().readOnly).toBe("generated");
+    const res = await save("cfg/CLAUDE.md", "mine", sha256("x"));
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe("generated_file");
+    expect((await t.drive.read(`${f}/.claude-config/CLAUDE.md`))?.body.toString()).toBe("x");
+  });
+});
+
 describe("the route boundary", () => {
   test.each(ROUTES)("%s %s needs a session", async (method, tail) => {
     expect((await call(method, url("ada", tail), { cookie: "" })).statusCode).toBe(401);
