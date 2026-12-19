@@ -166,6 +166,8 @@ function readOutput(stdout: string): RefreshRun {
 export function containerRefreshRunner(o: {
   docker: DockerClient;
   image: string;
+  /** The server's id, labelled on the throwaway (`sweepThrowaways`). */
+  serverId: () => Promise<string>;
   /** The Codex binary in the image. */
   bin: string;
   timeoutMs?: number;
@@ -180,6 +182,7 @@ export function containerRefreshRunner(o: {
     }
     const r = await runThrowaway(o.docker, {
       image: o.image,
+      serverId: await o.serverId(),
       cmd: ["/bin/sh", "-c", REFRESH_SCRIPT, "sh", o.bin],
       env: [`CODEX_HOME=${THROWAWAY_HOME}`, `TMPDIR=${THROWAWAY_HOME}`],
       stdin: input,

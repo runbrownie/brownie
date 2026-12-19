@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { ContainerCreateOptions } from "../runtime/docker/client.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { runThrowaway } from "./throwaway.ts";
+import { runThrowaway, sweepThrowaways } from "./throwaway.ts";
 
 const SECRET = '{"tokens":{"refresh_token":"rt-FAKE-secret"}}';
 
@@ -14,6 +14,7 @@ test("throwaway containers run hardened with no drive", async () => {
   };
   const r = await runThrowaway(docker, {
     image: "brownie-base:test",
+    serverId: "server-1",
     cmd: ["/bin/sh", "-c", "/usr/bin/cat", "sh"],
     env: ["CODEX_HOME=/run/throwaway"],
     stdin: SECRET,
@@ -41,6 +42,9 @@ test("throwaway containers run hardened with no drive", async () => {
   // A fixed PATH of system folders, never the image's.
   expect(opts.Env).toContain("PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
   expect(opts.Cmd?.[0]).toBe("/bin/sh");
+  // Its output (a refreshed account file) is never kept by Docker: no logs, read from the attach stream.
+  expect(host.LogConfig).toEqual({ Type: "none", Config: {} });
+  expect(opts.Labels).toEqual({ "io.brownie.throwaway": "1", "io.brownie.server": "server-1" });
 });
 
 test("a throwaway that runs past its time is reported as a timeout", async () => {
@@ -48,8 +52,34 @@ test("a throwaway that runs past its time is reported as a timeout", async () =>
   docker.helperRun = () => ({ delayMs: 50, code: 0, stdout: "late" });
   const r = await runThrowaway(docker, {
     image: "brownie-base:test",
+    serverId: "server-1",
     cmd: ["/usr/bin/true"],
     timeoutMs: 10,
   });
   expect(r).toBe("timeout");
+});
+
+test("the boot sweep removes this server's leftover throwaways and nothing else", async () => {
+  const docker = new FakeDockerClient();
+  const put = (name: string, labels: Record<string, string>) =>
+    docker.containers.set(name, { id: name, name, running: true, labels, opts: { name } });
+  put("ours", { "io.brownie.throwaway": "1", "io.brownie.server": "server-1" });
+  put("theirs", { "io.brownie.throwaway": "1", "io.brownie.server": "server-2" });
+  put("agent", { "io.brownie.server": "server-1", "io.brownie.agent-id": "a1" });
+  const warned: string[] = [];
+
+  await sweepThrowaways(docker, "server-1", { warn: (_o, msg) => void warned.push(msg) });
+
+  expect([...docker.containers.keys()].sort()).toEqual(["agent", "theirs"]);
+  expect(warned).toEqual([]);
+});
+
+test("the boot sweep logs an unreachable Docker and never throws", async () => {
+  const docker = new FakeDockerClient();
+  docker.listByLabel = async () => {
+    throw Object.assign(new Error("connect ENOENT"), { code: "ENOENT" });
+  };
+  const warned: string[] = [];
+  await sweepThrowaways(docker, "server-1", { warn: (_o, msg) => void warned.push(msg) });
+  expect(warned).toEqual(["listing leftover throwaway containers failed"]);
 });

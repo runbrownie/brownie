@@ -93,8 +93,9 @@ export interface DockerClient {
   /** Waits for the container to exit, or gives up after `timeoutMs`. */
   wait(containerId: string, timeoutMs: number): Promise<"exited" | "timeout">;
   /**
-   * Runs a short-lived container to its exit and reads its stdout, then removes it (T-11 §6.6 helper containers). The
-   * image must be present. "timeout" when it runs past `timeoutMs`; the container is removed either way. A failed
+   * Runs a short-lived container to its exit and reads its stdout from the attach stream (never its logs), then removes
+   * it (T-11 §6.6 helper containers). The image must be present. "timeout" when it runs past `timeoutMs`; the container
+   * is removed either way. A failed
    * removal never replaces the run's result or error: it goes to `onRemoveError` (a container already gone is removed).
    * `stdin` is written to the container's stdin, which is then closed (a throwaway's input that must not be in env).
    */
@@ -104,6 +105,9 @@ export interface DockerClient {
     o?: { onRemoveError?: (err: unknown) => void; stdin?: string },
   ): Promise<{ code: number | null; stdout: string } | "timeout">;
 }
+
+/** How long `runToExit` waits, after the exit, for the attach stream to deliver the last of stdout. */
+const ATTACH_DRAIN_MS = 5_000;
 
 const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
 
@@ -349,17 +353,32 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
 
     async runToExit(opts, timeoutMs, o) {
       const withStdin = o?.stdin !== undefined;
-      const container = await docker.createContainer(
-        withStdin ? { ...opts, OpenStdin: true, StdinOnce: true, AttachStdin: true } : opts,
-      );
+      const container = await docker.createContainer({
+        ...opts,
+        AttachStdout: true,
+        ...(withStdin ? { OpenStdin: true, StdinOnce: true, AttachStdin: true } : {}),
+      });
       let timer: NodeJS.Timeout | undefined;
+      let stream: NodeJS.ReadWriteStream | undefined;
       try {
-        // Attached before the start, so nothing the process reads is lost; closing it is the process's EOF.
-        const input = withStdin
-          ? await container.attach({ stream: true, hijack: true, stdin: true })
-          : undefined;
+        // Attached before the start, so nothing is lost: stdout is read from this stream, never from the container's
+        // logs (a throwaway keeps none: its output may be a secret). Closing stdin is the process's EOF.
+        stream = (await container.attach({
+          stream: true,
+          hijack: true,
+          stdin: withStdin,
+          stdout: true,
+          stderr: false,
+        })) as NodeJS.ReadWriteStream;
+        const out: Buffer[] = [];
+        const drained = new Promise<void>((resolve) => {
+          stream?.on("data", (c: Buffer) => out.push(Buffer.from(c)));
+          stream?.once("end", resolve);
+          stream?.once("close", resolve);
+          stream?.once("error", () => resolve());
+        });
         await container.start();
-        if (input) input.end(o?.stdin ?? "");
+        if (withStdin) stream.end(o?.stdin ?? "");
         const timeout = new Promise<"timeout">((resolve) => {
           timer = setTimeout(() => resolve("timeout"), timeoutMs);
         });
@@ -368,10 +387,18 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
           timeout,
         ]);
         if (exited === "timeout") return "timeout";
-        const logs = await container.logs({ stdout: true, stderr: false });
-        return { code: exited, stdout: demuxBuffer(Buffer.from(logs)).stdout };
+        // The stream ends once the process has exited and its last output is out; bounded all the same.
+        clearTimeout(timer);
+        await Promise.race([
+          drained,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, ATTACH_DRAIN_MS);
+          }),
+        ]);
+        return { code: exited, stdout: demuxBuffer(Buffer.concat(out)).stdout };
       } finally {
         clearTimeout(timer);
+        (stream as { destroy?: () => void } | undefined)?.destroy?.();
         await container.remove({ force: true }).catch((err: unknown) => {
           if (statusOf(err) !== 404) o?.onRemoveError?.(err); // 404: already gone
         });

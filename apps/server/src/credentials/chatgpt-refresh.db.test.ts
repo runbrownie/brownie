@@ -128,7 +128,12 @@ function refresher(carriers: AccountCarrier[] = []) {
     drive: recorded(),
     carriers: async () => carriers,
     runner: () =>
-      containerRefreshRunner({ docker, image: "brownie-base:test", bin: "/usr/local/bin/codex" }),
+      containerRefreshRunner({
+        docker,
+        image: "brownie-base:test",
+        serverId: async () => "server-1",
+        bin: "/usr/local/bin/codex",
+      }),
     lock: new KeyedMutex(),
     now: () => NOW,
     log: { info: log("info"), warn: log("warn"), error: log("error") },

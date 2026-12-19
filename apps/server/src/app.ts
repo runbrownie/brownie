@@ -65,6 +65,7 @@ import {
   hostRefreshRunner,
 } from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
+import { sweepThrowaways } from "./harnesses/throwaway.ts";
 import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses/types.ts";
 import { corsHook } from "./http/cors.ts";
 import { InboxStore } from "./inbox/inbox-store.ts";
@@ -1164,6 +1165,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         ? containerRefreshRunner({
             docker,
             image: config.defaultImage,
+            serverId: () => settings.serverId(),
             bin: config.harnessBins.codex.docker,
             log: app.log,
           })
@@ -1402,7 +1404,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     void expiryCheck.run();
     expiryCheck.start();
     if (deps.chatgptRefresh !== false) {
-      void chatgptRefresh.run();
+      // Runners spec §12.3: a throwaway a crash left may hold an account file; it goes before the first refresh runs.
+      void settings
+        .serverId()
+        .then((id) => sweepThrowaways(docker, id, app.log))
+        .catch((err: unknown) => app.log.warn({ err }, "sweeping leftover throwaways failed"))
+        .then(() => chatgptRefresh.run());
       chatgptRefresh.start();
     }
     scheduler.start();
