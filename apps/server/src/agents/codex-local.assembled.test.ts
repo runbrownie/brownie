@@ -6,7 +6,9 @@ import type { Actor } from "@brownie/shared";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { HOST_RUNNERS_OFF } from "../config.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { hostBwnDir } from "../runners/isolation/host-bin.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
+import { sid6 } from "../settings/team-settings.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { mirrorCodexPrefixes } from "../workspace/bwn-rules.ts";
 import { agentDoc, docAt, setAgentDoc } from "./testing/config-agents.ts";
@@ -148,8 +150,8 @@ describe("a local Codex agent", () => {
     await setAgentDoc(toml, 'forbidden_commands = [["git", "push", "--force"]]\n');
     await send(a.ref, "hello");
     await until(async () => (await sessionId(a.id)) !== null);
-    // The rule first, then its `bwn run` twins (spec §5.5a), as bare `bwn` and as the absolute path.
-    const bwn = path.join(t.home, "bin", "bwn");
+    // The rule first, then its `bwn run` twins (spec §5.5a), as bare `bwn` and as the server's launcher path.
+    const bwn = path.join(hostBwnDir(sid6(await t.app.teamSettings.serverId())), "bwn");
     const pat = (p: string[]) =>
       `prefix_rule(pattern=${JSON.stringify(p).replace(/,/g, ", ")}, decision="forbidden")\n`;
     expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(

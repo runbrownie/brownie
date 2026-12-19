@@ -729,7 +729,6 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
   test.each([
     "skills: [tdd]",
     "env: { A: b }",
-    "projects: [app]",
     "browser: { enabled: true }",
     "permission_mode: bypass",
     "warm_window_minutes: 5",
@@ -738,6 +737,16 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
     const before = await yamlOf(chief.handle);
     const err = await refusal(writeYaml(chief, (y) => `${y}${line}\n`, await actorFor(chief)));
     expect(err).toMatchObject({ status: 409, message: BUILT_IN(line.split(":")[0] ?? "") });
+    expect(await yamlOf(chief.handle)).toBe(before);
+  });
+
+  test("projects: [app] in agent.yaml is an unknown key: refused, and nothing is written", async () => {
+    const chief = await makeChief();
+    const before = await yamlOf(chief.handle);
+    const err = await refusal(
+      writeYaml(chief, (y) => `${y}projects: [app]\n`, await actorFor(chief)),
+    );
+    expect(err).toMatchObject({ status: 400, code: "config_invalid" });
     expect(await yamlOf(chief.handle)).toBe(before);
   });
 

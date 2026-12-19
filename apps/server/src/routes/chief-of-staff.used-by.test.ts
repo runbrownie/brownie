@@ -13,7 +13,7 @@ import { makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
 /**
  * Vis rows 17-19: used-by lists, the refusals that must name a dependant, and usage, as the Chief of Staff's owner O
  * (who sees it) and as another human B (to whom it is not found, its spend one anonymous line). One app, one set of
- * people: C (O's Chief of Staff) and bea-dev (B's agent) use the same secret, kit, project, profile, skill and
+ * people: C (O's Chief of Staff) and bea-dev (B's agent) use the same secret, kit, profile, skill and
  * credential, so every list has one entry B sees and one only O sees.
  */
 type T = Awaited<ReturnType<typeof makeTestApp>>;
@@ -47,7 +47,6 @@ beforeAll(async () => {
     credential: "shared",
     secrets: { GH_TOKEN: "shared-key" },
     kits: ["acme"],
-    projects: ["repo"],
     may_spawn: ["writer"],
     skills: ["tdd"],
   };
@@ -76,10 +75,6 @@ beforeAll(async () => {
   ).toBe(201);
   for (const name of ["acme", "private"])
     expect((await as("owner", "POST", "/api/kits", { name })).statusCode).toBe(201);
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-cos-repo-")));
-  expect(
-    (await as("owner", "POST", "/api/projects", { name: "repo", hostPath: dir })).statusCode,
-  ).toBe(201);
   expect(
     (
       await as("owner", "POST", "/api/profiles", {
@@ -163,15 +158,6 @@ describe("row 17: used-by lists", () => {
     expect(list.kits.find((k) => k.name === "acme")?.carriedBy.agents).toBe(sees ? 2 : 1);
   });
 
-  test.each(viewers)("%s: the project's grants list the Chief of Staff: %s", async (who, sees) => {
-    const res = await as(who, "GET", "/api/projects");
-    const p = (res.json() as { projects: { name: string; grantedTo: string[] }[] }).projects.find(
-      (x) => x.name === "repo",
-    );
-    expect(p?.grantedTo).toEqual(sees ? ["bea-dev", C_HANDLE] : ["bea-dev"]);
-    expectNoC(res.body, sees);
-  });
-
   test.each(viewers)(
     "%s: the profile's spawners list the Chief of Staff: %s",
     async (who, sees) => {
@@ -239,17 +225,6 @@ describe("row 18: a refusal names a hidden dependant by its label", () => {
         .from(schema.credentials)
         .where(eq(schema.credentials.id, credentialId));
       expect(still).toBeDefined();
-    },
-  );
-
-  test.each(viewers)(
-    "%s: deleting the project is refused and names the Chief of Staff by %s",
-    async (who, sees) => {
-      const res = await as(who, "DELETE", "/api/projects/repo");
-      expect(res.statusCode).toBe(409);
-      expectNoC(res.body, sees);
-      expect(res.body.includes(LABEL)).toBe(!sees);
-      expect((await as(who, "GET", "/api/projects")).json().projects).toHaveLength(1);
     },
   );
 
