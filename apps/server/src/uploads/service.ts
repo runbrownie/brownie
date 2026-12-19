@@ -3,25 +3,22 @@ import { type Db, schema, type UploadRow } from "@brownie/db";
 import type { MessageAttachment } from "@brownie/shared";
 import { and, count, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { RuntimeLog } from "../agents/agent-runtime.ts";
-import { type ConfigResolver, effectiveProjects } from "../agents/config-resolver.ts";
 import type { AgentConfigStore } from "../agents/config-store.ts";
-import { activeSpawnerOf, projectsNamed } from "../agents/start.ts";
 import { ownerRef } from "../agents/workspace-owner.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { onRunner } from "../drive/folders.ts";
 import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { type RunnerRegistry, UNKNOWN_RUNNER } from "../runners/registry.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import { agentWorkdir } from "../workspace/paths.ts";
-import { excludeBrownieDir } from "./git-exclude.ts";
 import { storedUploadName } from "./names.ts";
 import { type Refusal, type Sniffed, sniffType } from "./sniff.ts";
-import { type StoreHooks, UploadStore } from "./store.ts";
+import { UploadStore } from "./store.ts";
 
 const { uploads } = schema;
 
 /** U3 §13.5 (Q42): an upload never attached to a sent message is deleted after this long. */
 export const UNSENT_TTL_MS = 24 * 3_600_000;
-/** A temp name older than this belongs to no stream in progress. */
-const TMP_TTL_MS = 3_600_000;
 
 export type UploadInfo = {
   uploadId: string;
@@ -67,24 +64,26 @@ export class UploadAgentEndedError extends Error {
 
 export interface UploadServiceDeps {
   db: Db;
-  brownieHome: string;
+  /** The drive the uploads are files on. */
+  drive: DriveClient;
   /** The workspace lock: a terminated agent's workspace is deleted under it. */
   lock: KeyedMutex;
   log: RuntimeLog;
-  /** The agents' config folders: an agent.yaml's projects bound its git dir when its effective config won't resolve. */
+  /** The agents' config folders: an agent.yaml names the runner its upload paths are shown on. */
   configs: Pick<AgentConfigStore, "parsed">;
-  /** The effective projects (its own and its kits') bound where an agent's git dir may live. */
-  resolver: Pick<ConfigResolver, "effective">;
+  /** The live runners: where the drive is mounted on an agent's runner. */
+  runners: Pick<RunnerRegistry, "get">;
   now?: () => Date;
 }
 
-/** Upload rows plus their files in each agent's workdir (U3 §13.5). */
+/** Upload rows plus their files on the drive, in each agent's `uploads/` folder (U3 §13.5, runners spec §7.7). */
 export class UploadService {
-  constructor(private readonly d: UploadServiceDeps) {}
+  private readonly store: UploadStore;
+  constructor(private readonly d: UploadServiceDeps) {
+    this.store = new UploadStore(d.drive);
+  }
   /** Streams under way per agent id. */
   private readonly inFlight = new Map<string, number>();
-  /** Test seam (review I1): hooks every store this service opens gets. */
-  storeHooks: StoreHooks = {};
 
   private now(): Date {
     return this.d.now?.() ?? new Date();
@@ -102,14 +101,26 @@ export class UploadService {
     if (!a) throw new Error(`No principal ${agentId}`);
     return ownerRef(this.d.db, a);
   }
-  private async workdir(agentId: string) {
-    return agentWorkdir(this.d.brownieHome, await this.ref(agentId));
+
+  /**
+   * The uploads' paths as the agent's runner shows them (`<driveRoot>/agents/<ref>/uploads/<stored>`), from the runner
+   * its agent.yaml names; or why they can't be shown (that runner doesn't exist).
+   */
+  async attachedPaths(agentId: string, rows: UploadRow[]): Promise<string[] | { refused: string }> {
+    const ref = await this.ref(agentId);
+    const parsed = await this.d.configs.parsed(ref);
+    if ("issues" in parsed)
+      return { refused: "This agent's config has errors; fix it before sending files." };
+    const runner = this.d.runners.get(parsed.yaml.runner);
+    if (!runner) return { refused: UNKNOWN_RUNNER(parsed.yaml.runner) };
+    const { driveRoot } = runner.isolation.paths(ref);
+    return rows.map((r) => onRunner(driveRoot, r.storedPath));
   }
 
   /**
-   * Streams `source` into the agent's `.brownie/uploads/`, then records the row. An empty file returns the refusal;
-   * over the cap throws `UploadTooLargeError`; an agent that ended meanwhile loses the file and throws
-   * `UploadAgentEndedError`. On the first upload (and idempotently after), `.brownie/` goes into `info/exclude`.
+   * Streams `source` into the agent's `uploads/` folder on the drive, then records the row. An empty file returns the
+   * refusal; over the limit throws `UploadTooLargeError` (or the drive's own 413); an agent that ended meanwhile loses
+   * the file and throws `UploadAgentEndedError`.
    */
   async create(
     agent: AgentRecord,
@@ -161,8 +172,9 @@ export class UploadService {
   ): Promise<UploadInfo | Refusal> {
     const id = randomUUID();
     const at = this.now();
-    const store = await UploadStore.open(await this.workdir(agent.id), this.storeHooks);
-    const written = await store.write(source, { storedName: storedUploadName(at, id, name) });
+    const written = await this.store.write(await this.ref(agent.id), source, {
+      storedName: storedUploadName(at, id, name),
+    });
     if ("status" in written) return written;
     let row: UploadRow;
     try {
@@ -180,7 +192,7 @@ export class UploadService {
             id,
             agentId: agent.id,
             uploaderId,
-            storedPath: written.rel,
+            storedPath: written.path,
             originalName: name,
             kind: s.kind,
             bytes: written.bytes,
@@ -195,40 +207,10 @@ export class UploadService {
       });
     } catch (err) {
       // Review I2: no file without a row (the row sweep would never find it).
-      await store.remove(written.rel).catch(() => {});
+      await this.store.remove(written.path).catch(() => {});
       throw err;
     }
-    await this.exclude(agent, store.root).catch((err: unknown) =>
-      this.d.log.warn({ err, agent: agent.handle }, "adding .brownie/ to info/exclude failed"),
-    );
     return uploadInfo(row);
-  }
-
-  /**
-   * `workdir` is the store's real path (review I3), so it compares with the realpath'd roots. The owner's effective
-   * projects bound it: its own and its kits', or its spawner's for a spawned agent (spec §9). When that effective
-   * config can't be resolved (a missing kit, no credential) it falls back to the owner's agent.yaml projects alone, and
-   * an agent.yaml with errors names none, so only the workdir bounds it: an unresolved config never widens the bound.
-   */
-  private async exclude(agent: AgentRecord, workdir: string) {
-    const owner = agent.kind === "ephemeral" ? await activeSpawnerOf(this.d.db, agent) : agent;
-    const grants = await projectsNamed(this.d.db, await this.boundingProjects(owner));
-    const outcome = await excludeBrownieDir(workdir, [workdir, ...grants.map((g) => g.hostPath)]);
-    if (outcome === "refused")
-      this.d.log.warn(
-        { agent: agent.handle },
-        "the agent's git dir is unsafe; info/exclude was not written",
-      );
-  }
-
-  /** The project names that bound `owner`'s git dir (see `exclude`). */
-  private async boundingProjects(owner: AgentRecord): Promise<string[]> {
-    try {
-      return effectiveProjects(await this.d.resolver.effective(owner));
-    } catch {
-      const parsed = await this.d.configs.parsed(owner.ref);
-      return "yaml" in parsed ? parsed.yaml.projects : [];
-    }
   }
 
   /** The agent's upload with this id, or undefined. */
@@ -255,14 +237,7 @@ export class UploadService {
     r: UploadRow,
   ): Promise<{ data: Buffer; mime: Sniffed["mime"] } | "gone" | "changed"> {
     if (agent.workspaceDeletedAt) return "gone";
-    let store: UploadStore;
-    try {
-      store = await UploadStore.open(await this.workdir(agent.id));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return "gone";
-      return "changed";
-    }
-    const data = await store
+    const data = await this.store
       .read(r.storedPath, { bytes: r.bytes, sha256: r.sha256 })
       .catch(() => undefined);
     if (!data) return "changed";
@@ -292,10 +267,8 @@ export class UploadService {
 
   private async removeFile(agentId: string, rel: string) {
     try {
-      const store = await UploadStore.open(await this.workdir(agentId));
-      await store.remove(rel);
+      await this.store.remove(rel);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return; // the workspace is gone
       this.d.log.warn({ err, agent: agentId, path: rel }, "deleting an upload's file failed");
     }
   }
@@ -318,7 +291,7 @@ export class UploadService {
       await this.removeFile(r.agentId, r.storedPath);
       n++;
     }
-    // Review M2: files no row references (a crash before the insert, a failed delete, a leftover temp name).
+    // Review M2: files no row references (a crash before the insert, a failed delete).
     const live = await this.d.db
       .select({ id: schema.agents.id, handle: schema.principals.handle })
       .from(schema.agents)
@@ -326,18 +299,15 @@ export class UploadService {
       .where(isNull(schema.agents.workspaceDeletedAt));
     for (const a of live) {
       try {
-        const store = await UploadStore.open(await this.workdir(a.id));
         const rows = await this.d.db
           .select({ id: uploads.id })
           .from(uploads)
           .where(eq(uploads.agentId, a.id));
-        n += await store.sweepFiles({
+        n += await this.store.sweepFiles(await this.ref(a.id), {
           known: new Set(rows.map((r) => r.id)),
           orphanBefore: cutoff,
-          tmpBefore: new Date(now.getTime() - TMP_TTL_MS),
         });
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
         this.d.log.warn({ err, agent: a.handle }, "sweeping an agent's upload files failed");
       }
     }

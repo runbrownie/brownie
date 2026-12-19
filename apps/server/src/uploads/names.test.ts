@@ -51,3 +51,9 @@ test("the stored name is <yyyymmdd>-<id>-<safe>", () => {
     "20261122-abc-x-y.png",
   );
 });
+
+test("a stored name the drive's mount would refuse gets a safe ending", () => {
+  const at = new Date("2026-11-22T10:00:00Z");
+  expect(storedUploadName(at, "id1", "notes.swp")).toBe("20261122-id1-notes.swp.file");
+  expect(storedUploadName(at, "id1", "notes.txt")).toBe("20261122-id1-notes.txt");
+});

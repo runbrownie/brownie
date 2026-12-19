@@ -1,3 +1,5 @@
+import { checkDriveName } from "../drive/names.ts";
+
 /** U3 §13.5: the `safe` part of a stored upload name is at most this many bytes (ASCII, so characters). */
 export const MAX_SAFE_NAME_BYTES = 80;
 /** An extension is kept only when it is short and alphanumeric (`.png`, `.json`, `.tsx`). */
@@ -23,8 +25,17 @@ export function safeUploadName(original: string): string {
   return s;
 }
 
-/** `<yyyymmdd>-<id>-<safe>` (UTC date). */
+/**
+ * `<yyyymmdd>-<id>-<safe>` (UTC date). A name the drive's mount refuses (an editor's `.swp`) gets `.file` after it, so
+ * the person never sees `DRIVE_NAME_REFUSED` for a file they only attached.
+ */
 export function storedUploadName(at: Date, id: string, original: string): string {
   const day = at.toISOString().slice(0, 10).replaceAll("-", "");
-  return `${day}-${id}-${safeUploadName(original)}`;
+  const stored = `${day}-${id}-${safeUploadName(original)}`;
+  try {
+    checkDriveName(stored);
+    return stored;
+  } catch {
+    return `${stored}.file`;
+  }
 }

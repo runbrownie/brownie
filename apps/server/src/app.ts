@@ -734,6 +734,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     neighborhood,
     loopGuard,
+    attachedPaths: (agentId, rows) => app.uploads.attachedPaths(agentId, rows),
   });
   const configChanges = new ConfigChanges({
     agents: dbConfigChangeAgents(deps.db, resolver, configStore),
@@ -1089,11 +1090,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // U3 §13.5: uploads into agent workspaces, and the 24h sweep of unsent ones (started after boot, stopped first).
   const uploads = new UploadService({
     db: deps.db,
-    brownieHome: config.brownieHome,
+    drive,
     lock,
     log: app.log,
     configs: configStore,
-    resolver,
+    runners,
     now: clock,
   });
   app.decorate("uploads", uploads);
