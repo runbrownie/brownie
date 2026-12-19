@@ -152,8 +152,12 @@ export function createFakeDrive(): DriveClient & {
       const { Readable } = await import("node:stream");
       return { body: Readable.from([f.body]), size: f.body.length, etag: etagOf(f) };
     },
+    // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
-      return { etag: put(p, await readAll(body), o) };
+      const bytes = await readAll(body);
+      let to = p;
+      for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
+      return { etag: put(to, bytes, o) };
     },
     async copy(from, to) {
       const f = files.get(from);

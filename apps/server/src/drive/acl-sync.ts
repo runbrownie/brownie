@@ -11,6 +11,7 @@ import {
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
+  isGeneratedFile,
   KITS,
   LIBRARY,
   TEAM,
@@ -92,7 +93,10 @@ export class AclSync {
     },
   ) {}
 
-  /** The agent's folder ACL and its config folders' anchors (history off). */
+  /**
+   * The agent's folder ACL, its config folders' anchors (history off), and the carrier of every file Brownie generated
+   * in them (`generatedAcl`), so a re-parent or an end reaches those files as it does the folder.
+   */
   syncAgent(agentId: string): Promise<void> {
     return this.#serial(() => this.#agent(agentId));
   }
@@ -179,7 +183,8 @@ export class AclSync {
 
   async #write(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
     const { db, drive } = this.d;
-    await drive.setAcl(agentFolder(row.ref), await this.#entries(row));
+    const entries = await this.#entries(row);
+    await drive.setAcl(agentFolder(row.ref), entries);
     const sessions = await db
       .select({ ref: principals.ref })
       .from(agents)
@@ -188,10 +193,33 @@ export class AclSync {
         and(eq(agents.reportsTo, row.id), eq(agents.kind, "session"), isNull(agents.deletedAt)),
       )
       .orderBy(asc(principals.ref));
-    for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
-      await drive.setAnchor(claudeConfigFolder(row.ref, session), "off");
-      await drive.setAnchor(codexHomeFolder(row.ref, session), "off");
-    }
+    const generated = entries.map((e) => ({ ...e, write: false }));
+    for (const session of [undefined, ...sessions.map((s) => s.ref)])
+      for (const folder of [
+        claudeConfigFolder(row.ref, session),
+        codexHomeFolder(row.ref, session),
+      ]) {
+        await drive.setAnchor(folder, "off");
+        for (const file of await this.#generatedFiles(row.ref, folder))
+          await drive.setAcl(file, generated);
+      }
+  }
+
+  /**
+   * The files Brownie generated in one config folder of the agent (`isGeneratedFile`): the folder's own files, and
+   * everything in a Codex home's `rules/`. A link never counts, and nothing else is walked (transcripts live here).
+   */
+  async #generatedFiles(ref: string, folder: string): Promise<string[]> {
+    const base = agentFolder(ref);
+    const out: string[] = [];
+    const walk = async (dir: string, deep: boolean): Promise<void> => {
+      for (const e of await this.d.drive.list(dir)) {
+        if (e.kind === "file" && isGeneratedFile(e.path.slice(base.length + 1))) out.push(e.path);
+        else if (e.kind === "dir" && (deep || e.name === "rules")) await walk(e.path, true);
+      }
+    };
+    await walk(folder, false);
+    return out;
   }
 
   // rc.1 allows at most 1000 entries per ACL, and nothing here enforces it: above

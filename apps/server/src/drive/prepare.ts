@@ -107,9 +107,24 @@ export class DrivePrepare {
     // Carried from PR1: a new session's config folder triggers no ACL sync, so its anchor is written here, every start.
     await drive.setAnchor(configFolder, "off");
     const acl = await this.d.generatedAcl(i.ownerId);
+    // A generated file is written where it is, never through a link the agent put in its place, and its read-only
+    // carrier is on the file before its content is.
     const writeGenerated = async (path: string, text: string) => {
-      await drive.write(path, Buffer.from(text));
+      const taken = () =>
+        new WorkspaceError(
+          `${path.slice(folder.length + 1)} isn't a file Brownie can write. Delete it and start again.`,
+        );
+      const at = await drive.stat(path);
+      if (at?.kind === "dir") throw taken();
+      if (at?.kind === "link") await drive.unlink(path);
+      if (at?.kind !== "file")
+        await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
+          if ((err as { code?: string }).code !== "stale") throw err;
+        });
       await drive.setAcl(path, acl);
+      // Something put in its place meanwhile is never written through.
+      if ((await drive.stat(path))?.kind !== "file") throw taken();
+      await drive.write(path, Buffer.from(text));
     };
     const prepared = await adapter.prepareWorkspace({
       drive,

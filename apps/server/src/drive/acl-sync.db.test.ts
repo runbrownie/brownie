@@ -102,6 +102,37 @@ test("re-parenting rewrites the moved subtree", async () => {
   expect(drive.acl(agentFolder(c.ref))).toEqual([rw(c), r(b), r(x)]);
 });
 
+test("re-parenting rewrites the generated files' lists in every config folder, read-only, and nothing else's", async () => {
+  const { drive, acl } = setup();
+  const a = await agent("a");
+  const b = await agent("b", { reportsTo: a.id });
+  const s = await agent("s", { reportsTo: b.id, kind: "session" });
+  const x = await agent("x");
+  const generated = [
+    `${claudeConfigFolder(b.ref)}/CLAUDE.md`,
+    `${claudeConfigFolder(b.ref, s.ref)}/settings.json`,
+    `${codexHomeFolder(b.ref)}/config.toml`,
+    `${codexHomeFolder(b.ref)}/rules/default.rules`,
+  ];
+  const own = [
+    `${claudeConfigFolder(b.ref)}/projects/p/session.jsonl`,
+    `${codexHomeFolder(b.ref)}/notes.md`,
+  ];
+  for (const f of [...generated, ...own]) await drive.write(f, Buffer.from("x"));
+  await drive.write(accountFile("acct"), Buffer.from("{}"));
+  await drive.link(`${codexHomeFolder(b.ref)}/auth.json`, accountFile("acct"));
+  await acl.syncAll();
+  for (const f of generated) expect(drive.acl(f), f).toEqual([r(b), r(a)]);
+
+  await t.sql`update agents set reports_to = ${x.id} where id = ${b.id}`;
+  await acl.syncAgent(b.id);
+
+  for (const f of generated) expect(drive.acl(f), f).toEqual([r(b), r(x)]);
+  for (const f of own) expect(drive.acl(f), f).toBeUndefined();
+  expect(drive.acl(`${codexHomeFolder(b.ref)}/auth.json`)).toBeUndefined();
+  expect((await drive.read(accountFile("acct")))?.body.toString()).toBe("{}");
+});
+
 test("a terminated agent's folder keeps no entry for it", async () => {
   const { drive, acl } = setup();
   const a = await agent("a");

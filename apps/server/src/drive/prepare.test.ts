@@ -140,6 +140,30 @@ test("generated files are read-only for the agent and readable by its managers",
   expect(drive.acl(`/agents/${ref}/AGENTS.md`)).toBeUndefined();
 });
 
+test("a link in a generated file's place is replaced by the file, and its target is untouched", async () => {
+  const claude = "/agents/lnk1/.claude-config";
+  await drive.write("/agents/lnk1/notes.md", Buffer.from("mine"));
+  await drive.link(`${claude}/settings.json`, "/agents/lnk1/notes.md");
+  const r: AclEntry = { principal: "user:lnk1.g0", write: false };
+  await prepareOf(async () => [r]).prepare(input("lnk1"));
+  expect(await text("/agents/lnk1/notes.md")).toBe("mine");
+  expect(drive.acl("/agents/lnk1/notes.md")).toBeUndefined();
+  expect((await drive.stat(`${claude}/settings.json`))?.kind).toBe("file");
+  expect(JSON.parse((await text(`${claude}/settings.json`)) ?? "")).toBeTypeOf("object");
+  expect(drive.acl(`${claude}/settings.json`)).toEqual([r]);
+});
+
+test("a folder in a generated file's place fails the start and is left alone", async () => {
+  const claude = "/agents/dir1/.claude-config";
+  await drive.write(`${claude}/CLAUDE.md/keep.txt`, Buffer.from("k"));
+  const err = await prepareOf()
+    .prepare(input("dir1"))
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(WorkspaceError);
+  expect((err as Error).message).toContain(".claude-config/CLAUDE.md");
+  expect(await text(`${claude}/CLAUDE.md/keep.txt`)).toBe("k");
+});
+
 test("a session's config folder has history off from its first start", async () => {
   await prepareOf().prepare(input("own1", { session: "ses1" }));
   expect(drive.anchor("/agents/own1/.claude-config-ses1")).toBe("off");

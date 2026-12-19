@@ -169,6 +169,15 @@ export function driveContract(make: () => DriveClient) {
       expect(await drive.stat(`${root}/l`)).toBeUndefined();
     });
 
+    test("a write to a link writes its target, and the link stays", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/t.txt`, Buffer.from("T"));
+      await drive.link(`${root}/l`, `${root}/t.txt`);
+      await drive.write(`${root}/l`, Buffer.from("X"));
+      expect((await drive.read(`${root}/t.txt`))?.body.toString()).toBe("X");
+      expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+    });
+
     test("setAcl on a file keeps it the same file", async () => {
       const { drive, root } = fresh();
       await drive.write(`${root}/f.txt`, Buffer.from("f"));
