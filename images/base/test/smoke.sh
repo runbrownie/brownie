@@ -255,12 +255,12 @@ check_root_path() {
   # (sysbox-check/run-check.sh) covers the path where dockerd comes up.
   docker run -d --name "$c" --tmpfs /run/brownie "${INSIDE_ARGS[@]}" "$image" "${INSIDE_CMD[@]}" >/dev/null
   wait_ready "$c" 120
-  # Each planted command logs who ran it, then runs the real one: the agent's own commands find the planted ones first
+  # Each command placed in the home logs who ran it, then runs the real one: the agent's own commands find these first
   # on its PATH and must keep working.
   for d in $AGENT_PATH_DIRS; do
     for b in $ROOT_PATH_NAMES; do
       docker exec -u 1000:1000 "$c" /bin/sh -c \
-        '/bin/mkdir -p "$2" && printf "#!/bin/sh\necho %s ran as \$(/usr/bin/id -u) from %s >>/tmp/planted.log\nPATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s \"\$@\"\n" "$1" "$2" "$1" >"$2/$1" && /bin/chmod 755 "$2/$1"' \
+        '/bin/mkdir -p "$2" && printf "#!/bin/sh\necho %s ran as \$(/usr/bin/id -u) from %s >>/tmp/path-probe.log\nPATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s \"\$@\"\n" "$1" "$2" "$1" >"$2/$1" && /bin/chmod 755 "$2/$1"' \
         sh "$b" "$d"
     done
   done
@@ -268,9 +268,9 @@ check_root_path() {
   wait_ready "$c" 120
   docker exec -u root -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /usr/bin/test -f /run/brownie/docker-failed ||
     fail "$c: the entrypoint did not reach the dockerd start (no docker-failed marker)"
-  out="$(docker exec -u root -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/sh -c '/usr/bin/cat /tmp/planted.log 2>/dev/null; echo end')"
+  out="$(docker exec -u root -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/sh -c '/usr/bin/cat /tmp/path-probe.log 2>/dev/null; echo end')"
   echo "$out"
-  reject "a planted command ran as root" ' ran as 0 ' "$out"
+  reject "a command placed in the home ran as root" ' ran as 0 ' "$out"
   # The command the entrypoint starts as agent gets the image's PATH back.
   # shellcheck disable=SC2016 # $PATH expands inside the container
   out="$(run_agent 'echo "path=$PATH"' 2>/dev/null)"

@@ -42,7 +42,6 @@ const tmp = (p: string) => mkdtempSync(path.join(tmpdir(), p));
 /** A Library over `<claude>/skills` for resolving the names these tests link. */
 function hostLib() {
   const claude = realpathSync(tmp("claude-"));
-  const brownie = tmp("brownie-");
   return { claude, hs: path.join(claude, "skills"), lib: localLibrary(claude) };
 }
 const prefixesOf = (lib: ReturnType<typeof hostLib>["lib"]) => lib.linkPrefixes();

@@ -740,7 +740,8 @@ test("a fork that carried the parent's in-flight turn errors the session after i
       lastError: CARRIED,
     }),
   );
-  expect(p.stopped).toBe(true);
+  // The errored status is published before the process is told to stop.
+  await vi.waitFor(() => expect(p.stopped).toBe(true));
   await rt?.settled();
   // D62: the failure drops the bad session, so the Restart forks again instead of resuming it.
   expect((await agentRowOf(t.app, await handleNamed("pricing")))?.sessionId).toBeNull();

@@ -255,10 +255,9 @@ test("a spec-hash change while another process runs keeps the running container;
   });
   const first = await mgr.ensure(base);
   // A rebuilt image changes the hash; another process of the workspace runs in the container.
-  docker.images.set("old-tag", {
-    ...docker.images.get(IMAGE)!,
-    labels: { ...docker.images.get(IMAGE)!.labels },
-  });
+  const current = docker.images.get(IMAGE);
+  if (!current) throw new Error("the image is seeded");
+  docker.images.set("old-tag", { ...current, labels: { ...current.labels } });
   docker.images.set(IMAGE, { id: "sha256:img2", labels: {} });
   docker.calls = [];
   const kept = await mgr.ensure({ ...base, othersLive: true });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex, type FakeCodexLogEntry } from "@brownie/harness/testing";
@@ -90,11 +90,19 @@ const statusOf = async (ref: string) =>
 /** A file the start wrote in the agent's folder on the app's (fake) drive. */
 const onDrive = async (ref: string, rel: string) =>
   (await t.drive.read(`/agents/${ref}/${rel}`))?.body.toString("utf8");
-const stateFile = (ref: string) =>
-  path.join(t.brownieHome, "state", "workspaces", ref, "keys", `${ref}.json`);
+/** The files under `dir` whose bytes contain `needle`. */
+function filesHolding(dir: string, needle: string): string[] {
+  const hits: string[] = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) hits.push(...filesHolding(p, needle));
+    else if (e.isFile() && readFileSync(p).includes(needle)) hits.push(p);
+  }
+  return hits;
+}
 
 describe("a local Codex agent", () => {
-  test("starts through the local transport with its CODEX_HOME on the drive; the key file is 0600 and emptied at stop on the same inode", async () => {
+  test("starts through the local transport with its CODEX_HOME on the drive; the key reaches it only as env and no file holds it", async () => {
     const a = await seed("cxl-start");
     const hostHome = mkdtempSync(path.join(tmpdir(), "host-home-"));
     mkdirSync(path.join(hostHome, ".agents", "skills", "mine"), { recursive: true });
@@ -109,8 +117,6 @@ describe("a local Codex agent", () => {
       if (was === undefined) delete process.env.HOME;
       else process.env.HOME = was;
     }
-    expect(statSync(stateFile(a.ref)).mode & 0o777).toBe(0o600);
-    const inode = statSync(stateFile(a.ref)).ino;
     // The same settings as Docker's; the forbidden rules are rendered (here the default none).
     const toml = await onDrive(a.ref, ".codex-home/config.toml");
     expect(toml).toContain('approval_policy = "never"');
@@ -120,19 +126,20 @@ describe("a local Codex agent", () => {
     expect(readFileSync(path.join(hostHome, ".agents", "skills", "mine", "SKILL.md"), "utf8")).toBe(
       "mine",
     );
-    // The key never reaches Codex's env.
-    expect(
-      JSON.stringify(
-        fake
-          .log()
-          .filter((e) => e.kind === "start")
-          .at(-1),
-      ),
-    ).not.toContain("sk-test-FAKE");
+    // The key reaches the process only as env OPENAI_API_KEY.
+    const started = fake
+      .log()
+      .filter((e): e is Extract<FakeCodexLogEntry, { kind: "start" }> => e.kind === "start")
+      .at(-1);
+    // The fake logs a secret value as its length only.
+    expect(started?.env.OPENAI_API_KEY).toBe("<redacted:12>");
+    expect(JSON.stringify(started?.argv)).not.toContain("sk-test-FAKE");
+    // No file on the drive or under the server's home holds it.
+    for (const [p, body] of t.drive.files()) expect(body.includes("sk-test-FAKE"), p).toBe(false);
+    expect(filesHolding(t.brownieHome, "sk-test-FAKE")).toEqual([]);
 
     await (await runtimeOf(t.app, "cxl-start"))?.stop();
-    expect(readFileSync(stateFile(a.ref), "utf8")).toBe("");
-    expect(statSync(stateFile(a.ref)).ino).toBe(inode);
+    expect(filesHolding(t.brownieHome, "sk-test-FAKE")).toEqual([]);
   });
 
   test("a forbidden command from codex.toml is rendered into the rules", async () => {

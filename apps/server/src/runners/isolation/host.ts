@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -269,13 +269,24 @@ export class HostIsolation implements RunnerIsolation {
       }
     } catch (err) {
       await this.endMount(w.ownerRef, m);
+      await this.removeFailedMountFiles(configFile, mountPoint);
       throw err;
     }
     await this.endMount(w.ownerRef, m);
+    await this.removeFailedMountFiles(configFile, mountPoint);
     const text = stderr.trim();
     throw text.includes("user_allow_other")
       ? new AgentStartError(FUSE_ALLOW_OTHER)
       : new AgentStartError(MOUNT_FAILED, undefined, undefined, text.slice(0, 500) || undefined);
+  }
+
+  /**
+   * A start that failed leaves neither the mount config nor the mount point folder. The folder goes only if it is empty
+   * (never recursive: a live mount would make it non-empty or the removal fail, and its contents are never touched).
+   */
+  private async removeFailedMountFiles(configFile: string, mountPoint: string): Promise<void> {
+    await rm(configFile, { force: true });
+    await rmdir(mountPoint).catch(() => {});
   }
 
   /** SIGTERM and wait (30 s, then SIGKILL); the token file and the journal entry go with it. */

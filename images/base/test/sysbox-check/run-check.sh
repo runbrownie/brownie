@@ -50,7 +50,7 @@ start_agent() { # start_agent NAME
     --mount "type=volume,src=sbxchk-docker-$n,dst=/var/lib/docker" \
     --label io.brownie.check=sbxchk \
     --entrypoint /usr/bin/tini \
-    "$IMG" -- /usr/local/bin/brownie-entrypoint /usr/bin/sleep infinity >/dev/null || return 1 # by path: step 9a plants a sleep on PATH
+    "$IMG" -- /usr/local/bin/brownie-entrypoint /usr/bin/sleep infinity >/dev/null || return 1 # by path: step 9a puts a sleep on PATH
   # The entrypoint marks /run/brownie/ready even when dockerd failed, so a failure marker
   # ends the wait at once instead of waiting for the info probe to time out.
   for _ in $(seq 1 120); do
@@ -204,30 +204,30 @@ node t.mjs' >"$ROOT/tc.out"
   # 9. Hibernate: outer stop with the factory's 5 s, then wake; cache kept, inner containers stopped
   ax $a 'docker run -d --name keep public.ecr.aws/docker/library/alpine sleep infinity' >/dev/null
   # 9a. Root never runs a command the agent put on PATH, here where dockerd comes up (smoke.sh covers its failure path):
-  # the agent plants the names now, and the wake below runs the entrypoint again as root. ax runs bash by name, so the
-  # plants are made and removed with direct execs, and ax is used again only after they are gone.
-  # Each plant logs who ran it, then runs the real command, so the agent's own commands keep working. A plant that
-  # can't be written fails the step: a check that plants nothing would pass without testing anything.
+  # the agent places the names on its PATH now, and the wake below runs the entrypoint again as root. ax runs bash by
+  # name, so these commands are made and removed with direct execs, and ax is used again only after they are gone.
+  # Each one logs who ran it, then runs the real command, so the agent's own commands keep working. One that can't be
+  # written fails the step: a check with nothing placed would pass without testing anything.
   # shellcheck disable=SC2016 # expands inside the container
   T docker exec -u "$AGENT_UID:$AGENT_GID" -e NAMES="$ROOT_PATH_NAMES" -e DIRS="$AGENT_PATH_DIRS" "sbxchk-$a" /bin/sh -c \
     'set -e; for d in $DIRS; do /bin/mkdir -p "$d"; for b in $NAMES; do
-       printf "#!/bin/sh\necho %s ran as \$(/usr/bin/id -u) from %s >>/tmp/planted.log\nPATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s \"\$@\"\n" "$b" "$d" "$b" >"$d/$b"
-       /bin/chmod 755 "$d/$b"; done; done' || fail "could not plant the names on the agent's PATH"
+       printf "#!/bin/sh\necho %s ran as \$(/usr/bin/id -u) from %s >>/tmp/path-probe.log\nPATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s \"\$@\"\n" "$b" "$d" "$b" >"$d/$b"
+       /bin/chmod 755 "$d/$b"; done; done' || fail "could not place the names on the agent's PATH"
   # shellcheck disable=SC2016 # expands inside the container
-  n_planted="$(T docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin -e NAMES="$ROOT_PATH_NAMES" -e DIRS="$AGENT_PATH_DIRS" "sbxchk-$a" \
+  n_placed="$(T docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin -e NAMES="$ROOT_PATH_NAMES" -e DIRS="$AGENT_PATH_DIRS" "sbxchk-$a" \
     /bin/sh -c 'n=0; for d in $DIRS; do for b in $NAMES; do [ -x "$d/$b" ] && n=$((n + 1)); done; done; echo $n' | tr -d '\000')"
   n_want=$(( $(echo "$ROOT_PATH_NAMES" | wc -w) * $(echo "$AGENT_PATH_DIRS" | wc -w) ))
-  [ "$n_planted" = "$n_want" ] && pass "planted $n_planted names on the agent's PATH" ||
-    fail "planted $n_planted of $n_want names on the agent's PATH"
+  [ "$n_placed" = "$n_want" ] && pass "placed $n_placed names on the agent's PATH" ||
+    fail "placed $n_placed of $n_want names on the agent's PATH"
   t0=$(date +%s); T docker stop -t $STOP_T sbxchk-$a >/dev/null
   info "outer stop took $(( $(date +%s) - t0 )) s (STOP_T=$STOP_T; over ~$STOP_T means SIGKILL of inner dockerd)"
   T docker start sbxchk-$a >/dev/null
   for _ in $(seq 60); do T docker exec -u "$AGENT_UID:$AGENT_GID" "sbxchk-$a" /usr/bin/docker info >/dev/null 2>&1 && break; sleep 1; done
   T docker exec -u "$AGENT_UID:$AGENT_GID" "sbxchk-$a" /usr/bin/docker info >/dev/null 2>&1 &&
-    pass "dockerd came up on the wake with the names planted" || fail "dockerd did not come up on the wake with the names planted"
-  planted="$(T docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "sbxchk-$a" /bin/sh -c '/usr/bin/cat /tmp/planted.log 2>/dev/null; echo end' | tr -d '\000')"
-  info "planted log: $(echo "$planted" | tr '\n' '|')"
-  echo "$planted" | grep -q ' ran as 0 ' && fail "root ran a command the agent put on PATH" ||
+    pass "dockerd came up on the wake with the names placed" || fail "dockerd did not come up on the wake with the names placed"
+  probe="$(T docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "sbxchk-$a" /bin/sh -c '/usr/bin/cat /tmp/path-probe.log 2>/dev/null; echo end' | tr -d '\000')"
+  info "probe log: $(echo "$probe" | tr '\n' '|')"
+  echo "$probe" | grep -q ' ran as 0 ' && fail "root ran a command the agent put on PATH" ||
     pass "root never ran a command the agent put on PATH (dockerd start included)"
   # shellcheck disable=SC2016 # expands inside the container
   T docker exec -u "$AGENT_UID:$AGENT_GID" -e NAMES="$ROOT_PATH_NAMES" -e DIRS="$AGENT_PATH_DIRS" "sbxchk-$a" /bin/sh -c \

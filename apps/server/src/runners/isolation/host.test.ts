@@ -249,6 +249,22 @@ test("a missing user_allow_other fails the start with the fuse.conf line", async
   expect(err2.message).toBe(MOUNT_FAILED);
 });
 
+test("a failed start leaves no mount config and no empty mount point folder, and never touches a non-empty one", async () => {
+  const { host, home } = hostWith(fakeMindmount(`echo "boom" >&2\nexit 2`).bin);
+  const mp = hostMountPoint("ada", home);
+  await host.ensure(spec(), new AbortController().signal).catch(() => {});
+  expect(() => statSync(path.join(home, ".brownie", "run", "ada.mount.toml"))).toThrow();
+  expect(() => statSync(path.join(home, ".brownie", "run", "ada.token"))).toThrow();
+  expect(() => statSync(mp)).toThrow();
+
+  // A folder with something in it (a live mount would look so) stays, with its contents.
+  const busy = hostWith(fakeMindmount(`echo "boom" >&2\ntouch "$mp/keep"\nexit 2`).bin);
+  const mp2 = hostMountPoint("ada", busy.home);
+  await busy.host.ensure(spec(), new AbortController().signal).catch(() => {});
+  expect(statSync(path.join(mp2, "keep")).isFile()).toBe(true);
+  expect(() => statSync(path.join(busy.home, ".brownie", "run", "ada.mount.toml"))).toThrow();
+});
+
 test("stop ends the mount process", async () => {
   const mm = fakeMindmount(SERVE);
   const { host, home } = hostWith(mm.bin);
