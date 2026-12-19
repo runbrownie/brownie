@@ -326,6 +326,40 @@ test("a permanent refresh failure marks the account lost and shows nothing else"
   expect(codex.runs).toBe(1);
 });
 
+test("a fresh sign-in written while Codex ran is never marked lost", async () => {
+  const a = account();
+  const name = `chat-${a}`;
+  await t.db.insert(schema.credentials).values({
+    id: randomUUID(),
+    name,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: a,
+  });
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const fresh = authFile(a, {
+    expires: new Date(NOW.getTime() + 60 * MIN),
+    lastRefresh: NOW,
+    rt: "rt-signed-in-again",
+  });
+  // The old sign-in is dead, and a person signs in again while Codex runs on the old copy.
+  codex.mode = "lost";
+  codex.during = async () => {
+    await drive.write(accountFile(a), fresh);
+  };
+
+  expect(await refresher().refresh(a)).toBe("raced");
+
+  const [row] = await t.db
+    .select()
+    .from(schema.credentials)
+    .where(eq(schema.credentials.name, name));
+  expect(row?.rejectedAt).toBeNull();
+  expect(row?.lastError).toBeNull();
+  expect((await drive.read(accountFile(a)))?.body).toEqual(fresh);
+});
+
 /** A Codex start of `ref` on a Docker runner, on the ChatGPT account `accountKey`. */
 function codexStart(ref: string, accountKey: string): PrepareInput {
   return {

@@ -133,7 +133,8 @@ export class ChatgptRefresh {
    * One account, under `pg_advisory_xact_lock(hashtext('chatgpt:'||account))` so no two servers or sweeps refresh it
    * at once: the file is read again under the lock (another one may have just refreshed it), and run through Codex
    * only when still due. A refreshed copy is written back with `If-Match`: a 412 means someone wrote a newer file
-   * meanwhile, which is kept, with no retry.
+   * meanwhile, which is kept, with no retry. Likewise a sign-in Codex reports lost is marked only when the file is
+   * still the one it ran on: a fresh sign-in written meanwhile stays good.
    */
   async refresh(accountKey: string): Promise<RefreshOutcome> {
     const { drive, log } = this.d;
@@ -146,6 +147,11 @@ export class ChatgptRefresh {
       const before = parseAuth(cur.body);
       const r = await this.d.runner()(cur.body);
       if (r.kind === "lost") {
+        // A fresh sign-in while Codex ran wrote a new file (and cleared the mark): it is never marked lost.
+        if ((await drive.stat(file))?.etag !== cur.etag) {
+          log.info({ account: accountKey }, "chatgpt.refresh_raced");
+          return "raced";
+        }
         await tx
           .update(schema.credentials)
           .set({ rejectedAt: this.d.now(), lastError: CHATGPT_SIGN_IN_LOST })
