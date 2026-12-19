@@ -457,6 +457,9 @@ test("designer is told of FIGMA_TOKEN: the kit design maps it, the CTO has none 
  * A lead on `leadHarness` (running, credentialed) that may spawn `cross`, a profile of the other
  * harness with its own credential; both harnesses run on fake drivers. `spawn` is the lead's own `spawn_agent` call.
  */
+/** The host Codex binary of the last `crossSetup`: its absolute path is forbidden a logout too. */
+let crossCodexBin = "";
+
 async function crossSetup(
   leadHarness: "claude" | "codex",
   profileYaml: string,
@@ -466,12 +469,10 @@ async function crossSetup(
   const childHarness = leadHarness === "claude" ? "codex" : "claude";
   const drivers = { claude: new FakeDriver(), codex: new FakeDriver() };
   const docker = new FakeDockerClient();
+  crossCodexBin = createFakeCodex({ scenario: { onTurn: [] }, dir: tmpDir("fake-codex-") }).bin;
   t = await makeTestApp({
     // The binary only has to answer the install probe: the drivers are fakes.
-    env: {
-      BROWNIE_CODEX_BIN: createFakeCodex({ scenario: { onTurn: [] }, dir: tmpDir("fake-codex-") })
-        .bin,
-    },
+    env: { BROWNIE_CODEX_BIN: crossCodexBin },
     harnesses: { claude: { driver: drivers.claude }, codex: { driver: drivers.codex } },
     // A Docker child must not reach the host's daemon.
     docker,
@@ -595,7 +596,12 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
     rule(bwn, "run", ...p) +
     rule(bwn, "run", "--", ...p);
   expect(onDrive(h, childRef, ".codex-home/rules/brownie.rules")).toBe(
-    twins("git", "push") + twins("rm", "-rf"),
+    twins("git", "push") +
+      twins("rm", "-rf") +
+      // `codex logout` is always forbidden, by name and by each configured Codex path (the host's, the image's).
+      twins("codex", "logout") +
+      twins(crossCodexBin, "logout") +
+      twins("/usr/local/bin/codex", "logout"),
   );
   // The lead's deny rule is nowhere in the child's folder or config.
   for (const [f, body] of h.drive.files())

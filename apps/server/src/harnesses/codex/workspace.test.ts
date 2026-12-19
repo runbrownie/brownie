@@ -87,6 +87,16 @@ describe("prepareCodexWorkspace", () => {
     }
   });
 
+  it("the generated rules also forbid the logout by the Codex binary's absolute path, once per path", async () => {
+    await prepareCodexWorkspace(ctx({ settings: {} }), {
+      bins: ["codex", "/usr/local/bin/codex", "/usr/local/bin/codex"],
+    });
+    const rules = (await text(`${HOME}/rules/brownie.rules`)) ?? "";
+    const line = 'prefix_rule(pattern=["/usr/local/bin/codex", "logout"], decision="forbidden")\n';
+    expect(rules.split(line)).toHaveLength(2);
+    expect(rules).toContain('prefix_rule(pattern=["codex", "logout"], decision="forbidden")\n');
+  });
+
   it("Codex's generated config always marks the cwd untrusted", async () => {
     for (const host of [false, true]) {
       const c = ctx({ host });

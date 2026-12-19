@@ -32,7 +32,8 @@ describe("loadConfig", () => {
     expect(c.allowHostRunners).toBe(false);
     expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:main");
     expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
-    expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "claude" });
+    expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "/usr/local/bin/claude" });
+    expect(c.harnessBins.codex).toEqual({ host: "codex", docker: "/usr/local/bin/codex" });
     expect(c.agentUrl).toBe("http://host.docker.internal:3001");
     expect(c.cliBundle).toMatch(/apps\/cli\/dist\/bwn\.js$/);
     expect(path.isAbsolute(c.cliBundle)).toBe(true);

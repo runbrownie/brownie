@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { codexEfforts } from "@brownie/shared";
+import { CODEX, codexEfforts } from "@brownie/shared";
 import type { ChatgptRefresh } from "../../credentials/chatgpt-refresh.ts";
 import type { ModelInfo } from "../types.ts";
 import type { CodexCaller } from "./sign-in/refresh-run.ts";
@@ -148,9 +148,31 @@ export type CodexListCredential =
   | { kind: "api_key"; value: string }
   | { kind: "chatgpt"; accountKey: string };
 
+/** The id families Codex can run: chat and Responses models. */
+const CODEX_FAMILY = /^(gpt-|o\d|codex-)/;
+/** Ids in those families Codex still can't run as an agent's model. */
+const NOT_FOR_CODEX = [
+  "embedding",
+  "tts",
+  "whisper",
+  "dall-e",
+  "moderation",
+  "-audio",
+  "-realtime",
+  "-transcribe",
+  "image",
+];
+
+/** Whether an id from `GET /v1/models` is a model Codex can run (`gpt-*`, `o<digit>*`, `codex-*`, no audio/image/…). */
+export function codexUsableId(id: string): boolean {
+  return CODEX_FAMILY.test(id) && !NOT_FOR_CODEX.some((part) => id.includes(part));
+}
+
 /**
- * An API key's models (runners spec §12.3): the server's own `GET /v1/models`, no Codex. OpenAI answers ids only, so
- * no efforts and no default are known. A refusal or no answer is `[]`; nothing of the response or the error is kept.
+ * An API key's models (runners spec §12.3): the server's own `GET /v1/models`, no Codex, kept to the ids Codex can run
+ * (`codexUsableId`). OpenAI answers ids only, so each model gets the harness's default efforts (`CODEX.efforts`) and
+ * none is the default: no per-model efforts. A refusal or no answer is `[]`; nothing of the response or the error is
+ * kept.
  */
 export async function openAiModels(
   key: string,
@@ -166,8 +188,8 @@ export async function openAiModels(
     const body = (await res.json()) as unknown;
     const data = isRec(body) && Array.isArray(body.data) ? body.data : [];
     return data.flatMap((m) =>
-      isRec(m) && typeof m.id === "string"
-        ? [{ id: m.id, label: m.id, efforts: [], default: false }]
+      isRec(m) && typeof m.id === "string" && codexUsableId(m.id)
+        ? [{ id: m.id, label: m.id, efforts: [...CODEX.efforts], default: false }]
         : [],
     );
   } catch {

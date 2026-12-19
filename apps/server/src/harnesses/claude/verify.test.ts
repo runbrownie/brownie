@@ -1,4 +1,7 @@
-import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   AsyncQueue,
   createClaudeDriver,
@@ -11,7 +14,7 @@ import type { HarnessEvent } from "@brownie/shared";
 import { expect, test } from "vitest";
 import { FIELD_MSG } from "../../field-messages.ts";
 import { FakeDockerClient } from "../../runtime/docker/testing/fake-docker.ts";
-import { VERIFY_NEEDS_RUNNER, verifyCredential } from "./verify.ts";
+import { VERIFY_ARGS, VERIFY_NEEDS_RUNNER, VERIFY_SCRIPT, verifyCredential } from "./verify.ts";
 
 const verifier = (d: Parameters<typeof verifyCredential>[0]) => ({
   verify: (kind: string, value: string) => verifyCredential(d, kind, value),
@@ -191,8 +194,25 @@ test("an OAuth token is verified in a throwaway container when Docker is ready",
   expect(run.stdin).toBe("sk-ant-oat01-FAKE\n");
   expect(JSON.stringify(run.opts)).not.toContain("sk-ant-oat01-FAKE");
   expect(run.opts.Image).toBe("brownie-base:test");
-  expect(run.opts.Cmd?.[0]).toBe("/bin/sh");
-  expect(run.opts.Cmd).toContain("/usr/local/bin/claude");
+  // One turn of the fixed prompt, no tools, no MCP server: the model can run nothing with the token in reach.
+  expect(run.opts.Cmd).toEqual([
+    "/bin/sh",
+    "-c",
+    VERIFY_SCRIPT,
+    "sh",
+    "/usr/local/bin/claude",
+    "-p",
+    "Reply with the single word OK.",
+    "--model",
+    "haiku",
+    "--max-turns",
+    "1",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--output-format",
+    "json",
+  ]);
   // The §8.2 hardening, a tmpfs HOME, and no drive.
   expect(run.opts.User).toBe("1000:1000");
   expect(run.opts.HostConfig).toMatchObject({
@@ -246,4 +266,23 @@ test("with neither Docker nor Host on this machine, verifying says what it needs
     message: VERIFY_NEEDS_RUNNER,
   });
   expect(VERIFY_NEEDS_RUNNER).toBe("Verifying needs Docker or the Host runner on this machine.");
+});
+
+test("the throwaway's script hands Claude exactly its flags, the token in env alone", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bwn-verify-script-"));
+  try {
+    const fake = path.join(dir, "claude");
+    writeFileSync(
+      fake,
+      '#!/bin/sh\nprintf "%s\\n" "$@"\nprintf "token=%s\\n" "$CLAUDE_CODE_OAUTH_TOKEN"\n',
+    );
+    chmodSync(fake, 0o755);
+    const out = execFileSync("/bin/sh", ["-c", VERIFY_SCRIPT, "sh", fake, ...VERIFY_ARGS], {
+      input: "sk-ant-oat01-FAKE\n",
+      env: { PATH: "/usr/bin:/bin" },
+    }).toString("utf8");
+    expect(out).toBe(`${[...VERIFY_ARGS, "token=sk-ant-oat01-FAKE"].join("\n")}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

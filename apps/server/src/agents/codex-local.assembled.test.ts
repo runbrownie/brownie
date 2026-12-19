@@ -120,13 +120,23 @@ describe("a local Codex agent", () => {
       if (was === undefined) delete process.env.HOME;
       else process.env.HOME = was;
     }
-    // The same settings as Docker's; the forbidden rules are rendered (here only `codex logout`, always forbidden).
+    // The same settings as Docker's; the forbidden rules are rendered (here only `codex logout`, always forbidden, by
+    // name and by each configured Codex path).
     const toml = await onDrive(a.ref, ".codex-home/config.toml");
     expect(toml).toContain('approval_policy = "never"');
     expect(toml).toContain('sandbox_mode = "danger-full-access"');
     const bwn = path.join(hostBwnDir(sid6(await t.app.teamSettings.serverId())), "bwn");
     expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(
-      renderRules(mirrorCodexPrefixes([["codex", "logout"]], bwn)),
+      renderRules(
+        mirrorCodexPrefixes(
+          [
+            ["codex", "logout"],
+            [fake.bin, "logout"],
+            ["/usr/local/bin/codex", "logout"],
+          ],
+          bwn,
+        ),
+      ),
     );
     // The host user's home is never touched (no scrub).
     expect(readFileSync(path.join(hostHome, ".agents", "skills", "mine", "SKILL.md"), "utf8")).toBe(
@@ -164,6 +174,8 @@ describe("a local Codex agent", () => {
         [
           ["git", "push", "--force"],
           ["codex", "logout"],
+          [fake.bin, "logout"],
+          ["/usr/local/bin/codex", "logout"],
         ],
         bwn,
       )

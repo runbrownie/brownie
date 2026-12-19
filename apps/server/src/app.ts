@@ -44,12 +44,7 @@ import { ChatgptRefresh } from "./credentials/chatgpt-refresh.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
-import {
-  probePython,
-  startDockerPty,
-  startHostPty,
-  sweepStaleDirs,
-} from "./credentials/sign-in/host-pty.ts";
+import { probePython, startSetupTokenPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
@@ -1012,21 +1007,24 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     "signIn",
     new SignInAttempts({
       // Runners spec §12.3: `docker run -it` of the base image when This machine (Docker) is ready, else the host PTY.
-      startPty: async () =>
-        dockerReady()
-          ? startDockerPty({
-              image: config.defaultImage,
-              bin: harnesses.get(SIGN_IN_HARNESS).binary.docker,
-              serverId: await settings.serverId(),
-              docker,
-              spawnFn: signInSpawn,
-              parent: signInDirs,
-            })
-          : startHostPty({
-              bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
-              spawnFn: signInSpawn,
-              parent: signInDirs,
-            }),
+      // A machine with no Docker CLI falls back to the host PTY.
+      startPty: () =>
+        startSetupTokenPty({
+          dockerReady,
+          docker: async () => ({
+            image: config.defaultImage,
+            bin: harnesses.get(SIGN_IN_HARNESS).binary.docker,
+            serverId: await settings.serverId(),
+            docker,
+            spawnFn: signInSpawn,
+            parent: signInDirs,
+          }),
+          host: () => ({
+            bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
+            spawnFn: signInSpawn,
+            parent: signInDirs,
+          }),
+        }),
       run: (pty) => runSetupToken(pty),
       verify: (value) => harnesses.get(SIGN_IN_HARNESS).verifyCredential("oauth_token", value),
       credentials,

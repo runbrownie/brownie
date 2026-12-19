@@ -89,15 +89,36 @@ async function verifyApiKey(key: string, fetchFn: typeof fetch): Promise<VerifyR
 }
 
 /**
- * The throwaway's script (`/bin/sh -c SCRIPT sh <claude>`): the token is stdin's only line, read into the process's
- * env inside the container (Claude Code takes it from env alone), so it is never in the container's config, which an
- * inspect shows. Claude's stdin is `/dev/null`: a piped stdin would join the prompt.
+ * The one turn's flags: the fixed prompt, one turn (`--max-turns 1`), no built-in tools (`--tools ""`) and no MCP
+ * server (`--strict-mcp-config` with none given), so the model can run nothing with the token in reach.
+ */
+export const VERIFY_ARGS = [
+  "-p",
+  PROMPT,
+  "--model",
+  "haiku",
+  "--max-turns",
+  "1",
+  "--tools",
+  "",
+  "--strict-mcp-config",
+  "--output-format",
+  "json",
+] as const;
+
+/**
+ * The throwaway's script (`/bin/sh -c SCRIPT sh <claude> <VERIFY_ARGS…>`): the token is stdin's only line, read into
+ * the process's env inside the container (Claude Code takes it from env alone), so it is never in the container's
+ * config, which an inspect shows. Claude's stdin is `/dev/null`: a piped stdin would join the prompt. `<claude>` is the
+ * image's absolute path (`BROWNIE_DOCKER_CLAUDE_BIN`).
  */
 export const VERIFY_SCRIPT = [
   "set -eu",
   "IFS= read -r CLAUDE_CODE_OAUTH_TOKEN",
   "export CLAUDE_CODE_OAUTH_TOKEN",
-  `exec "$1" -p '${PROMPT}' --model haiku --output-format json < /dev/null 2>/dev/null`,
+  'bin="$1"',
+  "shift",
+  'exec "$bin" "$@" < /dev/null 2>/dev/null',
 ].join("\n");
 
 /** One short turn in a throwaway container: §8.2 hardening, a tmpfs `HOME`, no drive (`runThrowaway`). */
@@ -112,7 +133,7 @@ async function verifyInContainer(
     r = await runThrowaway(p.docker, {
       image: p.image,
       serverId: await p.serverId(),
-      cmd: ["/bin/sh", "-c", VERIFY_SCRIPT, "sh", p.bin],
+      cmd: ["/bin/sh", "-c", VERIFY_SCRIPT, "sh", p.bin, ...VERIFY_ARGS],
       env: [`CLAUDE_CONFIG_DIR=${THROWAWAY_HOME}/.claude`, `TMPDIR=${THROWAWAY_HOME}`],
       stdin: `${token}\n`,
       timeoutMs,

@@ -121,6 +121,15 @@ describe("codex credential hooks (spec §8)", () => {
     },
   );
 
+  it("Codex's words behind a prefix still match", () => {
+    const message =
+      "unexpected status 401: Your access token could not be refreshed because your refresh token has expired.";
+    expect(classifyCodexCredentialError(said(message), chatgpt())).toEqual({
+      ...retry,
+      refreshFailed: { account: "acct-1", reason: "expired" },
+    });
+  });
+
   it("another account in the file is logged and restarts once, never a lost sign-in", () => {
     const message =
       "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";

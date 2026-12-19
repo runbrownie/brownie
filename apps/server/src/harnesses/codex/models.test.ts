@@ -2,10 +2,11 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex } from "@brownie/harness/testing";
+import { CODEX } from "@brownie/shared";
 import { expect, onTestFinished, test } from "vitest";
 import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { codexModelHooks } from "./adapter.ts";
-import { codexModels } from "./models.ts";
+import { codexModels, openAiModels } from "./models.ts";
 
 const effort = (reasoningEffort: string) => ({ reasoningEffort, description: reasoningEffort });
 const MODELS = [
@@ -210,4 +211,32 @@ test("a ChatGPT credential lists through the account's model list, once per hour
   now += 61 * 60_000;
   await hooks.models("ChatGPT");
   expect(runs).toEqual(["acct-1", "acct-1"]);
+});
+
+test("an API key's list keeps only the models Codex can run, with the harness's default efforts", async () => {
+  const ids = [
+    "gpt-6-luna",
+    "o4-mini",
+    "codex-mini-latest",
+    "text-embedding-3-large",
+    "gpt-6-embedding",
+    "tts-1",
+    "gpt-4o-mini-tts",
+    "whisper-1",
+    "dall-e-3",
+    "omni-moderation-latest",
+    "gpt-4o-audio-preview",
+    "gpt-4o-realtime-preview",
+    "gpt-4o-transcribe",
+    "gpt-image-1",
+    "davinci-002",
+    "ollama-o1",
+  ];
+  const fetchFn = (async () =>
+    new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), {
+      status: 200,
+    })) as unknown as typeof fetch;
+  const list = await openAiModels("sk-FAKE", fetchFn);
+  expect(list.map((m) => m.id)).toEqual(["gpt-6-luna", "o4-mini", "codex-mini-latest"]);
+  expect(list.every((m) => m.efforts?.join() === CODEX.efforts.join() && !m.default)).toBe(true);
 });

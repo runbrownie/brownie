@@ -9,6 +9,7 @@ import {
   SECURITY_OPT,
 } from "../../runners/isolation/docker/container-spec.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
+import { findDockerCli } from "../../runtime/find-executable.ts";
 import { ensurePrivateDir } from "../../runtime-dir.ts";
 import { sid6 } from "../../settings/team-settings.ts";
 import { PTY_BRIDGE } from "./pty-bridge.ts";
@@ -212,14 +213,17 @@ export function dockerSetupTokenArgs(i: {
   ];
 }
 
+/** What the Docker CLI is told of where Docker is, from the server's env; nothing else of it. */
+const DOCKER_ENV = ["DOCKER_HOST", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"] as const;
+
 /**
  * The `setup-token` PTY in a container of the base image, when This machine (Docker) is ready (runners spec §12.3):
- * the same bridge as the host's, running the Docker CLI. The container is removed once the bridge has closed, as a
- * killed CLI leaves it running.
+ * the same bridge as the host's, running the Docker CLI by its absolute path. The container is removed once the bridge
+ * has closed, as a killed CLI leaves it running.
  */
 export async function startDockerPty(d: {
-  /** The Docker CLI. */
-  dockerBin?: string;
+  /** The Docker CLI's absolute path (`findDockerCli`). */
+  dockerBin: string;
   image: string;
   /** The Claude binary in the image. */
   bin: string;
@@ -230,12 +234,16 @@ export async function startDockerPty(d: {
   spawnFn?: typeof spawn;
 }): Promise<PtyRun> {
   const name = `brownie-${sid6(d.serverId)}-throwaway-${randomBytes(4).toString("hex")}`;
-  const dockerBin = d.dockerBin ?? "docker";
-  const dockerHost = (d.serverEnv ?? process.env).DOCKER_HOST;
+  const serverEnv = d.serverEnv ?? process.env;
+  const extraEnv: Record<string, string> = {};
+  for (const k of DOCKER_ENV) {
+    const v = serverEnv[k];
+    if (v) extraEnv[k] = v;
+  }
   const run = await startHostPty({
-    bin: dockerBin,
-    command: [dockerBin, ...dockerSetupTokenArgs({ ...d, name })],
-    ...(dockerHost ? { extraEnv: { DOCKER_HOST: dockerHost } } : {}),
+    bin: d.dockerBin,
+    command: [d.dockerBin, ...dockerSetupTokenArgs({ ...d, name })],
+    ...(Object.keys(extraEnv).length ? { extraEnv } : {}),
     parent: d.parent,
     ...(d.serverEnv ? { serverEnv: d.serverEnv } : {}),
     ...(d.spawnFn ? { spawnFn: d.spawnFn } : {}),
@@ -245,6 +253,23 @@ export async function startDockerPty(d: {
     return r;
   });
   return { ...run, exit };
+}
+
+/**
+ * Where `setup-token` runs (runners spec §12.3): in a container of the base image when This machine (Docker) is ready
+ * and this machine has a Docker CLI (looked up at call time: the server talks to Docker over its API and isn't promised
+ * one), else on the host PTY.
+ */
+export async function startSetupTokenPty(d: {
+  dockerReady: () => boolean;
+  docker: () => Promise<Omit<Parameters<typeof startDockerPty>[0], "dockerBin">>;
+  host: () => Parameters<typeof startHostPty>[0];
+  /** Tests: the Docker CLI lookup. */
+  findDockerCli?: () => Promise<string | undefined>;
+}): Promise<PtyRun> {
+  const cli = d.dockerReady() ? await (d.findDockerCli ?? findDockerCli)() : undefined;
+  if (cli) return startDockerPty({ ...(await d.docker()), dockerBin: cli });
+  return startHostPty(d.host());
 }
 
 /** `python3 -I -S -c "import pty"` within 5 s. The caller caches the answer for the process. */
