@@ -12,8 +12,8 @@ type ReconcileLog = {
  * agent wakes:
  * - the agent unknown to this server: left alone, like agent containers (another server on the same Docker host may
  *   own it);
- * - the agent terminated or archived, or its Browser setting off: graceful close (if running), then remove. The profile
- *   is never deleted here (only `deleteWorkspace` does);
+ * - the agent terminated or archived, or its Browser setting off: graceful close (if running), then remove. An ended agent's
+ *   profile volume is deleted too; a Browser setting turned off keeps it;
  * - an open handoff request: left running; the controller reattaches lazily (`ensureAwake` or a watcher's
  *   `attachIfRunning`);
  * - otherwise (every agent is hibernated at boot): graceful close, then stopped.
@@ -50,6 +50,8 @@ export async function reconcileBrowsers(d: {
         if (state === "unknown") return;
         if (state === "ended" || !(await d.agents.browserOn(agentId))) {
           await d.manager.remove(agentId, "boot");
+          // An ended agent's profile goes with it; a Browser setting turned off keeps it.
+          if (state === "ended") await d.manager.deleteProfile(agentId);
           return;
         }
         if (await d.agents.requestOpen(agentId)) return;

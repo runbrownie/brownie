@@ -5,11 +5,12 @@ import path from "node:path";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserProfileDir, browserRunDir } from "../workspace/paths.ts";
+import { browserRunDir } from "../workspace/paths.ts";
 import { type BrowserHolds, BrowserManager } from "./manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
 import { browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage, profileOf } from "./testing/storage.ts";
 
 /** Spec §4.6: boot reconcile and the clean shutdown, over the real manager, a fake Docker and fake browsers. */
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
@@ -47,7 +48,11 @@ function manager() {
     agentOf: async (id) => {
       const a = agents.get(id);
       return a && a.state !== "unknown"
-        ? { ref: a.ref, workdir, browser: { enabled: a.browserOn } }
+        ? {
+            ref: a.ref,
+            storage: folderStorage(workdir, profileOf(a.ref)),
+            browser: { enabled: a.browserOn },
+          }
         : undefined;
     },
     secrets: { valueOf: async () => undefined },
@@ -82,7 +87,7 @@ async function seed(
   mkdirSync(run, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
-  mkdirSync(browserProfileDir(home, ref), { recursive: true });
+  docker.volumes.set(profileOf(ref), {});
   const name = browserContainerName(ref);
   docker.containers.set(name, {
     id: `c-${id}`,
@@ -145,11 +150,11 @@ afterEach(async () => {
 
 describe("reconcileBrowsers (spec §4.6)", () => {
   test.each([
-    ["ended (terminated or archived)", { state: "ended" as const }],
-    ["with the setting off", { browserOn: false }],
+    ["ended (terminated or archived)", { state: "ended" as const }, false],
+    ["with the setting off", { browserOn: false }, true],
   ])(
-    "an agent %s: its running browser is closed gracefully and removed; the profile is kept",
-    async (_n, o) => {
+    "an agent %s: its running browser is closed gracefully and removed; its profile volume is kept only with the setting off",
+    async (_n, o, profileKept) => {
       const a = await seed("a1", { running: true, ...o, requestOpen: true });
 
       await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
@@ -157,9 +162,19 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       expect(closed(a)).toBe(true);
       expect(opsOn("stop", a)).toBe(0); // it exited by itself on Browser.close
       expect(containerOf(a)).toBeUndefined();
-      expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
+      expect(docker.volumes.has(profileOf(a.ref))).toBe(profileKept);
     },
   );
+
+  test("an ended agent's profile volume is deleted and nothing else's", async () => {
+    const gone = await seed("a1", { running: false, state: "ended" });
+    const kept = await seed("a2", { running: false });
+
+    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+
+    expect([...docker.volumes.keys()]).toEqual([profileOf(kept.ref)]);
+    expect(docker.volumes.has(profileOf(gone.ref))).toBe(false);
+  });
 
   test.each([
     ["running", true],
@@ -174,7 +189,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       expect(closed(a)).toBe(false);
       expect(containerOf(a)?.running).toBe(running);
       expect(docker.calls.filter((c) => c.args[0] === `c-${a.id}`)).toEqual([]);
-      expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
+      expect(docker.volumes.has(profileOf(a.ref))).toBe(true);
     },
   );
 
@@ -185,7 +200,6 @@ describe("reconcileBrowsers (spec §4.6)", () => {
 
     expect(closed(a)).toBe(false);
     expect(containerOf(a)).toBeUndefined();
-    expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
   });
 
   test("an agent with an open handoff request: its running browser is left running", async () => {

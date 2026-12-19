@@ -10,6 +10,7 @@ import { CdpClient, FORBIDDEN_METHODS } from "./cdp-client.ts";
 import { BrowserController, FETCH_PATTERNS } from "./controller.ts";
 import { type BrowserEndpoint, BrowserManager, type BrowserState } from "./manager.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -652,7 +653,9 @@ describe("BrowserManager with the controller", () => {
       gid: 1000,
       holds: { agentAwake: () => true, takenOver: () => false, requestOpen: () => false },
       agentOf: async (id) =>
-        id === AGENT ? { ref: REF, workdir, browser: { enabled: true } } : undefined,
+        id === AGENT
+          ? { ref: REF, storage: folderStorage(workdir), browser: { enabled: true } }
+          : undefined,
       secrets: { valueOf: async () => undefined },
       log,
       env: {},

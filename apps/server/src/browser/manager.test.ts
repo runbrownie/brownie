@@ -16,7 +16,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { LABEL_SPEC_HASH } from "../runners/isolation/docker/container-spec.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserProfileDir, browserRunDir } from "../workspace/paths.ts";
+import { browserRunDir } from "../workspace/paths.ts";
 import {
   type BrowserHolds,
   BrowserManager,
@@ -25,6 +25,7 @@ import {
 } from "./manager.ts";
 import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage, profileOf } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -63,7 +64,9 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
     gid: 1000,
     holds,
     agentOf: async (id) =>
-      id === AGENT ? { ref: REF, workdir, browser: { enabled: true } } : undefined,
+      id === AGENT
+        ? { ref: REF, storage: folderStorage(workdir, profileOf(REF)), browser: { enabled: true } }
+        : undefined,
     secrets: { valueOf: async () => undefined },
     log,
     env: {},
@@ -176,7 +179,7 @@ describe("ensureAwake", () => {
     expect(containerOf()?.labels[LABEL_BROWSER_OF]).toBe(AGENT);
     expect(containerOf()?.running).toBe(true);
     expect(statSync(path.join(workdir, "downloads")).isDirectory()).toBe(true);
-    expect(statSync(browserProfileDir(home, REF)).isDirectory()).toBe(true);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
     // Polled through the 502s until the forwarder answered (every 50 ms: a few times in 200 ms).
     expect(cdp.versionHits).toBeGreaterThan(1);
     expect(m.state(AGENT)).toBe("awake");
@@ -441,12 +444,52 @@ describe("sleep, reevaluate, remove", () => {
     expect(m.state(AGENT)).toBe("sleeping");
   });
 
-  test("remove closes gracefully, removes the container and leaves the profile folder", async () => {
+  test("a Docker agent's browser starts as the agent's uid with its home, downloads and profile volumes created and labelled", async () => {
+    const files = { kind: "volumes" as const, home: "tl-test-home-r", downloads: "tl-test-dl-r" };
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: { ...folderStorage(workdir, profileOf(REF)), files },
+              browser: { enabled: true },
+            }
+          : undefined,
+    });
+
+    await m.ensureAwake(AGENT, "agent");
+
+    const labels = {
+      "io.brownie.server": "00000000-0000-4000-8000-000000000000",
+      "io.brownie.workload-of": "owner-1",
+    };
+    expect([...docker.volumes.entries()].sort()).toEqual(
+      [
+        [profileOf(REF), labels],
+        [files.home, labels],
+        [files.downloads, labels],
+      ].sort(),
+    );
+    expect(containerOf()?.opts.User).toBe("1000:1000");
+    // Nothing of the browser's storage is a folder on the server's disk.
+    expect(existsSync(path.join(workdir, "downloads"))).toBe(false);
+  });
+
+  test("a removed agent's browser profile volume is deleted, after its container", async () => {
     const m = manager();
     await m.ensureAwake(AGENT, "agent");
-    const cookies = path.join(browserProfileDir(home, REF), "Default", "Cookies");
-    mkdirSync(path.dirname(cookies), { recursive: true });
-    writeFileSync(cookies, "x");
+    await m.remove(AGENT, "ended");
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
+
+    await m.deleteProfile(AGENT);
+
+    expect(docker.volumes.has(profileOf(REF))).toBe(false);
+    expect(docker.containers.size).toBe(0);
+  });
+
+  test("remove closes gracefully, removes the container and leaves the profile volume", async () => {
+    const m = manager();
+    await m.ensureAwake(AGENT, "agent");
     held.awake.add(AGENT); // remove doesn't ask the holds
 
     await m.remove(AGENT, "ended");
@@ -455,7 +498,7 @@ describe("sleep, reevaluate, remove", () => {
     const ops = docker.ops();
     expect(ops.indexOf("wait")).toBeLessThan(ops.indexOf("remove"));
     expect(docker.containers.size).toBe(0);
-    expect(existsSync(cookies)).toBe(true);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
     expect(m.state(AGENT)).toBe("sleeping");
   });
 
@@ -870,7 +913,11 @@ describe("the proxy (spec §10)", () => {
     manager({
       agentOf: async (id) =>
         id === AGENT
-          ? { ref: REF, workdir, browser: { enabled: true, ...(proxy ? { proxy } : {}) } }
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir, profileOf(REF)),
+              browser: { enabled: true, ...(proxy ? { proxy } : {}) },
+            }
           : undefined,
       secrets: { valueOf: async (k) => secretValues.get(k) },
       onStartProblem: (id, problem) => void problems.push([id, problem]),

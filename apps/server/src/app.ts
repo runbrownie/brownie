@@ -174,7 +174,6 @@ import { viewportRoutes } from "./viewports/route.ts";
 import { ensureHostBin } from "./workspace/host-bin.ts";
 import { KeyedMutex } from "./workspace/lock.ts";
 import { dockerSocketPaths } from "./workspace/mounts.ts";
-import { agentWorkdir } from "./workspace/paths.ts";
 import { Workspace } from "./workspace/workspace.ts";
 import { MAX_FRAME_BYTES, wsRoutes } from "./ws/route.ts";
 
@@ -644,9 +643,26 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     agentOf: async (id) => {
       const a = await store.agentByIdSystem(id);
       if (!a) return undefined;
+      // Runners spec §11: the profile is always a volume; the files the browser sees are the owner's home and
+      // downloads volumes on a Docker runner, the owner's drive folder on this machine's Host.
+      const owner = await ownerRef(deps.db, a);
+      const names = await containers.names(a.ref);
+      const runner = runners.get(
+        (await resolver.runnerOf(a, runtimes.startedOf(workspaceOwner(a)))) ?? "",
+      );
+      if (!runner) throw new Error("the agent's runner isn't known");
+      const ownerNames = await containers.names(owner);
       return {
         ref: a.ref,
-        workdir: agentWorkdir(config.brownieHome, await ownerRef(deps.db, a)),
+        storage: {
+          serverId: await settings.serverId(),
+          ownerId: workspaceOwner(a),
+          profile: names.browser,
+          files:
+            runner.isolation.kind === "docker"
+              ? { kind: "volumes", home: ownerNames.home, downloads: ownerNames.downloads }
+              : { kind: "folder", path: runner.isolation.paths(owner).cwd },
+        },
         browser: await configStore.browserOf(a.ref),
       };
     },

@@ -11,6 +11,7 @@ test("a workload's names carry the server's sid6, and a test prefix replaces bro
     home: "brownie-abc123-home-p3dh8vcn",
     docker: "brownie-abc123-docker-p3dh8vcn",
     downloads: "brownie-abc123-downloads-p3dh8vcn",
+    browser: "brownie-abc123-browser-p3dh8vcn",
     share: "/var/lib/brownie-share/abc123/p3dh8vcn",
     shareParent: "/var/lib/brownie-share/abc123",
     driveNetwork: "brownie-abc123-drive",

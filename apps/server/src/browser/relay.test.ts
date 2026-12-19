@@ -21,6 +21,7 @@ import {
 } from "./relay.ts";
 import { browserContainerName } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -85,7 +86,9 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
     gid: 1000,
     holds: { agentAwake: () => false, takenOver: () => false, requestOpen: () => false },
     agentOf: async (id) =>
-      id === AGENT ? { ref: REF, workdir, browser: { enabled: true } } : undefined,
+      id === AGENT
+        ? { ref: REF, storage: folderStorage(workdir), browser: { enabled: true } }
+        : undefined,
     secrets: { valueOf: async () => undefined },
     log,
     env: {},
@@ -600,7 +603,7 @@ test("a secret rotated to a value with @ after saving: the next start fails with
       id === AGENT
         ? {
             ref: REF,
-            workdir,
+            storage: folderStorage(workdir),
             browser: {
               enabled: true,
               proxy: { scheme: "socks5", host: "p.example.com", port: 1080, password: "pw-key" },

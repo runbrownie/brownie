@@ -60,6 +60,8 @@ export interface WorkloadNames {
   home: string;
   docker: string;
   downloads: string;
+  /** The browser's profile volume. */
+  browser: string;
   /** The share folder on the runner, `<shareRoot>/<sid6>/<ref>`. */
   share: string;
   /** Its parent, `<shareRoot>/<sid6>`: what the cleanup helper binds. */
@@ -81,6 +83,7 @@ export function workloadNames(i: {
     home: `${base}-home-${i.ref}`,
     docker: `${base}-docker-${i.ref}`,
     downloads: `${base}-downloads-${i.ref}`,
+    browser: `${base}-browser-${i.ref}`,
     share: `${shareParent}/${i.ref}`,
     shareParent,
     driveNetwork: `${base}-drive`,

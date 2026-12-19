@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import path from "node:path";
 import {
+  AGENT_HOME,
+  DOWNLOADS_TARGET,
   LABEL_IMAGE_ID,
   LABEL_SPEC_HASH,
   stableJson,
@@ -14,13 +15,27 @@ export const LABEL_BROWSER_OF = "io.brownie.browser-of";
 /** The forwarder's port inside the container. */
 export const BROWSER_PORT = "9410/tcp";
 
+/**
+ * Where the browser's files live (spec §11). The profile is always a volume. A Docker agent's browser sees the home
+ * volume read-only and the downloads volume read-write; a Host agent's sees the drive folder read-only at its own path,
+ * with its `downloads` read-write.
+ */
+export type BrowserStorage = {
+  /** The profile volume, `brownie-<sid6>-browser-<ref>`. */
+  profile: string;
+  files: { kind: "volumes"; home: string; downloads: string } | { kind: "folder"; path: string };
+};
+
+/** Where Chromium saves downloads, as the browser container sees the path. */
+export const downloadsDirOf = (files: BrowserStorage["files"]): string =>
+  files.kind === "volumes" ? DOWNLOADS_TARGET : `${files.path}/downloads`;
+
 /** The browser container (spec §4.4). Labels never include the agent-id label, so agent reconcile ignores it. */
 export function browserCreateOptions(i: {
   ref: string;
   agentId: string;
   imageId: string;
-  workdir: string;
-  profileDir: string;
+  storage: BrowserStorage;
   runDir: string;
   uid: number;
   gid: number;
@@ -29,11 +44,30 @@ export function browserCreateOptions(i: {
   proxy?: { type: "http" | "socks5" };
 }): { options: ContainerCreateOptions; specHash: string } {
   const user = `${i.uid}:${i.gid}`;
-  const downloads = path.join(i.workdir, "downloads");
+  const { files } = i.storage;
+  const fileMounts =
+    files.kind === "volumes"
+      ? [
+          { Type: "volume" as const, Source: files.home, Target: AGENT_HOME, ReadOnly: true },
+          {
+            Type: "volume" as const,
+            Source: files.downloads,
+            Target: DOWNLOADS_TARGET,
+            ReadOnly: false,
+          },
+        ]
+      : [
+          { Type: "bind" as const, Source: files.path, Target: files.path, ReadOnly: true },
+          {
+            Type: "bind" as const,
+            Source: downloadsDirOf(files),
+            Target: downloadsDirOf(files),
+            ReadOnly: false,
+          },
+        ];
   const mounts = [
-    { Type: "bind" as const, Source: i.profileDir, Target: "/profile", ReadOnly: false },
-    { Type: "bind" as const, Source: i.workdir, Target: i.workdir, ReadOnly: true },
-    { Type: "bind" as const, Source: downloads, Target: downloads, ReadOnly: false },
+    { Type: "volume" as const, Source: i.storage.profile, Target: "/profile", ReadOnly: false },
+    ...fileMounts,
     { Type: "bind" as const, Source: i.runDir, Target: "/run/browser", ReadOnly: true },
   ];
   const portBindings = { [BROWSER_PORT]: [{ HostIp: "127.0.0.1", HostPort: "0" }] };
