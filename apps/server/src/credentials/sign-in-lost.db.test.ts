@@ -22,16 +22,20 @@ let h: Harness;
 let sender: FakePushSender;
 let or: { id: string; cookie: string };
 let n = 0;
+/** The app's drive: where a sign-in saves the account file. */
+const appDrive = createFakeDrive();
 
 beforeAll(async () => {
   sender = new FakePushSender();
-  h = await makeTestApp({ pushSender: sender });
+  h = await makeTestApp({ pushSender: sender, drive: appDrive });
   const me = await signUp(h.app, { handle: "or" });
   or = { id: me.user.id, cookie: me.cookie };
 });
 afterAll(() => h.close());
 
 const NOW = new Date("2026-12-19T12:00:00Z");
+/** What a start that found no account file reports. */
+const missing = { etag: undefined };
 
 /** An account file as Codex writes it. */
 const authFile = (account: string, expires = NOW) =>
@@ -67,6 +71,9 @@ async function signInWith(agents: number) {
   return { accountKey, name, id, addAgent };
 }
 
+const credentialOf = async (id: string) =>
+  (await h.db.select().from(schema.credentials).where(eq(schema.credentials.id, id)))[0];
+
 /** Or's Inbox items about the credential. */
 const itemsAbout = async (name: string) =>
   (await h.app.inbox.inboxPage(or.id, undefined, 200, { all: true })).items.filter(
@@ -76,7 +83,7 @@ const itemsAbout = async (name: string) =>
 test("three agents losing one sign-in make one Inbox item that counts three", async () => {
   const s = await signInWith(3);
 
-  for (let i = 0; i < 3; i++) await h.app.signInLost.raise(s.accountKey);
+  for (let i = 0; i < 3; i++) await h.app.signInLost.raise(s.accountKey, missing);
 
   const items = await itemsAbout(s.name);
   expect(items).toHaveLength(1);
@@ -96,12 +103,12 @@ test("three agents losing one sign-in make one Inbox item that counts three", as
 
 test("a second loss on the same account updates the item instead of adding one", async () => {
   const s = await signInWith(1);
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise(s.accountKey, missing);
   const [first] = await itemsAbout(s.name);
   expect(first?.preview).toBe("1 agent can't run Codex until you sign in again.");
 
   await s.addAgent();
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise(s.accountKey, missing);
 
   const items = await itemsAbout(s.name);
   expect(items.map((i) => i.id)).toEqual([first?.id]);
@@ -128,7 +135,7 @@ test("the push names no account", async () => {
   });
   sender.sent.length = 0;
 
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise(s.accountKey, missing);
   await h.app.push.idle();
 
   expect(sender.sent).toHaveLength(1);
@@ -147,7 +154,7 @@ test("the push names no account", async () => {
 
 test("signing in again clears the item", async () => {
   const s = await signInWith(2);
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise(s.accountKey, missing);
   expect(await itemsAbout(s.name)).toHaveLength(1);
 
   await h.app.credentials.fromChatgptSignIn({
@@ -159,8 +166,14 @@ test("signing in again clears the item", async () => {
   expect(await itemsAbout(s.name)).toEqual([]);
   const [row] = await h.db.select().from(schema.credentials).where(eq(schema.credentials.id, s.id));
   expect(row?.rejectedAt).toBeNull();
-  // A later loss raises a new item.
+  // A raise for the old loss, arriving after the sign-in: nothing is re-marked, no item.
   await h.app.signInLost.raise(s.accountKey);
+  expect(await itemsAbout(s.name)).toEqual([]);
+  expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
+  // A later loss (a start that found the file unusable) raises a new item.
+  await h.app.signInLost.raise(s.accountKey, {
+    etag: (await appDrive.stat(accountFile(s.accountKey)))?.etag,
+  });
   expect(await itemsAbout(s.name)).toHaveLength(1);
 });
 
@@ -214,9 +227,12 @@ test("a sign-in the server's refresh marked dead raises the same item", async ()
  * Check 4 (runners spec §10.3): an agent's report that Codex couldn't refresh is weighed against the account file. The
  * server's refresh runs fake Codex in a throwaway: `refresh` hands out new tokens, `lost` finds the sign-in dead.
  */
-function accountWorld(s: { accountKey: string; name: string }) {
+function accountWorld(
+  s: { accountKey: string; name: string },
+  o: { beforeRaise?: () => Promise<void> } = {},
+) {
   const drive = createFakeDrive();
-  const codex = { mode: "refresh" as "refresh" | "lost", runs: 0 };
+  const codex = { mode: "refresh" as "refresh" | "lost" | "refresh_then_error", runs: 0 };
   const docker = new FakeDockerClient();
   docker.helperRun = async (_opts, stdin) => {
     codex.runs += 1;
@@ -225,14 +241,17 @@ function accountWorld(s: { accountKey: string; name: string }) {
       codex.mode === "lost"
         ? copy
         : { ...copy, tokens: { ...copy.tokens, refresh_token: `rt-${codex.runs + 1}` } };
-    const answer = {
-      id: 2,
-      result: {
-        authMethod: "chatgpt",
-        authToken: codex.mode === "lost" ? null : "at-new",
-        requiresOpenaiAuth: true,
-      },
-    };
+    const answer =
+      codex.mode === "refresh_then_error"
+        ? { id: 2, error: { code: -32603, message: "boom" } }
+        : {
+            id: 2,
+            result: {
+              authMethod: "chatgpt",
+              authToken: codex.mode === "lost" ? null : "at-new",
+              requiresOpenaiAuth: true,
+            },
+          };
     return {
       code: 0,
       stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(next)}\n`,
@@ -261,7 +280,10 @@ function accountWorld(s: { accountKey: string; name: string }) {
     lock: new KeyedMutex(),
     now: () => NOW,
     log: { ...log, warn: log.info, error: log.info },
-    onLost: (accountKey) => lost.raise(accountKey),
+    onLost: async (accountKey) => {
+      await o.beforeRaise?.();
+      await lost.raise(accountKey);
+    },
   });
   const lost = new SignInLost({
     db: h.db,
@@ -275,9 +297,6 @@ function accountWorld(s: { accountKey: string; name: string }) {
   const etag = async () => (await drive.stat(accountFile(s.accountKey)))?.etag;
   return { drive, codex, logs, refresh, lost, etag };
 }
-
-const credentialOf = async (id: string) =>
-  (await h.db.select().from(schema.credentials).where(eq(schema.credentials.id, id)))[0];
 
 test("an old process reporting a reused token after a successful refresh leaves the sign-in good", async () => {
   const s = await signInWith(2);
@@ -347,4 +366,107 @@ test.each([
   expect(w.codex.runs).toBe(0);
   expect(await itemsAbout(s.name)).toHaveLength(1);
   expect((await credentialOf(s.id))?.lastError).toBe(CHATGPT_SIGN_IN_LOST);
+});
+
+test("a refresh marks the sign-in lost, the human signs in again, then the lost notice runs: nothing is re-marked, no item", async () => {
+  const s = await signInWith(2);
+  const w = accountWorld(s, {
+    beforeRaise: async () => {
+      await h.app.credentials.fromChatgptSignIn({
+        userId: or.id,
+        accountId: s.accountKey,
+        bytes: authFile(s.accountKey),
+      });
+    },
+  });
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  w.codex.mode = "lost";
+
+  expect(await w.refresh.refresh(s.accountKey, { force: true })).toBe("lost");
+
+  expect(await itemsAbout(s.name)).toEqual([]);
+  expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
+});
+
+test("a start's unusable file is not marked lost once a fresh file replaced it", async () => {
+  const s = await signInWith(2);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), Buffer.from("{not json"));
+  const seen = await w.etag();
+  // A fresh sign-in wrote the file after the start read it.
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+
+  await w.lost.raise(s.accountKey, { etag: seen });
+
+  expect(w.logs).toContain("chatgpt.refresh_raced");
+  expect(await itemsAbout(s.name)).toEqual([]);
+  expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
+});
+
+test("agents reporting one refresh failure at once cause one server refresh", async () => {
+  const s = await signInWith(2);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  const startedOn = await w.etag();
+
+  const verdicts = await Promise.all([
+    w.lost.confirm(s.accountKey, startedOn),
+    w.lost.confirm(s.accountKey, startedOn),
+    w.lost.confirm(s.accountKey, startedOn),
+  ]);
+
+  expect(w.codex.runs).toBe(1);
+  expect([...verdicts].sort()).toEqual(["good", "stale", "stale"]);
+  expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
+});
+
+test("agents reporting at once on a sign-in found lost cause one server refresh and one item", async () => {
+  const s = await signInWith(2);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  w.codex.mode = "lost";
+  const startedOn = await w.etag();
+
+  const verdicts = await Promise.all([
+    w.lost.confirm(s.accountKey, startedOn),
+    w.lost.confirm(s.accountKey, startedOn),
+  ]);
+
+  expect(w.codex.runs).toBe(1);
+  expect(verdicts).toEqual(["lost", "lost"]);
+  expect(await itemsAbout(s.name)).toHaveLength(1);
+});
+
+test("a copy Codex refreshed before its call failed is still written back", async () => {
+  const s = await signInWith(1);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  w.codex.mode = "refresh_then_error";
+
+  expect(await w.refresh.refresh(s.accountKey, { force: true })).toBe("written");
+
+  const now = await w.drive.read(accountFile(s.accountKey));
+  expect(JSON.parse(now?.body.toString("utf8") ?? "{}").tokens.refresh_token).toBe("rt-2");
+  expect(w.logs).toContain("chatgpt.refresh_retry");
+});
+
+test("a model list whose call failed still writes back the copy Codex refreshed", async () => {
+  const s = await signInWith(1);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  const refreshed = Buffer.from(
+    JSON.stringify({
+      tokens: { access_token: "at-2", refresh_token: "rt-9", account_id: s.accountKey },
+    }),
+  );
+
+  const value = await w.refresh.runOnCopy(s.accountKey, async () => ({
+    value: [],
+    copy: refreshed,
+  }));
+
+  expect(value).toEqual([]);
+  const now = await w.drive.read(accountFile(s.accountKey));
+  expect(JSON.parse(now?.body.toString("utf8") ?? "{}").tokens.refresh_token).toBe("rt-9");
+  expect(w.logs).toContain("chatgpt.written_back");
 });

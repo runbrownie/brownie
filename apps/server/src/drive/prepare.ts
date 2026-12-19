@@ -122,9 +122,10 @@ export class DrivePrepare {
       log?: { info(o: object, msg: string): void };
       /**
        * A start found its ChatGPT account file missing, unreadable or without a refresh token (runners spec §10.3):
-       * `SignInLost.raise` marks the sign-in lost and tells people. The start fails either way.
+       * `SignInLost.raise` marks the sign-in lost while the file is still the one read (`etag`, undefined when missing)
+       * and tells people. The start fails either way.
        */
-      onSignInLost?: (accountKey: string) => Promise<void>;
+      onSignInLost?: (accountKey: string, etag: string | undefined) => Promise<void>;
     },
   ) {}
 
@@ -222,7 +223,7 @@ export class DrivePrepare {
       return await adapter.prepareWorkspace(ctx);
     } catch (err) {
       if (err instanceof AccountLostError)
-        await this.d.onSignInLost?.(err.accountKey).catch((e: unknown) => {
+        await this.d.onSignInLost?.(err.accountKey, err.etag).catch((e: unknown) => {
           this.d.log?.info({ err: e, account: err.accountKey }, "chatgpt.lost_notice_failed");
         });
       throw err;

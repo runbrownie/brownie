@@ -21,6 +21,8 @@ export class AccountLostError extends WorkspaceError {
   constructor(
     message: string,
     readonly accountKey: string,
+    /** The etag of the unusable file the start read; undefined when there was none. */
+    readonly etag?: string,
   ) {
     super(message, "credentials");
     this.name = "AccountLostError";

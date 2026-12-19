@@ -33,7 +33,8 @@ export function deliverCodexAccount(): CredentialDelivery {
  */
 export async function checkAccountFile(drive: DriveClient, accountKey: string): Promise<string> {
   const file = await drive.read(accountFile(accountKey));
-  if (!file || !parseAuth(file.body)) throw new AccountLostError(ACCOUNT_FILE_MISSING, accountKey);
+  if (!file || !parseAuth(file.body))
+    throw new AccountLostError(ACCOUNT_FILE_MISSING, accountKey, file?.etag);
   return file.etag;
 }
 

@@ -5195,7 +5195,9 @@ export class AgentRuntime {
       return true;
     }
     await this.setErrored(bad.message, "start");
-    if (bad.rejected && this.procCredentialId)
+    // Runners spec §10.3: a ChatGPT sign-in is marked only as lost, by the server's refresh or `SignInLost`, never
+    // rejected here: a refresh failure weighed stale or good, or an unmatched 401, errors the agent and marks nothing.
+    if (bad.rejected && this.procCredentialId && identity?.kind !== "chatgpt")
       await this.d.store
         .markCredentialRejected(this.procCredentialId, bad.message)
         .catch((err: unknown) =>

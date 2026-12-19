@@ -1,12 +1,17 @@
 import { type Db, schema } from "@brownie/db";
 import { SIGN_IN_LOST_NOTICE } from "@brownie/shared";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { accountFile } from "../drive/layout.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
-import { CHATGPT_SIGN_IN_LOST, type ChatgptRefresh } from "./chatgpt-refresh.ts";
+import {
+  CHATGPT_SIGN_IN_LOST,
+  type ChatgptRefresh,
+  lockAccount,
+  markedLost,
+} from "./chatgpt-refresh.ts";
 
 const { credentials, messages } = schema;
 
@@ -51,19 +56,15 @@ export class SignInLost {
 
   /** Whether the account's sign-in is already marked lost. */
   async stateOf(accountKey: string): Promise<SignInState> {
-    const [row] = await this.d.db
-      .select({ rejectedAt: credentials.rejectedAt, lastError: credentials.lastError })
-      .from(credentials)
-      .where(byAccount(accountKey));
-    return { marked: Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST };
+    return { marked: await markedLost(this.d.db, accountKey) };
   }
 
   /**
    * An agent's Codex said it couldn't refresh the account's sign-in (runners spec §10.3, check 4). A report never marks
    * a fresher sign-in lost: when the account file's etag differs from the one the process started with (`startEtag`),
    * someone refreshed it since, and the report is only logged (`chatgpt.stale_failure`). Otherwise the server refreshes
-   * the account now, under its lock (`ChatgptRefresh.refresh`, forced), and the sign-in is lost only when that refresh
-   * finds it lost; that refresh marks it and raises the item.
+   * the account now, under its lock (`ChatgptRefresh.refresh`, forced, re-checking `startEtag` there), and the sign-in
+   * is lost only when that refresh finds it lost (or already marked); that refresh marks it and raises the item.
    */
   async confirm(accountKey: string, startEtag: string | undefined): Promise<RefreshVerdict> {
     const now = await this.d.drive.stat(accountFile(accountKey));
@@ -73,38 +74,42 @@ export class SignInLost {
     }
     const refresh = this.d.refresh();
     if (!refresh) return "good";
-    return (await refresh.refresh(accountKey, { force: true })) === "lost" ? "lost" : "good";
+    const outcome = await refresh.refresh(accountKey, {
+      force: true,
+      ...(startEtag !== undefined ? { startEtag } : {}),
+    });
+    return outcome === "lost" ? "lost" : outcome === "stale" ? "stale" : "good";
   }
 
   /**
-   * Marks the account's sign-in lost (as the server's refresh does, so its sweep leaves it alone) and writes its one
-   * Inbox item, or updates the item's count when there is one. Under a per-account lock, so agents losing the sign-in
-   * at once still make one item. No item while no agent is on the account: nobody is blocked.
+   * Writes the account's one Inbox item, or updates the item's count when there is one, while its sign-in is marked
+   * lost. Under the account's lock (`lockAccount`), the one a fresh sign-in writes under, so a sign-in made since the
+   * mark is never re-marked and gets no item; agents losing the sign-in at once still make one item. No item while no
+   * agent is on the account: nobody is blocked.
+   *
+   * `found`: a start found the account file unusable (missing: `etag` undefined); the sign-in is marked lost here (as
+   * the server's refresh does, so its sweep leaves it alone) only while the file is still the one the start read.
    */
-  async raise(accountKey: string): Promise<void> {
+  async raise(accountKey: string, found?: { etag: string | undefined }): Promise<void> {
     const carriers = await this.d.carriers();
     const agents = carriers.find((c) => c.accountKey === accountKey)?.agents.length ?? 0;
     await this.d.db.transaction(async (tx) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtext(${`chatgpt-lost:${accountKey}`}))`,
-      );
+      await lockAccount(tx, accountKey);
+      if (found) {
+        if ((await this.d.drive.stat(accountFile(accountKey)))?.etag !== found.etag) {
+          this.d.log.info({ account: accountKey }, "chatgpt.refresh_raced");
+          return;
+        }
+        await tx
+          .update(credentials)
+          .set({ rejectedAt: this.d.now(), lastError: CHATGPT_SIGN_IN_LOST })
+          .where(byAccount(accountKey));
+      } else if (!(await markedLost(tx, accountKey))) return;
       const [cred] = await tx
-        .update(credentials)
-        .set({ rejectedAt: this.d.now(), lastError: CHATGPT_SIGN_IN_LOST })
-        .where(
-          and(
-            byAccount(accountKey),
-            or(
-              isNull(credentials.rejectedAt),
-              sql`${credentials.lastError} is distinct from ${CHATGPT_SIGN_IN_LOST}`,
-            ),
-          ),
-        )
-        .returning({ id: credentials.id });
-      const id =
-        cred?.id ??
-        (await tx.select({ id: credentials.id }).from(credentials).where(byAccount(accountKey)))[0]
-          ?.id;
+        .select({ id: credentials.id })
+        .from(credentials)
+        .where(byAccount(accountKey));
+      const id = cred?.id;
       if (!id || agents === 0) return;
       const [item] = await tx
         .select({ id: messages.id, body: messages.body })

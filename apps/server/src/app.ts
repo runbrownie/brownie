@@ -642,7 +642,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
     log: app.log,
-    onSignInLost: (accountKey) => signInLost.raise(accountKey),
+    onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
   });
   const prepareStart = createPrepareStart({
     db: deps.db,

@@ -20,7 +20,7 @@ const SIGNED_IN = Buffer.from(
 
 let drive: ReturnType<typeof createFakeDrive>;
 let logged: { o: object; msg: string }[];
-let lost: string[];
+let lost: [string, string | undefined][];
 beforeEach(() => {
   drive = createFakeDrive();
   logged = [];
@@ -43,7 +43,7 @@ const prepare = () =>
     harnesses,
     generatedAcl: async () => [],
     log: { info: (o, msg) => void logged.push({ o, msg }) },
-    onSignInLost: async (accountKey) => void lost.push(accountKey),
+    onSignInLost: async (accountKey, etag) => void lost.push([accountKey, etag]),
   });
 
 /** A Codex start of `dev` on a Docker runner, on `credential`. */
@@ -162,7 +162,8 @@ test.each([
       prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" })),
     ).rejects.toMatchObject({ message: ACCOUNT_FILE_MISSING, fix: "credentials" });
     expect(await drive.stat(`${HOME}/config.toml`)).toBeUndefined();
-    expect(lost).toEqual(["acct-1"]);
+    // The file the start read: the lost mark is made only while it is still there.
+    expect(lost).toEqual([["acct-1", (await drive.stat(ACCOUNT))?.etag]]);
   },
 );
 

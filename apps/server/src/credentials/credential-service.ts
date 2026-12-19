@@ -21,6 +21,7 @@ import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
+import { lockAccount } from "./chatgpt-refresh.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
 import { clearSignInLost } from "./sign-in-lost.ts";
 
@@ -320,6 +321,8 @@ export class CredentialService {
   /**
    * Marks the credential fresh and good, then restarts its users so they pick the change up. `newValue` is a
    * replaced value: its paused agents resume at once. A refreshed sign-in of the same account keeps its pause.
+   * `account`: a ChatGPT sign-in again; its file is saved and the lost mark cleared under the account's lock
+   * (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
    */
   private async writeFresh(
     id: string,
@@ -329,10 +332,14 @@ export class CredentialService {
         | ReturnType<typeof sql>;
     },
     viewer: Viewer,
-    opts: { newValue?: boolean } = {},
+    opts: { newValue?: boolean; account?: { key: string; save: () => Promise<void> } } = {},
   ): Promise<CredentialSummary> {
     // Lock the row so the prior expiry_notified_at the Inbox is told about is the one this write cleared.
     const updated = await this.d.db.transaction(async (tx) => {
+      if (opts.account) {
+        await lockAccount(tx, opts.account.key);
+        await opts.account.save();
+      }
       const [before] = await tx
         .select({ expiryNotifiedAt: schema.credentials.expiryNotifiedAt })
         .from(schema.credentials)
@@ -397,8 +404,9 @@ export class CredentialService {
       return r;
     };
     const update = async (id: string) => {
-      await this.d.accounts.save(b.accountId, b.bytes);
-      const credential = await this.writeFresh(id, { expiresAt: null }, viewer);
+      const credential = await this.writeFresh(id, { expiresAt: null }, viewer, {
+        account: { key: b.accountId, save: () => this.d.accounts.save(b.accountId, b.bytes) },
+      });
       return { outcome: "updated" as const, credential };
     };
     const own = await byAccount();

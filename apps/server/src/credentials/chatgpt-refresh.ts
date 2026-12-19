@@ -1,10 +1,12 @@
 import { type Db, schema } from "@brownie/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { accountFile, codexHomeFolder } from "../drive/layout.ts";
 import { AUTH_FILE, syncAccountLink } from "../harnesses/codex/credential.ts";
 import {
+  type AuthTokens,
   accessTokenExpiry,
   parseAuth,
   type RefreshRunner,
@@ -39,8 +41,35 @@ export function refreshDue(auth: Buffer, now: Date): boolean {
   return !t.lastRefresh || now.getTime() - t.lastRefresh.getTime() > MAX_AGE_MS;
 }
 
-/** What one account's refresh came to; nothing of it is shown to people unless the sign-in is lost. */
-export type RefreshOutcome = "fresh" | "written" | "raced" | "unchanged" | "lost" | "failed";
+/**
+ * What one account's refresh came to; nothing of it is shown to people unless the sign-in is lost. `stale`: the file
+ * is no longer the one the asker started with (`startEtag`), so Codex didn't run.
+ */
+export type RefreshOutcome =
+  | "fresh"
+  | "written"
+  | "raced"
+  | "unchanged"
+  | "lost"
+  | "failed"
+  | "stale";
+
+/** The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. */
+export async function lockAccount(exec: Exec, accountKey: string): Promise<void> {
+  await exec.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
+}
+
+/** Whether the account's sign-in is marked lost, read through `exec` (inside the account's lock, to act on it). */
+export async function markedLost(exec: Exec, accountKey: string): Promise<boolean> {
+  const [row] = await exec
+    .select({
+      rejectedAt: schema.credentials.rejectedAt,
+      lastError: schema.credentials.lastError,
+    })
+    .from(schema.credentials)
+    .where(byAccount(accountKey));
+  return Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST;
+}
 
 /**
  * The server's refresh of every ChatGPT sign-in (runners spec §10.3, CPO clarification 28, check 4). Codex saves a
@@ -105,23 +134,12 @@ export class ChatgptRefresh {
     for (const c of await this.d.carriers()) {
       if (this.stopped) return;
       try {
-        if (!(await this.isLost(c.accountKey))) await this.refresh(c.accountKey);
+        if (!(await markedLost(this.d.db, c.accountKey))) await this.refresh(c.accountKey);
         await this.restoreLinks(c);
       } catch (err) {
         this.d.log.error({ err, account: c.accountKey }, "refreshing a ChatGPT sign-in failed");
       }
     }
-  }
-
-  private async isLost(accountKey: string): Promise<boolean> {
-    const [row] = await this.d.db
-      .select({
-        rejectedAt: schema.credentials.rejectedAt,
-        lastError: schema.credentials.lastError,
-      })
-      .from(schema.credentials)
-      .where(byAccount(accountKey));
-    return Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST;
   }
 
   /**
@@ -131,10 +149,15 @@ export class ChatgptRefresh {
    * meanwhile, which is kept, with no retry. Likewise a sign-in Codex reports lost is marked only when the file is
    * still the one it ran on: a fresh sign-in written meanwhile stays good. An account file that is missing, won't parse
    * or has no refresh token is lost the same way. `force`: run Codex even when the file isn't due (an agent's Codex
-   * said it couldn't refresh this file, `SignInLost.confirm`).
+   * said it couldn't refresh this file, `SignInLost.confirm`). `startEtag`: the file that agent started with; under the
+   * lock, a file that has moved on from it is `stale` and a sign-in already marked is `lost`, with no Codex run, so
+   * agents reporting at once cause one refresh. A copy Codex refreshed before its call failed is still written back.
    */
-  async refresh(accountKey: string, o: { force?: boolean } = {}): Promise<RefreshOutcome> {
-    const outcome = await this.refreshLocked(accountKey, o.force === true);
+  async refresh(
+    accountKey: string,
+    o: { force?: boolean; startEtag?: string } = {},
+  ): Promise<RefreshOutcome> {
+    const outcome = await this.refreshLocked(accountKey, o.force === true, o.startEtag);
     if (outcome === "lost")
       await this.d
         .onLost?.(accountKey)
@@ -144,12 +167,23 @@ export class ChatgptRefresh {
     return outcome;
   }
 
-  private async refreshLocked(accountKey: string, force: boolean): Promise<RefreshOutcome> {
+  private async refreshLocked(
+    accountKey: string,
+    force: boolean,
+    startEtag: string | undefined,
+  ): Promise<RefreshOutcome> {
     const { drive, log } = this.d;
     return this.d.db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
+      await lockAccount(tx, accountKey);
       const file = accountFile(accountKey);
       const cur = await drive.read(file);
+      if (startEtag !== undefined) {
+        if (await markedLost(tx, accountKey)) return "lost";
+        if (cur && cur.etag !== startEtag) {
+          log.info({ account: accountKey }, "chatgpt.stale_failure");
+          return "stale";
+        }
+      }
       // A fresh sign-in written meanwhile (a new file, and the mark cleared) is never marked lost.
       const markLost = async (msg: string, reason?: string): Promise<RefreshOutcome> => {
         if ((await drive.stat(file))?.etag !== cur?.etag) {
@@ -171,64 +205,75 @@ export class ChatgptRefresh {
       if (r.kind === "lost") return markLost("chatgpt.refresh_failed");
       if (r.kind === "failed") {
         log.warn({ account: accountKey, reason: r.reason }, "chatgpt.refresh_retry");
-        return "failed";
+        // Codex may have refreshed the copy before the call failed: its new tokens are the only live ones.
+        if (!r.copy) return "failed";
+        const back = await this.writeBack(accountKey, cur, before, r.copy);
+        return back === "written" ? "written" : back === "raced" ? "raced" : "failed";
       }
-      const after = parseAuth(r.auth);
-      if (!after || after.accountId !== accountKey) {
+      const back = await this.writeBack(accountKey, cur, before, r.auth);
+      if (back === "other") {
         log.warn({ account: accountKey, reason: "other_account" }, "chatgpt.refresh_retry");
         return "failed";
       }
-      if (after.refreshToken === before.refreshToken && after.accessToken === before.accessToken) {
+      if (back === "unchanged") {
         log.warn({ account: accountKey, reason: "not_refreshed" }, "chatgpt.refresh_retry");
         return "unchanged";
       }
-      try {
-        await drive.write(file, r.auth, { ifMatch: cur.etag });
-      } catch (err) {
-        if ((err as { code?: string }).code !== "stale") throw err;
-        log.info({ account: accountKey }, "chatgpt.refresh_raced");
-        return "raced";
-      }
-      log.info({ account: accountKey }, "chatgpt.refreshed");
-      return "written";
+      if (back === "written") log.info({ account: accountKey }, "chatgpt.refreshed");
+      return back;
     });
+  }
+
+  /**
+   * Writes a copy Codex left back into the account file in place (`If-Match` on the file it ran on), when it is the
+   * same account with new tokens. `raced`: someone wrote a newer file meanwhile (412), which is kept, with no retry.
+   */
+  private async writeBack(
+    accountKey: string,
+    cur: { etag: string },
+    before: AuthTokens | undefined,
+    copy: Buffer,
+  ): Promise<"written" | "raced" | "unchanged" | "other"> {
+    const { drive, log } = this.d;
+    const after = parseAuth(copy);
+    if (!after || after.accountId !== accountKey) return "other";
+    if (
+      before &&
+      after.refreshToken === before.refreshToken &&
+      after.accessToken === before.accessToken
+    )
+      return "unchanged";
+    try {
+      await drive.write(accountFile(accountKey), copy, { ifMatch: cur.etag });
+    } catch (err) {
+      if ((err as { code?: string }).code !== "stale") throw err;
+      log.info({ account: accountKey }, "chatgpt.refresh_raced");
+      return "raced";
+    }
+    return "written";
   }
 
   /**
    * Another Codex call on a private copy of the account file (the model list, runners spec §12.3), under the same lock
    * as `refresh`, so the two never spend one refresh token side by side. When Codex refreshed the copy on the way, it is
    * written back in place with `If-Match`, as a refresh's is: a 412 means someone wrote a newer file meanwhile, which
-   * is kept, with no retry. Undefined when the account has no file.
+   * is kept, with no retry. `run` hands the copy back even when its call failed. Undefined when the account has no
+   * file.
    */
   async runOnCopy<T>(
     accountKey: string,
     run: (auth: Buffer) => Promise<{ value: T; copy?: Buffer | undefined }>,
   ): Promise<T | undefined> {
-    const { drive, log } = this.d;
     return this.d.db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
-      const file = accountFile(accountKey);
-      const cur = await drive.read(file);
+      await lockAccount(tx, accountKey);
+      const cur = await this.d.drive.read(accountFile(accountKey));
       if (!cur) return undefined;
       const r = await run(cur.body);
-      const before = parseAuth(cur.body);
-      const after = r.copy ? parseAuth(r.copy) : undefined;
       if (
-        !r.copy ||
-        !after ||
-        after.accountId !== accountKey ||
-        (before &&
-          after.refreshToken === before.refreshToken &&
-          after.accessToken === before.accessToken)
+        r.copy &&
+        (await this.writeBack(accountKey, cur, parseAuth(cur.body), r.copy)) === "written"
       )
-        return r.value;
-      try {
-        await drive.write(file, r.copy, { ifMatch: cur.etag });
-        log.info({ account: accountKey }, "chatgpt.written_back");
-      } catch (err) {
-        if ((err as { code?: string }).code !== "stale") throw err;
-        log.info({ account: accountKey }, "chatgpt.refresh_raced");
-      }
+        this.d.log.info({ account: accountKey }, "chatgpt.written_back");
       return r.value;
     });
   }

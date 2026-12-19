@@ -125,13 +125,13 @@ test("a second auth failure before any successful turn errors the agent with Sig
   });
   const msg = "Codex credential team-chatgpt needs you to sign in again.";
   expect((await agentRow())?.last_error).toBe(msg);
-  // The runtime errors the agent first and marks the credential after: waited for, not read once.
-  await vi.waitFor(async () => expect((await credRow())?.rejected_at).not.toBeNull());
   await vi.waitFor(() =>
     expect(h.forwarded.find((f) => f.fact === "errored")?.body).toContain(msg),
   );
   expect(starts).toBe(2);
   expect(await started()).toEqual(["message", "auth_retry"]);
+  // An unmatched 401 never marks a ChatGPT sign-in: only the server's refresh marks it, and only as lost.
+  expect((await credRow())?.rejected_at).toBeNull();
 });
 
 test("a successful turn resets the one-restart allowance", async () => {
@@ -268,3 +268,19 @@ test.each(["stale", "good"] as const)(
     expect(notices).toEqual([]);
   },
 );
+
+test("a second refresh failure on an unchanged file, after the server's refresh failed only for now, errors the agent and leaves the credential unmarked", async () => {
+  const f = fakeSignInLost("good");
+  await runWith("chatgpt", [REUSED], { signInLost: f.signInLost, accountEtag: "etag-1" });
+  await vi.waitFor(async () => expect((await agentRow())?.status).toBe("errored"), {
+    timeout: 20_000,
+  });
+  expect(f.confirmed).toEqual([
+    [`acct-${h.agentId}`, "etag-1"],
+    [`acct-${h.agentId}`, "etag-1"],
+  ]);
+  expect(starts).toBe(2);
+  expect(f.raised).toEqual([]);
+  await h.rt.settled();
+  expect((await credRow())?.rejected_at).toBeNull();
+});

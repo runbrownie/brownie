@@ -14,12 +14,13 @@ import { isAccountId } from "./accounts.ts";
  * - `lost`: Codex could no longer refresh (`refresh_token_reused`, `_expired` or `_invalidated`): `getAuthStatus`
  *   answers no token;
  * - `failed`: anything else (no answer, a timeout, an unreadable copy): nothing is known, the next sweep tries again.
- *   `reason` is a fixed word, never Codex's text.
+ *   `reason` is a fixed word, never Codex's text. `copy` is the copy as Codex left it, when one could be read: Codex may
+ *   have refreshed it before the call failed, and then it holds the only live refresh token.
  */
 export type RefreshRun =
   | { kind: "refreshed"; auth: Buffer }
   | { kind: "lost" }
-  | { kind: "failed"; reason: string };
+  | { kind: "failed"; reason: string; copy?: Buffer };
 
 /** Runs Codex on a copy of one account file. The copy never outlives the call. */
 export type RefreshRunner = (auth: Buffer) => Promise<RefreshRun>;
@@ -35,6 +36,8 @@ const ARGS = [
 ];
 const CONFIG_TOML = 'cli_auth_credentials_store = "file"\n';
 const REQUEST_MS = 60_000;
+/** A throwaway's time beyond the request's own: the container's start and the copy's way out. */
+const THROWAWAY_MARGIN_MS = 60_000;
 const KILL_GRACE_MS = 2_000;
 const MAX_AUTH_BYTES = 64 * 1024;
 const INITIALIZE = {
@@ -112,7 +115,8 @@ const MARK = "--brownie-auth-json--";
 /**
  * The throwaway's script (`/bin/sh -c SCRIPT sh <codex>`): the first stdin line is the account file, written into the
  * tmpfs `CODEX_HOME`; the rest is fed to `codex app-server`, whose stdin stays open until its answer to request 2 is out
- * or a minute has passed. It prints that answer, a mark, and the copy as Codex left it.
+ * or `BROWNIE_CALL_TICKS` tenths of a second have passed. It prints that answer, a mark, and the copy as Codex left it,
+ * so a copy Codex refreshed comes out even when the request had no answer in time.
  */
 export const CODEX_CALL_SCRIPT = [
   "set -eu",
@@ -122,7 +126,7 @@ export const CODEX_CALL_SCRIPT = [
   `printf '%s' '${CONFIG_TOML}' > "$CODEX_HOME/config.toml"`,
   ': > "$CODEX_HOME/rpc.out"',
   "{ /usr/bin/cat; i=0; " +
-    `while [ "$i" -lt 600 ] && ! /usr/bin/grep -q '"id":2' "$CODEX_HOME/rpc.out"; ` +
+    `while [ "$i" -lt "$BROWNIE_CALL_TICKS" ] && ! /usr/bin/grep -q '"id":2' "$CODEX_HOME/rpc.out"; ` +
     "do /usr/bin/sleep 0.1; i=$((i+1)); done; } " +
     `| "$1" ${ARGS.join(" ")} > "$CODEX_HOME/rpc.out" 2>/dev/null || true`,
   `/usr/bin/grep '"id":2' "$CODEX_HOME/rpc.out" || true`,
@@ -147,15 +151,27 @@ export function codexCallInput(auth: Buffer, method: string, params: object): st
  */
 export type CodexCall =
   | { kind: "answered"; result: unknown; copy: Buffer | undefined }
-  | { kind: "failed"; reason: string };
+  | { kind: "failed"; reason: string; copy?: Buffer };
 
-/** Runs one app-server request on a copy of one account file. The copy never outlives the call. */
-export type CodexCaller = (auth: Buffer, method: string, params: object) => Promise<CodexCall>;
+/**
+ * Runs one app-server request on a copy of one account file. The copy never outlives the call. `timeoutMs`: how long
+ * the request may take (a minute when unset).
+ */
+export type CodexCaller = (
+  auth: Buffer,
+  method: string,
+  params: object,
+  o?: { timeoutMs?: number },
+) => Promise<CodexCall>;
 
-/** Splits the throwaway's stdout into request 2's answer and the copy. */
+/** A copy worth handing back: one with bytes. */
+const withCopy = (copy: Buffer | undefined) => (copy?.length ? { copy } : {});
+
+/** Splits the throwaway's stdout into request 2's answer and the copy; a failed answer keeps the copy. */
 function readOutput(stdout: string): CodexCall {
   const at = stdout.indexOf(`${MARK}\n`);
   if (at < 0) return { kind: "failed", reason: "no_output" };
+  const copy = Buffer.from(stdout.slice(at + MARK.length + 1), "utf8");
   let answer: Record<string, unknown> | undefined;
   for (const line of stdout.slice(0, at).split("\n")) {
     try {
@@ -165,13 +181,10 @@ function readOutput(stdout: string): CodexCall {
       // Not the answer.
     }
   }
-  if (!answer) return { kind: "failed", reason: "no_answer" };
-  if (answer.error !== undefined) return { kind: "failed", reason: "error_answer" };
-  return {
-    kind: "answered",
-    result: answer.result,
-    copy: Buffer.from(stdout.slice(at + MARK.length + 1), "utf8"),
-  };
+  if (!answer) return { kind: "failed", reason: "no_answer", ...withCopy(copy) };
+  if (answer.error !== undefined)
+    return { kind: "failed", reason: "error_answer", ...withCopy(copy) };
+  return { kind: "answered", result: answer.result, copy };
 }
 
 /** Where Codex runs on this machine: a throwaway container when This machine (Docker) is ready, else the host binary. */
@@ -182,16 +195,20 @@ export type ContainerCodex = {
   serverId: () => Promise<string>;
   /** The Codex binary in the image. */
   bin: string;
+  /** The whole throwaway's limit; unset: the request's own time plus a minute. */
   timeoutMs?: number;
   log?: { warn(o: object, msg: string): void };
 };
 
 /**
  * Codex in a throwaway container of the base image (runners spec §12.3), when This machine (Docker) is ready. The
- * account file goes in on stdin and comes back on stdout; it is never in env, on a disk or on the drive there.
+ * account file goes in on stdin and comes back on stdout; it is never in env, on a disk or on the drive there. The
+ * script stops waiting for the answer before the throwaway's own limit, so the copy comes back even without an answer;
+ * only a throwaway that hits its limit (`timeout`) returns no copy, and a refresh Codex made in it is then lost.
  */
 export function containerCodexCaller(o: ContainerCodex): CodexCaller {
-  return async (auth, method, params) => {
+  return async (auth, method, params, call) => {
+    const requestMs = call?.timeoutMs ?? REQUEST_MS;
     let input: string;
     try {
       input = codexCallInput(auth, method, params);
@@ -202,9 +219,13 @@ export function containerCodexCaller(o: ContainerCodex): CodexCaller {
       image: o.image,
       serverId: await o.serverId(),
       cmd: ["/bin/sh", "-c", CODEX_CALL_SCRIPT, "sh", o.bin],
-      env: [`CODEX_HOME=${THROWAWAY_HOME}`, `TMPDIR=${THROWAWAY_HOME}`],
+      env: [
+        `CODEX_HOME=${THROWAWAY_HOME}`,
+        `TMPDIR=${THROWAWAY_HOME}`,
+        `BROWNIE_CALL_TICKS=${Math.ceil(requestMs / 100)}`,
+      ],
       stdin: input,
-      timeoutMs: o.timeoutMs ?? 2 * REQUEST_MS,
+      timeoutMs: o.timeoutMs ?? requestMs + THROWAWAY_MARGIN_MS,
       ...(o.log ? { log: o.log } : {}),
     });
     if (r === "timeout") return { kind: "failed", reason: "timeout" };
@@ -221,12 +242,14 @@ export type HostCodex = {
 
 /**
  * Codex as the host binary (runners spec §12.3), when Docker isn't ready: in a private `CODEX_HOME` made 0700 under
- * the server's checked runtime folder (`runtimeDir`), deleted after the call whatever happens.
+ * the server's checked runtime folder (`runtimeDir`), deleted after the call whatever happens. The copy is read once
+ * Codex has stopped, before the folder goes, so a failed or timed-out request still hands back a copy Codex refreshed.
  */
 export function hostCodexCaller(o: HostCodex): CodexCaller {
   const spawn = (args: string[], s: { cwd: string; env: Record<string, string> }) =>
     localTransport({ bin: o.bin, cwd: s.cwd, env: s.env } as AgentRuntimeSpec, args);
-  return async (auth, method, params) => {
+  return async (auth, method, params, call) => {
+    const requestMs = call?.timeoutMs ?? REQUEST_MS;
     const root = o.tmpRoot ? await ensurePrivateDir(o.tmpRoot) : await runtimeDir();
     const home = await mkdtemp(path.join(root, "codex-call-"));
     let transport: Transport | undefined;
@@ -241,14 +264,21 @@ export function hostCodexCaller(o: HostCodex): CodexCaller {
       const rpc = new RpcClient(transport);
       void transport.exit.then(() => rpc.close());
       let result: unknown;
+      let answered = true;
       try {
-        await rpc.request("initialize", INITIALIZE, REQUEST_MS);
+        await rpc.request("initialize", INITIALIZE, requestMs);
         await rpc.notify("initialized", {});
-        result = await rpc.request(method, params, REQUEST_MS);
+        result = await rpc.request(method, params, requestMs);
       } catch {
-        return { kind: "failed", reason: "no_answer" };
+        answered = false;
       }
-      return { kind: "answered", result, copy: await readCopy(path.join(home, "auth.json")) };
+      // Codex stops first, so the copy read is the one it left, not one it is still writing.
+      await stopProcess(transport);
+      transport = undefined;
+      const copy = await readCopy(path.join(home, "auth.json"));
+      return answered
+        ? { kind: "answered", result, copy }
+        : { kind: "failed", reason: "no_answer", ...withCopy(copy) };
     } finally {
       if (transport) await stopProcess(transport);
       await rm(home, { recursive: true, force: true });
@@ -260,7 +290,9 @@ export function hostCodexCaller(o: HostCodex): CodexCaller {
 export function refreshRunnerOf(call: CodexCaller): RefreshRunner {
   return async (auth) => {
     const r = await call(auth, "getAuthStatus", AUTH_STATUS);
-    return r.kind === "failed" ? r : judge(r.result, r.copy);
+    if (r.kind === "failed") return r;
+    const judged = judge(r.result, r.copy);
+    return judged.kind === "failed" ? { ...judged, ...withCopy(r.copy) } : judged;
   };
 }
 

@@ -138,6 +138,8 @@ export function codexEffortsOf(bin: string, model?: string): readonly string[] {
 }
 
 const OPENAI_MODELS_URL = "https://api.openai.com/v1/models";
+/** How long a ChatGPT sign-in's `model/list` may take, shorter than a refresh's: Configure waits on it. */
+export const CHATGPT_LIST_TIMEOUT_MS = 30_000;
 /** How long a credential's list is kept: a ChatGPT list starts a throwaway, so it isn't asked on every open. */
 const LIST_TTL_MS = 60 * 60_000;
 
@@ -184,8 +186,9 @@ export async function chatgptModels(
   accountKey: string,
 ): Promise<ModelInfo[]> {
   const listed = await d.refresh.runOnCopy(accountKey, async (auth) => {
-    const r = await d.caller()(auth, "model/list", {});
-    return r.kind === "answered" ? { value: modelsOfList(r.result), copy: r.copy } : { value: [] };
+    const r = await d.caller()(auth, "model/list", {}, { timeoutMs: CHATGPT_LIST_TIMEOUT_MS });
+    // A failed call still hands back the copy: Codex may have refreshed it first.
+    return { value: r.kind === "answered" ? modelsOfList(r.result) : [], copy: r.copy };
   });
   return listed ?? [];
 }
