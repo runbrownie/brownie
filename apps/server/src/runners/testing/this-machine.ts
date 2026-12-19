@@ -8,7 +8,7 @@ import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
 import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
-import { fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
+import { fakeFusermount, fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
 import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
 
 /**
@@ -88,6 +88,7 @@ export function thisMachineRealRunners(o: {
             mindmountBin: mm,
           },
           mountState: fakeMountState(mm),
+          fusermountBin: fakeFusermount(mm),
           trackProcesses: false,
         }),
       },

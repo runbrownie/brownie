@@ -10,6 +10,7 @@ import {
   MSG,
 } from "@brownie/shared";
 import { ApiError } from "../../../errors.ts";
+import { ensurePrivateDir } from "../../../runtime-dir.ts";
 
 // Spec §14. Nothing here logs or returns the user code or any auth content (the code goes only to the owner's view):
 // log lines are `{ userId, attemptId, reason }` with a fixed reason, and every refusal is a fixed constant.
@@ -182,7 +183,8 @@ export class CodexDeviceLogin {
     this.log(a, "sign-in started", "started");
 
     a.setup = (async () => {
-      await mkdir(this.d.loginDir, { recursive: true, mode: 0o700 });
+      // Made again if a temp cleaner removed it, and checked (never a link, never another user's).
+      await ensurePrivateDir(this.d.loginDir);
       // Never an existing folder: a home is this attempt's own.
       await mkdir(a.home, { mode: 0o700 });
       await chmod(a.home, 0o700);

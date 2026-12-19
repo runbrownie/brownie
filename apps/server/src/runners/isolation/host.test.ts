@@ -3,12 +3,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { stat } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
@@ -312,11 +314,11 @@ test("a dead mount at the mount point is unmounted before mounting", async () =>
   const dead = async (p: string) => {
     if (!fm.ran())
       throw Object.assign(new Error("Transport endpoint is not connected"), { code: "ENOTCONN" });
-    return stat(p);
+    return lstat(p);
   };
   const { host, home } = hostWith(mm.bin, undefined, {
     fusermountBin: fm.bin,
-    stat: dead as never,
+    lstat: dead as never,
   });
   const mp = hostMountPoint("ada", home);
   mkdirSync(mp, { recursive: true });
@@ -453,4 +455,113 @@ test("the token file is 0600 and rewritten on rotation", async () => {
   await vi.advanceTimersByTimeAsync(30 * 60_000);
   expect(readFileSync(file, "utf8")).toBe("tok2:o1:g3");
   expect(statSync(file).mode & 0o777).toBe(0o600);
+});
+
+test("a start while the last mount is still ending waits for it, and its exit leaves the new mount's files", async () => {
+  // Each run logs its start and its exit; it takes 0.4 s to leave on SIGTERM, as a mount flushing its cache does.
+  const dir = path.join(scratch, `mm-${n++}`);
+  mkdirSync(dir, { recursive: true });
+  const log = path.join(dir, "log");
+  const bin = path.join(dir, "mindmount");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+mp="$2"
+echo "start $$" >> "${log}"
+mkdir -p "$mp/.mindmount"
+echo ok > "$mp/.mindmount/status"
+trap 'sleep 0.4; echo "exit $$" >> "${log}"; exit 0' TERM
+while true; do sleep 0.05; done
+`,
+    { mode: 0o755 },
+  );
+  // The fake leaves its files in the folder; a real unmount leaves it empty.
+  const { host, home, hosts } = hostWith(bin, undefined, { mountState: async () => "unmounted" });
+  await host.ensure(spec(), new AbortController().signal);
+  const stopping = host.stop({ ownerId: "o1", ownerRef: "ada" });
+  await host.ensure(spec(), new AbortController().signal);
+  await stopping;
+  hosts.acquire("o1", "o1"); // the afterEach stop is the last one out
+  const lines = readFileSync(log, "utf8").trim().split("\n");
+  expect(lines.map((l) => l.split(" ")[0])).toEqual(["start", "exit", "start"]);
+  const second = Number(lines[2]?.split(" ")[1]);
+  expect(pidAlive(second)).toBe(true);
+  const run = path.join(home, ".brownie", "run");
+  expect(readFileSync(path.join(run, "ada.token"), "utf8")).toBe("tok:o1:g3");
+  expect(JSON.parse(readFileSync(path.join(run, "ada.mount.json"), "utf8")).pid).toBe(second);
+  hosts.release("o1", "o1");
+});
+
+test("a live mount at the mount point that isn't this Host's is lazily unmounted, not mounted over", async () => {
+  const mm = fakeMindmount(SERVE);
+  const fm = fakeFusermount();
+  const { host, home } = hostWith(mm.bin, undefined, {
+    fusermountBin: fm.bin,
+    mountState: async () => (fm.ran() ? "unmounted" : "mounted"),
+  });
+  const mp = hostMountPoint("ada", home);
+  mkdirSync(mp, { recursive: true });
+  await host.ensure(spec(), new AbortController().signal);
+  expect(fm.argv()).toBe(`-uz ${mp}`);
+  expect(fm.path()).toBe("/usr/sbin:/usr/bin:/sbin:/bin");
+  expect(mm.argv()).toContain(`mount ${mp} `);
+
+  // One that is still there after the unmount fails the start, and nothing is mounted over it.
+  const mm2 = fakeMindmount(SERVE);
+  const fm2 = fakeFusermount();
+  const b = hostWith(mm2.bin, undefined, {
+    fusermountBin: fm2.bin,
+    mountState: async () => "mounted",
+  });
+  mkdirSync(hostMountPoint("ada", b.home), { recursive: true });
+  const err = await b.host.ensure(spec(), new AbortController().signal).catch((e) => e);
+  expect(err.message).toBe(MOUNT_FAILED);
+  expect(err.detail).toMatch(/still mounted/);
+  expect(fm2.ran()).toBe(true);
+  expect(existsSync(path.join(mm2.dir, "argv"))).toBe(false);
+});
+
+test("a link at the mount point fails the start and isn't followed", async () => {
+  const mm = fakeMindmount(SERVE);
+  const warn = vi.fn();
+  const { host, home } = hostWith(mm.bin, undefined, { log: { warn } });
+  const mp = hostMountPoint("ada", home);
+  const target = mkdtempSync(path.join(scratch, "target-"));
+  mkdirSync(path.dirname(mp), { recursive: true });
+  symlinkSync(target, mp);
+  const err = await host.ensure(spec(), new AbortController().signal).catch((e) => e);
+  expect(err.message).toBe(MOUNT_FAILED);
+  expect(err.detail).toMatch(/is a link/);
+  expect(existsSync(path.join(mm.dir, "argv"))).toBe(false);
+  expect(readdirSync(target)).toEqual([]);
+  // The reason goes to the server log too.
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ ref: "ada", detail: expect.stringMatching(/is a link/) }),
+    expect.any(String),
+  );
+});
+
+test("every start writes the bwn launcher again first", async () => {
+  const ensureBwn = vi.fn(async () => {});
+  const { host } = hostWith(fakeMindmount(SERVE).bin, undefined, { ensureBwn });
+  await host.ensure(spec(), new AbortController().signal);
+  await host.ensure(spec(), new AbortController().signal);
+  expect(ensureBwn).toHaveBeenCalledTimes(2);
+});
+
+test("the drive's folders in the home are private", async () => {
+  const { host, home } = hostWith(fakeMindmount(SERVE).bin);
+  await host.ensure(spec(), new AbortController().signal);
+  expect(statSync(path.join(home, ".brownie")).mode & 0o777).toBe(0o700);
+  expect(statSync(path.join(home, ".brownie", "drive")).mode & 0o777).toBe(0o700);
+});
+
+test("close waits for a mount still starting, then ends it", async () => {
+  const mm = fakeMindmount(SERVE);
+  const { host } = hostWith(mm.bin);
+  const starting = host.ensure(spec(), new AbortController().signal);
+  await vi.waitFor(() => expect(existsSync(path.join(mm.dir, "pid"))).toBe(true));
+  await host.close();
+  await starting;
+  expect(pidAlive(mm.pid())).toBe(false);
 });

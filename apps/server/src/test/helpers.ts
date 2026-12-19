@@ -17,7 +17,11 @@ import { driveOfHome } from "../drive/testing/home-drive.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakePushSender } from "../push/sender.ts";
-import { fakeMindmount, fakeMountState } from "../runners/testing/fake-mindmount.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import type { TeamSettingsValues } from "../settings/team-settings.ts";
 import { hashToken } from "../users/invites.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
@@ -131,6 +135,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       drive: o.drive ?? driveOfHome(home),
       hostHome: home,
       hostMountState: fakeMountState(mindmountBin),
+      hostFusermountBin: fakeFusermount(mindmountBin),
       ...(o.docker ? { docker: o.docker } : {}),
       ...(o.signInSpawn ? { signInSpawn: o.signInSpawn } : {}),
       ...(o.codexReadAuth ? { codexReadAuth: o.codexReadAuth } : {}),

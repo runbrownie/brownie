@@ -148,7 +148,7 @@ import { ContainerManager } from "./runners/isolation/docker/agent-container.ts"
 import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
-import { writeHostBwn } from "./runners/isolation/host-bin.ts";
+import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners } from "./runners/runners-service.ts";
@@ -164,7 +164,7 @@ import { createGitCredentialFetch } from "./secrets/git-credentials.ts";
 import { SecretService, secretValue } from "./secrets/secret-service.ts";
 import { SessionService } from "./sessions/session-service.ts";
 import { moveToEndedSession } from "./sessions/start-over.ts";
-import { TeamSettings } from "./settings/team-settings.ts";
+import { sid6, TeamSettings } from "./settings/team-settings.ts";
 import { maySpawn } from "./spawning/may-spawn.ts";
 import { Reaper } from "./spawning/reaper.ts";
 import { SpawnService } from "./spawning/spawn-service.ts";
@@ -302,6 +302,8 @@ export interface AppDeps {
   hostHome?: string;
   /** A Host mount point's state when a test's fake mindmount can't show it (`HostIsolation`'s `mountState`). */
   hostMountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
+  /** The `fusermount3` that unmounts what a test's fake mindmount left (`HostIsolation`'s `fusermountBin`). */
+  hostFusermountBin?: string;
   /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
   chatgptRefresh?: boolean;
 }
@@ -384,11 +386,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   await acl.syncAll();
 
-  // A Host agent finds `bwn` on its PATH through this launcher (Docker's image has its own).
-  const hostBwnDir = config.allowHostRunners
-    ? await writeHostBwn(config.cliBundle)
-    : path.join(runtimeRootPath(), "bin");
-
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
     db: deps.db,
@@ -402,6 +399,14 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
   const settings = await TeamSettings.load(deps.db, app.log, () => orgActions);
   app.decorate("teamSettings", settings);
+
+  // A Host agent finds `bwn` on its PATH through this server's own launcher (Docker's image has its own), written now
+  // and again before every Host start.
+  const serverSid6 = sid6(await settings.serverId());
+  const ensureHostBwn = config.allowHostRunners
+    ? () => writeHostBwn(config.cliBundle, serverSid6)
+    : undefined;
+  await ensureHostBwn?.();
 
   const store = new EventStore(deps.db);
   const bus = new EventBus();
@@ -475,10 +480,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const hostIsolation = new HostIsolation({
     connection: thisMachine,
     store,
-    bwnDir: hostBwnDir,
+    bwnDir: hostBwnDir(serverSid6),
+    ...(ensureHostBwn ? { ensureBwn: ensureHostBwn } : {}),
     hosts,
+    log: app.log,
     ...(deps.hostHome ? { home: deps.hostHome } : {}),
     ...(deps.hostMountState ? { mountState: deps.hostMountState } : {}),
+    ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),

@@ -27,7 +27,11 @@ import { ContainerManager } from "../runners/isolation/docker/agent-container.ts
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { HostIsolation } from "../runners/isolation/host.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
-import { fakeMindmount, fakeMountState } from "../runners/testing/fake-mindmount.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import type { Runner } from "../runners/types.ts";
 import {
   FakeDockerClient,
@@ -118,6 +122,7 @@ class Boot {
           mindmountBin: mm,
         },
         mountState: fakeMountState(mm),
+        fusermountBin: fakeFusermount(mm),
         home,
         journal: {
           reap: (j) => this.journal.reap(j),

@@ -30,6 +30,24 @@ echo unmounted > "$state"
 }
 
 /**
+ * A fake `fusermount3` for the fake mindmount (`bin` is the path `fakeMindmount` returned): `fusermount3 -uz <point>`
+ * marks the mount point unmounted (`fakeMountState`), as a lazy unmount detaches a real one. Pass it as HostIsolation's
+ * `fusermountBin`.
+ */
+export function fakeFusermount(bin: string): string {
+  const fm = path.join(path.dirname(bin), "fusermount3");
+  writeFileSync(
+    fm,
+    `#!/bin/sh
+mp="$2"
+echo unmounted > "$(dirname "$0")/$(printf %s "$mp" | sha1sum | cut -c1-40).state"
+`,
+    { mode: 0o755 },
+  );
+  return fm;
+}
+
+/**
  * What a real mount's device and an unmount tell the Host runner, for the fake (no FUSE here): the fake writes
  * `mounted` or `unmounted` beside its binary, outside the mount point, so a stopped fake counts as unmounted, as a real
  * unmount leaves an empty folder. `bin` is the path `fakeMindmount` returned. Pass it as HostIsolation's `mountState`.

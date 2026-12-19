@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { ensurePrivateDir } from "../../runtime-dir.ts";
 import { PTY_BRIDGE } from "./pty-bridge.ts";
 
 // Spec §5.2. Nothing in this file logs: the bridge's output can carry the sign-in URL, code and token.
@@ -59,7 +60,8 @@ export async function startHostPty(d: {
   /** Called synchronously once the bridge has closed, just before the temp dir is removed. Errors are dropped. */
   beforeRemove?: (dir: string) => void;
 }): Promise<PtyRun> {
-  await mkdir(d.parent, { recursive: true, mode: 0o700 });
+  // Made again if a temp cleaner removed it, and checked (never a link, never another user's).
+  await ensurePrivateDir(d.parent);
   const dir = await mkdtemp(path.join(d.parent, DIR_PREFIX));
   await chmod(dir, 0o700);
   // Never rejects: a dir that can't be removed is left to the boot sweep, and must not keep

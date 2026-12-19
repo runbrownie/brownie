@@ -4,7 +4,11 @@ import { join } from "node:path";
 import type { RuntimeJournal } from "@brownie/db";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { HostIsolation } from "../runners/isolation/host.ts";
-import { fakeMindmount, fakeMountState } from "../runners/testing/fake-mindmount.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import { createFakeRunner, FakeConnection } from "../runners/testing/fake-runner.ts";
 import type { Runner } from "../runners/types.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
@@ -78,6 +82,7 @@ function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
         mindmountBin: mm,
       },
       mountState: fakeMountState(mm),
+      fusermountBin: fakeFusermount(mm),
       home,
       journal: { reap: (j) => f.reaper.reap(j), snapshot: f.snapshot },
     }),
