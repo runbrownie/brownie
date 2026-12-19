@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RuntimeJournal } from "@brownie/db";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { HostIsolation } from "../runners/isolation/host.ts";
-import { fakeMindmount } from "../runners/testing/fake-mindmount.ts";
+import { fakeMindmount, fakeMountState } from "../runners/testing/fake-mindmount.ts";
 import { createFakeRunner, FakeConnection } from "../runners/testing/fake-runner.ts";
 import type { Runner } from "../runners/types.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
@@ -63,6 +63,7 @@ function fakeJournal() {
 /** This machine (Host) with the real isolation over the fake journal: its snapshots and its verified reap. */
 function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
   const connection = new FakeConnection();
+  const mm = fakeMindmount(join(home, "mm"));
   return {
     id: "00000000-0000-4000-8000-0000000000a1",
     name: "this-machine-host",
@@ -74,8 +75,9 @@ function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
       drive: {
         url: "http://127.0.0.1:7070",
         tokens: { workload: () => "tok" },
-        mindmountBin: fakeMindmount(join(home, "mm")),
+        mindmountBin: mm,
       },
+      mountState: fakeMountState(mm),
       home,
       journal: { reap: (j) => f.reaper.reap(j), snapshot: f.snapshot },
     }),

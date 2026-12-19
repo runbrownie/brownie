@@ -300,6 +300,8 @@ export interface AppDeps {
   drive?: DriveClient;
   /** The Host user's home, where a Host runner mounts the drive; `os.homedir()` unless a test injects its own. */
   hostHome?: string;
+  /** A Host mount point's state when a test's fake mindmount can't show it (`HostIsolation`'s `mountState`). */
+  hostMountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
   /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
   chatgptRefresh?: boolean;
 }
@@ -476,6 +478,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     bwnDir: hostBwnDir,
     hosts,
     ...(deps.hostHome ? { home: deps.hostHome } : {}),
+    ...(deps.hostMountState ? { mountState: deps.hostMountState } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),

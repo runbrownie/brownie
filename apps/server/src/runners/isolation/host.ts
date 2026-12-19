@@ -109,6 +109,12 @@ export class HostIsolation implements RunnerIsolation {
       fusermountBin?: string;
       /** `fs.stat`, for the mount point's check; a test makes a dead mount with it. */
       stat?: typeof stat;
+      /**
+       * Whether the mount point holds a live mount or was unmounted, when the caller knows (default: a live mount is on
+       * another device than its parent folder, and anything else must be an empty folder). A test with a fake mindmount
+       * has no device to look at: `mounted` leaves it to the mount, `unmounted` counts as an empty folder.
+       */
+      mountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
       /**
@@ -304,6 +310,7 @@ export class HostIsolation implements RunnerIsolation {
     }
     if (!st.isDirectory()) throw refuse("not a folder");
     // A live mount is on another device than its parent: left to mindmount. A plain folder must be empty.
+    if (await this.d.mountState?.(mountPoint)) return;
     const parent = await statOf(path.dirname(mountPoint)).catch(() => undefined);
     if (parent && parent.dev !== st.dev) return;
     if ((await readdir(mountPoint)).length > 0) throw refuse("not empty and not a mount");

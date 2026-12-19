@@ -8,7 +8,7 @@ import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
 import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
-import { fakeMindmount } from "./fake-mindmount.ts";
+import { fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
 import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
 
 /**
@@ -52,6 +52,7 @@ export function thisMachineRealRunners(o: {
   ownerOf?: (agentId: string) => { id: string; ref: string } | undefined;
 }): RunnerRegistry {
   const connection = new ThisMachineConnection({ docker: o.docker, agentPort: 0 });
+  const mm = fakeMindmount(path.join(o.home, ".fake-mindmount"));
   return RunnerRegistry.fixed([
     {
       runner: {
@@ -84,8 +85,9 @@ export function thisMachineRealRunners(o: {
           drive: {
             url: "http://127.0.0.1:7070",
             tokens: { workload: (id) => `tok:${id}` },
-            mindmountBin: fakeMindmount(path.join(o.home, ".fake-mindmount")),
+            mindmountBin: mm,
           },
+          mountState: fakeMountState(mm),
           trackProcesses: false,
         }),
       },
