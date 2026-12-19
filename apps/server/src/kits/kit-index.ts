@@ -498,7 +498,7 @@ export class KitIndex {
 
   /**
    * The kit as a capability layer (Task 2's shape). Listed skills are Library skills; a bundled skill's `dir` is its
-   * drive folder `/kits/<name>/skills/<skill>`, each re-checked to be a real folder there (a link planted since the scan
+   * drive folder `/kits/<name>/skills/<skill>`, each re-checked to be a real folder there (a link placed since the scan
    * refuses the kit).
    */
   async layerOf(name: string): Promise<Layer> {

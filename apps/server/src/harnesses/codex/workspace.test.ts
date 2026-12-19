@@ -110,7 +110,7 @@ describe("prepareCodexWorkspace", () => {
 
   it("links skills in CODEX_HOME/skills and drops anything else there but .system", async () => {
     await drive.write(`${HOME}/skills/.system/keep`, Buffer.from("x"));
-    await drive.write(`${HOME}/skills/planted/SKILL.md`, Buffer.from("x"));
+    await drive.write(`${HOME}/skills/placed/SKILL.md`, Buffer.from("x"));
     await drive.write("/library/src1/gone/SKILL.md", Buffer.from("x"));
     await drive.link(`${HOME}/skills/stale`, "/library/src1/gone");
     await prepareCodexWorkspace(ctx());
@@ -119,8 +119,8 @@ describe("prepareCodexWorkspace", () => {
     expect(await text(`${HOME}/skills/.system/keep`)).toBe("x");
   });
 
-  it("empties CODEX_HOME/rules but for brownie.rules, and removes a planted hooks.json, at every start", async () => {
-    await drive.write(`${HOME}/rules/planted.rules`, Buffer.from("x"));
+  it("empties CODEX_HOME/rules but for brownie.rules, and removes a placed hooks.json, at every start", async () => {
+    await drive.write(`${HOME}/rules/placed.rules`, Buffer.from("x"));
     await drive.write(`${HOME}/rules/factory.rules`, Buffer.from("old"));
     await drive.write(`${HOME}/hooks.json`, Buffer.from("{}"));
     await prepareCodexWorkspace(ctx());

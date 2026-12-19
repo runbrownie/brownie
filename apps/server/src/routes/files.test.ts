@@ -172,10 +172,10 @@ describe("GET /files/file", () => {
     const account = "/accounts/chatgpt/acme/auth.json";
     await t.drive.write(account, Buffer.from("FAKE-sign-in-do-not-leak"));
     await t.drive.link(`${f}/.codex-home/auth.json`, account);
-    // A link the agent planted elsewhere in its folder, to the same account file, is refused too.
-    await t.drive.link(`${f}/planted`, account);
+    // A link the agent placed elsewhere in its folder, to the same account file, is refused too.
+    await t.drive.link(`${f}/placed`, account);
     for (const c of [cookie, kimCookie]) {
-      for (const p of [".codex-home/auth.json", "planted"]) {
+      for (const p of [".codex-home/auth.json", "placed"]) {
         for (const tail of [`file?path=${p}`, `raw?path=${p}`, `raw?download=1&path=${p}`]) {
           const res = await call("GET", url("ada", tail), { cookie: c });
           expect(res.statusCode, tail).toBe(403);

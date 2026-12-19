@@ -109,7 +109,7 @@ test("create from an existing kit copies kit.yaml, mcp.json and skills/, with th
 
 test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf refuses it", async () => {
   await h.write("linked");
-  const real = await h.bundle("src", "planted");
+  const real = await h.bundle("src", "placed");
   await h.drive.link(`${h.dirOf("linked")}/skills/x`, real);
   await idx.scan();
   const row = await rowOf("linked");

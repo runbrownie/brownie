@@ -173,7 +173,7 @@ test("a session's config folder has history off from its first start", async () 
 test("an agent's skills are server links in its config folder, never copies", async () => {
   await drive.write("/agents/dev/skills/mine/SKILL.md", Buffer.from("---\nname: mine\n---\n"));
   // Left by the agent: a copied skill and a link of its own, both gone at the start.
-  await drive.write("/agents/dev/.claude-config/skills/planted/SKILL.md", Buffer.from("x"));
+  await drive.write("/agents/dev/.claude-config/skills/placed/SKILL.md", Buffer.from("x"));
   await drive.link("/agents/dev/.claude-config/skills/stale", LIB);
   await drive.write("/agents/dev/.claude-config/agents/sub.md", Buffer.from("x"));
   const skills = [
