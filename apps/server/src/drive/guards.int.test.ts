@@ -42,7 +42,7 @@ describe.skipIf(!enabled)("a subject no ACL names, against mindmount", () => {
       expect((await holder.read(notes))?.body.toString()).toBe("private");
 
       for (const p of [auth, notes]) {
-        await expect.poll(() => stranger.read(p), { timeout: 5000 }).toBeUndefined();
+        expect(await stranger.read(p)).toBeUndefined();
         expect(await stranger.stat(p)).toBeUndefined();
       }
       expect(await stranger.list(account)).toEqual([]);

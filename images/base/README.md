@@ -23,7 +23,7 @@ uv copies instead of hardlinking (`UV_LINK_MODE=copy`): its cache and the projec
 
 mise's shims come first on the agent's `PATH`, with auto-install on. A repo's `mise.toml`, `.tool-versions`, `.nvmrc`, `.node-version` or `.python-version` picks the version of a tool that has a shim (the image's defaults, or anything installed before) on first use, and mise installs it into the home; outside a pinned repo the image's defaults run. A tool the image doesn't have yet (Go, Rust…) has no shim until it is installed: `mise use <tool>@<version>` adds it, and `mise install` installs everything a repo's config asks for. Every mise config is trusted (`trusted_config_paths = ["/"]`): the agent runs the repo's code anyway.
 
-The folders on `PATH` that the agent can write (the shims and bin folders in its home) are never used by root: the Docker-inside entrypoint and every root exec of the factory use a system-only `PATH` and absolute paths, and the smoke test checks that no command planted there ever runs as root.
+The folders on `PATH` that the agent can write (the shims and bin folders in its home) are never used by root: the Docker-inside entrypoint and every root exec of the factory use a system-only `PATH` and absolute paths, and the smoke test checks that root never runs a command from those folders.
 
 
 ## Runtime contract
