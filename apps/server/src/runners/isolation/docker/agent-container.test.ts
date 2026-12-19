@@ -13,8 +13,11 @@ import {
   createOptions,
   DOCKER_ENGINE_LABEL,
   DOCKER_FAILED_MARKER,
+  DOCKER_INSIDE_ANSWER_CHECK,
+  DOCKER_INSIDE_WAIT_MS,
 } from "./agent-container.ts";
 import { specHash, workloadNames } from "./container-spec.ts";
+import { MOUNT_READY_MS } from "./sidecar.ts";
 
 const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -81,7 +84,7 @@ test("pinned create options (changed? check the hardening, then update the pin)"
       Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
       Tmpfs: {
         "/tmp": "rw,nosuid,nodev,exec,size=1g",
-        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m",
+        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",
       },
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
@@ -197,6 +200,7 @@ test("the Docker inside probe is a root exec with an absolute binary and a syste
 });
 
 test("an on start waits, as the agent, for its daemon to answer or the failed marker; no ready marker", async () => {
+  docker.images.set(IMAGE, { id: "sha256:img1", labels: { [DOCKER_ENGINE_LABEL]: "27.0.1" } });
   await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
@@ -205,17 +209,75 @@ test("an on start waits, as the agent, for its daemon to answer or the failed ma
     drive: true,
     dockerInside: "on",
   });
-  const wait = docker.calls.find((c) => c.op === "execRun")?.args[1] as {
-    cmd: string[];
-    user: string;
-    env: string[];
-  };
+  const execs = docker.calls.filter((c) => c.op === "execRun").map((c) => c.args[1]);
+  // The agent answers first, then its daemon.
+  expect(execs[0]).toMatchObject({ cmd: ["/usr/bin/true"] });
+  const wait = execs[1] as { cmd: string[]; user: string; env: string[] };
   expect(wait.user).toBe("1000:1000");
   expect(wait.env).toEqual(["PATH=/usr/sbin:/usr/bin:/sbin:/bin"]);
   expect(wait.cmd.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
   expect(wait.cmd[2]).toContain(`/usr/bin/test -e ${DOCKER_FAILED_MARKER} ||`);
   expect(wait.cmd[2]).toContain("/usr/bin/docker -H unix:///var/run/docker.sock version");
   expect(JSON.stringify(docker.calls)).not.toContain("/run/brownie/ready");
+});
+
+const onStart = () =>
+  mgr.ensure({
+    agentId: AGENT,
+    ref: "p3dh8vcn",
+    image: IMAGE,
+    names,
+    drive: true,
+    dockerInside: "on",
+  });
+
+test("Docker inside's wait is the start's mount wait", () => {
+  expect(DOCKER_INSIDE_WAIT_MS).toBe(MOUNT_READY_MS);
+});
+
+test("an on start whose daemon neither answers nor fails within the wait reads unknown and goes on", async () => {
+  docker.images.set(IMAGE, { id: "sha256:img1", labels: { [DOCKER_ENGINE_LABEL]: "27.0.1" } });
+  docker.dockerAnswers = () => false;
+  fakeClock();
+  let done: Awaited<ReturnType<typeof onStart>> | undefined;
+  let failed: unknown;
+  onStart().then(
+    (r) => {
+      done = r;
+    },
+    (err: unknown) => {
+      failed = err;
+    },
+  );
+  // Still waiting just before the bound.
+  await until(() => docker.calls.some((c) => c.op === "execRun"));
+  await vi.advanceTimersByTimeAsync(MOUNT_READY_MS - 1_000);
+  expect(done).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await until(() => done !== undefined || failed !== undefined);
+  expect(failed).toBeUndefined();
+  expect(done?.dockerInside).toEqual({ engine: true, failed: false, unknown: true });
+  // Never a stop: the container runs on.
+  expect(docker.ops()).not.toContain("stop");
+});
+
+test("the failed marker is final: an on start reads failed at once, with no wait for the daemon", async () => {
+  docker.images.set(IMAGE, { id: "sha256:img1", labels: { [DOCKER_ENGINE_LABEL]: "27.0.1" } });
+  docker.dockerAnswers = () => false;
+  docker.dockerFailed = () => true;
+  const r = await onStart();
+  expect(r.dockerInside).toEqual({ engine: true, failed: true });
+  const waits = docker.calls.filter(
+    (c) =>
+      c.op === "execRun" &&
+      (c.args[1] as { cmd: string[] }).cmd[2] === DOCKER_INSIDE_ANSWER_CHECK.cmd[2],
+  );
+  expect(waits).toHaveLength(1);
+});
+
+test("an on start whose daemon answers reads on", async () => {
+  docker.images.set(IMAGE, { id: "sha256:img1", labels: { [DOCKER_ENGINE_LABEL]: "27.0.1" } });
+  expect((await onStart()).dockerInside).toEqual({ engine: true, failed: false });
 });
 
 test("re-creates on hash change, starts on match", async () => {
@@ -681,10 +743,11 @@ const readyWaitCase = async (dockerInside: boolean, seconds: number) => {
   expect(((await caught) as Error).message).toMatch(`wasn't ready within ${seconds} s`);
 };
 
-test("an on container's ready wait is 60 s", async () => {
-  await readyWaitCase(true, 60);
-});
-
-test("every other container's ready wait is 30 s", async () => {
+test("a container whose agent never answers fails the start after 30 s, on or not", async () => {
   await readyWaitCase(false, 30);
+  vi.useRealTimers();
+  docker = new FakeDockerClient();
+  docker.images.set(IMAGE, { id: "sha256:img1", labels: {} });
+  mgr = new ContainerManager({ docker, log, imageLabels: testImageLabels, serverId: testServerId });
+  await readyWaitCase(true, 30);
 });

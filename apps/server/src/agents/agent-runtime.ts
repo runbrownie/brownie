@@ -6451,7 +6451,7 @@ function startDockerInside(
   o: {
     localSettingOn: boolean;
     mode?: DockerInsideMode;
-    probe?: { engine: boolean; failed: boolean };
+    probe?: { engine: boolean; failed: boolean; unknown?: true };
   },
 ): DockerInsideState | null {
   if (!sandboxed) return o.localSettingOn ? "ignored" : null;
@@ -6463,7 +6463,9 @@ function startDockerInside(
     case "unavailable:unknown":
       return "unknown";
     case "on":
-      return !o.probe?.engine ? "no_engine" : o.probe.failed ? "failed" : "on";
+      // A daemon that couldn't be checked in time is unknown, never failed: only the entrypoint's marker says failed.
+      if (!o.probe?.engine) return "no_engine";
+      return o.probe.unknown ? "unknown" : o.probe.failed ? "failed" : "on";
   }
 }
 

@@ -64,6 +64,8 @@ new_home() {
   volumes+=("$home_vol")
 }
 
+# The factory's /run/brownie (container-spec.ts TMPFS): root's, 0755, nothing to run.
+RUN_BROWNIE_TMPFS=/run/brownie:rw,nosuid,nodev,noexec,size=16m,mode=0755
 # The Docker-inside start the factory makes: root, BROWNIE_DOCKER_INSIDE=1, the root entrypoint, then the drop.
 INSIDE_ARGS=(--user 0:0 -e BROWNIE_DOCKER_INSIDE=1 --entrypoint /usr/bin/tini)
 INSIDE_CMD=(-- /usr/local/bin/brownie-entrypoint /usr/bin/sleep infinity)
@@ -76,6 +78,24 @@ wait_exec() { # wait_exec CONTAINER: a plain container is ready once an exec as 
   done
   docker logs "$c" >&2 || true
   fail "$c: no exec answered after 30s"
+}
+
+# The ids of the process the root entrypoint execs (tini's child, once it is the command): its real, effective, saved
+# and filesystem ids, read as root with absolute paths and a system-only PATH.
+MAIN_IDS_PROBE='for s in /proc/[0-9]*/status; do
+  /usr/bin/grep -q "^PPid:[[:space:]]*1\$" "$s" 2>/dev/null && /usr/bin/grep -q "^Name:[[:space:]]*sleep\$" "$s" 2>/dev/null &&
+    /usr/bin/grep -E "^(Uid|Gid):" "$s"
+done; true'
+want_agent_main() { # want_agent_main CONTAINER: the Docker-inside start's agent process runs as 1000:1000
+  local c="$1" out="" _
+  for _ in $(seq 1 60); do
+    out="$(docker exec -u root -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/sh -c "$MAIN_IDS_PROBE" 2>/dev/null | tr -d '\000')"
+    [ -n "$out" ] && break
+    sleep 0.5
+  done
+  echo "$out"
+  want "$c: the agent process's uids" '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' "$out"
+  want "$c: the agent process's gids" '^Gid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' "$out"
 }
 
 wait_ready() { # wait_ready CONTAINER [ITERATIONS=60]  (0.5s each): a Docker-inside container's daemon answers, or failed
@@ -183,7 +203,7 @@ check_contract() {
   step "runtime contract (detached + docker exec -u 1000:1000, the factory's path)"
   local c out agent_out root_out
   c="$(cname contract)"
-  docker run -d --name "$c" --tmpfs /run/brownie "$image" >/dev/null
+  docker run -d --name "$c" --tmpfs "$RUN_BROWNIE_TMPFS" "$image" >/dev/null
   containers+=("$c")
   wait_exec "$c"
 
@@ -254,8 +274,10 @@ check_root_path() {
   containers+=("$c")
   # The Docker-inside start; under runc dockerd can't start, so this covers its failure path. The Sysbox check
   # (sysbox-check/run-check.sh) covers the path where dockerd comes up.
-  docker run -d --name "$c" --tmpfs /run/brownie "${INSIDE_ARGS[@]}" "$image" "${INSIDE_CMD[@]}" >/dev/null
+  docker run -d --name "$c" --tmpfs "$RUN_BROWNIE_TMPFS" "${INSIDE_ARGS[@]}" "$image" "${INSIDE_CMD[@]}" >/dev/null
   wait_ready "$c" 120
+  step "the Docker-inside start's agent process runs as 1000:1000 after the root entrypoint"
+  want_agent_main "$c"
   # Each command placed in the home logs who ran it, then runs the real one: the agent's own commands find these first
   # on its PATH and must keep working.
   for d in $AGENT_PATH_DIRS; do
@@ -352,7 +374,7 @@ check_docker() {
 
   step "docker: dockerd failure path (runc, no privileged: dockerd cannot start and must say so)"
   c1="$(cname dockerd)"
-  docker run -d --name "$c1" --tmpfs /run/brownie "${INSIDE_ARGS[@]}" "$image" "${INSIDE_CMD[@]}" >/dev/null
+  docker run -d --name "$c1" --tmpfs "$RUN_BROWNIE_TMPFS" "${INSIDE_ARGS[@]}" "$image" "${INSIDE_CMD[@]}" >/dev/null
   containers+=("$c1")
   wait_ready "$c1" 120
   docker exec -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c1" /usr/bin/test -f /run/brownie/docker-failed || fail "$c1: no docker-failed marker"
@@ -364,7 +386,7 @@ check_docker() {
 
   step "docker: stand-in does not hijack a live socket (python3 serves a fake /var/run/docker.sock)"
   c2="$(cname sock)"
-  docker run -d --name "$c2" --tmpfs /run/brownie "$image" >/dev/null
+  docker run -d --name "$c2" --tmpfs "$RUN_BROWNIE_TMPFS" "$image" >/dev/null
   containers+=("$c2")
   wait_exec "$c2"
   # Root runs the image's Python by its absolute path, never through the mise shim on the agent's PATH.

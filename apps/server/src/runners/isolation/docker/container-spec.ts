@@ -5,11 +5,12 @@ import { DOCKER_INSIDE_RUNTIME } from "../../../runtime/docker/sysbox.ts";
 export const SECURITY_OPT = ["no-new-privileges:true"];
 /**
  * The agent container's tmpfs (spec §8.2). `/tmp` allows exec (Docker's default is `noexec`, which breaks scripts and
- * test runners there); `/run/brownie` holds nothing to run.
+ * test runners there); `/run/brownie` holds nothing to run and is root's, 0755, in every mode: only Docker inside's root
+ * entrypoint writes there (its markers), and nothing running as the agent does.
  */
 export const TMPFS: Record<string, string> = {
   "/tmp": "rw,nosuid,nodev,exec,size=1g",
-  "/run/brownie": "rw,nosuid,nodev,noexec,size=16m",
+  "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",
 };
 
 /** The label on everything Brownie creates on a runner: the server it belongs to (spec §6.5). */

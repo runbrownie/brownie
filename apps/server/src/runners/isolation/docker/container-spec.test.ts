@@ -55,7 +55,7 @@ test("off: the agent from the first process, tini and sleep, the home and downlo
       Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
       Tmpfs: {
         "/tmp": "rw,nosuid,nodev,exec,size=1g",
-        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m",
+        "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",
       },
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],
@@ -150,10 +150,21 @@ test("a plain agent runs as 1000 with no capabilities, no new privileges and a r
     // The agent reaches Brownie on its own network (spec §9.1), never through the host's gateway.
     expect(spec.HostConfig?.ExtraHosts).toBeUndefined();
     expect(JSON.stringify(spec)).not.toContain("host.docker.internal");
-    // /run/brownie holds nothing to run.
-    expect(tmpfsOptions(spec, "/run/brownie")).toEqual(
-      expect.arrayContaining(["rw", "nosuid", "nodev", "noexec"]),
-    );
+  }
+});
+
+test("/run/brownie is nosuid, nodev, noexec and root's 0755 in every mode", () => {
+  for (const dockerInside of [
+    "off",
+    "on",
+    "unavailable:no_sysbox",
+    "unavailable:unknown",
+  ] as const) {
+    const opts = tmpfsOptions(containerSpec({ ...base, dockerInside }), "/run/brownie");
+    expect(opts).toEqual(expect.arrayContaining(["rw", "nosuid", "nodev", "noexec", "mode=0755"]));
+    expect(opts).not.toContain("exec");
+    // No uid= or gid=: the tmpfs is root's, so only the root entrypoint writes its markers there.
+    expect(opts.some((o) => o.startsWith("uid=") || o.startsWith("gid="))).toBe(false);
   }
 });
 

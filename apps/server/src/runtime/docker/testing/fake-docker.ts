@@ -1,7 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { DOCKER_FAILED_MARKER } from "../../../runners/isolation/docker/agent-container.ts";
+import {
+  DOCKER_FAILED_MARKER,
+  DOCKER_INSIDE_ANSWER_CHECK,
+} from "../../../runners/isolation/docker/agent-container.ts";
 import { MOUNT_STATUS_FILE, MOUNT_TOKEN_FILE } from "../../../runners/isolation/docker/sidecar.ts";
 import type { ContainerCreateOptions, ContainerInfo, DockerClient, ExecStream } from "../client.ts";
 
@@ -47,10 +50,12 @@ export class FakeDockerClient implements DockerClient {
   stopError: Error | undefined;
   /** When set, `execStream` throws it (after recording the call). */
   execError: Error | undefined;
-  /** What a start's answer check (`/usr/bin/true`, or Docker inside's daemon check) answers. */
+  /** What a start's answer check (`/usr/bin/true`, as the agent) answers. */
   ready: (c: FakeContainer) => boolean = () => true;
   /** Whether the entrypoint's failed-dockerd marker exists in a container (`test -f`, T-11 proxy C1). */
   dockerFailed: (c: FakeContainer) => boolean = () => false;
+  /** Whether a Docker-inside container's daemon answers on its socket (the start's wait, as the agent). */
+  dockerAnswers: (c: FakeContainer) => boolean = () => true;
   /** Overrides what `cat <pid file>` answers (the agent can write anything there). */
   pidFile: string | undefined;
   logs = "";
@@ -245,6 +250,8 @@ export class FakeDockerClient implements DockerClient {
       return { code: this.mountReady(c) ? 0 : 1, stdout: "" };
     if (bin === "/usr/bin/test" && arg === "-f" && arg2 === DOCKER_FAILED_MARKER)
       return { code: this.dockerFailed(c) ? 0 : 1, stdout: "" };
+    if (bin === "/bin/sh" && arg === "-c" && arg2 === DOCKER_INSIDE_ANSWER_CHECK.cmd[2])
+      return { code: this.dockerFailed(c) || this.dockerAnswers(c) ? 0 : 1, stdout: "" };
     if (bin === "/bin/cat" && arg && /^\/tmp\/brownie-harness-[^/]+\.pid$/.test(arg)) {
       const claude = this.pidFiles.get(`${id}\0${arg}`);
       const live = claude && this.live(id).includes(claude) ? claude : undefined;

@@ -43,7 +43,7 @@ start_agent() { # start_agent NAME
   T docker run -d --name "sbxchk-$n" \
     --runtime=sysbox-runc \
     --security-opt no-new-privileges:true \
-    --tmpfs /run/brownie \
+    --tmpfs /run/brownie:rw,nosuid,nodev,noexec,size=16m,mode=0755 \
     --user 0:0 -e BROWNIE_DOCKER_INSIDE=1 \
     --mount "type=volume,src=sbxchk-home-$n,dst=/home/agent" \
     --mount "type=volume,src=sbxchk-docker-$n,dst=/var/lib/docker" \
@@ -77,6 +77,11 @@ ROOT_PATH_NAMES="bash env setpriv id mkdir rm touch test seq sleep kill chgrp ch
 # Every folder on the image's PATH the agent can write (as in smoke.sh): mise's shims and the bin folders in its home.
 AGENT_PATH_DIRS="/home/agent/.local/share/mise/shims /home/agent/.local/bin /home/agent/.local/npm/bin
   /home/agent/.local/share/pnpm /home/agent/.local/cargo/bin /home/agent/.local/go/bin"
+# The ids of the process the root entrypoint execs (tini's child, once it is the command), as in smoke.sh.
+MAIN_IDS_PROBE='for s in /proc/[0-9]*/status; do
+  /usr/bin/grep -q "^PPid:[[:space:]]*1\$" "$s" 2>/dev/null && /usr/bin/grep -q "^Name:[[:space:]]*sleep\$" "$s" 2>/dev/null &&
+    /usr/bin/grep -E "^(Uid|Gid):" "$s"
+done; true'
 ax() { local n="$1"; shift; T docker exec -u 0 -w "$WS" "sbxchk-$n" "${DROP[@]}" bash -lc "$*" 2>&1 | tr -d '\000'; }
 
 preflight() {
@@ -112,9 +117,18 @@ single() {
   info "inside mkdir: $(ax $a 'mkdir -p fixtures && echo data > fixtures/hello.txt && echo ok' | tr '\n' '|')"
   # 1. The hardening we keep
   [ "$(ax $a 'id -u')" = "$AGENT_UID" ] && pass "harness user is agent (1000)" || fail "agent uid"
+  for _ in $(seq 1 20); do # the drop follows the socket's chgrp, so give it a moment
+    main_ids="$(T docker exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "sbxchk-$a" /bin/sh -c "$MAIN_IDS_PROBE" 2>&1 | tr -d '\000')"
+    [ -n "$main_ids" ] && break
+    sleep 0.5
+  done
+  info "the entrypoint's agent process: $(tr '\n' '|' <<<"$main_ids")"
+  grep -Eq '^Uid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' <<<"$main_ids" &&
+    grep -Eq '^Gid:[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000[[:space:]]+1000$' <<<"$main_ids" &&
+    pass "the entrypoint's agent process runs as 1000:1000" || fail "the entrypoint's agent process is not 1000:1000"
   ax $a 'grep NoNewPrivs /proc/self/status' | grep -q '1$' && pass "no-new-privileges holds" || fail "NoNewPrivs"
   # The agent process the entrypoint starts (not an exec): sudo must be refused under no-new-privileges.
-  sudo_out="$(T docker run --rm --runtime=sysbox-runc --security-opt no-new-privileges:true --tmpfs /run/brownie \
+  sudo_out="$(T docker run --rm --runtime=sysbox-runc --security-opt no-new-privileges:true --tmpfs /run/brownie:rw,nosuid,nodev,noexec,size=16m,mode=0755 \
     --user 0:0 -e BROWNIE_DOCKER_INSIDE=1 --entrypoint /usr/bin/tini "$IMG" -- /usr/local/bin/brownie-entrypoint bash -c 'grep NoNewPrivs /proc/self/status; id -u; sudo -n true && echo SUDO_OK || echo SUDO_REFUSED' 2>&1 | tr -d '\000' | tr '\n' '|')"
   info "entrypoint-started agent: $sudo_out"
   case "$sudo_out" in *SUDO_REFUSED*) pass "sudo refused for the entrypoint-started agent";; *) fail "sudo works for the entrypoint-started agent (should not under no-new-privileges)";; esac
