@@ -10,7 +10,7 @@ import { CODEX_LOGOUT_NOTE } from "../../workspace/instructions.ts";
 import type { HarnessAdapter } from "../types.ts";
 import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
-import { codexEffortsOf, codexModels } from "./models.ts";
+import { type CodexModelSource, codexModelLister } from "./models.ts";
 import { verifyCodexKey } from "./verify.ts";
 import { codexContextFile, prepareCodexWorkspace } from "./workspace.ts";
 
@@ -92,12 +92,13 @@ export function codexCredentialHooks(o: {
   };
 }
 
-/** The model half of the Codex adapter: `model/list`, cached per binary version. */
-export function codexModelHooks(o: { bin: string }): Pick<HarnessAdapter, "models" | "efforts"> {
-  return {
-    models: () => codexModels(o.bin),
-    efforts: (model) => codexEffortsOf(o.bin, model),
-  };
+/** The model half of the Codex adapter: a credential's list (runners spec §12.3), else Codex's own (`model/list`). */
+export function codexModelHooks(o: {
+  bin: string;
+  source?: CodexModelSource;
+  now?: () => number;
+}): Pick<HarnessAdapter, "models" | "efforts"> {
+  return codexModelLister(o);
 }
 
 /**
@@ -114,6 +115,8 @@ export function createCodexAdapter(o: {
   bins: { host: string; docker: string };
   log?: DriverLog;
   fetch?: typeof fetch;
+  /** Where a credential's model list comes from (runners spec §12.3); unset: Codex's own list only. */
+  models?: CodexModelSource;
 }): HarnessAdapter {
   return {
     id: "codex",
@@ -128,7 +131,7 @@ export function createCodexAdapter(o: {
     preStartCommands: CODEX_COMMANDS,
     credentialKinds: CODEX.credentialKinds,
     configFiles: CODEX.configFiles,
-    ...codexModelHooks({ bin: o.bins.host }),
+    ...codexModelHooks({ bin: o.bins.host, ...(o.models ? { source: o.models } : {}) }),
     ...codexCredentialHooks(o.fetch ? { fetch: o.fetch } : {}),
     driver: createCodexDriver({ log: o.log ?? quiet }),
     prepareWorkspace: prepareCodexWorkspace,

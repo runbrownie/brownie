@@ -11,7 +11,11 @@ import { DrivePrepare, type PrepareInput } from "../drive/prepare.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
-import { containerRefreshRunner } from "../harnesses/codex/sign-in/refresh-run.ts";
+import { chatgptModels } from "../harnesses/codex/models.ts";
+import {
+  containerCodexCaller,
+  containerRefreshRunner,
+} from "../harnesses/codex/sign-in/refresh-run.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";
@@ -395,3 +399,123 @@ function codexStart(ref: string, accountKey: string): PrepareInput {
     credential: { kind: "chatgpt", accountKey },
   };
 }
+
+/**
+ * Fake Codex at the throwaway answering `model/list`: it lists one model and, with `refreshes`, refreshes the copy on
+ * the way, as Codex does when the access token is near its end.
+ */
+const modelListCodex = (o: { refreshes: boolean; during?: () => Promise<void> }) => {
+  const seen: string[] = [];
+  docker.helperRun = async (_opts, stdin) => {
+    codex.runs += 1;
+    const lines = (stdin ?? "").split("\n");
+    seen.push(JSON.parse(lines[3] ?? "{}").method);
+    await o.during?.();
+    const copy = JSON.parse(lines[0] ?? "{}");
+    const out = o.refreshes
+      ? {
+          ...copy,
+          tokens: {
+            ...copy.tokens,
+            access_token: accessToken(new Date(NOW.getTime() + 60 * MIN), "listed"),
+            refresh_token: "rt-listed",
+          },
+        }
+      : copy;
+    const answer = {
+      id: 2,
+      result: { data: [{ id: "gpt-6-luna", displayName: "GPT-6 Luna", isDefault: true }] },
+    };
+    return {
+      code: 0,
+      stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(out)}\n`,
+    };
+  };
+  return seen;
+};
+
+const listModels = (a: string) =>
+  chatgptModels(
+    {
+      refresh: refresher(),
+      caller: () =>
+        containerCodexCaller({
+          docker,
+          image: "brownie-base:test",
+          serverId: async () => "server-1",
+          bin: "/usr/local/bin/codex",
+        }),
+    },
+    a,
+  );
+
+test("a model list that refreshed the ChatGPT file writes it back with If-Match", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const before = await drive.stat(accountFile(a));
+  await drive.link(`${codexHomeFolder("ag1")}/auth.json`, accountFile(a));
+  const seen = modelListCodex({ refreshes: true });
+
+  expect((await listModels(a)).map((m) => m.id)).toEqual(["gpt-6-luna"]);
+  expect(seen).toEqual(["model/list"]);
+  expect(writes).toEqual([{ path: accountFile(a), ifMatch: before?.etag }]);
+  expect((await tokensOf(a)).refresh_token).toBe("rt-listed");
+  // In place: the agent's link stays.
+  expect(await drive.stat(`${codexHomeFolder("ag1")}/auth.json`)).toMatchObject({
+    kind: "link",
+    linkTarget: accountFile(a),
+  });
+  expect(JSON.stringify(logs)).not.toMatch(/rt-/);
+});
+
+test("a model list that changed nothing writes nothing", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  modelListCodex({ refreshes: false });
+  expect((await listModels(a)).map((m) => m.id)).toEqual(["gpt-6-luna"]);
+  expect(writes).toEqual([]);
+});
+
+test("a write-back that lost the race leaves the newer file", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const newer = authFile(a, {
+    expires: new Date(NOW.getTime() + 60 * MIN),
+    lastRefresh: NOW,
+    rt: "rt-sign-in",
+  });
+  // A fresh sign-in lands while the model list runs.
+  modelListCodex({
+    refreshes: true,
+    during: async () => {
+      await drive.write(accountFile(a), newer);
+    },
+  });
+  expect((await listModels(a)).map((m) => m.id)).toEqual(["gpt-6-luna"]);
+  expect((await drive.read(accountFile(a)))?.body).toEqual(newer);
+  // One write, refused (412): no retry, no overwrite.
+  expect(writes.filter((w) => w.ifMatch)).toHaveLength(1);
+  expect(logs.filter((l) => l.msg === "chatgpt.refresh_raced").map((l) => l.o)).toEqual([
+    { account: a },
+  ]);
+});
+
+test("a model list and a refresh of one account run one at a time", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  let live = 0;
+  let maxLive = 0;
+  const seen = modelListCodex({
+    refreshes: false,
+    during: async () => {
+      live += 1;
+      maxLive = Math.max(maxLive, live);
+      await new Promise((r) => setTimeout(r, 50));
+      live -= 1;
+    },
+  });
+  const refresh = refresher();
+  await Promise.all([listModels(a), listModels(a), refresh.refresh(a)]);
+  expect(maxLive).toBe(1);
+  expect(seen).toContain("model/list");
+});

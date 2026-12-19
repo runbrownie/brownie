@@ -202,6 +202,45 @@ export class ChatgptRefresh {
   }
 
   /**
+   * Another Codex call on a private copy of the account file (the model list, runners spec §12.3), under the same lock
+   * as `refresh`, so the two never spend one refresh token side by side. When Codex refreshed the copy on the way, it is
+   * written back in place with `If-Match`, as a refresh's is: a 412 means someone wrote a newer file meanwhile, which
+   * is kept, with no retry. Undefined when the account has no file.
+   */
+  async runOnCopy<T>(
+    accountKey: string,
+    run: (auth: Buffer) => Promise<{ value: T; copy?: Buffer | undefined }>,
+  ): Promise<T | undefined> {
+    const { drive, log } = this.d;
+    return this.d.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
+      const file = accountFile(accountKey);
+      const cur = await drive.read(file);
+      if (!cur) return undefined;
+      const r = await run(cur.body);
+      const before = parseAuth(cur.body);
+      const after = r.copy ? parseAuth(r.copy) : undefined;
+      if (
+        !r.copy ||
+        !after ||
+        after.accountId !== accountKey ||
+        (before &&
+          after.refreshToken === before.refreshToken &&
+          after.accessToken === before.accessToken)
+      )
+        return r.value;
+      try {
+        await drive.write(file, r.copy, { ifMatch: cur.etag });
+        log.info({ account: accountKey }, "chatgpt.written_back");
+      } catch (err) {
+        if ((err as { code?: string }).code !== "stale") throw err;
+        log.info({ account: accountKey }, "chatgpt.refresh_raced");
+      }
+      return r.value;
+    });
+  }
+
+  /**
    * Re-creates the `auth.json` link in every Codex home of the account's agents that a start already prepared (it has
    * its `config.toml`), each under its workspace's lock. A link missing there means an agent refreshed on its own.
    */

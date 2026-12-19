@@ -1,10 +1,13 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { codexEfforts } from "@brownie/shared";
+import type { ChatgptRefresh } from "../../credentials/chatgpt-refresh.ts";
 import type { ModelInfo } from "../types.ts";
+import type { CodexCaller } from "./sign-in/refresh-run.ts";
 
 const TIMEOUT_MS = 10_000;
 
@@ -54,6 +57,12 @@ function modelOf(raw: unknown): ModelInfo | undefined {
   };
 }
 
+/** `model/list`'s answer as the models we offer. */
+function modelsOfList(out: unknown): ModelInfo[] {
+  const data = isRec(out) && Array.isArray(out.data) ? out.data : [];
+  return data.flatMap((m) => modelOf(m) ?? []);
+}
+
 /** Starts `app-server`, asks `model/list` once (it needs no key, F18) and kills the process. Never throws. */
 async function listModels(bin: string): Promise<ModelInfo[]> {
   const home = await mkdtemp(path.join(tmpdir(), "codex-models-"));
@@ -88,9 +97,7 @@ async function listModels(bin: string): Promise<ModelInfo[]> {
       capabilities: { experimentalApi: false },
     });
     child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
-    const out = await call("model/list", {});
-    const data = isRec(out) && Array.isArray(out.data) ? out.data : [];
-    return data.flatMap((m) => modelOf(m) ?? []);
+    return modelsOfList(await call("model/list", {}));
   } catch {
     return [];
   } finally {
@@ -128,4 +135,118 @@ export function codexEffortsOf(bin: string, model?: string): readonly string[] {
   const list = latest.get(bin) ?? [];
   const m = model === undefined ? list.find((x) => x.default) : list.find((x) => x.id === model);
   return codexEfforts(m);
+}
+
+const OPENAI_MODELS_URL = "https://api.openai.com/v1/models";
+/** How long a credential's list is kept: a ChatGPT list starts a throwaway, so it isn't asked on every open. */
+const LIST_TTL_MS = 60 * 60_000;
+
+/** The Codex credential a model list runs with: an API key's value, or a ChatGPT sign-in's account. */
+export type CodexListCredential =
+  | { kind: "api_key"; value: string }
+  | { kind: "chatgpt"; accountKey: string };
+
+/**
+ * An API key's models (runners spec §12.3): the server's own `GET /v1/models`, no Codex. OpenAI answers ids only, so
+ * no efforts and no default are known. A refusal or no answer is `[]`; nothing of the response or the error is kept.
+ */
+export async function openAiModels(
+  key: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ModelInfo[]> {
+  try {
+    const res = await fetchFn(OPENAI_MODELS_URL, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.status !== 200) return [];
+    const body = (await res.json()) as unknown;
+    const data = isRec(body) && Array.isArray(body.data) ? body.data : [];
+    return data.flatMap((m) =>
+      isRec(m) && typeof m.id === "string"
+        ? [{ id: m.id, label: m.id, efforts: [], default: false }]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * A ChatGPT sign-in's models (runners spec §12.3): `app-server model/list` on a copy of the live account file, in a
+ * throwaway container or on the host binary (`caller`, chosen as the refresh chooses). It runs under the account's
+ * refresh lock, and a copy Codex refreshed on the way is written back in place with `If-Match`
+ * (`ChatgptRefresh.runOnCopy`), so the one-time refresh token is never spent and thrown away. `[]` on any failure.
+ */
+export async function chatgptModels(
+  d: { refresh: Pick<ChatgptRefresh, "runOnCopy">; caller: () => CodexCaller },
+  accountKey: string,
+): Promise<ModelInfo[]> {
+  const listed = await d.refresh.runOnCopy(accountKey, async (auth) => {
+    const r = await d.caller()(auth, "model/list", {});
+    return r.kind === "answered" ? { value: modelsOfList(r.result), copy: r.copy } : { value: [] };
+  });
+  return listed ?? [];
+}
+
+/** Where a credential's list comes from. */
+export type CodexModelSource = {
+  /** The credential named (Configure's), or the team's first Codex credential; undefined: there is none. */
+  credential(name?: string): Promise<CodexListCredential | undefined>;
+  chatgpt(accountKey: string): Promise<ModelInfo[]>;
+  fetch?: typeof fetch;
+};
+
+/**
+ * The model half of the Codex adapter (spec §13.6, runners spec §12.3): a credential's list, kept an hour per
+ * credential (only a non-empty one, so a failure is asked again). No credential at all: Codex's own list from the
+ * host binary, which needs none (F18). `efforts` reads the last list loaded.
+ */
+export function codexModelLister(o: {
+  bin: string;
+  source?: CodexModelSource;
+  now?: () => number;
+}): {
+  models(credential?: string): Promise<ModelInfo[]>;
+  efforts(model?: string): readonly string[];
+} {
+  const now = o.now ?? Date.now;
+  const kept = new Map<string, { at: number; list: ModelInfo[] }>();
+  const pending = new Map<string, Promise<ModelInfo[]>>();
+  let last: ModelInfo[] | undefined;
+  const load = async (name?: string): Promise<ModelInfo[]> => {
+    const c = o.source ? await o.source.credential(name).catch(() => undefined) : undefined;
+    if (!o.source || !c) return codexModels(o.bin);
+    const source = o.source;
+    const key =
+      c.kind === "api_key"
+        ? `key:${createHash("sha256").update(c.value).digest("hex")}`
+        : `chatgpt:${c.accountKey}`;
+    const hit = kept.get(key);
+    if (hit && now() - hit.at < LIST_TTL_MS) return hit.list;
+    const run =
+      pending.get(key) ??
+      (c.kind === "api_key"
+        ? openAiModels(c.value, source.fetch)
+        : source.chatgpt(c.accountKey).catch(() => [])
+      ).finally(() => pending.delete(key));
+    pending.set(key, run);
+    const list = await run;
+    if (list.length > 0) kept.set(key, { at: now(), list });
+    return list;
+  };
+  return {
+    models: async (name) => {
+      const list = await load(name);
+      if (list.length > 0) last = list;
+      return list;
+    },
+    efforts: (model) => {
+      if (!last) return codexEffortsOf(o.bin, model);
+      const m =
+        model === undefined ? last.find((x) => x.default) : last.find((x) => x.id === model);
+      return codexEfforts(m);
+    },
+  };
 }

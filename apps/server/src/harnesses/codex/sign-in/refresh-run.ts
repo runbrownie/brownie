@@ -111,10 +111,10 @@ const MARK = "--brownie-auth-json--";
 
 /**
  * The throwaway's script (`/bin/sh -c SCRIPT sh <codex>`): the first stdin line is the account file, written into the
- * tmpfs `CODEX_HOME`; the rest is fed to `codex app-server`, whose stdin stays open until its answer to request 2
- * (`getAuthStatus`) is out or a minute has passed. It prints that answer, a mark, and the copy as Codex left it.
+ * tmpfs `CODEX_HOME`; the rest is fed to `codex app-server`, whose stdin stays open until its answer to request 2 is out
+ * or a minute has passed. It prints that answer, a mark, and the copy as Codex left it.
  */
-export const REFRESH_SCRIPT = [
+export const CODEX_CALL_SCRIPT = [
   "set -eu",
   "umask 077",
   "IFS= read -r auth",
@@ -130,19 +130,30 @@ export const REFRESH_SCRIPT = [
   '/usr/bin/cat "$CODEX_HOME/auth.json"',
 ].join("\n");
 
-/** What the throwaway gets on stdin: the account file on one line, then the three app-server messages. */
-export function refreshInput(auth: Buffer): string {
+/** What the throwaway gets on stdin: the account file on one line, then `initialize`, `initialized` and request 2. */
+export function codexCallInput(auth: Buffer, method: string, params: object): string {
   const lines = [
     JSON.stringify(JSON.parse(auth.toString("utf8"))),
     JSON.stringify({ id: 1, method: "initialize", params: INITIALIZE }),
     JSON.stringify({ method: "initialized", params: {} }),
-    JSON.stringify({ id: 2, method: "getAuthStatus", params: AUTH_STATUS }),
+    JSON.stringify({ id: 2, method, params }),
   ];
   return `${lines.join("\n")}\n`;
 }
 
-/** Splits the throwaway's stdout into `getAuthStatus`'s answer and the copy. */
-function readOutput(stdout: string): RefreshRun {
+/**
+ * One app-server request on a private copy of an account file (runners spec §12.3): its result, and the copy as Codex
+ * left it (new tokens when Codex refreshed them on the way). `reason` is a fixed word, never Codex's text.
+ */
+export type CodexCall =
+  | { kind: "answered"; result: unknown; copy: Buffer | undefined }
+  | { kind: "failed"; reason: string };
+
+/** Runs one app-server request on a copy of one account file. The copy never outlives the call. */
+export type CodexCaller = (auth: Buffer, method: string, params: object) => Promise<CodexCall>;
+
+/** Splits the throwaway's stdout into request 2's answer and the copy. */
+function readOutput(stdout: string): CodexCall {
   const at = stdout.indexOf(`${MARK}\n`);
   if (at < 0) return { kind: "failed", reason: "no_output" };
   let answer: Record<string, unknown> | undefined;
@@ -156,14 +167,15 @@ function readOutput(stdout: string): RefreshRun {
   }
   if (!answer) return { kind: "failed", reason: "no_answer" };
   if (answer.error !== undefined) return { kind: "failed", reason: "error_answer" };
-  return judge(answer.result, Buffer.from(stdout.slice(at + MARK.length + 1), "utf8"));
+  return {
+    kind: "answered",
+    result: answer.result,
+    copy: Buffer.from(stdout.slice(at + MARK.length + 1), "utf8"),
+  };
 }
 
-/**
- * Codex in a throwaway container of the base image (runners spec §12.3), when This machine (Docker) is ready. The
- * account file goes in on stdin and comes back on stdout; it is never in env, on a disk or on the drive there.
- */
-export function containerRefreshRunner(o: {
+/** Where Codex runs on this machine: a throwaway container when This machine (Docker) is ready, else the host binary. */
+export type ContainerCodex = {
   docker: DockerClient;
   image: string;
   /** The server's id, labelled on the throwaway (`sweepThrowaways`). */
@@ -172,18 +184,24 @@ export function containerRefreshRunner(o: {
   bin: string;
   timeoutMs?: number;
   log?: { warn(o: object, msg: string): void };
-}): RefreshRunner {
-  return async (auth) => {
+};
+
+/**
+ * Codex in a throwaway container of the base image (runners spec §12.3), when This machine (Docker) is ready. The
+ * account file goes in on stdin and comes back on stdout; it is never in env, on a disk or on the drive there.
+ */
+export function containerCodexCaller(o: ContainerCodex): CodexCaller {
+  return async (auth, method, params) => {
     let input: string;
     try {
-      input = refreshInput(auth);
+      input = codexCallInput(auth, method, params);
     } catch {
       return { kind: "failed", reason: "unusable_file" };
     }
     const r = await runThrowaway(o.docker, {
       image: o.image,
       serverId: await o.serverId(),
-      cmd: ["/bin/sh", "-c", REFRESH_SCRIPT, "sh", o.bin],
+      cmd: ["/bin/sh", "-c", CODEX_CALL_SCRIPT, "sh", o.bin],
       env: [`CODEX_HOME=${THROWAWAY_HOME}`, `TMPDIR=${THROWAWAY_HOME}`],
       stdin: input,
       timeoutMs: o.timeoutMs ?? 2 * REQUEST_MS,
@@ -194,21 +212,23 @@ export function containerRefreshRunner(o: {
   };
 }
 
-/**
- * Codex as the host binary (runners spec §12.3), when Docker isn't ready: in a private `CODEX_HOME` made 0700 under
- * the server's checked runtime folder (`runtimeDir`), deleted after the call whatever happens.
- */
-export function hostRefreshRunner(o: {
+export type HostCodex = {
   bin: string;
   /** Tests: the app-server process (a fake Codex). */
   transport?(args: string[], opts: { cwd: string; env: Record<string, string> }): Transport;
   tmpRoot?: string;
-}): RefreshRunner {
+};
+
+/**
+ * Codex as the host binary (runners spec §12.3), when Docker isn't ready: in a private `CODEX_HOME` made 0700 under
+ * the server's checked runtime folder (`runtimeDir`), deleted after the call whatever happens.
+ */
+export function hostCodexCaller(o: HostCodex): CodexCaller {
   const spawn = (args: string[], s: { cwd: string; env: Record<string, string> }) =>
     localTransport({ bin: o.bin, cwd: s.cwd, env: s.env } as AgentRuntimeSpec, args);
-  return async (auth) => {
+  return async (auth, method, params) => {
     const root = o.tmpRoot ? await ensurePrivateDir(o.tmpRoot) : await runtimeDir();
-    const home = await mkdtemp(path.join(root, "codex-refresh-"));
+    const home = await mkdtemp(path.join(root, "codex-call-"));
     let transport: Transport | undefined;
     try {
       await chmod(home, 0o700);
@@ -220,21 +240,35 @@ export function hostRefreshRunner(o: {
       });
       const rpc = new RpcClient(transport);
       void transport.exit.then(() => rpc.close());
-      let status: unknown;
+      let result: unknown;
       try {
         await rpc.request("initialize", INITIALIZE, REQUEST_MS);
         await rpc.notify("initialized", {});
-        status = await rpc.request("getAuthStatus", AUTH_STATUS, REQUEST_MS);
+        result = await rpc.request(method, params, REQUEST_MS);
       } catch {
         return { kind: "failed", reason: "no_answer" };
       }
-      return judge(status, await readCopy(path.join(home, "auth.json")));
+      return { kind: "answered", result, copy: await readCopy(path.join(home, "auth.json")) };
     } finally {
       if (transport) await stopProcess(transport);
       await rm(home, { recursive: true, force: true });
     }
   };
 }
+
+/** A refresh (`getAuthStatus { refreshToken: true }`) through either caller. */
+export function refreshRunnerOf(call: CodexCaller): RefreshRunner {
+  return async (auth) => {
+    const r = await call(auth, "getAuthStatus", AUTH_STATUS);
+    return r.kind === "failed" ? r : judge(r.result, r.copy);
+  };
+}
+
+export const containerRefreshRunner = (o: ContainerCodex): RefreshRunner =>
+  refreshRunnerOf(containerCodexCaller(o));
+
+export const hostRefreshRunner = (o: HostCodex): RefreshRunner =>
+  refreshRunnerOf(hostCodexCaller(o));
 
 /** Ends app-server: a terminate, then a kill when it hasn't exited within the grace. */
 async function stopProcess(t: Transport): Promise<void> {

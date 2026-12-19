@@ -15,6 +15,7 @@ import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
+import type { CodexListCredential } from "../harnesses/codex/models.ts";
 import type { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
@@ -106,6 +107,29 @@ export class CredentialService {
       createdAt: row.createdAt.toISOString(),
       ...toRateLimitState(row, this.d.now()),
     };
+  }
+
+  /**
+   * The Codex credential a model list runs with (runners spec §12.3): the one named, else the team's first one by name
+   * that isn't rejected. Undefined: none (or the named one isn't Codex's).
+   */
+  async codexListCredential(name?: string): Promise<CodexListCredential | undefined> {
+    const rows = await this.d.db
+      .select()
+      .from(schema.credentials)
+      .where(
+        name === undefined
+          ? eq(schema.credentials.harness, "codex")
+          : and(eq(schema.credentials.harness, "codex"), eq(schema.credentials.name, name)),
+      );
+    const row = rows
+      .filter((r) => name !== undefined || !r.rejectedAt)
+      .sort((a, b) => a.name.localeCompare(b.name))[0];
+    if (row?.kind === "chatgpt" && row.accountKey)
+      return { kind: "chatgpt", accountKey: row.accountKey };
+    if (row?.kind === "api_key" && row.valueEnc)
+      return { kind: "api_key", value: this.d.vault.open(row.valueEnc, aad(row.id)) };
+    return undefined;
   }
 
   private async rowByName(name: string) {

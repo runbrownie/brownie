@@ -14,6 +14,7 @@ export async function effortLookupFor(
   const harness = harnessIdSchema.safeParse(doc.yaml.harness);
   if (!registry || !harness.success || doc.yaml.effort === undefined) return undefined;
   const adapter = registry.get(harness.data);
-  await adapter.models().catch(() => []);
+  const credential = typeof doc.yaml.credential === "string" ? doc.yaml.credential : undefined;
+  await adapter.models(credential).catch(() => []);
   return (h: HarnessId, model) => registry.get(h).efforts(model);
 }

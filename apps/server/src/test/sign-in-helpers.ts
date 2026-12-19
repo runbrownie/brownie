@@ -28,6 +28,8 @@ export async function appWithFakeClaude(
   }) as typeof spawn;
   const t = await makeTestApp({
     env: { BROWNIE_CLAUDE_BIN: fake.bin },
+    // An API key is checked over HTTP (runners spec §12.3): Anthropic takes any, faked.
+    fetch: (async () => new Response('{"data":[]}', { status: 200 })) as unknown as typeof fetch,
     signInSpawn,
     ...(o.logLevel ? { logLevel: o.logLevel } : {}),
     ...(o.logStream ? { logStream: o.logStream } : {}),

@@ -44,7 +44,12 @@ import { ChatgptRefresh } from "./credentials/chatgpt-refresh.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
-import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
+import {
+  probePython,
+  startDockerPty,
+  startHostPty,
+  sweepStaleDirs,
+} from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
@@ -59,12 +64,14 @@ import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
+import { chatgptModels } from "./harnesses/codex/models.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
 import { readAuthFile } from "./harnesses/codex/sign-in/read-auth.ts";
 import {
-  containerRefreshRunner,
-  hostRefreshRunner,
+  containerCodexCaller,
+  hostCodexCaller,
+  refreshRunnerOf,
 } from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
 import { sweepThrowaways } from "./harnesses/throwaway.ts";
@@ -294,6 +301,13 @@ export interface AppDeps {
   signInSpawn?: typeof spawn;
   /** Tests only: stands in for reading the auth file Codex wrote (the fake Codex writes none). */
   codexReadAuth?: typeof readAuthFile;
+  /** The server's own calls to Anthropic and OpenAI (an API key's check, its model list); the real `fetch` unless a test fakes it. */
+  fetch?: typeof fetch;
+  /**
+   * Tests: the server's own harness calls (a token's check, `setup-token`, a ChatGPT model list, a refresh) use the host
+   * binary even when This machine (Docker) is ready, so no test starts a throwaway container on the real daemon.
+   */
+  harnessCallsOnHost?: boolean;
   /** better-auth's scrypt when absent; tests inject a cheap one. */
   passwordHasher?: PasswordHasher;
   /** Delivers Web Push messages; the real `web-push` sender unless a test injects a fake. */
@@ -552,11 +566,44 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     actions: orgActions,
   });
   await kits.ensureDefault();
+  // Runners spec §12.3: a harness call of the server's own (a check, a sign-in, a model list) runs on this machine, in a
+  // throwaway container when This machine (Docker) is ready, else with the host binary.
+  const dockerReady = () =>
+    !deps.harnessCallsOnHost && runners.status(THIS_MACHINE_DOCKER).state === "ready";
+  const codexOnThisMachine = () =>
+    dockerReady()
+      ? containerCodexCaller({
+          docker,
+          image: config.defaultImage,
+          serverId: () => settings.serverId(),
+          bin: config.harnessBins.codex.docker,
+          log: app.log,
+        })
+      : hostCodexCaller({ bin: config.harnessBins.codex.host });
   const harnesses = buildHarnessRegistry({
     bins: config.harnessBins,
     image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
     log: app.log,
     ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    claudeVerifyWhere: () =>
+      dockerReady()
+        ? {
+            kind: "docker",
+            docker,
+            image: config.defaultImage,
+            serverId: () => settings.serverId(),
+            bin: config.harnessBins.claude.docker,
+          }
+        : config.allowHostRunners
+          ? { kind: "host" }
+          : { kind: "none" },
+    codexModels: {
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+      credential: (name) => credentials.codexListCredential(name),
+      chatgpt: (accountKey) =>
+        chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
+    },
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
@@ -960,12 +1007,22 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate(
     "signIn",
     new SignInAttempts({
-      startPty: () =>
-        startHostPty({
-          bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
-          spawnFn: signInSpawn,
-          parent: signInDirs,
-        }),
+      // Runners spec §12.3: `docker run -it` of the base image when This machine (Docker) is ready, else the host PTY.
+      startPty: async () =>
+        dockerReady()
+          ? startDockerPty({
+              image: config.defaultImage,
+              bin: harnesses.get(SIGN_IN_HARNESS).binary.docker,
+              serverId: await settings.serverId(),
+              docker,
+              spawnFn: signInSpawn,
+              parent: signInDirs,
+            })
+          : startHostPty({
+              bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
+              spawnFn: signInSpawn,
+              parent: signInDirs,
+            }),
       run: (pty) => runSetupToken(pty),
       verify: (value) => harnesses.get(SIGN_IN_HARNESS).verifyCredential("oauth_token", value),
       credentials,
@@ -1162,16 +1219,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     drive,
     carriers: async () => (accounts ? accounts() : []),
-    runner: () =>
-      runners.status(THIS_MACHINE_DOCKER).state === "ready"
-        ? containerRefreshRunner({
-            docker,
-            image: config.defaultImage,
-            serverId: () => settings.serverId(),
-            bin: config.harnessBins.codex.docker,
-            log: app.log,
-          })
-        : hostRefreshRunner({ bin: config.harnessBins.codex.host }),
+    runner: () => refreshRunnerOf(codexOnThisMachine()),
     lock,
     now: clock,
     log: app.log,

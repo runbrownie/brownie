@@ -68,6 +68,8 @@ export interface TestAppOptions {
   drive?: AppDeps["drive"];
   /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
   chatgptRefresh?: boolean;
+  /** The server's calls to Anthropic and OpenAI; the global `fetch` (which a test may stub) when absent. */
+  fetch?: AppDeps["fetch"];
 }
 
 /**
@@ -142,6 +144,9 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
       chatgptRefresh: o.chatgptRefresh === true,
+      ...(o.fetch ? { fetch: o.fetch } : {}),
+      // No test starts a throwaway container on the real daemon: the server's own harness calls use the host binary.
+      harnessCallsOnHost: true,
     }).catch(async (e) => {
       await closeDb();
       throw e;

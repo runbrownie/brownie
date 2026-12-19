@@ -159,7 +159,7 @@ export class ChiefOfStaffService {
     const adapter = this.d.harnesses.get(cred.harness);
     // A harness that isn't installed offers nothing to pick. No model is chosen here: an unset one is the harness's own
     // default, so the Chief of Staff never lands on whichever model happens to be listed first.
-    const models = installed ? await adapter.models() : [];
+    const models = installed ? await adapter.models(q.credential) : [];
     return {
       chief: { ref: refOf(chiefOfStaffId(owner.id)) },
       defaultName: CHIEF_OF_STAFF_DEFAULT_NAME,

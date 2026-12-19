@@ -119,7 +119,8 @@ export interface HarnessAdapter {
   configFiles: readonly string[];
   /** The commands the menu lists and input classification knows before the agent's first start; none for a harness with no slash commands. */
   preStartCommands: readonly Command[];
-  models(): Promise<ModelInfo[]>;
+  /** `credential`: the credential the list is for, by name (Codex lists per credential, runners spec §12.3). */
+  models(credential?: string): Promise<ModelInfo[]>;
   efforts(model?: string): readonly string[];
   deliverCredential(c: ResolvedCredential): CredentialDelivery;
   /**

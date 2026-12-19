@@ -3,6 +3,7 @@ import { accountFile, accountFolder } from "../../../drive/layout.ts";
 
 const STORE_FAILED = "Could not store the ChatGPT sign-in.";
 const ACCOUNT_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const SAVE_ATTEMPTS = 3;
 
 /** What a missing or refused account file says: fixed, never the account id or its path. */
 export const ACCOUNT_FILE_MISSING =
@@ -26,10 +27,28 @@ export class ChatgptAccounts {
     if (!isAccountId(accountId)) throw new Error("invalid account id");
   }
 
+  /**
+   * A sign-in's file: over an existing one, a `PUT` with its `If-Match` (in place, so the links stay); a first one only
+   * where none exists. A sign-in is the newest file there is, so a write that lands in between (the server's refresh,
+   * an agent's) is written over, a few times at most.
+   */
   async save(accountId: string, bytes: Buffer): Promise<void> {
     this.check(accountId);
+    const file = accountFile(accountId);
     try {
-      await this.d.drive.write(accountFile(accountId), bytes);
+      for (let attempt = 1; ; attempt++) {
+        const cur = await this.d.drive.stat(file);
+        try {
+          await this.d.drive.write(
+            file,
+            bytes,
+            cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" as const },
+          );
+          return;
+        } catch (err) {
+          if ((err as { code?: string }).code !== "stale" || attempt >= SAVE_ATTEMPTS) throw err;
+        }
+      }
     } catch {
       // The real error names the account's path; what leaves here never does.
       throw new Error(STORE_FAILED);

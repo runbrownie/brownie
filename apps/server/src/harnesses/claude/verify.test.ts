@@ -10,7 +10,8 @@ import { createFakeClaude } from "@brownie/harness/testing";
 import type { HarnessEvent } from "@brownie/shared";
 import { expect, test } from "vitest";
 import { FIELD_MSG } from "../../field-messages.ts";
-import { verifyCredential } from "./verify.ts";
+import { FakeDockerClient } from "../../runtime/docker/testing/fake-docker.ts";
+import { VERIFY_NEEDS_RUNNER, verifyCredential } from "./verify.ts";
 
 const verifier = (d: Parameters<typeof verifyCredential>[0]) => ({
   verify: (kind: string, value: string) => verifyCredential(d, kind, value),
@@ -50,20 +51,7 @@ test("success: env is minimal, haiku, temp dir removed", async () => {
   expect(existsSync(start.env.CLAUDE_CONFIG_DIR as string)).toBe(false);
 });
 
-test("api key goes in ANTHROPIC_API_KEY, not the oauth variable", async () => {
-  const fake = createFakeClaude({ scenario: "reply" });
-  const v = verifier({
-    driver: createClaudeDriver(),
-    bin: fake.bin,
-  });
-  expect(await v.verify("api_key", "sk-x")).toEqual({ ok: true });
-  const start = fake.log().find((e) => e.kind === "start");
-  if (start?.kind !== "start") throw new Error("the fake never started");
-  expect(start.env.ANTHROPIC_API_KEY).toBe("sk-x");
-  expect(start.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-});
-
-test("401 → rejected; api_key wording", async () => {
+test("401 → rejected", async () => {
   const fake = createFakeClaude({ scenario: "invalid-token" });
   const v = verifier({
     driver: createClaudeDriver(),
@@ -73,10 +61,6 @@ test("401 → rejected; api_key wording", async () => {
     ok: false,
     kind: "rejected",
     message: FIELD_MSG.tokenRejected,
-  });
-  expect(await v.verify("api_key", "bad")).toMatchObject({
-    ok: false,
-    message: FIELD_MSG.apiKeyRejected,
   });
 });
 
@@ -130,7 +114,136 @@ test("the verification process's live queue is drained", async () => {
   } as unknown as HarnessProcess;
   const driver = { start: () => proc } as unknown as HarnessDriver;
   const v = verifier({ driver, bin: "claude" });
-  expect(await v.verify("api_key", "sk-x")).toEqual({ ok: true });
+  expect(await v.verify("oauth_token", "tok")).toEqual({ ok: true });
   await new Promise((r) => setTimeout(r, 0));
   expect(live.pending).toBe(0);
+});
+
+/** A driver that fails the test if anything starts a harness. */
+const noHarness = {
+  start: () => {
+    throw new Error("a harness was started");
+  },
+} as unknown as HarnessDriver;
+
+const answering = (status: number | "offline", seen: { url: string; headers: Headers }[] = []) =>
+  (async (url: string, init?: RequestInit) => {
+    seen.push({ url, headers: new Headers(init?.headers) });
+    if (status === "offline") throw new Error("connect ECONNREFUSED sk-ant-api03-FAKE");
+    return new Response(status === 200 ? '{"data":[]}' : '{"error":"sk-ant-api03-FAKE"}', {
+      status,
+    });
+  }) as unknown as typeof fetch;
+
+test("an API key is verified over HTTP without starting a harness", async () => {
+  const seen: { url: string; headers: Headers }[] = [];
+  const v = verifier({
+    driver: noHarness,
+    bin: "/nonexistent/claude",
+    fetch: answering(200, seen),
+  });
+  expect(await v.verify("api_key", "sk-ant-api03-FAKE")).toEqual({ ok: true });
+  expect(seen.map((s) => s.url)).toEqual(["https://api.anthropic.com/v1/models"]);
+  expect(seen[0]?.headers.get("x-api-key")).toBe("sk-ant-api03-FAKE");
+  expect(seen[0]?.headers.get("anthropic-version")).toBe("2023-06-01");
+
+  for (const status of [401, 403] as const)
+    expect(
+      await verifier({ driver: noHarness, bin: "x", fetch: answering(status) }).verify(
+        "api_key",
+        "sk-ant-api03-FAKE",
+      ),
+    ).toEqual({ ok: false, kind: "rejected", message: FIELD_MSG.apiKeyRejected });
+  for (const status of [500, 529, "offline"] as const)
+    expect(
+      await verifier({ driver: noHarness, bin: "x", fetch: answering(status) }).verify(
+        "api_key",
+        "sk-ant-api03-FAKE",
+      ),
+    ).toEqual({ ok: false, kind: "unreachable", message: FIELD_MSG.claudeUnreachable });
+});
+
+const inDocker = (docker: FakeDockerClient) => () => ({
+  kind: "docker" as const,
+  docker,
+  image: "brownie-base:test",
+  serverId: async () => "server-1",
+  bin: "/usr/local/bin/claude",
+});
+
+test("an OAuth token is verified in a throwaway container when Docker is ready", async () => {
+  const docker = new FakeDockerClient();
+  const runs: {
+    opts: Parameters<NonNullable<FakeDockerClient["helperRun"]>>[0];
+    stdin?: string;
+  }[] = [];
+  let answer: object = { type: "result", is_error: false, result: "OK" };
+  docker.helperRun = (opts, stdin) => {
+    runs.push({ opts, ...(stdin !== undefined ? { stdin } : {}) });
+    return { code: 0, stdout: `${JSON.stringify(answer)}\n` };
+  };
+  const v = verifier({ driver: noHarness, bin: "/nonexistent/claude", where: inDocker(docker) });
+
+  expect(await v.verify("oauth_token", "sk-ant-oat01-FAKE")).toEqual({ ok: true });
+  const run = runs[0];
+  if (!run) throw new Error("no throwaway ran");
+  // The token goes in on stdin, never in the container's config (an inspect shows env and the command).
+  expect(run.stdin).toBe("sk-ant-oat01-FAKE\n");
+  expect(JSON.stringify(run.opts)).not.toContain("sk-ant-oat01-FAKE");
+  expect(run.opts.Image).toBe("brownie-base:test");
+  expect(run.opts.Cmd?.[0]).toBe("/bin/sh");
+  expect(run.opts.Cmd).toContain("/usr/local/bin/claude");
+  // The §8.2 hardening, a tmpfs HOME, and no drive.
+  expect(run.opts.User).toBe("1000:1000");
+  expect(run.opts.HostConfig).toMatchObject({
+    CapDrop: ["ALL"],
+    ReadonlyRootfs: true,
+    NetworkMode: "bridge",
+  });
+  expect(run.opts.HostConfig?.Binds).toBeUndefined();
+  expect(run.opts.HostConfig?.Mounts).toBeUndefined();
+  expect(run.opts.Env).toContain("HOME=/run/throwaway");
+
+  answer = { type: "result", is_error: true, api_error_status: 401, result: "sk-ant-oat01-FAKE" };
+  expect(await v.verify("oauth_token", "sk-ant-oat01-FAKE")).toEqual({
+    ok: false,
+    kind: "rejected",
+    message: FIELD_MSG.tokenRejected,
+  });
+  answer = { type: "result", is_error: true, api_error_status: 529, result: "overloaded" };
+  expect(await v.verify("oauth_token", "sk-ant-oat01-FAKE")).toEqual({
+    ok: false,
+    kind: "unreachable",
+    message: FIELD_MSG.claudeUnreachable,
+  });
+  docker.helperRun = () => ({ code: 0, stdout: "", delayMs: 1_000 });
+  expect(
+    await verifier({
+      driver: noHarness,
+      bin: "x",
+      where: inDocker(docker),
+      timeoutMs: 50,
+    }).verify("oauth_token", "sk-ant-oat01-FAKE"),
+  ).toEqual({ ok: false, kind: "unreachable", message: FIELD_MSG.claudeUnreachable });
+});
+
+test("with Docker not ready and Host runners on, an OAuth token is verified by the host binary", async () => {
+  const fake = createFakeClaude({ scenario: "reply" });
+  const v = verifier({
+    driver: createClaudeDriver(),
+    bin: fake.bin,
+    where: () => ({ kind: "host" }),
+  });
+  expect(await v.verify("oauth_token", "tok")).toEqual({ ok: true });
+  expect(fake.log().some((e) => e.kind === "start")).toBe(true);
+});
+
+test("with neither Docker nor Host on this machine, verifying says what it needs", async () => {
+  const v = verifier({ driver: noHarness, bin: "x", where: () => ({ kind: "none" }) });
+  expect(await v.verify("oauth_token", "sk-ant-oat01-FAKE")).toEqual({
+    ok: false,
+    kind: "unreachable",
+    message: VERIFY_NEEDS_RUNNER,
+  });
+  expect(VERIFY_NEEDS_RUNNER).toBe("Verifying needs Docker or the Host runner on this machine.");
 });
