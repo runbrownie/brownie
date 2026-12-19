@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
+import type { DrivePrepare } from "../drive/prepare.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
@@ -17,7 +18,6 @@ import { createTestDb } from "../test/helpers.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/links.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import type { Workspace } from "../workspace/workspace.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
@@ -38,22 +38,21 @@ beforeAll(async () => {
 });
 afterAll(() => t.close());
 
-/** Prepare without a real workspace: this file is about the credential a start resolves and records. */
+/** Prepare without a drive: this file is about the credential a start resolves and records. */
 const prepared: Record<string, unknown>[] = [];
 let prepareError: Error | undefined;
-const stubWorkspace = {
+const stubPrepare = {
   prepare: async (i: Record<string, unknown>) => {
     prepared.push(i);
     if (prepareError) throw prepareError;
     return {
-      workdir: "/w",
       configDir: "/w/.claude-config",
-      mounts: [],
+      skillsDir: "/w/.claude-config/skills",
       mcpLeftOut: [],
       env: { CLAUDE_CONFIG_DIR: "/w/.claude-config", DISABLE_AUTOUPDATER: "1" },
     };
   },
-} as unknown as Workspace;
+} as unknown as Pick<DrivePrepare, "prepare">;
 
 /** What the registry's adapter does for a credential, when a test replaces it (Claude's by default). */
 let deliverHook: HarnessAdapter["deliverCredential"] | undefined;
@@ -128,7 +127,7 @@ beforeEach(async () => {
     runners,
     harnesses: registry,
     vault,
-    workspace: stubWorkspace,
+    prepare: stubPrepare,
     resolver: new ConfigResolver({
       configs,
       library: { resolveSkill: async () => ({ ok: false }) } as never,
@@ -273,20 +272,21 @@ test("a start whose credential is gone fails and records nothing", async () => {
   expect((await reload(a.id)).startedCredentialId).toBeNull();
 });
 
-test("a credential's files go to the workspace prepare, not the env, with the agent's ref and workdir", async () => {
+test("a credential's files stay out of the env; the delivery gets the agent's ref and its paths on the runner", async () => {
   const files = [
     { hostPath: "/fh/state/agents/r/key.json", mountTarget: "/w/.home/auth.json", readOnly: true },
   ];
-  const seen: { ref: string; workdir: string }[] = [];
+  const seen: { ref: string; workdir: string; processDir: string }[] = [];
   deliverHook = (_c, where) => {
     seen.push(where);
     return { env: {}, files };
   };
   const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   const spec = await prepareStart(a, { agentToken: "tok" });
-  expect(prepared[0]?.credentialFiles).toEqual(files);
-  expect(seen[0]?.ref).toBe(testRef(a.id));
-  expect(seen[0]?.workdir).toMatch(new RegExp(`/agents/${testRef(a.id)}/workspace$`));
+  const ref = testRef(a.id);
+  expect(seen[0]?.ref).toBe(ref);
+  expect(seen[0]?.workdir).toBe(`/fake/${ref}/brownie/agents/${ref}`);
+  expect(seen[0]?.processDir).toBe(`/fake/${ref}/brownie/agents/${ref}/.claude-config`);
   expect(JSON.stringify(spec.env)).not.toContain("key.json");
   expect(spec.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
 });

@@ -25,6 +25,7 @@ describe("codex adapter pieces", () => {
         persona: "Be brief.",
         manager: { kind: "human", ref: "h1", handle: "or", name: "Or" },
         workdir: "/w",
+        notes: { path: "/w/AGENTS.md" },
         projects: [],
         secretNames: [],
         peers: [],

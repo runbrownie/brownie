@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -9,6 +9,8 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
+import { DrivePrepare } from "../drive/prepare.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
@@ -38,8 +40,6 @@ import {
   testRef,
 } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { claudeConfigDir } from "../workspace/paths.ts";
-import { Workspace } from "../workspace/workspace.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import { EventBus } from "./event-bus.ts";
@@ -152,19 +152,17 @@ async function setup(o: {
   const lock = new KeyedMutex();
   const fake = createFakeClaude({ scenario: "reply" });
   const library = hostOnlyLibrary(hs);
-  const workspace = new Workspace({
-    brownieHome: home,
+  const prepare = new DrivePrepare({
+    drive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
-    cliBundle,
-    lock,
+    generatedAcl: async () => [],
   });
   const configs = testConfigStore(t.db, home, lock);
   await configs.create(
     { id: `0123abcd-${seq}`, ref },
     { "agent.yaml": o.yaml, "persona.md": "# Inside\n" },
   );
-  mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
@@ -223,7 +221,7 @@ async function setup(o: {
     config: brownieConfig,
     harnesses,
     vault,
-    workspace,
+    prepare,
     resolver,
     lock,
     runners,

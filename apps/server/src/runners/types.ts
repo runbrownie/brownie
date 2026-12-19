@@ -30,6 +30,7 @@ export type WorkloadSpec = WorkloadRef & {
   env: Record<string, string>;
   driveToken: string;
 };
+export type WorkloadPaths = { cwd: string; driveRoot: string; bwn: string };
 export type Workload = WorkloadRef & {
   cwd: string;
   driveRoot: string;
@@ -87,6 +88,12 @@ export type { IsolationCapabilities };
 export interface RunnerIsolation {
   readonly kind: "host" | "docker";
   readonly capabilities: IsolationCapabilities;
+  /**
+   * Where an owner's workload works and sees the drive, known before `ensure` (the start writes the instructions and
+   * config with these paths first): the same values `ensure` returns as `cwd` and `driveRoot`. `bwn` is the absolute
+   * `bwn` its processes run (spec §12.4: the image's, or the host's launcher).
+   */
+  paths(ownerRef: string): WorkloadPaths;
   /** Home, network, drive mount and container (or folder and mount process); idempotent; ready to exec. */
   ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload>;
   /** The harness process in a ready workload (Docker: hijacked exec; Host: a spawned process). */

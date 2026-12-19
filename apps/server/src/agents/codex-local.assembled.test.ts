@@ -1,12 +1,4 @@
-import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readlinkSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex, type FakeCodexLogEntry } from "@brownie/harness/testing";
@@ -95,13 +87,15 @@ const rpcs = (method: string) =>
 const statusOf = async (ref: string) =>
   (await t.app.inject({ method: "GET", url: `/api/agents/${ref}`, headers: { cookie } })).json()
     .agent.status;
+/** A file the start wrote in the agent's folder on the app's (fake) drive. */
+const onDrive = async (ref: string, rel: string) =>
+  (await t.drive.read(`/agents/${ref}/${rel}`))?.body.toString("utf8");
 const stateFile = (ref: string) =>
   path.join(t.brownieHome, "state", "workspaces", ref, "keys", `${ref}.json`);
 
 describe("a local Codex agent", () => {
-  test("starts through the local transport; auth.json links to the 0600 state file, emptied at stop on the same inode", async () => {
+  test("starts through the local transport with its CODEX_HOME on the drive; the key file is 0600 and emptied at stop on the same inode", async () => {
     const a = await seed("cxl-start");
-    const workdir = t.seededWorkdir("cxl-start");
     const hostHome = mkdtempSync(path.join(tmpdir(), "host-home-"));
     mkdirSync(path.join(hostHome, ".agents", "skills", "mine"), { recursive: true });
     writeFileSync(path.join(hostHome, ".agents", "skills", "mine", "SKILL.md"), "mine");
@@ -115,27 +109,18 @@ describe("a local Codex agent", () => {
       if (was === undefined) delete process.env.HOME;
       else process.env.HOME = was;
     }
-    const auth = path.join(workdir, ".codex-home", "auth.json");
-    expect(lstatSync(auth).isSymbolicLink()).toBe(true);
-    expect(readlinkSync(auth)).toBe(stateFile(a.ref));
     expect(statSync(stateFile(a.ref)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(auth, "utf8"))).toEqual({
-      auth_mode: "apikey",
-      OPENAI_API_KEY: "sk-test-FAKE",
-    });
     const inode = statSync(stateFile(a.ref)).ino;
     // The same settings as Docker's; the forbidden rules are rendered (here the default none).
-    const toml = readFileSync(path.join(workdir, ".codex-home", "config.toml"), "utf8");
+    const toml = await onDrive(a.ref, ".codex-home/config.toml");
     expect(toml).toContain('approval_policy = "never"');
     expect(toml).toContain('sandbox_mode = "danger-full-access"');
-    expect(readFileSync(path.join(workdir, ".codex-home", "rules", "brownie.rules"), "utf8")).toBe(
-      "",
-    );
+    expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe("");
     // The host user's home is never touched (no scrub).
     expect(readFileSync(path.join(hostHome, ".agents", "skills", "mine", "SKILL.md"), "utf8")).toBe(
       "mine",
     );
-    // The key reached Codex only through the file, never its env.
+    // The key never reaches Codex's env.
     expect(
       JSON.stringify(
         fake
@@ -152,7 +137,6 @@ describe("a local Codex agent", () => {
 
   test("a forbidden command from codex.toml is rendered into the rules", async () => {
     const a = await seed("cxl-rules");
-    const workdir = t.seededWorkdir("cxl-rules");
     const toml = docAt(t.db, a.ref, "codex.toml");
     await setAgentDoc(toml, 'forbidden_commands = [["git", "push", "--force"]]\n');
     await send(a.ref, "hello");
@@ -161,7 +145,7 @@ describe("a local Codex agent", () => {
     const bwn = path.join(t.brownieHome, "bin", "bwn");
     const pat = (p: string[]) =>
       `prefix_rule(pattern=${JSON.stringify(p).replace(/,/g, ", ")}, decision="forbidden")\n`;
-    expect(readFileSync(path.join(workdir, ".codex-home", "rules", "brownie.rules"), "utf8")).toBe(
+    expect(await onDrive(a.ref, ".codex-home/rules/brownie.rules")).toBe(
       mirrorCodexPrefixes([["git", "push", "--force"]], bwn)
         .map(pat)
         .join(""),
@@ -408,13 +392,6 @@ describe("a runtime change keeps the Codex thread", () => {
       const thread = await sessionOf();
       const execs = () => docker.ops().filter((o) => o === "execStream").length;
       expect(execs()).toBeGreaterThan(0);
-      const dockerEnvHome = path.join(d.seededWorkdir("cx-rt"), ".codex-home");
-      // Docker: a link to this process's file through the keys/ folder's mount; local: to that file on the host.
-      const linkOf = (to: "local" | "docker") =>
-        to === "docker"
-          ? path.join(d.seededWorkdir("cx-rt"), ".bwn-keys", `${ref}.json`)
-          : path.join(d.brownieHome, "state", "workspaces", ref, "keys", `${ref}.json`);
-      expect(readlinkSync(path.join(dockerEnvHome, "auth.json"))).toBe(linkOf("docker"));
 
       for (const to of ["local", "docker"] as const) {
         await (await runtimeOf(d.app, "cx-rt"))?.stop();
@@ -429,9 +406,8 @@ describe("a runtime change keeps the Codex thread", () => {
         // The Docker leg ran in a new container exec; the local leg ran no new one.
         if (to === "docker") expect(execs()).toBeGreaterThan(execsBefore);
         else expect(execs()).toBe(execsBefore);
-        // The same workspace and CODEX_HOME under both runtimes; auth.json links to the runtime's view of the key.
-        const auth = path.join(dockerEnvHome, "auth.json");
-        expect(readlinkSync(auth)).toBe(linkOf(to));
+        // One CODEX_HOME on the drive under both runners: the same generated config.
+        expect(await d.drive.stat(`/agents/${ref}/.codex-home/config.toml`)).toBeDefined();
       }
     } finally {
       docker.killAll();

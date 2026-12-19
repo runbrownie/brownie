@@ -13,6 +13,7 @@ import {
 } from "../browser/agent-browser-check.ts";
 import type { Config } from "../config.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
+import type { DrivePrepare, Prepared } from "../drive/prepare.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { Neighborhood } from "../messaging/neighborhood.ts";
 import {
@@ -35,8 +36,6 @@ import { maySpawn } from "../spawning/may-spawn.ts";
 import type { ManagerRef, Mentioned } from "../workspace/instructions.ts";
 import { WorkspaceError } from "../workspace/links.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import { agentWorkdir } from "../workspace/paths.ts";
-import type { Workspace } from "../workspace/workspace.ts";
 import {
   type ConfigResolver,
   type Effective,
@@ -69,8 +68,7 @@ async function dockerInsideMode(
 
 /**
  * The spec of one start, with the runner it runs on and the workload its isolation still has to ensure outside the
- * workspace lock (spec §10 step 4; Docker: the image and the checked mounts with the very context `prepare` checked
- * them with). `credentialId` is the credential the process runs on: the effective config's (a spawned agent's is its
+ * workspace lock (spec §10 step 4; Docker: the image). `credentialId` is the credential the process runs on: the effective config's (a spawned agent's is its
  * spawner's current one), which the start also records as the row's `started_credential_id`. None of these is passed
  * to the driver.
  */
@@ -188,7 +186,7 @@ export async function deriveInheritance(
 
 /**
  * Builds the spec for one process start. Holds the agent's workspace lock (keyed by ref)
- * around the whole thing, since Workspace methods take no lock themselves.
+ * around the whole thing, since `DrivePrepare` takes no lock itself.
  * Never log the spec or its env: it carries the decrypted credential and the agent token.
  */
 export function createPrepareStart(d: {
@@ -196,7 +194,8 @@ export function createPrepareStart(d: {
   config: Config;
   harnesses: HarnessRegistry;
   vault: Vault;
-  workspace: Workspace;
+  /** Writes the start's files to the drive (runners spec §7.6). */
+  prepare: Pick<DrivePrepare, "prepare">;
   resolver: ConfigResolver;
   lock: KeyedMutex;
   /**
@@ -349,13 +348,15 @@ export function createPrepareStart(d: {
         return { ref: p.ref, handle: p.handle };
       };
       const self = mentioned(agent.id);
-      // `ref` names this process (its key file, its container exec); `workRef` the workspace it runs in: workdir,
-      // config, state, tools (the same for every process of the workspace, so the container spec never differs).
+      // `ref` names this process (its key file, its container exec); `workRef` the workspace it runs in: its folder on
+      // the drive and its workload (the same for every process of the workspace, so the container spec never differs).
       const ref = self.ref;
       const workRef = lockRef;
-      const workdir = agentWorkdir(d.config.brownieHome, workRef);
-      // This process's own files (config dir or Codex home, instruction file): the owner's keep their bare names.
-      const processDir = adapter.processDir(workdir, ref, workspaceOwner(agent) === agent.id);
+      const isOwner = workspaceOwner(agent) === agent.id;
+      // Where the workload works and sees the drive on its runner (spec §7.3): every path the agent is shown is these.
+      const paths = runner.isolation.paths(workRef);
+      // This process's own config folder (Claude's config dir, Codex's home) as the runner shows it.
+      const processDir = adapter.processDir(`${paths.driveRoot}/agents/${workRef}`, ref, isOwner);
       let manager: ManagerRef | undefined;
       const [m] = await d.db
         .select({ displayName: schema.agents.displayName })
@@ -447,18 +448,23 @@ export function createPrepareStart(d: {
         acquired = true;
       }
 
-      // The credential's files are written before the workspace is prepared: a workload from an image mounts them,
-      // another links them (spec §8.1). Env-only adapters (Claude Code) return none.
+      // The credential as the adapter delivers it: its env reaches the process. A file it writes (Codex's key file and
+      // account link) reaches no workload on the drive: Codex's credentials move into the file model separately
+      // (runners spec §10). Env-only adapters (Claude Code) write none.
       const credential = adapter.deliverCredential(
         { kind: cred.kind, value: credentialValue, accountKey: cred.accountKey ?? undefined },
-        { ref, ownerRef: workRef, workdir, processDir },
+        { ref, ownerRef: workRef, workdir: paths.cwd, processDir },
       );
-      let prepared: Awaited<ReturnType<Workspace["prepare"]>>;
+      let prepared: Prepared;
       try {
-        prepared = await d.workspace.prepare({
-          credentialFiles: credential.files,
-          ref: workRef,
-          processDir,
+        prepared = await d.prepare.prepare({
+          ownerId: owner,
+          ownerRef: workRef,
+          ref,
+          owner: isOwner,
+          cwd: paths.cwd,
+          driveRoot: paths.driveRoot,
+          bwnPath: paths.bwn,
           handle: self.handle,
           displayName: agent.displayName,
           description: show(agent.description),
@@ -515,7 +521,7 @@ export function createPrepareStart(d: {
       const spec = buildRuntimeSpec({
         agentId: agent.id,
         ref,
-        workdir: prepared.workdir,
+        workdir: paths.cwd,
         env: buildAgentEnv(runner.isolation.baseEnv(), {
           harnessEnv: prepared.env,
           credential,
@@ -533,7 +539,7 @@ export function createPrepareStart(d: {
         bin: adapter.binary.host,
         harness: { id: config.harness, permissionMode: config.permissionMode },
         config,
-        mounts: prepared.mounts,
+        mounts: [],
       });
       const withNotice = {
         ...(browserNotice ? { browserNotice } : {}),

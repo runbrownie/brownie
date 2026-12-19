@@ -17,6 +17,7 @@ import type {
   StopResult,
   Workload,
   WorkloadInfo,
+  WorkloadPaths,
   WorkloadRef,
   WorkloadSpec,
 } from "../types.ts";
@@ -27,6 +28,7 @@ import {
   AGENT_UID,
   AGENT_USER,
   DRIVE_ROOT,
+  IMAGE_BWN,
   LABEL_WORKLOAD_OF,
   mapThrough,
   ROOT_EXEC_ENV,
@@ -127,6 +129,12 @@ export class DockerIsolation implements RunnerIsolation {
     const docker = this.d.connection.docker();
     if (!docker) throw new Error(NO_DOCKER_CLIENT);
     return docker;
+  }
+
+  /** Every agent works in its home, `/home/agent`, sees the drive at `/home/agent/brownie` (spec §7.3) and runs the
+   *  image's `bwn` (spec §12.4). */
+  paths(_ownerRef: string): WorkloadPaths {
+    return { cwd: AGENT_HOME, driveRoot: DRIVE_ROOT, bwn: IMAGE_BWN };
   }
 
   /**

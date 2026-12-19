@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
+import type { AgentRuntimeSpec } from "@brownie/harness";
 import { afterEach, expect, test } from "vitest";
 import { FakeDriver } from "./agents/testing/fake-driver.ts";
+import { generatedFile } from "./drive/testing/home-drive.ts";
 import { makeTestApp, runtimeOf, signUp } from "./test/helpers.ts";
 
 let h: Awaited<ReturnType<typeof makeTestApp>> | undefined;
@@ -10,12 +10,13 @@ afterEach(async () => {
   h = undefined;
 });
 
-const mcpUrlOf = (cwd: string) => {
-  const mcpJson = JSON.parse(readFileSync(path.join(cwd, ".mcp.json"), "utf8"));
+/** The MCP URL in the start's generated `mcp.json` (in its Claude config folder, on the drive). */
+const mcpUrlOf = (spec: AgentRuntimeSpec) => {
+  const mcpJson = JSON.parse(generatedFile(spec.env.CLAUDE_CONFIG_DIR ?? "", "mcp.json") ?? "{}");
   return new URL(mcpJson.mcpServers.brownie.url);
 };
 
-test("spec §5.3: a boot wake starts the agent with .mcp.json pointing at an agent listener that is already listening", async () => {
+test("spec §5.3: a boot wake starts the agent with its mcp.json pointing at an agent listener that is already listening", async () => {
   h = await makeTestApp({ harnesses: { claude: { driver: new FakeDriver() } } });
   const a = await h.seedAgent({ handle: "ada" });
   const u = await signUp(h.app, { handle: "or" });
@@ -26,11 +27,11 @@ test("spec §5.3: a boot wake starts the agent with .mcp.json pointing at an age
   const probe = new FakeDriver();
   const seenAtStart: { port: number; status: number }[] = [];
   const start = probe.start.bind(probe);
-  // BROWNIE_AGENT_PORT=0: had the listener not been bound before reconciliation, .mcp.json would carry port 0. The
+  // BROWNIE_AGENT_PORT=0: had the listener not been bound before reconciliation, mcp.json would carry port 0. The
   // probe is sent from the moment Claude would connect.
   const pending: Promise<void>[] = [];
   probe.start = (spec, opts) => {
-    const url = mcpUrlOf(spec.cwd);
+    const url = mcpUrlOf(spec);
     pending.push(
       fetch(`${url.origin}/api/status`).then((r) => {
         seenAtStart.push({ port: Number(url.port), status: r.status });
@@ -45,7 +46,7 @@ test("spec §5.3: a boot wake starts the agent with .mcp.json pointing at an age
   expect(probe.starts).toHaveLength(1);
   expect(probe.last.spec.agentId).toBe(a.id);
   expect(seenAtStart).toEqual([{ port: next.app.agentListener.port, status: 200 }]);
-  expect(mcpUrlOf(probe.last.spec.cwd).toString()).toBe(
+  expect(mcpUrlOf(probe.last.spec).toString()).toBe(
     `http://127.0.0.1:${next.app.agentListener.port}/mcp`,
   );
 });

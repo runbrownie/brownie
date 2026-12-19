@@ -53,6 +53,13 @@ beforeEach(async () => {
 afterEach(() => t.close());
 
 const cfgOf = (dir = ".claude-config") => path.join(workdir, dir);
+/** The files a start generated in one of the parent's config folders on the drive, by path. */
+const driveFilesOf = (ref: string, dir: string) =>
+  Object.fromEntries(
+    [...t.drive.files()]
+      .filter(([f]) => f.startsWith(`/agents/${ref}/${dir}/`))
+      .map(([f, body]) => [f, body.toString("base64")]),
+  );
 /** The parent ran one completed turn on session `sess-p`, whose JSONL is on disk. */
 async function parentRan(
   o: { anchor?: string; contextTokens?: number; recorded?: string; unfinished?: true } = {},
@@ -134,7 +141,11 @@ test("a human's Session request makes a session forked at the parent's last comp
       "utf8",
     ),
   ).toBe(`${claudeSession(ANCHOR).split("\n").slice(0, 2).join("\n")}\n`);
-  expect(p.spec.env.CLAUDE_CONFIG_DIR).toBe(sessionCfg);
+  // The process runs with the session's config folder on the drive (the fork's copy is still local until the session
+  // code moves onto the drive).
+  expect(p.spec.env.CLAUDE_CONFIG_DIR).toBe(
+    path.join(t.brownieHome, "drive", cpo.ref, "agents", cpo.ref, `.claude-config-${session.ref}`),
+  );
   p.emit(ev.session("sess-b"));
   await vi.waitFor(async () =>
     expect((await agentRowOf(t.app, await handleNamed("pricing")))?.sessionId).toBe("sess-b"),
@@ -216,8 +227,9 @@ test("a session start sends peer_joined to the parent only, and a session_starte
 test("the parent's instruction file, config dirs and config documents are unchanged by a session start", async () => {
   await parentRan();
   const own = tree(cfgOf());
+  const generated = driveFilesOf(cpo.ref, ".claude-config");
   const docs = await t.app.configStore.read(t.seededRef("cpo"));
-  expect(Object.keys(own)).toContain("CLAUDE.md");
+  expect(Object.keys(generated)).toContain(`/agents/${cpo.ref}/.claude-config/CLAUDE.md`);
   await (await start()).started;
   const p = await procOf(await handleNamed("pricing"));
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
@@ -226,6 +238,7 @@ test("the parent's instruction file, config dirs and config documents are unchan
   const memory = path.relative(cfgOf(), path.join(claudeProjectDir(cfgOf(), workdir), "memory"));
   expect(own).not.toHaveProperty(memory);
   expect(tree(cfgOf())).toEqual({ ...own, [memory]: "<dir>" });
+  expect(driveFilesOf(cpo.ref, ".claude-config")).toEqual(generated);
   expect(await t.app.configStore.read(t.seededRef("cpo"))).toEqual(docs);
 });
 
@@ -1047,9 +1060,10 @@ test("an Empty Codex session starts a fresh thread", async () => {
   const p = await procOf(await handleNamed("pricing"));
   expect(p.opts.fork).toBeUndefined();
   // Nothing was copied from main: no rollout in the session's own CODEX_HOME.
-  const home = path.join(agentWorkdir(t.brownieHome, cx.ref), `.codex-home-${run.session.ref}`);
   expect(
-    (readdirSync(home, { recursive: true }) as string[]).filter((n) => n.includes("rollout-")),
+    Object.keys(driveFilesOf(cx.ref, `.codex-home-${run.session.ref}`)).filter((n) =>
+      n.includes("rollout-"),
+    ),
   ).toEqual([]);
 });
 

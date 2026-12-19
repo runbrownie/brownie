@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -10,6 +10,8 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
+import { DrivePrepare } from "../drive/prepare.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
@@ -38,8 +40,6 @@ import {
   testRef,
 } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { claudeConfigDir } from "../workspace/paths.ts";
-import { Workspace } from "../workspace/workspace.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -107,14 +107,13 @@ interface World {
   hosts: WorkspaceHosts;
   rt: AgentRuntime;
   agent: AgentRecord;
-  workspace: Workspace;
+  prepare: DrivePrepare;
   configs: AgentConfigStore;
   prepareStart: PrepareStart;
   cliBundle: string;
   fakeBin: string;
   fakeLog: () => { kind: string; code?: number }[];
   ref: string;
-  workdir: string;
   home: string;
 }
 let world: World | undefined;
@@ -167,12 +166,11 @@ async function setup(
   const lock = new KeyedMutex();
   const fake = createFakeClaude({ scenario });
   const library = localLibrary(hs);
-  const workspace = new Workspace({
-    brownieHome: home,
+  const prepare = new DrivePrepare({
+    drive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
-    cliBundle,
-    lock,
+    generatedAcl: async () => [],
   });
   // What a create leaves behind: the agent's config files and an empty workspace.
   const configs = testConfigStore(t.db, home, lock);
@@ -183,7 +181,6 @@ async function setup(
       "persona.md": "# Dock\n",
     },
   );
-  mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
@@ -207,8 +204,8 @@ async function setup(
     serverId: testServerId,
     imageLabels: testImageLabels,
   });
-  const realPrepare = workspace.prepare.bind(workspace);
-  vi.spyOn(workspace, "prepare").mockImplementation(async (i) => {
+  const realPrepare = prepare.prepare.bind(prepare);
+  vi.spyOn(prepare, "prepare").mockImplementation(async (i) => {
     docker.mark("prepare");
     return realPrepare(i);
   });
@@ -247,7 +244,7 @@ async function setup(
     config: brownieConfig,
     harnesses,
     vault,
-    workspace,
+    prepare,
     resolver,
     lock,
     runners,
@@ -276,14 +273,13 @@ async function setup(
     hosts,
     rt,
     agent: { ...agent, handle, ref: testRef(agent.id) },
-    workspace,
+    prepare,
     configs,
     prepareStart,
     cliBundle,
     fakeBin: fake.bin,
     fakeLog: () => fake.log(),
     ref,
-    workdir: workspace.workdir(ref),
     home,
   };
   return world;
@@ -344,7 +340,8 @@ test("a Docker wake stops a running container, prepares, ensures, then execs", a
   const o = exec?.args[1] as { cmd: string[]; user: string; workdir: string; env: string[] };
   expect(exec?.args[0]).toBe(container(w)?.id);
   expect(o.user).toBe("1000:1000");
-  expect(o.workdir).toBe(w.workdir);
+  // The agent works in its home and finds its config on the drive, as the container shows both (runners spec §7.3).
+  expect(o.workdir).toBe("/home/agent");
   expect(o.cmd.slice(0, 4)).toEqual([
     "/bin/sh",
     "-c",
@@ -353,7 +350,7 @@ test("a Docker wake stops a running container, prepares, ensures, then execs", a
   ]);
   const env = Object.fromEntries(o.env.map((kv) => kv.split(/=(.*)/s).slice(0, 2)));
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-1");
-  expect(env.CLAUDE_CONFIG_DIR).toBe(path.join(w.workdir, ".claude-config"));
+  expect(env.CLAUDE_CONFIG_DIR).toBe(`/home/agent/brownie/agents/${w.ref}/.claude-config`);
   expect(env.BROWNIE_URL).toMatch(/^http:\/\/host\.docker\.internal:/);
   // HOME is the explicit identity value, never the server's own.
   expect(env.HOME).toBe("/home/agent");
@@ -792,7 +789,7 @@ test("Docker unreachable: start fails with the DOCKER_HOST message", async () =>
     name: "AgentStartError",
     message,
   });
-  expect(w.workspace.prepare).not.toHaveBeenCalled();
+  expect(w.prepare.prepare).not.toHaveBeenCalled();
   // A wake: the image check can't reach it either.
   await send(w);
   await until(() => expect(w.rt.live().status).toBe("errored"));
@@ -806,7 +803,7 @@ test("missing CLI bundle: 'Build the CLI first (pnpm build).'", async () => {
     name: "AgentStartError",
     message: "Build the CLI first (pnpm build).",
   });
-  expect(w.workspace.prepare).not.toHaveBeenCalled();
+  expect(w.prepare.prepare).not.toHaveBeenCalled();
   expect(w.docker.calls).toEqual([]);
 });
 

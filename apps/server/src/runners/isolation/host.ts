@@ -32,6 +32,7 @@ import type {
   StopResult,
   Workload,
   WorkloadInfo,
+  WorkloadPaths,
   WorkloadRef,
   WorkloadSpec,
 } from "../types.ts";
@@ -114,27 +115,41 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /**
-   * Mounts the drive for the owner (once; a live mount is kept and its token file rewritten) and returns the workload:
-   * cwd `~/brownie/<ref>/agents/<ref>`, drive root `~/brownie/<ref>`. Without a drive, today's workdir under `brownieHome`.
+   * The owner's mount point `~/brownie/<ref>` is the drive root, and its own folder there the cwd. Without a drive (a
+   * test's fake drive, with no server to mount) nothing is mounted: the cwd is the data-folder workdir and the drive
+   * root a name under `brownieHome`, so a test never touches the user's own home. That fallback goes with the data
+   * folder.
+   */
+  paths(ownerRef: string): WorkloadPaths {
+    const bwn = path.join(hostBinDir(this.d.brownieHome), "bwn");
+    if (!this.d.drive)
+      return {
+        cwd: agentWorkdir(this.d.brownieHome, ownerRef),
+        driveRoot: path.join(this.d.brownieHome, "drive", ownerRef),
+        bwn,
+      };
+    const driveRoot = hostMountPoint(ownerRef, this.d.home ?? os.homedir());
+    return { cwd: path.join(driveRoot, "agents", ownerRef), driveRoot, bwn };
+  }
+
+  /**
+   * Mounts the drive for the owner (once; a live mount is kept and its token file rewritten) and returns the workload
+   * at `paths`: cwd `~/brownie/<ref>/agents/<ref>`, drive root `~/brownie/<ref>`. Without a drive, no mount.
    */
   async ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload> {
     signal.throwIfAborted();
     const home = this.d.home ?? os.homedir();
+    const { cwd, driveRoot } = this.paths(w.ownerRef);
     const drive = this.d.drive;
-    if (!drive) {
-      const cwd = agentWorkdir(this.d.brownieHome, w.ownerRef);
-      await mkdir(cwd, { recursive: true });
-      return { ownerId: w.ownerId, ownerRef: w.ownerRef, cwd, driveRoot: cwd, home };
+    if (drive) {
+      const key = w.ownerRef;
+      let pending = this.starting.get(key);
+      if (!pending) {
+        pending = this.mount(w, drive, driveRoot, signal).finally(() => this.starting.delete(key));
+        this.starting.set(key, pending);
+      }
+      await pending;
     }
-    const driveRoot = hostMountPoint(w.ownerRef, home);
-    const key = w.ownerRef;
-    let pending = this.starting.get(key);
-    if (!pending) {
-      pending = this.mount(w, drive, driveRoot, signal).finally(() => this.starting.delete(key));
-      this.starting.set(key, pending);
-    }
-    await pending;
-    const cwd = path.join(driveRoot, "agents", w.ownerRef);
     await mkdir(cwd, { recursive: true });
     return { ownerId: w.ownerId, ownerRef: w.ownerRef, cwd, driveRoot, home };
   }

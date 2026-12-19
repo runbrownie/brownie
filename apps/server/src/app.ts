@@ -50,6 +50,7 @@ import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient } from "./drive/client.ts";
 import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
+import { DrivePrepare } from "./drive/prepare.ts";
 import { skillCarriers } from "./drive/skill-carriers.ts";
 import { DriveTokens } from "./drive/tokens.ts";
 import { registerErrorHandlers } from "./errors.ts";
@@ -553,20 +554,20 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     parentOf: async (session) =>
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
-  const workspace = new Workspace({
-    brownieHome: config.brownieHome,
+  const workspace = new Workspace({ brownieHome: config.brownieHome, library, lock });
+  // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
+  const drivePrepare = new DrivePrepare({
+    drive,
     library,
     harnesses,
-    cliBundle: config.cliBundle,
-    lock,
-    log: app.log,
+    generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
   });
   const prepareStart = createPrepareStart({
     db: deps.db,
     config,
     harnesses,
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners,

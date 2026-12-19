@@ -5,7 +5,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -18,12 +17,9 @@ import { schema } from "@brownie/db";
 import { type FolderListing, MAX_TEXT_BYTES, type OpenFile } from "@brownie/shared";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { Effective } from "../agents/config-resolver.ts";
 import { deliverCodexKey } from "../harnesses/codex/credential.ts";
-import { prepareCodexWorkspace } from "../harnesses/codex/workspace.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { UNKNOWN_REF } from "../test/principals.ts";
-import { SafeFs } from "../workspace/safe-fs.ts";
 import { seedWorkspace } from "./files.fixtures.ts";
 
 /** Every route of the file browser, as [method, url tail]; each task appends its rows. */
@@ -546,8 +542,7 @@ describe("a Docker Codex agent's key and the file browser", () => {
   const GONE = "This file holds a credential and is never shown.";
   let seeded: Promise<unknown> | undefined;
 
-  /** The Docker start's workspace step, as the runtime runs it: the key written in the owner's keys/ under state/, the
-   *  folder's mount point made and auth.json linked through it. */
+  /** The Codex key as the adapter writes it: in the owner's keys/ under state/, outside the workspace. */
   async function dockerWorkspace() {
     seeded ??= t.seedAgent({ handle: "dcx", harness: "codex" });
     await seeded;
@@ -562,25 +557,6 @@ describe("a Docker Codex agent's key and the file browser", () => {
       codexHome: home,
       key: FAKE,
     });
-    await prepareCodexWorkspace({
-      workdir,
-      processDir: home,
-      safe: new SafeFs(workdir),
-      skills: [],
-      bundled: [],
-      skillPrefixes: [],
-      handle: "dcx",
-      grants: [],
-      mcpUrl: "http://host/mcp",
-      bwnPath: "/opt/brownie/bin/bwn",
-      credentialFiles: delivery.files,
-      fromImage: true,
-      effective: {
-        doc: { settings: {}, mcp: {} },
-        config: { harness: "codex" },
-        capabilities: { mcpServers: [], env: [] },
-      } as unknown as Effective,
-    });
     const f = delivery.files[0];
     return { workdir, home, key: f?.keys ? path.join(f.hostPath, f.keys.file) : "" };
   }
@@ -591,34 +567,6 @@ describe("a Docker Codex agent's key and the file browser", () => {
       ["download", () => call("GET", url("dcx", `raw?download=1&path=${encodeURIComponent(p)}`))],
       ["save", () => call("PUT", url("dcx", `file?baseHash=none&path=${encodeURIComponent(p)}`))],
     ] as const;
-
-  test("auth.json links through the empty mount point in the workspace; the key is outside it", async () => {
-    const { workdir, home, key } = await dockerWorkspace();
-    const target = path.join(home, "auth.json");
-    const ref = t.seededRef("dcx");
-    expect(readlinkSync(target)).toBe(path.join(workdir, ".bwn-keys", `${ref}.json`));
-    expect(readdirSync(path.join(workdir, ".bwn-keys"))).toEqual([]);
-    expect(readFileSync(key, "utf8")).toContain(FAKE);
-    expect(path.relative(workdir, key).startsWith("..")).toBe(true);
-    expect(key).toBe(path.join(t.brownieHome, "state", "workspaces", ref, "keys", `${ref}.json`));
-  });
-
-  test("every operation on .codex-home/auth.json returns nothing of the key", async () => {
-    const { key } = await dockerWorkspace();
-    // The link points at the empty mount point in the workspace (what the container mounts the key over), so on the
-    // host nothing is there: reads are 404, a save can't create through it. The 403 for the key itself is the
-    // planted-link test below.
-    const pinned = { open: 404, raw: 404, download: 404, save: 422 } as const;
-    for (const [op, run] of every(".codex-home/auth.json")) {
-      const res = await run();
-      expect(res.body, op).not.toContain(FAKE);
-      expect(res.statusCode, op).toBe(pinned[op]);
-    }
-    const opened = await call("GET", url("dcx", "file?path=.codex-home%2Fauth.json"));
-    expect(JSON.stringify(opened.json())).not.toContain("OPENAI_API_KEY");
-    // A save through the link stays in the workspace (the host's empty mount point): the key file is untouched.
-    expect(readFileSync(key, "utf8")).toContain(FAKE);
-  });
 
   test("links the agent plants in its workspace to the key file are refused, every way", async () => {
     const { workdir, key } = await dockerWorkspace();

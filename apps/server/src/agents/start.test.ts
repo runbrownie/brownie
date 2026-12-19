@@ -1,14 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -18,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../config.ts";
 import { ConfigDocuments } from "../config-docs/documents.ts";
 import { Vault } from "../crypto/vault.ts";
+import { DrivePrepare } from "../drive/prepare.ts";
 import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { KitIndex } from "../kits/kit-index.ts";
 import { kitDoc, writeKitFiles } from "../kits/testing/kit-files.ts";
@@ -26,12 +17,10 @@ import { type AgentRecord, agentRecords } from "../principals/principal-store.ts
 import { SYSTEM } from "../principals/viewer.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
-import { localLibrary, writeHostSkill } from "../test/library.ts";
+import { hostOnlyLibrary, localLibrary, writeHostSkill } from "../test/library.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
 import { secretsLine } from "../test/secrets-line.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { claudeConfigDir } from "../workspace/paths.ts";
-import { Workspace } from "../workspace/workspace.ts";
 import { ConfigReadModel } from "./config-read-model.ts";
 import { ConfigResolver, effectiveHashInput } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -48,7 +37,7 @@ const vault = new Vault(KEY);
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
 let repo: string;
-let workspace: Workspace;
+let drivePrepare: DrivePrepare;
 let lock: KeyedMutex;
 let configs: AgentConfigStore;
 let resolver: ConfigResolver;
@@ -114,7 +103,6 @@ async function seedAgent(o: {
     { id, ref },
     { "agent.yaml": yaml, "persona.md": "# Persona\n", ...o.files },
   );
-  mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   return reload(id);
 }
 
@@ -150,12 +138,12 @@ beforeEach(async () => {
   const cliBundle = path.join(mkdtempSync(path.join(tmpdir(), "cli-")), "bwn.js");
   writeFileSync(cliBundle, "//");
   const library = localLibrary(hs);
-  workspace = new Workspace({
-    brownieHome: home,
-    library,
+  drivePrepare = new DrivePrepare({
+    drive: driveOfHome(home),
+    // The start links a Library skill to its folder on the drive, where the Library mirrors a host skill.
+    library: hostOnlyLibrary(hs, [], driveOfHome(home)),
     harnesses: testHarnesses(new FakeDriver()),
-    cliBundle,
-    lock,
+    generatedAcl: async () => [],
   });
   configs = testConfigStore(t.db, home, lock);
   brownieConfig = loadConfig({
@@ -192,7 +180,7 @@ beforeEach(async () => {
     config: brownieConfig,
     harnesses: testHarnesses(new FakeDriver()),
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners,
@@ -202,24 +190,19 @@ beforeEach(async () => {
   agent = await seedAgent({ handle: `lead-${seq + 1}`, yaml: LEAD_YAML, displayName: "Lead" });
 });
 
-const readlinkOrNull = (p: string) => {
-  try {
-    return readlinkSync(p);
-  } catch {
-    return null;
-  }
-};
-const md = (a: { id: string }) =>
-  readFileSync(path.join(workspace.workdir(testRef(a.id)), ".claude-config/CLAUDE.md"), "utf8");
-const settingsOf = (a: { id: string }) =>
-  JSON.parse(
-    readFileSync(
-      path.join(workspace.workdir(testRef(a.id)), ".claude-config/settings.json"),
-      "utf8",
-    ),
-  );
-const projectLink = (a: { id: string }) =>
-  readlinkOrNull(path.join(workspace.workdir(testRef(a.id)), "projects/app"));
+/** A file the start wrote to the drive, in the agent's own folder (its main config folder unless `rel` says). */
+const onDrive = (a: { id: string }, rel: string) =>
+  driveOfHome(home)
+    .files()
+    .get(`/agents/${testRef(a.id)}/${rel}`)
+    ?.toString("utf8") ?? "";
+const md = (a: { id: string }) => onDrive(a, ".claude-config/CLAUDE.md");
+const settingsOf = (a: { id: string }) => JSON.parse(onDrive(a, ".claude-config/settings.json"));
+const mcpOf = (a: { id: string }) => JSON.parse(onDrive(a, ".claude-config/mcp.json"));
+/** Whether the instructions grant the project (projects are linked no more; Task 13 removes them). */
+const granted = (a: { id: string }, name: string) => md(a).includes(`./projects/${name}\``);
+/** Where the fake Host runner mounts the drive for an owner, and the agent's folder there. */
+const hostRoot = (a: { id: string }) => `/fake/${testRef(a.id)}/brownie`;
 const deny = (rules: string[], hard: string[] = []) =>
   JSON.stringify({
     permissions: { deny: rules },
@@ -241,7 +224,7 @@ test("a start takes the workspace lock by the owner's ref", async () => {
     config: brownieConfig,
     harnesses: testHarnesses(new FakeDriver()),
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock: recording,
     runners: thisMachineTestRunners({ allowHostRunners: () => brownieConfig.allowHostRunners }),
@@ -261,10 +244,10 @@ test("assembles the spec: env has the decrypted credential, a secret only by nam
   expect(spec.env).not.toHaveProperty("GH_TOKEN");
   expect(md(agent)).toContain(secretsLine(["GH_TOKEN"]));
   expect(md(agent)).not.toContain("Environment variables provided to you");
-  expect(spec.cwd).toBe(workspace.workdir(testRef(agent.id)));
+  expect(spec.cwd).toBe(`${hostRoot(agent)}/agents/${testRef(agent.id)}`);
   expect(spec.runner.name).toBe("this-machine-host");
   expect(md(agent)).toContain("# Persona");
-  expect(projectLink(agent)).not.toBeNull();
+  expect(granted(agent, "app")).toBe(true);
 });
 
 test.each(["this-machine-host", "this-machine-docker"])(
@@ -307,7 +290,7 @@ test("an agent's own projects list decides its project links", async () => {
     "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n",
   );
   await prepareStart(agent, { agentToken: "tok" });
-  expect(projectLink(agent)).toBeNull();
+  expect(granted(agent, "app")).toBe(false);
   expect(md(agent)).toContain("No projects are granted to you.");
 });
 
@@ -324,7 +307,9 @@ test("the child env starts from the runner's base env, and only the agent's own 
   expect(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"].filter((k) => k in env)).toEqual([
     "CLAUDE_CODE_OAUTH_TOKEN",
   ]);
-  expect(env.CLAUDE_CONFIG_DIR).toBe(claudeConfigDir(workspace.workdir(testRef(agent.id))));
+  expect(env.CLAUDE_CONFIG_DIR).toBe(
+    `${hostRoot(agent)}/agents/${testRef(agent.id)}/.claude-config`,
+  );
 });
 
 test("an api_key credential sets ANTHROPIC_API_KEY only", async () => {
@@ -399,7 +384,7 @@ test("prepare writes the agent's own settings.json and mcp.json, beside Brownie'
   await writeConfig(agent, "mcp.json", JSON.stringify({ mcpServers: { a: { command: "a" } } }));
   const spec = await prepareStart(agent, { agentToken: "tok" });
   expect(settingsOf(agent).permissions.deny).toContain("Bash(rm:*)");
-  const mcp = JSON.parse(readFileSync(path.join(spec.cwd, ".mcp.json"), "utf8"));
+  const mcp = mcpOf(agent);
   expect(Object.keys(mcp.mcpServers)).toEqual(["a", "brownie"]);
   expect(spec.effective.config.secrets).toEqual({ GH_TOKEN: "gh-work" });
   expect(spec.mcpNotice).toBeUndefined();
@@ -425,15 +410,15 @@ test("a left-out server becomes an mcp_left_out notice and the agent starts", as
     type: "mcp_left_out",
     text: "MCP server \"remote\" was left out: Secrets can't go in a remote server's headers: the agent would be able to read them. Run the server locally (stdio) instead.",
   });
-  const mcp = JSON.parse(readFileSync(path.join(spec.cwd, ".mcp.json"), "utf8"));
+  const mcp = mcpOf(agent);
   expect(Object.keys(mcp.mcpServers)).toEqual(["gh", "brownie"]);
-  // A local start wraps in the host's absolute bwn link.
+  // A Host start wraps in the runner's absolute bwn.
   expect(mcp.mcpServers.gh).toEqual({
-    command: path.join(home, "bin", "bwn"),
+    command: "/fake/bin/bwn",
     args: ["run", "--env", "GITHUB_TOKEN=GH_TOKEN", "--", "gh-mcp"],
     env: {},
   });
-  // A Docker start wraps in the in-container bundle path.
+  // A Docker start wraps in the image's bwn.
   await writeConfig(
     agent,
     "agent.yaml",
@@ -441,8 +426,7 @@ test("a left-out server becomes an mcp_left_out notice and the agent starts", as
   );
   const docker = await prepareStart(agent, { agentToken: "tok" });
   expect(docker.mcpNotice?.type).toBe("mcp_left_out");
-  const dmcp = JSON.parse(readFileSync(path.join(docker.cwd, ".mcp.json"), "utf8"));
-  expect(dmcp.mcpServers.gh.command).toBe("/opt/brownie/bin/bwn");
+  expect(mcpOf(agent).mcpServers.gh.command).toBe("/usr/local/bin/bwn");
 });
 
 // ---------- Kits: default, carried kits in order, own ----------
@@ -488,9 +472,8 @@ test("the default kit's env reaches every agent; its MCP servers and projects to
   const a = await seedAgent({ yaml: "harness: claude\nrunner: this-machine-host\n" });
   const spec = await prepareStart(a, { agentToken: "tok" });
   expect(spec.env.TEAM).toBe("core");
-  const mcp = JSON.parse(readFileSync(path.join(spec.cwd, ".mcp.json"), "utf8"));
-  expect(Object.keys(mcp.mcpServers)).toEqual(["linear", "brownie"]);
-  expect(projectLink(a)).not.toBeNull();
+  expect(Object.keys(mcpOf(a).mcpServers)).toEqual(["linear", "brownie"]);
+  expect(granted(a, "app")).toBe(true);
 });
 
 test("a kit's secret that is missing fails the start naming the env var, never the key", async () => {
@@ -535,8 +518,9 @@ async function writeKitSkill(name: string, skill: string): Promise<string> {
   writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${skill}\n---\n`);
   return dir;
 }
-const skillLink = (a: { id: string }, name: string) =>
-  readlinkOrNull(path.join(workspace.workdir(testRef(a.id)), ".claude/skills", name));
+const skillLink = async (a: { id: string }, name: string) =>
+  (await driveOfHome(home).stat(`/agents/${testRef(a.id)}/.claude-config/skills/${name}`))
+    ?.linkTarget;
 
 // A kit's bundled skills are on the drive now: their links and mounts come with the drive-mounted start.
 test("the agent's own Library gh beats its kit's bundled gh: only the Library link, and no kit mount", async () => {
@@ -545,9 +529,10 @@ test("the agent's own Library gh beats its kit's bundled gh: only the Library li
   const a = await seedAgent({
     yaml: "harness: claude\nrunner: this-machine-docker\nkits: [ghkit2]\nskills: [gh]\n",
   });
-  const spec = await prepareStart(a, { agentToken: "tok" });
-  expect(skillLink(a, "gh")).toBe(path.join(hostClaude, "skills/gh"));
-  expect(spec.mounts.some((m) => m.source.startsWith(path.join(home, "kits")))).toBe(false);
+  await prepareStart(a, { agentToken: "tok" });
+  const target = await skillLink(a, "gh");
+  expect(target?.startsWith("/library/")).toBe(true);
+  expect(target).not.toContain("/kits/");
 });
 
 test("a deleted default kit is re-created and the agent starts", async () => {
@@ -623,7 +608,7 @@ test.each([
     await writeConfig(a, "agent.yaml", "harness: claude\nrunner: this-machine-host\n");
     const spec = await prepareStart(a, { agentToken: "tok" });
     expect(spec.env[name]).not.toBe("/tmp/evil-bin");
-    expect(readFileSync(path.join(spec.cwd, ".mcp.json"), "utf8")).not.toContain("/tmp/evil-bin");
+    expect(onDrive(a, ".claude-config/mcp.json")).not.toContain("/tmp/evil-bin");
   },
 );
 
@@ -636,9 +621,8 @@ test("a spawned agent works on its spawner's projects, never its kit's", async (
   await writeKit("web", "projects: [acme-web]\n");
   const child = await seedChild("harness: claude\nrunner: this-machine-host\nkits: [web]\n");
   await prepareStart(child, { agentToken: "tok" });
-  const workdir = workspace.workdir(testRef(child.id));
-  expect(readlinkOrNull(path.join(workdir, "projects/app"))).not.toBeNull();
-  expect(readlinkOrNull(path.join(workdir, "projects/acme-web"))).toBeNull();
+  expect(granted(child, "app")).toBe(true);
+  expect(granted(child, "acme-web")).toBe(false);
 });
 
 // ---------- CLAUDE.md ----------
@@ -731,12 +715,6 @@ test.each([
     async () => t.sql`update secrets set value_enc = ${Buffer.from([1, 2, 3])}`,
     "Can't decrypt the secret for GH_TOKEN. Was BROWNIE_SECRET_KEY changed?",
     "secrets",
-  ],
-  [
-    "missing project folder",
-    async () => t.sql`update projects set host_path = '/nonexistent/of-project'`,
-    undefined,
-    "projects",
   ],
 ])("fails closed: %s", async (_n, mutate, message, fix) => {
   await mutate();
@@ -911,18 +889,8 @@ test("prepare runs under the workspace lock for the agent's ref", async () => {
   expect(done).toBe(true);
 });
 
-test("prepare fails closed when .claude-config is a symlink to a host dir", async () => {
-  const hostDir = mkdtempSync(path.join(tmpdir(), "host-"));
-  const workdir = workspace.workdir(testRef(agent.id));
-  rmSync(`${workdir}/.claude-config`, { recursive: true, force: true });
-  symlinkSync(hostDir, `${workdir}/.claude-config`);
-  await expect(prepareStart(agent, { agentToken: "tok" })).rejects.toThrow(AgentStartError);
-  await expect(prepareStart(agent, { agentToken: "tok" })).rejects.toThrow(/is a symlink/);
-  expect(readdirSync(hostDir)).toEqual([]);
-});
-
 test("gate off: a start on This machine (Host) fails closed with its reason, before prepare; nothing is touched", async () => {
-  const prepare = vi.spyOn(workspace, "prepare");
+  const prepare = vi.spyOn(drivePrepare, "prepare");
   brownieConfig.allowHostRunners = false;
   try {
     await expect(prepareStart(agent, { agentToken: "tok" })).rejects.toMatchObject({
@@ -976,7 +944,7 @@ test("a Docker start stops its own leftover workload and never reads the Host jo
 
 test("a hand-edited agent.yaml naming a runner this server lacks fails the start by name, before prepare", async () => {
   const a = await seedAgent({ yaml: "harness: claude\nrunner: gpu-box\n" });
-  const prepare = vi.spyOn(workspace, "prepare");
+  const prepare = vi.spyOn(drivePrepare, "prepare");
   try {
     await expect(prepareStart(a, { agentToken: "tok" })).rejects.toMatchObject({
       name: "AgentStartError",
@@ -1034,7 +1002,7 @@ test("a child's start: its own secrets (the spawner holds only GH_TOKEN), only i
   expect(settings.permissions.deny).toContain("Bash(curl:*)");
   expect(JSON.stringify(settings.autoMode)).not.toContain("Never push to main");
   expect(md(child)).toContain(secretsLine(["GH_TOKEN", "NPM_TOKEN"]));
-  expect(projectLink(child)).not.toBeNull();
+  expect(granted(child, "app")).toBe(true);
   // The spawner's agent.yaml drops the project: the child's next start drops it too.
   await writeConfig(
     agent,
@@ -1042,7 +1010,7 @@ test("a child's start: its own secrets (the spawner holds only GH_TOKEN), only i
     "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n",
   );
   await prepareStart(child, { agentToken: "tok" });
-  expect(projectLink(child)).toBeNull();
+  expect(granted(child, "app")).toBe(false);
   expect(md(child)).toContain("No projects are granted to you.");
 });
 
@@ -1054,9 +1022,8 @@ test("a child's own projects list never counts: it works on its spawner's", asyn
   });
   const child = await seedChild("harness: claude\nrunner: this-machine-host\nprojects: [other]\n");
   await prepareStart(child, { agentToken: "tok" });
-  const workdir = workspace.workdir(testRef(child.id));
-  expect(readlinkOrNull(path.join(workdir, "projects/app"))).not.toBeNull();
-  expect(readlinkOrNull(path.join(workdir, "projects/other"))).toBeNull();
+  expect(granted(child, "app")).toBe(true);
+  expect(granted(child, "other")).toBe(false);
 });
 
 test("a child without a credential of its own starts on its spawner's current one", async () => {
@@ -1121,7 +1088,7 @@ test.each([
 ])("a child fails closed when its spawner isn't active: %s", async (_n, mutate) => {
   const child = await seedChild();
   await mutate();
-  const prepare = vi.spyOn(workspace, "prepare");
+  const prepare = vi.spyOn(drivePrepare, "prepare");
   try {
     await expect(prepareStart(child, { agentToken: "tok" })).rejects.toMatchObject({
       name: "AgentStartError",
@@ -1141,7 +1108,7 @@ test.each([
 ])("a child fails closed when its spawner's config can't be read: %s", async (_n, file, text) => {
   const child = await seedChild();
   await writeConfig(agent, file, text);
-  const prepare = vi.spyOn(workspace, "prepare");
+  const prepare = vi.spyOn(drivePrepare, "prepare");
   try {
     // The spawner's own error names its configuration, which the child's owner can't act on from here: no fix.
     await expect(prepareStart(child, { agentToken: "tok" })).rejects.toMatchObject({
@@ -1245,7 +1212,7 @@ const browserPrepare = (
     config: brownieConfig,
     harnesses: testHarnesses(new FakeDriver()),
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners: thisMachineTestRunners({ allowHostRunners: () => brownieConfig.allowHostRunners }),
@@ -1280,7 +1247,7 @@ test("a Docker agent's browser URL uses the agentUrl host", async () => {
     config: { ...brownieConfig, agentUrl: "http://host.docker.internal:3999" },
     harnesses: testHarnesses(new FakeDriver()),
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners: thisMachineTestRunners({ allowHostRunners: () => brownieConfig.allowHostRunners }),
@@ -1382,7 +1349,7 @@ function insidePrepare(sysbox: (o: { fresh: true }) => Promise<SysboxSupport>) {
     config: brownieConfig,
     harnesses: testHarnesses(new FakeDriver()),
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners: thisMachineTestRunners({ allowHostRunners: () => brownieConfig.allowHostRunners }),

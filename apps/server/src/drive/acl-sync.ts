@@ -109,6 +109,16 @@ export class AclSync {
     return this.#serial(() => this.#skills());
   }
 
+  /**
+   * A generated file's carrier (spec §7.3, §7.6): the agent and every live manager up its chain read it, and nobody but
+   * the server writes it. Read fresh at each start; an ended agent's lists only its managers.
+   */
+  async generatedAcl(agentId: string): Promise<AclEntry[]> {
+    const [row] = await this.#rows(eq(agents.id, agentId));
+    if (!row) return [];
+    return (await this.#entries(row)).map((e) => ({ ...e, write: false }));
+  }
+
   /** The boot reconcile: the admin-only roots, `/team`, then every agent's folder. */
   syncAll(): Promise<void> {
     return this.#serial(async () => {
@@ -131,8 +141,9 @@ export class AclSync {
     if (row && row.kind !== "session" && !row.gone) await this.#write(row);
   }
 
-  async #write(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
-    const { db, drive } = this.d;
+  /** The agent folder's list: the agent `rw` while live, every live manager up its chain `r`. */
+  async #entries(row: AgentAclRow): Promise<AclEntry[]> {
+    const { db } = this.d;
     const ids = [...new Set(await managerChain(db, row.id))];
     const managers = new Map(
       (ids.length ? await this.#rows(inArray(agents.id, ids)) : []).map((m) => [m.id, m]),
@@ -142,7 +153,12 @@ export class AclSync {
       const m = managers.get(id);
       return m?.live && m.kind !== "session" ? [m] : [];
     });
-    await drive.setAcl(agentFolder(row.ref), aclFor(row, chain));
+    return aclFor(row, chain);
+  }
+
+  async #write(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
+    const { db, drive } = this.d;
+    await drive.setAcl(agentFolder(row.ref), await this.#entries(row));
     const sessions = await db
       .select({ ref: principals.ref })
       .from(agents)

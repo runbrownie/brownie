@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type HarnessDriver, localTransport } from "@brownie/harness";
@@ -20,6 +20,8 @@ export async function verifyCredential(
   value: string,
 ): Promise<VerifyResult> {
   const dir = await mkdtemp(path.join(tmpdir(), "bwn-verify-"));
+  // The driver passes `--mcp-config <CLAUDE_CONFIG_DIR>/mcp.json --strict-mcp-config`: the one-turn check has none.
+  await writeFile(path.join(dir, "mcp.json"), JSON.stringify({ mcpServers: {} }));
   // Exactly PATH, HOME, CLAUDE_CONFIG_DIR and the credential variable. Nothing else from the server env.
   const env: Record<string, string> = {
     CLAUDE_CONFIG_DIR: dir,

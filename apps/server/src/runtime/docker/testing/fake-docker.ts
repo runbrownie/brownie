@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { DOCKER_FAILED_MARKER } from "../../../runners/isolation/docker/agent-container.ts";
 import { MOUNT_STATUS_FILE, MOUNT_TOKEN_FILE } from "../../../runners/isolation/docker/sidecar.ts";
 import type { ContainerCreateOptions, ContainerInfo, DockerClient, ExecStream } from "../client.ts";
@@ -24,7 +26,7 @@ export interface FakeContainer {
 /**
  * A Docker daemon in memory that records every call. Containers and images are plain records. `execStream` runs the
  * exec'd command as a local child process (the claude path and its argv after the fixed wrapper script, or a
- * `node -e` script with its argv, in the exec's workdir, with exactly the exec's env), and every such child, plus any
+ * `node -e` script with its argv, in the exec's workdir when this machine has it, with exactly the exec's env), and every such child, plus any
  * process `track`ed into a container, dies
  * with SIGKILL when that container stops, as a real container stop kills its namespace (V8).
  */
@@ -253,7 +255,9 @@ export class FakeDockerClient implements DockerClient {
     // cmd = ["/bin/sh", "-c", <wrapper>, claudeBin, ...args]: run the claude path with its argv, like the wrapper's exec.
     const [bin, ...args] = o.cmd.slice(3);
     if (!bin) throw new Error("no claude path in the exec");
-    const child = spawn(bin, args, { cwd: o.workdir, env, stdio: ["pipe", "pipe", "pipe"] });
+    // A container's own path (its home, `/home/agent`) isn't on this machine: the child runs in the temp folder then.
+    const cwd = existsSync(o.workdir) ? o.workdir : tmpdir();
+    const child = spawn(bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     this.track(id, child, child.pid);
     const pidFile = /echo \$\$ > (\S+);/.exec(o.cmd[2] ?? "")?.[1];
     if (pidFile) this.pidFiles.set(`${id}\0${pidFile}`, child);

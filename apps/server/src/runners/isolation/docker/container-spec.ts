@@ -33,6 +33,8 @@ export const DOWNLOADS_TARGET = "/home/agent/downloads";
 export const DRIVE_BIND_TARGET = "/home/agent/.drive";
 /** The workload's drive root: a link in the home to `.drive/fs` (spec §7.3). */
 export const DRIVE_ROOT = "/home/agent/brownie";
+/** The image's `bwn` (images/base/Dockerfile, spec §12.4): every agent process runs this one. */
+export const IMAGE_BWN = "/usr/local/bin/bwn";
 /** Where the inner Docker keeps its state (spec §8.1): the Docker data volume. */
 export const DOCKER_DATA_TARGET = "/var/lib/docker";
 /** Docker inside's root entrypoint (spec §8.3): dockerd, the socket's group, then the drop to the agent. */
