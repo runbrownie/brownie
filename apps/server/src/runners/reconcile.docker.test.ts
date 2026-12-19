@@ -21,6 +21,7 @@ import {
   LABEL_WORKLOAD_OF,
   workloadNames,
 } from "./isolation/docker/container-spec.ts";
+import { dbWorkloadSubnets } from "./isolation/docker/networks.ts";
 import { DockerIsolation } from "./isolation/docker.ts";
 import { reconcileRunner } from "./reconcile.ts";
 import { upsertThisMachineRunners } from "./runners-service.ts";
@@ -68,6 +69,11 @@ beforeEach(() => {
       containers,
       hosts: new WorkspaceHosts(),
       refOf: async (id) => (await principalById(t.db, id))?.ref,
+      subnets: dbWorkloadSubnets({
+        db: t.db,
+        runnerId: async () => runnerIds["this-machine-docker"] as string,
+        pool: "10.213.0.0/16",
+      }),
       transport: { commOf: () => "claude", binOf: () => "claude" },
       log,
       drive: {

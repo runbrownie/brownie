@@ -70,10 +70,10 @@ export class ImageMissingError extends AgentStartError {
 }
 
 /**
- * Spec §8.2: the agent container. `Init` is unset (the entrypoint is tini), the network and pid namespaces are Docker's
- * defaults, and the only mounts are the workload's volumes and its share folder. `Image` is the image id that was
- * hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from `containerSpec`,
- * which is what the spec hash covers.
+ * Spec §8.2: the agent container. `Init` is unset (the entrypoint is tini), the pid namespace is Docker's default, the
+ * network is the workload's own, and the only mounts are the workload's volumes and its share folder. `Image` is the
+ * image id that was hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from
+ * `containerSpec`, which is what the spec hash covers.
  */
 export function createOptions(
   i: SpecInputs & {

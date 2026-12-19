@@ -82,11 +82,18 @@ export interface DockerClient {
   volumeSizes(): Promise<Map<string, number>>;
   /**
    * Creates a bridge network with these labels; an existing one of that name is left as it is. `internal` cuts it off
-   * from everything outside it: its containers reach each other and nothing else.
+   * from everything outside it: its containers reach each other and nothing else. `subnet` is its IPv4 range (else
+   * Docker's default pools pick one), and `options` its driver options (the bridge's name, ICC). A subnet that
+   * overlaps another network's fails with Docker's error (`isSubnetOverlap`).
    */
   networkCreate(
     name: string,
-    opts: { labels: Record<string, string>; internal?: boolean },
+    opts: {
+      labels: Record<string, string>;
+      internal?: boolean;
+      subnet?: string;
+      options?: Record<string, string>;
+    },
   ): Promise<void>;
   /** Removes a network; a missing one is fine. */
   networkRemove(name: string): Promise<void>;
@@ -110,6 +117,11 @@ export interface DockerClient {
 const ATTACH_DRAIN_MS = 5_000;
 
 const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
+
+/** Docker refused a network's subnet because another network (or a host route it knows) already uses part of it. */
+export function isSubnetOverlap(err: unknown): boolean {
+  return /overlaps with other one|pool overlaps/i.test((err as Error | null)?.message ?? "");
+}
 
 /** Splits Docker's multiplexed log/exec framing (8-byte header: stream, 0, 0, 0, size BE). */
 export function demuxBuffer(buf: Buffer): { stdout: string; stderr: string; all: string } {
@@ -483,6 +495,10 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
           CheckDuplicate: true,
           Labels: opts.labels,
           ...(opts.internal ? { Internal: true } : {}),
+          ...(opts.subnet
+            ? { IPAM: { Driver: "default", Config: [{ Subnet: opts.subnet }] } }
+            : {}),
+          ...(opts.options ? { Options: opts.options } : {}),
         });
       } catch (err) {
         if (statusOf(err) !== 409) throw err; // created concurrently

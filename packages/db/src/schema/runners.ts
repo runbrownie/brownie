@@ -1,12 +1,15 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  cidr,
   customType,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
+  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -44,5 +47,25 @@ export const runners = pgTable(
         or (${t.connection} = 'this_machine' and ${t.sshHost} is null and ${t.sshPort} is null and ${t.sshUser} is null
           and ${t.sshKeyEnc} is null and ${t.sshPublicKey} is null and ${t.sshHostKey} is null)`,
     ),
+  ],
+);
+
+/**
+ * Each Docker workload's own network's subnet on a runner (runners spec §9.4): a /28 from `BROWNIE_AGENT_SUBNETS`, one
+ * per owner, never two owners' alike. Freed when the workload is removed.
+ */
+export const workloadSubnets = pgTable(
+  "workload_subnets",
+  {
+    runnerId: uuid("runner_id")
+      .notNull()
+      .references(() => runners.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id").notNull(),
+    cidr: cidr("cidr").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runnerId, t.ownerId] }),
+    unique("workload_subnets_runner_cidr_unique").on(t.runnerId, t.cidr),
   ],
 );

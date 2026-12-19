@@ -17,6 +17,7 @@ import {
   ROOT_EXEC_ENV,
 } from "../../runners/isolation/docker/container-spec.ts";
 import { DockerIsolation } from "../../runners/isolation/docker.ts";
+import { memoryWorkloadSubnets } from "../../runners/testing/memory-subnets.ts";
 import type { Workload, WorkloadSpec } from "../../runners/types.ts";
 import { sid6 } from "../../settings/team-settings.ts";
 import { WorkspaceHosts } from "../workspace-host.ts";
@@ -125,6 +126,7 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       }),
       hosts,
       refOf: async (id) => (id === ownerId ? ref : undefined),
+      subnets: memoryWorkloadSubnets(),
       transport: { commOf: () => "claude", binOf: () => "claude" },
       log,
       drive: {

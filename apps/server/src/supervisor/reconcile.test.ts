@@ -32,6 +32,7 @@ import {
   fakeMindmount,
   fakeMountState,
 } from "../runners/testing/fake-mindmount.ts";
+import { memoryWorkloadSubnets } from "../runners/testing/memory-subnets.ts";
 import type { Runner } from "../runners/types.ts";
 import {
   FakeDockerClient,
@@ -140,6 +141,7 @@ class Boot {
         containers: this.containers,
         hosts: this.hosts,
         refOf: async (id) => (await store.agentByIdSystem(id))?.ref,
+        subnets: memoryWorkloadSubnets(),
         transport: { commOf: () => "claude", binOf: () => "claude" },
       }),
     };

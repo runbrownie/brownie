@@ -54,6 +54,8 @@ export interface Config {
   agentPort: number;
   /** `BROWNIE_AGENT_HOST`: replaces the default bind list when set. */
   agentHosts: string[] | undefined;
+  /** `BROWNIE_AGENT_SUBNETS`: the IPv4 range each Docker agent's own network takes a /28 from (runners spec §9.4). */
+  agentSubnets: string;
   /** `BROWNIE_TIMEZONE` (S9): the zone agent-created schedules default to, named in the generated CLAUDE.md. */
   teamTimezone: string;
 }
@@ -71,6 +73,16 @@ export class ConfigError extends Error {
     super(`Invalid configuration:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
     this.name = "ConfigError";
   }
+}
+
+/** An IPv4 CIDR whose prefix is /28 or wider and whose address is the range's own first address. */
+export function isAgentSubnetPool(v: string): boolean {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v);
+  if (!m || isIP(m[1] as string) !== 4) return false;
+  const prefix = Number(m[2]);
+  if (prefix > 28) return false;
+  const addr = (m[1] as string).split(".").reduce((a, o) => a * 256 + Number(o), 0);
+  return prefix === 0 || addr % 2 ** (32 - prefix) === 0;
 }
 
 const httpUrl = z.url({ protocol: /^https?$/, message: "must be an http(s) URL" });
@@ -125,6 +137,10 @@ const envSchema = z.object({
     .max(65535)
     .optional(),
   BROWNIE_AGENT_HOST: z.string().optional(),
+  BROWNIE_AGENT_SUBNETS: z
+    .string()
+    .default("10.213.0.0/16")
+    .refine(isAgentSubnetPool, "must be an IPv4 CIDR of /28 or wider, like 10.213.0.0/16"),
   BROWNIE_TIMEZONE: zoneSchema.optional(),
   // "none", or a comma list; each entry is checked in loadConfig, which knows NODE_ENV.
   BROWNIE_CLIENT_ORIGINS: z
@@ -267,6 +283,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ),
     agentPort,
     agentHosts: agentHosts?.length ? agentHosts : undefined,
+    agentSubnets: e.BROWNIE_AGENT_SUBNETS,
     teamTimezone: e.BROWNIE_TIMEZONE ?? teamZoneDefault(),
   };
 }

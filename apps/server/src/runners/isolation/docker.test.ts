@@ -12,6 +12,7 @@ import {
 } from "../../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
+import { memoryWorkloadSubnets } from "../testing/memory-subnets.ts";
 import type { WorkloadSpec } from "../types.ts";
 import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
@@ -39,6 +40,7 @@ beforeEach(() => {
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+    subnets: memoryWorkloadSubnets(),
     transport: { commOf: () => "claude", binOf: () => "claude" },
   });
   // The owner's container, running.
@@ -245,6 +247,7 @@ function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number 
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+    subnets: memoryWorkloadSubnets(),
     transport: { commOf: () => "claude", binOf: () => "claude" },
     log,
     drive: {

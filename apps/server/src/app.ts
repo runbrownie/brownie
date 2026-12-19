@@ -148,6 +148,7 @@ import { usageRoutes } from "./routes/usage.ts";
 import { signUpStateRoutes, usersRoutes } from "./routes/users.ts";
 import { ThisMachineConnection } from "./runners/connection/this-machine.ts";
 import { ContainerManager } from "./runners/isolation/docker/agent-container.ts";
+import { dbWorkloadSubnets } from "./runners/isolation/docker/networks.ts";
 import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
@@ -526,6 +527,19 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         containers,
         hosts,
         refOf: async (id) => (await principalById(deps.db, id))?.ref,
+        // This machine (Docker)'s row is upserted at boot, before any workload is ensured.
+        subnets: dbWorkloadSubnets({
+          db: deps.db,
+          runnerId: async () => {
+            const [row] = await deps.db
+              .select({ id: schema.runners.id })
+              .from(schema.runners)
+              .where(eq(schema.runners.name, THIS_MACHINE_DOCKER));
+            if (!row) throw new Error(`The runner ${THIS_MACHINE_DOCKER} has no row.`);
+            return row.id;
+          },
+          pool: config.agentSubnets,
+        }),
         transport: dockerTransportReads,
         log: app.log,
         // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar.

@@ -29,11 +29,17 @@ import {
   AGENT_USER,
   DRIVE_ROOT,
   IMAGE_BWN,
+  LABEL_SERVER,
   LABEL_WORKLOAD_OF,
   mapThrough,
   ROOT_EXEC_ENV,
   type WorkloadNames,
 } from "./docker/container-spec.ts";
+import {
+  ensureWorkloadNetwork,
+  removeWorkloadNetwork,
+  type WorkloadSubnets,
+} from "./docker/networks.ts";
 import { ensureRelay } from "./docker/relay.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
@@ -97,6 +103,8 @@ export class DockerIsolation implements RunnerIsolation {
       /** The one ContainerManager of the server (never a second one): it names and labels the workloads. */
       containers: ContainerManager;
       hosts: WorkspaceHosts;
+      /** Each workload's /28 for its own network (spec §9.4): the database's ledger in production. */
+      subnets: WorkloadSubnets;
       /** A workspace owner's ref by its id; undefined for an agent this database doesn't know. */
       refOf: (ownerId: string) => Promise<string | undefined>;
       /** `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub, the owner). */
@@ -144,7 +152,8 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the agent container
+   * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the workload's own
+   * network on its /28 (spec §9.4; a full pool fails the start with `AGENT_SUBNETS_FULL`); the agent container
    * (created or re-created by spec hash, started, answering); then, with the drive, the agent's ids read through the
    * container's `uid_map`/`gid_map`, the relay and the sidecar with those ids, the token written into the sidecar,
    * the mount's status waited for (15 s), and the `~/brownie` link made as the agent. While another process of the
@@ -157,7 +166,7 @@ export class DockerIsolation implements RunnerIsolation {
     const { hosts, containers } = this.d;
     const docker = this.docker();
     const names = await containers.names(w.ownerRef);
-    const { serverId } = await containers.identity();
+    const { serverId, sid6 } = await containers.identity();
     const drive = this.d.drive;
     const container = await hosts.containerOp(w.ownerId, async () => {
       await ensureVolumes(docker, {
@@ -165,6 +174,13 @@ export class DockerIsolation implements RunnerIsolation {
         serverId,
         ownerId: w.ownerId,
         dockerInside: w.dockerInside === "on",
+      });
+      await ensureWorkloadNetwork(docker, this.d.subnets, {
+        ownerId: w.ownerId,
+        sid6,
+        ref: w.ownerRef,
+        name: names.network,
+        labels: { [LABEL_SERVER]: serverId, [LABEL_WORKLOAD_OF]: w.ownerId },
       });
       const c = await containers.ensure({
         agentId: w.ownerId,
@@ -307,9 +323,9 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * Everything of the workload beside its container (spec §8.1, §7.5): the sidecar (stopped gracefully first, then
-   * removed, bounded), the share folder through the cleanup helper, then the volumes (with any browser container that
-   * holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
+   * Everything of the workload beside its container (spec §8.1, §7.5, §9.4): the sidecar (stopped gracefully first,
+   * then removed, bounded), the share folder through the cleanup helper, the workload's network (its /28 freed), then
+   * the volumes (with any browser container that holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
    * sidecar and no volume, nothing of the workload was ever here: no helper runs (nor its image is pulled).
    */
   private async removeRest(owner: WorkloadRef): Promise<void> {
@@ -344,6 +360,14 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
+    await withTimeout(
+      removeWorkloadNetwork(docker, this.d.subnets, {
+        ownerId: owner.ownerId,
+        name: names.network,
+      }),
+      REMOVE_BOUND_MS,
+      `Removing the network ${names.network} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+    );
     await removeVolumes(docker, names);
   }
 

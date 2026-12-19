@@ -57,8 +57,16 @@ export class FakeDockerClient implements DockerClient {
   /** Networks by name, with the options they were created with. */
   networks = new Map<
     string,
-    { iccOff: boolean; labels?: Record<string, string>; internal?: boolean }
+    {
+      iccOff: boolean;
+      labels?: Record<string, string>;
+      internal?: boolean;
+      subnet?: string;
+      options?: Record<string, string>;
+    }
   >();
+  /** Subnets the daemon already routes outside Brownie's networks (another network, a VPN): a create on them overlaps. */
+  foreignSubnets: string[] = [];
   /** Volumes by name, with their labels. */
   volumes = new Map<string, Record<string, string>>();
   /** What `volumeSizes` reports, by volume name. */
@@ -337,17 +345,48 @@ export class FakeDockerClient implements DockerClient {
     this.rec("volumeSizes");
     return new Map(this.volumeBytes);
   }
-  async networkCreate(name: string, opts: { labels: Record<string, string>; internal?: boolean }) {
+  async networkCreate(
+    name: string,
+    opts: {
+      labels: Record<string, string>;
+      internal?: boolean;
+      subnet?: string;
+      options?: Record<string, string>;
+    },
+  ) {
     this.rec("networkCreate", name, opts);
-    if (!this.networks.has(name))
-      this.networks.set(name, {
-        iccOff: false,
-        labels: opts.labels,
-        ...(opts.internal ? { internal: true } : {}),
-      });
+    if (this.networks.has(name)) return;
+    const { subnet } = opts;
+    if (subnet) {
+      const taken = [
+        ...this.foreignSubnets,
+        ...[...this.networks.values()].flatMap((n) => (n.subnet ? [n.subnet] : [])),
+      ];
+      if (taken.some((t) => cidrsOverlap(t, subnet)))
+        throw Object.assign(
+          new Error(
+            "(HTTP code 403) unexpected - invalid pool request: Pool overlaps with other one on this address space",
+          ),
+          { statusCode: 403 },
+        );
+    }
+    this.networks.set(name, {
+      iccOff: false,
+      labels: opts.labels,
+      ...(opts.internal ? { internal: true } : {}),
+      ...(subnet ? { subnet } : {}),
+      ...(opts.options ? { options: opts.options } : {}),
+    });
   }
   async networkRemove(name: string) {
     this.rec("networkRemove", name);
+    // As the daemon: a network a running container is on has active endpoints.
+    if (
+      [...this.containers.values()].some(
+        (c) => c.running && c.opts.HostConfig?.NetworkMode === name,
+      )
+    )
+      throw Object.assign(new Error(`network ${name} has active endpoints`), { statusCode: 403 });
     this.networks.delete(name);
   }
   async info() {
@@ -418,3 +457,15 @@ export const testImageLabels = () => ({
   claude: "io.brownie.claude.version",
   codex: "io.brownie.codex.version",
 });
+
+/** Whether two IPv4 CIDRs share an address. */
+function cidrsOverlap(a: string, b: string): boolean {
+  const range = (c: string) => {
+    const [ip, bits] = c.split("/");
+    const start = (ip ?? "").split(".").reduce((n, o) => n * 256 + Number(o), 0);
+    return [start, start + 2 ** (32 - Number(bits)) - 1] as const;
+  };
+  const [a0, a1] = range(a);
+  const [b0, b1] = range(b);
+  return a0 <= b1 && b0 <= a1;
+}

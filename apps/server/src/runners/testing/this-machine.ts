@@ -10,6 +10,7 @@ import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
 import { fakeFusermount, fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
 import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
+import { memoryWorkloadSubnets } from "./memory-subnets.ts";
 
 /**
  * This machine's two runners as fakes, in a registry with no rows behind it (a test's): This machine (Docker) and This
@@ -64,6 +65,7 @@ export function thisMachineRealRunners(o: {
           containers: o.containers,
           hosts: o.hosts,
           refOf: o.refOf,
+          subnets: memoryWorkloadSubnets(),
           transport: {
             commOf: () => "claude",
             binOf: () => o.dockerBin,

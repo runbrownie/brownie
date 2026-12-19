@@ -23,6 +23,7 @@ test("a workload's names carry the server's sid6, and a test prefix replaces bro
     share: "/var/lib/brownie-share/abc123/p3dh8vcn",
     shareParent: "/var/lib/brownie-share/abc123",
     driveNetwork: "brownie-abc123-drive",
+    network: "brownie-abc123-net-p3dh8vcn",
   });
   expect(
     workloadNames({ sid6: "abc123", ref: "x1", prefix: "tl-t", shareRoot: "/s" }),
@@ -41,6 +42,7 @@ test("off: the agent from the first process, tini and sleep, the home and downlo
     Entrypoint: ["/usr/bin/tini", "--", "/usr/bin/sleep", "infinity"],
     Env: [],
     HostConfig: {
+      NetworkMode: "brownie-abc123-net-p3dh8vcn",
       Mounts: [
         { Type: "volume", Source: names.home, Target: "/home/agent", ReadOnly: false },
         {

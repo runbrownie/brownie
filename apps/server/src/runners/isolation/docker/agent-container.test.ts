@@ -68,6 +68,7 @@ test("pinned create options (changed? check the hardening, then update the pin)"
       "io.brownie.image": IMAGE,
     },
     HostConfig: {
+      NetworkMode: "brownie-abc123-net-p3dh8vcn",
       Mounts: [
         { Type: "volume", Source: names.home, Target: "/home/agent", ReadOnly: false },
         {
