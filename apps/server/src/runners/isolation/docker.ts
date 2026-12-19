@@ -451,8 +451,9 @@ export class DockerIsolation implements RunnerIsolation {
   async list(): Promise<WorkloadInfo[]> {
     const { serverId } = await this.d.containers.identity();
     const [containers, pieceOwners] = await Promise.all([
-      this.d.containers.listOurs(),
-      listPieceOwners(this.docker(), serverId),
+      // Each inside an async function: an argument that throws at once must not leave the other's rejection unhandled.
+      (async () => this.d.containers.listOurs())(),
+      (async () => listPieceOwners(this.docker(), serverId))(),
     ]);
     const withContainer = new Set(containers.map((c) => c.agentId));
     const listed: { ownerId: string; listedId?: string; running: boolean }[] = [
