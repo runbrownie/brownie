@@ -26,12 +26,24 @@ describe("renderConfigToml", () => {
       sandbox_mode: "danger-full-access",
       cli_auth_credentials_store: "file",
       history: { persistence: "none" },
-      shell_environment_policy: { inherit: "all", ignore_default_excludes: true },
+      shell_environment_policy: {
+        inherit: "all",
+        ignore_default_excludes: true,
+        exclude: ["OPENAI_API_KEY"],
+      },
       web_search: "live",
       features: Object.fromEntries(FEATURES.map((f) => [f, false])),
       mcp_servers: mcp,
       projects: { "/home/agent": { trust_level: "untrusted" } },
     });
+  });
+
+  it("keeps the API key out of the agent's commands, with or without one", () => {
+    for (const apiKey of [true, false]) {
+      const policy = parse(renderConfigToml({ webSearch: "live", mcp: {}, cwd: "/w", apiKey }))
+        .shell_environment_policy as { exclude?: string[] };
+      expect(policy.exclude).toEqual(["OPENAI_API_KEY"]);
+    }
   });
 
   it("carries web_search disabled", () => {

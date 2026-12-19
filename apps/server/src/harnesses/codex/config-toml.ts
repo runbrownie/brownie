@@ -38,7 +38,13 @@ export function renderConfigToml(i: {
     cli_auth_credentials_store: "file",
     web_search: i.webSearch,
     history: { persistence: "none" },
-    shell_environment_policy: { inherit: "all", ignore_default_excludes: true },
+    // The agent's commands get the process env, except the API key Codex itself reads (`env_key`): no tool, script or
+    // log of the agent's sees it.
+    shell_environment_policy: {
+      inherit: "all",
+      ignore_default_excludes: true,
+      exclude: ["OPENAI_API_KEY"],
+    },
     features: Object.fromEntries(OFF_FEATURES.map((f) => [f, false])),
     ...(i.apiKey
       ? {
