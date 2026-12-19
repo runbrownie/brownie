@@ -69,6 +69,8 @@ export type BrowserPort = Pick<
 > &
   /** The Browser setting is on (again): an `off` left by its last remove reads sleeping. */
   Partial<Pick<BrowserManager, "settingOn">> &
+  /** A terminated agent's profile volume goes with it. */
+  Partial<Pick<BrowserManager, "deleteProfile">> &
   /** The status frame's `live.browser` (spec §4.1). */
   Partial<Pick<BrowserManager, "state">>;
 /** Why a start failed on the agent's proxy (spec §10): the agent gets a `browser_start_failed` notice naming it. */
@@ -315,15 +317,19 @@ export class BrowserManager {
   }
 
   /**
-   * An ended agent's profile volume is deleted (after `remove`, which took the container away). Best effort: a failure
-   * is logged and the volume stays for the next boot's reconcile.
+   * A terminated agent's profile volume is deleted (after `remove`, which took the container away): every volume
+   * labelled as this agent's browser profile, so a runner gone since or an unreadable agent never keeps it. Best
+   * effort: a failure is logged and the volume stays for the next boot's reconcile.
    */
   deleteProfile(agentId: string): Promise<void> {
     const e = this.entry(agentId);
     return this.serial(e, async () => {
       try {
-        const agent = await this.d.agentOf(agentId);
-        if (agent) await this.docker("volume", this.d.docker.volumeRemove(agent.storage.profile));
+        const left = await this.docker(
+          "volume",
+          this.d.docker.listVolumesByLabel(`${LABEL_BROWSER_OF}=${agentId}`),
+        );
+        for (const v of left) await this.docker("volume", this.d.docker.volumeRemove(v.name));
       } catch (err) {
         this.d.log.warn(
           { agent: agentId, code: browserErrorCode(err) },
@@ -335,7 +341,7 @@ export class BrowserManager {
 
   /**
    * Terminate, archive or the setting turned off: graceful close, then remove the container and proxy.conf. The profile
-   * stays (only `deleteProfile` removes it). A start in flight is aborted, not waited for.
+   * stays (only `deleteProfile` removes it, for a terminated agent). A start in flight is aborted, not waited for.
    */
   remove(agentId: string, why: RemoveReason): Promise<void> {
     const e = this.entry(agentId);
@@ -594,7 +600,11 @@ export class BrowserManager {
     const downloadsDir = downloadsDirOf(storage.files);
     // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).
     const labels = { [LABEL_SERVER]: storage.serverId, [LABEL_WORKLOAD_OF]: storage.ownerId };
-    await this.docker("volume", docker.volumeCreate(storage.profile, labels));
+    // The profile is the agent's own: its label finds it when the agent is terminated (`deleteProfile`).
+    await this.docker(
+      "volume",
+      docker.volumeCreate(storage.profile, { ...labels, [LABEL_BROWSER_OF]: agentId }),
+    );
     if (storage.files.kind === "volumes") {
       await this.docker("volume", docker.volumeCreate(storage.files.home, labels));
       await this.docker("volume", docker.volumeCreate(storage.files.downloads, labels));

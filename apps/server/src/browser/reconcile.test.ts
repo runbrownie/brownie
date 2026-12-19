@@ -18,7 +18,7 @@ const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 type Agent = {
   id: string;
   ref: string;
-  state: "live" | "ended" | "unknown";
+  state: "live" | "archived" | "terminated" | "unknown";
   browserOn: boolean;
   requestOpen: boolean;
   cdp: FakeCdpBrowser;
@@ -88,7 +88,7 @@ async function seed(
   mkdirSync(run, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
-  docker.volumes.set(profileOf(ref), {});
+  docker.volumes.set(profileOf(ref), { [LABEL_BROWSER_OF]: id });
   const name = browserContainerName(ref);
   docker.containers.set(name, {
     id: `c-${id}`,
@@ -151,10 +151,11 @@ afterEach(async () => {
 
 describe("reconcileBrowsers (spec §4.6)", () => {
   test.each([
-    ["ended (terminated or archived)", { state: "ended" as const }, false],
+    ["terminated", { state: "terminated" as const }, false],
+    ["archived", { state: "archived" as const }, true],
     ["with the setting off", { browserOn: false }, true],
   ])(
-    "an agent %s: its running browser is closed gracefully and removed; its profile volume is kept only with the setting off",
+    "an agent %s: its running browser is closed gracefully and removed; its profile volume goes only when terminated",
     async (_n, o, profileKept) => {
       const a = await seed("a1", { running: true, ...o, requestOpen: true });
 
@@ -167,14 +168,27 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     },
   );
 
-  test("an ended agent's profile volume is deleted and nothing else's", async () => {
-    const gone = await seed("a1", { running: false, state: "ended" });
+  test("a terminated agent's profile volume is deleted and nothing else's", async () => {
+    const gone = await seed("a1", { running: false, state: "terminated" });
     const kept = await seed("a2", { running: false });
 
     await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
 
     expect([...docker.volumes.keys()]).toEqual([profileOf(kept.ref)]);
     expect(docker.volumes.has(profileOf(gone.ref))).toBe(false);
+  });
+
+  test("a terminated agent's profile volume with no container left is deleted; an archived or unknown one's stays", async () => {
+    const gone = await seed("gone", { running: false, state: "terminated" });
+    const archived = await seed("archived", { running: false, state: "archived" });
+    const other = await seed("other", { running: false, state: "unknown" });
+    for (const a of [gone, archived, other]) docker.containers.delete(browserContainerName(a.ref));
+
+    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+
+    expect([...docker.volumes.keys()].sort()).toEqual(
+      [profileOf(archived.ref), profileOf(other.ref)].sort(),
+    );
   });
 
   test.each([
@@ -195,7 +209,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   );
 
   test("an ended agent's stopped browser is removed without a close", async () => {
-    const a = await seed("a1", { running: false, state: "ended" });
+    const a = await seed("a1", { running: false, state: "archived" });
 
     await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
 
@@ -235,7 +249,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   });
 
   test("every session at once, and one agent's failure doesn't stop the others", async () => {
-    const gone = await seed("gone", { running: true, state: "ended" });
+    const gone = await seed("gone", { running: true, state: "terminated" });
     const kept = await seed("kept", { running: true, requestOpen: true });
     const slept = await seed("slept", { running: true });
     const broken = await seed("broken", { running: true });

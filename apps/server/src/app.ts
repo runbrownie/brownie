@@ -1372,7 +1372,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
             stateOf: async (id) => {
               const a = await store.agentByIdSystem(id);
               if (!a) return "unknown";
-              return a.archivedAt || a.terminatedAt ? "ended" : "live";
+              return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
             },
             browserOn,
             requestOpen: async (id) => (await handoffs.open(id)) !== undefined,

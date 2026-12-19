@@ -2074,7 +2074,7 @@ export class AgentRuntime {
    * failure is logged with the agent and its code only (never a message that could carry a path or a token).
    */
   private browserHook(
-    what: "reevaluate" | "remove" | "sleep" | "settingOn",
+    what: "reevaluate" | "remove" | "sleep" | "settingOn" | "deleteProfile",
     fn: (b: BrowserPort) => Promise<void>,
   ) {
     const b = this.d.browser;
@@ -2740,6 +2740,9 @@ export class AgentRuntime {
   terminateStop(by: string): Promise<void> {
     return this.run(async () => {
       await this.endTakeoverForEnd(by); // viewport spec §5.6: the hand-back comes before `terminated`
+      // Runners spec §8.1: a terminated agent's volumes go, its browser profile too (after the remove, in the
+      // manager's order). Archive keeps it: an archived agent can come back, logged in.
+      this.browserHook("deleteProfile", async (b) => void (await b.deleteProfile?.(this.agent.id)));
       await this.ensureTerminatedEvent(by);
       const proc = this.proc;
       if (proc && proc !== this.deadProc)

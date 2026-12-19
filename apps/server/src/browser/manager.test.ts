@@ -468,7 +468,7 @@ describe("sleep, reevaluate, remove", () => {
     };
     expect([...docker.volumes.entries()].sort()).toEqual(
       [
-        [profileOf(REF), labels],
+        [profileOf(REF), { ...labels, "io.brownie.browser-of": AGENT }],
         [files.home, labels],
         [files.downloads, labels],
       ].sort(),
