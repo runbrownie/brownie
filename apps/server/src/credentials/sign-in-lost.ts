@@ -1,17 +1,12 @@
 import { type Db, schema } from "@brownie/db";
-import { SIGN_IN_LOST_NOTICE } from "@brownie/shared";
+import { CHATGPT_SIGN_IN_LOST, SIGN_IN_LOST_NOTICE } from "@brownie/shared";
 import { and, eq } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { accountFile } from "../drive/layout.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
-import {
-  CHATGPT_SIGN_IN_LOST,
-  type ChatgptRefresh,
-  lockAccount,
-  markedLost,
-} from "./chatgpt-refresh.ts";
+import { type ChatgptRefresh, lockAccount, markedLost } from "./chatgpt-refresh.ts";
 
 const { credentials, messages } = schema;
 

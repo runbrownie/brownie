@@ -9,6 +9,12 @@ export { type CredentialKind, credentialKindSchema } from "./harnesses/credentia
 
 const secretValue = (max: number) => z.string().trim().min(1, "Enter a value.").max(max);
 
+/**
+ * The mark of a ChatGPT sign-in Codex can no longer refresh: `lastError` on a rejected credential. The server sets it;
+ * the Credentials row reads it to say "Expired" rather than the generic "Rejected".
+ */
+export const CHATGPT_SIGN_IN_LOST = "The ChatGPT sign-in expired. Sign in again.";
+
 export const credentialSummarySchema = z.object({
   name: z.string(),
   harness: harnessIdSchema,

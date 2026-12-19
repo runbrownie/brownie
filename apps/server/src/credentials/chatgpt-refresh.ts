@@ -1,4 +1,5 @@
 import { type Db, schema } from "@brownie/db";
+import { CHATGPT_SIGN_IN_LOST } from "@brownie/shared";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
@@ -19,12 +20,6 @@ export const CHATGPT_REFRESH_INTERVAL_MS = 10 * 60_000;
 const EXPIRY_MARGIN_MS = 60 * 60_000;
 /** Due when the last refresh is older than this. Codex's own trigger is 8 days. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
-
-/**
- * The mark of a sign-in Codex can no longer refresh (`credentials.rejected_at` with this `last_error`), set here and by
- * `SignInLost`, which shows it to people (the Inbox item); a fresh sign-in clears it.
- */
-export const CHATGPT_SIGN_IN_LOST = "The ChatGPT sign-in expired. Sign in again.";
 
 type Log = {
   info(o: object, msg: string): void;

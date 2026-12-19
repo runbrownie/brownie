@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { CHATGPT_SIGN_IN_LOST } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
@@ -20,7 +21,7 @@ import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { CHATGPT_SIGN_IN_LOST, ChatgptRefresh } from "./chatgpt-refresh.ts";
+import { ChatgptRefresh } from "./chatgpt-refresh.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {

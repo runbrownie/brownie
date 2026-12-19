@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { CHATGPT_SIGN_IN_LOST } from "@brownie/shared";
 import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
@@ -10,7 +11,7 @@ import { FakePushSender } from "../push/sender.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, signUp } from "../test/helpers.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { CHATGPT_SIGN_IN_LOST, ChatgptRefresh } from "./chatgpt-refresh.ts";
+import { ChatgptRefresh } from "./chatgpt-refresh.ts";
 import { SignInLost } from "./sign-in-lost.ts";
 
 /**
