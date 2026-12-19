@@ -200,12 +200,12 @@ describe("terminated wording", () => {
     const f = liveFact(agent({ ...terminated, workspaceGraceEndsAt: at(21, 53, 2) }), ctx);
     expect(f?.text).toMatch(/^Terminated by @lead · 14:32 · deletes \w{3} 21:53$/);
   });
-  test("pinned and deleted workspaces", () => {
+  test("pinned and deleted drive folders", () => {
     expect(liveFact(agent({ ...terminated, workspacePinned: true }), ctx)?.text).toBe(
-      "Terminated by @lead · 14:32 · workspace pinned",
+      "Terminated by @lead · 14:32 · drive folder pinned",
     );
     expect(liveFact(agent({ ...terminated, workspaceDeletedAt: at(14, 40) }), ctx)?.text).toBe(
-      "Terminated by @lead · 14:32 · workspace deleted",
+      "Terminated by @lead · 14:32 · drive folder deleted",
     );
   });
   test("by the inactivity TTL", () => {

@@ -6,7 +6,7 @@ import { resetSheets } from "@/features/sheets/sheet-store";
 import { type Handler, json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { agentSummary, resetSeq, se } from "@/test/session-fixtures";
+import { agentSummary, dockerRunner, resetSeq, se } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 const ws = vi.hoisted(() => ({
@@ -36,7 +36,9 @@ const local = (d: number, h: number, m: number) => new Date(2026, 10, d, h, m).t
 const HANDLE = "tech-lead-ab12";
 const REF = refFor(HANDLE);
 const BODY =
-  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its workspace is deleted 3 days later unless you pin it.";
+  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its drive folder is deleted 3 days later unless you pin it.";
+const DOCKER_BODY =
+  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its home on This machine (Docker) is deleted now, with any code it hasn't pushed. Its drive folder is deleted 3 days later unless you pin it.";
 
 const spawned = (over: Partial<AgentSummary> = {}): AgentSummary =>
   agentSummary({
@@ -167,7 +169,7 @@ test("the header keeps a spawned agent's ' · ab12' tail; the title says Termina
   expect(document.title).toBe("Terminated · Tech Lead · ab12 · Session · Brownie");
 });
 
-test("the Terminate dialog: exact copy, Cancel focused; a failure stays open; success focuses Pin workspace", async () => {
+test("the Terminate dialog: exact copy, Cancel focused; a failure stays open; success focuses Pin drive folder", async () => {
   let fail = true;
   const { api, state } = await open(spawned(), {
     [`POST /api/agents/${REF}/terminate`]: () => {
@@ -191,7 +193,7 @@ test("the Terminate dialog: exact copy, Cancel focused; a failure stays open; su
   await userEvent.click(within(dialog).getByRole("button", { name: `Terminate @${HANDLE}` }));
   await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(api.calls.filter((c) => c.url === `/api/agents/${REF}/terminate`)).toHaveLength(2);
-  const pin = await screen.findByRole("button", { name: "Pin workspace" });
+  const pin = await screen.findByRole("button", { name: "Pin drive folder" });
   await vi.waitFor(() => expect(document.activeElement).toBe(pin));
   expect(
     screen.getByText("This agent was terminated. Its session is read-only."),
@@ -246,13 +248,13 @@ test("a send that races the termination says so", async () => {
   expect(screen.getByRole("button", { name: "Copy unsent message" })).toBeInTheDocument();
 });
 
-test("Agent details: in the grace period, with Pin workspace; credential omitted when gone", async () => {
+test("Agent details: in the grace period, with Pin drive folder; credential omitted when gone", async () => {
   await open(terminated({ credential: null }));
   const panel = await details();
   expect(sentence()).toBe(
-    "Terminated by @lead, Lead today at 14:32. Workspace will be deleted on Sun at 14:32 unless you pin it.",
+    "Terminated by @lead, Lead today at 14:32. Drive folder will be deleted on Sun at 14:32 unless you pin it.",
   );
-  expect(within(panel).getByRole("button", { name: "Pin workspace" })).toBeInTheDocument();
+  expect(within(panel).getByRole("button", { name: "Pin drive folder" })).toBeInTheDocument();
   expect(panel.textContent).not.toContain("Credential");
   expect(panel.textContent).toContain("Spawned by");
 });
@@ -269,32 +271,32 @@ test.each([
   [
     "due for deletion",
     {},
-    "Terminated by @lead, Lead on 14 Nov at 14:32. Workspace due for deletion since 17 Nov at 14:32 unless you pin it.",
-    "Pin workspace",
+    "Terminated by @lead, Lead on 14 Nov at 14:32. Drive folder due for deletion since 17 Nov at 14:32 unless you pin it.",
+    "Pin drive folder",
   ],
   [
     "pinned",
     { workspacePinned: true },
-    "Terminated by @lead, Lead on 14 Nov at 14:32. Workspace pinned.",
-    "Unpin workspace",
+    "Terminated by @lead, Lead on 14 Nov at 14:32. Drive folder pinned.",
+    "Unpin drive folder",
   ],
   [
     "deleted",
     { workspaceDeletedAt: local(17, 14, 40) },
-    "Terminated by @lead, Lead on 14 Nov at 14:32. Workspace deleted on 17 Nov at 14:40.",
+    "Terminated by @lead, Lead on 14 Nov at 14:32. Drive folder deleted on 17 Nov at 14:40.",
     undefined,
   ],
   [
     "TTL and stuck",
     { terminatedBy: null, workspacePinned: true, stuck: true as const },
-    "Terminated on 14 Nov at 14:32 after 3 days without activity. Workspace pinned. Its container couldn't be removed; Brownie keeps retrying.",
-    "Unpin workspace",
+    "Terminated on 14 Nov at 14:32 after 3 days without activity. Drive folder pinned. Its container couldn't be removed; Brownie keeps retrying.",
+    "Unpin drive folder",
   ],
   [
     "by a human",
     { terminatedBy: { ref: "hhhhhhhh", handle: "or" }, workspacePinned: true },
-    "Terminated by O@or, Or on 14 Nov at 14:32. Workspace pinned.",
-    "Unpin workspace",
+    "Terminated by O@or, Or on 14 Nov at 14:32. Drive folder pinned.",
+    "Unpin drive folder",
   ],
 ] as const)("Agent details: %s", async (_, over, text, button) => {
   await open(
@@ -306,12 +308,12 @@ test.each([
   );
   const panel = await details();
   expect(sentence()).toBe(text);
-  const toggle = within(panel).queryByRole("button", { name: /^(Pin|Unpin) workspace$/ });
+  const toggle = within(panel).queryByRole("button", { name: /^(Pin|Unpin) drive folder$/ });
   expect(toggle?.textContent ?? undefined).toBe(button);
   // The header offers the same toggle, as its own button.
   const header = screen.getByRole("banner");
   expect(
-    within(header).queryByRole("button", { name: /^(Pin|Unpin) workspace$/ })?.textContent ??
+    within(header).queryByRole("button", { name: /^(Pin|Unpin) drive folder$/ })?.textContent ??
       undefined,
   ).toBe(button);
   // A person is a chip without a link; only an agent links to its chat.
@@ -325,9 +327,27 @@ test("Agent details: What's kept? explains in a popover", async () => {
   await userEvent.click(screen.getByRole("button", { name: "What's kept?" }));
   expect(
     await screen.findByText(
-      "The session history stays here for good. The workspace (its files and agent config) is deleted 3 days after it was terminated, unless you pin it.",
+      "The session history stays here for good. Its drive folder (its files and settings) is deleted 3 days after that, unless you pin it.",
     ),
   ).toBeInTheDocument();
+});
+
+test("What's kept? on a runner with an agent home says the home was deleted at termination", async () => {
+  await open(terminated({ runner: dockerRunner }));
+  await details();
+  await userEvent.click(screen.getByRole("button", { name: "What's kept?" }));
+  expect(
+    await screen.findByText(
+      "The session history stays here for good. Its home on This machine (Docker) was deleted when it was terminated. Its drive folder (its files and settings) is deleted 3 days after that, unless you pin it.",
+    ),
+  ).toBeInTheDocument();
+});
+
+test("the Terminate dialog on a runner with an agent home says the home is deleted now", async () => {
+  await open(spawned({ runner: dockerRunner }));
+  await menuItem("Terminate…");
+  const dialog = await screen.findByRole("alertdialog");
+  expect(within(dialog).getByText(DOCKER_BODY)).toBeInTheDocument();
 });
 
 test("Pin / Unpin is one toggle that keeps focus and announces; within the grace Unpin acts at once", async () => {
@@ -341,23 +361,23 @@ test("Pin / Unpin is one toggle that keeps focus and announces; within the grace
       return json({ agent: state.agent });
     },
   });
-  const toggle = screen.getByRole("button", { name: "Pin workspace" });
+  const toggle = screen.getByRole("button", { name: "Pin drive folder" });
   await userEvent.click(toggle);
-  await vi.waitFor(() => expect(toggle).toHaveAccessibleName("Unpin workspace"));
+  await vi.waitFor(() => expect(toggle).toHaveAccessibleName("Unpin drive folder"));
   expect(document.activeElement).toBe(toggle);
-  expect(await screen.findByText("Workspace pinned.")).toBeInTheDocument();
-  expect(screen.getByText("Workspace pinned.").closest("[role=status]")).not.toBeNull();
+  expect(await screen.findByText("Drive folder pinned.")).toBeInTheDocument();
+  expect(screen.getByText("Drive folder pinned.").closest("[role=status]")).not.toBeNull();
   await userEvent.click(toggle);
-  await vi.waitFor(() => expect(toggle).toHaveAccessibleName("Pin workspace"));
+  await vi.waitFor(() => expect(toggle).toHaveAccessibleName("Pin drive folder"));
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(document.activeElement).toBe(toggle);
-  expect(await screen.findByText("Workspace unpinned.")).toBeInTheDocument();
+  expect(await screen.findByText("Drive folder unpinned.")).toBeInTheDocument();
   expect(api.calls.map((c) => `${c.method} ${c.url}`)).toContain(
     `DELETE /api/agents/${REF}/workspace-pin`,
   );
 });
 
-test("Unpin after the grace confirms: the workspace is deleted", async () => {
+test("Unpin after the grace confirms: the drive folder is deleted", async () => {
   const old = { terminatedAt: local(14, 14, 32), workspaceGraceEndsAt: local(17, 14, 32) };
   const { api, state } = await open(terminated({ ...old, workspacePinned: true }), {
     [`DELETE /api/agents/${REF}/workspace-pin`]: () => {
@@ -365,10 +385,10 @@ test("Unpin after the grace confirms: the workspace is deleted", async () => {
       return json({ agent: state.agent });
     },
   });
-  await userEvent.click(screen.getByRole("button", { name: "Unpin workspace" }));
+  await userEvent.click(screen.getByRole("button", { name: "Unpin drive folder" }));
   const dialog = await screen.findByRole("alertdialog");
   expect(
-    within(dialog).getByRole("heading", { name: `Unpin and delete @${HANDLE}'s workspace?` }),
+    within(dialog).getByRole("heading", { name: `Unpin and delete @${HANDLE}'s drive folder?` }),
   ).toBeInTheDocument();
   expect(
     within(dialog).getByText(
@@ -376,11 +396,11 @@ test("Unpin after the grace confirms: the workspace is deleted", async () => {
     ),
   ).toBeInTheDocument();
   expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Delete workspace" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Delete drive folder" }));
   await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(api.calls.some((c) => c.method === "DELETE")).toBe(true);
-  expect(await screen.findByRole("button", { name: "Pin workspace" })).toBeInTheDocument();
-  expect(await screen.findByText("Workspace unpinned.")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Pin drive folder" })).toBeInTheDocument();
+  expect(await screen.findByText("Drive folder unpinned.")).toBeInTheDocument();
 });
 
 const frameNow = () =>
@@ -419,7 +439,7 @@ test("the terminated frame arriving before the response: the dialog stays open u
   expect(screen.getByRole("alertdialog")).toBe(dialog);
   await act(async () => release());
   await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  const pin = await screen.findByRole("button", { name: "Pin workspace" });
+  const pin = await screen.findByRole("button", { name: "Pin drive folder" });
   await vi.waitFor(() => expect(document.activeElement).toBe(pin));
 });
 
@@ -442,7 +462,7 @@ test("a failed terminate request after the agent was terminated anyway closes th
   await userEvent.click(within(dialog).getByRole("button", { name: `Terminate @${HANDLE}` }));
   await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(screen.queryByText("Something broke.")).toBeNull();
-  const pin = await screen.findByRole("button", { name: "Pin workspace" });
+  const pin = await screen.findByRole("button", { name: "Pin drive folder" });
   await vi.waitFor(() => expect(document.activeElement).toBe(pin));
 });
 

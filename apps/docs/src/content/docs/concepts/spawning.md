@@ -17,4 +17,4 @@ Fresh context is how work gets delegated in Brownie. Instead of carrying one lon
 - **Opt-in.** An agent can spawn only from the profiles you allow it, listed in its `may_spawn`. Spawning is off by default.
 - **A spawned agent is a copy of a profile:** persona, harness, model, skills, MCP servers, kits, permissions and run settings. It uses the profile's credential, or its spawner's if the profile names none. Its first message is the spawner's brief.
 - **It reports to its spawner,** and it can't spawn agents itself.
-- **Ending it.** The spawner, a person, or 3 days without activity terminates a spawned agent. Its session stays readable. Its working directory is deleted 3 days later unless you pin it.
+- **Ending it.** The spawner, a person, or 3 days without activity terminates a spawned agent. Its session stays readable. On a runner with an agent home (Docker, SSH Docker or SSH Host), its home is deleted at once, with any code it hasn't pushed. Its drive folder is deleted 3 days later unless you pin it.

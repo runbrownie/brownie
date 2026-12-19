@@ -55,7 +55,7 @@ export function focusComposer() {
   document.querySelector<HTMLTextAreaElement>("#composer textarea")?.focus();
 }
 
-/** After a termination (S7 UI design §5.2, §5.3): Pin workspace when asked for and there is a
+/** After a termination (S7 UI design §5.2, §5.3): Pin drive folder when asked for and there is a
  *  workspace to pin, else the read-only line. */
 export function focusReadOnly(preferPin: boolean) {
   const pin = preferPin ? document.querySelector<HTMLElement>("[data-pin-toggle]") : null;

@@ -6,6 +6,7 @@ import {
   DOCKER_TURNED_OFF,
   DOCKER_TURNED_ON,
   type DockerInsideState,
+  type RunnerView,
   summarizeChanges,
   type UserAdminItem,
 } from "@brownie/shared";
@@ -50,7 +51,7 @@ import { useShortcut } from "@/lib/shortcuts";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
 import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
-import { RUNNER_COPY } from "../runners/messages";
+import { RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
@@ -75,9 +76,6 @@ const MAX_WORK = 5;
 /** Past this many characters a description is likely to need the 3-line clamp; jsdom has no layout, so this is a length guess. */
 const CLAMP_CHARS = 140;
 
-export const WHATS_KEPT =
-  "The session history stays here for good. The workspace (its files and agent config) is deleted 3 days after it was terminated, unless you pin it.";
-
 /** "Terminated by @lead today at 14:32." or, for the inactivity TTL, "Terminated on … after 3 days
  *  without activity." */
 export function endedSentence(agent: AgentSummary, now: Date): ReactNode {
@@ -93,21 +91,21 @@ export function endedSentence(agent: AgentSummary, now: Date): ReactNode {
   );
 }
 
-/** What became of the workspace; `undefined` when there is nothing to say. */
+/** What became of the drive folder; `undefined` when there is nothing to say. */
 export function workspaceSentence(agent: AgentSummary, now: Date): string | undefined {
   if (agent.workspaceDeletedAt)
-    return `Workspace deleted ${atPhrase(new Date(agent.workspaceDeletedAt), now)}.`;
-  if (agent.workspacePinned) return "Workspace pinned.";
+    return `Drive folder deleted ${atPhrase(new Date(agent.workspaceDeletedAt), now)}.`;
+  if (agent.workspacePinned) return "Drive folder pinned.";
   const grace = agent.workspaceGraceEndsAt;
   if (!grace) return undefined;
   const ends = new Date(grace);
   // The sweep runs every 10 minutes and retries a failing deletion: past the grace it is "due".
   if (ends.getTime() <= now.getTime())
-    return `Workspace due for deletion since ${atPhrase(ends, now).replace(/^on /, "")} unless you pin it.`;
-  return `Workspace will be deleted ${atPhrase(ends, now)} unless you pin it.`;
+    return `Drive folder due for deletion since ${atPhrase(ends, now).replace(/^on /, "")} unless you pin it.`;
+  return `Drive folder will be deleted ${atPhrase(ends, now)} unless you pin it.`;
 }
 
-export function WhatsKept() {
+export function WhatsKept({ runner }: { runner: RunnerView | null | undefined }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -116,7 +114,7 @@ export function WhatsKept() {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 text-[0.8125rem] leading-[1.125rem]">
-        <p>{WHATS_KEPT}</p>
+        <p>{whatsKept(runner)}</p>
       </PopoverContent>
     </Popover>
   );
@@ -224,7 +222,7 @@ function Now({
             {`${workspace ? ` ${workspace}` : ""}${stuck}`}
           </span>
           {canPin(agent) && <PinButton agent={agent} onAgent={onAgent} />}
-          <WhatsKept />
+          <WhatsKept runner={agent.runner} />
         </div>
       ),
     });

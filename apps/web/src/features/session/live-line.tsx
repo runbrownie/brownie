@@ -63,8 +63,8 @@ function terminatedText(agent: AgentSummary, now: Date): string {
     by === undefined ? "" : by === null ? " after 3 days without activity" : ` by ${whoText(by)}`;
   const parts = [`Terminated${who}`];
   if (agent.terminatedAt) parts.push(formatInboxTime(new Date(agent.terminatedAt), now));
-  if (agent.workspaceDeletedAt) parts.push("workspace deleted");
-  else if (agent.workspacePinned) parts.push("workspace pinned");
+  if (agent.workspaceDeletedAt) parts.push("drive folder deleted");
+  else if (agent.workspacePinned) parts.push("drive folder pinned");
   else if (agent.workspaceGraceEndsAt) {
     const ends = new Date(agent.workspaceGraceEndsAt);
     parts.push(
@@ -251,7 +251,7 @@ export const canPin = (agent: AgentSummary) =>
   !agent.workspaceDeletedAt && (agent.workspacePinned === true || !!agent.workspaceGraceEndsAt);
 
 /**
- * Pin / Unpin workspace (S7 UI design §5.3): one button whose label swaps (focus stays on it). Pin,
+ * Pin / Unpin drive folder (S7 UI design §5.3): one button whose label swaps (focus stays on it). Pin,
  * and Unpin within the grace, act at once; Unpin after the grace confirms. In the header it is its
  * own `shrink-0` action, never inside the truncating live line, and hands its outcome to the
  * header's notice row (`onOutcome`); elsewhere the outcome shows on its own line below it.
@@ -282,7 +282,7 @@ export function PinButton({
   const request = async (pin: boolean) => {
     const a = await setWorkspacePin(agent.ref, pin);
     onAgent?.(a);
-    setOutcome({ tone: "success", text: pin ? "Workspace pinned." : "Workspace unpinned." });
+    setOutcome({ tone: "success", text: pin ? "Drive folder pinned." : "Drive folder unpinned." });
   };
   async function act(pin: boolean) {
     setPending(true);
@@ -296,7 +296,7 @@ export function PinButton({
     }
   }
 
-  const label = pinned ? "Unpin workspace" : "Pin workspace";
+  const label = pinned ? "Unpin drive folder" : "Pin drive folder";
   const button = (
     <Button
       data-pin-toggle

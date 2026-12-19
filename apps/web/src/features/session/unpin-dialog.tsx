@@ -1,6 +1,6 @@
 import { ConfirmDialog } from "@/components/confirm-dialog";
 
-/** S7 UI design §5.3: Unpin after the grace deletes the workspace within minutes, so it confirms. */
+/** S7 UI design §5.3: Unpin after the grace deletes the drive folder within minutes, so it confirms. */
 export function UnpinDialog({
   handle,
   open,
@@ -16,9 +16,9 @@ export function UnpinDialog({
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={`Unpin and delete @${handle}'s workspace?`}
+      title={`Unpin and delete @${handle}'s drive folder?`}
       body="Its files and agent config are removed within 10 minutes; its session history stays."
-      confirmLabel="Delete workspace"
+      confirmLabel="Delete drive folder"
       pendingLabel="Unpinning…"
       onConfirm={onConfirm}
     />
