@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { DriveClient } from "./client.ts";
+import { type DriveClient, DriveError } from "./client.ts";
 import { checkDriveName } from "./names.ts";
 
 /**
@@ -109,7 +109,10 @@ export async function copyTree(
 
 /** Deletes `folder` and everything in it; a missing folder is success. */
 export async function removeTree(drive: DriveClient, folder: string): Promise<void> {
-  await drive.removeFolder(folder);
+  // The drive answers a missing folder with 404.
+  await drive.removeFolder(folder).catch((err: unknown) => {
+    if (!(err instanceof DriveError && err.status === 404)) throw err;
+  });
 }
 
 /** The names of the folders directly under `folder` (skill folders), sorted. */
