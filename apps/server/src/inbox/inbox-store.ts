@@ -6,6 +6,7 @@ import {
   type InboxItem,
   MESSAGE_KINDS,
   plainPreview,
+  SIGN_IN_LOST_NOTICE,
   taskKey,
 } from "@brownie/shared";
 import {
@@ -443,10 +444,14 @@ export class InboxStore {
           urgent: r.m.urgent,
           createdAt: r.item.createdAt.toISOString(),
           ...(r.visible ? {} : { hidden: true as const }),
+          ...(r.m.notice ? { notice: r.m.notice } : {}),
           credential: {
             name: r.credName,
             expiresAt: r.credExpiresAt?.toISOString() ?? null,
-            current: r.credNotifiedAt?.getTime() === r.m.createdAt.getTime(),
+            // A lost sign-in's item lives only while the sign-in is lost: signing in again deletes it.
+            current:
+              r.m.notice === SIGN_IN_LOST_NOTICE ||
+              r.credNotifiedAt?.getTime() === r.m.createdAt.getTime(),
           },
           link: { kind: "credential", name: r.credName },
         });

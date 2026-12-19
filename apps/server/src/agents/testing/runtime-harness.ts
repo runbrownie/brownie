@@ -261,6 +261,8 @@ export class RuntimeHarness {
       moveToEndedSession?: RuntimeDeps["moveToEndedSession"];
       /** The move every start runs first (runners spec §6.6); absent: nothing moves. */
       moveOnStart?: RuntimeDeps["moveOnStart"];
+      /** A lost ChatGPT sign-in's state and Inbox item (runners spec §10.3); absent: none. */
+      signInLost?: RuntimeDeps["signInLost"];
     } = {},
   ) {
     // The previous test's runtime stops first: a timer it left (an interrupt hold, a retry) must not write into the
@@ -360,6 +362,7 @@ export class RuntimeHarness {
       slots: opts.slots ?? new RecordingSlots(),
       runners,
       ...(opts.moveOnStart ? { moveOnStart: opts.moveOnStart } : {}),
+      ...(opts.signInLost ? { signInLost: opts.signInLost } : {}),
       ...(opts.handoffs ? { handoffs: opts.handoffs } : {}),
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.defaultWarmWindowMinutes

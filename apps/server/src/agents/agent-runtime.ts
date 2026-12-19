@@ -42,6 +42,7 @@ import {
   type PausingFor,
   type QueueItem,
   type SessionEvent,
+  SIGN_IN_LOST_NOTICE,
   type SysboxSupport,
   statusOf,
   type TakeoverLive,
@@ -55,6 +56,7 @@ import {
   type BrowserState,
   browserErrorCode,
 } from "../browser/manager.ts";
+import type { SignInLost } from "../credentials/sign-in-lost.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import { type FactDetail, type Forward, factFor } from "../messaging/forwarder.ts";
@@ -158,6 +160,11 @@ export interface RuntimeDeps {
    * record. A throw fails the start. Absent: nothing moves (a test).
    */
   moveOnStart?: (agent: AgentRecord) => Promise<void>;
+  /**
+   * Runners spec §10.3: what the server knows of a ChatGPT sign-in when Codex fails on it, and the account's Inbox
+   * item once it is lost. Absent: a ChatGPT auth failure is classified from the stream alone, and no item is raised.
+   */
+  signInLost?: Pick<SignInLost, "stateOf" | "raise">;
   /** Per-launch agent tokens (spec §5.2): minted before each start, revoked when that process exits. */
   tokens: Pick<AgentTokens, "mint" | "revoke">;
   log: RuntimeLog;
@@ -5110,14 +5117,49 @@ export class AgentRuntime {
     e: Extract<HarnessEvent, { type: "error" }>,
   ): Promise<boolean> {
     if (this.procHarness === undefined || e.fix !== "credentials") return false;
-    const credential = this.procCredentialId
+    const identity = this.procCredentialId
       ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
+      : undefined;
+    const signIn = this.d.signInLost;
+    const account =
+      identity?.kind === "chatgpt" && identity.accountKey && signIn
+        ? {
+            key: identity.accountKey,
+            ...(await signIn
+              .stateOf(identity.accountKey)
+              .catch(() => ({ marked: false, fileUnusable: false }))),
+          }
+        : undefined;
+    const credential = identity
+      ? { kind: identity.kind, name: identity.name, ...(account ? { account } : {}) }
       : undefined;
     const bad = this.d.harnesses.get(this.procHarness).classifyCredentialError?.(e, {
       handle: this.agent.handle,
       ...(credential ? { credential } : {}),
     });
     if (!bad) return false;
+    if (bad.lostSignIn !== undefined && credential) {
+      // Runners spec §10.3: no retry (the sign-in is gone). The agent errors, its quiet notice row links to Settings →
+      // Credentials, and the account's one Inbox item counts it (`SignInLost` marks the credential lost).
+      await this.setErrored(bad.message, "start");
+      await this.append(this.openTurnId, {
+        type: "notice",
+        harness: this.procHarness,
+        nativeType: SIGN_IN_LOST_NOTICE,
+        text: `ChatGPT sign-in for ${credential.name} expired, sign in again`,
+        level: "warning",
+      });
+      await signIn
+        ?.raise(bad.lostSignIn)
+        .catch((err: unknown) =>
+          this.d.log.error(
+            { err, agent: this.agent.handle },
+            "could not raise the lost sign-in's Inbox item",
+          ),
+        );
+      this.stopFailing(proc);
+      return true;
+    }
     // A stop already in flight (a hibernate, a stop, a shutdown, or this episode's own retry) keeps its intent: the
     // error is dropped, never acted on, so beginForceStop cannot overwrite afterExit and a second error from the
     // dying process cannot error the agent without a real retry.

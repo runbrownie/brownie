@@ -77,6 +77,52 @@ describe("codex credential hooks (spec §8)", () => {
     });
   });
 
+  const chatgpt = (o: { marked?: boolean; fileUnusable?: boolean } = {}) => ({
+    handle: "dev",
+    credential: {
+      kind: "chatgpt",
+      name: "team-chatgpt",
+      account: { key: "acct-1", marked: false, fileUnusable: false, ...o },
+    },
+  });
+  const signInAgain = "Codex credential team-chatgpt needs you to sign in again.";
+
+  it.each([
+    [
+      "Codex says the refresh token was reused",
+      e("auth", "credentials"),
+      chatgpt(),
+      "refresh_token_reused",
+    ],
+    [
+      "the server's refresh marked it lost",
+      e("auth", "credentials"),
+      chatgpt({ marked: true }),
+      "",
+    ],
+    [
+      "its account file is empty or won't parse",
+      e("auth", "credentials"),
+      chatgpt({ fileUnusable: true }),
+      "",
+    ],
+  ])("a ChatGPT 401 when %s is a lost sign-in, never retried", (_why, base, who, detail) => {
+    const err = detail ? { ...(base as object), detail } : base;
+    expect(classifyCodexCredentialError(err as never, who)).toEqual({
+      message: signInAgain,
+      rejected: true,
+      lostSignIn: "acct-1",
+    });
+  });
+
+  it("any other ChatGPT 401 restarts once before asking to sign in again", () => {
+    expect(classifyCodexCredentialError(e("auth", "credentials"), chatgpt())).toEqual({
+      message: signInAgain,
+      rejected: true,
+      retryOnce: true,
+    });
+  });
+
   it("a rate limit, an unknown code and an error without fix:credentials are ordinary errors", () => {
     expect(classifyCodexCredentialError(e("rateLimitExceeded"), { handle: "dev" })).toBeUndefined();
     expect(classifyCodexCredentialError(e("auth"), { handle: "dev" })).toBeUndefined();

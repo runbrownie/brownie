@@ -1,4 +1,4 @@
-import { plainPreview, senderHandle } from "@brownie/shared";
+import { plainPreview, SIGN_IN_LOST_NOTICE, senderHandle } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
 import { type ComponentProps, type MouseEvent, memo, type ReactNode, useMemo } from "react";
@@ -191,6 +191,8 @@ function labelOf(item: InboxItem, time: string, now: number): string {
   const unread = item.read ? "" : "Unread, ";
   if (item.kind === "credential") {
     const { text } = credentialLine(item, new Date(now));
+    // A lost sign-in's line names the credential itself.
+    if (item.notice === SIGN_IN_LOST_NOTICE) return `${unread}Brownie, ${text}, ${time}`;
     const name = aboutOf(item) ?? "";
     return `${unread}Brownie, ${name} ${text.charAt(0).toLowerCase()}${text.slice(1)}, ${time}`;
   }

@@ -30,10 +30,16 @@ export const codexSpendLimitMessage = (handle: string) =>
   `OpenAI spend limit reached for this key. Raise it on platform.openai.com, then restart @${handle}.`;
 export const CODEX_KEY_REJECTED = "OpenAI rejected this key.";
 
+/** Codex's words for a refresh token another process already used (OpenAI's `refresh_token_reused`). */
+const REFRESH_TOKEN_REUSED = /refresh_token_reused|refresh token was already used/i;
+
 /**
  * Spec §8.3, API key: a spend limit or an `auth` error (a 401 after retries) with `fix: "credentials"` errors the agent.
  * A rate limit isn't here: the mapper turns it into `rate_limited`, which pauses the credential. The message is the
  * adapter's own copy, never Codex's text (which could echo a key).
+ *
+ * Runners spec §10.3, a ChatGPT sign-in: the 401 is a lost sign-in (`lostSignIn`, no retry) when Codex says its refresh
+ * token was reused, when the account file is empty or won't parse, or when the server's refresh already marked it lost.
  */
 export const classifyCodexCredentialError: NonNullable<
   HarnessAdapter["classifyCredentialError"]
@@ -44,12 +50,18 @@ export const classifyCodexCredentialError: NonNullable<
   if (e.code === "auth") {
     // A ChatGPT login that expired is not a rejected key: Codex may have refreshed the tokens meanwhile, so the first
     // failure restarts the agent and only the second asks the human to sign in again (spec §8.3).
-    if (who.credential?.kind === "chatgpt")
-      return {
-        message: `Codex credential ${who.credential.name} needs you to sign in again.`,
-        rejected: true,
-        retryOnce: true,
-      };
+    if (who.credential?.kind === "chatgpt") {
+      const message = `Codex credential ${who.credential.name} needs you to sign in again.`;
+      const account = who.credential.account;
+      if (
+        account &&
+        (account.marked ||
+          account.fileUnusable ||
+          REFRESH_TOKEN_REUSED.test(`${e.message}\n${e.detail ?? ""}`))
+      )
+        return { message, rejected: true, lostSignIn: account.key };
+      return { message, rejected: true, retryOnce: true };
+    }
     return { message: CODEX_KEY_REJECTED, rejected: true };
   }
   return undefined;

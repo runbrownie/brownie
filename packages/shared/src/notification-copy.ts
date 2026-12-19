@@ -1,7 +1,7 @@
 import { capabilityName } from "./access-requests.ts";
 import { secretsAsked } from "./form-requests.ts";
 import type { ChatRow } from "./inbox.ts";
-import type { InboxItem } from "./messaging.ts";
+import { type InboxItem, SIGN_IN_LOST_NOTICE } from "./messaging.ts";
 import { notificationText } from "./notification-text.ts";
 import type { PushView } from "./ws.ts";
 
@@ -259,7 +259,19 @@ function itemBurst(
     }
     case "credential": {
       const credential = oldest.credential;
-      if (!credential || credential.expiresAt === null) return undefined;
+      if (!credential) return undefined;
+      // Runners spec §10.3: a lost ChatGPT sign-in pushes with no account name (a lock screen); the body is the count.
+      if (oldest.notice === SIGN_IN_LOST_NOTICE)
+        return {
+          key,
+          tag,
+          title: "ChatGPT sign-in expired",
+          body: newest.preview,
+          newestId: newest.id,
+          itemIds,
+          open: { to: "/settings/credentials", search: { credential: credential.name } },
+        };
+      if (credential.expiresAt === null) return undefined;
       const expires = new Date(credential.expiresAt);
       const expired = expires.getTime() < (o.now ?? Date.now());
       const day = new Intl.DateTimeFormat("en", {

@@ -46,6 +46,7 @@ import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
 import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
+import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
@@ -227,6 +228,8 @@ declare module "fastify" {
     /** The agents' config folders on disk (`agents/<ref>/config/`). */
     configStore: AgentConfigStore;
     credentials: CredentialService;
+    /** Runners spec §10.3: a lost ChatGPT sign-in's Inbox item. */
+    signInLost: SignInLost;
     /** I3 §5.4: the in-memory "Sign in with Claude" attempts, one per user. */
     signIn: SignInAttempts;
     /** I3 §5.5: whether a working python3 (with `pty`) is on the host; probed once, then cached. */
@@ -419,6 +422,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("orgActions", orgActions);
   // C1: every Inbox write tells its people once it has committed.
   const inbox = new InboxStore({ db: deps.db, store, bus, log: app.log });
+  // Runners spec §10.3: a lost ChatGPT sign-in's one Inbox item per account.
+  const signInLost = new SignInLost({
+    db: deps.db,
+    drive,
+    inbox,
+    carriers: async () => (accounts ? accounts() : []),
+    // The clock is set further down; read when the item is written.
+    now: () => clock(),
+  });
+  app.decorate("signInLost", signInLost);
   const vault = new Vault(config.secretKey);
   // I5 §5.3: the Library validates profiles and resolves every start's skills. It reads the profile side through a
   // lazy port, because `ProfileIndex` is built with the Library.
@@ -724,6 +737,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       browsers,
       log: app.log,
     }),
+    signInLost,
     tokens,
     log: app.log,
     // S10 §8.2: read live; `settingsChanged()` below re-arms the runtimes' timers on a change.
@@ -1161,6 +1175,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     lock,
     now: clock,
     log: app.log,
+    onLost: (accountKey) => signInLost.raise(accountKey),
   });
   const expiryCheck = new ExpiryCheck({
     db: deps.db,

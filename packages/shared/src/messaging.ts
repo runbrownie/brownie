@@ -117,6 +117,11 @@ export type Envelope = z.infer<typeof envelopeSchema>;
 
 /** `notice` is a Brownie notice (an agent errored, ...); `credential` is a Brownie fact about a credential; a chat message is the Chat's, never an item (I1 §6.7). */
 export const INBOX_KINDS = ["notice", "mention", "task_event", "credential"] as const;
+/**
+ * Runners spec §10.3: the notice of a lost ChatGPT sign-in, on the account's one `credential` Inbox item and on each
+ * affected agent's quiet notice row (its `nativeType`).
+ */
+export const SIGN_IN_LOST_NOTICE = "chatgpt_sign_in_lost";
 export const loopHoldSchema = z.object({
   id: z.string(),
   agents: z.tuple([

@@ -1,3 +1,5 @@
+import { SIGN_IN_LOST_NOTICE } from "@brownie/shared";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { UntrustedCode, UntrustedProse } from "@/components/untrusted-text";
 import { runInstant } from "@/lib/run-instant";
@@ -91,6 +93,18 @@ export function NoticeRowView({
         <UntrustedProse text={text} />
         {row.count !== undefined && row.lastAt !== undefined && (
           <span className="tabular-nums">{` · ${row.count} times · last ${lastAt(row.lastAt)}`}</span>
+        )}
+        {/* Runners spec §10.3: a lost ChatGPT sign-in's notice links to where it is signed in again. */}
+        {row.event.nativeType === SIGN_IN_LOST_NOTICE && (
+          <>
+            {" · "}
+            <Link
+              to="/settings/credentials"
+              className="text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring"
+            >
+              Open Settings → Credentials
+            </Link>
+          </>
         )}
       </span>
     </>

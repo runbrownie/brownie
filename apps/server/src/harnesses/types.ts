@@ -9,6 +9,7 @@ import type {
   ProfileIssue,
 } from "@brownie/shared";
 import type { Effective } from "../agents/config-resolver.ts";
+import type { SignInState } from "../credentials/sign-in-lost.ts";
 import type { DriveClient } from "../drive/client.ts";
 
 export type VerifyResult =
@@ -124,12 +125,22 @@ export interface HarnessAdapter {
   /**
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).
    * Undefined: an ordinary error. `rejected`: the credential is marked rejected. `retryOnce`: the first such failure
-   * restarts the agent silently (a sign-in whose tokens Codex refreshes); the second shows the message.
+   * restarts the agent silently (a sign-in whose tokens Codex refreshes); the second shows the message. `lostSignIn`:
+   * the ChatGPT sign-in of this account is lost (runners spec §10.3): the agent gets its notice and the account its
+   * Inbox item, and nothing retries it.
    */
   classifyCredentialError?(
     e: Extract<HarnessEvent, { type: "error" }>,
-    who: { handle: string; credential?: { kind: string; name: string } },
-  ): { message: string; rejected: boolean; retryOnce?: boolean } | undefined;
+    who: {
+      handle: string;
+      credential?: {
+        kind: string;
+        name: string;
+        /** A ChatGPT sign-in's account, as the server finds it when the error comes. */
+        account?: { key: string } & SignInState;
+      };
+    },
+  ): { message: string; rejected: boolean; retryOnce?: boolean; lostSignIn?: string } | undefined;
   verifyCredential(kind: string, value: string): Promise<VerifyResult>;
   driver: HarnessDriver;
   /** Writes the harness's files into the workspace (skills, settings, MCP) and names the env it needs. */

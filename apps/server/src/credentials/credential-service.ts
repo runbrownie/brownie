@@ -21,6 +21,7 @@ import type { InboxStore } from "../inbox/inbox-store.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
+import { clearSignInLost } from "./sign-in-lost.ts";
 
 const aad = (id: string) => `credentials:${id}`;
 
@@ -326,6 +327,8 @@ export class CredentialService {
         .returning();
       // Its expiry notice is no longer current.
       if (before?.expiryNotifiedAt != null) this.d.inbox.changed(tx, "all");
+      // A lost ChatGPT sign-in signed in again: its Inbox item goes (runners spec §10.3).
+      await clearSignInLost(tx, id, this.d.inbox);
       return row;
     });
     if (!updated) throw this.notFoundById();
@@ -476,8 +479,8 @@ export class CredentialService {
     if (busy) throw busy;
     await this.d.db.transaction(async (tx) => {
       await tx.delete(schema.credentials).where(eq(schema.credentials.id, row.id));
-      // Its expiry notice and their inbox items cascade away with it.
-      if (row.expiryNotifiedAt) this.d.inbox.changed(tx, "all");
+      // Its expiry notice, a lost sign-in's item and their inbox items cascade away with it.
+      if (row.expiryNotifiedAt || row.rejectedAt) this.d.inbox.changed(tx, "all");
     });
     await this.d.actions?.emit(actor, {
       verb: "credential_removed",

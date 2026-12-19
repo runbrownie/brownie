@@ -19,8 +19,8 @@ const EXPIRY_MARGIN_MS = 60 * 60_000;
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 /**
- * The mark of a sign-in Codex can no longer refresh (`credentials.rejected_at` with this `last_error`). Nothing shows
- * it to people yet beyond the credential's own rejected state; a fresh sign-in clears it.
+ * The mark of a sign-in Codex can no longer refresh (`credentials.rejected_at` with this `last_error`), set here and by
+ * `SignInLost`, which shows it to people (the Inbox item); a fresh sign-in clears it.
  */
 export const CHATGPT_SIGN_IN_LOST = "The ChatGPT sign-in expired. Sign in again.";
 
@@ -75,6 +75,8 @@ export class ChatgptRefresh {
       now: () => Date;
       log: Log;
       interval?: number;
+      /** A sign-in this refresh marked lost, once the mark has committed: `SignInLost.raise` tells people. */
+      onLost?: (accountKey: string) => Promise<void>;
     },
   ) {}
 
@@ -137,6 +139,17 @@ export class ChatgptRefresh {
    * still the one it ran on: a fresh sign-in written meanwhile stays good.
    */
   async refresh(accountKey: string): Promise<RefreshOutcome> {
+    const outcome = await this.refreshLocked(accountKey);
+    if (outcome === "lost")
+      await this.d
+        .onLost?.(accountKey)
+        .catch((err: unknown) =>
+          this.d.log.error({ err, account: accountKey }, "telling people of a lost sign-in failed"),
+        );
+    return outcome;
+  }
+
+  private async refreshLocked(accountKey: string): Promise<RefreshOutcome> {
     const { drive, log } = this.d;
     return this.d.db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);

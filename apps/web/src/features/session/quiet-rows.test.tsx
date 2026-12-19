@@ -1,4 +1,10 @@
 import type { AnyEvent } from "@brownie/shared";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -383,4 +389,24 @@ test("a handoff reason renders literally inside a bidi-isolating element, never 
   show([ev({ type: "handoff_requested", to: OR, reason: "**Log in** to <@abc>" })]);
   expect(document.querySelector("[data-row] bdi")).toHaveTextContent("**Log in** to <@abc>");
   expect(document.querySelector("[data-row] strong")).toBeNull();
+});
+
+test("a lost ChatGPT sign-in's notice links to Settings → Credentials", async () => {
+  const { rows } = buildRows([
+    notice("ChatGPT sign-in for team-chatgpt expired, sign in again", {
+      harness: "codex",
+      nativeType: "chatgpt_sign_in_lost",
+      level: "warning",
+    }),
+    notice("fyi"),
+  ]);
+  const root = createRootRoute({ component: () => <Rows rows={rows} /> });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  const links = await screen.findAllByRole("link", { name: "Open Settings → Credentials" });
+  expect(links).toHaveLength(1);
+  expect(links[0]).toHaveAttribute("href", "/settings/credentials");
 });

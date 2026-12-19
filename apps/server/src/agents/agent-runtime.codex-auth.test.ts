@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
+import type { RuntimeDeps } from "./agent-runtime.ts";
 import { okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
 
 /**
@@ -29,7 +30,11 @@ afterAll(async () => {
 const AUTH_FAIL = "auth-failure";
 const REPLY = "reply";
 
-async function runWith(kind: "chatgpt" | "api_key", scenarios: (string | FakeCodexScenario)[]) {
+async function runWith(
+  kind: "chatgpt" | "api_key",
+  scenarios: (string | FakeCodexScenario)[],
+  o: { signInLost?: RuntimeDeps["signInLost"] } = {},
+) {
   const fakes: ReturnType<typeof createFakeCodex>[] = [];
   for (const scenario of scenarios) {
     const f = createFakeCodex({ scenario });
@@ -57,6 +62,7 @@ async function runWith(kind: "chatgpt" | "api_key", scenarios: (string | FakeCod
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-auth-"));
   tmpDirs.push(cwd);
   await h.makeRuntime({
+    ...(o.signInLost ? { signInLost: o.signInLost } : {}),
     harnesses: createHarnessRegistry([codex]),
     transport: localTransport,
     spec: (a) => ({
@@ -174,4 +180,55 @@ test("an auth failure arriving while a stop is in flight neither overrides it no
   expect(starts).toBe(startsBefore);
   rt.stopping = before.stopping;
   rt.afterExit = before.afterExit;
+});
+
+/** An auth failure whose message says the refresh token was already used (OpenAI's `refresh_token_reused`). */
+const REUSED: FakeCodexScenario = {
+  onTurn: [
+    { emit: { fixture: "synthetic/auth-failure", lines: [1, 4] } },
+    {
+      notify: {
+        method: "error",
+        params: {
+          error: {
+            message:
+              "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+            additionalDetails: null,
+          },
+          willRetry: false,
+          threadId: "$THREAD",
+          turnId: "$TURN",
+        },
+      },
+    },
+    { emit: { fixture: "synthetic/auth-failure", lines: [8, 9] } },
+  ],
+};
+
+test("a lost ChatGPT sign-in errors the agent at once, with its notice row and the account's Inbox item", async () => {
+  const raised: string[] = [];
+  const signInLost = {
+    stateOf: async () => ({ marked: false, fileUnusable: false }),
+    raise: async (account: string) => void raised.push(account),
+  };
+  await runWith("chatgpt", [REUSED, REPLY], { signInLost });
+  await vi.waitFor(async () => expect((await agentRow())?.status).toBe("errored"), {
+    timeout: 20_000,
+  });
+  expect((await agentRow())?.last_error).toBe(
+    "Codex credential team-chatgpt needs you to sign in again.",
+  );
+  // No silent restart: the sign-in is gone.
+  expect(starts).toBe(1);
+  await vi.waitFor(() => expect(raised).toEqual([`acct-${h.agentId}`]));
+  const notices = await h.t
+    .sql`select payload from session_events where agent_id = ${h.agentId} and type = 'notice'`;
+  expect(notices.map((r) => r.payload)).toEqual([
+    expect.objectContaining({
+      nativeType: "chatgpt_sign_in_lost",
+      level: "warning",
+      text: "ChatGPT sign-in for team-chatgpt expired, sign in again",
+    }),
+  ]);
 });

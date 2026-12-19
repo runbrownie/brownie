@@ -344,10 +344,14 @@ export class EventStore {
       .set({ rejectedAt: new Date(), lastError: message, updatedAt: sql`${credentials.updatedAt}` })
       .where(eq(credentials.id, credentialId));
   }
-  /** The kind and name of a credential, for the harness to word its failure. */
+  /** The kind and name of a credential (and a ChatGPT sign-in's account), for the harness to word its failure. */
   async credentialIdentity(credentialId: string) {
     const [r] = await this.db
-      .select({ kind: credentials.kind, name: credentials.name })
+      .select({
+        kind: credentials.kind,
+        name: credentials.name,
+        accountKey: credentials.accountKey,
+      })
       .from(credentials)
       .where(eq(credentials.id, credentialId));
     return r;
