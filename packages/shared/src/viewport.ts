@@ -93,7 +93,7 @@ export const browserStateSchema = z.enum([
 ]);
 export type BrowserState = z.infer<typeof browserStateSchema>;
 
-export const browserUnsupportedReasonSchema = z.enum(["rootless", "root"]);
+export const browserUnsupportedReasonSchema = z.enum(["rootless", "root", "no_browser"]);
 
 export const viewportServerMessageSchema = z.discriminatedUnion("type", [
   z.object({
@@ -129,6 +129,8 @@ export const viewportServerMessageSchema = z.discriminatedUnion("type", [
       state: browserStateSchema,
       pulling: z.literal(true).optional(),
       reason: browserUnsupportedReasonSchema.optional(),
+      /** The runner's label, with `reason` (CPO cl.55). */
+      runner: z.string().optional(),
     })
     .strict(),
   z

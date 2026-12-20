@@ -62,6 +62,7 @@ function manager() {
       return a && a.state !== "unknown"
         ? {
             ref: a.ref,
+            runnerName: "gpu-box",
             storage: folderStorage(workdir, profileOf(a.ref)),
             browser: { enabled: a.browserOn },
             runner: runnerOf.get(id) ?? thisMachineBrowser(docker),

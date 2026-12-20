@@ -72,6 +72,7 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
       id === AGENT
         ? {
             ref: REF,
+            runnerName: "gpu-box",
             storage: folderStorage(workdir, profileOf(REF)),
             browser: { enabled: true },
             runner: thisMachineBrowser(docker),
@@ -368,6 +369,7 @@ describe("ensureAwake", () => {
             ? {
                 ref: REF,
                 storage: folderStorage(workdir, profileOf(REF)),
+                runnerName: "gpu-box",
                 browser: { enabled: true },
                 runner: thisMachineBrowser(docker, TEST_BROWSER_OWNER, serverUid),
               }
@@ -381,7 +383,8 @@ describe("ensureAwake", () => {
       expect((err as BrowserStartError).code).toBe("unsupported");
       expect(docker.ops()).toEqual(ops);
       expect(m.state(AGENT)).toBe("unsupported");
-      expect(changes.at(-1)).toEqual({ state: "unsupported", reason });
+      // Rootless names the runner; root is the server's own, with the runner's label alongside.
+      expect(changes.at(-1)).toEqual({ state: "unsupported", reason, runner: "gpu-box" });
     },
   );
 });
@@ -402,6 +405,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true },
               runner,
@@ -504,6 +508,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: { ...folderStorage(workdir, profileOf(REF)), files: homeVolumes },
               browser: { enabled: true },
               runner: thisMachineBrowser(theirs),
@@ -531,6 +536,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true },
               runner: thisMachineBrowser(theirs),
@@ -554,15 +560,23 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
       agentOf: async () => ({
         ref: REF,
         storage: folderStorage(workdir, profileOf(REF)),
+        runnerName: "gpu-box",
         browser: { enabled: true },
         runner: undefined,
       }),
     });
+    const changes: unknown[] = [];
+    m.onChange((_, c) => changes.push(c));
 
     const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
 
     expect((err as BrowserStartError).code).toBe("unsupported");
     expect(m.state(AGENT)).toBe("unsupported");
+    expect(changes.at(-1)).toEqual({
+      state: "unsupported",
+      reason: "no_browser",
+      runner: "gpu-box",
+    });
     expect(docker.calls).toEqual([]);
   });
 });
@@ -664,6 +678,7 @@ describe("sleep, reevaluate, remove", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: { ...folderStorage(workdir, profileOf(REF)), files },
               browser: { enabled: true },
               runner: thisMachineBrowser(docker),
@@ -1235,6 +1250,7 @@ describe("the proxy (spec §10)", () => {
         id === AGENT && readable
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true, ...(proxy ? { proxy } : {}) },
               runner: thisMachineBrowser(docker),

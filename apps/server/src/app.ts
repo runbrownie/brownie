@@ -622,6 +622,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // here, and its workloads are a Docker isolation on its own Docker, sharing the workspace counts and the transport's
     // reads.
     ssh: {
+      maxChannels: config.sshMaxChannels,
       tunnel: {
         agent: () => ({ kind: "unix", path: config.agentSocket }),
         drive: () => ({ kind: "unix", path: config.driveSocket }),
@@ -851,6 +852,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         ref: a.ref,
         // Its runner's own Docker and Connection (runners spec §11); none on a runner without the browser.
         runner: runner.isolation.browser,
+        runnerName: runner.name,
         storage: {
           serverId: await settings.serverId(),
           ownerId: workspaceOwner(a),

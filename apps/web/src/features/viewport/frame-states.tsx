@@ -120,20 +120,26 @@ export function UnreachableFrame() {
   );
 }
 
-/** Why this setup can't run the browser, in plain words (browser spec §4.5). */
-export const UNSUPPORTED_REASON: Record<BrowserUnsupported, string> = {
-  rootless: "Docker runs rootless here.",
-  root: "Brownie runs as root.",
+/** Why this setup can't run the browser, in plain words (CPO cl.55); `runner` is the runner's label. */
+export const unsupportedReason = (reason: BrowserUnsupported, runner = "This runner"): string => {
+  switch (reason) {
+    case "rootless":
+      return `${runner}'s Docker is rootless.`;
+    case "root":
+      return "Brownie runs as root.";
+    case "no_browser":
+      return "This agent runs on a Host runner. Move it to a Docker runner to use the browser.";
+  }
 };
 
-/** Unsupported: this server can't run the browser; Take over is held. */
+/** Unsupported: this agent's runner can't run the browser; Take over is held. */
 export function UnsupportedFrame() {
   const { state } = useViewport();
-  const reason = state.browser.reason;
+  const { reason, runner } = state.browser;
   return (
     <FrameLines>
-      <InkTitle>This server can't run the browser</InkTitle>
-      {reason && <Hint>{UNSUPPORTED_REASON[reason]}</Hint>}
+      <InkTitle>The browser can't run here</InkTitle>
+      {reason && <Hint>{unsupportedReason(reason, runner)}</Hint>}
     </FrameLines>
   );
 }

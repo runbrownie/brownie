@@ -129,6 +129,10 @@ describe("viewport server protocol", () => {
       s.safeParse({ type: "browser", state: "starting", pulling: true, reason: "rootless" })
         .success,
     ).toBe(true);
+    for (const reason of ["rootless", "root", "no_browser"])
+      expect(
+        s.safeParse({ type: "browser", state: "unsupported", reason, runner: "gpu-box" }).success,
+      ).toBe(true);
     expect(s.safeParse({ type: "browser", state: "unsupported", reason: "other" }).success).toBe(
       false,
     );

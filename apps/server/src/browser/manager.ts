@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import type { Duplex } from "node:stream";
-import type { BrowserConfig } from "@brownie/shared";
+import { type BrowserConfig, runnerLabel } from "@brownie/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.ts";
 import {
@@ -63,7 +63,13 @@ export interface BrowserHolds {
   takenOver(agentId: string): boolean;
   requestOpen(agentId: string): boolean;
 }
-export type BrowserChange = { state: BrowserState; pulling?: true; reason?: Unsupported };
+/** `runner` is the runner's label, with an unsupported reason (CPO cl.55). */
+export type BrowserChange = {
+  state: BrowserState;
+  pulling?: true;
+  reason?: Unsupported;
+  runner?: string;
+};
 /** What the agent runtime calls (Task 2.6): reevaluate and remove fire and forget; cut and restore in memory. */
 export type BrowserPort = Pick<
   BrowserManager,
@@ -138,6 +144,8 @@ type Entry = {
   state: BrowserState;
   pulling?: true;
   reason?: Unsupported;
+  /** The runner's label, with `reason`. */
+  label?: string;
   /** The start every concurrent caller shares (Review Focus 2). */
   start?: Promise<BrowserEndpoint>;
   /** Aborts the start in flight (its pull included): remove and shutdown never queue behind a stuck step. */
@@ -169,6 +177,8 @@ export type BrowserAgent = {
   browser: BrowserConfig;
   /** Its runner's browser (spec §11): undefined on a runner whose Isolation has none (`capabilities.browser`). */
   runner: RunnerBrowser | undefined;
+  /** Its runner's name; `runnerLabel(name)` is what an unsupported state tells the viewer. */
+  runnerName: string;
 };
 
 export type BrowserManagerDeps = {
@@ -483,10 +493,15 @@ export class BrowserManager {
     state: BrowserState,
     extra: Omit<BrowserChange, "state"> = {},
   ) {
-    const same = e.state === state && e.pulling === extra.pulling && e.reason === extra.reason;
+    const same =
+      e.state === state &&
+      e.pulling === extra.pulling &&
+      e.reason === extra.reason &&
+      e.label === extra.runner;
     e.state = state;
     e.pulling = extra.pulling;
     e.reason = extra.reason;
+    e.label = extra.runner;
     if (same) return;
     const change: BrowserChange = { state, ...extra };
     for (const l of this.listeners) {
@@ -617,9 +632,10 @@ export class BrowserManager {
       throw new BrowserStartError("start_failed", "the Browser setting is off");
     }
     const { runner } = agent;
-    // The agent's runner has no browser (`capabilities.browser`): nothing to say beyond unsupported.
+    // The agent's runner has no browser (`capabilities.browser`): `no_browser`, naming the runner (CPO cl.55).
+    const label = runnerLabel(agent.runnerName);
     if (!runner) {
-      this.set(agentId, e, "unsupported");
+      this.set(agentId, e, "unsupported", { reason: "no_browser", runner: label });
       throw new BrowserStartError("unsupported", "the agent's runner has no browser");
     }
     e.runner = runner;
@@ -630,7 +646,7 @@ export class BrowserManager {
     const support = await runner.support();
     step();
     if (!support.ok) {
-      this.set(agentId, e, "unsupported", { reason: support.reason });
+      this.set(agentId, e, "unsupported", { reason: support.reason, runner: label });
       throw new BrowserStartError("unsupported", support.reason);
     }
 

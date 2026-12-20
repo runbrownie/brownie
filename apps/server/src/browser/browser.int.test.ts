@@ -146,6 +146,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         return (
           a && {
             ref: a.ref,
+            runnerName: "gpu-box",
             storage: folderStorage(a.workdir, containerName(a.ref)),
             browser: { enabled: true, ...(a.proxy ? { proxy: a.proxy } : {}) },
             runner,

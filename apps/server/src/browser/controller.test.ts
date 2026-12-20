@@ -655,6 +655,7 @@ describe("BrowserManager with the controller", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir),
               browser: { enabled: true },
               runner: thisMachineBrowser(docker),

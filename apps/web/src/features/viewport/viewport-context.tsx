@@ -24,6 +24,7 @@ export type ViewportBrowser = {
   state: BrowserState | "connecting" | "reconnecting";
   pulling?: boolean;
   reason?: BrowserUnsupported;
+  runner?: string;
   since?: string;
 };
 

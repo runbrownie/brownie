@@ -92,6 +92,7 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
       id === AGENT
         ? {
             ref: REF,
+            runnerName: "gpu-box",
             storage: folderStorage(workdir),
             browser: { enabled: true },
             runner: thisMachineBrowser(docker),
@@ -587,6 +588,7 @@ test("a failed start, an unsupported setup and a proxy secret with a bad value a
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir),
               browser: { enabled: true },
               runner: thisMachineBrowser(docker, TEST_BROWSER_OWNER, 0),
@@ -618,6 +620,7 @@ test("a secret rotated to a value with @ after saving: the next start fails with
       id === AGENT
         ? {
             ref: REF,
+            runnerName: "gpu-box",
             storage: folderStorage(workdir),
             browser: {
               enabled: true,

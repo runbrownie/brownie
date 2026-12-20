@@ -1,7 +1,8 @@
+import type { UnsupportedReason } from "@brownie/shared";
 import type { BrowserSupport } from "../runners/types.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 
-export type Unsupported = "rootless" | "root";
+export type Unsupported = UnsupportedReason;
 
 /**
  * Where the built-in browser can run on a runner whose Isolation has it (`capabilities.browser`, runners spec §11): never

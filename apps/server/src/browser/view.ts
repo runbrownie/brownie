@@ -341,5 +341,6 @@ const stateMessage = (c: BrowserChange): ViewportServerMessage => {
     state,
     ...(c.pulling ? { pulling: true as const } : {}),
     ...(c.reason ? { reason: c.reason } : {}),
+    ...(c.reason && c.runner ? { runner: c.runner } : {}),
   };
 };

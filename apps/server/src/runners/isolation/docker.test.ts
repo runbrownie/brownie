@@ -989,6 +989,7 @@ function browserOn(
       id === OWNER.ownerId
         ? {
             ref: OWNER.ownerRef,
+            runnerName: "gpu-box",
             storage: {
               serverId: TEST_SERVER_ID,
               ownerId: OWNER.ownerId,
