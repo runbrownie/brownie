@@ -36,8 +36,11 @@ export type MoveDeps = {
   ready?: (r: Runner) => boolean;
   /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
   setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
-  /** The built-in browsers: an agent's (and each session's) is closed and removed before its workload is. */
-  browsers?: Pick<BrowserManager, "remove">;
+  /**
+   * The built-in browsers: an agent's (and each session's) is closed and removed, then its profile deleted, before its
+   * workload is removed.
+   */
+  browsers?: Pick<BrowserManager, "remove" | "deleteProfile">;
   log?: Log;
 };
 
@@ -48,8 +51,9 @@ export type MoveDeps = {
  *    workload; an unreachable one only forgets it (no more token writes);
  * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
  *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
- * 3. the browsers of the agent and its sessions are closed and removed; a ready `from` removes the workload; a `"user"` home (This machine (Host)) is the host user's own, and nothing of
- *    it is deleted;
+ * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
+ *    deleted (a Host agent's sign-ins included); a ready `from` removes the workload; a `"user"` home (This machine
+ *    (Host)) is the host user's own, and nothing of it is deleted;
  * 4. the drive generation is bumped and `to` recorded as the runner of record, then every ACL naming the agent is
  *    rewritten under the new subject (its folder, its reports' folders, `/team`, the skills), so a token of the old
  *    workload matches no entry; the listener tokens of the agent and its sessions are revoked;
@@ -87,11 +91,16 @@ export async function moveWorkload(
       }
   } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
-  for (const id of [agent.id, ...sessions.map((s) => s.id)])
+  const browserIds = [agent.id, ...sessions.map((s) => s.id)];
+  for (const id of browserIds)
     await d.browsers?.remove(id, "ended").catch((err: unknown) =>
       // The workload's remove takes a browser container that still holds its volumes.
       d.log?.warn({ err, agent: id }, "closing the browser of a moving agent failed"),
     );
+  // The profiles go too, the sign-ins with them (spec §11): a profile is never shared with the next runner's browser,
+  // which may run as another uid on the same Docker. Docker's remove would delete them with the home; Host's deletes
+  // nothing of its home, so this is the one place a Host agent's profile goes on a move. Never throws (logged).
+  if (d.from && ready) for (const id of browserIds) await d.browsers?.deleteProfile(id);
   if (d.from && ready && d.from.isolation.capabilities.home !== "user")
     await d.from.isolation.remove(workload);
   await d.db

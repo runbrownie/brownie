@@ -99,7 +99,12 @@ const record = async (id: string) => {
 function setup(
   from: FakeRunner | undefined,
   to: FakeRunner,
-  o: { browsers?: { remove(agentId: string, why: "ended"): Promise<void> } } = {},
+  o: {
+    browsers?: {
+      remove(agentId: string, why: "ended"): Promise<void>;
+      deleteProfile(agentId: string): Promise<void>;
+    };
+  } = {},
 ) {
   const drive = createFakeDrive();
   const acl = new AclSync({ db: t.db, drive });
@@ -321,6 +326,9 @@ test("a move closes the browsers of the agent and its sessions before removing i
       remove: async (id) => {
         steps.push(`browser ${id}`);
       },
+      deleteProfile: async (id) => {
+        steps.push(`profile ${id}`);
+      },
     },
   });
   const a = await agent({ on: docker });
@@ -332,7 +340,13 @@ test("a move closes the browsers of the agent and its sessions before removing i
 
   await move(a, [s]);
 
-  expect(steps).toEqual([`browser ${a.id}`, `browser ${s.id}`, "remove"]);
+  expect(steps).toEqual([
+    `browser ${a.id}`,
+    `browser ${s.id}`,
+    `profile ${a.id}`,
+    `profile ${s.id}`,
+    "remove",
+  ]);
 });
 
 test("a start whose agent names another runner than its runner of record moves first", async () => {
@@ -381,26 +395,34 @@ test("a start whose agent names another runner than its runner of record moves f
   expect((await record(fresh.id)).driveGeneration).toBe(0);
 });
 
-test("moving a This machine Host agent to This machine Docker keeps its browser profile", async () => {
+test("moving a This machine Host agent deletes its browser profile", async () => {
   const host = runner("host");
   const docker = runner("docker");
-  // The profile volume's name depends on the server and the agent, not the runner, and Host's remove deletes nothing:
-  // the move closes the browser's container and leaves the volume, which the Docker runner's browser then reuses.
-  const closed: string[] = [];
+  // A profile is never shared between runners (its browser runs as the server's uid on Host and as 1000 on Docker):
+  // the move removes the browser's container, then deletes the profile of the agent and of each session.
+  const steps: string[] = [];
   const { move } = setup(host, docker, {
     browsers: {
-      // What the manager's `remove` does: the container goes, the profile stays (only terminate deletes it).
       remove: async (id) => {
-        closed.push(id);
+        steps.push(`browser ${id}`);
+      },
+      deleteProfile: async (id) => {
+        steps.push(`profile ${id}`);
       },
     },
   });
   const a = await agent({ on: host });
+  const s = await agent({ kind: "session", reportsTo: a.id });
 
-  await move(a);
+  await move(a, [s]);
 
-  expect(closed).toEqual([a.id]);
-  // Nothing removed the workload, so nothing took the profile with the home.
+  expect(steps).toEqual([
+    `browser ${a.id}`,
+    `browser ${s.id}`,
+    `profile ${a.id}`,
+    `profile ${s.id}`,
+  ]);
+  // Nothing of the Host home is deleted: the workload isn't removed.
   expect(host.isolation.removeCalls).toEqual([]);
   expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
 });
