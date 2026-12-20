@@ -25,7 +25,7 @@ export type RegisteredRunner = {
   unavailable?: () => string | undefined;
   recheck?: () => Promise<void>;
   /**
-   * Why a connected runner whose checks pass still can't run agents (an SSH runner before S2 and S3): it is then
+   * Why a connected runner whose checks pass still can't run agents (an SSH Host runner before S3): it is then
    * unavailable with this reason, so no runner field offers it.
    */
   held?: string;

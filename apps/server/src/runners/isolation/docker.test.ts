@@ -282,12 +282,14 @@ function driveIsolation(
     },
     relay: {
       image: "relay:test",
-      driveSocket: "/nonexistent/drive.sock",
       drivePort: 7070,
-      agentSocket: "/nonexistent/agent.sock",
       agentPort: () => 3001,
-      serverUid: 1000,
-      serverGid: 1000,
+      ends: () => ({
+        driveSocket: "/nonexistent/drive.sock",
+        agentSocket: "/nonexistent/agent.sock",
+        serverUid: 1000,
+        serverGid: 1000,
+      }),
     },
     mountReadyMs: o.mountReadyMs ?? 1_000,
   });
@@ -867,12 +869,14 @@ test("a server restart recreates the relay and leaves the agent container alone"
         log,
         relay: {
           image: "relay:test",
-          driveSocket,
           drivePort: 7070,
-          agentSocket,
           agentPort: () => 3001,
-          serverUid: 1000,
-          serverGid: 1000,
+          ends: () => ({
+            driveSocket,
+            agentSocket,
+            serverUid: 1000,
+            serverGid: 1000,
+          }),
         },
       });
       bootHosts.acquire(OWNER.ownerId, OWNER.ownerId);

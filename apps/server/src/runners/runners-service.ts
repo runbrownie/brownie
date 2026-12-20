@@ -30,8 +30,9 @@ import {
   parseHostKey,
   SshConnection,
   type SshLog,
+  type SshTunnelTargets,
 } from "./connection/ssh.ts";
-import { SSH_WORKLOADS_NOT_YET, SshPendingIsolation } from "./isolation/ssh-pending.ts";
+import { SSH_HOST_WORKLOADS_NOT_YET, SshPendingIsolation } from "./isolation/ssh-pending.ts";
 import {
   NO_DOCKER_ENGINE,
   type RegisteredRunner,
@@ -39,7 +40,17 @@ import {
   type RunnerRow,
   UNKNOWN_RUNNER,
 } from "./registry.ts";
+import type { SshDockerRunner } from "./ssh-docker.ts";
 import type { ConnectionState, Runner, RunnerConnection, RunnerIsolation } from "./types.ts";
+
+/**
+ * What an SSH runner is built with besides its row: the server's ends of its reverse tunnel (the agent listener's and
+ * the drive's sockets), and its isolation on Docker (`sshDockerIsolation` with the server's shared parts).
+ */
+export type SshRunnerParts = {
+  tunnel: SshTunnelTargets;
+  docker: (runner: SshDockerRunner) => RunnerIsolation;
+};
 
 /** This machine's two rows, upserted at every boot (runners spec §6.2). */
 const THIS_MACHINE_ROWS = [
@@ -84,6 +95,7 @@ export async function bootRunners(d: {
   log?: SshLog;
   /** SSH runners (by row id) that wait for the person's Connect, however their pin stands (after a re-key). */
   awaitingConnect?: Set<string>;
+  ssh: SshRunnerParts;
 }): Promise<RunnerRegistry> {
   let dockerAnswered = await d.connection.checkDocker();
   await upsertThisMachineRunners(d.db);
@@ -120,15 +132,25 @@ export async function bootRunners(d: {
 
 /**
  * An SSH runner (runners spec §13): its own Connection, connecting at once when its host key is pinned (none is never
- * connected: "Not connected"). Only the sealed key is held; it's opened into memory at each connect. Until S2 and S3
- * its isolation runs nothing, so a connected runner whose checks pass is still unavailable (`held`).
+ * connected: "Not connected"). Only the sealed key is held; it's opened into memory at each connect. On Docker it makes
+ * the reverse tunnel at each connect and runs agents (`d.ssh.docker`), its first ensure recording it as the workload's
+ * runner of record; on Host it runs nothing until S3, so a connected Host runner whose checks pass is still unavailable
+ * (`held`).
  */
 function buildSshRunner(
   row: RunnerRow,
-  d: { vault: Pick<Vault, "open">; log?: SshLog; awaitingConnect?: Set<string> },
+  d: {
+    db: Db;
+    vault: Pick<Vault, "open">;
+    log?: SshLog;
+    awaitingConnect?: Set<string>;
+    ssh: SshRunnerParts;
+  },
 ): RegisteredRunner | undefined {
   if (!row.sshHost || !row.sshUser) return undefined;
   const sealed = row.sshKeyEnc;
+  const serverAddress = row.serverAddress ?? { mode: "tunnel" };
+  const docker = row.isolation === "docker";
   const connection = new SshConnection({
     runner: {
       id: row.id,
@@ -143,19 +165,28 @@ function buildSshRunner(
     },
     hostKey: row.sshHostKey ?? undefined,
     ...(d.log ? { log: d.log } : {}),
+    // Docker's relay binds the tunnel's sockets; SSH Host (S3) reaches Brownie another way.
+    ...(docker ? { tunnel: d.ssh.tunnel, serverAddress } : {}),
   });
   const pinned = row.sshHostKey;
   const waiting = () => d.awaitingConnect?.has(row.id) ?? false;
   if (pinned && !waiting()) void connection.connect();
+  const isolation = docker
+    ? recordingRunnerOfRecord(
+        d.ssh.docker({
+          id: row.id,
+          name: row.name,
+          user: row.sshUser,
+          serverAddress,
+          connection,
+        }),
+        (ownerId) => recordWorkloadRunner(d.db, ownerId, row.id),
+      )
+    : new SshPendingIsolation(connection);
   return {
-    runner: {
-      id: row.id,
-      name: row.name,
-      connection,
-      isolation: new SshPendingIsolation(row.isolation, connection),
-    },
+    runner: { id: row.id, name: row.name, connection, isolation },
     unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
-    held: SSH_WORKLOADS_NOT_YET,
+    ...(docker ? {} : { held: SSH_HOST_WORKLOADS_NOT_YET }),
     stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
   };
 }
@@ -239,7 +270,7 @@ const CHECK_ORDER = [
   "connection",
   "linux",
   "docker",
-  "streamlocal",
+  "ssh_forwarding",
   "fusermount",
   "mindmount",
   "bwn",

@@ -120,6 +120,45 @@ export class FakeConnection implements RunnerConnection {
   async close() {}
 }
 
+/**
+ * An SSH runner's Connection for the Docker isolation's tests: a `FakeConnection` with the reverse tunnel's ends as
+ * `SshConnection` gives them (the user's ids read at connect, `drive.sock` and `agent.sock` in its run folder, a tunnel
+ * id per connect). `tunnel` says whether this connect's tunnel was made; `dockerNow` is the client of this connect
+ * (a reconnect replaces it), undefined while it has none.
+ */
+export class FakeSshConnection extends FakeConnection {
+  tunnel: { ok: true } | { ok: false; reason: string } = { ok: true };
+  ids = { uid: 1001, gid: 1002 };
+  id = "tunnel-1";
+  dockerNow: DockerClient | undefined;
+  readonly runFolder = "/home/ubuntu/.brownie/run";
+
+  constructor(o: ConstructorParameters<typeof FakeConnection>[0] = {}) {
+    super({ ...o, kind: "ssh" });
+    this.dockerNow = o.docker;
+  }
+  override docker() {
+    return this.dockerNow;
+  }
+  tunnelState() {
+    return this.tunnel;
+  }
+  remoteIds() {
+    return this.ids;
+  }
+  tunnelId() {
+    return this.id;
+  }
+  driveSocketPath() {
+    if (!this.tunnel.ok) throw new Error(`The reverse tunnel failed: ${this.tunnel.reason}`);
+    return `${this.runFolder}/drive.sock`;
+  }
+  override serverEndpoint(): ServerEndpoint {
+    if (!this.tunnel.ok) throw new Error(`The reverse tunnel failed: ${this.tunnel.reason}`);
+    return { kind: "unix", path: `${this.runFolder}/agent.sock` };
+  }
+}
+
 /** An Isolation that records `ensure`/`stop`/`remove` and hands each harness start a FakeTransport. */
 export class FakeIsolation implements RunnerIsolation {
   readonly capabilities: IsolationCapabilities;

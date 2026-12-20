@@ -7,7 +7,8 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { VaultError } from "../crypto/vault.ts";
 import { SSH_NEEDS_LINUX } from "../runners/checks.ts";
 import { CANT_REACH, HOST_KEY_CHANGED } from "../runners/connection/ssh.ts";
-import { SSH_WORKLOADS_NOT_YET } from "../runners/isolation/ssh-pending.ts";
+import { DockerIsolation } from "../runners/isolation/docker.ts";
+import { SSH_HOST_WORKLOADS_NOT_YET } from "../runners/isolation/ssh-pending.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
 import {
   HOST_KEY_ALREADY_TRUSTED,
@@ -884,14 +885,12 @@ test("trust pins exactly the fingerprint the person saw", async () => {
   expect(again.statusCode).toBe(409);
   expect(again.json().error.message).toBe(HOST_KEY_ALREADY_TRUSTED("pin-box"));
 
-  // The connect ran the checks: connected, and a Linux machine.
+  // The connect ran the checks: connected, and a Linux machine (the Docker rows after them are checks.test.ts's).
   const detail = await checkedDetail(cookie, name);
   expect(
-    detail.checks.map((c: { id: string; name: string; status: string }) => [
-      c.id,
-      c.name,
-      c.status,
-    ]),
+    detail.checks
+      .slice(0, 2)
+      .map((c: { id: string; name: string; status: string }) => [c.id, c.name, c.status]),
   ).toEqual([
     ["connection", "Connection", "ok"],
     ["linux", "Linux", "ok"],
@@ -1222,8 +1221,17 @@ test("a machine whose uname -s isn't Linux fails the linux row, and the runner c
   await removeRunnerRow(name);
 });
 
-test("an SSH runner isn't offered in the runner field until it can run agents (S2, S3)", async () => {
+test("a connected SSH Docker runner is offered in the runner field and no runner reads the S1 reason", async () => {
   const { cookie } = await t.signUpUser();
+  // Its rows all pass: the fake host has no Docker to check (the rows are checks.test.ts's).
+  vi.spyOn(DockerIsolation.prototype, "check").mockImplementation(async () =>
+    ["connection", "linux", "docker", "ssh_forwarding", "fuse", "server_address"].map((id) => ({
+      id,
+      name: id,
+      status: "ok" as const,
+      title: id,
+    })),
+  );
   const s = await sshHost();
   await addRunner(cookie, { host: "127.0.0.1", port: s.port, user: "ubuntu", name: "new-box" });
   const s2 = await sshHost();
@@ -1234,10 +1242,14 @@ test("an SSH runner isn't offered in the runner field until it can run agents (S
     await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } })
   ).json();
   const item = (n: string) => list.runners.find((r: { name: string }) => r.name === n);
-  // The field offers no unavailable runner: one never connected reads "Not connected"; a connected, checked one is
-  // still unavailable until its isolation can run agents.
+  // One never connected reads "Not connected"; a connected one whose checks pass can run agents.
   expect(item("new-box")).toMatchObject({ status: "unavailable", reason: RUNNER_NOT_CONNECTED });
-  expect(item("linux-box")).toMatchObject({ status: "unavailable", reason: SSH_WORKLOADS_NOT_YET });
+  expect(item("linux-box")).toMatchObject({ status: "ready" });
+  expect(item("linux-box")).not.toHaveProperty("reason");
+  expect(t.app.runners.status("linux-box")).toEqual({ state: "ready" });
+  expect(list.runners.map((r: { reason?: string }) => r.reason)).not.toContain(
+    SSH_HOST_WORKLOADS_NOT_YET,
+  );
   await removeRunnerRow("new-box");
   await removeRunnerRow("linux-box");
 });

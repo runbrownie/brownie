@@ -118,6 +118,9 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       socketPath: path.join(socketDir, "drive.sock"),
       driveUrl: url as string,
     });
+    // No agent listener in this test: the relay binds a placeholder, which nothing answers on.
+    const agentSocket = placeholder(path.join(socketDir, "agent.sock"));
+    const driveSocket = socket.path;
     isolation = new DockerIsolation({
       runnerId: async () => "test-docker-runner",
       connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
@@ -144,13 +147,14 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       },
       relay: {
         image: RELAY_IMAGE,
-        driveSocket: socket.path,
         drivePort: Number(new URL(url as string).port) || 80,
-        // No agent listener in this test: the relay binds a placeholder, which nothing answers on.
-        agentSocket: placeholder(path.join(socketDir, "agent.sock")),
         agentPort: () => 0,
-        serverUid: process.getuid?.() ?? 0,
-        serverGid: process.getgid?.() ?? 0,
+        ends: () => ({
+          driveSocket,
+          agentSocket,
+          serverUid: process.getuid?.() ?? 0,
+          serverGid: process.getgid?.() ?? 0,
+        }),
       },
     });
   }, 120_000);

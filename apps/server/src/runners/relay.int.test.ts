@@ -301,12 +301,14 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
       transport: { commOf: () => "claude", binOf: () => "claude" },
       relay: {
         image: RELAY_IMAGE,
-        driveSocket: inputs.driveSocket,
         drivePort: inputs.drivePort,
-        agentSocket: inputs.agentSocket,
         agentPort: () => inputs.agentPort,
-        serverUid: inputs.serverUid,
-        serverGid: inputs.serverGid,
+        ends: () => ({
+          driveSocket: inputs.driveSocket,
+          agentSocket: inputs.agentSocket,
+          serverUid: inputs.serverUid,
+          serverGid: inputs.serverGid,
+        }),
       },
       platform: "linux",
     });

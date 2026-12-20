@@ -163,6 +163,7 @@ import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
+import { sshDockerIsolation } from "./runners/ssh-docker.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -481,16 +482,19 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     (err: unknown) => app.log.warn({ err }, "Docker inside: reading Sysbox at start failed"),
   );
   // The registry below needs the Docker transport, which needs this manager: the adapters are read when used.
-  const containers = new ContainerManager({
-    docker,
-    log: app.log,
-    serverId: () => settings.serverId(),
-    imageLabels: () =>
-      Object.fromEntries(harnesses.all().map((a) => [a.id, a.binary.imageLabel])) as Record<
-        HarnessId,
-        string
-      >,
-  });
+  // Each runner's Docker has its own manager (an SSH runner's on its Docker over the connection), named the same way.
+  const containerManager = (on: DockerClient) =>
+    new ContainerManager({
+      docker: on,
+      log: app.log,
+      serverId: () => settings.serverId(),
+      imageLabels: () =>
+        Object.fromEntries(harnesses.all().map((a) => [a.id, a.binary.imageLabel])) as Record<
+          HarnessId,
+          string
+        >,
+    });
+  const containers = containerManager(docker);
   // B1 (ADR 0049): the live processes of each workspace, one handle for the starts, the runtimes and the exec transport.
   // In memory only: boot's reconcile stops every leftover container before any start, so the counts start empty.
   const hosts = new WorkspaceHosts();
@@ -501,7 +505,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   };
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
-  // The Docker transport's per-harness and per-agent reads, for This machine (Docker).
+  // The Docker transport's per-harness and per-agent reads, for every Docker runner.
   const dockerTransportReads = {
     commOf: (id: HarnessId) => harnesses.get(id).binary.name,
     binOf: (id: HarnessId) => harnesses.get(id).binary.docker,
@@ -561,6 +565,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
   const awaitingConnect = new Set<string>();
+  const refOf = async (id: string) => (await principalById(deps.db, id))?.ref;
+  const subnetsOf = (runnerId: () => Promise<string>) =>
+    dbWorkloadSubnets({ db: deps.db, runnerId, pool: config.agentSubnets });
+  // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar nor relay.
+  const dockerDrive = deps.drive
+    ? undefined
+    : {
+        tokens: driveTokens,
+        generationOf: async (id: string) => (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
+        mountImage: MOUNT_IMAGE,
+      };
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
@@ -570,43 +585,55 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         connection: thisMachine,
         containers,
         hosts,
-        refOf: async (id) => (await principalById(deps.db, id))?.ref,
+        refOf,
         runnerId: dockerRunnerId,
         // This machine (Docker)'s row is upserted at boot, before any workload is ensured.
-        subnets: dbWorkloadSubnets({
-          db: deps.db,
-          runnerId: dockerRunnerId,
-          pool: config.agentSubnets,
-        }),
+        subnets: subnetsOf(dockerRunnerId),
         transport: dockerTransportReads,
         log: app.log,
         checkImage: config.defaultImage,
-        // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar.
-        ...(deps.drive
-          ? {}
-          : {
-              drive: {
-                tokens: driveTokens,
-                generationOf: async (id: string) =>
-                  (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
-                mountImage: MOUNT_IMAGE,
-              },
+        ...(dockerDrive
+          ? {
+              drive: dockerDrive,
               relay: {
                 image: config.relayImage,
-                driveSocket: config.driveSocket,
                 drivePort: Number(new URL(config.driveUrl).port) || 80,
-                agentSocket: config.agentSocket,
                 agentPort: () => config.agentPort,
-                serverUid: process.getuid?.() ?? 0,
-                serverGid: process.getgid?.() ?? 0,
+                ends: () => ({
+                  driveSocket: config.driveSocket,
+                  agentSocket: config.agentSocket,
+                  serverUid: process.getuid?.() ?? 0,
+                  serverGid: process.getgid?.() ?? 0,
+                }),
               },
-            }),
+            }
+          : {}),
       }),
     },
     allowHostRunners: () => config.allowHostRunners,
     vault,
     log: app.log,
     awaitingConnect,
+    // An SSH Docker runner (runners spec §13): the reverse tunnel ends at the agent listener's and the drive's sockets
+    // here, and its workloads are a Docker isolation on its own Docker, sharing the workspace counts and the transport's
+    // reads.
+    ssh: {
+      tunnel: {
+        agent: () => ({ kind: "unix", path: config.agentSocket }),
+        drive: () => ({ kind: "unix", path: config.driveSocket }),
+      },
+      docker: (runner) =>
+        sshDockerIsolation(runner, {
+          containers: containerManager,
+          hosts,
+          refOf,
+          subnets: (id) => subnetsOf(async () => id),
+          transport: dockerTransportReads,
+          log: app.log,
+          checkImage: config.defaultImage,
+          ...(dockerDrive ? { drive: { ...dockerDrive, relayImage: config.relayImage } } : {}),
+        }),
+    },
   });
   app.decorate("runners", runners);
   const runnerChecks = new RunnerChecks({

@@ -49,6 +49,7 @@ import {
   ROOT_EXEC_ENV,
   type WorkloadNames,
 } from "./docker/container-spec.ts";
+import { NO_DOCKER_CLIENT } from "./docker/lazy-docker.ts";
 import {
   ensureWorkloadNetwork,
   removeWorkloadNetwork,
@@ -76,7 +77,6 @@ import {
   volumesOf,
 } from "./docker/volumes.ts";
 
-export const NO_DOCKER_CLIENT = "This runner's Docker Engine isn't reachable.";
 /** The token is rewritten this often while the workload is awake, well inside its hour (spec §7.2). */
 export const TOKEN_ROTATE_MS = 30 * 60_000;
 /** How often an awake workload's mount is checked; a failed check gets the token written again (spec §7.5). */
@@ -97,19 +97,43 @@ export interface DockerDrive {
   mountImage: string;
 }
 
+/** The relay's ends (spec §9.2): the sockets it binds, where its agent half forwards, and the uid:gid it runs as. */
+export type RelayEnds = Pick<
+  RelayInputs,
+  "driveSocket" | "agentSocket" | "serverUid" | "serverGid" | "agentUpstream" | "socketIdentity"
+>;
+
 /** The runner's relay (spec §9.2), as `joinRelay` takes it: how agents reach Brownie, and sidecars the drive. */
 export interface DockerRelay {
   image: string;
-  driveSocket: string;
+  /** The drive's port on this machine, which the relay reaches over TCP on macOS. */
   drivePort: number;
-  agentSocket: string;
   /** Read at each ensure: the listener's port is known once it is bound. */
   agentPort: () => number;
-  serverUid: number;
-  serverGid: number;
+  /**
+   * Read at each ensure: this machine's are fixed; an SSH runner's are the tunnel's, new at each connect. Throws while
+   * they can't be had (an SSH runner not connected, or its tunnel refused).
+   */
+  ends: () => RelayEnds;
 }
 
-type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout };
+/**
+ * The runner's own check rows around the Docker rows (spec §13.3): an SSH runner's connection, Linux, Docker and SSH
+ * forwarding come before them, its plain-http row after. `before` also says which Docker rows can run after its rows
+ * (`rest`): all of them; only those that need no Docker Engine (`run`), when the Docker row failed; or none (not
+ * connected, not Linux), and then nothing comes after either.
+ */
+export interface RunnerChecksAround {
+  before(): Promise<{ rows: RunnerCheck[]; rest: "all" | "no_docker" | "none" }>;
+  after?(): RunnerCheck[];
+}
+
+type Awake = {
+  ownerId: string;
+  sidecarId: string;
+  rotate: NodeJS.Timeout;
+  health: NodeJS.Timeout;
+};
 
 /**
  * Docker isolation (spec §5.4, §7.5, §8): one workload per workspace owner, made of its volumes (home, downloads, and
@@ -134,7 +158,10 @@ export class DockerIsolation implements RunnerIsolation {
   constructor(
     private readonly d: {
       connection: RunnerConnection;
-      /** The one ContainerManager of the server (never a second one): it names and labels the workloads. */
+      /**
+       * The runner's one ContainerManager, on its Docker Engine (an SSH runner's through `lazyDocker`, so it follows
+       * each reconnect): it names and labels the workloads.
+       */
       containers: ContainerManager;
       hosts: WorkspaceHosts;
       /** Each workload's /28 for its own network (spec §9.4): the database's ledger in production. */
@@ -168,8 +195,13 @@ export class DockerIsolation implements RunnerIsolation {
       checkImage?: string;
       /** The machine as the check rows name it; default "This machine". */
       machine?: string;
-      /** The server's platform: on macOS Docker runs in a VM (spec §9.4); default `process.platform`. */
+      /**
+       * The platform Docker runs on as the server sees it: on macOS Docker runs in a VM (spec §9.4); default
+       * `process.platform` (this machine's). An SSH runner's is always Linux.
+       */
       platform?: NodeJS.Platform;
+      /** The runner's own rows around the Docker rows (an SSH runner's); none on this machine. */
+      checks?: RunnerChecksAround;
     },
   ) {
     this.browser = new DockerRunnerBrowser({
@@ -179,6 +211,39 @@ export class DockerIsolation implements RunnerIsolation {
       hold: (owner, signal, start) => this.holdForBrowser(owner, signal, start),
       release: (owner) => this.d.hosts.containerOp(owner.ownerId, () => this.releaseNetwork(owner)),
     });
+    // A Connection that becomes ready again (an SSH runner's reconnect) has new tunnel sockets: the relay follows.
+    let ready = d.connection.state.state === "ready";
+    d.connection.onState((s) => {
+      const was = ready;
+      ready = s.state === "ready";
+      if (ready && !was) void this.reconnected();
+    });
+  }
+
+  /**
+   * The Connection is ready again (spec §9.2, §13.4): an SSH runner's reconnect made the tunnel's sockets anew, so the
+   * relay's binds of the old ones are stale. For each workload awake here, in its owner's chain, the relay is ensured
+   * again (a new spec hash: it is recreated, and listens again on every agent network the old one was on) and joins the
+   * workload's network, its listener there made again. Nothing awake, nothing is done: the next start ensures it. A
+   * failure is logged; the mount's checks and the next start try again.
+   */
+  async reconnected(): Promise<void> {
+    const relay = this.d.relay;
+    if (!relay) return;
+    for (const [ownerRef, a] of [...this.awake]) {
+      await this.d.hosts
+        .containerOp(a.ownerId, async () => {
+          if (this.awake.get(ownerRef) !== a) return; // stopped meanwhile
+          const names = await this.d.containers.names(ownerRef);
+          await this.joinRelay(relay, names.network, AbortSignal.timeout(5 * 60_000));
+        })
+        .catch((err: unknown) =>
+          this.d.log?.warn(
+            { err, ref: ownerRef },
+            "joining the relay again after a reconnect failed",
+          ),
+        );
+    }
   }
 
   /**
@@ -346,7 +411,7 @@ export class DockerIsolation implements RunnerIsolation {
       },
     );
     await waitMounted(docker, sidecarId, names.mount, this.d.mountReadyMs ?? MOUNT_READY_MS);
-    this.keepAwake(docker, drive, w, sidecarId, generation);
+    this.keepAwake(drive, w, sidecarId, generation);
     const link = await docker.execRun(containerId, {
       cmd: DRIVE_LINK_CMD,
       user: AGENT_USER,
@@ -380,13 +445,15 @@ export class DockerIsolation implements RunnerIsolation {
   /** What the relay is made and run with (spec §9.2), for the network it joins. */
   private async relayInputs(relay: DockerRelay): Promise<RelayInputs> {
     const { serverId, sid6, prefix } = await this.d.containers.identity();
-    const { agentPort, ...rest } = relay;
     return {
       sid6,
       prefix,
       serverId,
-      ...rest,
-      agentPort: agentPort(),
+      image: relay.image,
+      drivePort: relay.drivePort,
+      ...relay.ends(),
+      agentPort: relay.agentPort(),
+      ...(this.d.platform ? { platform: this.d.platform } : {}),
       ...(this.d.log ? { log: this.d.log } : {}),
     };
   }
@@ -402,36 +469,38 @@ export class DockerIsolation implements RunnerIsolation {
    * Every token is minted for `generation`, the one the workload started with.
    */
   private keepAwake(
-    docker: DockerClient,
     drive: DockerDrive,
     w: WorkloadRef,
     sidecarId: string,
     generation: number,
   ): void {
     this.sleep(w.ownerRef);
-    const write = () =>
-      Promise.resolve()
-        .then(() =>
-          writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)),
-        )
-        .catch((err: unknown) =>
+    // The Connection's client at each tick (an SSH runner's reconnect replaces it); none while it is unreachable, and
+    // the tick is skipped: the reconnect's relay and the next check take over.
+    const write = (docker: DockerClient) =>
+      writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)).catch(
+        (err: unknown) =>
           // The next check tries again; the token in the sidecar still has the rest of its hour.
           this.d.log?.warn({ err, ref: w.ownerRef }, "writing the drive token failed"),
-        );
+      );
     let checking = false;
-    const rotate = setInterval(() => void write(), TOKEN_ROTATE_MS);
+    const rotate = setInterval(() => {
+      const docker = this.d.connection.docker();
+      if (docker) void write(docker);
+    }, TOKEN_ROTATE_MS);
     const health = setInterval(() => {
-      if (checking) return;
+      const docker = this.d.connection.docker();
+      if (checking || !docker) return;
       checking = true;
       void mountAnswers(docker, sidecarId)
-        .then((ok) => (ok ? undefined : write()))
+        .then((ok) => (ok ? undefined : write(docker)))
         .finally(() => {
           checking = false;
         });
     }, MOUNT_HEALTH_MS);
     rotate.unref();
     health.unref();
-    this.awake.set(w.ownerRef, { sidecarId, rotate, health });
+    this.awake.set(w.ownerRef, { ownerId: w.ownerId, sidecarId, rotate, health });
   }
 
   /**
@@ -801,11 +870,6 @@ export class DockerIsolation implements RunnerIsolation {
     return { ok: false, reason: "The harness isn't probed on this runner yet." };
   }
 
-  /**
-   * The runner page's rows for This machine (Docker), in spec §13.3's order: FUSE, the shared root, private storage,
-   * Sysbox, the server address and the LAN. On macOS Docker runs in a VM the Mac's users can't reach: the FUSE, shared
-   * root and storage rows describe that VM, so they aren't run, and the LAN row is always the Mac warning (spec §9.4).
-   */
   /** The machine's default-route gateway, from its `/proc/net/route`; undefined with none, or a table it can't read. */
   private async hostGateway(): Promise<string | undefined> {
     try {
@@ -816,11 +880,24 @@ export class DockerIsolation implements RunnerIsolation {
     }
   }
 
+  /**
+   * The runner page's rows, in spec §13.3's order: the runner's own rows first (an SSH runner's connection, Linux,
+   * Docker and SSH forwarding; `checks.before`), then FUSE, the shared root, private storage, Sysbox, the server address
+   * and the LAN, then its own last rows (an SSH runner's plain http). Nothing runs after a `before` that says none (not
+   * connected, not Linux); after a failed Docker row only the rows that need no Docker Engine run (FUSE and the shared
+   * root, through `run`). On macOS Docker runs in a VM the Mac's users can't reach: the FUSE, shared root and storage
+   * rows describe that VM, so they aren't run, and the LAN row is always the Mac warning (spec §9.4).
+   */
   async check(): Promise<RunnerCheck[]> {
-    const docker = this.docker();
+    const before = this.d.checks
+      ? await this.d.checks.before()
+      : { rows: [], rest: "all" as const };
+    if (before.rest === "none") return before.rows;
     const { connection } = this.d;
     const machine = this.d.machine ?? "This machine";
     const darwin = (this.d.platform ?? process.platform) === "darwin";
+    const withDocker = before.rest === "all";
+    const docker = withDocker ? this.docker() : undefined;
     const { serverId, sid6, prefix } = await this.d.containers.identity();
     const image = async () => {
       if (!this.d.checkImage) throw new Error("the runner checks have no probe image");
@@ -832,7 +909,7 @@ export class DockerIsolation implements RunnerIsolation {
     const rows = await Promise.all([
       darwin ? undefined : fuseCheck(connection, machine),
       darwin ? undefined : sharedRootCheck(connection, machine),
-      darwin
+      darwin || !docker
         ? undefined
         : storagePrivateCheck(
             () =>
@@ -847,25 +924,33 @@ export class DockerIsolation implements RunnerIsolation {
               ),
             machine,
           ),
-      sysboxCheck(docker),
-      serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" }),
-      lanCheck(
-        () =>
-          this.inProbeChain("network", async () =>
-            probeLan(docker, {
-              serverId,
-              sid6,
-              prefix,
-              image: await image(),
-              subnets: this.d.subnets,
-              hostGateway: await this.hostGateway(),
-              ensureImage,
-              ...log,
-            }),
-          ),
-        { darwin },
-      ),
+      docker ? sysboxCheck(docker) : undefined,
+      docker
+        ? serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" })
+        : undefined,
+      docker
+        ? lanCheck(
+            () =>
+              this.inProbeChain("network", async () =>
+                probeLan(docker, {
+                  serverId,
+                  sid6,
+                  prefix,
+                  image: await image(),
+                  subnets: this.d.subnets,
+                  hostGateway: await this.hostGateway(),
+                  ensureImage,
+                  ...log,
+                }),
+              ),
+            { darwin },
+          )
+        : undefined,
     ]);
-    return rows.filter((r): r is RunnerCheck => r !== undefined);
+    return [
+      ...before.rows,
+      ...rows.filter((r): r is RunnerCheck => r !== undefined),
+      ...(this.d.checks?.after?.() ?? []),
+    ];
   }
 }

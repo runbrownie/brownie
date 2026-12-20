@@ -3,6 +3,7 @@ import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
 import { FUSE_ALLOW_OTHER, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { sysboxSupport } from "../runtime/docker/sysbox.ts";
+import { withTimeout } from "../with-timeout.ts";
 import type { LanProbe } from "./isolation/docker/server-probe.ts";
 import type { Runner, RunnerCheck, RunnerConnection } from "./types.ts";
 
@@ -303,4 +304,113 @@ export async function sshChecks(
 ): Promise<RunnerCheck[]> {
   const conn = connectionCheck(connection);
   return conn.status === "ok" ? [conn, await linuxCheck(connection)] : [conn];
+}
+
+// The SSH Docker rows between Linux and FUSE, and its last row (runners spec §13.3; design C4 as ruled, CPO
+// clarifications 10 and 54).
+
+const DOCKER = "Docker";
+const SSH_FORWARDING = "SSH forwarding";
+const PLAIN_HTTP = "Plain http";
+/** The SSH forwarding row's fix (CPO clarification 54). */
+export const SSH_FORWARDING_FIX =
+  "Set `AllowStreamLocalForwarding yes` in /etc/ssh/sshd_config and reload sshd. " +
+  "Brownie needs it for the drive, even with a typed server address.";
+/** How long the Docker row waits for the daemon to answer. */
+const DOCKER_CHECK_MS = 10_000;
+
+/**
+ * The Docker row: the runner's Docker Engine answers as the connection's user (its `docker.sock` access). A daemon that
+ * refuses the user, or a socket that can't be reached, fails it with the docker group's fix.
+ */
+export async function dockerCheck(
+  connection: Pick<RunnerConnection, "docker">,
+  user: string,
+): Promise<RunnerCheck> {
+  const id = "docker";
+  const docker = connection.docker();
+  const answered =
+    docker !== undefined &&
+    (await withTimeout(docker.info(), DOCKER_CHECK_MS, "Docker didn't answer").then(
+      () => true,
+      () => false,
+    ));
+  if (answered) return { id, name: DOCKER, status: "ok", title: DOCKER };
+  return {
+    id,
+    name: DOCKER,
+    status: "failed",
+    title: `${user} can't use Docker.`,
+    fix: `Add ${user} to the docker group:`,
+    command: `sudo usermod -aG docker ${user}`,
+    commandNote: "then reconnect.",
+  };
+}
+
+/**
+ * The SSH forwarding row: the reverse tunnel was made at this connect. The drive always goes through it, so a runner
+ * whose sshd refuses streamlocal forwarding fails it whatever its server address (CPO clarification 54).
+ */
+export function sshForwardingCheck(
+  connection: { tunnelState(): { ok: boolean } },
+  name: string,
+): RunnerCheck {
+  const id = "ssh_forwarding";
+  if (connection.tunnelState().ok)
+    return { id, name: SSH_FORWARDING, status: "ok", title: SSH_FORWARDING };
+  return {
+    id,
+    name: SSH_FORWARDING,
+    status: "failed",
+    title: `${name} doesn't allow socket forwarding.`,
+    fix: SSH_FORWARDING_FIX,
+  };
+}
+
+/** The plain-http row: a typed server address with `http` warns (runners spec §9.3); the tunnel and https pass. */
+export function plainHttpCheck(
+  address: { mode: "tunnel" } | { mode: "typed"; url: string },
+): RunnerCheck {
+  const id = "plain_http";
+  if (address.mode === "tunnel" || !address.url.startsWith("http:"))
+    return { id, name: PLAIN_HTTP, status: "ok", title: PLAIN_HTTP };
+  return {
+    id,
+    name: PLAIN_HTTP,
+    status: "warning",
+    title: "The server address uses http.",
+    fix: "Traffic between agents and Brownie isn't encrypted on the network. Use https, or the tunnel.",
+  };
+}
+
+/**
+ * An SSH Docker runner's rows around the Docker rows (spec §13.3): the connection and Linux, then Docker and SSH
+ * forwarding, before them; plain http after. Not connected or not Linux, nothing else runs; with the Docker row failed,
+ * only the rows that need no Docker Engine do.
+ */
+export function sshDockerChecks(
+  connection: Pick<RunnerConnection, "state" | "run" | "docker"> & {
+    tunnelState(): { ok: boolean };
+  },
+  runner: {
+    name: string;
+    user: string;
+    serverAddress: { mode: "tunnel" } | { mode: "typed"; url: string };
+  },
+): {
+  before(): Promise<{ rows: RunnerCheck[]; rest: "all" | "no_docker" | "none" }>;
+  after(): RunnerCheck[];
+} {
+  return {
+    async before() {
+      const shared = await sshChecks(connection);
+      if (shared.some((r) => r.status === "failed")) return { rows: shared, rest: "none" };
+      const docker = await dockerCheck(connection, runner.user);
+      return {
+        rows: [...shared, docker, sshForwardingCheck(connection, runner.name)],
+        rest: docker.status === "ok" ? "all" : "no_docker",
+      };
+    },
+    after: () => [plainHttpCheck(runner.serverAddress)],
+  };
 }

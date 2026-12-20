@@ -88,12 +88,14 @@ beforeEach(() => {
       },
       relay: {
         image: "relay:test",
-        driveSocket: "/nonexistent/drive.sock",
         drivePort: 7070,
-        agentSocket: "/nonexistent/agent.sock",
         agentPort: () => 3001,
-        serverUid: 1000,
-        serverGid: 1000,
+        ends: () => ({
+          driveSocket: "/nonexistent/drive.sock",
+          agentSocket: "/nonexistent/agent.sock",
+          serverUid: 1000,
+          serverGid: 1000,
+        }),
       },
     }),
   };

@@ -3,36 +3,32 @@ import { sshChecks } from "../checks.ts";
 import type { RunnerConnection, RunnerIsolation, StopResult, WorkloadInfo } from "../types.ts";
 
 /**
- * Why an SSH runner can't be used until its isolation lands (S2: Docker, S3: Host): its unavailable reason, and what
- * its workload calls throw (CPO clarification 52). S3 removes it with this isolation.
+ * Why an SSH Host runner can't be used until its isolation lands (S3): its unavailable reason, and what its workload
+ * calls throw (CPO clarification 52's words). S3 removes it with this isolation.
  */
-export const SSH_WORKLOADS_NOT_YET = "Agents can't run on SSH runners yet.";
+export const SSH_HOST_WORKLOADS_NOT_YET = "Agents can't run on SSH runners yet.";
 
 /**
- * An SSH runner's isolation before S2 (Docker) and S3 (Host): its check is the shared SSH rows (the connection, then
- * the Linux machine), and nothing can run on it. Every call that would make or reach a workload throws; the cleanups
- * that sweep every runner (list, stop, remove) find nothing, since nothing was ever made here. The registry keeps such
- * a runner unavailable, so no field offers it.
+ * An SSH Host runner's isolation before S3: its check is the shared SSH rows (the connection, then the Linux machine),
+ * and nothing can run on it. Every call that would make or reach a workload throws; the cleanups that sweep every
+ * runner (list, stop, remove) find nothing, since nothing was ever made here. The registry keeps such a runner
+ * unavailable, so no field offers it.
  */
 export class SshPendingIsolation implements RunnerIsolation {
-  readonly capabilities: IsolationCapabilities;
+  readonly kind = "host" as const;
+  readonly capabilities: IsolationCapabilities = {
+    sandboxed: false,
+    image: false,
+    dockerInside: false,
+    browser: false,
+    clock: "host",
+    home: "owned",
+  };
 
-  constructor(
-    readonly kind: "docker" | "host",
-    private readonly connection: Pick<RunnerConnection, "state" | "run">,
-  ) {
-    this.capabilities = {
-      sandboxed: kind === "docker",
-      image: kind === "docker",
-      dockerInside: false,
-      browser: false,
-      clock: kind === "docker" ? "utc" : "host",
-      home: "owned",
-    };
-  }
+  constructor(private readonly connection: Pick<RunnerConnection, "state" | "run">) {}
 
   private notYet(): never {
-    throw new Error(SSH_WORKLOADS_NOT_YET);
+    throw new Error(SSH_HOST_WORKLOADS_NOT_YET);
   }
 
   paths(): never {
