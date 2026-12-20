@@ -204,6 +204,7 @@ export default function AddRunnerSheet({
               size="sm"
               inForm
               data-skip-validate
+              className="-ml-1.5 px-1.5"
               onClick={() => setNameOverride(name)}
             >
               {COPY.change}
