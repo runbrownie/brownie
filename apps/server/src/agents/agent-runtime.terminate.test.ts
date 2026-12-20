@@ -132,6 +132,36 @@ test("a failed container removal keeps the slot (stop_failed) and forwards nothi
   expect(h.forwarded).toEqual([]); // no errored fact
 });
 
+test("terminating an agent clears its workload runner once its home is removed", async () => {
+  const { c } = await dockerRuntime();
+  const runnerId = c.runner.id;
+  await h.t
+    .sql`insert into runners (id, name, connection, isolation, ssh_host, ssh_user) values (${runnerId}, ${`term-${runnerId.slice(0, 8)}`}, 'ssh', 'docker', 'term.lan', 'ubuntu')`;
+  await h.t.sql`update agents set workload_runner_id = ${runnerId} where id = ${h.agentId}`;
+  const recorded = async () =>
+    (
+      await h.t.sql<{ id: string | null }[]>`
+        select workload_runner_id as id from agents where id = ${h.agentId}`
+    )[0]?.id;
+  await idle();
+
+  // The runner can't be reached: the removal hasn't finished, so the agent still holds the runner.
+  c.removeError = new Error("connect ECONNREFUSED");
+  h.rt.markTerminated({ committed: true });
+  await h.rt.terminateStop("@or");
+  await h.rt.settled();
+  expect(await recorded()).toBe(runnerId);
+
+  // The sweep's retry removes it: the runner is no longer held.
+  c.removeError = undefined;
+  await h.t
+    .sql`update agents set kind = 'ephemeral', terminated_at = now() where id = ${h.agentId}`;
+  await h.rt.sweepStuck();
+  await h.rt.settled();
+  expect(c.ops.filter((o) => o === "remove")).toHaveLength(2);
+  expect(await recorded()).toBeNull();
+});
+
 test("with no process, terminateStop removes the container and releases the slot at once", async () => {
   const { c, slots } = await dockerRuntime();
   // Never started in this server and no runtime in the journal: unknown, so the container removal is tried too.

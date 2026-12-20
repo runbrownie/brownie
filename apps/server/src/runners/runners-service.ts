@@ -6,7 +6,7 @@ import {
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
-import { and, eq, isNull, ne, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { storedRunner } from "../agents/config-store.ts";
 import { HOST_RUNNERS_OFF } from "../config.ts";
 import { withTimeout } from "../with-timeout.ts";
@@ -278,7 +278,7 @@ export type RunnerAgentRow = RunnerAgent & { id: string };
 /** What names a runner (runners spec §14): agents, profiles and kits, each by its `runner:` read leniently. */
 export type RunnerNames = { agents: RunnerAgentRow[]; profiles: string[]; kits: string[] };
 
-export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
+export async function namedRunners(db: Pick<Db, "select">): Promise<Map<string, RunnerNames>> {
   const out = new Map<string, RunnerNames>();
   const of = (name: string) => {
     const n = out.get(name) ?? { agents: [], profiles: [], kits: [] };
@@ -340,11 +340,12 @@ export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
 }
 
 /**
- * What keeps a runner from being deleted: what names it, and every agent whose workload still lives on it
- * (`workload_runner_id`: a terminated agent's, or one whose move hasn't happened yet), which the row can't outlive.
+ * What keeps a runner from being deleted: what names it, and every agent that isn't terminated whose workload still
+ * lives on it (`workload_runner_id`: one whose move hasn't happened yet), which the row can't outlive. A terminated
+ * agent never holds a runner: its pending removal is `terminatedResidents`'.
  */
 export async function runnerUsers(
-  db: Db,
+  db: Pick<Db, "select">,
   runner: { id: string; name: string },
 ): Promise<RunnerNames> {
   const named = (await namedRunners(db)).get(runner.name) ?? { agents: [], profiles: [], kits: [] };
@@ -358,11 +359,25 @@ export async function runnerUsers(
     })
     .from(schema.agents)
     .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
-    .where(eq(schema.agents.workloadRunnerId, runner.id));
+    .where(and(eq(schema.agents.workloadRunnerId, runner.id), isNull(schema.agents.terminatedAt)));
   const agents = [...named.agents, ...resident.filter((a) => !seen.has(a.id))].sort((a, b) =>
     a.handle.localeCompare(b.handle),
   );
   return { ...named, agents };
+}
+
+/** The terminated agents still recorded on the runner: their workload's removal there hasn't finished. */
+export async function terminatedResidents(
+  db: Pick<Db, "select">,
+  runnerId: string,
+): Promise<{ ownerId: string; ownerRef: string }[]> {
+  return db
+    .select({ ownerId: schema.agents.id, ownerRef: schema.principals.ref })
+    .from(schema.agents)
+    .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
+    .where(
+      and(eq(schema.agents.workloadRunnerId, runnerId), isNotNull(schema.agents.terminatedAt)),
+    );
 }
 
 /** One page of the runner's agents, five at a time. */

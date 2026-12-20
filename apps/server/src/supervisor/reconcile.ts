@@ -41,7 +41,7 @@ export interface ReconcileDeps {
    */
   runners: Pick<RunnerRegistry, "all" | "byId">;
   /** The database `reconcileRunner` reads the agents' runners from, and this server's id (team settings). */
-  db: Pick<Db, "select">;
+  db: Pick<Db, "select" | "update">;
   serverId: () => Promise<string>;
   supervisor: Pick<Supervisor, "pause">;
   runtimes: Pick<AgentRuntimes, "load" | "recordedRunner">;
@@ -386,7 +386,7 @@ async function stopLeftoverWorkloads(
  */
 export function reconcileOnReady(d: {
   runners: Pick<RunnerRegistry, "all" | "status" | "onChange">;
-  db: Pick<Db, "select">;
+  db: Pick<Db, "select" | "update">;
   serverId: () => Promise<string>;
   store: Pick<ReconcileDeps["store"], "listAgents" | "setErrored">;
   /** Whether the agent has a live process on its workload. */

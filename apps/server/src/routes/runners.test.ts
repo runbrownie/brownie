@@ -314,23 +314,15 @@ test("another person's Chief of Staff on a runner shows only as its owner's labe
   expect(mine.json()).not.toHaveProperty("chiefsOfStaff");
 });
 
-test.each([
-  [
-    "a terminated agent's workload",
-    async (id: string) => {
-      await t.sql`update agents set kind = 'ephemeral', terminated_at = now() where id = ${id}`;
-    },
-  ],
-  // Its agent.yaml names another runner, but the move hasn't happened yet.
-  ["a not-yet-moved agent's workload", (id: string) => nameRunner(id, "this-machine-host")],
-])("deleting a runner %s still sits on is refused with the agent listed", async (_, setUp) => {
+test("deleting a runner a not-yet-moved agent's workload still sits on is refused with the agent listed", async () => {
   const { cookie } = await t.signUpUser();
   const name = `resident-${Math.random().toString(36).slice(2, 8)}`;
   await addSshRunner(name);
   const handle = `res-${name.slice(-6)}`;
   const agent = await t.seedAgent({ handle });
   await t.sql`update agents set workload_runner_id = (select id from runners where name = ${name}) where id = ${agent.id}`;
-  await setUp(agent.id);
+  // Its agent.yaml names another runner, but the move hasn't happened yet.
+  await nameRunner(agent.id, "this-machine-host");
 
   const res = await t.app.inject({
     method: "DELETE",
@@ -344,6 +336,91 @@ test.each([
     { ref: agent.ref, handle, displayName: expect.any(String) },
   ]);
   expect(await t.sql`select 1 from runners where name = ${name}`).toHaveLength(1);
+});
+
+/** An SSH runner `name` whose workload a terminated agent (its agent.yaml still naming it) is recorded on. */
+async function terminatedOn(name: string) {
+  await addSshRunner(name);
+  const handle = `term-${name.slice(-6)}`;
+  const agent = await t.seedAgent({ handle });
+  await nameRunner(agent.id, name);
+  await t.sql`update agents set kind = 'ephemeral', terminated_at = now(),
+    workload_runner_id = (select id from runners where name = ${name}) where id = ${agent.id}`;
+  return agent;
+}
+
+/** `name` as a live runner of this server in `state`, with the fake isolation that records its removals. */
+function liveRunner(name: string, state: "ready" | "unreachable") {
+  const runner = createFakeRunner({ isolation: "docker", name });
+  const { get, status } = t.app.runners;
+  vi.spyOn(t.app.runners, "get").mockImplementation((n) =>
+    n === name ? runner : get.call(t.app.runners, n),
+  );
+  vi.spyOn(t.app.runners, "status").mockImplementation((n) =>
+    n === name
+      ? state === "ready"
+        ? { state }
+        : { state, reason: "connect ECONNREFUSED" }
+      : status.call(t.app.runners, n),
+  );
+  return runner;
+}
+
+test("a terminated agent doesn't block deleting its runner and isn't listed in the 409", async () => {
+  const { cookie } = await t.signUpUser();
+  const name = `term-box-${Math.random().toString(36).slice(2, 8)}`;
+  await terminatedOn(name);
+  await t.sql`insert into config_documents (owner_kind, owner_id, name, content, hash) values
+    ('kit', ${`${name}-kit`}, 'kit.yaml', ${yamlOf(name)}, 'h')`;
+  const url = `/api/runners/${name}`;
+
+  const refused = await t.app.inject({ method: "DELETE", url, headers: { cookie } });
+  expect(refused.statusCode).toBe(409);
+  expect(refused.json().error).toMatchObject({ agents: [], profiles: [], kits: [`${name}-kit`] });
+
+  await t.sql`delete from config_documents where owner_kind = 'kit' and owner_id = ${`${name}-kit`}`;
+  const ok = await t.app.inject({ method: "DELETE", url, headers: { cookie } });
+  expect(ok.statusCode).toBe(204);
+  expect(await t.sql`select 1 from runners where name = ${name}`).toHaveLength(0);
+});
+
+test("deleting a runner with a terminated agent's removal pending removes it first when reachable, else clears the reference", async () => {
+  const { cookie } = await t.signUpUser();
+  const recorded = async (id: string) =>
+    (
+      await t.sql<
+        { id: string | null }[]
+      >`select workload_runner_id as id from agents where id = ${id}`
+    )[0]?.id;
+
+  // Reachable: the leftover workload is removed first, then the runner goes.
+  const reachable = `reach-${Math.random().toString(36).slice(2, 8)}`;
+  const a = await terminatedOn(reachable);
+  const runner = liveRunner(reachable, "ready");
+  const removed = await t.app.inject({
+    method: "DELETE",
+    url: `/api/runners/${reachable}`,
+    headers: { cookie },
+  });
+  expect(removed.statusCode).toBe(204);
+  expect(runner.isolation.removeCalls.map((c) => c.ownerId)).toEqual([a.id]);
+  expect(await recorded(a.id)).toBeNull();
+  expect(await t.sql`select 1 from runners where name = ${reachable}`).toHaveLength(0);
+  vi.restoreAllMocks();
+
+  // Unreachable: nothing is removed; the reference is cleared and the leftovers stay on that machine.
+  const away = `away-${Math.random().toString(36).slice(2, 8)}`;
+  const b = await terminatedOn(away);
+  const gone = liveRunner(away, "unreachable");
+  const cleared = await t.app.inject({
+    method: "DELETE",
+    url: `/api/runners/${away}`,
+    headers: { cookie },
+  });
+  expect(cleared.statusCode).toBe(204);
+  expect(gone.isolation.removeCalls).toEqual([]);
+  expect(await recorded(b.id)).toBeNull();
+  expect(await t.sql`select 1 from runners where name = ${away}`).toHaveLength(0);
 });
 
 test("deleting the team's default runner puts new agents back on This machine (Docker)", async () => {

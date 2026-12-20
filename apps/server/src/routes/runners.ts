@@ -20,6 +20,7 @@ import {
   type RunnerAgentRow,
   RunnerChecks,
   runnerUsers,
+  terminatedResidents,
 } from "../runners/runners-service.ts";
 import { runnerView } from "../runners/view.ts";
 
@@ -35,8 +36,9 @@ const nameParams = z.object({ name: z.string() });
  * runner a new agent gets when nothing names one.
  * `GET /api/runners/:name`: the same runner with its checks, agents (five a page, `?agentsOffset=`), profiles, kits
  * and connection details. `POST /api/runners/:name/check` runs its checks in the background (202).
- * `DELETE /api/runners/:name`: 204; 409 `{ agents, profiles, kits }` while anything names it or an agent's workload
- * still lives on it. A deleted runner that was the team's default is no longer it (new agents get This machine (Docker)).
+ * `DELETE /api/runners/:name`: 204; 409 `{ agents, profiles, kits }` while anything names it or the workload of an
+ * agent that isn't terminated still lives on it (a terminated agent's pending removal runs first, or is given up). A
+ * deleted runner that was the team's default is no longer it (new agents get This machine (Docker)).
  * An agent the viewer can't see (another person's Chief of Staff) is never listed: its owner's label is, in
  * `chiefsOfStaff` (vis §8).
  */
@@ -156,8 +158,40 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
         "this_machine_runner",
         "This machine's runners are built in, so they can't be deleted.",
       );
-    const users = await runnerUsers(app.db, row);
-    if (users.agents.length || users.profiles.length || users.kits.length) {
+    // Checked and deleted in one transaction with the row locked: a workload's first `ensure` records this runner on
+    // its agent (a foreign key to the row), so none can land between the check and the delete.
+    const users = await app.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({ id: schema.runners.id })
+        .from(schema.runners)
+        .where(eq(schema.runners.id, row.id))
+        .for("update");
+      if (!locked) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
+      const users = await runnerUsers(tx, row);
+      if (users.agents.length || users.profiles.length || users.kits.length) return users;
+      // A terminated agent never holds a runner: its pending removal runs first when the runner can be reached;
+      // otherwise (or when it fails) the leftovers stay on that machine. Its drive folder isn't the runner's.
+      const pending = await terminatedResidents(tx, row.id);
+      const live = app.runners.get(name);
+      if (pending.length && live && app.runners.status(name).state === "ready")
+        for (const owner of pending)
+          await live.isolation
+            .remove(owner, { force: true })
+            .catch((err: unknown) =>
+              app.log.warn(
+                { err, agent: owner.ownerId, runner: name },
+                "removing a terminated agent's leftover workload failed; it stays on that machine",
+              ),
+            );
+      if (pending.length)
+        await tx
+          .update(schema.agents)
+          .set({ workloadRunnerId: null })
+          .where(eq(schema.agents.workloadRunnerId, row.id));
+      await tx.delete(schema.runners).where(eq(schema.runners.id, row.id));
+      return null;
+    });
+    if (users) {
       const { agents, chiefsOfStaff } = await shownTo(req.viewer, users.agents);
       throw new ApiError(
         409,
@@ -171,7 +205,6 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
         },
       );
     }
-    await app.db.delete(schema.runners).where(eq(schema.runners.id, row.id));
     checks.forget(name);
     await app.runners.reload();
     // New agents start on This machine (Docker) again, as when the team never picked one.

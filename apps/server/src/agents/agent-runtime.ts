@@ -2940,6 +2940,11 @@ export class AgentRuntime {
     this.journalWork = { tasks: [], crons: [] };
     await this.d.store.setRuntimeJournal(this.agent.id, null);
     this.journalJson = "null";
+    // Its home is gone from these runners: a terminated agent holds none of them (runners spec §8.1).
+    await this.d.store.clearWorkloadRunner(
+      this.agent.id,
+      runners.map((r) => r.id),
+    );
     // An earlier failed stop is resolved now: nothing of the agent is left. `stop_failed` would keep it a stuck
     // candidate (§8 step 5) and its workspace undeletable forever.
     if (this.stopFailed()) {
