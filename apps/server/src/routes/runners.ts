@@ -42,6 +42,9 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
     // Asked again, so a Docker Engine started after boot is found.
     await Promise.all(all.map((r) => app.runners.recheck(r.name)));
     const counts = await agentsPerRunner(app.db);
+    const rows = new Map(
+      (await app.db.select().from(schema.runners)).map((row) => [row.name, row] as const),
+    );
     const teamDefault = app.teamSettings.get().defaultRunner;
     const rank = (name: string) => {
       const i = THIS_MACHINE.indexOf(name);
@@ -50,12 +53,20 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
     return {
       runners: all
         .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name))
-        .map((r) => ({
-          ...runnerView(app.runners, r.name),
-          agents: counts.get(r.name) ?? 0,
-          warnings: checks.warnings(r.name),
-          lastCheckedAt: checks.get(r.name).lastCheckedAt?.toISOString() ?? null,
-        })),
+        .map((r) => {
+          const row = rows.get(r.name);
+          return {
+            ...runnerView(app.runners, r.name),
+            kind: row?.connection ?? "this_machine",
+            isolation: row?.isolation ?? "docker",
+            ...(row?.sshHost ? { host: row.sshHost } : {}),
+            ...(row?.sshUser ? { user: row.sshUser } : {}),
+            ...(row?.sshPort ? { port: row.sshPort } : {}),
+            agents: counts.get(r.name) ?? 0,
+            warnings: checks.warnings(r.name),
+            lastCheckedAt: checks.get(r.name).lastCheckedAt?.toISOString() ?? null,
+          };
+        }),
       defaultRunner: resolveRunnerAtCreate({
         kits: [],
         ...(teamDefault ? { teamDefault } : {}),

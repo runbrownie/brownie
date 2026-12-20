@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
+import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
@@ -62,6 +63,44 @@ async function addSshRunner(name: string) {
 }
 const yamlOf = (runner: string) =>
   `display_name: X\ndescription: x\nharness: claude\nrunner: ${runner}\n`;
+
+test("the runner list says how each runner is reached", async () => {
+  const { cookie } = await t.signUpUser({ handle: "lister" });
+  await addSshRunner("list-box");
+  // An SSH runner has no live runner on this server yet (Stack 2): the registry lists a fake one for its row.
+  const ssh = createFakeRunner({ isolation: "docker", name: "list-box" });
+  const { all, get, status } = t.app.runners;
+  const spies = [
+    vi.spyOn(t.app.runners, "all").mockImplementation(() => [...all.call(t.app.runners), ssh]),
+    vi
+      .spyOn(t.app.runners, "get")
+      .mockImplementation((n) => (n === "list-box" ? ssh : get.call(t.app.runners, n))),
+    vi
+      .spyOn(t.app.runners, "status")
+      .mockImplementation((n) =>
+        n === "list-box" ? { state: "ready" } : status.call(t.app.runners, n),
+      ),
+  ];
+  const res = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
+  const rows = res.json().runners as {
+    name: string;
+    kind: string;
+    isolation: string;
+    host?: string;
+    user?: string;
+  }[];
+  const pick = (n: string) => rows.find((r) => r.name === n);
+  expect(pick("this-machine-host")).toMatchObject({ kind: "this_machine", isolation: "host" });
+  expect(pick("this-machine-docker")).toMatchObject({ kind: "this_machine", isolation: "docker" });
+  expect(pick("list-box")).toMatchObject({
+    kind: "ssh",
+    isolation: "docker",
+    host: "list-box.lan",
+    user: "ubuntu",
+  });
+  await t.sql`delete from runners where name = 'list-box'`;
+  for (const spy of spies) spy.mockRestore();
+});
 
 test("deleting a runner named by an agent, a profile or a kit is refused with each listed", async () => {
   const { cookie } = await t.signUpUser({ handle: "deleter" });

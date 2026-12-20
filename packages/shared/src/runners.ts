@@ -52,12 +52,22 @@ export const runnerSummarySchema = runnerViewSchema.extend({
 });
 export type RunnerSummary = z.infer<typeof runnerSummarySchema>;
 
+/** A row of the list: the summary and how the runner is reached, for the row's second line ("SSH · Docker · ubuntu@gpu-box.lan"). */
+export const runnerListItemSchema = runnerSummarySchema.extend({
+  kind: z.enum(["this_machine", "ssh"]),
+  isolation: z.enum(["host", "docker"]),
+  host: z.string().optional(),
+  user: z.string().optional(),
+  port: z.number().int().optional(),
+});
+export type RunnerListItem = z.infer<typeof runnerListItemSchema>;
+
 /**
  * `GET /api/runners`: this machine's two rows first, then the rest by name. `defaultRunner` is the runner a new agent
  * gets when nothing else names one: the team's default, else This machine (Docker).
  */
 export const runnerListSchema = z.object({
-  runners: z.array(runnerSummarySchema),
+  runners: z.array(runnerListItemSchema),
   defaultRunner: z.string(),
 });
 export type RunnerList = z.infer<typeof runnerListSchema>;
