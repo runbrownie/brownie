@@ -23,8 +23,10 @@ IPv4:
 sudo /usr/sbin/iptables -I DOCKER-USER 1 -i brn+ -d 10.213.0.0/16 -j RETURN
 # 2. Private ranges, link-local and shared address space are dropped.
 sudo /usr/sbin/iptables -I DOCKER-USER 2 -i brn+ -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10 -j DROP
-# The host itself is dropped.
-sudo /usr/sbin/iptables -I INPUT 1 -i brn+ -j DROP
+# Replies to connections the server itself opens (to an agent's browser) pass.
+sudo /usr/sbin/iptables -I INPUT 1 -i brn+ -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# Anything else from an agent network to the host itself is dropped.
+sudo /usr/sbin/iptables -I INPUT 2 -i brn+ -j DROP
 ```
 
 IPv6:

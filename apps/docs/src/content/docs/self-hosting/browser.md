@@ -110,10 +110,10 @@ The browser container needs Docker on the agent's runner (this machine's Docker,
 ## Limits
 
 1. **The agent drives a signed-in browser, so it can read what the browser holds, including cookies** (through CDP: `Network.getAllCookies`, agent-browser's `cookies`). Hiding the profile folder only stops copying the files.
-2. **Host agents run as the same OS user** and are usually in the `docker` group. They can reach the browser's published port and token file, read the profile folder, or `docker exec` into the browser container, so the takeover cut can't be enforced against them. A Docker agent can't do any of that.
+2. **Host agents run as the same OS user** and are usually in the `docker` group. They can reach the browser's published port and token file, read the profile folder, or `docker exec` into the browser container, so the takeover cut can't be enforced against them. A plain Docker agent can't do any of that. A Docker agent with Docker inside is root in its own sandbox and shares a network with its browser, so it can read what crosses that network, including the forwarder's token. Treat its takeover cut like a Host agent's.
 3. **Anything an agent prepared before a takeover** is not stopped by the cut. For example, a page script it injected, or a local process it detached on a local runtime.
 4. **The browser is detectable as automated by sites that look for agent-browser's `Runtime.enable` trace.** Cloudflare's managed checkbox fails with agent-browser's own click, so the agent asks for a handoff and a person clicks it. CreepJS rates the container 44% "like-headless" because there's no GPU.
-5. **The browser reaches your LAN** like any desktop browser on this computer.
+5. **The browser reaches your LAN** like any desktop browser on this computer. A Docker agent's browser is covered by the [hardening](/self-hosting/hardening/) egress rules once you add them; a Host agent's isn't.
 6. **A proxy carries browser traffic only.** The agent's own traffic isn't proxied. The proxy password is a team secret, and like every secret an agent allowed to edit its own secrets mapping could map it ([#299](https://github.com/usebrownie/brownie/issues/299)).
 7. **Memory:** about 580 MB per awake browser. There's no cap.
 
