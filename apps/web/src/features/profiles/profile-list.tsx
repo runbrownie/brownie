@@ -1,8 +1,9 @@
 import { HARNESSES, isReservedProfileName, type profileSummarySchema } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert, MoreHorizontal, TriangleAlert } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { z } from "zod";
+import { useExport } from "@/components/export-import";
 import {
   AdaptiveMenu,
   AdaptiveMenuContent,
@@ -10,9 +11,12 @@ import {
   AdaptiveMenuTrigger,
 } from "@/components/ui/adaptive-menu";
 import { Button } from "@/components/ui/button";
+import { notify } from "@/components/ui/toaster";
 import { FullAccessBadge, useFullAccess } from "@/features/agents/sandbox-risk";
 import { preloadSheet, sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
+import { exportProfile, useDeleteProfile } from "./api";
+import { DeleteProfileDialog } from "./delete-profile-dialog";
 import { ProfileName } from "./profile-name";
 import { SpawnableByPeek } from "./spawnable-by-peek";
 
@@ -112,12 +116,17 @@ function ProfileRow({ profile: p }: { profile: Summary }) {
   );
 }
 
-/** The row's ⋯ (above the row's link): one agent from this profile. A profile with errors has none (it can't be picked). */
+/** The row's ⋯ (above the row's link): one agent from this profile, Export and Delete, as on the profile's page. A
+ *  profile with errors has none (it can't be picked). A profile an agent may spawn is refused by the server, and the
+ *  dialog then names the agents. */
 function ProfileMenu({ profile: p }: { profile: Summary }) {
   const intent = sheetIntent("new-agent", { kind: "new-agent", profile: p.name });
   const trigger = useRef<HTMLButtonElement>(null);
   // The sheet opens once the menu has gone and focus is back on ⋯, so the sheet returns it there when it closes.
-  const handoff = useRef(false);
+  const handoff = useRef<"agent" | "delete" | null>(null);
+  const exporting = useExport("profile", p.name, exportProfile);
+  const del = useDeleteProfile();
+  const [deleteOpen, setDeleteOpen] = useState(false);
   return (
     <div className="absolute top-1 right-1 z-10">
       <AdaptiveMenu title={p.displayName}>
@@ -135,24 +144,46 @@ function ProfileMenu({ profile: p }: { profile: Summary }) {
         <AdaptiveMenuContent
           align="end"
           onCloseAutoFocus={(e) => {
-            if (!handoff.current) return;
-            handoff.current = false;
+            const next = handoff.current;
+            if (!next) return;
+            handoff.current = null;
             e.preventDefault();
             trigger.current?.focus();
-            openSheet({ kind: "new-agent", profile: p.name });
+            if (next === "delete") setDeleteOpen(true);
+            else openSheet({ kind: "new-agent", profile: p.name });
           }}
         >
           <AdaptiveMenuItem
             opensOverlay
             {...intent}
             onSelect={() => {
-              handoff.current = true;
+              handoff.current = "agent";
             }}
           >
             Create agent from this profile
           </AdaptiveMenuItem>
+          <AdaptiveMenuItem onSelect={() => void exporting.run()}>Export</AdaptiveMenuItem>
+          <AdaptiveMenuItem
+            variant="destructive"
+            opensOverlay
+            onSelect={() => {
+              handoff.current = "delete";
+            }}
+          >
+            Delete
+          </AdaptiveMenuItem>
         </AdaptiveMenuContent>
       </AdaptiveMenu>
+      <DeleteProfileDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        name={p.name}
+        blockers={[]}
+        onDelete={async () => {
+          await del.mutateAsync(p.name);
+          notify({ text: `Deleted ${p.name}.` });
+        }}
+      />
     </div>
   );
 }
