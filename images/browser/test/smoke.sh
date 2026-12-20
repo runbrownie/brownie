@@ -27,6 +27,8 @@ fail() {
 
 # What the factory's exec runs after the start (apps/server/src/browser/forwarder-secrets.ts): the token on stdin, the
 # key and certificate made in the tmpfs, the certificate printed.
+# Single-quoted on purpose: its $ expressions expand in the container, not here.
+# shellcheck disable=SC2016
 provision='set -eu
 umask 077
 cd /run/browser
