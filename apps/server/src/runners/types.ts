@@ -220,10 +220,11 @@ export interface RunnerIsolation {
   /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
    * §12). `harnessPid` is the local process's pid (undefined for a process on another machine); `ref` the spec's ref,
-   * which names an SSH process's pid file. Absent where stopping the workload ends every process in it (Docker), and
-   * where the processes aren't Brownie's to track (a test's fake driver).
+   * which names an SSH process's pid file. Undefined when there is no tree to take (a local process with no pid).
+   * Absent where stopping the workload ends every process in it (Docker), and where the processes aren't Brownie's to
+   * track (a test's fake driver).
    */
-  snapshot?(harnessPid: number | undefined, ref: string): Promise<ProcessTree>;
+  snapshot?(harnessPid: number | undefined, ref: string): Promise<ProcessTree | undefined>;
   /**
    * This server's workloads as the runner has them (boot and reconnect reconcile, the terminate sweep), a workload a
    * removal left part of included. Throws unless the listing is complete.

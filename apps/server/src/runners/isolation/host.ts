@@ -94,7 +94,7 @@ export class HostIsolation implements RunnerIsolation {
   private readonly starting = new Map<string, Promise<void>>();
   /** The mounts being ended, by owner: a start for the owner waits for its last mount to be gone. */
   private readonly ending = new Map<string, Promise<void>>();
-  readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  readonly snapshot?: (harnessPid: number | undefined) => Promise<ProcessTree | undefined>;
 
   constructor(
     private readonly d: {
@@ -166,7 +166,9 @@ export class HostIsolation implements RunnerIsolation {
     };
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
     this.journal = journal;
-    if (d.trackProcesses ?? true) this.snapshot = (pid) => journal.snapshot(pid);
+    // A process with no pid (it never started) has no tree to take.
+    if (d.trackProcesses ?? true)
+      this.snapshot = async (pid) => (pid === undefined ? undefined : journal.snapshot(pid));
   }
 
   /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */

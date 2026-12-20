@@ -6173,6 +6173,7 @@ export class AgentRuntime {
     if (!isolation?.snapshot || proc !== this.proc) return;
     try {
       const snap = await isolation.snapshot(proc.pid, this.agent.ref);
+      if (!snap) return;
       this.journalProc = mergeSnapshot(this.journalProc, snap);
       await this.persistJournal();
     } catch (err) {
