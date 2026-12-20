@@ -73,21 +73,47 @@ export const REMOVE_BOUND_MS = 30_000;
 /** The workload's volumes, by name. */
 export const volumesOf = (names: WorkloadNames) => [names.home, names.downloads, names.docker];
 
+/** A browser container of the workload (Brownie's, by its label), running or stopped, is force-removed, bounded. */
+async function removeBrowserContainers(docker: DockerClient, volume: string): Promise<void> {
+  for (const c of await docker.listByVolume(volume))
+    if (LABEL_BROWSER_OF in c.labels)
+      await withTimeout(
+        docker.remove(c.id, { force: true }),
+        REMOVE_BOUND_MS,
+        `Removing the browser container ${c.id} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+      );
+}
+
 /**
- * Deletes the workload's volumes, a missing one included (terminate and move, spec §8.1). A browser container of the
- * owner or of a session (Brownie's, by its label), running or stopped, holds the home and downloads volumes: it is
- * force-removed first, or the daemon refuses the volume as in use. Any other container holding one is left, and the
- * removal fails.
+ * The browsers of a workload's owner and its sessions on this daemon (runners spec §11), at terminate and move: each
+ * of this server's profile volumes of the owner (labelled `browser-of`), and the browser containers on them,
+ * force-removed, running or stopped, so the workload's network is free to go. Returns the profile volumes, which
+ * `removeVolumes` deletes with the home.
  */
-export async function removeVolumes(docker: DockerClient, names: WorkloadNames): Promise<void> {
-  for (const v of volumesOf(names)) {
-    for (const c of await docker.listByVolume(v))
-      if (LABEL_BROWSER_OF in c.labels)
-        await withTimeout(
-          docker.remove(c.id, { force: true }),
-          REMOVE_BOUND_MS,
-          `Removing the browser container ${c.id} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
-        );
+export async function removeBrowsers(
+  docker: DockerClient,
+  i: { serverId: string; ownerId: string },
+): Promise<string[]> {
+  const profiles = (await docker.listVolumesByLabel(`${LABEL_WORKLOAD_OF}=${i.ownerId}`))
+    .filter((v) => LABEL_BROWSER_OF in v.labels && v.labels[LABEL_SERVER] === i.serverId)
+    .map((v) => v.name);
+  for (const p of profiles) await removeBrowserContainers(docker, p);
+  return profiles;
+}
+
+/**
+ * Deletes the workload's volumes and `extra` (its browser profiles), a missing one included (terminate and move, spec
+ * §8.1). A browser container of the owner or of a session (Brownie's, by its label), running or stopped, holds the home
+ * and downloads volumes: it is force-removed first, or the daemon refuses the volume as in use. Any other container
+ * holding one is left, and the removal fails.
+ */
+export async function removeVolumes(
+  docker: DockerClient,
+  names: WorkloadNames,
+  extra: string[] = [],
+): Promise<void> {
+  for (const v of [...volumesOf(names), ...extra]) {
+    await removeBrowserContainers(docker, v);
     await docker.volumeRemove(v);
   }
 }

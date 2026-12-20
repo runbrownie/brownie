@@ -596,7 +596,7 @@ test("the relay joins the workload's network before the agent's container, and l
 });
 
 const browserOf = (agentId: string, ref: string) => ({
-  name: `brownie-browser-${ref}`,
+  name: `brownie-abc123-browser-${ref}`,
   running: false,
   labels: { "io.brownie.browser-of": agentId },
   opts: {
@@ -614,17 +614,20 @@ test("remove takes away a stopped browser container holding the workload's volum
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   await iso.ensure(SPEC, new AbortController().signal);
   // The owner's and a session's browsers ran on the home and downloads volumes, and stopped.
-  docker.containers.set("brownie-browser-p3dh8vcn", {
+  docker.containers.set("brownie-abc123-browser-p3dh8vcn", {
     id: "c-browser",
     ...browserOf(OWNER.ownerId, OWNER.ownerRef),
   });
-  docker.containers.set("brownie-browser-s1", { id: "c-browser-s", ...browserOf(SESSION, "s1") });
+  docker.containers.set("brownie-abc123-browser-s1", {
+    id: "c-browser-s",
+    ...browserOf(SESSION, "s1"),
+  });
 
   expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
 
   expect(docker.volumes.size).toBe(0);
-  expect(docker.containers.has("brownie-browser-p3dh8vcn")).toBe(false);
-  expect(docker.containers.has("brownie-browser-s1")).toBe(false);
+  expect(docker.containers.has("brownie-abc123-browser-p3dh8vcn")).toBe(false);
+  expect(docker.containers.has("brownie-abc123-browser-s1")).toBe(false);
 });
 
 test("remove leaves a container Brownie didn't make that holds the volume, and fails", async () => {
@@ -942,6 +945,51 @@ test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and t
       new Set([`127.0.0.1:${published}`]),
     );
     await m.remove(OWNER.ownerId, "ended");
+  } finally {
+    await f.close();
+  }
+});
+
+test("moving an agent removes its browser and profile volume on the old runner", async () => {
+  const f = await forwarder();
+  try {
+    const connection = new FakeConnection({
+      docker,
+      connectTcp: async () => loopback(f.cdp.port),
+    });
+    const { iso } = driveIsolation({ platform: "linux", connection });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    // The owner's browser runs on its network; a session's stopped one left its profile on this runner.
+    expect(await iso.browser.ensure(OWNER, new AbortController().signal)).toEqual({
+      network: names.network,
+      publish: false,
+    });
+    const m = browserOn(iso, f.runRoot);
+    await m.ensureAwake(OWNER.ownerId, "agent");
+    const sessionProfile = workloadNames({ sid6: "abc123", ref: "s1" }).browser;
+    docker.volumes.set(sessionProfile, {
+      "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": SESSION,
+    });
+    // Another server's profile of the same owner id stays.
+    docker.volumes.set("brownie-def456-browser-p3dh8vcn", {
+      "io.brownie.server": "def45600-0000-4000-8000-000000000002",
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": OWNER.ownerId,
+    });
+    expect(docker.containers.get(names.browser)?.running).toBe(true);
+
+    expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
+
+    expect(docker.containers.has(names.browser)).toBe(false);
+    expect(docker.volumes.has(names.browser)).toBe(false);
+    expect(docker.volumes.has(sessionProfile)).toBe(false);
+    expect(docker.volumes.has(names.home)).toBe(false);
+    expect([...docker.volumes.keys()]).toEqual(["brownie-def456-browser-p3dh8vcn"]);
+    // The browser left the network first, so the network went with its /28.
+    expect(docker.networks.has(names.network)).toBe(false);
   } finally {
     await f.close();
   }

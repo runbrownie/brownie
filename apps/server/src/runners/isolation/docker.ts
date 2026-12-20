@@ -69,6 +69,7 @@ import {
   ensureVolumes,
   listPieceOwners,
   REMOVE_BOUND_MS,
+  removeBrowsers,
   removeVolumes,
   volumesOf,
 } from "./docker/volumes.ts";
@@ -432,9 +433,10 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * Everything of the workload beside its container (spec §8.1, §7.5, §9.4): the sidecar (stopped gracefully first,
-   * then removed, bounded), the share folder through the cleanup helper, the workload's network (its /28 freed), then
-   * the volumes (with any browser container that holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
+   * Everything of the workload beside its container (spec §8.1, §7.5, §9.4, §11): the sidecar (stopped gracefully first,
+   * then removed, bounded), the share folder through the cleanup helper, the browsers of the owner and its sessions
+   * (their containers, so the network is left free), the workload's network (its /28 freed), then the volumes, the
+   * browser profiles included (with any browser container that holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
    * sidecar and no volume, nothing of the workload was ever here: no helper runs (nor its image is pulled).
    */
   private async removeRest(owner: WorkloadRef): Promise<void> {
@@ -469,8 +471,10 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
+    const { serverId } = await this.d.containers.identity();
+    const profiles = await removeBrowsers(docker, { serverId, ownerId: owner.ownerId });
     await this.removeNetwork(owner, names);
-    await removeVolumes(docker, names);
+    await removeVolumes(docker, names, profiles);
   }
 
   /**

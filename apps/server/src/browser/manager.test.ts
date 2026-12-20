@@ -458,6 +458,76 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
     expect(ep).toMatchObject({ host: "127.0.0.1", port: c?.ports?.["9410/tcp"] });
   });
 
+  /** Another runner's Docker, with the browser image, whose started browsers are the fake forwarder. */
+  const runnerDocker = () => {
+    const d = new FakeDockerClient();
+    d.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
+    d.portFor = docker.portFor;
+    // Chromium is the container's main process: Browser.close makes it exit, on this Docker.
+    cdp.onBrowserClose(() => {
+      const c = d.containers.get(NAME);
+      if (c?.running) d.exit(c.id);
+    });
+    return d;
+  };
+  const homeVolumes = {
+    kind: "volumes" as const,
+    home: "tl-test-home-r",
+    downloads: "tl-test-dl-r",
+  };
+
+  test("an agent's browser and its volumes are created on its runner's Docker, not the server's", async () => {
+    const theirs = runnerDocker();
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: { ...folderStorage(workdir, profileOf(REF)), files: homeVolumes },
+              browser: { enabled: true },
+              runner: thisMachineBrowser(theirs),
+            }
+          : undefined,
+    });
+
+    await m.ensureAwake(AGENT, "agent");
+
+    expect(theirs.containers.get(NAME)?.running).toBe(true);
+    expect([...theirs.volumes.keys()].sort()).toEqual(
+      [profileOf(REF), homeVolumes.home, homeVolumes.downloads].sort(),
+    );
+    // The server's own Docker is never asked.
+    expect(docker.calls).toEqual([]);
+    await m.sleep(AGENT, "hibernated");
+    expect(theirs.containers.get(NAME)?.running).toBe(false);
+    expect(docker.calls).toEqual([]);
+  });
+
+  test("a terminated agent's profile volume is deleted on its runner", async () => {
+    const theirs = runnerDocker();
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir, profileOf(REF)),
+              browser: { enabled: true },
+              runner: thisMachineBrowser(theirs),
+            }
+          : undefined,
+    });
+    await m.ensureAwake(AGENT, "agent");
+    await m.remove(AGENT, "ended");
+    // A volume of the same agent on another daemon (the server's) isn't this runner's to delete.
+    docker.volumes.set(profileOf(REF), { [LABEL_BROWSER_OF]: AGENT });
+
+    await m.deleteProfile(AGENT);
+
+    expect(theirs.volumes.has(profileOf(REF))).toBe(false);
+    expect(theirs.containers.size).toBe(0);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
+  });
+
   test("a runner whose Isolation has no browser reports unsupported and never touches Docker", async () => {
     const m = manager({
       agentOf: async () => ({

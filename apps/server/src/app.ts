@@ -1452,6 +1452,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("agentListener", agentListener);
   // Boot reconciliation (spec §5.7): after the migrations, before the server listens. Leftovers of the previous run
   // are reaped and stopped through each runner's isolation.
+  // Runners spec §11: the browsers on each runner's own Docker, at boot and when a runner turns ready again.
+  const browserAgents = {
+    stateOf: async (id: string) => {
+      const a = await store.agentByIdSystem(id);
+      if (!a) return "unknown" as const;
+      return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
+    },
+    browserOn,
+    requestOpen: async (id: string) => (await handoffs.open(id)) !== undefined,
+  };
   try {
     await reconcile({
       store,
@@ -1461,21 +1471,14 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       supervisor: runtimes.supervisor,
       runtimes,
       handoffs,
-      browsers: () =>
-        reconcileBrowsers({
-          docker,
+      browsers: async () => {
+        await reconcileBrowsers({
+          runners: runners.all(),
           manager: browsers,
-          agents: {
-            stateOf: async (id) => {
-              const a = await store.agentByIdSystem(id);
-              if (!a) return "unknown";
-              return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
-            },
-            browserOn,
-            requestOpen: async (id) => (await handoffs.open(id)) !== undefined,
-          },
+          agents: browserAgents,
           log: app.log,
-        }),
+        });
+      },
       forward: (f) => router.forward(f),
       log: app.log,
     });
@@ -1490,6 +1493,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         if (hosts.live(id).size > 0) return true;
         const status = runtimes.byId(id)?.statusFrame().status;
         return status !== undefined && status !== "hibernated" && status !== "errored";
+      },
+      // Its browsers too: a runner skipped while unreachable is never taken for empty (spec §11).
+      browsers: async (runner) => {
+        await reconcileBrowsers({
+          runners: [runner],
+          manager: browsers,
+          agents: browserAgents,
+          log: app.log,
+          when: "ready",
+        });
       },
       log: app.log,
     });

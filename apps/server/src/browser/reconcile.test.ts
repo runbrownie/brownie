@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { RunnerBrowser } from "../runners/types.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { type BrowserHolds, BrowserManager } from "./manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
@@ -28,6 +29,8 @@ let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let agents: Map<string, Agent>;
+/** An agent's runner's browser, when it isn't this machine's. */
+let runnerOf: Map<string, RunnerBrowser>;
 let held: { awake: Set<string>; taken: Set<string>; request: Set<string> };
 let log: FastifyBaseLogger;
 let logged: { level: string; args: unknown[] }[];
@@ -52,7 +55,7 @@ function manager() {
             ref: a.ref,
             storage: folderStorage(workdir, profileOf(a.ref)),
             browser: { enabled: a.browserOn },
-            runner: thisMachineBrowser(docker),
+            runner: runnerOf.get(id) ?? thisMachineBrowser(docker),
           }
         : undefined;
     },
@@ -60,6 +63,9 @@ function manager() {
     log,
   });
 }
+
+/** This machine's runner, its browser on the test's Docker. */
+const here = () => [{ name: "This machine", isolation: { browser: thisMachineBrowser(docker) } }];
 
 const agentsPort = {
   stateOf: async (id: string) => agents.get(id)?.state ?? "unknown",
@@ -122,6 +128,7 @@ beforeEach(async () => {
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
   agents = new Map();
+  runnerOf = new Map();
   held = { awake: new Set(), taken: new Set(), request: new Set() };
   logged = [];
   const rec =
@@ -158,7 +165,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     async (_n, o, profileKept) => {
       const a = await seed("a1", { running: true, ...o, requestOpen: true });
 
-      await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+      await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
       expect(closed(a)).toBe(true);
       expect(opsOn("stop", a)).toBe(0); // it exited by itself on Browser.close
@@ -171,7 +178,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     const gone = await seed("a1", { running: false, state: "terminated" });
     const kept = await seed("a2", { running: false });
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect([...docker.volumes.keys()]).toEqual([profileOf(kept.ref)]);
     expect(docker.volumes.has(profileOf(gone.ref))).toBe(false);
@@ -183,7 +190,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     const other = await seed("other", { running: false, state: "unknown" });
     for (const a of [gone, archived, other]) docker.containers.delete(profileOf(a.ref));
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect([...docker.volumes.keys()].sort()).toEqual(
       [profileOf(archived.ref), profileOf(other.ref)].sort(),
@@ -198,7 +205,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     async (_n, running) => {
       const a = await seed("a1", { running, state: "unknown" });
 
-      await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort, log });
+      await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort, log });
 
       expect(closed(a)).toBe(false);
       expect(containerOf(a)?.running).toBe(running);
@@ -210,7 +217,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   test("an ended agent's stopped browser is removed without a close", async () => {
     const a = await seed("a1", { running: false, state: "archived" });
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect(closed(a)).toBe(false);
     expect(containerOf(a)).toBeUndefined();
@@ -219,7 +226,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   test("an agent with an open handoff request: its running browser is left running", async () => {
     const a = await seed("a1", { running: true, requestOpen: true });
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect(closed(a)).toBe(false);
     expect(containerOf(a)?.running).toBe(true);
@@ -230,7 +237,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   test("otherwise the running browser is closed gracefully and stopped, never removed", async () => {
     const a = await seed("a1", { running: true });
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect(closed(a)).toBe(true);
     expect(containerOf(a)?.running).toBe(false);
@@ -240,7 +247,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   test("a live agent's stopped browser is left alone", async () => {
     const a = await seed("a1", { running: false });
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect(containerOf(a)?.running).toBe(false);
     expect(opsOn("remove", a)).toBe(0);
@@ -260,7 +267,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       },
     };
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: port, log });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: port, log });
 
     expect(containerOf(gone)).toBeUndefined();
     expect(containerOf(kept)?.running).toBe(true);
@@ -274,7 +281,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     const c = containerOf(a);
     if (c) c.labels[LABEL_BROWSER_OF] = "";
 
-    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
 
     expect(closed(a)).toBe(false);
     expect(containerOf(a)?.running).toBe(true);
@@ -285,9 +292,72 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       throw new Error("connect ENOENT /var/run/docker.sock");
     };
     await expect(
-      reconcileBrowsers({ docker, manager: manager(), agents: agentsPort, log }),
-    ).resolves.toBeUndefined();
+      reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort, log }),
+    ).resolves.toEqual({ skipped: ["This machine"] });
     expect(logged.some((l) => l.level === "warn" || l.level === "info")).toBe(true);
+  });
+
+  test("reconcile skips an unreachable runner and removes nothing of it", async () => {
+    const near = await seed("near", { running: false, state: "terminated" });
+    // A terminated agent's stopped browser and profile on another runner, whose Docker can't be reached.
+    const farAgent = await seed("far", { running: false, state: "terminated" });
+    const far = new FakeDockerClient();
+    const name = profileOf(farAgent.ref);
+    const c = docker.containers.get(name);
+    if (!c) throw new Error("not seeded");
+    far.containers.set(name, c);
+    far.volumes.set(name, { [LABEL_BROWSER_OF]: farAgent.id });
+    docker.containers.delete(name);
+    docker.volumes.delete(name);
+    runnerOf.set(farAgent.id, thisMachineBrowser(far));
+    far.down = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const runners = [...here(), { name: "Far", isolation: { browser: thisMachineBrowser(far) } }];
+
+    const r = await reconcileBrowsers({ runners, manager: manager(), agents: agentsPort, log });
+
+    expect(r).toEqual({ skipped: ["Far"] });
+    // The reachable runner's are reconciled; nothing of the unreachable one is removed.
+    expect(containerOf(near)).toBeUndefined();
+    expect(docker.volumes.has(profileOf(near.ref))).toBe(false);
+    expect(far.containers.has(name)).toBe(true);
+    expect(far.volumes.has(name)).toBe(true);
+    expect(far.ops().filter((op) => op === "remove" || op === "volumeRemove")).toEqual([]);
+    expect(logged).toContainEqual({
+      level: "warn",
+      args: [
+        { runner: "Far", code: "ECONNREFUSED" },
+        expect.stringContaining("couldn't be listed"),
+      ],
+    });
+
+    // Back: its reconcile removes them.
+    far.down = undefined;
+    expect(
+      await reconcileBrowsers({
+        runners: runners.slice(1),
+        manager: manager(),
+        agents: agentsPort,
+        when: "ready",
+      }),
+    ).toEqual({ skipped: [] });
+    expect(far.containers.has(name)).toBe(false);
+    expect(far.volumes.has(name)).toBe(false);
+  });
+
+  test("a runner back ready removes an ended agent's browser but leaves a live agent's running one", async () => {
+    const live = await seed("live", { running: true });
+    const gone = await seed("gone", { running: false, state: "archived" });
+
+    await reconcileBrowsers({
+      runners: here(),
+      manager: manager(),
+      agents: agentsPort,
+      when: "ready",
+    });
+
+    expect(containerOf(live)?.running).toBe(true);
+    expect(closed(live)).toBe(false);
+    expect(containerOf(gone)).toBeUndefined();
   });
 
   test("boot keeps an open-request agent's running browser and the first viewer attaches", async () => {
@@ -295,7 +365,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     held.request.add(a.id);
     const m = manager();
 
-    await reconcileBrowsers({ docker, manager: m, agents: agentsPort });
+    await reconcileBrowsers({ runners: here(), manager: m, agents: agentsPort });
     expect(a.cdp.connections).toBe(0); // reattached lazily, not at boot
 
     const controller = await m.attachIfRunning(a.id);
