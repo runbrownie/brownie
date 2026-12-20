@@ -163,6 +163,10 @@ UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_CACHE_DI
   uv tool install --python "$(mise where python)/bin/python3" poetry
 rm -f /usr/local/share/uv/tools/.lock # uv leaves its lock world-writable
 node -v; python3 -V; pnpm -v; poetry --version
+# The system-wide shims (where bwn's node is) are on the PATH of commands run as the agent (`AGENT_SYSTEM_PATH`): they
+# must be root-owned and not writable by anyone else.
+[ "$(stat -c %U /usr/local/share/mise/shims)" = root ]
+[ -z "$(find /usr/local/share/mise/shims -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]
 rm -rf /tmp/mise-cache /tmp/mise-state /tmp/uv-cache /root/.cache /root/.npm
 EOF
 
