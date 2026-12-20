@@ -25,15 +25,22 @@ export const sandboxRiskParagraph = (
     : `${label} will run directly on this machine with full access. ${rest}`;
 };
 
-/** Whether This machine (Docker) is available on the server, read from the runner list. */
-export function useDockerAvailable(): boolean {
-  const list = useQuery(runnersQueryOptions).data;
-  return list?.runners.some((r) => r.name === THIS_MACHINE_DOCKER && r.status === "ready") ?? false;
+/**
+ * Whether This machine (Docker) is available on the server, read from the runner list: undefined while the list
+ * loads, false when it can't be read.
+ */
+export function useDockerAvailable(): boolean | undefined {
+  const query = useQuery(runnersQueryOptions);
+  if (query.isPending) return undefined;
+  return (
+    query.data?.runners.some((r) => r.name === THIS_MACHINE_DOCKER && r.status === "ready") ?? false
+  );
 }
 
-/** The risk paragraph, shared by every place that shows it. */
-export function useSandboxRiskParagraph(label: string, ssh?: SshIdentity): string {
-  return sandboxRiskParagraph(label, ssh, useDockerAvailable());
+/** The risk paragraph, shared by every place that shows it; undefined until the runner list has settled. */
+export function useSandboxRiskParagraph(label: string, ssh?: SshIdentity): string | undefined {
+  const docker = useDockerAvailable();
+  return docker === undefined ? undefined : sandboxRiskParagraph(label, ssh, docker);
 }
 
 /**

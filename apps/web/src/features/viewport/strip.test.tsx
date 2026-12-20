@@ -1796,3 +1796,10 @@ test("the browser-can't-run notice links to its runner", async () => {
   const link = await within(frameBox()).findByRole("link", { name: "Open runner" });
   expect(link).toHaveAttribute("href", "/settings/runners/gpu-box");
 });
+
+test("the browser-can't-run notice has no Open runner link when the agent has no runner", async () => {
+  await setupUnsupported();
+  const frame = frameBox();
+  expect(await within(frame).findByText("The browser can't run here")).toBeInTheDocument();
+  expect(within(frame).queryByRole("link", { name: "Open runner" })).not.toBeInTheDocument();
+});

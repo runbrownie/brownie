@@ -6,7 +6,7 @@ import {
   nameSchema,
   type Onboarding,
 } from "@brownie/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { suggestName } from "@/features/onboarding/onboarding-connect";
@@ -1070,9 +1070,49 @@ test("on an SSH Host runner with This machine (Docker) unavailable, the risk doe
   renderApp(STEP_TWO, pending);
   await ready();
   const box = screen.getByRole("checkbox", { name: SSH_ACK });
-  expect(box).toHaveAccessibleDescription(
-    `${SSH_RISK_START} Choose a sandboxed runner unless you trust everything this agent will read and run.`,
+  await waitFor(() =>
+    expect(box).toHaveAccessibleDescription(
+      `${SSH_RISK_START} Choose a sandboxed runner unless you trust everything this agent will read and run.`,
+    ),
   );
+});
+
+test("on an SSH Host runner the risk paragraph waits for the runner list: it is never the no-Docker wording first", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
+  );
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  api.on("GET /api/runners", async () => {
+    await gate;
+    return json(runnersBody());
+  });
+  renderApp(STEP_TWO, pending);
+  await ready();
+  const box = screen.getByRole("checkbox", { name: SSH_ACK });
+  expect(box).not.toHaveAccessibleDescription(/Choose a sandboxed runner/);
+  expect(screen.queryByText(/Choose a sandboxed runner/)).not.toBeInTheDocument();
+  release();
+  await waitFor(() =>
+    expect(box).toHaveAccessibleDescription(
+      `${SSH_RISK_START} Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.`,
+    ),
+  );
+});
+
+test("on an SSH Host runner with no harness known, the checkbox still gates Start and no harness-less paragraph shows", async () => {
+  api.on("GET /api/onboarding?", () => json(withOptions({ runner: sshHostRunner, harnesses: [] })));
+  api.on("GET /api/runners", () => json(runnersBody()));
+  renderApp(STEP_TWO, pending);
+  const start = await ready();
+  expect(screen.getByRole("checkbox", { name: SSH_ACK })).toBeInTheDocument();
+  await act(async () => {});
+  expect(screen.queryByText(/will run on gpu-box/)).not.toBeInTheDocument();
+  await userEvent.setup().click(start);
+  expect(await screen.findByText("Tick this to continue.")).toBeInTheDocument();
+  expect(creates()).toHaveLength(0);
 });
 
 test("with the runner unavailable, there is no risk checkbox and Start shows its reason without creating", async () => {

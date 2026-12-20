@@ -185,7 +185,10 @@ export function StepMeetBody({
   const host = unsandboxed(options.runner);
   const ssh = sshIdentityOf(options.runner);
   const risk = sandboxRiskCopy(ssh);
-  const riskParagraph = useSandboxRiskParagraph(harness ? HARNESSES[harness].label : "", ssh);
+  const sshParagraph = useSandboxRiskParagraph(harness ? HARNESSES[harness].label : "", ssh);
+  // The SSH paragraph is about the harness: with none known (its credential's CLI isn't installed) or while the runner
+  // list loads there is no paragraph, and the checkbox (which names the host and user) still gates Start.
+  const riskParagraph = ssh ? (harness ? sshParagraph : undefined) : LOCAL_RISK;
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
@@ -442,12 +445,14 @@ export function StepMeetBody({
               {options.runner.label} <FullAccessBadge named />
             </ReadOnlyLine>
             <div className="grid min-w-0 gap-2 border-l border-border pl-3">
-              <p
-                id={riskId}
-                className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
-              >
-                {ssh ? riskParagraph : LOCAL_RISK}
-              </p>
+              {riskParagraph ? (
+                <p
+                  id={riskId}
+                  className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
+                >
+                  {riskParagraph}
+                </p>
+              ) : null}
               <div className="flex min-h-7 items-start gap-2 pointer-coarse:min-h-10 pointer-coarse:items-center">
                 <Checkbox
                   ref={boxRef}
@@ -456,7 +461,11 @@ export function StepMeetBody({
                   disabled={busy}
                   aria-invalid={tickRefused && !ticked ? true : undefined}
                   // What the box consents to is heard with it, and the refusal once shown.
-                  aria-describedby={tickRefused && !ticked ? `${riskId} ${tickNoteId}` : riskId}
+                  aria-describedby={
+                    [riskParagraph ? riskId : null, tickRefused && !ticked ? tickNoteId : null]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
                   onCheckedChange={(c) => {
                     setTicked(c === true);
                     setTickRefused(false);

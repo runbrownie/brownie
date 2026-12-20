@@ -278,6 +278,40 @@ test("choosing Host isolation shows the risk with the runner and user once both 
   ).not.toBeChecked();
 });
 
+test.each([
+  ["host", "Host", "-2"],
+  ["user", "User", "x"],
+])("editing the %s after ticking the Host risk unticks it", async (_n, field, extra) => {
+  const user = userEvent.setup();
+  mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
+  renderFlow();
+  await user.click(await screen.findByRole("radio", { name: "Host" }));
+  await user.type(screen.getByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  const box = screen.getByRole("checkbox", { name: /I understand agents on this runner/ });
+  await user.click(box);
+  expect(box).toBeChecked();
+  await user.type(screen.getByRole("textbox", { name: field }), extra);
+  expect(
+    screen.getByRole("checkbox", { name: /I understand agents on this runner/ }),
+  ).not.toBeChecked();
+});
+
+test("switching to Docker isolation and back after ticking the Host risk unticks it", async () => {
+  const user = userEvent.setup();
+  mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
+  renderFlow();
+  await user.click(await screen.findByRole("radio", { name: "Host" }));
+  await user.type(screen.getByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  await user.click(screen.getByRole("checkbox", { name: /I understand agents on this runner/ }));
+  await user.click(screen.getByRole("radio", { name: "Docker" }));
+  await user.click(screen.getByRole("radio", { name: "Host" }));
+  expect(
+    screen.getByRole("checkbox", { name: /I understand agents on this runner/ }),
+  ).not.toBeChecked();
+});
+
 test("adding a Host runner without ticking the risk says so and adds nothing", async () => {
   const user = userEvent.setup();
   const add = vi.fn(() => json({ name: "gpu-box", publicKey: "k" }));

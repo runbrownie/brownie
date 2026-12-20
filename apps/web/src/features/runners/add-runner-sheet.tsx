@@ -72,6 +72,7 @@ export default function AddRunnerSheet({
   const [isolation, setIsolation] = useState<"docker" | "host">("docker");
   const [address, setAddress] = useState<ServerAddressValue>({ mode: "tunnel", address: "" });
   const [moreOpen, setMoreOpen] = useState(false);
+  // What the tick consents to names the runner and user, so any edit to them (or to the isolation) clears it.
   const [acknowledged, setAcknowledged] = useState(false);
 
   const derived = runnerNameFromHost(host);
@@ -163,6 +164,7 @@ export default function AddRunnerSheet({
         value={host}
         onChange={(e) => {
           setHost(e.target.value);
+          setAcknowledged(false);
           f.change("host");
         }}
         onBlur={(e) => f.blur("host", e)}
@@ -178,6 +180,7 @@ export default function AddRunnerSheet({
         value={user}
         onChange={(e) => {
           setUser(e.target.value);
+          setAcknowledged(false);
           f.change("user");
         }}
         onBlur={(e) => f.blur("user", e)}
@@ -195,6 +198,7 @@ export default function AddRunnerSheet({
           value={nameOverride}
           onChange={(e) => {
             setNameOverride(e.target.value);
+            setAcknowledged(false);
             f.change("name");
           }}
           onBlur={(e) => f.blur("name", e)}
@@ -239,7 +243,10 @@ export default function AddRunnerSheet({
                 ...(hostOff ? { unavailable: true, describedBy: holdNoteId } : {}),
               },
             ]}
-            onChange={setIsolation}
+            onChange={(v) => {
+              setIsolation(v);
+              setAcknowledged(false);
+            }}
           />
         ) : (
           // One possible value is never a control (DESIGN "Forms"): Docker reads as a line.

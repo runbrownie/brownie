@@ -601,6 +601,16 @@ test("a Codex agent saved on a Host runner shows the Host · full access badge a
   expect(block()).toBeNull();
 });
 
+test("a Codex agent saved on an SSH Host runner shows no 'runs on this machine' line", async () => {
+  withSshRunner();
+  show({ harness: "codex", yaml: { harness: "codex", runner: "gpu-box" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  const runner = (await screen.findByText("Runner · gpu-box")).closest(
+    "[data-run-setting]",
+  ) as HTMLElement;
+  expect(runner).not.toHaveTextContent("Runs directly on this machine.");
+});
+
 test("a harness with no local risk (Claude Code) asks nothing for a Host runner", async () => {
   const api = withHarnesses();
   show({ harness: "claude", yaml: { harness: "claude", runner: "this-machine-docker" } });

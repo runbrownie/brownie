@@ -689,7 +689,15 @@ function RunnerRow({
         <FieldNote
           id="field-runner"
           error={error}
-          help={standing ? RUN_SETTINGS_COPY.runsLocally : unset ? RUNNER_COPY.specNote : undefined}
+          help={
+            standing
+              ? runner?.sshUser
+                ? undefined
+                : RUN_SETTINGS_COPY.runsLocally
+              : unset
+                ? RUNNER_COPY.specNote
+                : undefined
+          }
         />
       </div>
     );
