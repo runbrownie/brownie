@@ -52,10 +52,13 @@ test("on a runner with its own home the tree ends with the home note", async () 
   expect(await screen.findByText((_, el) => el?.textContent === HOME_NOTE)).toBeInTheDocument();
 });
 
-test("on a Host runner, whose home is the user's own, the tree claims no /home/agent", async () => {
+const HOST_NOTE =
+  "It runs as the server's user on this machine and can open that user's files. Only its drive folder is shown here.";
+
+test("on a Host runner, whose home is the user's own, the tree ends with the Host note and claims no /home/agent", async () => {
   mockApi({ ...agentRoutes({ runner: hostRunner }), ...filesApi(tree, {}) });
   renderApp(`/agents/${ref}/files`, alice);
-  expect(await screen.findAllByText("notes")).not.toHaveLength(0);
+  expect(await screen.findByText((_, el) => el?.textContent === HOST_NOTE)).toBeInTheDocument();
   expect(screen.queryByText(/\/home\/agent/)).toBeNull();
 });
 

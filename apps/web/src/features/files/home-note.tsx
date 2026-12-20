@@ -6,3 +6,13 @@ export function HomeNote() {
     </>
   );
 }
+
+/** On This machine (Host) the agent runs as the server's user, so its tree says who that is. */
+export function HostNote() {
+  return (
+    <>
+      It runs as the server's user on this machine and can open that user's files. Only its drive
+      folder is shown here.
+    </>
+  );
+}

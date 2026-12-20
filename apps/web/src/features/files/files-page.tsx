@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
 import { BackToAgent } from "@/features/agents/back-to-agent";
 import { FileBrowser } from "@/features/files/file-browser";
-import { HomeNote } from "@/features/files/home-note";
+import { HomeNote, HostNote } from "@/features/files/home-note";
 import { nameOf } from "@/features/files/paths";
 import { FileRootProvider } from "@/features/files/root";
 import { workspaceRoot } from "@/features/files/workspace-root";
@@ -29,8 +29,7 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
             actions={refresh ?? undefined}
           />
         )}
-        // The note names /home/agent: a Host runner's home is its user's own, so there it says nothing.
-        treeFooter={agent?.runner?.capabilities.home === "owned" ? <HomeNote /> : undefined}
+        treeFooter={treeFooterFor(agent?.runner?.capabilities.home)}
         lead={<BackToAgent agentRef={agentRef} handle={agent?.handle} />}
         gone={{
           when: isWorkspaceDeleted,
@@ -39,6 +38,13 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
       />
     </FileRootProvider>
   );
+}
+
+// The home note names /home/agent, which only an owned home has; a Host runner runs as the server's user.
+function treeFooterFor(home: "owned" | "user" | undefined) {
+  if (home === "owned") return <HomeNote />;
+  if (home === "user") return <HostNote />;
+  return undefined;
 }
 
 function WorkspaceDeleted({ agentRef, name }: { agentRef: string; name: string }) {
