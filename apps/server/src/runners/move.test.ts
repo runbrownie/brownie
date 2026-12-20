@@ -25,7 +25,7 @@ import { reconcileRunner } from "./reconcile.ts";
 import { RunnerRegistry } from "./registry.ts";
 import { upsertThisMachineRunners } from "./runners-service.ts";
 import { createFakeRunner, type FakeRunner } from "./testing/fake-runner.ts";
-import type { WorkloadSpec } from "./types.ts";
+import type { RunnerBrowser, WorkloadSpec } from "./types.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let ids: Record<"docker" | "host", string>;
@@ -101,8 +101,8 @@ function setup(
   to: FakeRunner,
   o: {
     browsers?: {
-      remove(agentId: string, why: "ended"): Promise<void>;
-      deleteProfile(agentId: string): Promise<void>;
+      remove(agentId: string, why: "ended", o?: { runner?: RunnerBrowser }): Promise<void>;
+      deleteProfile(agentId: string, o?: { runner?: RunnerBrowser }): Promise<void>;
     };
   } = {},
 ) {
@@ -398,16 +398,20 @@ test("a start whose agent names another runner than its runner of record moves f
 test("moving a This machine Host agent deletes its browser profile", async () => {
   const host = runner("host");
   const docker = runner("docker");
+  const hostBrowser = {} as RunnerBrowser;
+  host.isolation.browser = hostBrowser;
   // A profile is never shared between runners (its browser runs as the server's uid on Host and as 1000 on Docker):
-  // the move removes the browser's container, then deletes the profile of the agent and of each session.
+  // the move removes the browser's container, then deletes the profile of the agent and of each session, both on the
+  // runner left (its labels), never on the agent's new one.
   const steps: string[] = [];
+  const onHost = (o?: { runner?: RunnerBrowser }) => (o?.runner === hostBrowser ? "host" : "?");
   const { move } = setup(host, docker, {
     browsers: {
-      remove: async (id) => {
-        steps.push(`browser ${id}`);
+      remove: async (id, _why, o) => {
+        steps.push(`browser ${id} on ${onHost(o)}`);
       },
-      deleteProfile: async (id) => {
-        steps.push(`profile ${id}`);
+      deleteProfile: async (id, o) => {
+        steps.push(`profile ${id} on ${onHost(o)}`);
       },
     },
   });
@@ -417,10 +421,10 @@ test("moving a This machine Host agent deletes its browser profile", async () =>
   await move(a, [s]);
 
   expect(steps).toEqual([
-    `browser ${a.id}`,
-    `browser ${s.id}`,
-    `profile ${a.id}`,
-    `profile ${s.id}`,
+    `browser ${a.id} on host`,
+    `browser ${s.id} on host`,
+    `profile ${a.id} on host`,
+    `profile ${s.id} on host`,
   ]);
   // Nothing of the Host home is deleted: the workload isn't removed.
   expect(host.isolation.removeCalls).toEqual([]);

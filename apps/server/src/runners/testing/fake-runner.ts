@@ -10,6 +10,7 @@ import type {
   ProbeResult,
   ProcessTree,
   Runner,
+  RunnerBrowser,
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
@@ -161,6 +162,8 @@ export class FakeIsolation implements RunnerIsolation {
     | undefined;
   /** The process tree `snapshot` answers (the isolation tracks processes only when set, as Host does). */
   snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  /** The runner's browser, when a test gives it one (none by default). */
+  browser?: RunnerBrowser;
 
   constructor(
     readonly kind: "host" | "docker",

@@ -31,8 +31,10 @@ import { DockerRunnerBrowser } from "./runner-browser.ts";
 import { LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser, loopback } from "./testing/fake-cdp.ts";
 import {
+  browserLabelsOf,
   folderStorage,
   profileOf,
+  TEST_BROWSER_OWNER,
   TEST_HOST_BROWSERS,
   thisMachineBrowser,
 } from "./testing/storage.ts";
@@ -41,6 +43,9 @@ const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 const NAME = profileOf(REF);
+/** The same agent's browser labels of another server, and of a former runner of this one. */
+const OTHER_SERVER = { ...TEST_BROWSER_OWNER, serverId: "00000000-0000-4000-8000-0000000000ff" };
+const FORMER_RUNNER = { ...TEST_BROWSER_OWNER, runnerId: "00000000-0000-4000-8000-0000000000d1" };
 
 let runRoot: string;
 let workdir: string;
@@ -251,7 +256,7 @@ describe("ensureAwake", () => {
   test("a container whose spec hash differs is recreated only while stopped", async () => {
     seedContainer({
       running: false,
-      labels: { [LABEL_BROWSER_OF]: AGENT, [LABEL_SPEC_HASH]: "old" },
+      labels: { ...browserLabelsOf(AGENT), [LABEL_SPEC_HASH]: "old" },
     });
     const m = manager();
 
@@ -270,7 +275,7 @@ describe("ensureAwake", () => {
     cdp.token = "the-running-token";
     seedContainer({
       running: true,
-      labels: { [LABEL_BROWSER_OF]: AGENT, [LABEL_SPEC_HASH]: "old" },
+      labels: { ...browserLabelsOf(AGENT), [LABEL_SPEC_HASH]: "old" },
     });
     const m = manager();
 
@@ -374,6 +379,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
     new DockerRunnerBrowser({
       connection,
       publish,
+      identity: async () => TEST_BROWSER_OWNER,
       hold: async (owner, _signal, start) => start(`tl-test-net-${owner.ownerRef}`),
       release: async () => {},
     });
@@ -520,7 +526,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
     await m.ensureAwake(AGENT, "agent");
     await m.remove(AGENT, "ended");
     // A volume of the same agent on another daemon (the server's) isn't this runner's to delete.
-    docker.volumes.set(profileOf(REF), { [LABEL_BROWSER_OF]: AGENT });
+    docker.volumes.set(profileOf(REF), browserLabelsOf(AGENT));
 
     await m.deleteProfile(AGENT);
 
@@ -659,7 +665,7 @@ describe("sleep, reevaluate, remove", () => {
     };
     expect([...docker.volumes.entries()].sort()).toEqual(
       [
-        [profileOf(REF), { ...labels, "io.brownie.browser-of": AGENT }],
+        [profileOf(REF), { ...labels, ...browserLabelsOf(AGENT) }],
         [files.home, labels],
         [files.downloads, labels],
       ].sort(),
@@ -845,7 +851,7 @@ describe("sleep, reevaluate, remove", () => {
     mkdirSync(runDir(), { recursive: true, mode: 0o700 });
     writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
     cdp.token = "the-running-token";
-    seedContainer({ running: true, labels: { [LABEL_BROWSER_OF]: AGENT } });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
     const m = manager(); // a new manager: it has never seen the agent
     held.request.add(AGENT);
     await m.reevaluate(AGENT);
@@ -864,7 +870,7 @@ describe("sleep, reevaluate, remove", () => {
     writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
     cdp.token = "the-running-token";
     cdp.neverAnswer("Target.setAutoAttach");
-    seedContainer({ running: true, labels: { [LABEL_BROWSER_OF]: AGENT } });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
     const m = manager();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
 
@@ -950,6 +956,46 @@ describe("sleep, reevaluate, remove", () => {
     expect(docker.containers.get(NAME)?.running).toBe(true);
     expect(count("remove")).toBe(0);
     expect(count("stop")).toBe(0);
+  });
+
+  test.each([
+    ["another server's browser is never touched", OTHER_SERVER],
+    ["a former runner's browser of the same name is never touched", FORMER_RUNNER],
+  ])("%s: remove and deleteProfile leave its container and profile", async (_, owner) => {
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT, owner) });
+    docker.volumes.set(NAME, browserLabelsOf(AGENT, owner));
+    const m = manager();
+
+    await m.remove(AGENT, "ended");
+    await m.deleteProfile(AGENT);
+
+    expect(docker.containers.get(NAME)?.running).toBe(true);
+    expect(docker.volumes.get(NAME)).toEqual(browserLabelsOf(AGENT, owner));
+    for (const op of ["remove", "stop", "volumeRemove"]) expect(count(op)).toBe(0);
+  });
+
+  test("a start finds a stopped browser of a former runner under its name: made again with this runner's labels", async () => {
+    seedContainer({ running: false, labels: browserLabelsOf(AGENT, FORMER_RUNNER) });
+    const m = manager();
+
+    await m.ensureAwake(AGENT, "agent");
+
+    expect(docker.calls.find((c) => c.op === "remove")?.args[0]).toBe("seeded");
+    expect(containerOf()?.id).not.toBe("seeded");
+    expect(containerOf()?.labels).toMatchObject(browserLabelsOf(AGENT));
+  });
+
+  test.each([
+    ["a running browser of a former runner", true, FORMER_RUNNER],
+    ["another server's stopped browser", false, OTHER_SERVER],
+  ])("%s under its name is never taken over: foreign_container", async (_, running, owner) => {
+    seedContainer({ running, labels: browserLabelsOf(AGENT, owner) });
+    const m = manager();
+
+    const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
+
+    expect((err as BrowserStartError).code).toBe("foreign_container");
+    for (const op of ["start", "create", "remove", "stop"]) expect(count(op)).toBe(0);
   });
 });
 

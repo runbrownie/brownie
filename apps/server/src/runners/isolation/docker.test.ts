@@ -24,6 +24,9 @@ import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
 import { DockerIsolation, MOUNT_HEALTH_MS, TOKEN_ROTATE_MS } from "./docker.ts";
 
+/** This runner's id: the runner label of its browsers. */
+const TEST_RUNNER_ID = "00000000-0000-4000-8000-0000000000d1";
+
 const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const OWNER = { ownerId: "agent-owner", ownerRef: "p3dh8vcn" };
 const SESSION = "agent-session";
@@ -42,6 +45,7 @@ beforeEach(() => {
     imageLabels: testImageLabels,
   });
   isolation = new DockerIsolation({
+    runnerId: async () => TEST_RUNNER_ID,
     connection: new FakeConnection({ docker }),
     containers,
     hosts,
@@ -257,6 +261,7 @@ function driveIsolation(
     imageLabels: testImageLabels,
   });
   const iso = new DockerIsolation({
+    runnerId: async () => TEST_RUNNER_ID,
     connection: o.connection ?? new FakeConnection({ docker }),
     ...(o.platform ? { platform: o.platform } : {}),
     containers,
@@ -596,10 +601,21 @@ test("the relay joins the workload's network before the agent's container, and l
   expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
 });
 
-const browserOf = (agentId: string, ref: string) => ({
+const browserOf = (
+  agentId: string,
+  ref: string,
+  owner: { serverId: string; runnerId: string } = {
+    serverId: TEST_SERVER_ID,
+    runnerId: TEST_RUNNER_ID,
+  },
+) => ({
   name: `brownie-abc123-browser-${ref}`,
   running: false,
-  labels: { "io.brownie.browser-of": agentId },
+  labels: {
+    "io.brownie.server": owner.serverId,
+    "io.brownie.runner": owner.runnerId,
+    "io.brownie.browser-of": agentId,
+  },
   opts: {
     HostConfig: {
       Mounts: [
@@ -630,6 +646,41 @@ test("remove takes away a stopped browser container holding the workload's volum
   expect(docker.containers.has("brownie-abc123-browser-p3dh8vcn")).toBe(false);
   expect(docker.containers.has("brownie-abc123-browser-s1")).toBe(false);
 });
+
+test.each([
+  [
+    "another server's browser is never touched",
+    { serverId: "def45600-0000-4000-8000-000000000002", runnerId: TEST_RUNNER_ID },
+  ],
+  [
+    "a former runner's browser is never touched",
+    { serverId: TEST_SERVER_ID, runnerId: "00000000-0000-4000-8000-0000000000a1" },
+  ],
+])(
+  "%s: the workload's remove leaves its container and profile, and fails on the volume it holds",
+  async (_, owner) => {
+    const { iso } = driveIsolation();
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    docker.containers.set("brownie-abc123-browser-p3dh8vcn", {
+      id: "c-theirs",
+      ...browserOf(OWNER.ownerId, OWNER.ownerRef, owner),
+    });
+    const profile = {
+      "io.brownie.server": owner.serverId,
+      "io.brownie.runner": owner.runnerId,
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": OWNER.ownerId,
+    };
+    docker.volumes.set("brownie-abc123-browser-p3dh8vcn", profile);
+
+    await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow("in use");
+
+    expect(docker.containers.has("brownie-abc123-browser-p3dh8vcn")).toBe(true);
+    expect(docker.volumes.get("brownie-abc123-browser-p3dh8vcn")).toEqual(profile);
+    expect(docker.calls.filter((c) => c.op === "remove" && c.args[0] === "c-theirs")).toEqual([]);
+  },
+);
 
 test("remove leaves a container Brownie didn't make that holds the volume, and fails", async () => {
   const { iso } = driveIsolation();
@@ -801,6 +852,7 @@ test("a server restart recreates the relay and leaves the agent container alone"
     const boot = () => {
       const bootHosts = new WorkspaceHosts();
       const iso = new DockerIsolation({
+        runnerId: async () => TEST_RUNNER_ID,
         connection: new FakeConnection({ docker }),
         containers: new ContainerManager({
           docker,
@@ -979,14 +1031,23 @@ test("moving an agent removes its browser and profile volume on the old runner",
     const sessionProfile = workloadNames({ sid6: "abc123", ref: "s1" }).browser;
     docker.volumes.set(sessionProfile, {
       "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.runner": TEST_RUNNER_ID,
       "io.brownie.workload-of": OWNER.ownerId,
       "io.brownie.browser-of": SESSION,
     });
     // Another server's profile of the same owner id stays.
     docker.volumes.set("brownie-def456-browser-p3dh8vcn", {
       "io.brownie.server": "def45600-0000-4000-8000-000000000002",
+      "io.brownie.runner": TEST_RUNNER_ID,
       "io.brownie.workload-of": OWNER.ownerId,
       "io.brownie.browser-of": OWNER.ownerId,
+    });
+    // Nor does a former runner's of this server (another name here: the daemon holds one volume per name).
+    docker.volumes.set("brownie-abc123-browser-s2", {
+      "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.runner": "00000000-0000-4000-8000-0000000000a1",
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": "session-2",
     });
     expect(docker.containers.get(names.browser)?.running).toBe(true);
 
@@ -996,7 +1057,10 @@ test("moving an agent removes its browser and profile volume on the old runner",
     expect(docker.volumes.has(names.browser)).toBe(false);
     expect(docker.volumes.has(sessionProfile)).toBe(false);
     expect(docker.volumes.has(names.home)).toBe(false);
-    expect([...docker.volumes.keys()]).toEqual(["brownie-def456-browser-p3dh8vcn"]);
+    expect([...docker.volumes.keys()].sort()).toEqual([
+      "brownie-abc123-browser-s2",
+      "brownie-def456-browser-p3dh8vcn",
+    ]);
     // The browser left the network first, so the network went with its /28.
     expect(docker.networks.has(names.network)).toBe(false);
   } finally {

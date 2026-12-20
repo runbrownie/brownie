@@ -137,6 +137,7 @@ class Boot {
       name: THIS_MACHINE_DOCKER,
       connection,
       isolation: new DockerIsolation({
+        runnerId: async () => "test-docker-runner",
         connection,
         containers: this.containers,
         hosts: this.hosts,

@@ -92,15 +92,18 @@ export async function moveWorkload(
   } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
   const browserIds = [agent.id, ...sessions.map((s) => s.id)];
+  // On the runner left (the agent's config already names `to`): its browsers carry its runner label, and only its
+  // own are removed. A `from` not live here is left to its reconcile.
+  const on = d.from?.isolation.browser ? { runner: d.from.isolation.browser } : {};
   for (const id of browserIds)
-    await d.browsers?.remove(id, "ended").catch((err: unknown) =>
+    await d.browsers?.remove(id, "ended", on).catch((err: unknown) =>
       // The workload's remove takes a browser container that still holds its volumes.
       d.log?.warn({ err, agent: id }, "closing the browser of a moving agent failed"),
     );
   // The profiles go too, the sign-ins with them (spec §11): a profile is never shared with the next runner's browser,
   // which may run as another uid on the same Docker. Docker's remove would delete them with the home; Host's deletes
   // nothing of its home, so this is the one place a Host agent's profile goes on a move. Never throws (logged).
-  if (d.from && ready) for (const id of browserIds) await d.browsers?.deleteProfile(id);
+  if (d.from && ready) for (const id of browserIds) await d.browsers?.deleteProfile(id, on);
   if (d.from && ready && d.from.isolation.capabilities.home !== "user")
     await d.from.isolation.remove(workload);
   await d.db

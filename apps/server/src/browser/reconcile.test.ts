@@ -11,7 +11,13 @@ import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
 import { browserRunDir } from "./run-dir.ts";
 import { LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
-import { folderStorage, profileOf, thisMachineBrowser } from "./testing/storage.ts";
+import {
+  browserLabelsOf,
+  folderStorage,
+  profileOf,
+  TEST_BROWSER_OWNER,
+  thisMachineBrowser,
+} from "./testing/storage.ts";
 
 /** Spec §4.6: boot reconcile and the clean shutdown, over the real manager, a fake Docker and fake browsers. */
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
@@ -93,13 +99,13 @@ async function seed(
   mkdirSync(run, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
-  docker.volumes.set(profileOf(ref), { [LABEL_BROWSER_OF]: id });
+  docker.volumes.set(profileOf(ref), browserLabelsOf(id));
   const name = profileOf(ref);
   docker.containers.set(name, {
     id: `c-${id}`,
     name,
     running: o.running,
-    labels: { [LABEL_BROWSER_OF]: id },
+    labels: browserLabelsOf(id),
     opts: {
       name,
       HostConfig: {
@@ -306,7 +312,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     const c = docker.containers.get(name);
     if (!c) throw new Error("not seeded");
     far.containers.set(name, c);
-    far.volumes.set(name, { [LABEL_BROWSER_OF]: farAgent.id });
+    far.volumes.set(name, browserLabelsOf(farAgent.id));
     docker.containers.delete(name);
     docker.volumes.delete(name);
     runnerOf.set(farAgent.id, thisMachineBrowser(far));
@@ -342,6 +348,63 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     ).toEqual({ skipped: [] });
     expect(far.containers.has(name)).toBe(false);
     expect(far.volumes.has(name)).toBe(false);
+  });
+
+  test("a stale reconcile for the former runner leaves the current runner's same-named browser and profile alone", async () => {
+    // The agent moved from This machine (Host) to a Docker runner on the same daemon: its browser and profile there
+    // have the same names, labelled with the new runner. The agent is terminated meanwhile; the former runner's
+    // reconcile (back ready) must not take them: the new runner's own reconcile does.
+    const current = { ...TEST_BROWSER_OWNER, runnerId: "00000000-0000-4000-8000-0000000000d1" };
+    const a = await seed("moved", { running: true, state: "terminated" });
+    const c = containerOf(a);
+    if (!c) throw new Error("not seeded");
+    c.labels = browserLabelsOf(a.id, current);
+    docker.volumes.set(profileOf(a.ref), browserLabelsOf(a.id, current));
+    runnerOf.set(a.id, thisMachineBrowser(docker, current));
+    const former = [{ name: "Host", isolation: { browser: thisMachineBrowser(docker) } }];
+
+    await reconcileBrowsers({
+      runners: former,
+      manager: manager(),
+      agents: agentsPort,
+      when: "ready",
+    });
+
+    expect(containerOf(a)?.running).toBe(true);
+    expect(closed(a)).toBe(false);
+    expect(docker.volumes.get(profileOf(a.ref))).toEqual(browserLabelsOf(a.id, current));
+    expect(docker.ops().filter((op) => ["stop", "remove", "volumeRemove"].includes(op))).toEqual(
+      [],
+    );
+
+    // Its own runner's reconcile does.
+    await reconcileBrowsers({
+      runners: [{ name: "Docker", isolation: { browser: thisMachineBrowser(docker, current) } }],
+      manager: manager(),
+      agents: agentsPort,
+      when: "ready",
+    });
+    expect(containerOf(a)).toBeUndefined();
+    expect(docker.volumes.has(profileOf(a.ref))).toBe(false);
+  });
+
+  test("another server's browser is never touched", async () => {
+    // A terminated agent's browser and profile, as another server on the same Docker labels them.
+    const other = { ...TEST_BROWSER_OWNER, serverId: "00000000-0000-4000-8000-0000000000ff" };
+    const a = await seed("theirs", { running: true, state: "terminated" });
+    const c = containerOf(a);
+    if (!c) throw new Error("not seeded");
+    c.labels = browserLabelsOf(a.id, other);
+    docker.volumes.set(profileOf(a.ref), browserLabelsOf(a.id, other));
+
+    await reconcileBrowsers({ runners: here(), manager: manager(), agents: agentsPort });
+
+    expect(containerOf(a)?.running).toBe(true);
+    expect(closed(a)).toBe(false);
+    expect(docker.volumes.has(profileOf(a.ref))).toBe(true);
+    expect(docker.ops().filter((op) => ["stop", "remove", "volumeRemove"].includes(op))).toEqual(
+      [],
+    );
   });
 
   test("a runner back ready removes an ended agent's browser but leaves a live agent's running one", async () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { browserCreateOptions } from "./spec.ts";
 
 const base = {
+  owner: { serverId: "server-1", runnerId: "runner-1" },
   agentId: "agent-1",
   network: "brownie-abc123-net-ref1",
   publish: false,
@@ -138,10 +139,20 @@ describe("browserCreateOptions", () => {
     expect(withP).toContain("BROWSER_PROXY=1");
   });
 
-  test("no label is io.brownie.agent-id", () => {
+  test("no label is io.brownie.agent-id or io.brownie.workload-of; the server and the runner are", () => {
     const labels = browserCreateOptions(base).options.Labels ?? {};
     expect(labels).not.toHaveProperty("io.brownie.agent-id");
+    expect(labels).not.toHaveProperty("io.brownie.workload-of");
     expect(labels["io.brownie.browser-of"]).toBe("agent-1");
     expect(labels["io.brownie.image-id"]).toBe("sha256:aaa");
+    expect(labels["io.brownie.server"]).toBe("server-1");
+    expect(labels["io.brownie.runner"]).toBe("runner-1");
+  });
+
+  test("the server and runner labels never move the spec hash", () => {
+    const other = { serverId: "server-2", runnerId: "runner-2" };
+    expect(browserCreateOptions({ ...base, owner: other }).specHash).toBe(
+      browserCreateOptions(base).specHash,
+    );
   });
 });

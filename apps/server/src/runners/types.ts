@@ -68,6 +68,8 @@ export type RunnerCheck = {
 export type ServerProbe = "match" | "different" | "unreachable";
 export type ProbeResult = { ok: true; version: string } | { ok: false; reason: string };
 
+/** The server and the runner a browser container or profile volume belongs to (its labels, spec §11). */
+export type BrowserOwner = { serverId: string; runnerId: string };
 /** Where a browser container runs on its runner (spec §11): the network it joins, and whether 9410 is published. */
 export type BrowserPlacement = { network: string; publish: boolean };
 /**
@@ -85,6 +87,12 @@ export type ForwarderAddress = { host: string; port: number; connect(): Promise<
 export interface RunnerBrowser {
   /** This runner's Docker Engine, where the browser's container and volumes are made. Throws when it has none. */
   docker(): DockerClient;
+  /**
+   * The server and this runner: every browser container and profile volume made here carries both as labels
+   * (`io.brownie.server`, `io.brownie.runner`), and every remove and listing matches both, so a cleanup for a former
+   * runner, or another server on the same Docker, never touches a browser that has the same name.
+   */
+  identity(): Promise<BrowserOwner>;
   /**
    * Runs `start` (the browser container's create, join and start) with the network it runs on made and held: a Docker
    * agent's own network, made with its /28 first when the agent is stopped, in the owner's container chain, so no stop

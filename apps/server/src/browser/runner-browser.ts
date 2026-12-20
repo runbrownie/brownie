@@ -1,4 +1,5 @@
 import type {
+  BrowserOwner,
   BrowserPlacement,
   ForwarderAddress,
   RunnerBrowser,
@@ -25,6 +26,8 @@ export class DockerRunnerBrowser implements RunnerBrowser {
     private readonly d: {
       connection: Pick<RunnerConnection, "docker" | "connectTcp">;
       publish: boolean;
+      /** The server and this runner, the labels of its browsers (`RunnerBrowser.identity`). */
+      identity: () => Promise<BrowserOwner>;
       /** Runs `start` with the network the owner's browser joins made, and held until `start` has settled. */
       hold<T>(
         owner: WorkloadRef,
@@ -40,6 +43,10 @@ export class DockerRunnerBrowser implements RunnerBrowser {
     const docker = this.d.connection.docker();
     if (!docker) throw new Error(NO_BROWSER_DOCKER);
     return docker;
+  }
+
+  identity(): Promise<BrowserOwner> {
+    return this.d.identity();
   }
 
   ensure<T>(
@@ -79,10 +86,13 @@ export function hostRunnerBrowser(d: {
   connection: Pick<RunnerConnection, "docker" | "connectTcp">;
   /** The network's name (`hostBrowsersNetwork`). */
   network: () => Promise<string>;
+  /** The server and this machine's Host runner. */
+  identity: () => Promise<BrowserOwner>;
 }): DockerRunnerBrowser {
   const browser: DockerRunnerBrowser = new DockerRunnerBrowser({
     connection: d.connection,
     publish: true,
+    identity: d.identity,
     // The shared network stays: it holds no /28 of an agent.
     hold: async (_owner, _signal, start) => {
       const name = await d.network();

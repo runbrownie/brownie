@@ -4,7 +4,12 @@ import { realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
-import { type HarnessId, type SysboxSupport, THIS_MACHINE_DOCKER } from "@brownie/shared";
+import {
+  type HarnessId,
+  type SysboxSupport,
+  THIS_MACHINE_DOCKER,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -510,6 +515,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // the driver (it only ever signals a pid whose start time matches).
   // The port is read live: with BROWNIE_AGENT_PORT=0 it is known once the listener is bound.
   const thisMachine = new ThisMachineConnection({ docker, agentPort: () => config.agentPort });
+  // A this-machine runner's id, by its row (upserted at boot, before any workload or browser is made).
+  const thisMachineRunnerId = (name: string) => async (): Promise<string> => {
+    const [row] = await deps.db
+      .select({ id: schema.runners.id })
+      .from(schema.runners)
+      .where(eq(schema.runners.name, name));
+    if (!row) throw new Error(`The runner ${name} has no row.`);
+    return row.id;
+  };
+  const hostRunnerId = thisMachineRunnerId(THIS_MACHINE_HOST);
+  const dockerRunnerId = thisMachineRunnerId(THIS_MACHINE_DOCKER);
   const hostIsolation = new HostIsolation({
     connection: thisMachine,
     store,
@@ -526,6 +542,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     browser: hostRunnerBrowser({
       connection: thisMachine,
       network: async () => hostBrowsersNetwork(await containers.identity()),
+      identity: async () => ({
+        serverId: await settings.serverId(),
+        runnerId: await hostRunnerId(),
+      }),
     }),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
@@ -540,17 +560,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         containers,
         hosts,
         refOf: async (id) => (await principalById(deps.db, id))?.ref,
+        runnerId: dockerRunnerId,
         // This machine (Docker)'s row is upserted at boot, before any workload is ensured.
         subnets: dbWorkloadSubnets({
           db: deps.db,
-          runnerId: async () => {
-            const [row] = await deps.db
-              .select({ id: schema.runners.id })
-              .from(schema.runners)
-              .where(eq(schema.runners.name, THIS_MACHINE_DOCKER));
-            if (!row) throw new Error(`The runner ${THIS_MACHINE_DOCKER} has no row.`);
-            return row.id;
-          },
+          runnerId: dockerRunnerId,
           pool: config.agentSubnets,
         }),
         transport: dockerTransportReads,

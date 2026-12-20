@@ -27,7 +27,9 @@ import { BROWSER_RUN, browserRunDir, browserRunRoot, removeRunDir } from "./run-
 import {
   type BrowserStorage,
   browserCreateOptions,
+  browserOwnerLabels,
   downloadsDirOf,
+  isBrowserOf,
   LABEL_BROWSER_OF,
 } from "./spec.ts";
 import { browserSupport, type Unsupported } from "./support.ts";
@@ -329,22 +331,22 @@ export class BrowserManager {
   }
 
   /**
-   * A terminated agent's profile volume is deleted (after `remove`, which took the container away) on its runner's
-   * Docker: every volume there labelled as this agent's browser profile. Best effort: a failure (an unreachable
-   * runner included) is logged and the volume stays for the runner's next reconcile; the Isolation's `remove` deletes
-   * it with the home too.
+   * A terminated or moved agent's profile volume is deleted (after `remove`, which took the container away) on its
+   * runner's Docker, or on `o.runner` (a move's former runner): every volume there labelled as this agent's browser
+   * profile, of this server and that runner. Best effort: a failure (an unreachable runner included) is logged and the
+   * volume stays for the runner's next reconcile; the Isolation's `remove` deletes it with the home too.
    */
-  deleteProfile(agentId: string): Promise<void> {
+  deleteProfile(agentId: string, o: { runner?: RunnerBrowser } = {}): Promise<void> {
     const e = this.entry(agentId);
     return this.serial(e, async () => {
       try {
-        const runner = await this.runnerOf(agentId, e);
+        const runner = o.runner ?? (await this.runnerOf(agentId, e));
         if (!runner) throw new Error("the agent's runner has no browser");
         const docker = runner.docker();
-        const left = await this.docker(
-          "volume",
-          docker.listVolumesByLabel(`${LABEL_BROWSER_OF}=${agentId}`),
-        );
+        const owner = await runner.identity();
+        const left = (
+          await this.docker("volume", docker.listVolumesByLabel(`${LABEL_BROWSER_OF}=${agentId}`))
+        ).filter((v) => v.labels[LABEL_BROWSER_OF] === agentId && isBrowserOf(v.labels, owner));
         for (const v of left) await this.docker("volume", docker.volumeRemove(v.name));
       } catch (err) {
         this.d.log.warn(
@@ -356,17 +358,18 @@ export class BrowserManager {
   }
 
   /**
-   * Terminate, archive or the setting turned off: graceful close, then remove the container and proxy.conf. The profile
-   * stays (only `deleteProfile` removes it, for a terminated agent). A start in flight is aborted, not waited for.
+   * Terminate, archive, a move or the setting turned off: graceful close, then remove the container and proxy.conf, on
+   * the agent's runner, or on `o.runner` (a move's former runner, a reconcile's listed one). The profile stays (only
+   * `deleteProfile` removes it). A start in flight is aborted, not waited for.
    */
-  remove(agentId: string, why: RemoveReason): Promise<void> {
+  remove(agentId: string, why: RemoveReason, o: { runner?: RunnerBrowser } = {}): Promise<void> {
     const e = this.entry(agentId);
     e.epoch++;
     e.abort?.abort();
     return this.serial(e, async () => {
       e.configSleepOwed = undefined;
       e.endpoint = undefined;
-      const runner = await this.runnerOf(agentId, e);
+      const runner = o.runner ?? (await this.runnerOf(agentId, e));
       if (runner) {
         const docker = runner.docker();
         try {
@@ -572,10 +575,14 @@ export class BrowserManager {
       );
   }
 
-  /** Only containers labelled as this agent's, on its runner's Docker: a foreign one is never closed or removed. */
+  /**
+   * Only containers labelled as this agent's browser, of this server and this runner, on the runner's Docker: a
+   * foreign one (another server's, a former runner's of the same name) is never closed or removed.
+   */
   private async containersOf(runner: RunnerBrowser, agentId: string): Promise<ContainerInfo[]> {
+    const owner = await runner.identity();
     return (await this.docker("list", runner.docker().listByLabel(LABEL_BROWSER_OF))).filter(
-      (c) => c.labels[LABEL_BROWSER_OF] === agentId,
+      (c) => c.labels[LABEL_BROWSER_OF] === agentId && isBrowserOf(c.labels, owner),
     );
   }
 
@@ -666,10 +673,16 @@ export class BrowserManager {
     const downloadsDir = downloadsDirOf(storage.files);
     // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).
     const labels = { [LABEL_SERVER]: storage.serverId, [LABEL_WORKLOAD_OF]: storage.ownerId };
-    // The profile is the agent's own: its label finds it when the agent is terminated (`deleteProfile`).
+    // The profile is the agent's own, on this runner: its labels find it when the agent is terminated or moves
+    // (`deleteProfile`), and only on this runner of this server.
+    const browserOwner = await runner.identity();
     await this.docker(
       "volume",
-      docker.volumeCreate(storage.profile, { ...labels, [LABEL_BROWSER_OF]: agentId }),
+      docker.volumeCreate(storage.profile, {
+        ...labels,
+        ...browserOwnerLabels(browserOwner),
+        [LABEL_BROWSER_OF]: agentId,
+      }),
     );
     if (storage.files.kind === "volumes") {
       await this.docker("volume", docker.volumeCreate(storage.files.home, labels));
@@ -682,9 +695,23 @@ export class BrowserManager {
     // Named for its profile volume, `brownie-<sid6>-browser-<ref>` (runners spec §11).
     const name = storage.profile;
     step();
-    const existing = await this.docker("find", docker.findContainer(name));
+    let existing = await this.docker("find", docker.findContainer(name));
     if (existing && existing.labels[LABEL_BROWSER_OF] !== agentId)
       throw new BrowserStartError("foreign_container", "the container isn't this agent's browser");
+    if (existing && !isBrowserOf(existing.labels, browserOwner)) {
+      // Under this agent's name but another runner's (a former runner of this server on the same Docker, or one made
+      // before the labels): a running one is never taken over, nor anything of another server; a stopped one of this
+      // server is made again with this runner's labels (they are its identity).
+      const server = existing.labels[LABEL_SERVER];
+      if (existing.running || (server !== undefined && server !== browserOwner.serverId))
+        throw new BrowserStartError(
+          "foreign_container",
+          "the container is another runner's browser",
+        );
+      if (o.attachOnly) throw new NotRunning();
+      await this.docker("remove", docker.remove(existing.id));
+      existing = undefined;
+    }
     // A watcher never starts the browser (P11): only a running one is attached, and no network is made for it.
     if (o.attachOnly && !existing?.running) throw new NotRunning();
 
@@ -694,6 +721,7 @@ export class BrowserManager {
       step();
       const { options, specHash } = browserCreateOptions({
         agentId,
+        owner: browserOwner,
         network: placement.network,
         publish: placement.publish,
         imageId,

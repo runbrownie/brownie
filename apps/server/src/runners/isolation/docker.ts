@@ -2,7 +2,7 @@ import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { AgentStartError } from "../../agents/errors.ts";
 import { DockerRunnerBrowser } from "../../browser/runner-browser.ts";
-import { LABEL_BROWSER_OF } from "../../browser/spec.ts";
+import { isBrowserOf } from "../../browser/spec.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { DriveTokens } from "../../drive/tokens.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
@@ -19,6 +19,7 @@ import {
   sysboxCheck,
 } from "../checks.ts";
 import type {
+  BrowserOwner,
   IsolationCapabilities,
   ProbeResult,
   RunnerBrowser,
@@ -140,6 +141,8 @@ export class DockerIsolation implements RunnerIsolation {
       subnets: WorkloadSubnets;
       /** A workspace owner's ref by its id; undefined for an agent this database doesn't know. */
       refOf: (ownerId: string) => Promise<string | undefined>;
+      /** This runner's id (its row's): the runner label of its browsers (spec §11), read when first needed. */
+      runnerId: () => Promise<string>;
       /** `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub, the owner). */
       transport: Pick<
         Parameters<typeof dockerTransport>[0],
@@ -172,6 +175,7 @@ export class DockerIsolation implements RunnerIsolation {
     this.browser = new DockerRunnerBrowser({
       connection: d.connection,
       publish: (d.platform ?? process.platform) === "darwin",
+      identity: () => this.browserOwner(),
       hold: (owner, signal, start) => this.holdForBrowser(owner, signal, start),
       release: (owner) => this.d.hosts.containerOp(owner.ownerId, () => this.releaseNetwork(owner)),
     });
@@ -208,6 +212,15 @@ export class DockerIsolation implements RunnerIsolation {
         throw err;
       }
     });
+  }
+
+  /** The server and this runner: the labels of this runner's browsers. */
+  private async browserOwner(): Promise<BrowserOwner> {
+    const [{ serverId }, runnerId] = await Promise.all([
+      this.d.containers.identity(),
+      this.d.runnerId(),
+    ]);
+    return { serverId, runnerId };
   }
 
   /** Docker inside follows the Connection's Sysbox reading (peeked: never a daemon call). */
@@ -498,10 +511,10 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
-    const { serverId } = await this.d.containers.identity();
-    const profiles = await removeBrowsers(docker, { serverId, ownerId: owner.ownerId });
+    const ours = await this.browserOwner();
+    const profiles = await removeBrowsers(docker, { ...ours, ownerId: owner.ownerId });
     await this.removeNetwork(owner, names);
-    await removeVolumes(docker, names, profiles);
+    await removeVolumes(docker, names, ours, profiles);
   }
 
   /**
@@ -541,13 +554,14 @@ export class DockerIsolation implements RunnerIsolation {
       const docker = this.docker();
       const names = await this.d.containers.names(owner.ownerRef);
       if (await this.d.containers.isRunning(owner.ownerId, owner.ownerRef)) return;
+      const ours = await this.browserOwner();
       const browsers = (
         await withTimeout(
           docker.listByVolume(names.home),
           REMOVE_BOUND_MS,
           `Listing the browsers of ${owner.ownerRef} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
         )
-      ).filter((c) => LABEL_BROWSER_OF in c.labels);
+      ).filter((c) => isBrowserOf(c.labels, ours));
       if (browsers.some((c) => c.running)) return;
       const leave = async (what: string, p: Promise<void>) =>
         withTimeout(

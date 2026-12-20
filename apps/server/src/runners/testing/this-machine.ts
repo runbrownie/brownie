@@ -85,6 +85,7 @@ export function thisMachineRealRunners(o: {
           containers: o.containers,
           hosts: o.hosts,
           refOf: o.refOf,
+          runnerId: async () => "00000000-0000-4000-8000-0000000000d1",
           subnets: o.subnets ?? memoryWorkloadSubnets(),
           transport: {
             commOf: () => "claude",

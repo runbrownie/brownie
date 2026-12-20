@@ -501,6 +501,7 @@ async function world() {
     name: "this-machine-docker",
     connection: dockerConnection,
     isolation: new DockerIsolation({
+      runnerId: async () => "test-docker-runner",
       connection: dockerConnection,
       containers,
       hosts,
