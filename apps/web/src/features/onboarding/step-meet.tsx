@@ -29,6 +29,7 @@ import {
   sandboxRiskCopy,
   sshIdentityOf,
   unsandboxed,
+  useSandboxRiskParagraph,
 } from "@/features/agents/sandbox-risk";
 import { defaultLabels } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
@@ -183,7 +184,8 @@ export function StepMeetBody({
   const hasOptions = options.harnesses.length > 1 || models.length > 0 || efforts.length > 0;
   const host = unsandboxed(options.runner);
   const ssh = sshIdentityOf(options.runner);
-  const risk = sandboxRiskCopy(harness ? HARNESSES[harness].label : "", ssh);
+  const risk = sandboxRiskCopy(ssh);
+  const riskParagraph = useSandboxRiskParagraph(harness ? HARNESSES[harness].label : "", ssh);
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
@@ -444,7 +446,7 @@ export function StepMeetBody({
                 id={riskId}
                 className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
               >
-                {ssh ? risk.paragraph : LOCAL_RISK}
+                {ssh ? riskParagraph : LOCAL_RISK}
               </p>
               <div className="flex min-h-7 items-start gap-2 pointer-coarse:min-h-10 pointer-coarse:items-center">
                 <Checkbox

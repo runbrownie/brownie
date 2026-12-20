@@ -16,7 +16,7 @@ import { agentSummary, credential, harnessesBothBody } from "@/test/agent-screen
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { dockerRunner, hostRunner, sshHostRunner } from "@/test/session-fixtures";
+import { dockerRunner, hostRunner, runnersBody, sshHostRunner } from "@/test/session-fixtures";
 
 const auth = vi.hoisted(() => ({ signOut: vi.fn(async () => ({ data: null, error: null })) }));
 vi.mock("@/lib/auth-client", () => ({ authClient: auth }));
@@ -1041,17 +1041,37 @@ test("on a Host runner, Start with the box unticked shows 'Tick this to continue
   expect(creates()).toHaveLength(0);
 });
 
-test("on an SSH Host runner, the risk names the runner and its user and the box says what it consents to", async () => {
+const SSH_RISK_START =
+  "Claude Code will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary.";
+const SSH_ACK = "I understand this agent can read and change anything on gpu-box that ubuntu can.";
+
+test("on an SSH Host runner with This machine (Docker) available, the risk names it as a sandboxed runner", async () => {
   api.on("GET /api/onboarding?", () =>
     json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
   );
+  api.on("GET /api/runners", () => json(runnersBody()));
   renderApp(STEP_TWO, pending);
   await ready();
-  const box = screen.getByRole("checkbox", {
-    name: "I understand this agent can read and change anything on gpu-box that ubuntu can.",
-  });
+  const box = screen.getByRole("checkbox", { name: SSH_ACK });
+  await waitFor(() =>
+    expect(box).toHaveAccessibleDescription(
+      `${SSH_RISK_START} Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.`,
+    ),
+  );
+});
+
+test("on an SSH Host runner with This machine (Docker) unavailable, the risk does not name it", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
+  );
+  api.on("GET /api/runners", () =>
+    json(runnersBody({ docker: { status: "unavailable", reason: "Docker is not installed." } })),
+  );
+  renderApp(STEP_TWO, pending);
+  await ready();
+  const box = screen.getByRole("checkbox", { name: SSH_ACK });
   expect(box).toHaveAccessibleDescription(
-    "Claude Code will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary. Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.",
+    `${SSH_RISK_START} Choose a sandboxed runner unless you trust everything this agent will read and run.`,
   );
 });
 

@@ -369,7 +369,7 @@ export function useCreateAgentState({
       case "runner":
         if (runnerList && runnerList.length === 0) return RUNNER_COPY.none;
         return localRisk && unsandboxed(runner) && !v.acknowledged
-          ? sandboxRiskCopy(current?.label ?? "", sshIdentityOf(runner)).error
+          ? sandboxRiskCopy(sshIdentityOf(runner)).error
           : undefined;
       default:
         return undefined;
@@ -401,7 +401,7 @@ export function useCreateAgentState({
     f.change("credential");
     o.clear();
     setAnnounced({
-      runner: meta?.localRisk && unsandboxed(runner) ? sandboxRiskCopy(meta.label).announce : "",
+      runner: meta?.localRisk && unsandboxed(runner) ? sandboxRiskCopy().announce : "",
     });
     autoOpened.current = id;
     if (!credentials) return;
@@ -413,7 +413,7 @@ export function useCreateAgentState({
     const opens = Boolean(localRisk) && unsandboxed(runners?.runners.find((r) => r.name === name));
     setAnnounced((a) => ({
       ...a,
-      runner: opens ? sandboxRiskCopy(current?.label ?? "").announce : "",
+      runner: opens ? sandboxRiskCopy().announce : "",
     }));
   };
   /** The handle follows the display name again (Match name, Esc, or an emptied field). */

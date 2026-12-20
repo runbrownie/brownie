@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { notify } from "@/components/ui/toaster";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { sandboxRiskCopy } from "@/features/agents/sandbox-risk";
+import { sandboxRiskCopy, useSandboxRiskParagraph } from "@/features/agents/sandbox-risk";
 import { saveBlob } from "@/lib/api-fetch";
 
 /** What moves between servers as an export (CPO clarification 15). */
@@ -102,7 +102,8 @@ function HostRiskImportDialog({
 }) {
   const [checked, setChecked] = useState(false);
   const id = `import-ack-${useId()}`;
-  const copy = sandboxRiskCopy(label);
+  const copy = sandboxRiskCopy();
+  const paragraph = useSandboxRiskParagraph(label);
   return (
     <ConfirmDialog
       open
@@ -113,7 +114,7 @@ function HostRiskImportDialog({
       body={
         <>
           <span className="block">{`It runs ${label} on ${runnerLabel(THIS_MACHINE_HOST)}.`}</span>
-          <span className="mt-2 block">{copy.paragraph}</span>
+          <span className="mt-2 block">{paragraph}</span>
         </>
       }
       detail={
