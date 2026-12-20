@@ -636,7 +636,7 @@ A credential belongs to the server, not a runner (**P**). There's no remote-PTY 
 
 `bwn` lives in the image (custom images build FROM base) or on the host, never on the drive (**Or**).
 - **This machine Host:** the server writes a launcher for its own bundle to `os.tmpdir()/brownie-<uid>/bin/bwn` at boot.
-- **SSH Host:** the runner check requires `bwn` at the server's version on the SSH user's `PATH`, and the runner page shows the install line.
+- **SSH Host:** the server writes its own `bwn` (the CLI bundle) to `~/.brownie/bin/<sid6>/bwn` on the host before each start, atomically, and skips the write when it is unchanged. That folder is first on the agent's `PATH`, so the version always matches and the operator installs nothing. It needs Node.js 24 or later on the host, which the runner check reads (decision D88).
 
 ## 13. SSH runners (Or)
 
@@ -678,7 +678,7 @@ Each check is a row with ok, warning or failed status and the fix's copy. A row 
 - a Linux machine;
 - fusermount3 and `user_allow_other` (CPO clarification 1);
 - `mindmount` at the pinned version;
-- `bwn` at the server's version;
+- Node.js 24 or later, for the `bwn` the server writes there (decision D88);
 - the harness binaries;
 - glibc 2.35 or later;
 - the server address.
