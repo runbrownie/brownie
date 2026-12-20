@@ -345,8 +345,8 @@ const SUPPORTED_SYSTEMS = {
 };
 
 test.each([
-  ["v20.11.0", "failed", "gpu-box has Node.js 20.11.0; bwn needs 24 or later."],
-  [undefined, "failed", "gpu-box has no Node.js; bwn needs Node.js 24 or later."],
+  ["v20.11.0", "failed", "gpu-box has Node.js 20.11.0; Brownie needs 24 or later."],
+  [undefined, "failed", "gpu-box has no Node.js; Brownie needs Node.js 24 or later."],
   ["v24.0.0", "ok", "Node.js"],
   ["v25.2.1", "ok", "Node.js"],
 ])(

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,6 @@ import { startAgentListener } from "../../mcp/listener.ts";
 import { AgentTokens } from "../../mcp/tokens.ts";
 import type { AgentRecord } from "../../principals/principal-store.ts";
 import { sid6 as sid6Of } from "../../settings/team-settings.ts";
-import { BROWNIE_VERSION } from "../../version.ts";
 import { serverAddressCheck } from "../checks.ts";
 import { fetchHostKey, formatHostKey, SshConnection } from "../connection/ssh.ts";
 import { listenerUrlOf } from "../server-url.ts";
@@ -29,9 +28,9 @@ import { SshHostIsolation } from "./ssh-host.ts";
  * `ubuntu`, never a real host) plus Node 24 and mindmount 0.0.1-rc.1 in /usr/local/bin, `user_allow_other` in its
  * /etc/fuse.conf and `fusermount3`. No harness is installed there: the isolation is driven directly. Run by hand with:
  * - `BROWNIE_SSH_TESTS=1`, `BROWNIE_SSH_HOST` and `BROWNIE_SSH_PORT` (its sshd), `BROWNIE_SSH_CONTAINER` (its name: a
- *   key made for the run is authorized with `docker exec` and taken out at the end, and this branch's `bwn` is
- *   installed as /usr/local/bin/bwn, then removed);
- * - `apps/cli/dist/bwn.js` built from this branch (`pnpm --filter @brownie/cli build`);
+ *   key made for the run is authorized with `docker exec` and taken out at the end);
+ * - `apps/cli/dist/bwn.js` built from this branch (`pnpm --filter @brownie/cli build`): the isolation writes it to the
+ *   stand-in itself (`~/.brownie/bin/<sid6>/bwn`), so nothing is installed there beforehand;
  * - a real mindmount drive on this machine: `BROWNIE_DRIVE_URL` and `BROWNIE_SECRET_KEY` (trusted by it as issuer
  *   "brownie"), as the drive's own int tests. The stand-in reaches it only through the loopback forward, as in
  *   production.
@@ -44,7 +43,6 @@ const host = process.env.BROWNIE_SSH_HOST ?? "127.0.0.1";
 const port = Number(process.env.BROWNIE_SSH_PORT ?? 22);
 const container = process.env.BROWNIE_SSH_CONTAINER ?? "";
 const AUTHORIZED_KEYS = "/home/ubuntu/.ssh/authorized_keys";
-const BWN = "/usr/local/bin/bwn";
 const bwnBundle = fileURLToPath(new URL("../../../../cli/dist/bwn.js", import.meta.url));
 
 describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
@@ -99,11 +97,6 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
     execFileSync("docker", ["exec", "-i", container, "sh", "-c", `cat >> ${AUTHORIZED_KEYS}`], {
       input: `${key.public}\n`,
     });
-    execFileSync(
-      "docker",
-      ["exec", "-i", container, "sh", "-c", `cat > ${BWN} && chmod 755 ${BWN}`],
-      { input: readFileSync(bwnBundle) },
-    );
     for (const o of owners)
       await drive.setAcl(`/agents/${o.ownerRef}`, [
         { principal: `user:${subjectOf(o.ownerId, 0)}`, write: true },
@@ -156,7 +149,8 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
         ],
         user: "ubuntu",
       },
-      bwnVersion: BROWNIE_VERSION,
+      cliBundle: bwnBundle,
+      serverSid6: sid6,
       serverId: async () => serverId,
     });
   });
@@ -171,6 +165,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
         "/bin/rm",
         "-rf",
         `/home/ubuntu/.brownie/run/${sid6}`,
+        `/home/ubuntu/.brownie/bin/${sid6}`,
       ]);
     await listener?.close();
     await driveSocket?.close();
@@ -178,7 +173,6 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
       await drive?.removeFolder(`/agents/${o.ownerRef}`).catch(() => undefined);
     if (dir) rmSync(dir, { recursive: true, force: true });
     if (container) {
-      execFileSync("docker", ["exec", container, "/bin/rm", "-f", BWN]);
       execFileSync("docker", [
         "exec",
         container,

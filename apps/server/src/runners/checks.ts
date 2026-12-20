@@ -297,10 +297,9 @@ export async function nodeCheck(
     id,
     name: NODE,
     status: "failed",
-    // TODO-COPY: CPO ruling pending
     title: m
-      ? `${inSentence(machine)} has Node.js ${m.slice(1, 4).join(".")}; bwn needs ${NODE_MIN} or later.`
-      : `${inSentence(machine)} has no Node.js; bwn needs Node.js ${NODE_MIN} or later.`,
+      ? `${inSentence(machine)} has Node.js ${m.slice(1, 4).join(".")}; Brownie needs ${NODE_MIN} or later.`
+      : `${inSentence(machine)} has no Node.js; Brownie needs Node.js ${NODE_MIN} or later.`,
     link: SUPPORTED_SYSTEMS,
   };
 }
