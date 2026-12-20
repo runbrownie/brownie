@@ -143,7 +143,7 @@ export class DockerIsolation implements RunnerIsolation {
        * removed. Absent (a test with no server to reach), the workload has no way to Brownie.
        */
       relay?: DockerRelay;
-      log?: { warn: (o: object, msg: string) => void };
+      log?: { warn: (o: object, msg: string) => void; info?: (o: object, msg: string) => void };
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
       /** The image the runner checks' probe containers run (the server's default agent image). */
@@ -241,7 +241,7 @@ export class DockerIsolation implements RunnerIsolation {
   private async mountDrive(
     docker: DockerClient,
     drive: DockerDrive,
-    w: WorkloadRef,
+    w: WorkloadSpec,
     names: WorkloadNames,
     containerId: string,
     signal: AbortSignal,
@@ -263,6 +263,8 @@ export class DockerIsolation implements RunnerIsolation {
       configToml: mountConfigToml(),
       serverId,
       ownerId: w.ownerId,
+      othersLive: this.d.hosts.othersLive(w.ownerId, w.agentId),
+      log: { info: (o, msg) => this.d.log?.info?.(o, msg) },
     });
     // The generation is read once: every token this workload gets names the subject it started with, so a move's bump
     // is never minted into a workload left on the old runner (spec §6.6).

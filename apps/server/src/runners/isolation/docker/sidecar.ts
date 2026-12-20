@@ -91,10 +91,17 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
 /**
  * Makes the workload's sidecar exist with this spec and run: a running one of the same spec is kept (its mount is
  * live), a stopped one is started, and one whose spec differs is stopped gracefully and recreated. Returns its id.
+ * While another process of the workspace runs (`othersLive`), a running sidecar whose spec differs is kept as it is,
+ * like the agent container's (Q66): the first start with no other process recreates it.
  */
 export async function ensureSidecar(
   docker: DockerClient,
-  i: SidecarInputs & { serverId: string; ownerId: string },
+  i: SidecarInputs & {
+    serverId: string;
+    ownerId: string;
+    othersLive?: boolean;
+    log?: { info: (o: object, msg: string) => void };
+  },
 ): Promise<string> {
   const spec = sidecarSpec(i);
   const hash = hashOf(spec);
@@ -104,6 +111,13 @@ export async function ensureSidecar(
     throw new AgentStartError(`A container named ${name} exists that Brownie didn't create.`);
   if (existing && existing.labels[LABEL_SPEC_HASH] === hash) {
     if (!existing.running) await docker.start(existing.id);
+    return existing.id;
+  }
+  if (existing?.running && i.othersLive) {
+    i.log?.info(
+      { container: existing.id },
+      "drive mount spec changed; another process of the workspace runs, so the running mount is kept",
+    );
     return existing.id;
   }
   if (existing) {

@@ -686,3 +686,32 @@ test("a sidecar remove that never answers fails the remove within its bound", as
   await vi.advanceTimersByTimeAsync(60_000);
   await failed;
 });
+
+test("the sidecar's spec change waits while another process of the workspace runs", async () => {
+  const { iso } = driveIsolation();
+  const other = "agent-other";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const first = sidecarId();
+
+  // A new mount image changes the sidecar's spec; another process of the workspace runs.
+  docker.images.set(MOUNT_IMAGE, { id: "sha256:mm2", labels: {} });
+  hosts.acquire(OWNER.ownerId, other);
+  docker.calls = [];
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(sidecarId()).toBe(first);
+  expect(docker.containers.get(names.mount)?.running).toBe(true);
+  expect(
+    docker.calls.filter(
+      (c) =>
+        c.op === "create" && c.args[0] && (c.args[0] as { name?: string }).name === names.mount,
+    ),
+  ).toEqual([]);
+  expect(docker.calls.some((c) => c.op === "stop" && c.args[0] === first)).toBe(false);
+
+  // The first start with no other process recreates it with the new spec.
+  hosts.release(OWNER.ownerId, other);
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(sidecarId()).not.toBe(first);
+  expect(created(names.mount).Image).toBe("sha256:mm2");
+});
