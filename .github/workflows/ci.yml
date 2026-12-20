@@ -109,8 +109,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # The relay on a real daemon: agents reach Brownie at brownie:7000, sidecars the drive at drive:7070, nothing else.
+  # One agent workload runs from the base image, built here as in drive-int and kept local (nothing is pushed).
   relay-int:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -119,11 +121,25 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: docker build -t brownie-relay:test images/relay
+      - run: pnpm --filter @brownie/cli build
+      # The token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
+      - name: Build the base and relay images
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker build -t brownie-relay:test images/relay
+          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+            --secret id=github_token,env=GITHUB_TOKEN \
+            --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
+            --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
+            --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
+            images/base
       - run: pnpm vitest run apps/server/src/runners/relay.int.test.ts
         env:
           BROWNIE_DOCKER_TESTS: "1"
           BROWNIE_TEST_RELAY_IMAGE: brownie-relay:test
+          BROWNIE_TEST_BASE_IMAGE: brownie-base:test
 
   # The real-browser smoke tests: the browser image built here, stock agent-browser at the pinned version.
   browser-int:
