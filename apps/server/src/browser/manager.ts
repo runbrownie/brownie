@@ -436,6 +436,14 @@ export class BrowserManager {
     return this.entries.get(agentId)?.state ?? "sleeping";
   }
 
+  /** Why the browser can't run here and on which runner, for a viewer that joins after the change was told. */
+  unsupportedOf(agentId: string): { reason: Unsupported; runner: string } | undefined {
+    const e = this.entries.get(agentId);
+    return e?.state === "unsupported" && e.reason && e.label
+      ? { reason: e.reason, runner: e.label }
+      : undefined;
+  }
+
   onChange(listener: (agentId: string, s: BrowserChange) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
