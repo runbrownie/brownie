@@ -797,19 +797,19 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         // is the server's to pin; the token is what this test checks.
         const get = (headers: string) =>
           `(printf 'GET /json/version HTTP/1.1\\r\\nHost: x\\r\\n${headers}\\r\\n'; sleep 2) | ` +
-          `openssl s_client -quiet -tls1_3 -connect ${agentNet.ip}:9410 2>&1; true`;
+          `openssl s_client -quiet -no_ign_eof -tls1_3 -connect ${agentNet.ip}:9410 2>&1; true`;
         const probe = (headers: string) => agentNet.probe(get(headers), true);
         // With the token it answers, so a refusal below is the token's, not a network fault.
         const withToken = await until(
-          () => probe(`Authorization: Bearer ${e.token}\\r\\n`),
+          () => probe(`Authorization: Bearer ${e.token}\\r\\nConnection: close\\r\\n`),
           (out) => out.includes("HTTP/1.1 200"),
           30_000,
         );
         expect(withToken).toContain("HTTP/1.1 200");
-        const none = await probe("");
+        const none = await probe("Connection: close\\r\\n");
         expect(none).toContain("HTTP/1.1 401");
         expect(none).not.toContain("HTTP/1.1 200");
-        const wrong = await probe("Authorization: Bearer wrong\\r\\n");
+        const wrong = await probe("Authorization: Bearer wrong\\r\\nConnection: close\\r\\n");
         expect(wrong).toContain("HTTP/1.1 401");
         // A WebSocket upgrade without the token is refused too, before it reaches Chrome.
         const upgrade = await probe("Connection: Upgrade\\r\\nUpgrade: websocket\\r\\n");
