@@ -343,7 +343,7 @@ export async function dockerCheck(
     title: `${user} can't use Docker.`,
     fix: `Add ${user} to the docker group:`,
     command: `sudo usermod -aG docker ${user}`,
-    commandNote: "then reconnect.",
+    commandNote: ", then reconnect.",
   };
 }
 

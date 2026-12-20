@@ -4,9 +4,9 @@ import type { RunnerConnection, RunnerIsolation, StopResult, WorkloadInfo } from
 
 /**
  * Why an SSH Host runner can't be used until its isolation lands (S3): its unavailable reason, and what its workload
- * calls throw (CPO clarification 52's words). S3 removes it with this isolation.
+ * calls throw (internal: no SSH Host runner can be added before S3). S3 removes it with this isolation.
  */
-export const SSH_HOST_WORKLOADS_NOT_YET = "Agents can't run on SSH runners yet.";
+export const SSH_HOST_WORKLOADS_NOT_YET = "Agents can't run on SSH Host runners yet.";
 
 /**
  * An SSH Host runner's isolation before S3: its check is the shared SSH rows (the connection, then the Linux machine),

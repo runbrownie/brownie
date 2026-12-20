@@ -650,7 +650,7 @@ test("a user without docker.sock access fails the Docker row with the usermod fi
     title: "ubuntu can't use Docker.",
     fix: "Add ubuntu to the docker group:",
     command: "sudo usermod -aG docker ubuntu",
-    commandNote: "then reconnect.",
+    commandNote: ", then reconnect.",
   });
   // The rows that need Docker are left out; those read through the connection still run, in order.
   expect(rows.map((r) => r.id)).toEqual([
