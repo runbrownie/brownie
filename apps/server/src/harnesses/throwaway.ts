@@ -4,6 +4,7 @@ import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { AsyncQueue, ProcessNotRunningError, type Transport } from "@brownie/harness";
 import {
+  AGENT_SYSTEM_PATH,
   AGENT_USER,
   LABEL_SERVER,
   SECURITY_OPT,
@@ -17,10 +18,11 @@ import type {
 /** The throwaway's only writable folder: its `HOME` and `CODEX_HOME`, in memory, the agent user's alone. */
 export const THROWAWAY_HOME = "/run/throwaway";
 /**
- * The PATH a throwaway runs with: system folders only, never the image's (it starts with folders an agent can write
- * in its home, and a throwaway shares no home, but nothing it runs is looked up anywhere else).
+ * The PATH a throwaway runs with: the agent's system PATH (the image's root-owned mise shims, so `bwn` finds Node,
+ * then system folders), never the image's (it starts with folders an agent can write in its home, and a throwaway
+ * shares no home, but nothing it runs is looked up anywhere else).
  */
-export const THROWAWAY_PATH = "PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+export const THROWAWAY_PATH = AGENT_SYSTEM_PATH;
 /** Every throwaway carries it, with the server's id, so the boot sweep finds what a crash left. */
 export const LABEL_THROWAWAY = "io.brownie.throwaway";
 

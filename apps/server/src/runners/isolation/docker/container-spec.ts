@@ -33,6 +33,15 @@ export const LABEL_IMAGE = "io.brownie.image";
  * starts with tool folders the agent can write, so a name looked up there could be the agent's file.
  */
 export const ROOT_EXEC_ENV = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"];
+/** The base image's mise shims (images/base/Dockerfile step 7): its system Node, Python and pnpm, all root-owned. */
+export const IMAGE_MISE_SHIMS = "/usr/local/share/mise/shims";
+/**
+ * The PATH of a command Brownie runs as the agent (uid 1000), in its workload or in a throwaway: the image's root-owned
+ * mise shims ahead of the system folders, so the image's `bwn` (`#!/usr/bin/env node`) finds the image's Node. Never
+ * the image's own PATH, whose first folders are in the agent's home. Root execs keep `ROOT_EXEC_ENV`, with nothing
+ * from mise.
+ */
+export const AGENT_SYSTEM_PATH = `PATH=${IMAGE_MISE_SHIMS}:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`;
 
 /** The agent's ids inside its container, from the first process (spec §8.2): no remap. */
 export const AGENT_UID = 1000;
