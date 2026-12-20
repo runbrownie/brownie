@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -460,6 +460,75 @@ test("terminate signals the spawned process's group through its pid file", async
   expect(await proc.terminate()).toBe(true);
   expect(await proc.exit).toEqual({ code: 7, signal: null });
   expect(await lines).toEqual(["got-term"]);
+});
+
+/**
+ * A process of this test that leads its own process group (perl's `setpgrp`), in this test's session or (`session`) in
+ * a session of its own, as a stranger's login shell does. It ends when the test process does.
+ */
+function stranger(o: { session?: boolean } = {}): number {
+  const wait = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done';
+  const child = o.session
+    ? spawn("/bin/sh", ["-c", wait, "sh", String(process.pid)], { stdio: "ignore", detached: true })
+    : spawn(
+        "/usr/bin/perl",
+        ["-e", "setpgrp(0, 0); exec @ARGV", "/bin/sh", "-c", wait, "sh", String(process.pid)],
+        { stdio: "ignore" },
+      );
+  closers.push(() => void child.kill("SIGKILL"));
+  if (child.pid === undefined) throw new Error("no pid");
+  return child.pid;
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Holds every spawned process itself back (its env file is still written), as a host slow to start it would. */
+function holdSpawns(s: FakeSshServer) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("setsid")) return shell(command, channel, script);
+  };
+}
+
+test("terminate never signals the group a stale pid file names", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  // A reboot left the pid file; its pid now leads someone else's session.
+  const pidFile = path.join(scratch, ".brownie", "run", "agent-stale.pid");
+  fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+  const other = stranger({ session: true });
+  writeFileSync(pidFile, `${other}\n`);
+  holdSpawns(s);
+
+  const proc = c.spawn(["/bin/cat"], { env: {}, cwd: scratch, ref: "agent-stale" });
+
+  expect(await proc.terminate()).toBe(false);
+  expect(fs.existsSync(pidFile)).toBe(false);
+  expect(alive(other)).toBe(true);
+});
+
+test("terminate never signals a group whose leader doesn't lead its own session", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  holdSpawns(s);
+  const proc = c.spawn(["/bin/cat"], { env: {}, cwd: scratch, ref: "agent-group" });
+  // Written once the spawn's own step is done: a pid the setsid wrapper couldn't have written.
+  const run = path.join(scratch, ".brownie", "run");
+  await vi.waitFor(() => expect(fs.existsSync(path.join(run, "agent-group.env"))).toBe(true));
+  const other = stranger();
+  writeFileSync(path.join(run, "agent-group.pid"), `${other}\n`);
+
+  expect(await proc.terminate()).toBe(false);
+  expect(alive(other)).toBe(true);
 });
 
 test("run collects the output and exit code, and passes stdin", async () => {

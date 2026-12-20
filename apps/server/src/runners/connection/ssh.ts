@@ -144,8 +144,23 @@ const RUN_DIR = '"$HOME/.brownie/run"';
  */
 const IN_SESSION =
   'set -a; . "$1" || exit 127; set +a; /bin/rm -f "$1"; shift; echo $$ > "$1"; shift; exec "$@"';
-/** Signals a spawned process's group by its pid file (`$1` the signal, `$2` the ref); fails closed on a bad pid. */
-const SIGNAL_GROUP = `p=$(cat ${RUN_DIR}/"$2".pid 2>/dev/null) || exit 1; case $p in ''|*[!0-9]*|0|1) exit 1;; esac; kill -s "$1" -- "-$p"`;
+/**
+ * `/bin/sh` lines that read the pid file `file` (a shell word) into `$p`, only when that process leads its own session
+ * (its sid is its pid, as the spawn wrapper's under `setsid`); anything else (no file, no number, a pid that isn't a
+ * session leader: one a stale file names) exits 1, failing closed.
+ */
+const sessionLeaderFrom = (file: string) => [
+  `p=$(/bin/cat -- ${file} 2>/dev/null) || exit 1`,
+  "case $p in ''|*[!0-9]*|0|1) exit 1;; esac",
+  's=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C ps -o sid= -p "$p" | /usr/bin/tr -d " ")',
+  '[ "$s" = "$p" ] || exit 1',
+];
+/** Prints the pid in the pid file `$1` when it leads its own session (`sessionLeaderFrom`); exits 1 otherwise. */
+export const SESSION_LEADER_OF = [...sessionLeaderFrom('"$1"'), 'echo "$p"'].join("\n");
+/** Signals a spawned process's group by its pid file (`$1` the signal, `$2` the ref), only a session leader's. */
+const SIGNAL_GROUP = [...sessionLeaderFrom(`${RUN_DIR}/"$2".pid`), 'kill -s "$1" -- "-$p"'].join(
+  "\n",
+);
 
 /**
  * The exec request's command line for a `/bin/sh` script, whatever the user's login shell (sshd runs the line with
@@ -169,11 +184,14 @@ function envFile(env: Record<string, string>): string {
     .join("");
 }
 
-/** Writes the env file (stdin) owner-only: the folder and the file are made under umask 077. */
+/**
+ * Writes the env file (stdin) owner-only: the folder and the file are made under umask 077. A pid file of the ref is
+ * removed first (one a reboot or a dead wrapper left), so once this step is done a pid file there is the new process's.
+ */
 const writeEnvFile = (ref: string) => [
   "/bin/sh",
   "-c",
-  `umask 077 && /bin/mkdir -p ${RUN_DIR} && /bin/cat > ${RUN_DIR}/${ref}.env`,
+  `umask 077 && /bin/mkdir -p ${RUN_DIR} && /bin/rm -f ${RUN_DIR}/${ref}.pid && /bin/cat > ${RUN_DIR}/${ref}.env`,
 ];
 
 /**
@@ -475,6 +493,12 @@ export type BackoffTimers = {
 };
 
 export type SshTarget = { id: string; name: string; host: string; port: number; user: string };
+
+/**
+ * A spawned process on the host. `pidFileOwned` resolves true once its ref's pid file, whenever it is there, is this
+ * process's own (the step before it starts removed any stale one), and false when that step failed (it never starts).
+ */
+export type SshTransport = Transport & { readonly pidFileOwned: Promise<boolean> };
 
 /**
  * An SSH runner's machine (runners spec §13): one multiplexed `ssh2` client, kept connected while the server runs.
@@ -1182,7 +1206,7 @@ export class SshConnection implements RunnerConnection {
       /** Names the pid file (`~/.brownie/run/<ref>.pid`); a fresh id when absent. */
       ref?: string;
     },
-  ): Transport {
+  ): SshTransport {
     if (cmd.length === 0) throw new Error("spawn needs a command.");
     const ref = o.ref ?? randomUUID();
     if (!PLAIN_REF.test(ref)) throw new Error("Not a plain ref for a pid file.");
@@ -1240,21 +1264,25 @@ export class SshConnection implements RunnerConnection {
           return undefined;
         },
       );
-    // The env file first (on a run's stdin), then the process that reads and removes it.
+    // The env file first (on a run's stdin; the step removes a stale pid file too), then the process that reads and
+    // removes it.
     const ready = client;
-    const opened = (async () => {
-      if (!ready) return undefined;
+    const envWritten = (async () => {
+      if (!ready) return false;
       try {
         const r = await this.run(writeEnvFile(ref), { stdin: env, timeoutMs: 10_000 });
         if (r.code !== 0)
           throw new Error(r.stderr.trim() || `The env file wasn't written (${r.code}).`);
+        return true;
       } catch (err) {
         settle({ code: null, signal: null, spawnError: { message: (err as Error).message } });
-        return undefined;
+        return false;
       }
-      return exec(ready);
     })();
+    const opened = envWritten.then((ok) => (ok && ready ? exec(ready) : undefined));
     const signalGroup = async (sig: "TERM" | "KILL") => {
+      // Never before the stale pid file is gone: the group it named may be anyone's now.
+      if (!(await envWritten)) return false;
       try {
         const r = await this.run(["/bin/sh", "-c", SIGNAL_GROUP, "sh", sig, ref], {
           timeoutMs: 5_000,
@@ -1267,6 +1295,7 @@ export class SshConnection implements RunnerConnection {
     return {
       // The process runs on the runner's machine: no local pid.
       pid: undefined,
+      pidFileOwned: envWritten,
       async write(line) {
         if (settled || inputEnded) throw new ProcessNotRunningError();
         const ch = await opened;

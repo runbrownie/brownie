@@ -24,7 +24,7 @@ import {
   serverAddressCheck,
   sshChecks,
 } from "../checks.ts";
-import type { SshConnection } from "../connection/ssh.ts";
+import { SESSION_LEADER_OF, type SshConnection, type SshTransport } from "../connection/ssh.ts";
 import type {
   ProbeResult,
   ProcessTree,
@@ -69,6 +69,10 @@ const PLAIN_REF = /^[A-Za-z0-9_-]+$/;
 const STATUS_POLL_MS = 200;
 /** A short step's bound on the host (a folder made, a file written). */
 const STEP_MS = 10_000;
+/** How long a snapshot waits for a spawned process's pid file (its start is a round trip or two behind the spawn). */
+const PID_WAIT_MS = 10_000;
+/** How often it looks again meanwhile. */
+const PID_POLL_MS = 100;
 
 /**
  * The credential helper in an SSH Host agent's own `~/.gitconfig` (runners spec §10.4): `bwn` on the agent's PATH, the
@@ -142,8 +146,8 @@ const BWN_WRITE = [
 type Bundle = { mtimeMs: number; size: number; text: string; sha256: string };
 
 /** What an SSH Host reads of its Connection beyond `RunnerConnection`: the user's home and ids, its env, the forwards. */
-export type SshHostConnection = RunnerConnection &
-  Pick<SshConnection, "homeDir" | "remoteIds" | "sessionEnv" | "driveLoopbackUrl">;
+export type SshHostConnection = Omit<RunnerConnection, "spawn"> &
+  Pick<SshConnection, "homeDir" | "remoteIds" | "sessionEnv" | "driveLoopbackUrl" | "spawn">;
 
 type SshMount = {
   transport: Transport;
@@ -182,6 +186,8 @@ export class SshHostIsolation implements RunnerIsolation {
   private readonly mounts = new Map<string, SshMount>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly ending = new Map<string, Promise<void>>();
+  /** The processes spawned here by their ref (the harness's, the mount's), while they run: a snapshot waits on them. */
+  private readonly spawned = new Map<string, { t: SshTransport; ended: boolean }>();
   private bundle?: Bundle;
   /** The `bwn` write in flight: starts at the same time share it. */
   private bwnWriting?: Promise<void>;
@@ -217,6 +223,8 @@ export class SshHostIsolation implements RunnerIsolation {
       fusermountBin?: string;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /** How long a snapshot waits for a spawned process's pid file; default 10 s. */
+      pidWaitMs?: number;
     },
   ) {
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection, remote: true });
@@ -241,15 +249,49 @@ export class SshHostIsolation implements RunnerIsolation {
     return posix.join(this.home(), ".brownie", "run");
   }
 
-  /** The pid a spawned process wrote to its pid file (`~/.brownie/run/<ref>.pid`). */
+  /** A process on the host with its pid file named by `ref`, tracked until it ends (`pidOf` waits on it). */
+  private spawnTracked(
+    cmd: string[],
+    o: { env: Record<string, string>; cwd: string; ref: string },
+  ): SshTransport {
+    const t = this.d.connection.spawn(cmd, o);
+    const entry = { t, ended: false };
+    this.spawned.set(o.ref, entry);
+    void t.exit.then(() => {
+      entry.ended = true;
+      if (this.spawned.get(o.ref) === entry) this.spawned.delete(o.ref);
+    });
+    return t;
+  }
+
+  /**
+   * The pid this server's process of `ref` wrote to its pid file (`~/.brownie/run/<ref>.pid`). Only once the spawn
+   * removed any stale file (`pidFileOwned`), and only a pid that leads its own session, as the spawn's does: a file
+   * a reboot or a dead wrapper left never names someone else's process here. The process writes it a round trip after
+   * the spawn returns, so this waits for it (`pidWaitMs`), giving up once the process ended.
+   */
   private async pidOf(ref: string): Promise<number> {
     if (!PLAIN_REF.test(ref)) throw new Error(`Not a plain ref: ${JSON.stringify(ref)}`);
+    const missing = () => new Error(`no pid file for ${ref} on the runner`);
+    const entry = this.spawned.get(ref);
+    if (!entry) throw missing();
+    const deadline = Date.now() + (this.d.pidWaitMs ?? PID_WAIT_MS);
+    const timer = new AbortController();
+    const owned = await Promise.race([
+      entry.t.pidFileOwned,
+      sleep(deadline - Date.now(), false, { signal: timer.signal }).catch(() => false),
+    ]).finally(() => timer.abort());
+    if (!owned) throw missing();
     const file = posix.join(this.runDir(), `${ref}.pid`);
-    const r = await this.d.connection.run(["/bin/cat", "--", file], { timeoutMs: STEP_MS });
-    const pid = Number(r.stdout.trim());
-    if (r.code !== 0 || !Number.isSafeInteger(pid) || pid <= 1)
-      throw new Error(`no pid file for ${ref} on the runner`);
-    return pid;
+    for (;;) {
+      const r = await this.d.connection
+        .run(["/bin/sh", "-c", SESSION_LEADER_OF, "sh", file], { timeoutMs: STEP_MS })
+        .catch(() => undefined);
+      const pid = Number(r?.stdout.trim());
+      if (r?.code === 0 && Number.isSafeInteger(pid) && pid > 1) return pid;
+      if (entry.ended || Date.now() > deadline) throw missing();
+      await sleep(PID_POLL_MS);
+    }
   }
 
   /** The folder of this server's `bwn` on the host: `~/.brownie/bin/<sid6>`, first on every agent process's PATH. */
@@ -405,7 +447,7 @@ export class SshHostIsolation implements RunnerIsolation {
       cacheDir,
       ...c.remoteIds(),
     });
-    const transport = c.spawn([this.d.mindmountBin, ...args], {
+    const transport = this.spawnTracked([this.d.mindmountBin, ...args], {
       env: { ...this.baseEnv(), HOME: home },
       cwd: home,
       ref: `${ref}-mount`,
@@ -537,7 +579,7 @@ export class SshHostIsolation implements RunnerIsolation {
   transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
     // The harness the host has on the SSH user's PATH (its row checks it), with the agent's own home as HOME.
     const bin = this.d.installs.harnesses.find((h) => h.id === spec.harness.id)?.bin ?? spec.bin;
-    return this.d.connection.spawn([bin, ...args], {
+    return this.spawnTracked([bin, ...args], {
       env: { ...spec.env, HOME: w.home },
       cwd: spec.cwd,
       ref: spec.ref,

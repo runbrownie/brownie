@@ -13,6 +13,7 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
 import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
@@ -29,7 +30,7 @@ import {
   opensshFingerprint,
   startFakeSshServer,
 } from "../testing/fake-ssh-server.ts";
-import type { WorkloadSpec } from "../types.ts";
+import type { Workload, WorkloadSpec } from "../types.ts";
 import { AGENT_GITCONFIG, SshHostIsolation } from "./ssh-host.ts";
 
 // SshHostIsolation over the in-process ssh2 server: its "host" is this machine, with HOME at a scratch folder, so what
@@ -211,12 +212,15 @@ test("the remote token file is 0600", async () => {
   expect(existsSync(tokenFile)).toBe(false);
 });
 
-/** A process of this test that ends when the test process does: `sh` waiting on our pid. */
-function stranger(): number {
+/**
+ * A process of this test that ends when the test process does: `sh` waiting on our pid. In this test's session, or
+ * (`session`) leading its own, as a stranger's login shell does.
+ */
+function stranger(o: { session?: boolean } = {}): number {
   const child = spawn(
     "/bin/sh",
     ["-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done', "sh", String(process.pid)],
-    { stdio: "ignore" },
+    { stdio: "ignore", detached: o.session ?? false },
   );
   closers.push(() => child.kill("SIGKILL"));
   if (child.pid === undefined) throw new Error("no pid");
@@ -240,25 +244,96 @@ const alive = (pid: number) => {
   }
 };
 
+/** The isolation's harness on the host (`/bin/sh` here), its ref the owner's: it lives until this test process ends. */
+function harnessOn(host: SshHostIsolation, owner: { ownerId: string; ownerRef: string }) {
+  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
+  const spec = {
+    agentId: owner.ownerId,
+    ref: owner.ownerRef,
+    cwd: scratch,
+    env: { PATH: "/usr/bin:/bin" },
+    bin: "claude",
+    harness: { id: "claude", permissionMode: "auto" },
+    mounts: [],
+  } satisfies AgentRuntimeSpec;
+  const harness = host.transport(w, spec, [
+    "-c",
+    'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
+    "sh",
+    String(process.pid),
+  ]);
+  closers.push(() => harness.forceKill());
+  return harness;
+}
+
+/** An isolation whose harness binary is `/bin/sh`. */
+const shellHarness = (c: SshConnection, o: Parameters<typeof isolation>[1] = {}) =>
+  isolation(c, {
+    installs: { harnesses: [{ id: "claude", bin: "/bin/sh" }], user: USER },
+    ...o,
+  });
+
+const pidFileOf = (ref: string) => path.join(scratch, ".brownie", "run", `${ref}.pid`);
+
+test("a snapshot taken right after the harness is spawned journals it", async () => {
+  const { c } = await connected();
+  const host = shellHarness(c);
+  const { owner } = await agent("a-snapnow", "snapnow");
+
+  harnessOn(host, owner);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+
+  expect(snap?.proc).toMatchObject({
+    pid: Number(readFileSync(pidFileOf(owner.ownerRef), "utf8")),
+    comm: "sh",
+  });
+});
+
+/** Holds the spawned harness itself back (its env file is still written), as a host slow to start it would. */
+function holdHarness(s: FakeSshServer) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("setsid")) return shell(command, channel, script);
+  };
+}
+
+test("a stale pid file is removed before the harness starts, never snapshotted", async () => {
+  const { s, c } = await connected();
+  const host = shellHarness(c, { pidWaitMs: 500 });
+  const { owner } = await agent("a-stale", "staler");
+  // A reboot left the pid file; its pid now leads someone else's session.
+  mkdirSync(path.dirname(pidFileOf(owner.ownerRef)), { recursive: true });
+  writeFileSync(pidFileOf(owner.ownerRef), `${stranger({ session: true })}\n`);
+  holdHarness(s);
+
+  harnessOn(host, owner);
+
+  await expect(host.snapshot?.(undefined, owner.ownerRef)).rejects.toThrow("no pid file");
+  expect(existsSync(pidFileOf(owner.ownerRef))).toBe(false);
+});
+
+test("a snapshot refuses a pid file naming a process that doesn't lead its own session", async () => {
+  const { s, c } = await connected();
+  const host = shellHarness(c, { pidWaitMs: 500 });
+  const { owner } = await agent("a-nolead", "noleader");
+  holdHarness(s);
+  harnessOn(host, owner);
+  // Written once the spawn's own step is done: a pid the harness's setsid wrapper couldn't have written.
+  const envFile = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.env`);
+  await expect.poll(() => existsSync(envFile), { timeout: 10_000 }).toBe(true);
+  writeFileSync(pidFileOf(owner.ownerRef), `${stranger()}\n`);
+
+  await expect(host.snapshot?.(undefined, owner.ownerRef)).rejects.toThrow("no pid file");
+});
+
 test("a remote reap kills only processes whose start time matches", async () => {
   const { c } = await connected();
   const journal = new ProcessJournal({ connection: c, remote: true, sleep: async () => {} });
-  const host = isolation(c, { journal });
+  const host = shellHarness(c, { journal });
   const { owner } = await agent("a-reap", "reaper");
   // The harness on the host, spawned with its ref: its pid file names it.
-  const harness = c.spawn(
-    [
-      "/bin/sh",
-      "-c",
-      'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
-      "sh",
-      String(process.pid),
-    ],
-    { env: { PATH: "/usr/bin:/bin" }, cwd: scratch, ref: owner.ownerRef },
-  );
-  closers.push(() => harness.forceKill());
-  const pidFile = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.pid`);
-  await expect.poll(() => existsSync(pidFile), { timeout: 10_000 }).toBe(true);
+  const harness = harnessOn(host, owner);
+  const pidFile = pidFileOf(owner.ownerRef);
   const snap = await host.snapshot?.(undefined, owner.ownerRef);
   if (!snap) throw new Error("no snapshot");
   expect(snap.proc).toMatchObject({ pid: Number(readFileSync(pidFile, "utf8")), comm: "sh" });
