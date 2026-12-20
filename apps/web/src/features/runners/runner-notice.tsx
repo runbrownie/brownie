@@ -24,6 +24,23 @@ export function runnerProblemText(
 export const isPendingMove = (message: string | undefined): boolean =>
   message !== undefined && /^Moves to .+ once its other sessions stop\.$/.test(message);
 
+/**
+ * Text whose hyphenated words (runner names: "gpu-box") never break at the hyphen: each is its own nowrap span, and
+ * the line may wrap between words.
+ */
+export function NoBreakHyphens({ children }: { children: string }) {
+  return children.split(/(\S*[\p{L}\d]-[\p{L}\d]\S*)/u).map((part, i) =>
+    i % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+      <span key={i} data-nobreak className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 export type RunnerNotice = { name: string; text: string };
 
 /**

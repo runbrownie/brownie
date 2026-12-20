@@ -56,7 +56,12 @@ import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sand
 import { runnersQueryOptions } from "../runners/api";
 import { MOVE_COPY, RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
-import { isPendingMove, OpenRunnerLink, useRunnerNotice } from "../runners/runner-notice";
+import {
+  isPendingMove,
+  NoBreakHyphens,
+  OpenRunnerLink,
+  useRunnerNotice,
+} from "../runners/runner-notice";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
@@ -762,14 +767,17 @@ function usePendingMove(agent: AgentSummary): { from: string; to: string } | und
 /** The runner's label with its status; one that can't be used links to its page (design F1). */
 function RunnerLabel({ runner }: { runner: RunnerView }) {
   const text = runnerItemLabel(runner);
-  if (runner.status === "ready") return <span className="[overflow-wrap:anywhere]">{text}</span>;
+  if (runner.status === "ready")
+    return (
+      <span className="[overflow-wrap:anywhere]">
+        <NoBreakHyphens>{text}</NoBreakHyphens>
+      </span>
+    );
   return (
     <span className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
-      {runner.status === "unreachable" && (
-        <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
-      )}
+      <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
       <Link to="/settings/runners/$name" params={{ name: runner.name }} className={LINK_CLASS}>
-        {text}
+        <NoBreakHyphens>{text}</NoBreakHyphens>
       </Link>
     </span>
   );
@@ -808,9 +816,6 @@ function Runner({ agent }: { agent: AgentSummary }) {
                 </>
               ) : (
                 <RunnerLabel runner={agent.runner} />
-              )}
-              {agent.runner.status !== "ready" && agent.runner.reason && (
-                <span className="text-muted-foreground">{agent.runner.reason}</span>
               )}
               {agent.kind === "ephemeral" && (
                 <span className="text-muted-foreground">{RUNNER_COPY.spawned}</span>

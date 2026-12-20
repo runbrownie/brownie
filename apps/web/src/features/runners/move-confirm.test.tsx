@@ -188,7 +188,37 @@ test("with a browser profile the body says the browser is signed out", async () 
   ).toBeInTheDocument();
 });
 
-test("an unreachable old runner adds the line about deleting later", async () => {
+test.each([
+  [
+    false,
+    "gpu-box is unreachable, so code it hasn't pushed is lost. Its home is deleted when gpu-box is back.",
+  ],
+  [
+    true,
+    "gpu-box is unreachable, so code it hasn't pushed is lost and its browser is signed out of every site. Its home is deleted when gpu-box is back.",
+  ],
+])(
+  "an unreachable old runner says its unpushed code is lost and its home goes when it's back (browser %s)",
+  async (browserOn, body) => {
+    runners = [
+      runnerRow(dockerRunner),
+      runnerRow(hostRunner),
+      sshRow({ ...gpuBox, status: "unreachable", reason: "Can't connect." }),
+    ];
+    agent = {
+      ...agent,
+      runner: { ...gpuBox, status: "unreachable" },
+      ...(browserOn ? { browser: { state: "sleeping" as const } } : {}),
+    };
+    yaml = "runner: gpu-box\nmodel: sonnet\n";
+    await moveTo("This machine (Docker)");
+    const dialog = await confirmShown("Move @dev to This machine (Docker)?");
+    expect(dialog).toHaveTextContent(body);
+    expect(dialog).not.toHaveTextContent("Push code first.");
+  },
+);
+
+test("a runner's name never breaks at its hyphen in the move body", async () => {
   runners = [
     runnerRow(dockerRunner),
     runnerRow(hostRunner),
@@ -198,11 +228,8 @@ test("an unreachable old runner adds the line about deleting later", async () =>
   yaml = "runner: gpu-box\nmodel: sonnet\n";
   await moveTo("This machine (Docker)");
   const dialog = await confirmShown("Move @dev to This machine (Docker)?");
-  expect(
-    within(dialog).getByText(
-      "Files in its home on gpu-box are deleted. Push code first. gpu-box is unreachable; its home is deleted when it's back.",
-    ),
-  ).toBeInTheDocument();
+  for (const name of within(dialog).getAllByText("gpu-box"))
+    expect(name.closest("[data-nobreak]")).not.toBeNull();
 });
 
 test("moving off This machine (Host) saves with no confirm", async () => {

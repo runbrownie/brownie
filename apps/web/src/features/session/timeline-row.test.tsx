@@ -279,6 +279,11 @@ test.each(["unreachable", "ready"] as const)(
   },
 );
 
+test("timeline: a runner error puts 'Open runner' inline after its sentence", async () => {
+  const row = await routedRow([runnerError], onGpuBox("unreachable"));
+  await waitFor(() => expect(row).toHaveTextContent("Runner unreachable · Open runner"));
+});
+
 test("timeline: a move waiting for the agent's other sessions reads as its sentence, without a runner link", async () => {
   const row = await routedRow(
     [{ type: "error", source: "spawn", message: "Moves to gpu-box once its other sessions stop." }],

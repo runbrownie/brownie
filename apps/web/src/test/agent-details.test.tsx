@@ -608,8 +608,9 @@ test("Runner: the runner row names the agent's runner, with its status and reaso
   });
   const off = within(await section("Runner"));
   expect(off.getByText("Runner", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-    "This machine (Host) · UnavailableHost runners are turned off on this server.",
+    /^This machine \(Host\) · Unavailable$/,
   );
+  expect(off.queryByText("Host runners are turned off on this server.")).toBeNull();
 });
 
 test("Runner: a pending move keeps the current runner, with 'moves after this turn' naming the new one", async () => {
@@ -1429,7 +1430,7 @@ test("an agent on an unreachable runner says so and links to the runner page", a
     agent: agentSummary({
       status: "errored",
       lastError: "Runner unreachable",
-      runner: { ...GPU_BOX, status: "unreachable" },
+      runner: { ...GPU_BOX, status: "unreachable", reason: "Can't connect." },
     }),
     seed: seedGpuBox("unreachable"),
   });
@@ -1444,6 +1445,7 @@ test("an agent on an unreachable runner says so and links to the runner page", a
     "href",
     "/settings/runners/gpu-box",
   );
+  expect(row.queryByText("Can't connect.")).toBeNull();
 });
 
 test("an unavailable runner's notice is its reason, with the runner link", async () => {

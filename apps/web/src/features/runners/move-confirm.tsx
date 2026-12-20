@@ -1,6 +1,7 @@
 import type { AgentSummary, RunnerView } from "@brownie/shared";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { MOVE_COPY } from "./messages";
+import { NoBreakHyphens } from "./runner-notice";
 
 /** A saved runner change: the agent, the runner it leaves and the one it goes to, and what goes with it. */
 /** Where a move goes: a listed runner, or only its name when the list can't be read. */
@@ -52,7 +53,7 @@ export function MoveConfirm({
       open={open}
       onOpenChange={onOpenChange}
       title={MOVE_COPY.title(move.handle, move.to.label)}
-      body={MOVE_COPY.body(move.from, move.browserOn)}
+      body={<NoBreakHyphens>{MOVE_COPY.body(move.from, move.browserOn)}</NoBreakHyphens>}
       detail={
         <p className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
           {MOVE_COPY.kept(move.spawned)}

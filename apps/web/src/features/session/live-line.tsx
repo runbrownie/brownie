@@ -13,7 +13,11 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { whoText } from "@/features/principals/who-text";
-import { OpenRunnerLink, type RunnerNotice } from "@/features/runners/runner-notice";
+import {
+  NoBreakHyphens,
+  OpenRunnerLink,
+  type RunnerNotice,
+} from "@/features/runners/runner-notice";
 import { cn } from "@/lib/utils";
 import { setWorkspacePin } from "./api";
 import { NETWORK_ERROR } from "./composer";
@@ -201,31 +205,45 @@ export function LiveLine({
           (fact.kind === "restart" || fact.kind === "errored") && giveWay,
         )}
       >
-        {fact.text}
+        {fact.kind === "errored" && fact.runner !== undefined ? (
+          <NoBreakHyphens>{fact.text}</NoBreakHyphens>
+        ) : (
+          fact.text
+        )}
       </span>
       {fact.runner !== undefined && (
-        <OpenRunnerLink
-          name={fact.runner}
+        <span
           className={cn(
-            "hidden shrink-0 text-[0.8125rem] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:block",
+            "hidden shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground sm:block",
             giveWay,
           )}
-        />
+        >
+          {" · "}
+          <OpenRunnerLink
+            name={fact.runner}
+            className="underline-offset-2 hover:text-foreground hover:underline"
+          />
+        </span>
       )}
       {sessionOf !== undefined && (
         // From the Chat: the fact's detail is in the session. Never shown in the Session itself.
-        <Link
-          to="/agents/$ref/session"
-          params={{ ref: sessionOf }}
+        <span
           className={cn(
-            "hidden shrink-0 text-[0.8125rem] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:block",
+            "hidden shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground sm:block",
             // An errored agent's line gives way as one unit with its text (#351): below this header width it would
             // sit beside the view switch's Session, which leads to the same place (so does Agent details' Now).
             fact.kind === "errored" && giveWay,
           )}
         >
-          Open session
-        </Link>
+          {" · "}
+          <Link
+            to="/agents/$ref/session"
+            params={{ ref: sessionOf }}
+            className="underline-offset-2 hover:text-foreground hover:underline"
+          >
+            Open session
+          </Link>
+        </span>
       )}
     </>
   );

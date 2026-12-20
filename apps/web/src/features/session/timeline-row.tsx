@@ -12,7 +12,7 @@ import { Isolated, UntrustedReason } from "@/components/untrusted-text";
 import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
-import { isPendingMove, OpenRunnerLink } from "@/features/runners/runner-notice";
+import { isPendingMove, NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
@@ -714,15 +714,26 @@ export function TimelineRow(props: TimelineRowProps) {
               <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
             )}
             <span className="min-w-0">
-              {row.event.message}
+              {row.event.fix === "runner" ? (
+                <NoBreakHyphens>{row.event.message}</NoBreakHyphens>
+              ) : (
+                row.event.message
+              )}
               {row.count !== undefined && row.lastAt !== undefined && (
                 <span className="text-muted-foreground tabular-nums">
                   {` · ${row.count} times · last ${formatLastAt(new Date(row.lastAt), new Date())}`}
                 </span>
               )}
+              {row.event.fix === "runner" && (
+                // The runner's way out is a unit of the sentence line (DESIGN's inline-unit rule), not its own line.
+                <>
+                  {" · "}
+                  <FixLink fix="runner" agentRef={props.agentRef} spawned={props.spawned} />
+                </>
+              )}
             </span>
           </p>
-          {row.event.fix && (
+          {row.event.fix && row.event.fix !== "runner" && (
             <p>
               <FixLink fix={row.event.fix} agentRef={props.agentRef} spawned={props.spawned} />
             </p>
