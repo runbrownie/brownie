@@ -8,7 +8,13 @@ import {
   testServerId,
 } from "../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
-import { serverAddressCheck } from "./checks.ts";
+import {
+  FUSE_COMMAND,
+  HARDENING_DOCS_URL,
+  LAN_FIX,
+  LAN_FIX_MAC,
+  serverAddressCheck,
+} from "./checks.ts";
 import { ContainerManager } from "./isolation/docker/agent-container.ts";
 import { DockerIsolation } from "./isolation/docker.ts";
 import { HostIsolation } from "./isolation/host.ts";
@@ -23,14 +29,26 @@ const d = { serverId: TEST_SERVER_ID, image: IMAGE };
 let docker: FakeDockerClient;
 let subnets: ReturnType<typeof memoryWorkloadSubnets>;
 let runner: Runner;
+let connection: FakeConnection;
+/** What the machine answers to the checks' commands: `/usr/bin/test -c /dev/fuse`, `-d <root>`, and `findmnt`. */
+let machine: { fuse: boolean; propagation: string; roots: string[] };
 
-beforeEach(() => {
-  docker = new FakeDockerClient();
-  docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
-  docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
-  subnets = memoryWorkloadSubnets();
-  const connection = new FakeConnection({ docker });
+function dockerRunner(platform: NodeJS.Platform = "linux"): Runner {
+  connection = new FakeConnection({
+    docker,
+    onRun: (cmd) => {
+      const yes = { code: 0, stdout: "", stderr: "" };
+      const no = { code: 1, stdout: "", stderr: "" };
+      if (cmd[0] === "/usr/bin/findmnt") return { ...yes, stdout: `${machine.propagation}\n` };
+      if (cmd.join(" ") === "/usr/bin/test -c /dev/fuse") return machine.fuse ? yes : no;
+      if (cmd[0] === "/usr/bin/test" && cmd[1] === "-d")
+        return machine.roots.includes(cmd[2] ?? "") ? yes : no;
+      return no;
+    },
+  });
   const isolation = new DockerIsolation({
+    checkImage: IMAGE,
+    platform,
     connection,
     containers: new ContainerManager({
       docker,
@@ -53,7 +71,20 @@ beforeEach(() => {
       serverGid: 1000,
     },
   });
-  runner = { id: "r1", name: "this-machine-docker", connection, isolation };
+  return { id: "r1", name: "this-machine-docker", connection, isolation };
+}
+
+beforeEach(() => {
+  docker = new FakeDockerClient();
+  docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
+  docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
+  subnets = memoryWorkloadSubnets();
+  machine = {
+    fuse: true,
+    propagation: "shared",
+    roots: ["/var/lib/docker", "/var/lib/containerd", "/var/lib/sysbox"],
+  };
+  runner = dockerRunner();
 });
 
 const throwaway = () =>
@@ -61,7 +92,7 @@ const throwaway = () =>
 
 test("a Docker runner's probe runs bwn in a hardened throwaway on a probe network through the relay", async () => {
   expect(await serverAddressCheck(runner, d)).toEqual({
-    id: "server-address",
+    id: "server_address",
     status: "ok",
     title: "Server address",
   });
@@ -96,7 +127,7 @@ test("a Docker runner's probe runs bwn in a hardened throwaway on a probe networ
 test("a probe that finds another server fails the row with the different-server message", async () => {
   docker.helperRun = () => ({ code: 2 });
   expect(await serverAddressCheck(runner, d)).toEqual({
-    id: "server-address",
+    id: "server_address",
     status: "failed",
     title: `${WRONG_SERVER}.`,
     fix: "Check the server address below.",
@@ -157,4 +188,190 @@ test("the row maps what the isolation answers, and a probe that throws reads as 
   expect(await serverAddressCheck(fake, d)).toMatchObject({ title: `${WRONG_SERVER}.` });
   fake.isolation.serverProbe = new Error("boom");
   expect(await serverAddressCheck(fake, d)).toMatchObject({ title: `${NO_SERVER}.` });
+});
+
+// Runners spec §9.4 and §13.3: This machine (Docker)'s rows, the LAN probe and private storage.
+
+/** The container a probe of this kind ran (`brownie-abc123-probe-<what>`), as Docker was asked to create it. */
+const probeRun = (what: string) =>
+  docker.calls
+    .filter((c) => c.op === "runToExit")
+    .map((c) => c.args[0] as ContainerCreateOptions)
+    .find((o) => o.name === `brownie-abc123-probe-${what}`);
+const rowOf = async (id: string) => (await runner.isolation.check()).find((r) => r.id === id);
+
+test("a refused probe connection warns LAN not blocked", async () => {
+  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 7 } : undefined);
+  expect(await rowOf("lan")).toEqual({
+    id: "lan",
+    status: "warning",
+    title: "LAN not blocked",
+    fix: LAN_FIX,
+    link: { text: "Self-hosting → Hardening", url: HARDENING_DOCS_URL },
+  });
+  // The probe: hardened, on the brn-named probe network, connecting to its bridge gateway on port 1.
+  const probe = probeRun("lan");
+  expect(probe).toMatchObject({
+    Image: IMAGE,
+    User: "1000:1000",
+    HostConfig: {
+      NetworkMode: "brownie-abc123-net-probe",
+      CapDrop: ["ALL"],
+      ReadonlyRootfs: true,
+      SecurityOpt: ["no-new-privileges:true"],
+    },
+  });
+  expect(probe?.Cmd?.[0]).toBe("/usr/bin/curl");
+  expect(probe?.Cmd?.at(-1)).toMatch(/^telnet:\/\/10\.213\.0\.\d+:1$/);
+  const created = docker.calls.find(
+    (c) => c.op === "networkCreate" && c.args[0] === "brownie-abc123-net-probe",
+  );
+  const subnet = (created?.args[1] as { subnet: string; options: Record<string, string> }) ?? {};
+  expect(probe?.Cmd?.at(-1)).toBe(
+    `telnet://${subnet.subnet.replace(/\.(\d+)\/28$/, (_, n) => `.${Number(n) + 1}`)}:1`,
+  );
+  expect(subnet.options["com.docker.network.bridge.name"]).toMatch(/^brn[0-9a-f]{10}$/);
+  // Nothing is left: the network is gone and its /28 is free.
+  expect(docker.networks.has("brownie-abc123-net-probe")).toBe(false);
+  expect(subnets.held.size).toBe(0);
+  // A connection the gateway accepts, or a probe with no reading, doesn't show the rules are in either.
+  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 0 } : undefined);
+  expect((await rowOf("lan"))?.status).toBe("warning");
+  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 6 } : undefined);
+  expect((await rowOf("lan"))?.status).toBe("warning");
+});
+
+test("a probe timeout passes", async () => {
+  docker.helperRun = (opts) =>
+    opts.name === "brownie-abc123-probe-lan" ? { code: 28 } : undefined;
+  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(docker.networks.has("brownie-abc123-net-probe")).toBe(false);
+  expect(subnets.held.size).toBe(0);
+});
+
+test("a storage root others can traverse warns and names the folder", async () => {
+  // Docker's storage root is elsewhere here, and the machine has no Sysbox folder.
+  docker.rootDir = "/srv/docker";
+  machine.roots = ["/srv/docker", "/var/lib/containerd"];
+  docker.helperRun = (opts) =>
+    opts.name === "brownie-abc123-probe-storage" ? { stdout: "/check/1\n" } : undefined;
+  expect(await rowOf("storage_private")).toEqual({
+    id: "storage_private",
+    status: "warning",
+    title: "Docker's storage isn't private: others can open /var/lib/containerd.",
+    fix: "Take others' access away:",
+    command: "sudo chmod o-rwx /var/lib/containerd",
+  });
+  // The helper: nobody, hardened, no network, each root that exists bound read-only on its own.
+  const helper = probeRun("storage");
+  expect(helper).toMatchObject({
+    Image: IMAGE,
+    User: "65534:65534",
+    Entrypoint: ["/bin/sh", "-c", expect.any(String), "sh"],
+    Cmd: ["/check/0", "/check/1"],
+    Env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+    HostConfig: {
+      NetworkMode: "none",
+      CapDrop: ["ALL"],
+      ReadonlyRootfs: true,
+      SecurityOpt: ["no-new-privileges:true"],
+    },
+  });
+  expect(helper?.HostConfig?.Binds).toBeUndefined();
+  expect(helper?.HostConfig?.Mounts).toEqual([
+    expect.objectContaining({
+      Type: "bind",
+      Source: "/srv/docker",
+      Target: "/check/0",
+      ReadOnly: true,
+    }),
+    expect.objectContaining({
+      Type: "bind",
+      Source: "/var/lib/containerd",
+      Target: "/check/1",
+      ReadOnly: true,
+    }),
+  ]);
+  // Every root private passes.
+  docker.helperRun = () => ({ stdout: "" });
+  expect(await rowOf("storage_private")).toEqual({
+    id: "storage_private",
+    status: "ok",
+    title: "Docker's storage is private",
+  });
+});
+
+test("check rows keep the spec's order whatever their status", async () => {
+  const order = ["fuse", "shared_root", "storage_private", "sysbox", "server_address", "lan"];
+  // Everything passes, the slow probes last to answer.
+  docker.runtimes = ["runc", "sysbox-runc"];
+  docker.helperRun = (opts) =>
+    opts.name === "brownie-abc123-probe-lan" ? { code: 28, delayMs: 30 } : { code: 0 };
+  const ok = await runner.isolation.check();
+  expect(ok.map((r) => r.id)).toEqual(order);
+  expect(ok.every((r) => r.status === "ok")).toBe(true);
+  // Everything fails or warns, the first rows' probes now the slow ones.
+  machine = { fuse: false, propagation: "private", roots: ["/var/lib/docker"] };
+  docker.runtimes = ["runc"];
+  docker.helperRun = (opts) =>
+    opts.name === "brownie-abc123-probe-storage"
+      ? { stdout: "/check/0\n", delayMs: 30 }
+      : { code: 7 };
+  const bad = await runner.isolation.check();
+  expect(bad.map((r) => r.id)).toEqual(order);
+  expect(bad.map((r) => r.status)).toEqual([
+    "failed",
+    "failed",
+    "warning",
+    "warning",
+    "failed",
+    "warning",
+  ]);
+  expect(bad[0]).toMatchObject({ title: "This machine has no /dev/fuse.", command: FUSE_COMMAND });
+  expect(bad[3]).toMatchObject({
+    title: "No Sysbox: agents here can't use Docker inside.",
+    link: { text: "How to install Sysbox" },
+  });
+});
+
+test("on macOS the LAN row is always the Mac warning", async () => {
+  runner = dockerRunner("darwin");
+  docker.runtimes = ["runc", "sysbox-runc"];
+  // A probe would time out (the rules' answer), but none runs: the row is the Mac warning whatever the VM does.
+  docker.helperRun = () => ({ code: 28 });
+  const rows = await runner.isolation.check();
+  expect(rows.map((r) => r.id)).toEqual(["sysbox", "server_address", "lan"]);
+  expect(rows.at(-1)).toEqual({
+    id: "lan",
+    status: "warning",
+    title: "LAN not blocked",
+    fix: LAN_FIX_MAC,
+  });
+  expect(LAN_FIX_MAC).toBe(
+    "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that.",
+  );
+  // No LAN or storage probe ran, and nothing was read of the Mac's own mounts.
+  expect(probeRun("lan")).toBeUndefined();
+  expect(probeRun("storage")).toBeUndefined();
+  expect(connection.runs).toEqual([]);
+});
+
+test("This machine (Host) checks its server address", async () => {
+  const host = new HostIsolation({
+    connection: new FakeConnection({
+      endpoint: { kind: "tcp", host: "127.0.0.1", port: 3001 },
+      onRun: () => ({ code: 0, stdout: JSON.stringify({ serverId: TEST_SERVER_ID }), stderr: "" }),
+    }),
+    store: { agentByIdSystem: async () => undefined, listAgents: async () => [] },
+    bwnDir: "/nonexistent/bin",
+    drive: {
+      url: "http://127.0.0.1:7070",
+      tokens: { workload: () => "t" },
+      mindmountBin: "/nonexistent/mindmount",
+    },
+    serverId: testServerId,
+  });
+  expect(await host.check()).toEqual([
+    { id: "server_address", status: "ok", title: "Server address" },
+  ]);
 });

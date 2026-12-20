@@ -59,6 +59,8 @@ export type RunnerCheck = {
   title: string;
   fix?: string;
   command?: string;
+  /** A docs link after the fix (the hardening page, how to install Sysbox). */
+  link?: { text: string; url: string };
 };
 /** What reaching Brownie from a runner found (runners spec §9.3): the right server, another one, or none. */
 export type ServerProbe = "match" | "different" | "unreachable";

@@ -36,10 +36,13 @@ export async function runThrowaway(
     timeoutMs: number;
     /** The one network it joins; default Docker's bridge. */
     network?: string;
+    /** Its container's name (a runner check's probe); default Docker's own. */
+    name?: string;
     log?: { warn(o: object, msg: string): void };
   },
 ): Promise<{ code: number | null; stdout: string } | "timeout"> {
   const opts: ContainerCreateOptions = {
+    ...(i.name ? { name: i.name } : {}),
     Image: i.image,
     Cmd: i.cmd,
     User: AGENT_USER,

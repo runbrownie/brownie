@@ -22,6 +22,7 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
+import { serverAddressCheck } from "../checks.ts";
 import { listenerUrlOf } from "../server-url.ts";
 import type {
   IsolationCapabilities,
@@ -136,6 +137,8 @@ export class HostIsolation implements RunnerIsolation {
       hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
       /** The server log: a failed mount's reason (the error's `detail`) is written there. */
       log?: { warn: (o: object, msg: string) => void };
+      /** This server's id, for the server-address row; absent (a test), the row isn't run. */
+      serverId?: () => Promise<string>;
     },
   ) {
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
@@ -544,9 +547,18 @@ export class HostIsolation implements RunnerIsolation {
     return { ok: false, reason: "The harness isn't probed on this runner yet." };
   }
 
-  /** The runner page's checks are spec §13.3's (S1, PR8): none for This machine yet. */
+  /**
+   * The runner page's rows for This machine (Host): the server address (spec §9.3). The install rows of spec §13.3
+   * (FUSE mounts, mindmount, bwn, the harnesses, glibc) are S1's.
+   */
   async check(): Promise<RunnerCheck[]> {
-    return [];
+    if (!this.d.serverId) return [];
+    return [
+      await serverAddressCheck(
+        { isolation: this },
+        { serverId: await this.d.serverId(), image: "" },
+      ),
+    ];
   }
 }
 

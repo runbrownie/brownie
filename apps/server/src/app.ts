@@ -520,6 +520,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ...(deps.hostMountState ? { mountState: deps.hostMountState } : {}),
     ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
+    serverId: () => settings.serverId(),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
@@ -548,6 +549,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         }),
         transport: dockerTransportReads,
         log: app.log,
+        checkImage: config.defaultImage,
         // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar.
         ...(deps.drive
           ? {}

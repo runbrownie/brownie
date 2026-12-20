@@ -2,7 +2,12 @@ import { runThrowaway } from "../../../harnesses/throwaway.ts";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
 import type { ServerProbe } from "../../types.ts";
 import { IMAGE_BWN, LABEL_SERVER } from "./container-spec.ts";
-import { ensureWorkloadNetwork, removeWorkloadNetwork, type WorkloadSubnets } from "./networks.ts";
+import {
+  ensureWorkloadNetwork,
+  gatewayOf,
+  removeWorkloadNetwork,
+  type WorkloadSubnets,
+} from "./networks.ts";
 import { AGENT_RELAY_URL, joinRelay, leaveRelay, type RelayInputs } from "./relay.ts";
 
 /** The probe network's owner in the subnet ledger, and its ref in the names: one stable network, never an agent's. */
@@ -11,6 +16,14 @@ export const PROBE_OWNER = "probe";
 export const PROBE_MS = 15_000;
 /** `bwn status --server-id` exits 2 for another server's id (apps/cli). */
 const EXIT_DIFFERENT = 2;
+
+/** The port the LAN probe connects to on the bridge gateway: nothing listens there, so the host answers or stays silent. */
+export const LAN_PROBE_PORT = 1;
+/** How long the LAN probe's connect may take before it counts as dropped. */
+const LAN_CONNECT_S = 5;
+/** curl's exit codes: it couldn't connect (refused, unreachable), and it timed out. */
+const CURL_COULDNT_CONNECT = 7;
+const CURL_TIMED_OUT = 28;
 
 /** The probe network's name, `<prefix>-<sid6>-net-probe`: its bridge is `brn`-named like an agent's (spec §9.4). */
 export const probeNetworkName = (sid6: string, prefix = "brownie") => `${prefix}-${sid6}-net-probe`;
@@ -47,7 +60,10 @@ export async function probeServerThroughRelay(
   });
   try {
     await joinRelay(docker, { ...i.relay, network: name });
+    const container = probeContainerName(i.sid6, i.prefix, "server");
+    await removeLeftover(docker, container);
     const r = await runThrowaway(docker, {
+      name: container,
       image: i.image,
       serverId: i.serverId,
       cmd: [IMAGE_BWN, "status", "--server-id", i.serverId],
@@ -67,6 +83,82 @@ export async function probeServerThroughRelay(
       network: name,
     }).catch((err: unknown) => i.log?.warn({ err }, "the relay leaving the probe network failed"));
     await removeWorkloadNetwork(docker, i.subnets, { ownerId: PROBE_OWNER, name }).catch(
+      (err: unknown) => i.log?.warn({ err }, "removing the probe network failed"),
+    );
+  }
+}
+
+/** A runner check's probe container, `<prefix>-<sid6>-probe-<what>`: one a crash left is removed before the next run. */
+export const probeContainerName = (sid6: string, prefix: string, what: string) =>
+  `${prefix}-${sid6}-probe-${what}`;
+
+/** Removes the container of exactly this name, if one is there (what an earlier probe's crash left). */
+export async function removeLeftover(docker: DockerClient, name: string): Promise<void> {
+  const left = await docker.findContainer(name);
+  if (left) await docker.remove(left.id, { force: true });
+}
+
+/**
+ * What the LAN probe found (runners spec §9.4): the bridge gateway refused the connection ("refused": packets from an
+ * agent network reach the host), or accepted it ("reached"); the connect timed out ("timeout": the operator's rules
+ * drop them); or the probe gave no reading ("unknown").
+ */
+export type LanProbe = "refused" | "reached" | "timeout" | "unknown";
+
+/**
+ * The LAN probe (runners spec §9.4): a throwaway container (the §8.2 hardening, `runThrowaway`) on the probe network,
+ * whose bridge is `brn`-named like an agent's, connects to the bridge gateway on port 1 with the image's
+ * `/usr/bin/curl`. The network is removed after, its /28 freed. Throws when the probe couldn't run.
+ */
+export async function probeLan(
+  docker: DockerClient,
+  i: {
+    serverId: string;
+    sid6: string;
+    prefix: string;
+    image: string;
+    subnets: WorkloadSubnets;
+    ensureImage: (image: string, signal: AbortSignal) => Promise<void>;
+    log?: { warn(o: object, msg: string): void };
+  },
+): Promise<LanProbe> {
+  const network = probeNetworkName(i.sid6, i.prefix);
+  await i.ensureImage(i.image, AbortSignal.timeout(5 * 60_000));
+  const cidr = await ensureWorkloadNetwork(docker, i.subnets, {
+    ownerId: PROBE_OWNER,
+    sid6: i.sid6,
+    ref: PROBE_OWNER,
+    name: network,
+    labels: { [LABEL_SERVER]: i.serverId },
+  });
+  try {
+    const name = probeContainerName(i.sid6, i.prefix, "lan");
+    await removeLeftover(docker, name);
+    const r = await runThrowaway(docker, {
+      name,
+      image: i.image,
+      serverId: i.serverId,
+      cmd: [
+        "/usr/bin/curl",
+        "-sS",
+        "-o",
+        "/dev/null",
+        "--connect-timeout",
+        String(LAN_CONNECT_S),
+        "--max-time",
+        String(LAN_CONNECT_S + 3),
+        `telnet://${gatewayOf(cidr)}:${LAN_PROBE_PORT}`,
+      ],
+      timeoutMs: PROBE_MS,
+      network,
+      ...(i.log ? { log: i.log } : {}),
+    });
+    if (r === "timeout") return "unknown";
+    if (r.code === CURL_TIMED_OUT) return "timeout";
+    if (r.code === CURL_COULDNT_CONNECT) return "refused";
+    return r.code === 0 ? "reached" : "unknown";
+  } finally {
+    await removeWorkloadNetwork(docker, i.subnets, { ownerId: PROBE_OWNER, name: network }).catch(
       (err: unknown) => i.log?.warn({ err }, "removing the probe network failed"),
     );
   }

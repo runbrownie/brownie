@@ -153,3 +153,8 @@ export async function removeWorkloadNetwork(
   await docker.networkRemove(i.name);
   await subnets.free(i.ownerId);
 }
+
+/** A /28's bridge gateway: its first host address, which Docker gives the bridge when the network names no gateway. */
+export function gatewayOf(cidr: string): string {
+  return toIp(toInt(cidr.split("/")[0] ?? "") + 1);
+}

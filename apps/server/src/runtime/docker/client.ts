@@ -64,8 +64,11 @@ export interface DockerClient {
   containerNetworks(id: string): Promise<Record<string, string>>;
   /** The host port published for a container port (from inspect `NetworkSettings.Ports`), read after each start. */
   hostPort(containerId: string, containerPort: "9410/tcp"): Promise<number | undefined>;
-  /** Whether the daemon is rootless (`SecurityOptions` contains `name=rootless`), and the runtimes it lists (`Runtimes`). */
-  info(): Promise<{ rootless: boolean; runtimes: string[] }>;
+  /**
+   * Whether the daemon is rootless (`SecurityOptions` contains `name=rootless`), the runtimes it lists (`Runtimes`),
+   * and its storage root (`DockerRootDir`, "" when it gives none).
+   */
+  info(): Promise<{ rootless: boolean; runtimes: string[]; rootDir: string }>;
   /**
    * A container's main pid (as the daemon reports it) and its user namespace maps (`uid_map`, `gid_map`), read with a
    * root exec inside it: the maps of its pid 1 as its own namespace shows them, which is relative to the host's ids.
@@ -383,10 +386,12 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       const info = (await docker.info()) as {
         SecurityOptions?: string[];
         Runtimes?: Record<string, unknown>;
+        DockerRootDir?: string;
       };
       return {
         rootless: (info.SecurityOptions ?? []).includes("name=rootless"),
         runtimes: Object.keys(info.Runtimes ?? {}),
+        rootDir: info.DockerRootDir ?? "",
       };
     },
 

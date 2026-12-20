@@ -8,6 +8,14 @@ import { dockerTransport } from "../../runtime/docker/exec-transport.ts";
 import { peekSysbox } from "../../runtime/docker/sysbox.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { withTimeout } from "../../with-timeout.ts";
+import {
+  fuseCheck,
+  lanCheck,
+  serverAddressCheck,
+  sharedRootCheck,
+  storagePrivateCheck,
+  sysboxCheck,
+} from "../checks.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -43,7 +51,7 @@ import {
   type WorkloadSubnets,
 } from "./docker/networks.ts";
 import { joinRelay, leaveRelay, type RelayInputs } from "./docker/relay.ts";
-import { probeServerThroughRelay } from "./docker/server-probe.ts";
+import { probeLan, probeServerThroughRelay } from "./docker/server-probe.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
   ensureSidecar,
@@ -53,6 +61,7 @@ import {
   waitMounted,
   writeMountToken,
 } from "./docker/sidecar.ts";
+import { probeStorage } from "./docker/storage-probe.ts";
 import {
   ensureVolumes,
   listPieceOwners,
@@ -137,6 +146,12 @@ export class DockerIsolation implements RunnerIsolation {
       log?: { warn: (o: object, msg: string) => void };
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /** The image the runner checks' probe containers run (the server's default agent image). */
+      checkImage?: string;
+      /** The machine as the check rows name it; default "This machine". */
+      machine?: string;
+      /** The server's platform: on macOS Docker runs in a VM (spec §9.4); default `process.platform`. */
+      platform?: NodeJS.Platform;
     },
   ) {}
 
@@ -580,6 +595,11 @@ export class DockerIsolation implements RunnerIsolation {
         ...(this.d.log ? { log: this.d.log } : {}),
       });
     };
+    return this.inProbeChain(run);
+  }
+
+  /** Runs `run` after every probe before it: the probes share one probe network, so they run one at a time. */
+  private inProbeChain<T>(run: () => Promise<T>): Promise<T> {
     const result = this.probes.then(run);
     this.probes = result.catch(() => undefined);
     return result;
@@ -595,8 +615,56 @@ export class DockerIsolation implements RunnerIsolation {
     return { ok: false, reason: "The harness isn't probed on this runner yet." };
   }
 
-  /** The runner page's checks are spec §13.3's (S1, S2, PR8): none for This machine yet. */
+  /**
+   * The runner page's rows for This machine (Docker), in spec §13.3's order: FUSE, the shared root, private storage,
+   * Sysbox, the server address and the LAN. On macOS Docker runs in a VM the Mac's users can't reach: the FUSE, shared
+   * root and storage rows describe that VM, so they aren't run, and the LAN row is always the Mac warning (spec §9.4).
+   */
   async check(): Promise<RunnerCheck[]> {
-    return [];
+    const docker = this.docker();
+    const { connection } = this.d;
+    const machine = this.d.machine ?? "This machine";
+    const darwin = (this.d.platform ?? process.platform) === "darwin";
+    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    const image = async () => {
+      if (!this.d.checkImage) throw new Error("the runner checks have no probe image");
+      return this.d.checkImage;
+    };
+    const ensureImage = (ref: string, signal: AbortSignal) =>
+      this.d.containers.ensureImage(ref, signal);
+    const log = this.d.log ? { log: this.d.log } : {};
+    const rows = await Promise.all([
+      darwin ? undefined : fuseCheck(connection, machine),
+      darwin ? undefined : sharedRootCheck(connection, machine),
+      darwin
+        ? undefined
+        : storagePrivateCheck(async () =>
+            probeStorage(docker, connection, {
+              serverId,
+              sid6,
+              prefix,
+              image: await image(),
+              ensureImage,
+            }),
+          ),
+      sysboxCheck(docker),
+      serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" }),
+      lanCheck(
+        () =>
+          this.inProbeChain(async () =>
+            probeLan(docker, {
+              serverId,
+              sid6,
+              prefix,
+              image: await image(),
+              subnets: this.d.subnets,
+              ensureImage,
+              ...log,
+            }),
+          ),
+        { darwin },
+      ),
+    ]);
+    return rows.filter((r): r is RunnerCheck => r !== undefined);
   }
 }

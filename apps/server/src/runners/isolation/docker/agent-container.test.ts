@@ -657,7 +657,11 @@ test("fake ensureNetwork never recreates, wait resolves on stop or times out, in
   const w = docker.wait(id, 5000);
   await docker.stop(id, 1);
   expect(await w).toBe("exited");
-  expect(await docker.info()).toEqual({ rootless: false, runtimes: ["runc"] });
+  expect(await docker.info()).toEqual({
+    rootless: false,
+    runtimes: ["runc"],
+    rootDir: "/var/lib/docker",
+  });
 });
 
 // ---------- Docker inside (T-11 spec §6.5, §6.7): the start mode in the container spec ----------

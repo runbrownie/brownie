@@ -91,6 +91,8 @@ export class FakeDockerClient implements DockerClient {
   rootless = false;
   /** The runtimes `info` lists (`Runtimes` keys): a stock daemon has runc. */
   runtimes = ["runc"];
+  /** `info`'s `DockerRootDir`. */
+  rootDir = "/var/lib/docker";
   /** When set, `start` publishes this host port for every bound port instead of a random one (a fake CDP's port). */
   portFor: ((c: FakeContainer) => number | undefined) | undefined;
   private waiters = new Map<string, Set<() => void>>();
@@ -450,7 +452,7 @@ export class FakeDockerClient implements DockerClient {
   }
   async info() {
     this.rec("info");
-    return { rootless: this.rootless, runtimes: this.runtimes };
+    return { rootless: this.rootless, runtimes: this.runtimes, rootDir: this.rootDir };
   }
   async wait(containerId: string, timeoutMs: number): Promise<"exited" | "timeout"> {
     this.rec("wait", containerId, timeoutMs);
