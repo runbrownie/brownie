@@ -89,6 +89,15 @@ const outDir = path.resolve(
   opt("--out") ?? path.join(REPO, ".shots", path.basename(captureFile).replace(/\..*$/, "")),
 );
 
+// The app won't boot without a drive (and its default URL could be a live one), so the drive is the caller's.
+const driveUrl = process.env.BROWNIE_DRIVE_URL;
+if (!driveUrl) {
+  console.error(
+    "Set BROWNIE_DRIVE_URL to a throwaway mindmount drive that trusts this BROWNIE_SECRET_KEY's issuer key (`pnpm drive-issuer-key`); the app can't boot without one.",
+  );
+  process.exit(2);
+}
+
 const t0 = Date.now();
 const log = (m: string) => console.log(`[shots +${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
 
@@ -196,7 +205,11 @@ async function main() {
     TZ: "UTC",
     NODE_ENV: "production",
     DATABASE_URL: dbUrl,
-    BROWNIE_SECRET_KEY: randomBytes(32).toString("base64"),
+    // The drive trusts the key derived from the secret, so a drive started for it needs the secret passed in.
+    BROWNIE_SECRET_KEY: process.env.BROWNIE_SECRET_KEY || randomBytes(32).toString("base64"),
+    BROWNIE_DRIVE_URL: driveUrl,
+    // The runtime folder (sockets, run files) lives in this run's home, never in the live server's /tmp/brownie-<uid>.
+    TMPDIR: home,
     PORT: String(port),
     BROWNIE_AGENT_PORT: String(agentPort),
     PUBLIC_URL: base,
