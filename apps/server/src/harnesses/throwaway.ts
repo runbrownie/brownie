@@ -18,8 +18,8 @@ export const LABEL_THROWAWAY = "io.brownie.throwaway";
 /**
  * One short harness call on this machine, in a container of the base image (runners spec §12.3): the §8.2 hardening
  * (the agent user, no capabilities, no new privileges, a read-only root), a tmpfs `HOME`, and no drive: no bind, no
- * volume, and only Docker's default bridge, never the drive's network, so it reaches the internet and nothing of
- * Brownie's. Its input comes on stdin, never in env (an inspect shows env), and its result on stdout, read from the
+ * volume, and only Docker's default bridge (or the one `network` it is given, a probe's), never the drive's network,
+ * so it reaches the internet and nothing of Brownie's. Its input comes on stdin, never in env (an inspect shows env), and its result on stdout, read from the
  * attach stream: the container keeps no logs (its output may carry a token). The container is removed after it exits
  * or times out (`"timeout"`); one a crash left is removed at the next boot (`sweepThrowaways`). `cmd` names its programs
  * by absolute path.
@@ -34,6 +34,8 @@ export async function runThrowaway(
     env?: string[];
     stdin?: string;
     timeoutMs: number;
+    /** The one network it joins; default Docker's bridge. */
+    network?: string;
     log?: { warn(o: object, msg: string): void };
   },
 ): Promise<{ code: number | null; stdout: string } | "timeout"> {
@@ -48,7 +50,7 @@ export async function runThrowaway(
       CapDrop: ["ALL"],
       SecurityOpt: SECURITY_OPT,
       ReadonlyRootfs: true,
-      NetworkMode: "bridge",
+      NetworkMode: i.network ?? "bridge",
       Tmpfs: { [THROWAWAY_HOME]: "rw,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000" },
       PidsLimit: 256,
       LogConfig: { Type: "none", Config: {} },

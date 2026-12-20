@@ -110,7 +110,7 @@ import {
 } from "./message-cancel.ts";
 import { boundedHandbackNote, type NoticeType, notices, SESSION_PROOF_NOTICES } from "./notices.ts";
 import { SerialQueue } from "./serial-queue.ts";
-import type { PreparedSpec, PrepareStart } from "./start.ts";
+import { checkServerAddress, type PreparedSpec, type PrepareStart } from "./start.ts";
 import type { TakeoverEnded, TakeoverState } from "./takeover.ts";
 import { workspaceOwner } from "./workspace-owner.ts";
 
@@ -190,6 +190,11 @@ export interface RuntimeDeps {
    * is taken by `prepareStart`, and given back here when no process launched. Absent: the runtime keeps its own.
    */
   hosts?: WorkspaceHosts;
+  /**
+   * This server's id, read at each start for the server-address check (runners spec §9.3): `bwn status --server-id`
+   * as the agent in the ready workload, before the harness. Absent (a test with no listener to reach): no check.
+   */
+  serverId?: () => Promise<string>;
   /** A workload's ensure found its image gone after the pull check: the next wake checks and pulls again. */
   onImageMissing?: (image: string) => void;
   /**
@@ -4243,6 +4248,21 @@ export class AgentRuntime {
       // A failed ensure already stopped (or left, for another process) the workload; an invariant's throw didn't.
       this.leaveWorkspace();
       throw err;
+    }
+    if (this.d.serverId) {
+      try {
+        await checkServerAddress(runner, workload, {
+          serverId: await this.d.serverId(),
+          url: spec.env.BROWNIE_URL ?? "",
+        });
+      } catch (err) {
+        // The start fails with the check's own words, and the workload this start ensured is stopped (spec §5.2).
+        try {
+          throw await this.recordStartFailure(err, "the server-address check failed");
+        } finally {
+          await this.stopUnlaunchedWorkload(runner);
+        }
+      }
     }
     const container = workload.container
       ? { ...workload.container, image: workload.container.image ?? workloadSpec.image ?? "" }

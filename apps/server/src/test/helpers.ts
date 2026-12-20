@@ -129,6 +129,8 @@ export interface TestAppOptions {
   drive?: AppDeps["drive"];
   /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
   chatgptRefresh?: boolean;
+  /** Runs every start's server-address check (off unless a test turns it on: its Host runner has no `bwn`). */
+  serverAddressCheck?: boolean;
   /** The server's calls to Anthropic and OpenAI; `noNetworkFetch` when absent, never the global `fetch`. */
   fetch?: AppDeps["fetch"];
 }
@@ -207,6 +209,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
       chatgptRefresh: o.chatgptRefresh === true,
+      serverAddressCheck: o.serverAddressCheck === true,
       fetch: o.fetch ?? noNetworkFetch,
       // No test starts a throwaway container on the real daemon: the server's own harness calls use the host binary.
       harnessCallsOnHost: true,

@@ -15,6 +15,7 @@ import type {
   RunnerIsolation,
   RunResult,
   ServerEndpoint,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -116,6 +117,12 @@ export class FakeIsolation implements RunnerIsolation {
   /** What `probeHarness` answers; a version by default. */
   probe: ProbeResult = { ok: true, version: "0.0.0-fake" };
   checks: RunnerCheck[] = [];
+  /** Every `runAsAgent`, with its command and env. */
+  readonly agentRuns: { workload: Workload; cmd: string[]; env: Record<string, string> }[] = [];
+  /** What `runAsAgent` answers (exit 0 by default: the runner reaches this server). */
+  agentRun: RunResult = { code: 0, stdout: "", stderr: "" };
+  /** What `probeServer` answers, or throws (a probe that couldn't run). */
+  serverProbe: ServerProbe | Error = "match";
   /** The next transport's options (exit on stdin EOF, a scripted peer); applied to each `transport` call. */
   transportOptions: ConstructorParameters<typeof FakeTransport>[0] = {};
   /** When set, the harness runs through it instead of a FakeTransport (a real fake binary over `localTransport`). */
@@ -190,6 +197,14 @@ export class FakeIsolation implements RunnerIsolation {
     if (this.onRemove) return this.onRemove(owner, o);
     const had = this.workloads.delete(owner.ownerId);
     return this.kind === "docker" && had ? { container: "removed" } : undefined;
+  }
+  async runAsAgent(workload: Workload, cmd: string[], o: { env: Record<string, string> }) {
+    this.agentRuns.push({ workload, cmd, env: o.env });
+    return this.agentRun;
+  }
+  async probeServer(): Promise<ServerProbe> {
+    if (this.serverProbe instanceof Error) throw this.serverProbe;
+    return this.serverProbe;
   }
   forget(owner: WorkloadRef): void {
     this.forgetCalls.push(owner);

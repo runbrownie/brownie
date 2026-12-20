@@ -14,6 +14,8 @@ import type {
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
+  RunResult,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -40,7 +42,8 @@ import {
   removeWorkloadNetwork,
   type WorkloadSubnets,
 } from "./docker/networks.ts";
-import { joinRelay, leaveRelay } from "./docker/relay.ts";
+import { joinRelay, leaveRelay, type RelayInputs } from "./docker/relay.ts";
+import { probeServerThroughRelay } from "./docker/server-probe.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
   ensureSidecar,
@@ -100,6 +103,8 @@ type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout
 export class DockerIsolation implements RunnerIsolation {
   readonly kind = "docker" as const;
   private readonly awake = new Map<string, Awake>();
+  /** The tail of the server-address probes: they share one probe network, so they run one at a time. */
+  private probes: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly d: {
@@ -259,19 +264,16 @@ export class DockerIsolation implements RunnerIsolation {
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
   }
 
-  /** The relay joins the workload's network (spec §9.2), the relay itself ensured first. */
-  private async joinRelay(relay: DockerRelay, network: string, signal: AbortSignal): Promise<void> {
+  /** What the relay is made and run with (spec §9.2), for the network it joins. */
+  private async relayInputs(relay: DockerRelay): Promise<RelayInputs> {
     const { serverId, sid6, prefix } = await this.d.containers.identity();
     const { agentPort, ...rest } = relay;
-    await joinRelay(this.docker(), {
-      sid6,
-      prefix,
-      serverId,
-      ...rest,
-      agentPort: agentPort(),
-      network,
-      signal,
-    });
+    return { sid6, prefix, serverId, ...rest, agentPort: agentPort() };
+  }
+
+  /** The relay joins the workload's network (spec §9.2), the relay itself ensured first. */
+  private async joinRelay(relay: DockerRelay, network: string, signal: AbortSignal): Promise<void> {
+    await joinRelay(this.docker(), { ...(await this.relayInputs(relay)), network, signal });
   }
 
   /**
@@ -527,6 +529,60 @@ export class DockerIsolation implements RunnerIsolation {
       }),
     );
     return known.flat();
+  }
+
+  /**
+   * A short exec as the agent (uid 1000) in the workload's container, with the fixed system PATH and the given env
+   * over it, bounded by `timeoutMs`.
+   */
+  async runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult> {
+    if (!w.containerId) throw new Error("a Docker workload ran a command without its container");
+    const exec = this.docker().execRun(w.containerId, {
+      cmd,
+      user: AGENT_USER,
+      env: [
+        ...ROOT_EXEC_ENV,
+        `HOME=${w.home}`,
+        ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`),
+      ],
+    });
+    const timedOut = Symbol("timeout");
+    const r = await Promise.race([
+      exec,
+      new Promise<typeof timedOut>((resolve) =>
+        setTimeout(() => resolve(timedOut), o.timeoutMs).unref(),
+      ),
+    ]);
+    if (r === timedOut) {
+      void exec.catch(() => undefined);
+      return { code: null, stdout: "", stderr: "", timedOut: true };
+    }
+    return { code: r.code, stdout: r.stdout, stderr: "" };
+  }
+
+  /** The server-address probe (spec §9.3): a throwaway container on the probe network, through the relay. */
+  async probeServer(o: { serverId: string; image: string }): Promise<ServerProbe> {
+    const run = async () => {
+      const { sid6, prefix } = await this.d.containers.identity();
+      const relay = this.d.relay;
+      return probeServerThroughRelay(this.docker(), {
+        serverId: o.serverId,
+        sid6,
+        prefix,
+        image: o.image,
+        subnets: this.d.subnets,
+        relay: relay ? await this.relayInputs(relay) : undefined,
+        ensureImage: (image, signal) => this.d.containers.ensureImage(image, signal),
+        ...(this.d.log ? { log: this.d.log } : {}),
+      });
+    };
+    const result = this.probes.then(run);
+    this.probes = result.catch(() => undefined);
+    return result;
   }
 
   /** None: the image supplies its own PATH and HOME, where the baked `bwn` is already on PATH. */

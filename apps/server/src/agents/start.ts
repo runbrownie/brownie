@@ -26,7 +26,8 @@ import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
 import type { DockerInsideMode } from "../runners/isolation/docker/container-spec.ts";
 import { AGENT_RELAY_URL } from "../runners/isolation/docker/relay.ts";
 import { RUNNER_UNREACHABLE, type RunnerRegistry, UNKNOWN_RUNNER } from "../runners/registry.ts";
-import type { Runner, ServerEndpoint, WorkloadSpec } from "../runners/types.ts";
+import { listenerUrlOf } from "../runners/server-url.ts";
+import type { Runner, Workload, WorkloadSpec } from "../runners/types.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
@@ -154,14 +155,37 @@ export async function checkSpawner(
   return { spawner };
 }
 
+/** The server-address check's failures (runners spec §9.3): the runner reaches another server, or none. */
+export const WRONG_SERVER = "This runner reaches a different Brownie server";
+export const NO_SERVER = "This runner can't reach Brownie";
+/** How long the check may run: the same bound as a start's mount wait. */
+export const SERVER_CHECK_MS = 15_000;
+/** `bwn status --server-id` exits 2 for another server's id. */
+const EXIT_WRONG_SERVER = 2;
+
 /**
- * A Host agent's `BROWNIE_URL`: the listener's TCP address its Connection gives (loopback on this machine; a forward
- * over SSH). A unix socket is the relay's way in, never a Host process's.
+ * Runs `bwn status --server-id` as the agent in its ready workload, through the runner's isolation, before the
+ * harness (runners spec §9.3). A start whose runner reaches another server fails with `WRONG_SERVER`, and one that
+ * gets no answer (or whose check couldn't run) with `NO_SERVER`.
  */
-export function listenerUrlOf(endpoint: ServerEndpoint): string {
-  if (endpoint.kind !== "tcp") throw new Error("a Host agent reaches Brownie over TCP only");
-  const host = endpoint.host.includes(":") ? `[${endpoint.host}]` : endpoint.host;
-  return `http://${host}:${endpoint.port}`;
+export async function checkServerAddress(
+  runner: Runner,
+  workload: Workload,
+  i: { serverId: string; url: string },
+): Promise<void> {
+  let code: number | null;
+  try {
+    const r = await runner.isolation.runAsAgent(
+      workload,
+      [runner.isolation.paths(workload.ownerRef).bwn, "status", "--server-id", i.serverId],
+      { env: { BROWNIE_URL: i.url }, timeoutMs: SERVER_CHECK_MS },
+    );
+    code = r.timedOut ? null : r.code;
+  } catch {
+    code = null;
+  }
+  if (code === 0) return;
+  throw new AgentStartError(code === EXIT_WRONG_SERVER ? WRONG_SERVER : NO_SERVER, "runner");
 }
 
 /**

@@ -319,6 +319,11 @@ export interface AppDeps {
   hostFusermountBin?: string;
   /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
   chatgptRefresh?: boolean;
+  /**
+   * Every start's server-address check (runners spec §9.3): on unless a test turns it off (its Host runner has no `bwn`
+   * to run, and its agents reach no listener).
+   */
+  serverAddressCheck?: boolean;
 }
 
 export function loggerOptions(config: Config) {
@@ -801,6 +806,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       log: app.log,
     }),
     signInLost,
+    ...(deps.serverAddressCheck === false ? {} : { serverId: () => settings.serverId() }),
     tokens,
     log: app.log,
     // S10 §8.2: read live; `settingsChanged()` below re-arms the runtimes' timers on a change.

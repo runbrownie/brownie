@@ -24,6 +24,7 @@ import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { HARNESS_WRAPPER, harnessPidFile } from "../runtime/docker/exec-transport.ts";
 import {
   FakeDockerClient,
+  TEST_SERVER_ID,
   testAgentLabels,
   testContainerName,
   testImageLabels,
@@ -46,7 +47,7 @@ import type { AgentConfigStore } from "./config-store.ts";
 import { EventBus } from "./event-bus.ts";
 import { EventStore } from "./event-store.ts";
 import { AgentRuntimes } from "./runtimes.ts";
-import { createPrepareStart, type PrepareStart } from "./start.ts";
+import { createPrepareStart, NO_SERVER, type PrepareStart, WRONG_SERVER } from "./start.ts";
 import { docAt, setAgentDoc, testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
@@ -136,6 +137,7 @@ async function setup(
   scenario: string | FakeScenario = "reply",
   image?: string,
   env: Record<string, string> = {},
+  o: { serverCheck?: boolean } = {},
 ): Promise<World> {
   seq += 1;
   await t.sql`delete from agents`;
@@ -258,6 +260,7 @@ async function setup(
     runners,
     hosts,
     images: { containers, resolver },
+    ...(o.serverCheck ? { serverId: testServerId } : {}),
   });
   const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
   if (!rt) throw new Error("no runtime");
@@ -345,7 +348,7 @@ test("a Docker wake stops a running container, prepares, ensures, then execs", a
   const env = Object.fromEntries(o.env.map((kv) => kv.split(/=(.*)/s).slice(0, 2)));
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-1");
   expect(env.CLAUDE_CONFIG_DIR).toBe(`/home/agent/brownie/agents/${w.ref}/.claude-config`);
-  expect(env.BROWNIE_URL).toMatch(/^http:\/\/host\.docker\.internal:/);
+  expect(env.BROWNIE_URL).toBe("http://brownie:7000");
   // HOME is the explicit identity value, never the server's own.
   expect(env.HOME).toBe("/home/agent");
   for (const k of ["PATH", "DATABASE_URL", "BROWNIE_SECRET_KEY"]) expect(env).not.toHaveProperty(k);
@@ -572,6 +575,48 @@ test("an image removed after it was seen fails that start, and the next wake pul
   await send(w, "retry");
   await until(() => expect(w.rt.live().status).toBe("idle"));
   expect(w.docker.ops()).toContain("pull");
+});
+
+const statusRuns = (w: World) => execRuns(w).filter((c) => c[1] === "status");
+
+test("a start whose runner reaches another server fails with the different-server message", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckCode = 2;
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: WRONG_SERVER });
+  // Checked as the agent, with the server's id, and never reached the harness; the workload is stopped.
+  expect(statusRuns(w)).toEqual([["/usr/local/bin/bwn", "status", "--server-id", TEST_SERVER_ID]]);
+  const call = w.docker.calls.find(
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[1] === "status",
+  );
+  const o = call?.args[1] as { user: string; env: string[] };
+  expect(o.user).toBe("1000:1000");
+  expect(o.env).toContain("PATH=/usr/sbin:/usr/bin:/sbin:/bin");
+  expect(o.env).toContain("BROWNIE_URL=http://brownie:7000");
+  expect(w.docker.ops()).not.toContain("execStream");
+  await until(() => expect(container(w)).toMatchObject({ running: false }));
+});
+
+test("a start that can't reach Brownie fails with that message", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckCode = 1;
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: NO_SERVER });
+  expect(w.docker.ops()).not.toContain("execStream");
+});
+
+test("a start whose runner reaches this server runs the check before the harness", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  await idleAgent(w);
+  expect(statusRuns(w)).toHaveLength(1);
+  const calls = w.docker.calls;
+  const check = calls.findIndex(
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[1] === "status",
+  );
+  expect(check).toBeGreaterThan(-1);
+  expect(check).toBeLessThan(calls.findIndex((c) => c.op === "execStream"));
 });
 
 /** Runs `then` right after the real `ensure` started the container, before the launch. */

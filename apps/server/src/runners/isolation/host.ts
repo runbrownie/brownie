@@ -22,6 +22,7 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
+import { listenerUrlOf } from "../server-url.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -29,6 +30,8 @@ import type {
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
+  RunResult,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -504,6 +507,36 @@ export class HostIsolation implements RunnerIsolation {
       });
     }
     return [...owners.values()];
+  }
+
+  /**
+   * A short command as the Connection's user (the agent's own user on a Host runner), over the launcher's `env`: the
+   * system `env` sets what the command needs, so nothing of the server's own environment reaches it.
+   */
+  async runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult> {
+    const env = Object.entries({ HOME: w.home, ...o.env }).map(([k, v]) => `${k}=${v}`);
+    return this.d.connection.run(["/usr/bin/env", ...env, ...cmd], { timeoutMs: o.timeoutMs });
+  }
+
+  /** The server-address probe (spec §9.3): `curl` through the Connection to the address its agents use. */
+  async probeServer(o: { serverId: string }): Promise<ServerProbe> {
+    const endpoint = this.d.connection.serverEndpoint();
+    const url = `${listenerUrlOf(endpoint)}/api/status`;
+    const r = await this.d.connection.run(["/usr/bin/curl", "-sS", "--max-time", "10", url], {
+      timeoutMs: 15_000,
+    });
+    if (r.code !== 0 || r.timedOut) return "unreachable";
+    try {
+      const body = JSON.parse(r.stdout) as { serverId?: unknown };
+      if (typeof body.serverId !== "string") return "unreachable";
+      return body.serverId === o.serverId ? "match" : "different";
+    } catch {
+      return "unreachable";
+    }
   }
 
   /** The per-runner harness probe is spec §12.3's (PR5): not answered here yet. */

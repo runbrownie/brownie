@@ -60,6 +60,8 @@ export type RunnerCheck = {
   fix?: string;
   command?: string;
 };
+/** What reaching Brownie from a runner found (runners spec §9.3): the right server, another one, or none. */
+export type ServerProbe = "match" | "different" | "unreachable";
 export type ProbeResult = { ok: true; version: string } | { ok: false; reason: string };
 
 /** The built-in browser for a runner's agents. A placeholder: PR7 fills it (ensure, stop, remove). */
@@ -131,6 +133,21 @@ export interface RunnerIsolation {
    * removal left part of included. Throws unless the listing is complete.
    */
   list(): Promise<WorkloadInfo[]>;
+  /**
+   * A short command as the agent, in a ready workload, with `env` over the workload's fixed system PATH: the start's
+   * server-address check (`bwn status --server-id`). A command that outlasts `timeoutMs` ends with `timedOut`.
+   */
+  runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult>;
+  /**
+   * Whether the Brownie server with this id answers where this runner's agents reach it (runners spec §9.3), asked
+   * the way an agent would: Docker, from a throwaway container on a probe network through the relay (`image` is
+   * the one it runs); Host, with `curl` through the Connection. Throws when the probe itself couldn't run.
+   */
+  probeServer(o: { serverId: string; image: string }): Promise<ServerProbe>;
   /** The harness binary's version on this runner. */
   probeHarness(h: HarnessId, image?: string): Promise<ProbeResult>;
   /**
