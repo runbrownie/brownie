@@ -333,7 +333,7 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   expect(sidecar.Cmd).toEqual([
     "/usr/local/bin/mindmount",
     "mount",
-    "/shared/fs",
+    "/mnt/shared/fs",
     "--server",
     "http://drive:7070",
     "--uid",
@@ -350,7 +350,7 @@ test("the sidecar starts after the agent container, with the uid mapped through 
     Devices: [{ PathOnHost: "/dev/fuse", PathInContainer: "/dev/fuse", CgroupPermissions: "rwm" }],
     CapAdd: ["SYS_ADMIN"],
     SecurityOpt: ["apparmor:unconfined"],
-    Binds: [`${names.share}:/shared:rshared`],
+    Binds: [`${names.share}:/mnt/shared:rshared`],
     Tmpfs: { "/run/mm": "rw,nosuid,nodev,noexec,mode=0700" },
     NetworkMode: "brownie-abc123-drive",
     RestartPolicy: { Name: "unless-stopped" },

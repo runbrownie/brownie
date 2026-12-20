@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Docker from "dockerode";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { httpDriveClient } from "../../drive/client.ts";
 import { driveIssuer } from "../../drive/issuer.ts";
 import { MOUNT_IMAGE } from "../../drive/mount-config.ts";
@@ -60,6 +60,8 @@ let socketDir = "";
 let isolation: DockerIsolation;
 let drive: ReturnType<typeof httpDriveClient>;
 let workload: Workload;
+/** A test failed: `afterAll` prints every container's logs before it removes them (CI keeps nothing else). */
+let failed = false;
 
 const owner = { ownerId, ownerRef: ref };
 const spec: WorkloadSpec = {
@@ -152,8 +154,19 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
     });
   }, 120_000);
 
+  beforeEach(({ onTestFailed }) => {
+    onTestFailed(() => {
+      failed = true;
+    });
+  });
+
   afterAll(async () => {
     const byServer = { label: [`${LABEL_SERVER}=${serverId}`] };
+    if (failed)
+      for (const c of await dk.listContainers({ all: true, filters: byServer })) {
+        const logs = await docker.logsTail(c.Id, 200).catch((e) => `(no logs: ${e})`);
+        console.error(`--- ${c.Names.join(",")} (${c.State}: ${c.Status})\n${logs}`);
+      }
     for (const c of await dk.listContainers({ all: true, filters: byServer }))
       await dk
         .getContainer(c.Id)

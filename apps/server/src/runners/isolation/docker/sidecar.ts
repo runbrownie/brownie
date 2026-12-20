@@ -18,10 +18,17 @@ export const MOUNT_TOKEN_FILE = "/run/mm/token";
 /** Brownie's mount tuning in the sidecar (spec §7.6), written from the container's env before the mount starts. */
 export const MOUNT_CONFIG_FILE = "/etc/brownie-mount.toml";
 /**
+ * The share folder inside the sidecar, and the mount point in it. Under `/mnt` because the AppArmor profile that
+ * Ubuntu 25.04 and later ship for `/usr/bin/fusermount3` lets it mount only under `$HOME`, `/mnt`, `/media`, `/tmp`
+ * and `/run/user/<uid>`, and that profile applies to the helper inside the container too.
+ */
+const SIDECAR_SHARE = "/mnt/shared";
+const SIDECAR_MOUNT_POINT = `${SIDECAR_SHARE}/fs`;
+/**
  * The mount's status file. It is there as soon as the mount is, token or not: the mount answers only when it says
  * `reachable: yes` (with no token, after a restart, it says `reachable: no` and why).
  */
-export const MOUNT_STATUS_FILE = "/shared/fs/.mindmount/status";
+export const MOUNT_STATUS_FILE = `${SIDECAR_MOUNT_POINT}/.mindmount/status`;
 /** The drive as the sidecar reaches it: the relay, on the runner's drive network (spec §7.1). */
 export const DRIVE_ADDRESS = `http://drive:${DRIVE_RELAY_PORT}`;
 /** How long a start waits for the mount's status file (spec §7.5). */
@@ -50,7 +57,7 @@ export interface SidecarInputs {
 
 /**
  * The drive's mount for one workload (spec §7.5): `/dev/fuse`, `SYS_ADMIN` and AppArmor unconfined, the share folder at
- * `/shared` with `rshared` (Binds, so the daemon creates it), restarted unless stopped, on the drive network. The
+ * `/mnt/shared` with `rshared` (Binds, so the daemon creates it), restarted unless stopped, on the drive network. The
  * mount shows every file as the agent's host ids, and reads its token from the tmpfs.
  */
 export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
@@ -61,7 +68,7 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
     Cmd: [
       "/usr/local/bin/mindmount",
       "mount",
-      "/shared/fs",
+      SIDECAR_MOUNT_POINT,
       "--server",
       DRIVE_ADDRESS,
       "--uid",
@@ -80,7 +87,7 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
       ],
       CapAdd: ["SYS_ADMIN"],
       SecurityOpt: ["apparmor:unconfined"],
-      Binds: [`${i.names.share}:/shared:rshared`],
+      Binds: [`${i.names.share}:${SIDECAR_SHARE}:rshared`],
       Tmpfs: { "/run/mm": "rw,nosuid,nodev,noexec,mode=0700" },
       NetworkMode: i.names.driveNetwork,
       RestartPolicy: { Name: "unless-stopped" },
