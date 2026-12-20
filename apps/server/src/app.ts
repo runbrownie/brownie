@@ -826,7 +826,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       tokens,
       browsers,
       // A spawned agent's running process stops through its own runtime: no crash is seen or shown.
-      stopForMove: (id) => runtimes.stopForMove(id),
+      stopForMove: (id, move) => runtimes.stopForMove(id, move),
+      // Each spawned agent the move stopped wakes once it is done (or failed), its cut turn's nudge delivered.
+      wakeAfterMove: (id) => runtimes.wakeAfterMove(id),
       log: app.log,
     }),
     signInLost,

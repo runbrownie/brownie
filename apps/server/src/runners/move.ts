@@ -1,5 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import { claudeProjectDirName } from "@brownie/harness";
+import { mentionOf } from "@brownie/shared/mentions";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { parseDocument } from "yaml";
 import { AgentStartError } from "../agents/errors.ts";
@@ -37,10 +38,11 @@ export type MoveDeps = {
   /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
   setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
   /**
-   * Stops a running spawned agent's process through its own runtime, recorded as stopped for the move (no crash).
-   * Resolves false when none ran there; the move then stops it on the runner.
+   * Stops a running spawned agent's process through its own runtime, recorded as stopped for the move (no crash), with
+   * the runner it moves to and its spawner's mention (`by`). Resolves false when none ran there; the move then stops
+   * it on the runner.
    */
-  stopForMove?: (agentId: string) => Promise<boolean>;
+  stopForMove?: (agentId: string, move: { runner: string; by: string }) => Promise<boolean>;
   /**
    * The built-in browsers: an agent's (and each session's) is closed and removed, then its profile deleted, before its
    * workload is removed.
@@ -78,10 +80,15 @@ export async function moveWorkload(
     // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
     // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one). A
     // running one stops through its runtime, which records the exit as the move's; a stop under it would be a crash.
-    for (const child of spawned)
+    for (const child of spawned) {
+      // Its spawner: the agent, or one of its sessions (a session spawns on its owner's runner).
+      const spawner =
+        child.reportsTo === agent.id ? agent : sessions.find((s) => s.id === child.reportsTo);
+      const move = { runner: d.to.name, by: mentionOf(spawner?.ref ?? agent.ref) };
       for (const id of [child.id, ...(await sessionsOf(d.db, child.id)).map((s) => s.id)])
-        if (!(await d.stopForMove?.(id)))
+        if (!(await d.stopForMove?.(id, move)))
           await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
+    }
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
   if (d.from) {
@@ -225,9 +232,34 @@ export function createMoveOnStart(d: {
   tokens: MoveDeps["tokens"];
   browsers?: MoveDeps["browsers"];
   stopForMove?: MoveDeps["stopForMove"];
+  /** Wakes a spawned agent the move stopped (its runtime's `wakeAfterMove`); never awaited by the move. */
+  wakeAfterMove?: (agentId: string) => Promise<void>;
   log?: Log;
 }): (agent: AgentRecord) => Promise<void> {
   return async (agent) => {
+    // The spawned agents (and their sessions) the move stopped while they ran: once it is done, or failed, each wakes
+    // as after a Restart, so its cut turn's nudge is delivered (runners spec §6.6).
+    const stopped: string[] = [];
+    const stop = d.stopForMove;
+    const stopForMove: MoveDeps["stopForMove"] =
+      stop &&
+      (async (id, move) => {
+        const ran = await stop(id, move);
+        if (ran) stopped.push(id);
+        return ran;
+      });
+    try {
+      await moveUnderLock(agent, stopForMove);
+    } finally {
+      // Outside the workspace lock, not awaited: a spawned agent's start is its own, in its own workspace.
+      for (const id of stopped)
+        d.wakeAfterMove?.(id).catch((err: unknown) =>
+          d.log?.warn({ err, agent: id }, "waking a spawned agent after its spawner's move failed"),
+        );
+    }
+  };
+
+  async function moveUnderLock(agent: AgentRecord, stopForMove: MoveDeps["stopForMove"]) {
     if (agent.kind === "ephemeral") return;
     const ownerId = workspaceOwner(agent);
     const [owner] = await agentRecords(d.db, SYSTEM, eq(agents.id, ownerId));
@@ -254,12 +286,12 @@ export function createMoveOnStart(d: {
           ready: (r) => d.runners.status(r.name).state === "ready",
           setRunner: runnerWriter(d.configs, d.lock),
           ...(d.browsers ? { browsers: d.browsers } : {}),
-          ...(d.stopForMove ? { stopForMove: d.stopForMove } : {}),
+          ...(stopForMove ? { stopForMove } : {}),
           ...(d.log ? { log: d.log } : {}),
         },
         owner,
         await sessionsOf(d.db, ownerId),
       );
     });
-  };
+  }
 }

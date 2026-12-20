@@ -312,7 +312,9 @@ export type LostWork = {
 
 /** What the `exited` job must do, recorded when a deliberate stop begins (spec §5.5). */
 export type AfterExit =
-  | { kind: "hibernate"; reason: HibernateReason; lost: LostWork; by?: string }
+  // `by`: who stopped its crons (`crons_stopped`), or the spawner whose move stopped it (`moved`, with the `runner` it
+  // moves to); recorded when the stop begins, so the row never looks either up later.
+  | { kind: "hibernate"; reason: HibernateReason; lost: LostWork; by?: string; runner?: string }
   // Restart and Start a new session: the exit releases the slot and makes the attempt's wake, if one is on.
   | { kind: "restart"; by: string }
   | { kind: "terminate"; by: string } // S7 §8 step 3: its exit removes the container and never wakes
@@ -3436,17 +3438,33 @@ export class AgentRuntime {
 
   /**
    * A spawner's move stops this spawned agent (runners spec §6.6): `stop()`'s path with the hibernate recorded as
-   * `moved`, so the exit is a deliberate stop (no crash, no recovery, no wake). Resolves true when a process was
-   * running and its exit is recorded; false when none ran (the move stops what the runner still holds itself).
+   * `moved`, with the runner it moves to and its spawner's mention (`by`), so the exit is a deliberate stop (no crash,
+   * no recovery, no wake of its own: the move wakes it once it is done, `wakeAfterMove`). Resolves true when a process
+   * was running and its exit is recorded; false when none ran (the move stops what the runner still holds itself).
    */
-  stopForMove(): Promise<boolean> {
-    return this.stopAndWait(() => "moved");
+  stopForMove(move: { runner: string; by: string }): Promise<boolean> {
+    return this.stopAndWait(() => "moved", undefined, move);
   }
 
-  /** `stop()` and `stopForMove()`: begins (or joins) the stop as a hibernate of `reasonOf()` and waits for its exit. */
+  /**
+   * After its spawner's move, done or failed (runners spec §6.6), a spawned agent its move stopped wakes as after a
+   * Restart, so its `turn_cut_off` nudge (and anything else queued) is delivered. Only with something to deliver.
+   */
+  wakeAfterMove(): Promise<void> {
+    return this.run(async () => {
+      await this.wakeAfterExit("queued_items");
+      this.publishStatus();
+    });
+  }
+
+  /**
+   * `stop()` and `stopForMove()`: begins (or joins) the stop as a hibernate of `reasonOf()` and waits for its exit.
+   * `move`: what a `moved` hibernate records (a move never replaces a shutdown's or an archive's).
+   */
   private async stopAndWait(
     reasonOf: () => HibernateReason,
     opts?: { graceMs?: number; termWaitMs?: number },
+    move?: { runner: string; by: string },
   ): Promise<boolean> {
     // Synchronously, before any await: nothing launches from here on (refuseWhileStopping), even a start already
     // inside prepareStart, and an apply-restart waiting for its moment is dropped.
@@ -3464,6 +3482,8 @@ export class AgentRuntime {
         if (this.proc && this.openTurnId && !this.archived) await this.markTurnCut();
         // After the stop begins, so no write slips in between: `stopping` holds them from here.
         this.beginHibernate(reasonOf(), opts);
+        if (move && this.afterExit?.kind === "hibernate" && this.afterExit.reason === "moved")
+          Object.assign(this.afterExit, move);
         this.clearRestartNow();
         this.publishStatus();
         // The stop under way is the one to wait for: this one, or a Restart's or a failed start's (each with its own
@@ -5431,6 +5451,9 @@ export class AgentRuntime {
           type: "hibernated",
           reason: intent.reason,
           ...(intent.reason === "crons_stopped" && intent.by ? { by: intent.by } : {}),
+          ...(intent.reason === "moved" && intent.runner && intent.by
+            ? { runner: intent.runner, by: intent.by }
+            : {}),
           ...(intent.reason === "warm_window"
             ? { idleMinutes: Math.round((Date.now() - this.lastActivityAt) / 60_000) }
             : {}),

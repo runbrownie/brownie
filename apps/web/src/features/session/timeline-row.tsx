@@ -58,6 +58,15 @@ function hibernatedText(e: Extract<AnyEvent, { type: "hibernated" }>): ReactNode
       return "Hibernated: the server stopped";
     case "archived":
       return "Stopped: the agent was archived";
+    case "moved":
+      // A spawned agent stopped by its spawner's move (CPO cl.42): the runner and spawner recorded when it stopped.
+      return e.runner && e.by ? (
+        <>
+          Stopped to move to {e.runner} with <Actor by={e.by} />.
+        </>
+      ) : (
+        "Hibernated"
+      );
     default:
       return "Hibernated";
   }

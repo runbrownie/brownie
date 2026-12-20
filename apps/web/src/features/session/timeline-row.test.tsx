@@ -918,11 +918,19 @@ test("timeline: the config_changed row keeps the roving tab stop it is given", (
 });
 
 /** Renders one config_changed row from the timeline, as the session shows it. */
-async function renderConfigRow(
+function renderConfigRow(
   changes: string[],
   requestedBy?: string,
   o: { by?: string; selfRef?: string } = {},
 ) {
+  return renderEventRow(
+    { type: "config_changed", by: o.by ?? `<@${refFor("dana")}>`, changes, requestedBy },
+    o.selfRef,
+  );
+}
+
+/** Renders one event's row from the timeline, as the session shows it, with @dev, @scout and Dana Lee known. */
+function renderEventRow(event: AnyEvent, selfRef?: string) {
   vi.useRealTimers();
   const dev = {
     id: "p-dev",
@@ -941,20 +949,14 @@ async function renderConfigRow(
     handle: "dana",
     name: "Dana Lee",
   };
+  const scout = { ...dev, id: "p-scout", ref: refFor("scout"), handle: "scout", name: "Scout" };
   mockApi({
-    "GET /api/principals": () => json({ principals: [dev, dana] }),
-    "GET /api/principals?": () => json({ principals: [dev, dana] }),
+    "GET /api/principals": () => json({ principals: [dev, dana, scout] }),
+    "GET /api/principals?": () => json({ principals: [dev, dana, scout] }),
   });
-  const { rows } = buildRows([
-    se({
-      type: "config_changed",
-      by: o.by ?? `<@${refFor("dana")}>`,
-      changes,
-      requestedBy,
-    }),
-  ]);
+  const { rows } = buildRows([se(event)]);
   const qc = createQueryClient({ queries: { retry: false } });
-  if (o.selfRef) qc.setQueryData(["session"], { user: { ref: o.selfRef, handle: "dana" } });
+  if (selfRef) qc.setQueryData(["session"], { user: { ref: selfRef, handle: "dana" } });
   const root = createRootRoute({
     component: () => (
       <QueryClientProvider client={qc}>
@@ -1015,6 +1017,20 @@ test.each([
   if (name === "@dev")
     expect(container.querySelector(`[data-bwn-mention="${refFor("dev")}"]`)).not.toBeNull();
   else expect(container.textContent).not.toContain("@dana");
+});
+
+test("a spawned agent's move stop reads Stopped to move to gpu-box with @scout.", async () => {
+  const { container } = renderEventRow({
+    type: "hibernated",
+    reason: "moved",
+    runner: "gpu-box",
+    by: `<@${refFor("scout")}>`,
+  });
+  // The spawner is the Mention chip history shows elsewhere (it also says its name to assistive tech).
+  await waitFor(() =>
+    expect(container.textContent).toMatch(/^Stopped to move to gpu-box with @scout(, Scout)?\.$/),
+  );
+  expect(container.querySelector(`[data-bwn-mention="${refFor("scout")}"]`)).not.toBeNull();
 });
 
 test("timeline: a wake by Restore reads Restored", () => {

@@ -231,8 +231,13 @@ export class AgentRuntimes {
    * A spawner's move stops this agent's running process through its runtime (runners spec §6.6), so no crash is seen.
    * False when no runtime is loaded or none ran: nothing of it was stopped.
    */
-  async stopForMove(agentId: string): Promise<boolean> {
-    return (await this.byId(agentId)?.stopForMove()) ?? false;
+  async stopForMove(agentId: string, move: { runner: string; by: string }): Promise<boolean> {
+    return (await this.byId(agentId)?.stopForMove(move)) ?? false;
+  }
+
+  /** After its spawner's move, a spawned agent the move stopped wakes (runners spec §6.6); none loaded: nothing. */
+  async wakeAfterMove(agentId: string): Promise<void> {
+    await this.byId(agentId)?.wakeAfterMove();
   }
 
   /**
