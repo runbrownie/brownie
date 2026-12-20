@@ -1,0 +1,334 @@
+import { execFileSync, spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { HARNESSES } from "@brownie/shared";
+import ssh2 from "ssh2";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { EventStore } from "../../agents/event-store.ts";
+import { insertAgent } from "../../agents/testing/rows.ts";
+import { ProcessJournal } from "../../runtime/local/journal.ts";
+import { createTestDb } from "../../test/helpers.ts";
+import { principalSql } from "../../test/principals.ts";
+import { SshConnection, type SshTunnelTargets } from "../connection/ssh.ts";
+import { fakeFusermount, fakeMindmount } from "../testing/fake-mindmount.ts";
+import {
+  type FakeSshServer,
+  makeHostKey,
+  opensshFingerprint,
+  startFakeSshServer,
+} from "../testing/fake-ssh-server.ts";
+import type { WorkloadSpec } from "../types.ts";
+import { AGENT_GITCONFIG, SshHostIsolation } from "./ssh-host.ts";
+
+// SshHostIsolation over the in-process ssh2 server: its "host" is this machine, with HOME at a scratch folder, so what
+// the isolation makes there is checked on disk.
+
+const USER = "ubuntu";
+const clientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const hostKey = makeHostKey("ed25519");
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+let store: EventStore;
+beforeAll(async () => {
+  t = await createTestDb();
+  store = new EventStore(t.db);
+  await t.sql.unsafe(principalSql("u1", "human", "or"));
+  await t.sql`insert into users (id, name, email) values ('u1', 'Or', 'or@x.io')`;
+});
+afterAll(() => t.close());
+
+let scratch: string;
+const closers: (() => Promise<unknown> | unknown)[] = [];
+beforeEach(() => {
+  scratch = mkdtempSync(path.join(tmpdir(), "ssh-host-test-"));
+});
+afterEach(async () => {
+  for (const f of closers.splice(0).reverse()) await f();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+/** The server's ends of the loopback forwards: an agent listener and a drive that echoes, each on a unix socket. */
+async function localEnds(): Promise<SshTunnelTargets> {
+  const agentPath = path.join(scratch, "local-agent.sock");
+  const drivePath = path.join(scratch, "local-drive.sock");
+  const agent = http.createServer((req, res) => res.end(`agent:${req.url}`));
+  const drive = net.createServer((sock) => sock.pipe(sock));
+  await new Promise<void>((r) => agent.listen(agentPath, () => r()));
+  await new Promise<void>((r) => drive.listen(drivePath, () => r()));
+  closers.push(
+    () => new Promise((r) => agent.close(r)),
+    () => new Promise((r) => drive.close(r)),
+  );
+  return {
+    agent: () => ({ kind: "unix", path: agentPath }),
+    drive: () => ({ kind: "unix", path: drivePath }),
+  };
+}
+
+/** The fake host and a connection to it with its loopback forwards made, as an SSH Host runner's. */
+async function connected(): Promise<{ s: FakeSshServer; c: SshConnection }> {
+  const s = await startFakeSshServer({
+    hostKey,
+    user: USER,
+    authorizedKey: clientKey.public,
+    home: scratch,
+  });
+  closers.push(() => s.close());
+  const c = new SshConnection({
+    runner: { id: "r1", name: "gpu-box", host: "127.0.0.1", port: s.port, user: USER },
+    privateKey: () => clientKey.private,
+    hostKey: opensshFingerprint(hostKey),
+    loopback: await localEnds(),
+    serverSid6: "abc123",
+  });
+  closers.push(() => c.close());
+  expect(await c.connect()).toEqual({ state: "ready" });
+  return { s, c };
+}
+
+function isolation(
+  c: SshConnection,
+  o: Partial<ConstructorParameters<typeof SshHostIsolation>[0]> = {},
+): SshHostIsolation {
+  const mindmountBin = fakeMindmount(path.join(scratch, "bin"));
+  return new SshHostIsolation({
+    connection: c,
+    runnerId: "r1",
+    machine: "gpu-box",
+    store,
+    tokens: { workload: (id) => `drive-token-of-${id}` },
+    mindmountBin,
+    fusermountBin: fakeFusermount(mindmountBin),
+    installs: {
+      harnesses: [
+        { id: "claude", bin: "/nonexistent/claude" },
+        { id: "codex", bin: "/nonexistent/codex" },
+      ],
+      user: USER,
+    },
+    bwnVersion: "1.2.3",
+    mountReadyMs: 10_000,
+    ...o,
+  });
+}
+
+async function agent(id: string, handle: string) {
+  await insertAgent(t.sql, { id, handle });
+  const ownerRef = await store.refOfAgent(id);
+  const spec: WorkloadSpec = {
+    ownerId: id,
+    ownerRef,
+    agentId: id,
+    dockerInside: "off",
+    env: {},
+    driveToken: "",
+  };
+  return { owner: { ownerId: id, ownerRef }, spec };
+}
+
+const homeOf = (ref: string) => path.join(scratch, ".brownie", "homes", ref);
+
+test.each([
+  ["terminate", { agentId: "a-term" }, "a-term", "termer"],
+  ["move", {}, "a-move", "mover"],
+] as const)(
+  "an SSH Host workload's home is removed on terminate and move (%s)",
+  async (_, o, id, handle) => {
+    const { c } = await connected();
+    const host = isolation(c);
+    const { owner, spec } = await agent(id, handle);
+
+    const w = await host.ensure(spec, new AbortController().signal);
+    expect(w.home).toBe(homeOf(owner.ownerRef));
+    expect(statSync(w.home).mode & 0o777).toBe(0o700);
+    expect(readFileSync(path.join(w.home, ".gitconfig"), "utf8")).toBe(AGENT_GITCONFIG);
+    // What the agent made there (a clone): a stop keeps it.
+    mkdirSync(path.join(w.home, "repo"));
+    writeFileSync(path.join(w.home, "repo", "README"), "work");
+    await host.stop(owner, id);
+    expect(readFileSync(path.join(w.home, "repo", "README"), "utf8")).toBe("work");
+
+    await host.remove(owner, o);
+
+    expect(existsSync(w.home)).toBe(false);
+    expect(existsSync(path.join(scratch, ".brownie", "run", `${owner.ownerRef}.token`))).toBe(
+      false,
+    );
+  },
+);
+
+test("a remove refuses an owner ref that isn't a plain name, and deletes nothing", async () => {
+  const { c } = await connected();
+  const host = isolation(c);
+  const kept = path.join(scratch, ".brownie", "homes", "other");
+  mkdirSync(kept, { recursive: true });
+
+  for (const ownerRef of ["..", "../homes", "a/b", "*", ""])
+    await expect(host.remove({ ownerId: "x", ownerRef })).rejects.toThrow("Not a plain ref");
+
+  expect(existsSync(kept)).toBe(true);
+});
+
+test("the remote token file is 0600", async () => {
+  const { s, c } = await connected();
+  const host = isolation(c);
+  const { owner, spec } = await agent("a-token", "tokener");
+
+  await host.ensure(spec, new AbortController().signal);
+
+  const run = path.join(scratch, ".brownie", "run");
+  const tokenFile = path.join(run, `${owner.ownerRef}.token`);
+  expect(readFileSync(tokenFile, "utf8")).toBe("drive-token-of-a-token");
+  expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+  expect(statSync(path.join(run, `${owner.ownerRef}.mount.toml`)).mode & 0o777).toBe(0o600);
+  // It reached the host on stdin: no command line carried it.
+  expect(s.commands.join("\n")).not.toContain("drive-token-of");
+  expect(s.scripts.join("\n")).not.toContain("drive-token-of");
+  // The mount's end takes its token file with it.
+  await host.stop(owner, "a-token");
+  expect(existsSync(tokenFile)).toBe(false);
+});
+
+/** A process of this test that ends when the test process does: `sh` waiting on our pid. */
+function stranger(): number {
+  const child = spawn(
+    "/bin/sh",
+    ["-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done', "sh", String(process.pid)],
+    { stdio: "ignore" },
+  );
+  closers.push(() => child.kill("SIGKILL"));
+  if (child.pid === undefined) throw new Error("no pid");
+  return child.pid;
+}
+
+const startOf = (pid: number) =>
+  execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+  })
+    .trim()
+    .replace(/\s+/g, " ");
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("a remote reap kills only processes whose start time matches", async () => {
+  const { c } = await connected();
+  const journal = new ProcessJournal({ connection: c, remote: true, sleep: async () => {} });
+  const host = isolation(c, { journal });
+  const { owner } = await agent("a-reap", "reaper");
+  // The harness on the host, spawned with its ref: its pid file names it.
+  const harness = c.spawn(
+    [
+      "/bin/sh",
+      "-c",
+      'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
+      "sh",
+      String(process.pid),
+    ],
+    { env: { PATH: "/usr/bin:/bin" }, cwd: scratch, ref: owner.ownerRef },
+  );
+  closers.push(() => harness.forceKill());
+  const pidFile = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.pid`);
+  await expect.poll(() => existsSync(pidFile), { timeout: 10_000 }).toBe(true);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+  if (!snap) throw new Error("no snapshot");
+  expect(snap.proc).toMatchObject({ pid: Number(readFileSync(pidFile, "utf8")), comm: "sh" });
+  // Two pids the journal names that aren't ours any more: one reused (another start time), one with the right start
+  // time under another name.
+  const reused = stranger();
+  const renamed = stranger();
+  await store.setRuntimeJournal("a-reap", {
+    runnerId: "r1",
+    proc: snap.proc,
+    descendants: [
+      { pid: reused, start: "Thu Jan 1 00:00:00 2026", comm: "sh" },
+      { pid: renamed, start: startOf(renamed), comm: "claude" },
+    ],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+
+  expect(await host.stop(owner, "a-reap")).toEqual({ killedProcesses: 1 });
+
+  expect((await harness.exit).code).not.toBe(0);
+  expect(alive(reused)).toBe(true);
+  expect(alive(renamed)).toBe(true);
+});
+
+/** Answers `ldd --version` as a host with that glibc would; every other command runs as usual. */
+function lddSays(s: FakeSshServer, firstLine: string) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("ldd")) return shell(command, channel, script);
+    channel.write(`${firstLine}\nCopyright (C) 2020 Free Software Foundation, Inc.\n`);
+    channel.exit(0);
+    channel.end();
+  };
+}
+
+test.each([
+  [
+    "ldd (Ubuntu GLIBC 2.31-0ubuntu9.9) 2.31",
+    "failed",
+    "gpu-box has glibc 2.31; it needs 2.35 or later.",
+  ],
+  ["ldd (Ubuntu GLIBC 2.35-0ubuntu3.8) 2.35", "ok", "glibc"],
+  ["ldd (GNU libc) 2.40", "ok", "glibc"],
+])("an old glibc fails its row with the version found (%s)", async (line, status, title) => {
+  const { s, c } = await connected();
+  lddSays(s, line);
+
+  // No mindmount there: the fake one serves on any argument, so its row would wait out its timeout.
+  const rows = await isolation(c, { mindmountBin: "/nonexistent/mindmount" }).check();
+
+  expect(rows.find((r) => r.id === "glibc")).toMatchObject({ status, title });
+});
+
+test.each([
+  ["the other is installed", true, "warning"],
+  ["neither is", false, "failed"],
+] as const)(
+  "a missing harness is a warning when the other is installed and a failure when neither is (%s)",
+  async (_, claudeThere, codexStatus) => {
+    const { c } = await connected();
+    const claude = path.join(scratch, "claude");
+    writeFileSync(claude, "#!/bin/sh\necho 2.1.0\n", { mode: 0o755 });
+    const host = isolation(c, {
+      mindmountBin: "/nonexistent/mindmount",
+      installs: {
+        harnesses: [
+          { id: "claude", bin: claudeThere ? claude : "/nonexistent/claude" },
+          { id: "codex", bin: "/nonexistent/codex" },
+        ],
+        user: USER,
+      },
+    });
+
+    const rows = await host.check();
+
+    expect(rows.find((r) => r.id === "harness_claude")?.status).toBe(claudeThere ? "ok" : "failed");
+    expect(rows.find((r) => r.id === "harness_codex")).toMatchObject({
+      status: codexStatus,
+      title: `${HARNESSES.codex.label} isn't installed for ${USER}.`,
+    });
+  },
+);

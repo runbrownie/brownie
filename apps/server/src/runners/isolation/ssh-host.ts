@@ -1,0 +1,576 @@
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
+import type { HarnessId, IsolationCapabilities } from "@brownie/shared";
+import { AgentStartError } from "../../agents/errors.ts";
+import type { EventStore } from "../../agents/event-store.ts";
+import {
+  hostMountPoint,
+  hostTokenFile,
+  MOUNT_FAILED,
+  mountConfigToml,
+} from "../../drive/mount-config.ts";
+import type { DriveTokens } from "../../drive/tokens.ts";
+import { ProcessJournal } from "../../runtime/local/journal.ts";
+import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
+import {
+  bwnCheck,
+  fuseMountsCheck,
+  glibcCheck,
+  harnessChecks,
+  mindmountCheck,
+  serverAddressCheck,
+  sshChecks,
+} from "../checks.ts";
+import type { SshConnection } from "../connection/ssh.ts";
+import type {
+  ProbeResult,
+  ProcessTree,
+  RunnerCheck,
+  RunnerConnection,
+  RunnerIsolation,
+  RunResult,
+  ServerProbe,
+  StopResult,
+  Workload,
+  WorkloadInfo,
+  WorkloadPaths,
+  WorkloadRef,
+  WorkloadSpec,
+} from "../types.ts";
+import {
+  allowlistedEnv,
+  FUSERMOUNT3,
+  hasProcess,
+  journaledOwners,
+  journalOf,
+  MOUNT_READY_MS,
+  MOUNT_STOP_MS,
+  mindmountCacheDir,
+  mountArgs,
+  mountFailure,
+  mountStatusFile,
+  othersLiveIn,
+  probeServerOver,
+  TOKEN_ROTATE_MS,
+  tokenTempFile,
+  WRITE_PRIVATE_FILE,
+  waitForMountStatus,
+  withExactEnv,
+} from "./host-shared.ts";
+
+/** Paths on the SSH host: always POSIX, whatever this server runs on. */
+const posix = path.posix;
+/** A ref that can name a folder or a file on the host: no separator, no dot, nothing a shell reads. */
+const PLAIN_REF = /^[A-Za-z0-9_-]+$/;
+/** How often a start looks for the mount's status file (each look is one short exec). */
+const STATUS_POLL_MS = 200;
+/** A short step's bound on the host (a folder made, a file written). */
+const STEP_MS = 10_000;
+
+/**
+ * The credential helper in an SSH Host agent's own `~/.gitconfig` (runners spec §10.4): `bwn` on the agent's PATH, the
+ * same helper the image's `/etc/gitconfig` names on Docker.
+ */
+export const AGENT_GITCONFIG = "[credential]\n\thelper = !bwn git-credential\n";
+
+/**
+ * Makes the agent's home (`$1`, `~/.brownie/homes/<ref>`) 0700 under a `homes` folder the user owns (never a link), and
+ * writes its `.gitconfig` from stdin when it has none (one the agent changed is kept).
+ */
+const HOME_PREPARE = [
+  "umask 077",
+  'h="$1"; p="$(/usr/bin/dirname "$h")"',
+  '/bin/mkdir -p "$p" || exit 1',
+  'if [ -L "$p" ] || [ ! -d "$p" ] || [ ! -O "$p" ]; then echo "$p is not a folder of the user" >&2; exit 1; fi',
+  'if [ -L "$h" ]; then echo "$h is a link" >&2; exit 1; fi',
+  '/bin/mkdir -p "$h" && /bin/chmod 700 "$h" || exit 1',
+  'if [ -e "$h/.gitconfig" ] || [ -L "$h/.gitconfig" ]; then exit 0; fi',
+  '/bin/cat > "$h/.gitconfig"',
+].join("\n");
+
+/**
+ * Readies the mount point (`$1`) with the same rules as This machine's (`HostIsolation.prepareMountPoint`): a mount
+ * there (a dead one a crash left, or one not this server's) is lazily unmounted with `$2` (`fusermount3`), never mounted
+ * over; a link, a file, a mount still there after the unmount, or a folder with files refuses, its reason on stderr; a
+ * missing folder is made, its parents owner-only.
+ */
+const MOUNT_POINT_PREPARE = [
+  "umask 077",
+  'm="$1"; f="$2"',
+  "mounted() { /usr/bin/awk -v m=\"$m\" '$5 == m { found = 1 } END { exit !found }' /proc/self/mountinfo; }",
+  'if mounted; then "$f" -uz "$m" >/dev/null 2>&1 || { echo "$m: unmounting the mount left there failed" >&2; exit 1; }; fi',
+  'if mounted; then echo "$m: still mounted after unmounting it" >&2; exit 1; fi',
+  'if [ -L "$m" ]; then echo "$m: is a link" >&2; exit 1; fi',
+  'if [ -e "$m" ]; then',
+  '  [ -d "$m" ] || { echo "$m: not a folder" >&2; exit 1; }',
+  '  [ -z "$(/bin/ls -A "$m")" ] || { echo "$m: not empty and not a mount" >&2; exit 1; }',
+  'else /bin/mkdir -p "$m" || exit 1; fi',
+].join("\n");
+
+/** The backstop after a mount's process ended: a mount still at `$1` is lazily unmounted with `$2`. */
+const MOUNT_POINT_UNMOUNT = [
+  'm="$1"; f="$2"',
+  "if /usr/bin/awk -v m=\"$m\" '$5 == m { found = 1 } END { exit !found }' /proc/self/mountinfo; then",
+  '  "$f" -uz "$m"',
+  "fi",
+].join("\n");
+
+/** A folder made owner-only (`$1`), its missing parents too. */
+const PRIVATE_FOLDER = 'umask 077 && /bin/mkdir -p "$1" && /bin/chmod 700 "$1"';
+
+/** What an SSH Host reads of its Connection beyond `RunnerConnection`: the user's home and ids, its env, the forwards. */
+export type SshHostConnection = RunnerConnection &
+  Pick<SshConnection, "homeDir" | "remoteIds" | "sessionEnv" | "driveLoopbackUrl">;
+
+type SshMount = {
+  transport: Transport;
+  /** Resolves once the mount process ended (its channel closed). */
+  exited: Promise<void>;
+  ended: boolean;
+  rotate: NodeJS.Timeout;
+  mountPoint: string;
+  tokenFile: string;
+  configFile: string;
+  journalFile: string;
+  /** The mount process's pid on the host, once journaled. */
+  pid?: number;
+  /** Set once the mount is being ended: every end of it waits for the same one. */
+  ending?: Promise<void>;
+};
+
+/**
+ * Host isolation on an SSH runner (runners spec §5.4, §12, §13): agents run on the remote machine as the SSH user, with
+ * no sandbox. Each workspace owner has its own home there, `~/.brownie/homes/<ref>` (removed on terminate and move, kept
+ * on stop), and its drive mounted by `mindmount` on a long exec channel at `~/.brownie/drive/<ref>`, reaching the drive
+ * through the connection's loopback forward. The harness runs on an exec channel with its pid file; the journal finds it
+ * by that file and reaps over the connection. What it shares with This machine's Host is `host-shared.ts`.
+ */
+export class SshHostIsolation implements RunnerIsolation {
+  readonly kind = "host" as const;
+  readonly capabilities: IsolationCapabilities = {
+    sandboxed: false,
+    image: false,
+    dockerInside: false,
+    browser: false,
+    clock: "host",
+    home: "owned",
+  };
+  private readonly journal: Pick<ProcessJournal, "reap" | "snapshot">;
+  private readonly mounts = new Map<string, SshMount>();
+  private readonly starting = new Map<string, Promise<void>>();
+  private readonly ending = new Map<string, Promise<void>>();
+  readonly snapshot?: (harnessPid: number | undefined, ref: string) => Promise<ProcessTree>;
+
+  constructor(
+    private readonly d: {
+      connection: SshHostConnection;
+      /** The runner's row id: a journal recorded on another runner is never reaped or listed here. */
+      runnerId: string;
+      /** The runner's name, in the rows' and failures' sentences. */
+      machine: string;
+      store: Pick<EventStore, "agentByIdSystem" | "listAgents">;
+      /** Mints each owner's drive token (spec §7.2). */
+      tokens: Pick<DriveTokens, "workload">;
+      /** The `mindmount` on the host (on the SSH user's PATH, or a path there). */
+      mindmountBin: string;
+      /** What the install rows look for: each harness's binary on the host, and the SSH user. */
+      installs: { harnesses: readonly { id: HarnessId; bin: string }[]; user: string };
+      /** This server's version: the `bwn` row wants the same. */
+      bwnVersion: string;
+      hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
+      log?: { warn: (o: object, msg: string) => void };
+      /** This server's id, for the server-address row; absent (a test), the row isn't run. */
+      serverId?: () => Promise<string>;
+      /** The snapshots and the verified reap; by default a remote `ProcessJournal` over `connection`. */
+      journal?: Pick<ProcessJournal, "reap" | "snapshot">;
+      /** Whether harness processes are journaled (default true; off with a test's fake driver). */
+      trackProcesses?: boolean;
+      /** The `fusermount3` on the host; default `/usr/bin/fusermount3`. */
+      fusermountBin?: string;
+      /** How long a start waits for the mount's status file; default 15 s. */
+      mountReadyMs?: number;
+    },
+  ) {
+    const journal = d.journal ?? new ProcessJournal({ connection: d.connection, remote: true });
+    this.journal = journal;
+    if (d.trackProcesses ?? true)
+      this.snapshot = async (_pid, ref) => journal.snapshot(await this.pidOf(ref));
+  }
+
+  /** The user's home on the host (read at connect). */
+  private home(): string {
+    return this.d.connection.homeDir();
+  }
+
+  /** The owner's home folder on the host: exactly `<home>/.brownie/homes/<ref>`, for a plain ref only. */
+  private agentHome(ownerRef: string): string {
+    if (!PLAIN_REF.test(ownerRef)) throw new Error(`Not a plain ref: ${JSON.stringify(ownerRef)}`);
+    return posix.join(this.home(), ".brownie", "homes", ownerRef);
+  }
+
+  /** The run folder on the host where spawned processes' pid files are (`SshConnection.spawn`). */
+  private runDir(): string {
+    return posix.join(this.home(), ".brownie", "run");
+  }
+
+  /** The pid a spawned process wrote to its pid file (`~/.brownie/run/<ref>.pid`). */
+  private async pidOf(ref: string): Promise<number> {
+    if (!PLAIN_REF.test(ref)) throw new Error(`Not a plain ref: ${JSON.stringify(ref)}`);
+    const file = posix.join(this.runDir(), `${ref}.pid`);
+    const r = await this.d.connection.run(["/bin/cat", "--", file], { timeoutMs: STEP_MS });
+    const pid = Number(r.stdout.trim());
+    if (r.code !== 0 || !Number.isSafeInteger(pid) || pid <= 1)
+      throw new Error(`no pid file for ${ref} on the runner`);
+    return pid;
+  }
+
+  paths(ownerRef: string): WorkloadPaths {
+    const driveRoot = hostMountPoint(ownerRef, this.home());
+    // `bwn` on the agent's PATH (the SSH session's): the `bwn` row checks the one found there.
+    return { cwd: posix.join(driveRoot, "agents", ownerRef), driveRoot, bwn: "bwn" };
+  }
+
+  /** The SSH session's allowlisted names (read at connect); `bwn` is on its PATH already. */
+  baseEnv(): Record<string, string> {
+    return allowlistedEnv(this.d.connection.sessionEnv());
+  }
+
+  private async step(script: string, args: string[], stdin?: string): Promise<RunResult> {
+    return this.d.connection.run(["/bin/sh", "-c", script, "sh", ...args], {
+      timeoutMs: STEP_MS,
+      ...(stdin !== undefined ? { stdin } : {}),
+    });
+  }
+
+  /** A file written owner-only on the host through stdin, replacing the old one atomically (the token file rule). */
+  private async writePrivate(file: string, text: string): Promise<void> {
+    const r = await this.step(WRITE_PRIVATE_FILE, [file, tokenTempFile(file, "ssh")], text);
+    if (r.code !== 0)
+      throw new AgentStartError(MOUNT_FAILED, undefined, undefined, `${file}: ${r.stderr.trim()}`);
+  }
+
+  async ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload> {
+    signal.throwIfAborted();
+    const home = this.agentHome(w.ownerRef);
+    const made = await this.step(HOME_PREPARE, [home], AGENT_GITCONFIG);
+    if (made.code !== 0) throw new Error(`The home wasn't made: ${made.stderr.trim()}`);
+    const { cwd, driveRoot } = this.paths(w.ownerRef);
+    const key = w.ownerRef;
+    let pending = this.starting.get(key);
+    if (!pending) {
+      pending = this.mount(w, driveRoot, signal).finally(() => this.starting.delete(key));
+      this.starting.set(key, pending);
+    }
+    await pending;
+    const r = await this.d.connection.run(["/bin/mkdir", "-p", "--", cwd], { timeoutMs: STEP_MS });
+    if (r.code !== 0) throw new Error(`The working folder wasn't made: ${r.stderr.trim()}`);
+    return { ownerId: w.ownerId, ownerRef: w.ownerRef, cwd, driveRoot, home };
+  }
+
+  private async tokenFor(ownerId: string): Promise<string> {
+    const generation = (await this.d.store.agentByIdSystem(ownerId))?.driveGeneration ?? 0;
+    return this.d.tokens.workload(ownerId, generation);
+  }
+
+  private async mount(w: WorkloadSpec, mountPoint: string, signal: AbortSignal): Promise<void> {
+    try {
+      await this.mountOnce(w, mountPoint, signal);
+    } catch (err) {
+      if (err instanceof AgentStartError && err.detail)
+        this.d.log?.warn({ ref: w.ownerRef, detail: err.detail }, "the drive mount failed");
+      throw err;
+    }
+  }
+
+  private async mountOnce(w: WorkloadSpec, mountPoint: string, signal: AbortSignal): Promise<void> {
+    const ref = w.ownerRef;
+    for (let e = this.ending.get(ref); e; e = this.ending.get(ref)) await e;
+    signal.throwIfAborted();
+    const c = this.d.connection;
+    const home = this.home();
+    const env = c.sessionEnv();
+    const tokenFile = hostTokenFile(ref, env, home);
+    const live = this.mounts.get(ref);
+    if (live && !live.ended) {
+      await this.writePrivate(tokenFile, await this.tokenFor(w.ownerId));
+      return;
+    }
+    const runDir = posix.dirname(tokenFile);
+    const journalFile = posix.join(this.runDir(), `${ref}.mount.json`);
+    // A mount a crashed server left (its journal entry is still on the host) is reaped before the next one starts.
+    const stale = await c
+      .run(["/bin/cat", "--", journalFile], { timeoutMs: STEP_MS })
+      .then((r) =>
+        r.code === 0 ? (JSON.parse(r.stdout) as { pid: number; start: string }) : undefined,
+      )
+      .catch(() => undefined);
+    if (stale) await this.journal.reap({ proc: stale, descendants: [] });
+    const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
+    const prepared = await this.step(MOUNT_POINT_PREPARE, [mountPoint, fusermount]);
+    if (prepared.code !== 0)
+      throw new AgentStartError(MOUNT_FAILED, undefined, undefined, prepared.stderr.trim());
+    const configFile = posix.join(runDir, `${ref}.mount.toml`);
+    await this.writePrivate(configFile, mountConfigToml());
+    await this.writePrivate(tokenFile, await this.tokenFor(w.ownerId));
+    const cacheDir = mindmountCacheDir(home, env.XDG_CACHE_HOME);
+    const cache = await this.step(PRIVATE_FOLDER, [cacheDir]);
+    if (cache.code !== 0)
+      throw new AgentStartError(MOUNT_FAILED, undefined, undefined, cache.stderr.trim());
+
+    const args = mountArgs({
+      mountPoint,
+      url: c.driveLoopbackUrl(),
+      tokenFile,
+      configFile,
+      cacheDir,
+      ...c.remoteIds(),
+    });
+    const transport = c.spawn([this.d.mindmountBin, ...args], {
+      env: { ...this.baseEnv(), HOME: home },
+      cwd: home,
+      ref: `${ref}-mount`,
+    });
+    let stderr = "";
+    const stderrRead = (async () => {
+      for await (const line of transport.stderr) if (stderr.length < 4096) stderr += `${line}\n`;
+    })();
+    const rotate = setInterval(() => {
+      this.tokenFor(w.ownerId)
+        .then((t) => this.writePrivate(tokenFile, t))
+        .catch(() => {}); // the next tick tries again; the token in the file still has the rest of its hour
+    }, TOKEN_ROTATE_MS);
+    rotate.unref();
+    const m: SshMount = {
+      transport,
+      exited: transport.exit.then(() => {}),
+      ended: false,
+      rotate,
+      mountPoint,
+      tokenFile,
+      configFile,
+      journalFile,
+    };
+    this.mounts.set(ref, m);
+    void m.exited.then(() => {
+      m.ended = true;
+      if (this.mounts.get(ref) === m) this.mounts.delete(ref);
+      clearInterval(rotate);
+    });
+
+    const status = mountStatusFile(mountPoint);
+    try {
+      const ready = await waitForMountStatus({
+        signal,
+        alive: () => !m.ended,
+        ready: () =>
+          c
+            .run(["/usr/bin/test", "-e", status], { timeoutMs: STEP_MS })
+            .then((r) => r.code === 0)
+            .catch(() => false),
+        deadlineMs: this.d.mountReadyMs ?? MOUNT_READY_MS,
+        pollMs: STATUS_POLL_MS,
+      });
+      if (ready) {
+        await this.journalMount(ref, m);
+        return;
+      }
+    } catch (err) {
+      await this.endMount(ref, m);
+      await this.removeFailedMountFiles(configFile, mountPoint);
+      throw err;
+    }
+    await this.endMount(ref, m);
+    await this.removeFailedMountFiles(configFile, mountPoint);
+    await stderrRead;
+    throw mountFailure(stderr, this.d.machine);
+  }
+
+  /** The process journal for the mount: `stop` after a crash reaps it by pid, start time and name. Best effort. */
+  private async journalMount(ref: string, m: SshMount): Promise<void> {
+    try {
+      const { proc } = await this.journal.snapshot(await this.pidOf(`${ref}-mount`));
+      m.pid = proc.pid;
+      await this.writePrivate(m.journalFile, JSON.stringify(proc));
+    } catch {
+      // Not journaled: the mount is still tracked here and ended by `stop`.
+    }
+  }
+
+  /** A start that failed leaves no config, and the mount point only if it isn't empty (never recursive). */
+  private async removeFailedMountFiles(configFile: string, mountPoint: string): Promise<void> {
+    const c = this.d.connection;
+    await c.run(["/bin/rm", "-f", "--", configFile], { timeoutMs: STEP_MS }).catch(() => undefined);
+    await c.run(["/bin/rmdir", "--", mountPoint], { timeoutMs: STEP_MS }).catch(() => undefined);
+  }
+
+  private async stopMount(ownerRef: string): Promise<void> {
+    const m = this.mounts.get(ownerRef);
+    if (m) await this.endMount(ownerRef, m);
+  }
+
+  private endMount(ownerRef: string, m: SshMount): Promise<void> {
+    if (!m.ending) {
+      const ending = this.endOnce(ownerRef, m).finally(() => {
+        if (this.ending.get(ownerRef) === ending) this.ending.delete(ownerRef);
+      });
+      m.ending = ending;
+      this.ending.set(ownerRef, ending);
+    }
+    return m.ending;
+  }
+
+  /**
+   * SIGTERM to the mount's process group and wait (30 s, then SIGKILL); `fusermount3 -uz` as a backstop; then its token
+   * and config files and its journal entry go. Never throws: a dropped connection has ended the mount's channel already.
+   */
+  private async endOnce(ownerRef: string, m: SshMount): Promise<void> {
+    if (this.mounts.get(ownerRef) === m) this.mounts.delete(ownerRef);
+    clearInterval(m.rotate);
+    const c = this.d.connection;
+    if (!m.ended) {
+      await m.transport.terminate().catch(() => false);
+      const done = await Promise.race([
+        m.exited.then(() => true),
+        sleep(MOUNT_STOP_MS).then(() => false),
+      ]);
+      if (!done) {
+        await m.transport.forceKill().catch(() => undefined);
+        await m.exited;
+      }
+    }
+    const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
+    await this.step(MOUNT_POINT_UNMOUNT, [m.mountPoint, fusermount]).catch(() => undefined);
+    if (!this.mounts.has(ownerRef))
+      await c
+        .run(["/bin/rm", "-f", "--", m.tokenFile, m.configFile], { timeoutMs: STEP_MS })
+        .catch(() => undefined);
+    const journaled = await c
+      .run(["/bin/cat", "--", m.journalFile], { timeoutMs: STEP_MS })
+      .then((r) => (r.code === 0 ? (JSON.parse(r.stdout) as { pid?: number }).pid : undefined))
+      .catch(() => undefined);
+    if (journaled !== undefined && journaled === m.pid)
+      await c
+        .run(["/bin/rm", "-f", "--", m.journalFile], { timeoutMs: STEP_MS })
+        .catch(() => undefined);
+  }
+
+  transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
+    // The harness the host has on the SSH user's PATH (its row checks it), with the agent's own home as HOME.
+    const bin = this.d.installs.harnesses.find((h) => h.id === spec.harness.id)?.bin ?? spec.bin;
+    return this.d.connection.spawn([bin, ...args], {
+      env: { ...spec.env, HOME: w.home },
+      cwd: spec.cwd,
+      ref: spec.ref,
+    });
+  }
+
+  /**
+   * Reaps what the agent's journal names, only for a journal recorded on this runner, each process only while its start
+   * time and name match. `agentId` is the process that left; the mount ends with the last process of the workspace.
+   */
+  async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
+    if (!othersLiveIn(this.d.hosts, owner, agentId)) await this.stopMount(owner.ownerRef);
+    const j = await journalOf(this.d.store, agentId ?? owner.ownerId);
+    if (!j || !hasProcess(j) || j.runnerId !== this.d.runnerId) return undefined;
+    const killedProcesses = await this.journal.reap(j);
+    return killedProcesses ? { killedProcesses } : undefined;
+  }
+
+  /**
+   * Terminate and move: the stop, then (the last process of the workspace out) the owner's home on the host, its mount
+   * point folder (only when empty) and its run files. A forced remove (after a failed stop) removes nothing: there is
+   * nothing stronger than the reap.
+   */
+  async remove(
+    owner: WorkloadRef,
+    o: { agentId?: string; force?: true } = {},
+  ): Promise<StopResult> {
+    if (o.force) return undefined;
+    const home = this.agentHome(owner.ownerRef);
+    const done = await this.stop(owner, o.agentId);
+    if (othersLiveIn(this.d.hosts, owner, o.agentId)) return done;
+    const c = this.d.connection;
+    // One exact path, by argv: never a pattern, and never across into a mount inside it.
+    const r = await c.run(["/bin/rm", "-rf", "--one-file-system", "--", home], {
+      timeoutMs: 120_000,
+    });
+    if (r.code !== 0)
+      throw new Error(`The home on ${this.d.machine} wasn't removed: ${r.stderr.trim()}`);
+    const { driveRoot } = this.paths(owner.ownerRef);
+    await c.run(["/bin/rmdir", "--", driveRoot], { timeoutMs: STEP_MS }).catch(() => undefined);
+    const tokenFile = hostTokenFile(owner.ownerRef, c.sessionEnv(), this.home());
+    const runDir = posix.dirname(tokenFile);
+    await c
+      .run(
+        [
+          "/bin/rm",
+          "-f",
+          "--",
+          tokenFile,
+          posix.join(runDir, `${owner.ownerRef}.mount.toml`),
+          posix.join(this.runDir(), `${owner.ownerRef}.mount.json`),
+        ],
+        { timeoutMs: STEP_MS },
+      )
+      .catch(() => undefined);
+    return done;
+  }
+
+  /** The workspace owners whose journals, recorded on this runner, still name processes. */
+  async list(): Promise<WorkloadInfo[]> {
+    return journaledOwners(this.d.store, (j) => j.runnerId === this.d.runnerId);
+  }
+
+  /** A short command as the agent: `env -i` with the base env, the agent's home and `o.env`, through the connection. */
+  async runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult> {
+    return this.d.connection.run(withExactEnv({ ...this.baseEnv(), HOME: w.home, ...o.env }, cmd), {
+      timeoutMs: o.timeoutMs,
+    });
+  }
+
+  async probeServer(o: { serverId: string }): Promise<ServerProbe> {
+    return probeServerOver(this.d.connection, o.serverId);
+  }
+
+  async probeHarness(_h: HarnessId, _image?: string): Promise<ProbeResult> {
+    return { ok: false, reason: "The harness isn't probed on this runner yet." };
+  }
+
+  /**
+   * The runner page's rows (runners spec §13.3, Host): the connection and Linux, then FUSE mounts, mindmount at the pin,
+   * `bwn` at this server's version, one row per harness, glibc, and the server address. Not connected or not Linux,
+   * nothing else runs.
+   */
+  async check(): Promise<RunnerCheck[]> {
+    const c = this.d.connection;
+    const shared = await sshChecks(c);
+    if (shared.some((r) => r.status === "failed")) return shared;
+    const { machine, installs } = this.d;
+    const rows = [
+      ...shared,
+      await fuseMountsCheck(c, this.d.fusermountBin ?? FUSERMOUNT3, machine),
+      await mindmountCheck(c, this.d.mindmountBin),
+      await bwnCheck(c, this.d.bwnVersion),
+      ...(await harnessChecks(c, installs.harnesses, installs.user)),
+      await glibcCheck(c, machine),
+    ];
+    if (this.d.serverId)
+      rows.push(
+        await serverAddressCheck(
+          { isolation: this },
+          { serverId: await this.d.serverId(), image: "" },
+        ),
+      );
+    return rows;
+  }
+
+  /** The registry dropped the runner or the server shuts down: every mount this isolation holds is ended. */
+  dispose(): void {
+    for (const [ownerRef, m] of this.mounts) void this.endMount(ownerRef, m);
+  }
+}

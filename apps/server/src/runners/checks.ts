@@ -1,6 +1,6 @@
 import { HARNESSES, type HarnessId } from "@brownie/shared";
 import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
-import { FUSE_ALLOW_OTHER, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
+import { fuseAllowOther, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { sysboxSupport } from "../runtime/docker/sysbox.ts";
 import { withTimeout } from "../with-timeout.ts";
@@ -176,7 +176,8 @@ export async function sharedRootCheck(
   };
 }
 
-// The Host install rows (runners spec §13.3, design C4's Host table). This machine's copy: S3 names an SSH host instead.
+// The Host install rows (runners spec §13.3, design C4's Host table): This machine's and an SSH Host's, each naming
+// its machine.
 
 /** The copyable fix for a fuse.conf without `user_allow_other` (design C6). */
 const FUSE_MOUNTS = "FUSE mounts";
@@ -184,7 +185,7 @@ export const FUSE_CONF_COMMAND = "echo user_allow_other | sudo tee -a /etc/fuse.
 
 /**
  * "FUSE mounts": `fusermount3` is there and /etc/fuse.conf allows `user_allow_other` (mindmount rc.1 always mounts
- * with `allow_other`), or the drive can't be mounted.
+ * with `allow_other`), or the drive can't be mounted. The fuse.conf line names the machine (design C6).
  */
 export async function fuseMountsCheck(
   connection: Pick<RunnerConnection, "run" | "readFile">,
@@ -212,7 +213,7 @@ export async function fuseMountsCheck(
     id,
     name: FUSE_MOUNTS,
     status: "failed",
-    title: FUSE_ALLOW_OTHER,
+    title: fuseAllowOther(inSentence(machine)),
     command: FUSE_CONF_COMMAND,
   };
 }
@@ -268,6 +269,66 @@ export async function harnessChecks(
       fix: `Agents here can't use ${name}.`,
     };
   });
+}
+
+const BWN = "bwn";
+
+/**
+ * "bwn" (an SSH Host's, spec §12.4): the `bwn` on the SSH user's PATH answers `--version` with this server's version.
+ * TODO-COPY: the install line the design names (§12.4) isn't written yet, so the row has no fix line.
+ */
+export async function bwnCheck(
+  connection: Pick<RunnerConnection, "run">,
+  version: string,
+): Promise<RunnerCheck> {
+  const id = "bwn";
+  const r = await connection.run(["bwn", "--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  if (r?.code === 0 && !r.timedOut && r.stdout.trim() === version)
+    return { id, name: BWN, status: "ok", title: BWN };
+  return {
+    id,
+    name: BWN,
+    status: "failed",
+    title: `bwn isn't at this server's version (${version}).`,
+  };
+}
+
+const GLIBC = "glibc";
+/** The oldest glibc an SSH Host's harness binaries run on. */
+const GLIBC_MIN: readonly [number, number] = [2, 35];
+
+/**
+ * "glibc" (an SSH Host's): `ldd --version`'s first line ends with the C library's version, 2.35 or later. An older one
+ * fails naming the version found; no version (no glibc, or no `ldd`) fails too.
+ */
+export async function glibcCheck(
+  connection: Pick<RunnerConnection, "run">,
+  machine: string,
+): Promise<RunnerCheck> {
+  const id = "glibc";
+  const r = await connection
+    .run(["/usr/bin/ldd", "--version"], { timeoutMs: 5_000 })
+    .catch(() => undefined);
+  const m = r?.code === 0 ? /(\d+)\.(\d+)\s*$/.exec(r.stdout.split("\n")[0] ?? "") : null;
+  const [min, minor] = GLIBC_MIN;
+  if (m) {
+    const found: [number, number] = [Number(m[1]), Number(m[2])];
+    if (found[0] > min || (found[0] === min && found[1] >= minor))
+      return { id, name: GLIBC, status: "ok", title: GLIBC };
+    return {
+      id,
+      name: GLIBC,
+      status: "failed",
+      title: `${inSentence(machine)} has glibc ${found.join(".")}; it needs ${min}.${minor} or later.`,
+    };
+  }
+  // TODO-COPY: no glibc version could be read.
+  return {
+    id,
+    name: GLIBC,
+    status: "failed",
+    title: `${inSentence(machine)} has no glibc; it needs ${min}.${minor} or later.`,
+  };
 }
 
 // The SSH rows both SSH isolations share (runners spec §13.3): the connection, then the Linux machine. Row names are

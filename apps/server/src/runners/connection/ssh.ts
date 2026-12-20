@@ -342,6 +342,9 @@ export type SshServerAddress = { mode: "tunnel" } | { mode: "typed"; url: string
 /** Whether the reverse tunnel was made at the last connect; `reason` is the raw error, not copy. */
 export type TunnelState = { ok: true } | { ok: false; reason: string };
 
+/** The loopback address an SSH Host's reverse TCP forwards bind on the host: never anything but loopback. */
+const LOOPBACK = "127.0.0.1";
+
 /** The tunnel's socket files, in this server's folder (`<sid6>`) of the connection user's run folder. */
 const AGENT_SOCK = "agent.sock";
 const DRIVE_SOCK = "drive.sock";
@@ -386,6 +389,20 @@ const TUNNEL_VERIFY = [
   "done",
 ].join("\n");
 
+/** A tunnel not made yet: `makeTunnel` and `makeLoopback` fill it in. */
+const emptyTunnel = (): Tunnel => ({
+  id: randomUUID(),
+  home: "",
+  uid: -1,
+  gid: -1,
+  agentSocket: "",
+  driveSocket: "",
+  agentPort: 0,
+  drivePort: 0,
+  env: {},
+  state: { ok: true },
+});
+
 /** A typed address as the relay reaches it: its host and port (https 443, http 80 unless the URL names one). */
 function typedEndpoint(url: string): { host: string; port: number } {
   const u = new URL(url);
@@ -403,8 +420,23 @@ type Tunnel = {
   gid: number;
   agentSocket: string;
   driveSocket: string;
+  /** The loopback forwards' ports on the host (an SSH Host's); 0 when not made. */
+  agentPort: number;
+  drivePort: number;
+  /** The SSH session's own environment, read at this connect (an SSH Host's base env comes from it). */
+  env: Record<string, string>;
   state: TunnelState;
 };
+
+/** `env -0`'s output: NUL-separated `NAME=value` entries (a value may hold newlines). */
+function parseEnv0(out: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const entry of out.split("\0")) {
+    const i = entry.indexOf("=");
+    if (i > 0) env[entry.slice(0, i)] = entry.slice(i + 1);
+  }
+  return env;
+}
 
 /** A log the connection writes state changes to. The key is never passed to it. */
 export type SshLog = {
@@ -465,6 +497,12 @@ export class SshConnection implements RunnerConnection {
       readyTimeoutMs?: number;
       /** The server's ends of the reverse tunnel; none, no tunnel is made. */
       tunnel?: SshTunnelTargets;
+      /**
+       * An SSH Host's way back instead of `tunnel` (runners spec §9.1, §13.4): reverse TCP forwards bound on the host's
+       * loopback (`forwardIn("127.0.0.1", 0)`), one to the agent listener (unless the server address is typed) and one
+       * to the drive, made at each connect and gone with it. Forwards, not exec sessions: they take no session slot.
+       */
+      loopback?: SshTunnelTargets;
       /** How the runner's agents reach Brownie; the tunnel by default. */
       serverAddress?: SshServerAddress;
       /** The exec sessions run at once (`BROWNIE_SSH_MAX_SESSIONS`, 3 or more); `DEFAULT_SSH_MAX_SESSIONS` by default. */
@@ -621,8 +659,11 @@ export class SshConnection implements RunnerConnection {
       // The tunnel's streams, piped both ways: each ends with the connection.
       const piped = new Set<Duplex>();
       const targets = new Map<string, () => LocalTarget>();
-      client.on("unix connection", (info, accept, reject) => {
-        const target = targets.get(info.socketPath);
+      const pipeIn = (
+        target: (() => LocalTarget) | undefined,
+        accept: () => Duplex,
+        reject: () => void,
+      ) => {
         let local: net.Socket;
         try {
           if (!target || gone) throw new Error("no tunnel there");
@@ -645,7 +686,18 @@ export class SshConnection implements RunnerConnection {
         ch.on("error", end).on("close", end);
         local.on("error", end).on("close", end);
         ch.pipe(local).pipe(ch);
-      });
+      };
+      client.on("unix connection", (info, accept, reject) =>
+        pipeIn(targets.get(info.socketPath), accept, reject),
+      );
+      // An SSH Host's loopback forwards, by the port the host bound (ssh2 passes only forwards this client asked for).
+      client.on("tcp connection", (info, accept, reject) =>
+        pipeIn(
+          info.destIP === LOOPBACK ? targets.get(`tcp:${info.destPort}`) : undefined,
+          accept,
+          reject,
+        ),
+      );
       client.on("ready", () => {
         if (this.closed) {
           this.attempt = undefined;
@@ -739,36 +791,15 @@ export class SshConnection implements RunnerConnection {
     targets: Map<string, () => LocalTarget>,
   ): Promise<Tunnel | undefined> {
     targets.clear();
+    if (this.d.loopback) return this.makeLoopback(client, targets, this.d.loopback);
     const t = this.d.tunnel;
     if (!t) return undefined;
     const viaTunnel = (this.d.serverAddress ?? { mode: "tunnel" }).mode === "tunnel";
     const names = viaTunnel ? [AGENT_SOCK, DRIVE_SOCK] : [DRIVE_SOCK];
-    const tunnel: Tunnel = {
-      id: randomUUID(),
-      home: "",
-      uid: -1,
-      gid: -1,
-      agentSocket: "",
-      driveSocket: "",
-      state: { ok: true },
-    };
+    const tunnel = emptyTunnel();
     try {
-      const sid6 = this.d.serverSid6;
-      if (!sid6 || !SID6.test(sid6)) throw new Error("The tunnel has no server sid6.");
-      const prep = await this.runOn(
-        client,
-        ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", sid6, ...names],
-        {
-          timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
-        },
-      );
-      const [uid, gid, home] = prep.stdout.split("\n");
-      if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
-        throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
-      tunnel.home = home;
-      tunnel.uid = Number(uid);
-      tunnel.gid = Number(gid);
-      const run = `${home}/.brownie/run/${sid6}`;
+      const sid6 = await this.prepareRunFolder(client, tunnel, names);
+      const run = `${tunnel.home}/.brownie/run/${sid6}`;
       tunnel.agentSocket = `${run}/${AGENT_SOCK}`;
       tunnel.driveSocket = `${run}/${DRIVE_SOCK}`;
       const wanted: [string, () => LocalTarget][] = [
@@ -796,6 +827,67 @@ export class SshConnection implements RunnerConnection {
       this.d.log?.warn(
         { runner: id, host, reason: tunnel.state.reason },
         "ssh runner tunnel failed",
+      );
+    }
+    return tunnel;
+  }
+
+  /**
+   * Readies this server's run folder (`TUNNEL_PREPARE`, removing `names` there) and reads the user's ids and home into
+   * `tunnel`. Returns the sid6.
+   */
+  private async prepareRunFolder(client: Client, tunnel: Tunnel, names: string[]): Promise<string> {
+    const sid6 = this.d.serverSid6;
+    if (!sid6 || !SID6.test(sid6)) throw new Error("The tunnel has no server sid6.");
+    const prep = await this.runOn(client, ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", sid6, ...names], {
+      timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+    });
+    const [uid, gid, home] = prep.stdout.split("\n");
+    if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
+      throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
+    tunnel.home = home;
+    tunnel.uid = Number(uid);
+    tunnel.gid = Number(gid);
+    return sid6;
+  }
+
+  /**
+   * An SSH Host's way back (runners spec §13.4) on a client that just authenticated: reads the user's home, ids and
+   * session env, then asks the host for the loopback forwards (`forwardIn("127.0.0.1", 0)`: the host picks each port),
+   * the agent listener's (with the tunnel as the server address) and the drive's. A host that refuses leaves the
+   * connection usable, with the failure in the tunnel's state.
+   */
+  private async makeLoopback(
+    client: Client,
+    targets: Map<string, () => LocalTarget>,
+    t: SshTunnelTargets,
+  ): Promise<Tunnel> {
+    const tunnel = emptyTunnel();
+    const viaTunnel = (this.d.serverAddress ?? { mode: "tunnel" }).mode === "tunnel";
+    try {
+      await this.prepareRunFolder(client, tunnel, []);
+      const env = await this.runOn(client, ["/usr/bin/env", "-0"], {
+        timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+      });
+      if (env.code !== 0)
+        throw new Error(env.stderr.trim() || `The session's env wasn't read (${env.code}).`);
+      tunnel.env = parseEnv0(env.stdout);
+      const forward = (target: () => LocalTarget) =>
+        new Promise<number>((resolve, reject) =>
+          client.forwardIn(LOOPBACK, 0, (err, port) => {
+            if (err) return reject(err);
+            targets.set(`tcp:${port}`, target);
+            resolve(port);
+          }),
+        );
+      if (viaTunnel) tunnel.agentPort = await forward(t.agent);
+      tunnel.drivePort = await forward(t.drive);
+    } catch (err) {
+      tunnel.state = { ok: false, reason: (err as Error).message };
+      const { id, host } = this.d.runner;
+      this.d.log?.warn(
+        { runner: id, host, reason: tunnel.state.reason },
+        "ssh runner loopback forwards failed",
       );
     }
     return tunnel;
@@ -1067,7 +1159,24 @@ export class SshConnection implements RunnerConnection {
     if (address.mode === "typed") return { kind: "tcp", ...typedEndpoint(address.url) };
     const tunnel = this.madeTunnel();
     if (!tunnel.state.ok) throw new Error(`The reverse tunnel failed: ${tunnel.state.reason}`);
+    // An SSH Host's agents reach the listener at its loopback forward on the host.
+    if (this.d.loopback) return { kind: "tcp", host: LOOPBACK, port: tunnel.agentPort };
     return { kind: "unix", path: tunnel.agentSocket };
+  }
+
+  /** An SSH Host's drive address on the host: its loopback forward. Throws while the forwards aren't made. */
+  driveLoopbackUrl(): string {
+    const tunnel = this.madeTunnel();
+    if (!tunnel.state.ok || tunnel.drivePort === 0)
+      throw new Error(
+        `The reverse tunnel failed: ${tunnel.state.ok ? "no drive forward" : tunnel.state.reason}`,
+      );
+    return `http://${LOOPBACK}:${tunnel.drivePort}`;
+  }
+
+  /** The SSH session's environment, read at this connect (an SSH Host's). Throws while not connected. */
+  sessionEnv(): Record<string, string> {
+    return { ...this.madeTunnel().env };
   }
 
   /** The tunnel's `drive.sock` on the host, which the relay binds for the drive. */

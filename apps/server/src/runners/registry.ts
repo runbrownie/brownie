@@ -24,11 +24,6 @@ export type RegisteredRunner = {
   runner: Runner;
   unavailable?: () => string | undefined;
   recheck?: () => Promise<void>;
-  /**
-   * Why a connected runner whose checks pass still can't run agents (an SSH Host runner before S3): it is then
-   * unavailable with this reason, so no runner field offers it.
-   */
-  held?: string;
   /** The user an SSH runner connects as, named in the payloads so the web can say who an agent runs as. */
   sshUser?: string;
   /** The row changed in a way the live runner can't follow (an SSH runner's pinned host key): `reload` builds it again. */
@@ -135,7 +130,7 @@ export class RunnerRegistry {
         state: e.runner.connection.kind === "ssh" ? "unreachable" : "unavailable",
         reason: failed.title,
       };
-    return e.held ? { state: "unavailable", reason: e.held } : state;
+    return state;
   }
 
   /** Asks the runner's precondition again (a start does, so a Docker Engine started after boot is found), then its status. */

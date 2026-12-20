@@ -8,9 +8,14 @@ export const MINDMOUNT_VERSION = "0.0.1-rc.1";
 export const MOUNT_IMAGE = `ghcr.io/mindmount-ai/mindmount:${MINDMOUNT_VERSION}`;
 /** The start failure when the drive's mount doesn't come up (spec §7.4, §7.5). */
 export const MOUNT_FAILED = "The drive couldn't be mounted.";
-/** The start failure when `fusermount3` refuses `allow_other` (rc.1 always mounts with it): one root step. */
-export const FUSE_ALLOW_OTHER =
-  "To mount the drive, this machine needs `user_allow_other` in /etc/fuse.conf (one root step).";
+/**
+ * The start failure when `fusermount3` refuses `allow_other` (rc.1 always mounts with it): one root step, on the machine
+ * named (an SSH Host's, design C6).
+ */
+export const fuseAllowOther = (machine: string): string =>
+  `To mount the drive, ${machine} needs \`user_allow_other\` in /etc/fuse.conf (one root step).`;
+/** `fuseAllowOther` on this machine. */
+export const FUSE_ALLOW_OTHER = fuseAllowOther("this machine");
 
 /**
  * Brownie's mount tuning (spec §7.6). `rejected_names` is rc.1's defaults, written from the same constant the API checks

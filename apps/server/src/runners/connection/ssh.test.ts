@@ -151,6 +151,7 @@ function connection(
     log?: SshLog;
     readyTimeoutMs?: number;
     tunnel?: SshTunnelTargets;
+    loopback?: SshTunnelTargets;
     serverAddress?: SshServerAddress;
     maxSessions?: number;
     retryWait?: (ms: number) => Promise<void>;
@@ -165,6 +166,7 @@ function connection(
     log: o.log,
     readyTimeoutMs: o.readyTimeoutMs,
     tunnel: o.tunnel,
+    loopback: o.loopback,
     serverAddress: o.serverAddress,
     maxSessions: o.maxSessions,
     retryWait: o.retryWait,
@@ -864,6 +866,69 @@ test("a server that refuses streamlocal forwarding leaves the connection ready a
   // Docker over direct-streamlocal may still work: the connection serves its runs.
   expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
   expect(() => c.serverEndpoint()).toThrow();
+});
+
+/** A GET to a TCP address on the host, as an SSH Host agent's request to its `BROWNIE_URL` would go. */
+const getTcp = (port: number, p: string) =>
+  new Promise<string>((resolve, reject) => {
+    http
+      .get({ host: "127.0.0.1", port, path: p, agent: false }, (res) => {
+        let body = "";
+        res.on("data", (d: Buffer) => {
+          body += d.toString();
+        });
+        res.on("end", () => resolve(body));
+      })
+      .on("error", reject);
+  });
+
+/** One line sent to a TCP address on the host and what comes back. */
+const echoTcp = (port: number, msg: string) =>
+  new Promise<string>((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1");
+    sock.on("error", reject);
+    sock.once("data", (d: Buffer) => {
+      resolve(d.toString());
+      sock.destroy();
+    });
+    sock.write(msg);
+  });
+
+test("an SSH Host's loopback forwards are bound on the host's loopback and reach the agent listener and the drive", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const endpoint = c.serverEndpoint();
+  if (endpoint.kind !== "tcp") throw new Error("not a TCP endpoint");
+  expect(endpoint.host).toBe("127.0.0.1");
+  const drive = new URL(c.driveLoopbackUrl());
+  expect(drive.hostname).toBe("127.0.0.1");
+  // Both bound on loopback only, at the ports the host picked; no socket forward is asked for.
+  expect(s.tcpForwards).toEqual([`127.0.0.1:${endpoint.port}`, `127.0.0.1:${drive.port}`]);
+  expect(s.reverseForwards).toEqual([]);
+  expect(c.tunnelState()).toEqual({ ok: true });
+  // What an agent on the host does: its requests reach the server's listener, its mount the drive.
+  expect(await getTcp(endpoint.port, "/api/status")).toBe("agent:/api/status");
+  expect(await echoTcp(Number(drive.port), "ping")).toBe("ping");
+  // The session's own env, read at connect, is where an SSH Host's base env comes from.
+  expect(c.sessionEnv().HOME).toBe(scratch);
+  expect(c.homeDir()).toBe(scratch);
+});
+
+test("a server that refuses TCP forwarding leaves an SSH Host's connection ready and reports the failure", async () => {
+  const s = await server({ tcpForwarding: "refuse" });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
+  expect(() => c.serverEndpoint()).toThrow();
+  expect(() => c.driveLoopbackUrl()).toThrow();
 });
 
 test("the remote sockets are 0600 and are replaced, never followed, when a stale file is there", async () => {

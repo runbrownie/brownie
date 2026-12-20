@@ -27,6 +27,7 @@ const ssh = {
     drive: () => ({ kind: "unix" as const, path: "/nonexistent/drive.sock" }),
   },
   docker: () => new FakeIsolation("docker"),
+  host: () => new FakeIsolation("host"),
 };
 
 const boot = (o: { dockerDown?: boolean; allowHostRunners: boolean }) => {

@@ -32,7 +32,6 @@ import {
   type SshLog,
   type SshTunnelTargets,
 } from "./connection/ssh.ts";
-import { SSH_HOST_WORKLOADS_NOT_YET, SshPendingIsolation } from "./isolation/ssh-pending.ts";
 import {
   NO_DOCKER_ENGINE,
   type RegisteredRunner,
@@ -43,9 +42,13 @@ import {
 import type { SshDockerRunner } from "./ssh-docker.ts";
 import type { ConnectionState, Runner, RunnerConnection, RunnerIsolation } from "./types.ts";
 
+/** An SSH Host runner as its row has it, for its isolation (`SshHostIsolation`). */
+export type SshHostRunner = { id: string; name: string; user: string; connection: SshConnection };
+
 /**
- * What an SSH runner is built with besides its row: the server's ends of its reverse tunnel (the agent listener's and
- * the drive's sockets), and its isolation on Docker (`sshDockerIsolation` with the server's shared parts).
+ * What an SSH runner is built with besides its row: the server's ends of its way back (the agent listener and the
+ * drive: Docker's relay reaches them through the reverse socket tunnel, Host's agents through loopback TCP forwards),
+ * and its isolation on Docker (`sshDockerIsolation` with the server's shared parts) or on Host (`SshHostIsolation`).
  */
 export type SshRunnerParts = {
   tunnel: SshTunnelTargets;
@@ -54,6 +57,7 @@ export type SshRunnerParts = {
   /** `BROWNIE_SSH_MAX_SESSIONS`: each connection's exec-session cap; the connection's default when absent. */
   maxSessions?: number;
   docker: (runner: SshDockerRunner) => RunnerIsolation;
+  host: (runner: SshHostRunner) => RunnerIsolation;
 };
 
 /** This machine's two rows, upserted at every boot (runners spec §6.2). */
@@ -137,9 +141,9 @@ export async function bootRunners(d: {
 /**
  * An SSH runner (runners spec §13): its own Connection, connecting at once when its host key is pinned (none is never
  * connected: "Not connected"). Only the sealed key is held; it's opened into memory at each connect. On Docker it makes
- * the reverse tunnel at each connect and runs agents (`d.ssh.docker`), its first ensure recording it as the workload's
- * runner of record; on Host it runs nothing until S3, so a connected Host runner whose checks pass is still unavailable
- * (`held`).
+ * the reverse tunnel at each connect and runs agents in containers (`d.ssh.docker`); on Host it makes the loopback
+ * forwards at each connect and runs agents as the SSH user (`d.ssh.host`). Either way its first ensure records it as
+ * the workload's runner of record.
  */
 function buildSshRunner(
   row: RunnerRow,
@@ -170,28 +174,23 @@ function buildSshRunner(
     hostKey: row.sshHostKey ?? undefined,
     ...(d.log ? { log: d.log } : {}),
     ...(d.ssh.maxSessions !== undefined ? { maxSessions: d.ssh.maxSessions } : {}),
-    // Docker's relay binds the tunnel's sockets; SSH Host (S3) reaches Brownie another way.
-    ...(docker ? { tunnel: d.ssh.tunnel, serverAddress, serverSid6: d.ssh.serverSid6 } : {}),
+    // Docker's relay binds the tunnel's sockets; an SSH Host's agents reach Brownie at loopback forwards.
+    ...(docker ? { tunnel: d.ssh.tunnel } : { loopback: d.ssh.tunnel }),
+    serverAddress,
+    serverSid6: d.ssh.serverSid6,
   });
   const pinned = row.sshHostKey;
   const waiting = () => d.awaitingConnect?.has(row.id) ?? false;
   if (pinned && !waiting()) void connection.connect();
-  const isolation = docker
-    ? recordingRunnerOfRecord(
-        d.ssh.docker({
-          id: row.id,
-          name: row.name,
-          user: row.sshUser,
-          serverAddress,
-          connection,
-        }),
-        (ownerId) => recordWorkloadRunner(d.db, ownerId, row.id),
-      )
-    : new SshPendingIsolation(connection);
+  const isolation = recordingRunnerOfRecord(
+    docker
+      ? d.ssh.docker({ id: row.id, name: row.name, user: row.sshUser, serverAddress, connection })
+      : d.ssh.host({ id: row.id, name: row.name, user: row.sshUser, connection }),
+    (ownerId) => recordWorkloadRunner(d.db, ownerId, row.id),
+  );
   return {
     runner: { id: row.id, name: row.name, connection, isolation },
     unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
-    ...(docker ? {} : { held: SSH_HOST_WORKLOADS_NOT_YET }),
     sshUser: row.sshUser,
     stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
   };
