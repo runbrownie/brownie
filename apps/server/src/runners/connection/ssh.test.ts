@@ -16,6 +16,7 @@ import {
 import {
   CANT_REACH,
   CONNECTING,
+  EXTRA_IDLE_MS,
   fetchHostKey,
   formatHostKey,
   HOST_KEY_CHANGED,
@@ -156,6 +157,7 @@ function connection(
     maxSessions?: number;
     retryWait?: (ms: number) => Promise<void>;
     serverSid6?: string;
+    maxExtraConnections?: number;
   } = {},
 ) {
   const c = new SshConnection({
@@ -171,6 +173,7 @@ function connection(
     maxSessions: o.maxSessions,
     retryWait: o.retryWait,
     serverSid6: o.serverSid6 ?? SID6,
+    maxExtraConnections: o.maxExtraConnections,
   });
   connections.push(c);
   return c;
@@ -1283,7 +1286,8 @@ test("a drop rejects every waiting open with the connection's error, and close d
 
 test("long-lived channels leave room for short runs", async () => {
   const s = await server({ maxSessions: 4 });
-  const c = connection(s.port, { maxSessions: 4 });
+  // No extra connection may open: long sessions past the limit wait on this one.
+  const c = connection(s.port, { maxSessions: 4, maxExtraConnections: 0 });
   await c.connect();
 
   // Two processes take the two slots long channels may hold.
@@ -1552,4 +1556,115 @@ test("forwarded streams aren't held by the session cap", async () => {
   for (const st of streams) st.destroy();
   for (let i = 0; i < 3; i++) hold.releaseOne();
   await Promise.all(runs);
+});
+
+/** Spawns `cat` and waits until it answers: its long session is open. */
+async function catUp(c: SshConnection) {
+  const p = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  const out = p.stdout[Symbol.asyncIterator]();
+  await p.write("up");
+  expect((await out.next()).value).toBe("up");
+  return { p, out };
+}
+
+test("a long session past the long limit opens a second connection instead of waiting", async () => {
+  // A cap of 3 lets one long session in per connection.
+  const s = await server({ maxSessions: 3 });
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  expect(s.connections).toBe(2);
+  expect(c.channelStats()).toMatchObject({
+    connections: 2,
+    queued: 0,
+    perConnection: [{ sessions: 1 }, { sessions: 1 }],
+  });
+  // Short runs stay on the first connection, in the slots kept for them.
+  expect((await c.run(["echo", "hi"])).stdout).toBe("hi\n");
+  expect(s.connections).toBe(2);
+  expect(s.refusedOpens).toBe(0);
+  first.p.endInput();
+  second.p.endInput();
+  await Promise.all([first.p.exit, second.p.exit]);
+});
+
+test("an extra connection with no sessions closes after its idle time", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  second.p.endInput();
+  await second.p.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+  expect(c.channelStats().connections).toBe(2);
+
+  timers.fire();
+  await vi.waitFor(() => expect(s.openConnections).toBe(1));
+  expect(c.channelStats().connections).toBe(1);
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  first.p.endInput();
+  await first.p.exit;
+});
+
+test("an extra connection checks the pinned host key", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+
+  // Another host now answers at the address with another key; the first connection stays up.
+  await s.stopListening();
+  const other = await server({ hostKey: makeHostKey("ed25519"), port: s.port });
+  const second = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+
+  expect(await second.exit).toEqual({
+    code: null,
+    signal: null,
+    spawnError: { message: HOST_KEY_CHANGED(NAME) },
+  });
+  expect(other.connections).toBe(1);
+  // Nothing was sent to it, and its key is neither shown nor taken for the pin.
+  expect(other.authAttempts).toEqual([]);
+  expect(c.offeredHostKey).toBeUndefined();
+  expect(c.state).toEqual({ state: "ready" });
+  expect(c.channelStats().connections).toBe(1);
+  expect(timers.delays).toEqual([]);
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  expect((await c.run(["echo", "ok"])).stdout).toBe("ok\n");
+  first.p.endInput();
+  await first.p.exit;
+});
+
+test("a dropped extra connection ends its own sessions only, and isn't retried", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  const states: string[] = [];
+  c.onState((st) => states.push(st.state));
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  s.dropConnection(2);
+
+  expect(await second.p.exit).toEqual({ code: null, signal: null });
+  await vi.waitFor(() => expect(c.channelStats().connections).toBe(1));
+  expect(states).toEqual(["ready"]);
+  expect(c.state).toEqual({ state: "ready" });
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  expect((await c.run(["echo", "ok"])).stdout).toBe("ok\n");
+  expect(timers.delays).toEqual([]);
+  expect(s.connections).toBe(2);
+  first.p.endInput();
+  await first.p.exit;
 });

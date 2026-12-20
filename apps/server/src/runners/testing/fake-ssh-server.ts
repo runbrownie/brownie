@@ -69,6 +69,10 @@ export interface FakeSshServer {
   exec: FakeExec;
   /** Cuts every client connection at the TCP level (no SSH disconnect), as a dropped network does. */
   drop(): void;
+  /** Cuts the `n`th TCP connection made to the front (1 for the first), alone. */
+  dropConnection(n: number): void;
+  /** TCP connections to the front open now. */
+  readonly openConnections: number;
   /** Stops accepting connections (a host that's gone): connects are then refused. */
   stopListening(): Promise<void>;
   /** The host is back: accepts connections again on the same port. */
@@ -367,9 +371,11 @@ export async function startFakeSshServer(o: {
 
   // The TCP front: what a network between the server and the host would be.
   const sockets = new Set<net.Socket>();
+  /** Each open TCP connection's cut, by its number. */
+  const cuts = new Map<number, () => void>();
   let connections = 0;
   const front = net.createServer((sock) => {
-    connections++;
+    const n = ++connections;
     const up = net.connect(inner, "127.0.0.1");
     sockets.add(sock);
     sockets.add(up);
@@ -378,7 +384,9 @@ export async function startFakeSshServer(o: {
       up.destroy();
       sockets.delete(sock);
       sockets.delete(up);
+      cuts.delete(n);
     };
+    cuts.set(n, done);
     sock.on("error", done).on("close", done);
     up.on("error", done).on("close", done);
     sock.pipe(up).pipe(sock);
@@ -427,6 +435,12 @@ export async function startFakeSshServer(o: {
     },
     drop() {
       for (const s of sockets) s.destroy();
+    },
+    dropConnection(n) {
+      cuts.get(n)?.();
+    },
+    get openConnections() {
+      return cuts.size;
     },
     stopListening,
     listenAgain: () =>

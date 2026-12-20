@@ -15,6 +15,7 @@ import type { ConnectionState, RunnerConnection, RunResult, ServerEndpoint } fro
 import {
   ChannelGate,
   type ChannelKind,
+  type ChannelSlot,
   type ChannelStats,
   DEFAULT_SSH_MAX_SESSIONS,
 } from "./channel-gate.ts";
@@ -61,6 +62,10 @@ const OPEN_RETRY_MS = 250;
 /** The Docker API's channels: its calls share at most this many, and keep at most `DOCKER_POOL_IDLE` open idle. */
 export const DOCKER_POOL = 4;
 const DOCKER_POOL_IDLE = 2;
+/** An extra connection (long sessions past the first's long limit) with no session left is closed after this. */
+export const EXTRA_IDLE_MS = 30_000;
+/** The most extra connections open at once besides the first; past it a long session waits on the first's gate. */
+export const MAX_EXTRA_CONNECTIONS = 8;
 /** SSH_OPEN_ADMINISTRATIVELY_PROHIBITED and SSH_OPEN_RESOURCE_SHORTAGE (RFC 4254 §5.1). */
 const REFUSALS = new Set([1, 4]);
 
@@ -444,7 +449,22 @@ export type SshLog = {
   warn(obj: object, msg: string): void;
 };
 
-/** Timers for the reconnect backoff (a test passes fake ones). */
+/**
+ * `channelStats`: the first connection's counters at the top (every short run, forward and tunnel stream is there),
+ * plus the connections open and each one's own counters.
+ */
+export type SshChannelStats = ChannelStats & {
+  /** Connections open now, the first included, and the most at once since the last `resetChannelPeak`. */
+  connections: number;
+  peakConnections: number;
+  /** Each open connection's counters, the first one first. */
+  perConnection: ChannelStats[];
+};
+
+/** A connection opened for long sessions when every open one was at its long limit; its own gate of the same cap. */
+type ExtraConnection = { client: Client; gate: ChannelGate; idle: unknown };
+
+/** Timers for the reconnect backoff and an extra connection's idle close (a test passes fake ones). */
 export type BackoffTimers = {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -458,6 +478,13 @@ export type SshTarget = { id: string; name: string; host: string; port: number; 
  * The host key must match the pin; with no pin nothing connects (`fetchHostKey` learns the key first). A failed or
  * dropped connection is retried after 1, 2, 4 … 60 s, except a refused key or a changed host key, which wait for
  * `connect`; a drop ends every process and run it carried.
+ *
+ * Long sessions (a `spawn`'s process) take at most `cap - 2` slots of a connection. When every open connection is at
+ * that limit, a long session opens one more connection to the same host (the same user, key and pin; a host key that
+ * doesn't match fails that open and changes nothing else) with its own gate, up to `MAX_EXTRA_CONNECTIONS`, and stays
+ * on it. An extra connection with no session left closes after `EXTRA_IDLE_MS`; one that drops ends its own sessions
+ * only, and is never retried (the next long session opens a new one). Short runs, the Docker API, forwards and the
+ * tunnel stay on the first connection.
  */
 export class SshConnection implements RunnerConnection {
   readonly kind = "ssh" as const;
@@ -483,6 +510,13 @@ export class SshConnection implements RunnerConnection {
   /** Every channel this connection opens goes through it (see `ChannelGate`). */
   private readonly gate: ChannelGate;
   private readonly retryWait: (ms: number) => Promise<void>;
+  /** The extra connections open now (long sessions past the first's long limit). */
+  private readonly extras = new Set<ExtraConnection>();
+  /** An extra connection being opened: long sessions that need one wait for it instead of opening their own. */
+  private extraOpening: Promise<ExtraConnection> | undefined;
+  /** Its client, while connecting (a close cuts it). */
+  private extraAttempt: Client | undefined;
+  private peakConnections = 1;
 
   constructor(
     private readonly d: {
@@ -514,6 +548,10 @@ export class SshConnection implements RunnerConnection {
        * two servers on one SSH account keep each other's. Needed with a tunnel.
        */
       serverSid6?: string;
+      /** An idle extra connection's wait before it closes; `EXTRA_IDLE_MS` unless a test passes its own. */
+      extraIdleMs?: number;
+      /** The most extra connections at once; `MAX_EXTRA_CONNECTIONS` unless a test passes its own (0: none). */
+      maxExtraConnections?: number;
     },
   ) {
     this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
@@ -526,14 +564,25 @@ export class SshConnection implements RunnerConnection {
     this.retryWait = d.retryWait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** The channels open and waiting now, and their peaks (the measurement in `ssh-sessions.int.test.ts` reads them). */
-  channelStats(): ChannelStats {
-    return this.gate.stats();
+  /**
+   * The channels open and waiting now, and their peaks (the measurements in `ssh-sessions.int.test.ts` and
+   * `ssh-host.int.test.ts` read them): the first connection's, and each connection's with how many are open.
+   */
+  channelStats(): SshChannelStats {
+    const first = this.gate.stats();
+    return {
+      ...first,
+      connections: 1 + this.extras.size,
+      peakConnections: this.peakConnections,
+      perConnection: [first, ...[...this.extras].map((x) => x.gate.stats())],
+    };
   }
 
   /** The peaks start again from what is open now. */
   resetChannelPeak(): void {
     this.gate.resetPeak();
+    for (const x of this.extras) x.gate.resetPeak();
+    this.peakConnections = 1 + this.extras.size;
   }
 
   /**
@@ -551,7 +600,16 @@ export class SshConnection implements RunnerConnection {
     wire?: (ch: ClientChannel) => void,
     admit?: () => boolean,
   ): Promise<ClientChannel> {
-    const slot = await this.gate.acquire(kind, { capped });
+    return this.openInSlot(await this.gate.acquire(kind, { capped }), open, wire, admit);
+  }
+
+  /** `channel`'s open, in a slot already held (of any connection's gate). */
+  private async openInSlot(
+    slot: ChannelSlot,
+    open: (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
+    wire?: (ch: ClientChannel) => void,
+    admit?: () => boolean,
+  ): Promise<ClientChannel> {
     const once = () =>
       new Promise<ClientChannel>((resolve, reject) => {
         if (admit && !admit()) return reject(new Error(CHANNEL_NOT_WANTED));
@@ -624,6 +682,36 @@ export class SshConnection implements RunnerConnection {
 
   private unreachable(reason: string): void {
     this.setState({ state: "unreachable", reason });
+  }
+
+  /**
+   * How every client of this connection connects (the first and the extra ones): the runner's user and key, the
+   * keepalives, and the host key checked against the pin. A key that isn't the pin is refused and passed to `mismatch`,
+   * never trusted.
+   */
+  private connectConfig(
+    pin: HostKey,
+    privateKey: string,
+    mismatch: (offered: HostKey) => void,
+  ): ssh2.ConnectConfig {
+    const { host, port, user } = this.d.runner;
+    return {
+      host,
+      port,
+      username: user,
+      privateKey,
+      tryKeyboard: false,
+      readyTimeout: this.d.readyTimeoutMs ?? READY_TIMEOUT_MS,
+      keepaliveInterval: KEEPALIVE_INTERVAL_MS,
+      keepaliveCountMax: KEEPALIVE_COUNT_MAX,
+      algorithms: { serverHostKey: pinnedOrder(pin.type) },
+      hostVerifier: (key: Buffer) => {
+        const offered = hostKeyFingerprint(key);
+        if (sameKey(offered, pin)) return true;
+        mismatch(offered);
+        return false;
+      },
+    };
   }
 
   private attemptOnce(): Promise<ConnectionState> {
@@ -755,23 +843,11 @@ export class SshConnection implements RunnerConnection {
         return resolve(this.current);
       }
       try {
-        client.connect({
-          host,
-          port,
-          username: user,
-          privateKey,
-          tryKeyboard: false,
-          readyTimeout: this.d.readyTimeoutMs ?? READY_TIMEOUT_MS,
-          keepaliveInterval: KEEPALIVE_INTERVAL_MS,
-          keepaliveCountMax: KEEPALIVE_COUNT_MAX,
-          algorithms: { serverHostKey: pinnedOrder(pin.type) },
-          hostVerifier: (key: Buffer) => {
-            const offered = hostKeyFingerprint(key);
-            if (sameKey(offered, pin)) return true;
+        client.connect(
+          this.connectConfig(pin, privateKey, (offered) => {
             mismatch = offered;
-            return false;
-          },
-        });
+          }),
+        );
       } catch {
         // ssh2 throws before any I/O for a key it can't parse; its message is never passed on (it may quote the key).
         this.attempt = undefined;
@@ -910,6 +986,163 @@ export class SshConnection implements RunnerConnection {
     }, ms);
   }
 
+  /**
+   * One long session's channel (a `spawn`'s process): in a slot of the first connection when its gate takes one now,
+   * else of an extra connection's (`longSlot`), and opened on that connection's client.
+   */
+  private async longChannel(
+    first: Client,
+    open: (on: Client) => (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
+    wire: (ch: ClientChannel) => void,
+  ): Promise<ClientChannel> {
+    const { client, slot } = await this.longSlot(first);
+    return this.openInSlot(slot, open(client), wire);
+  }
+
+  /**
+   * A long session's slot and the client it opens on: the first connection's when its gate takes one now, else an extra
+   * connection's that does, else a new extra connection's (one is opened at a time: the others that need one wait for
+   * it, and fail with it). With `maxExtraConnections` open it waits on the first connection's gate, as with none.
+   */
+  private async longSlot(first: Client): Promise<{ client: Client; slot: ChannelSlot }> {
+    const max = this.d.maxExtraConnections ?? MAX_EXTRA_CONNECTIONS;
+    for (;;) {
+      if (this.closed) throw new Error(CLOSED);
+      // Each check and its acquire run in one go: a gate counts a slot as soon as it is asked for.
+      if (this.gate.admitsNow("long"))
+        return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
+      const extra = [...this.extras].find((x) => x.gate.admitsNow("long"));
+      if (extra) {
+        this.keepExtra(extra);
+        const slot = await extra.gate.acquire("long", { capped: true });
+        return {
+          client: extra.client,
+          slot: {
+            release: () => {
+              slot.release();
+              this.idleCheck(extra);
+            },
+          },
+        };
+      }
+      if (this.extraOpening) {
+        await this.extraOpening;
+        continue;
+      }
+      if (this.extras.size >= max)
+        return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
+      const opening = this.openExtra();
+      this.extraOpening = opening;
+      try {
+        await opening;
+      } finally {
+        if (this.extraOpening === opening) this.extraOpening = undefined;
+      }
+    }
+  }
+
+  /**
+   * Opens one extra connection to the host, as the first one connects (`connectConfig`: the same user, key and pin).
+   * A host key that isn't the pin fails it with the host-key reason, and nothing else changes: the first connection,
+   * its state and the offered key stay as they are. A drop or close of it ends the sessions on it alone, and it isn't
+   * retried.
+   */
+  private openExtra(): Promise<ExtraConnection> {
+    return new Promise((resolve, reject) => {
+      const { id, name, host, port, user } = this.d.runner;
+      const pin = this.pin;
+      if (!pin) return reject(new Error(HOST_KEY_NOT_TRUSTED(name)));
+      const client = new Client();
+      this.extraAttempt = client;
+      let extra: ExtraConnection | undefined;
+      let mismatch = false;
+      let failure: string | undefined;
+      client.on("ready", () => {
+        if (this.extraAttempt === client) this.extraAttempt = undefined;
+        if (this.closed) {
+          client.end();
+          return reject(new Error(CLOSED));
+        }
+        extra = { client, gate: new ChannelGate(this.gate.cap), idle: undefined };
+        this.extras.add(extra);
+        this.peakConnections = Math.max(this.peakConnections, 1 + this.extras.size);
+        this.d.log?.info(
+          { runner: id, host, connections: 1 + this.extras.size },
+          "ssh runner extra connection opened",
+        );
+        resolve(extra);
+      });
+      client.on("error", (err: SshError) => {
+        failure ??= mismatch ? HOST_KEY_CHANGED(name) : classify(err, { name, host, port, user });
+      });
+      client.on("end", () => client.destroy());
+      client.on("close", () => {
+        if (this.extraAttempt === client) this.extraAttempt = undefined;
+        const reason = failure ?? CANT_REACH(host, port);
+        if (!extra) {
+          this.d.log?.warn({ runner: id, host, reason }, "ssh runner extra connection failed");
+          return reject(new Error(this.closed ? CLOSED : reason));
+        }
+        this.keepExtra(extra);
+        this.extras.delete(extra);
+        // Its channels are gone with it (ssh2 closes each, which ends their processes); waiters fail as runs do.
+        extra.gate.reset(new Error(this.closed ? CLOSED : reason));
+        this.d.log?.info(
+          { runner: id, host, connections: 1 + this.extras.size },
+          "ssh runner extra connection closed",
+        );
+      });
+      let privateKey: string;
+      try {
+        privateKey = this.d.privateKey();
+      } catch {
+        this.extraAttempt = undefined;
+        return reject(new Error(KEY_UNREADABLE(name)));
+      }
+      try {
+        client.connect(
+          this.connectConfig(pin, privateKey, () => {
+            mismatch = true;
+          }),
+        );
+      } catch {
+        // ssh2 throws before any I/O for a key it can't parse; its message is never passed on (it may quote the key).
+        this.extraAttempt = undefined;
+        reject(new Error(KEY_UNREADABLE(name)));
+      }
+    });
+  }
+
+  /** An extra connection with no channel open or waiting closes after its idle time, unless a session takes it. */
+  private idleCheck(x: ExtraConnection): void {
+    if (this.closed || !this.extras.has(x) || x.idle !== undefined) return;
+    const st = x.gate.stats();
+    if (st.open > 0 || st.queued > 0) return;
+    x.idle = this.timers.setTimeout(() => {
+      x.idle = undefined;
+      if (this.extras.has(x) && x.gate.stats().open === 0) void this.endClient(x.client);
+    }, this.d.extraIdleMs ?? EXTRA_IDLE_MS);
+  }
+
+  /** Cancels an extra connection's idle close. */
+  private keepExtra(x: ExtraConnection): void {
+    if (x.idle === undefined) return;
+    this.timers.clearTimeout(x.idle);
+    x.idle = undefined;
+  }
+
+  /** Ends a ready client: says goodbye, and cuts it if the host doesn't answer within `CLOSE_GRACE_MS`. */
+  private endClient(client: Client): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const cut = setTimeout(() => client.destroy(), CLOSE_GRACE_MS);
+      client.once("close", () => {
+        clearTimeout(cut);
+        resolve();
+      });
+      client.end();
+    });
+  }
+
   /** The ready client, or throws with the reason the runner is unreachable. */
   private ready(): Client {
     if (this.closed) throw new Error(CLOSED);
@@ -961,12 +1194,11 @@ export class SshConnection implements RunnerConnection {
         spawnError: { code: "UNREACHABLE", message: (err as Error).message },
       });
     }
-    // The process's channel is held for its whole life: a long one.
-    const exec = (on: Client) =>
-      this.channel(
-        "long",
-        true,
-        (cb) => on.exec(command, cb),
+    // The process's channel is held for its whole life: a long one, on an extra connection when the first is full.
+    const exec = (first: Client) =>
+      this.longChannel(
+        first,
+        (on) => (cb) => on.exec(command, cb),
         (ch) => {
           let code: number | null = null;
           let signal: string | null = null;
@@ -1231,18 +1463,15 @@ export class SshConnection implements RunnerConnection {
     this.retry = undefined;
     this.gate.reset(new Error(CLOSED));
     // An attempt still connecting goes at once (it could wait out its 15 s); a ready client says goodbye, and is cut if
-    // the host doesn't answer it soon.
+    // the host doesn't answer it soon. The extra connections go with the first.
     this.attempt?.destroy();
+    this.extraAttempt?.destroy();
+    for (const x of this.extras) this.keepExtra(x);
     const ready = this.client;
-    if (ready)
-      await new Promise<void>((resolve) => {
-        const cut = setTimeout(() => ready.destroy(), CLOSE_GRACE_MS);
-        ready.once("close", () => {
-          clearTimeout(cut);
-          resolve();
-        });
-        ready.end();
-      });
+    await Promise.all([
+      ...(ready ? [this.endClient(ready)] : []),
+      ...[...this.extras].map((x) => this.endClient(x.client)),
+    ]);
     this.client = undefined;
     this.attempt = undefined;
     this.dockerClient = undefined;

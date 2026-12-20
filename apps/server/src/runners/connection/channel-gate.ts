@@ -129,7 +129,15 @@ export class ChannelGate {
     };
   }
 
-  private allows(w: Waiter): boolean {
+  /**
+   * Whether a capped channel of `kind` asked for now would get its slot at once. Every waiter left in the queue is one
+   * its kind doesn't allow, so this is the slot rule alone.
+   */
+  admitsNow(kind: ChannelKind): boolean {
+    return this.allows({ kind });
+  }
+
+  private allows(w: Pick<Waiter, "kind">): boolean {
     if (this.capped >= this.cap) return false;
     return w.kind === "short" || this.long < this.cap - SHORT_HEADROOM;
   }

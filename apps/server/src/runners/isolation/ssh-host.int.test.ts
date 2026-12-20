@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
   const key = ssh2.utils.generateKeyPairSync("ed25519", { comment: marker });
   let tokens: DriveTokens;
   let drive: DriveClient | undefined;
-  const owners = [1, 2, 3].map((n) => ({
+  const owners = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
     ownerId: randomUUID(),
     ownerRef: `int${n}${randomUUID().replaceAll("-", "").slice(0, 8)}`,
   }));
@@ -283,5 +283,53 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
 
     expect((await conn.run(["test", "-e", w.home])).code).toBe(1);
     expect(await mountLine(w.driveRoot)).toBeUndefined();
+  });
+
+  test("four agents on one SSH Host runner hold their mounts and harness sessions on extra connections", async () => {
+    // Each agent holds two long sessions: its mount and its process (a `sleep` stands in for the harness, which the
+    // stand-in doesn't have). Eight at the default cap's long limit of six need a second connection.
+    const four = owners.slice(3, 7);
+    const procs: ReturnType<SshConnection["spawn"]>[] = [];
+    const driveRoots: string[] = [];
+    conn.resetChannelPeak();
+    try {
+      for (const owner of four) {
+        const w = await isolation.ensure(spec(owner), new AbortController().signal);
+        driveRoots.push(w.driveRoot);
+        procs.push(
+          conn.spawn(["/bin/sleep", "300"], {
+            env: { PATH: "/usr/bin:/bin" },
+            cwd: w.cwd,
+            ref: owner.ownerRef,
+          }),
+        );
+      }
+      const pidFile = (ref: string) => `/home/ubuntu/.brownie/run/${ref}.pid`;
+      for (const owner of four)
+        await expect
+          .poll(async () => (await conn.run(["test", "-s", pidFile(owner.ownerRef)])).code, {
+            timeout: 15_000,
+          })
+          .toBe(0);
+      for (const root of driveRoots) expect(await mountLine(root)).toBeDefined();
+
+      const st = conn.channelStats();
+      // The PR's measurement.
+      console.log(
+        JSON.stringify({
+          connections: st.connections,
+          peakConnections: st.peakConnections,
+          peakSessionsPerConnection: st.perConnection.map((c) => c.peakSessions),
+          sessionsPerConnection: st.perConnection.map((c) => c.sessions),
+          peakQueued: st.perConnection.map((c) => c.peakQueued),
+        }),
+      );
+      expect(st.connections).toBeGreaterThanOrEqual(2);
+      expect(st.perConnection.reduce((n, c) => n + c.sessions, 0)).toBeGreaterThanOrEqual(8);
+      expect(st.perConnection.every((c) => c.queued === 0)).toBe(true);
+    } finally {
+      for (const p of procs) await p.terminate();
+      for (const owner of four) await isolation.remove(owner).catch(() => undefined);
+    }
   });
 });
