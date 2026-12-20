@@ -649,6 +649,7 @@ export class AgentRuntimes {
       ...(errored && row.lastError ? { lastError: row.lastError } : {}),
       ...(errored && kind.success ? { errorKind: kind.data } : {}),
       ...runnerDisabled(this.d.runners, row.runner),
+      pendingMove: null,
       turnOpen: false,
       restartPending: false,
       restartWaitingOn: 0,

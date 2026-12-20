@@ -2,7 +2,7 @@ import { CREDENTIAL_CHANGED } from "@brownie/shared";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
-import { AgentStartError } from "./errors.ts";
+import { AgentStartError, MovePendingError } from "./errors.ts";
 import type { EventStore } from "./event-store.ts";
 import { notices, parseConfigNotice } from "./notices.ts";
 import { ev, type FakeDriver, type FakeProcess } from "./testing/fake-driver.ts";
@@ -774,4 +774,35 @@ test("a runner change's restart moves the workload before the next start, ahead 
     status: "errored",
     lastError: "This agent moves to another runner once its other sessions stop.",
   });
+});
+
+test("a move waiting for the agent's other sessions leaves it neutral, with the pending move named", async () => {
+  let pending: string | undefined;
+  await h.makeRuntime({
+    moveOnStart: async () => {
+      if (pending) throw new MovePendingError(pending, "This machine (Docker)");
+    },
+  });
+  ({ driver, rt, agentId } = h);
+  await idle();
+  await rt.requestRestart({ changes: ["runner"] });
+  await rt.settled();
+
+  pending = "gpu-box";
+  await send("again").catch(() => {});
+  await rt.settled();
+  expect(driver.starts).toHaveLength(1);
+  const waiting = rt.live();
+  expect(waiting.status).not.toBe("errored");
+  expect(waiting.pendingMove).toEqual({ to: "gpu-box", from: "This machine (Docker)" });
+  expect(waiting.lastError).toBeUndefined();
+  // Nothing failed: no error row on the timeline.
+  expect(await types()).not.toContain("error");
+
+  // Once the move goes through, the pending move is gone and the agent runs.
+  pending = undefined;
+  await send("third");
+  await h.answeredTurn("sess-1");
+  expect(driver.starts).toHaveLength(2);
+  expect(rt.live().pendingMove).toBeNull();
 });

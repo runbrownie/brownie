@@ -19,6 +19,20 @@ export class AgentStartError extends Error {
   }
 }
 /**
+ * A start that would move the workspace while another of its processes runs there (runners spec §6.6: none may run).
+ * Not a failure: the agent waits, neutral, with the move pending (`pendingMove`), and the next start moves it. `to` is
+ * the label of the runner it moves to, `from` the label of the one its workload is on (null when that one isn't live).
+ */
+export class MovePendingError extends AgentStartError {
+  constructor(
+    readonly to: string,
+    readonly from: string | null,
+  ) {
+    super(`Moves to ${to} once its other sessions stop.`);
+    this.name = "MovePendingError";
+  }
+}
+/**
  * A start that found its ChatGPT account file unusable (runners spec §10.3): the sign-in is lost. Besides the start's
  * error, the agent gets the same quiet notice row its stream adds when Codex loses the sign-in, naming `credential`.
  */

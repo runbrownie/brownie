@@ -379,9 +379,12 @@ test("a start whose agent names another runner than its runner of record moves f
 
   // Another process of the workspace still runs: the start is refused and nothing moves.
   hosts.acquire(a.id, s.id);
-  await expect(moveOnStart(await record(a.id))).rejects.toThrow(
-    "Moves to this-machine-docker once its other sessions stop.",
-  );
+  // The move waits, naming the runner by its label.
+  await expect(moveOnStart(await record(a.id))).rejects.toMatchObject({
+    name: "MovePendingError",
+    from: "This machine (Host)",
+    to: "This machine (Docker)",
+  });
   expect((await record(a.id)).workloadRunnerId).toBe(host.id);
   hosts.release(a.id, s.id);
 

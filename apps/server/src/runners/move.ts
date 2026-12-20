@@ -1,9 +1,10 @@
 import { type Db, schema } from "@brownie/db";
 import { claudeProjectDirName } from "@brownie/harness";
+import { runnerLabel } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { parseDocument } from "yaml";
-import { AgentStartError } from "../agents/errors.ts";
+import { MovePendingError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
@@ -20,10 +21,6 @@ import type { Runner } from "./types.ts";
 const { agents, principals } = schema;
 
 type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
-
-/** A start that would move a workspace while another of its processes runs there (runners spec §6.6: none may run). */
-export const moveWaitsForSessions = (runnerName: string): string =>
-  `Moves to ${runnerName} once its other sessions stop.`;
 
 export type MoveDeps = {
   /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
@@ -273,11 +270,12 @@ export function createMoveOnStart(d: {
       const name = await d.configs.runnerOf(owner.ref);
       const to = name === undefined ? undefined : d.runners.get(name);
       if (!recorded || !to || to.id === recorded) return;
+      const from = d.runners.byId(recorded);
       if (d.hosts?.othersLive(ownerId, agent.id))
-        throw new AgentStartError(moveWaitsForSessions(to.name));
+        throw new MovePendingError(runnerLabel(to.name), from ? runnerLabel(from.name) : null);
       await moveWorkload(
         {
-          from: d.runners.byId(recorded),
+          from,
           to,
           drive: d.drive,
           db: d.db,

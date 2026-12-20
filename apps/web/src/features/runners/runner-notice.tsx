@@ -20,10 +20,6 @@ export function runnerProblemText(
   return null;
 }
 
-/** A pending move is a neutral notice, never an error (CPO clarification 29). */
-export const isPendingMove = (message: string | undefined): boolean =>
-  message !== undefined && /^Moves to .+ once its other sessions stop\.$/.test(message);
-
 /**
  * Text whose hyphenated words (runner names: "gpu-box") never break at the hyphen: each is its own nowrap span, and
  * the line may wrap between words.

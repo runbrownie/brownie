@@ -284,15 +284,6 @@ test("timeline: a runner error puts 'Open runner' inline after its sentence", as
   await waitFor(() => expect(row).toHaveTextContent("Runner unreachable · Open runner"));
 });
 
-test("timeline: a move waiting for the agent's other sessions reads as its sentence, without a runner link", async () => {
-  const row = await routedRow(
-    [{ type: "error", source: "spawn", message: "Moves to gpu-box once its other sessions stop." }],
-    () => {},
-  );
-  expect(row).toHaveTextContent("Moves to gpu-box once its other sessions stop.");
-  expect(within(row).queryByRole("link")).toBeNull();
-});
-
 test("timeline: a spawned agent's error never links to Configure (its configuration is fixed)", () => {
   const err = (fix: "credential" | "config"): AnyEvent => ({
     type: "error",

@@ -93,8 +93,10 @@ export const MOVE_COPY = {
   whenIdle: (handle: string, to: string) => `Moves @${handle} to ${to} when idle.`,
   /** The line under Saved. once the move is requested (CPO clarification 44). */
   movingWhenIdle: (handle: string, to: string) => `Moving @${handle} to ${to} when idle.`,
-  /** Agent details' Runner row while the move waits for the turn (design E3). */
-  afterTurn: (to: string) => `${to} · moves after this turn`,
+  /** Agent details' Runner row while the move waits for the turn (design E3): "This machine (Docker) · moves to gpu-box after this turn". */
+  afterTurn: (from: string, to: string) => `${from} · moves to ${to} after this turn`,
+  /** A move waiting for the agent's other sessions (CPO clarification 29): a neutral notice, never an error. */
+  waitsForSessions: (to: string) => `Moves to ${to} once its other sessions stop.`,
 } as const;
 
 /** Whether a move asks first: it deletes a home, or the browser's profile (This machine (Host) has only that to lose). */

@@ -88,6 +88,7 @@ import {
   CommandsUnsupportedError,
   CompactingError,
   forSpawnedAgent,
+  MovePendingError,
   NoOpenTurnError,
   RecoveryRefusedError,
   SelfCommandPendingError,
@@ -765,6 +766,8 @@ export class AgentRuntime {
   private pendingWakeAtLatch = false;
   private lastError: string | undefined;
   private errorKind: ErrorKind | undefined;
+  /** A move waiting for the workspace's other sessions (runners spec §6.6): the labels of the runners it moves between. */
+  private pendingMove: { to: string; from: string | null } | undefined;
   // Spec §9.2: an attempt to bring back interrupted work is in progress (persisted). `attemptReason` is its wake's
   // reason (the only wake accepted meanwhile); the attempt succeeds at the first origin-less turn_end after a batch.
   private attempting: boolean;
@@ -3186,6 +3189,7 @@ export class AgentRuntime {
     rateLimitedUntil?: string;
     rateLimitExact?: boolean;
     runnerOff?: string;
+    pendingMove: { to: string; from: string | null } | null;
     image?: { running: string | null; next: string };
     pulling?: boolean;
     turnStartedAt?: string;
@@ -3230,6 +3234,7 @@ export class AgentRuntime {
       ...(this.lastError && this.errored ? { lastError: this.lastError } : {}),
       ...(this.errorKind && this.errored ? { errorKind: this.errorKind } : {}),
       ...runnerDisabled(this.d.runners, this.d.runner),
+      pendingMove: this.pendingMove ?? null,
       ...(this.capabilities()?.image && (this.nextImage ?? this.runningImage)
         ? {
             image: {
@@ -4197,7 +4202,10 @@ export class AgentRuntime {
     if (this.d.moveOnStart)
       try {
         await this.d.moveOnStart(this.agent);
+        this.pendingMove = undefined;
       } catch (err) {
+        if (err instanceof MovePendingError) return this.waitForMove(err);
+        this.pendingMove = undefined;
         return this.failStart(err, "moving the workload failed");
       }
     // One token per launch (spec §5.2), revoked when its process exits; a start that never gets a process revokes it
@@ -4522,6 +4530,24 @@ export class AgentRuntime {
   }
 
   /** A start failure before the launch: an `error` event and errored `start`, then the start error is thrown. */
+  /**
+   * A start whose move waits for the workspace's other sessions (runners spec §6.6, CPO clarification 29): nothing
+   * failed, so no error row and no errored state (an earlier error is over: the next start runs on the new runner).
+   * The agent shows the pending move; what is queued waits for the next start, which moves it.
+   */
+  private async waitForMove(err: MovePendingError): Promise<never> {
+    this.pendingMove = { to: err.to, from: err.from };
+    if (this.errored) {
+      this.errored = false;
+      this.lastError = undefined;
+      this.errorKind = undefined;
+      await this.d.store.clearErrored(this.agent.id);
+      await this.forwardRecovered();
+    }
+    this.publishStatus();
+    throw err;
+  }
+
   private async failStart(err: unknown, what: string): Promise<never> {
     throw await this.recordStartFailure(err, what);
   }

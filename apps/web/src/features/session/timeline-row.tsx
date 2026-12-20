@@ -5,14 +5,14 @@ import {
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
-import { CircleAlert, CircleX, GitFork, Info, ShieldAlert, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleX, GitFork, ShieldAlert, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Isolated, UntrustedReason } from "@/components/untrusted-text";
 import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
-import { isPendingMove, NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
+import { NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
@@ -707,12 +707,7 @@ export function TimelineRow(props: TimelineRowProps) {
       return (
         <div {...rp} className="space-y-1">
           <p className="flex items-center gap-1.5 text-sm">
-            {isPendingMove(row.event.message) ? (
-              // A move waiting for the agent's other sessions is a notice, not a failure (CPO clarification 29).
-              <Info aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            ) : (
-              <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
-            )}
+            <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
             <span className="min-w-0">
               {row.event.fix === "runner" ? (
                 <NoBreakHyphens>{row.event.message}</NoBreakHyphens>

@@ -313,3 +313,13 @@ test("two frames for one agent in one batch: an earlier frame's ended reaches us
   expect(onEnded).toHaveBeenCalledWith(ended);
   expect(list().find((a) => a.handle === "ada")?.status).toBe("idle");
 });
+
+test("a frame with a pending move sets it and a later frame without one clears it", () => {
+  const ada = agentSummary({ handle: "ada", status: "idle" });
+  qc.setQueryData(["agents", "exclude"], [ada]);
+  const pendingMove = { to: "gpu-box", from: "This machine (Docker)" };
+  applyStatusFrames(qc, [frame("ada", "hibernated", { pendingMove })]);
+  expect(list()[0]?.pendingMove).toEqual(pendingMove);
+  applyStatusFrames(qc, [frame("ada", "working")]);
+  expect(list()[0]?.pendingMove ?? null).toBeNull();
+});

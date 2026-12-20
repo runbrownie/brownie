@@ -613,7 +613,7 @@ test("Runner: the runner row names the agent's runner, with its status and reaso
   expect(off.queryByText("Host runners are turned off on this server.")).toBeNull();
 });
 
-test("Runner: a pending move keeps the current runner, with 'moves after this turn' naming the new one", async () => {
+test("Runner: a pending move keeps the current runner, with 'moves to <new> after this turn'", async () => {
   const gpuBox = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
   const moving = {
     // The summary names agent.yaml's runner: the one it moves to.
@@ -629,7 +629,7 @@ test("Runner: a pending move keeps the current runner, with 'moves after this tu
       }),
   });
   expect(rowValue(await section("Runner"), "Runner")).toBe(
-    "This machine (Docker)gpu-box · moves after this turn",
+    "This machine (Docker) · moves to gpu-box after this turn",
   );
   first.unmount();
   // Once the restart has run, the runner is the new one, with no hint.
@@ -1485,16 +1485,20 @@ test("once the runner is Ready the runner notice goes and the errored state offe
   expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
 });
 
-test("a move that waits for the agent's other sessions shows its sentence with no runner link", async () => {
+test("a pending move is a neutral state, not Errored, and survives a copy change", async () => {
+  // The server's explicit field, not its words: no lastError carries the move.
   setup({
     agent: agentSummary({
-      status: "errored",
-      lastError: "Moves to gpu-box once its other sessions stop.",
+      status: "hibernated",
+      pendingMove: { to: "gpu-box", from: "This machine (Docker)" },
       runner: { ...GPU_BOX, status: "ready" },
     }),
     seed: seedGpuBox("ready"),
   });
-  const now = within(await section("Now"));
-  expect(now.getByText("Moves to gpu-box once its other sessions stop.")).toBeInTheDocument();
-  expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
+  const nowSection = await section("Now");
+  expect(nowSection).toHaveTextContent("Moves to gpu-box once its other sessions stop.");
+  expect(within(nowSection).queryByRole("link", { name: "Open runner" })).toBeNull();
+  expect(rowValue(await section("Runner"), "Runner")).toBe(
+    "This machine (Docker) · moves to gpu-box after this turn",
+  );
 });

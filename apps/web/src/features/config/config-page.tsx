@@ -49,7 +49,6 @@ import {
   type MoveTarget,
   UNRESOLVED_MOVE,
 } from "@/features/runners/move-confirm";
-import { isPendingMove } from "@/features/runners/runner-notice";
 import { agentDetailQueryOptions, agentsQueryOptions } from "@/features/session/api";
 import { SessionConfigState } from "@/features/sessions/session-config-state";
 import { harnessesQueryOptions } from "@/features/settings/api";
@@ -450,11 +449,11 @@ function AgentConfigEditor({
     const before = draft.identity.saved.handle;
     const moveTo = knownMove(state.saved?.["agent.yaml"], files["agent.yaml"])?.to;
     // What the save is doing once it stands, from the draft as it was sent.
-    const doing = (handle: string, lastError?: string) =>
+    const doing = (handle: string, pendingMove?: AgentSummary["pendingMove"]) =>
       moveTo
-        ? // A move waiting on other live sessions says so in the server's words (CPO clarification 29).
-          isPendingMove(lastError)
-          ? lastError
+        ? // A move waiting on other live sessions says so (CPO clarification 29).
+          pendingMove
+          ? MOVE_COPY.waitsForSessions(pendingMove.to)
           : MOVE_COPY.movingWhenIdle(handle, moveTo.label)
         : outcomeLine({
             handle,
@@ -524,7 +523,7 @@ function AgentConfigEditor({
   /** The save itself, once nothing more is asked; `ack` is the acknowledgement the draft needs. */
   async function commit(
     ack: { acknowledgedRisk: string } | undefined,
-    doing: (handle: string, lastError?: string) => string | undefined,
+    doing: (handle: string, pendingMove?: AgentSummary["pendingMove"]) => string | undefined,
     before: string,
   ) {
     try {
@@ -543,7 +542,7 @@ function AgentConfigEditor({
             : {
                 kind: "saved",
                 text: CONFIG_PAGE_MSG.saved,
-                consequence: doing(r.agent.handle, r.agent.lastError),
+                consequence: doing(r.agent.handle, r.agent.pendingMove),
               },
       );
     } catch {

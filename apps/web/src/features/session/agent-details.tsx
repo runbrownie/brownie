@@ -49,19 +49,13 @@ import { MOBILE, useMedia, WIDE, XWIDE } from "@/lib/breakpoints";
 import { usePref } from "@/lib/prefs";
 import { useViewerIsHuman } from "@/lib/session";
 import { useShortcut } from "@/lib/shortcuts";
-import { cn } from "@/lib/utils";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
 import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
 import { runnersQueryOptions } from "../runners/api";
 import { MOVE_COPY, RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
-import {
-  isPendingMove,
-  NoBreakHyphens,
-  OpenRunnerLink,
-  useRunnerNotice,
-} from "../runners/runner-notice";
+import { NoBreakHyphens, OpenRunnerLink, useRunnerNotice } from "../runners/runner-notice";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
@@ -250,15 +244,15 @@ function Now({
     else if (agent.status === "errored" && agent.lastError)
       rows.push({
         key: "error",
-        // A move that waits for the agent's other sessions is a notice, not a failure (CPO clarification 29).
+        node: <span className="whitespace-pre-line text-destructive">{agent.lastError}</span>,
+      });
+    // A move that waits for the agent's other sessions is a neutral notice, not a failure (CPO clarification 29).
+    if (agent.pendingMove)
+      rows.push({
+        key: "move",
         node: (
-          <span
-            className={cn(
-              "whitespace-pre-line",
-              !isPendingMove(agent.lastError) && "text-destructive",
-            )}
-          >
-            {agent.lastError}
+          <span className="[overflow-wrap:anywhere]">
+            <NoBreakHyphens>{MOVE_COPY.waitsForSessions(agent.pendingMove.to)}</NoBreakHyphens>
           </span>
         ),
       });
@@ -751,10 +745,13 @@ function DockerInsideRow({
 /**
  * The runner a pending move leaves and the one it goes to (design E3): the summary names agent.yaml's runner, the
  * target, while the process still runs on the one the restart's runner line comes from. Labels are the runner list's.
+ * A move already waiting for the agent's other sessions names both itself (`pendingMove`).
  */
 function usePendingMove(agent: AgentSummary): { from: string; to: string } | undefined {
   const change = agent.restartPending ? runnerChangeOf(agent.restartChanges) : undefined;
   const list = useQuery({ ...runnersQueryOptions, enabled: change !== undefined }).data;
+  const waiting = agent.pendingMove;
+  if (waiting?.from) return { from: waiting.from, to: waiting.to };
   if (!change) return undefined;
   // A side that names no runner ("default") runs on the team's default.
   const label = (name: string) => {
@@ -808,12 +805,9 @@ function Runner({ agent }: { agent: AgentSummary }) {
             <dt className="text-muted-foreground">{RUNNER_COPY.label}</dt>
             <dd className="grid min-w-0 gap-0.5">
               {move ? (
-                <>
-                  <span className="[overflow-wrap:anywhere]">{move.from}</span>
-                  <span className="text-muted-foreground [overflow-wrap:anywhere]">
-                    {MOVE_COPY.afterTurn(move.to)}
-                  </span>
-                </>
+                <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                  <NoBreakHyphens>{MOVE_COPY.afterTurn(move.from, move.to)}</NoBreakHyphens>
+                </span>
               ) : (
                 <RunnerLabel runner={agent.runner} />
               )}
