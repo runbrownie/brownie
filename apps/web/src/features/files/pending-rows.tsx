@@ -33,6 +33,9 @@ function Row({ row }: { row: Pending }) {
             <Button variant="ghost" size="sm" onClick={() => actions.keepBoth(row.id)}>
               Keep both
             </Button>
+            <Button variant="ghost" size="sm" onClick={() => actions.dismiss(row.id)}>
+              Skip
+            </Button>
           </>
         )}
         {status.kind === "failed" && (

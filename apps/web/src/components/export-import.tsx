@@ -1,4 +1,10 @@
-import { ApiError, HARNESSES, localRiskUnacknowledged } from "@brownie/shared";
+import {
+  ApiError,
+  HARNESSES,
+  localRiskUnacknowledged,
+  runnerLabel,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import { Download, Upload } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { NETWORK_ERROR } from "@/components/composer/composer";
@@ -15,19 +21,12 @@ export type ExportKind = "profile" | "kit";
 
 const failureText = (e: unknown) => (e instanceof ApiError ? e.message : NETWORK_ERROR);
 
-/**
- * "Export" in a profile's or kit's page actions: downloads `<name>.brownie-<kind>.zip`. A refusal (an export too large
- * to import again) is the server's message in a toast.
- */
-export function ExportButton({
-  kind,
-  name,
-  download,
-}: {
-  kind: ExportKind;
-  name: string;
-  download(name: string): Promise<Blob>;
-}) {
+/** Downloads `<name>.brownie-<kind>.zip`; a refusal (an export too large to import again) is the server's message in a toast. */
+export function useExport(
+  kind: ExportKind,
+  name: string,
+  download: (name: string) => Promise<Blob>,
+) {
   const [pending, setPending] = useState(false);
   const run = async () => {
     if (pending) return;
@@ -40,6 +39,20 @@ export function ExportButton({
       setPending(false);
     }
   };
+  return { pending, run };
+}
+
+/** "Export" in a profile's or kit's page actions. */
+export function ExportButton({
+  kind,
+  name,
+  download,
+}: {
+  kind: ExportKind;
+  name: string;
+  download(name: string): Promise<Blob>;
+}) {
+  const { pending, run } = useExport(kind, name, download);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -71,11 +84,14 @@ function riskOf(e: unknown): { label: string; id: string } | null {
  */
 function HostRiskImportDialog({
   kind,
+  name,
   label,
   onCancel,
   onImport,
 }: {
   kind: ExportKind;
+  /** The imported item's name. */
+  name: string;
   label: string;
   onCancel(): void;
   onImport(): Promise<void>;
@@ -89,8 +105,13 @@ function HostRiskImportDialog({
       onOpenChange={(o) => {
         if (!o) onCancel();
       }}
-      title={`Import ${kind}?`}
-      body={copy.paragraph}
+      title={`Import ${name}?`}
+      body={
+        <>
+          <span className="block">{`It runs ${label} on ${runnerLabel(THIS_MACHINE_HOST)}.`}</span>
+          <span className="mt-2 block">{copy.paragraph}</span>
+        </>
+      }
       detail={
         <span className="flex items-start gap-2 pointer-coarse:items-center">
           <Checkbox
@@ -153,6 +174,7 @@ export function ImportButton({
       {asking ? (
         <HostRiskImportDialog
           kind={kind}
+          name={asking.file.name.replace(/\.brownie-(profile|kit)\.zip$|\.zip$/i, "")}
           label={asking.label}
           onCancel={() => setAsking(null)}
           onImport={async () => {

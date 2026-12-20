@@ -185,6 +185,8 @@ test("importing a profile that names a Host runner asks for the risk acknowledge
   renderApp("/profiles", alice);
   await importFile(zip("research.brownie-profile.zip"));
   const dialog = await screen.findByRole("alertdialog");
+  expect(within(dialog).getByText("Import research?")).toBeVisible();
+  expect(dialog).toHaveTextContent("It runs Codex on This machine (Host).");
   expect(dialog).toHaveTextContent("Codex will run directly on this machine with full access.");
   // Nothing is imported until the box is ticked.
   await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));

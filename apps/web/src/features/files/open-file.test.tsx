@@ -90,6 +90,8 @@ test("the ChatGPT auth.json never opens, for the owner or a manager", async () =
   for (const fake of answers) {
     const { unmount } = renderBrowser(fakeRoot(fake), `/s/${AUTH}`, {});
     expect(await screen.findByText(protectedMessage)).toBeInTheDocument();
+    // The name is the title row's heading, not a small grey label.
+    expect(screen.getByRole("heading", { name: "auth.json" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(/secret/)).toBeNull();
     expect(screen.queryByRole("link", { name: /Download/ })).toBeNull();
@@ -116,6 +118,7 @@ test("a link to a kit or Library skill stays listed, can't be opened, and says O
   expect(
     await within(tree).findByRole("treeitem", { name: /kit-skill, link to/ }),
   ).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "kit-skill" })).toBeInTheDocument();
   expect(screen.queryByText(/leads outside these files/)).toBeNull();
   expect(screen.queryByRole("link", { name: /Download/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();

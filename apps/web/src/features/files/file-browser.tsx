@@ -1,6 +1,15 @@
 import { ApiError, type OpenFile as Opened } from "@brownie/shared";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { createContext, type ReactNode, use, useContext, useEffect, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type ReactNode,
+  use,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Diag } from "@/components/code-editor/code-editor-setup";
 import { visibleControls } from "@/components/untrusted-text";
 import { folderQuery, openFileQuery } from "@/features/files/api";
@@ -109,7 +118,7 @@ export function FileBrowser({
                   (!treeSeen ? (
                     <TreeSkeleton />
                   ) : (
-                    <FileTree
+                    <TreeColumn
                       openPath={path}
                       leadsWithRoot={overview !== undefined}
                       footer={treeFooter}
@@ -272,7 +281,11 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
     return (
       <Pane>
         <PathStrip path={path} drill={drill} />
-        <CredentialProtected name={nameOf(path)} message={CREDENTIAL_NEVER_SHOWN} />
+        <CredentialProtected
+          name={nameOf(path)}
+          message={CREDENTIAL_NEVER_SHOWN}
+          facts={{ size: file.data.size, modifiedAt: file.data.modifiedAt }}
+        />
       </Pane>
     );
   }
@@ -330,6 +343,17 @@ function RootListing({ footer }: { footer: ReactNode }) {
       {footer && <p className="px-2 pt-1 text-[0.8125rem] text-muted-foreground">{footer}</p>}
     </section>
   );
+}
+
+/** The tree, except while a root with an invitation for its empty state holds nothing: a tree saying only "Empty" beside
+ *  that invitation says it twice. It comes with the first file. */
+function TreeColumn(props: ComponentProps<typeof FileTree>) {
+  const root = useFileRoot();
+  const emptyRoot = use(EmptyRootContext);
+  const top = useQuery({ ...folderQuery(root, ""), enabled: emptyRoot != null });
+  const uploading = (useChanges()?.state.pending.length ?? 0) > 0;
+  if (emptyRoot && top.data?.total === 0 && !uploading) return null;
+  return <FileTree {...props} />;
 }
 
 /** A folder: its strip (the link target comes with the listing) and the listing, one query. */

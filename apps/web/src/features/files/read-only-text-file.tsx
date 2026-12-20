@@ -35,17 +35,21 @@ export function ReadOnlyTextFile({
   const name = nameOf(path);
   const nameId = useId();
   const states = useRef(new Map<string, EditorState>()).current;
+  // The generated-file note reads as a note about the file: under its title row, above the text.
   const strip = (actions: ReactNode) => (
-    <FileStrip
-      name={name}
-      path={path}
-      nameId={nameId}
-      size={file.size}
-      modifiedAt={file.modifiedAt}
-      download={root.rawPath(path, true)}
-      runsCode={file.executable === true}
-      actions={actions}
-    />
+    <>
+      <FileStrip
+        name={name}
+        path={path}
+        nameId={nameId}
+        size={file.size}
+        modifiedAt={file.modifiedAt}
+        download={root.rawPath(path, true)}
+        runsCode={file.executable === true}
+        actions={actions}
+      />
+      {file.readOnly === "generated" && <GeneratedNote />}
+    </>
   );
   const source = (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2">
@@ -69,7 +73,6 @@ export function ReadOnlyTextFile({
   return (
     <Pane>
       <PathStrip path={path} linkTarget={file.linkTarget} drill={drill} />
-      {file.readOnly === "generated" && <GeneratedNote />}
       {md ? (
         <MarkdownFile
           path={path}

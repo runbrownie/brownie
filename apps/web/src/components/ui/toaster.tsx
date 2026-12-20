@@ -25,9 +25,10 @@ export const toastDuration = (text: string) => Math.max(MIN_MS, text.length * PE
 // rem, so toasts follow the text size like the rest of the UI (WCAG 1.4.4).
 const BUTTON =
   "ml-auto inline-flex h-7 shrink-0 items-center rounded-md px-2 text-[0.8125rem] font-medium text-foreground transition-colors duration-150 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50";
+// min-h is a one-line toast with an action (the h-7 button, the padding and the border), so a toast without one is as tall.
 const CLASS_NAMES = {
   toast:
-    "flex w-full items-center gap-2 rounded-md border border-float-edge bg-popover px-3 py-2 text-[0.8125rem] leading-[1.125rem] text-popover-foreground",
+    "flex min-h-[2.875rem] w-full items-center gap-2 rounded-md border border-float-edge bg-popover px-3 py-2 text-[0.8125rem] leading-[1.125rem] text-popover-foreground",
   content: "min-w-0 flex-1",
   title: "text-[0.8125rem] leading-[1.125rem]",
   actionButton: BUTTON,

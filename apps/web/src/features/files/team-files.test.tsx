@@ -1,5 +1,5 @@
 import { ApiError, type OpenFile } from "@brownie/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakeRoot, renderBrowser } from "@/features/files/browser-harness";
@@ -77,6 +77,15 @@ test("the empty Team files root offers Upload files with the agent path line", a
     ),
   ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument();
+});
+
+test("the empty Team files root shows no tree, and the tree comes with the first file", async () => {
+  mount([], changes());
+  await screen.findByRole("heading", { name: "No team files yet" });
+  expect(screen.queryByRole("tree")).toBeNull();
+  cleanup();
+  mount([entry("report.pdf", "file")], changes());
+  expect(await screen.findByRole("tree")).toBeInTheDocument();
 });
 
 test("on a coarse pointer the empty state says Upload files to share", async () => {
@@ -165,6 +174,19 @@ test("a name clash asks Replace or Keep both and never overwrites silently", asy
   await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
   expect(upload.mock.calls[1]?.[0]).toBe("report (2).pdf");
   expect(upload.mock.calls[1]?.[2].replace).toBe(false);
+});
+
+test("Skip on a name clash drops the row and uploads nothing", async () => {
+  const upload = vi.fn(async () => {
+    throw new ApiError(409, "exists", "report.pdf exists.");
+  });
+  mount([entry("report.pdf", "file")], changes({ upload }));
+  await screen.findByRole("button", { name: "Upload" });
+  await userEvent.upload(screen.getByLabelText("Upload files"), pdf());
+  const row = (await screen.findByText("report.pdf exists")).closest("li") as HTMLElement;
+  await userEvent.click(within(row).getByRole("button", { name: "Skip" }));
+  await waitFor(() => expect(screen.queryByText("report.pdf exists")).not.toBeInTheDocument());
+  expect(upload).toHaveBeenCalledTimes(1);
 });
 
 test("Replace uploads over the name on purpose", async () => {
