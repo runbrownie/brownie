@@ -29,7 +29,8 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
             actions={refresh ?? undefined}
           />
         )}
-        treeFooter={<HomeNote />}
+        // The note names /home/agent: a Host runner's home is its user's own, so there it says nothing.
+        treeFooter={agent?.runner?.capabilities.home === "owned" ? <HomeNote /> : undefined}
         lead={<BackToAgent agentRef={agentRef} handle={agent?.handle} />}
         gone={{
           when: isWorkspaceDeleted,

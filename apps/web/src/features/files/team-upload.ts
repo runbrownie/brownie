@@ -26,8 +26,10 @@ export function uploadToTeam(
         body = undefined;
       }
       if (xhr.status >= 200 && xhr.status < 300) {
-        uploadedFileSchema.parse(body);
-        resolve();
+        // Thrown in a handler, a schema mismatch would be lost and the upload would never settle.
+        const parsed = uploadedFileSchema.safeParse(body);
+        if (parsed.success) resolve();
+        else reject(parsed.error);
         return;
       }
       reject(

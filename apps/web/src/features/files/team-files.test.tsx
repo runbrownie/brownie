@@ -1,4 +1,4 @@
-import { ApiError } from "@brownie/shared";
+import { ApiError, type OpenFile } from "@brownie/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -7,7 +7,7 @@ import { EmptyRoot } from "@/features/files/empty-root";
 import type { RootChanges } from "@/features/files/root";
 import { TeamFilesActions } from "@/features/files/team-files-actions";
 import { fakeMatchMedia } from "@/test/fake-match-media";
-import { entry, folderFile, listing } from "@/test/files-fixtures";
+import { entry, folderFile, listing, textFile } from "@/test/files-fixtures";
 import { mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 
@@ -38,9 +38,14 @@ function changes(over: Partial<RootChanges> = {}): RootChanges {
   };
 }
 
-function mount(entries: ReturnType<typeof entry>[], c: RootChanges, at = "/s/") {
+function mount(
+  entries: ReturnType<typeof entry>[],
+  c: RootChanges,
+  at = "/s/",
+  files: Record<string, OpenFile> = {},
+) {
   const root = fakeRoot(
-    { tree: { "": listing("", entries) }, files: { "": folderFile("") } },
+    { tree: { "": listing("", entries) }, files: { "": folderFile(""), ...files } },
     { label: "Team files", changes: c },
   );
   return renderBrowser(root, at, {
@@ -177,4 +182,33 @@ test("Replace uploads over the name on purpose", async () => {
       expect.objectContaining({ replace: true }),
     ),
   );
+});
+
+/** A file open in the pane: the header's actions act on the folder it is in, shown as that folder's listing. */
+const openNotes = (c: RootChanges) =>
+  mount([entry("notes.txt", "file")], c, "/s/notes.txt", {
+    "notes.txt": textFile("notes.txt", "hi", "h1"),
+  });
+
+test("Upload while a file is open shows the upload's row in the file's folder", async () => {
+  const c = changes({
+    upload: vi.fn(async () => {
+      throw new ApiError(409, "exists", "report.pdf exists.");
+    }),
+  });
+  const { router } = openNotes(c);
+  await screen.findByRole("button", { name: "Upload" });
+  await userEvent.upload(screen.getByLabelText("Upload files"), pdf());
+  expect(await screen.findByText("report.pdf exists")).toBeInTheDocument();
+  expect(router.state.location.pathname).toMatch(/^\/s\/?$/);
+});
+
+test("New folder while a file is open shows the name row in the file's folder", async () => {
+  const c = changes();
+  const { router } = openNotes(c);
+  await userEvent.click(await screen.findByRole("button", { name: "New folder" }));
+  const input = await screen.findByRole("textbox", { name: "Folder name" });
+  await userEvent.type(input, "specs{Enter}");
+  await waitFor(() => expect(c.mkdir).toHaveBeenCalledWith("specs"));
+  expect(router.state.location.pathname).toMatch(/^\/s\/?$/);
 });

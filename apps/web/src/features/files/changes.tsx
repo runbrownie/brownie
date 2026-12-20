@@ -79,6 +79,10 @@ export function ChangesProvider({
     setPending((all) => all.map((x) => (x.id === id ? { ...x, ...p } : x)));
   const drop = (id: number) => setPending((all) => all.filter((x) => x.id !== id));
   const find = (id: number) => pending.find((x) => x.id === id);
+  // Upload's rows and New folder's row live in the folder's listing: with a file open, the pane shows that folder.
+  const showFolder = () => {
+    if (openPath !== folder) void navigate(root.href(folder));
+  };
 
   /** One try at `name` in the row's folder. */
   async function send(
@@ -108,7 +112,9 @@ export function ChangesProvider({
   const actions: ChangesActions = {
     pick: () => picker.current?.click(),
     add(files) {
-      for (const file of files) {
+      const all = [...files];
+      if (all.length > 0) showFolder();
+      for (const file of all) {
         const row: Pending = {
           id: ++ids.current,
           folder,
@@ -138,7 +144,10 @@ export function ChangesProvider({
       })();
     },
     dismiss: drop,
-    startNaming: () => setNaming({ error: undefined }),
+    startNaming: () => {
+      showFolder();
+      setNaming({ error: undefined });
+    },
     cancelNaming: () => setNaming(null),
     async createFolder(name) {
       const trimmed = name.trim();
