@@ -353,17 +353,18 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /** The sidecar stops gracefully (SIGTERM, 30 s), so the mount flushes and detaches (spec §7.5). */
-  private async stopSidecar(owner: WorkloadRef): Promise<void> {
+  private async stopSidecar(owner: WorkloadRef): Promise<boolean> {
     this.sleep(owner.ownerRef);
-    if (!this.d.drive) return;
+    if (!this.d.drive) return false;
     const docker = this.docker();
     const c = await this.sidecarOf(docker, owner, await this.d.containers.names(owner.ownerRef));
-    if (!c?.running) return;
+    if (!c?.running) return false;
     await withTimeout(
       docker.stop(c.id, SIDECAR_STOP_SECONDS),
       SIDECAR_STOP_BOUND_MS,
       `Stopping the drive's mount ${c.id} didn't finish within ${SIDECAR_STOP_BOUND_MS / 1000} s.`,
     );
+    return true;
   }
 
   /**
@@ -461,8 +462,9 @@ export class DockerIsolation implements RunnerIsolation {
         await containers.stopListed(listedId);
         stopped = true;
       } else stopped = await containers.stopIfRunning(owner.ownerId, owner.ownerRef);
-      await this.stopSidecar(owner);
-      return stopped;
+      // A leftover sidecar that ran with no agent container counts as the workload stopped.
+      const sidecarStopped = await this.stopSidecar(owner);
+      return stopped || sidecarStopped;
     };
     let stopped: boolean | undefined;
     if (agentId === undefined)
@@ -518,7 +520,7 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * This server's workloads (label `io.brownie.server`) whose owner this database knows (spec §6.5): each agent
    * container, by its id; and each owner with no agent container left but a sidecar or a volume of its workload (a
-   * removal that failed after the container went), with no `listedId` and not running, so a reconcile or a terminate
+   * removal that failed after the container went), with no `listedId` (running when its sidecar runs), so a reconcile or a terminate
    * sweep removes the rest again (`remove` with `force` finds no container and goes on to the sidecar, the share folder
    * and the volumes). Anything of another server or of a deleted agent is left out, as boot leaves it alone. Throws
    * when any of the listings fails (bounded): a partial listing names nothing.
@@ -534,8 +536,8 @@ export class DockerIsolation implements RunnerIsolation {
     const listed: { ownerId: string; listedId?: string; running: boolean }[] = [
       ...containers.map((c) => ({ ownerId: c.agentId, listedId: c.id, running: c.running })),
       ...pieceOwners
-        .filter((id) => !withContainer.has(id))
-        .map((ownerId) => ({ ownerId, running: false })),
+        .filter((o) => !withContainer.has(o.ownerId))
+        .map((o) => ({ ownerId: o.ownerId, running: o.running })),
     ];
     const known = await Promise.all(
       listed.map(async (w): Promise<WorkloadInfo[]> => {
@@ -638,14 +640,16 @@ export class DockerIsolation implements RunnerIsolation {
       darwin ? undefined : sharedRootCheck(connection, machine),
       darwin
         ? undefined
-        : storagePrivateCheck(async () =>
-            probeStorage(docker, connection, {
-              serverId,
-              sid6,
-              prefix,
-              image: await image(),
-              ensureImage,
-            }),
+        : storagePrivateCheck(
+            async () =>
+              probeStorage(docker, connection, {
+                serverId,
+                sid6,
+                prefix,
+                image: await image(),
+                ensureImage,
+              }),
+            machine,
           ),
       sysboxCheck(docker),
       serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" }),

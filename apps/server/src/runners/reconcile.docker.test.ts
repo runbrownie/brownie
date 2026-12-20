@@ -141,7 +141,7 @@ const cleanedShares = () =>
 test("a terminated agent's sidecar, volumes and share folder left by a removal are removed", async () => {
   const withSidecar = await agent({ terminated: true });
   const volumesOnly = await agent({ terminated: true });
-  const a = leftovers(withSidecar);
+  const a = leftovers(withSidecar, { running: false });
   const b = leftovers(volumesOnly, { sidecar: false });
   const listed = await runner.isolation.list();
   expect(listed.map((w) => w.ownerId).sort()).toEqual([withSidecar, volumesOnly].sort());
@@ -165,10 +165,10 @@ test("a moved-away owner's leftovers on its old runner are removed", async () =>
   expect(cleanedShares()).toEqual([testRef(moved)]);
 });
 
-test("a live agent's volumes and sidecar on its own runner, or on no runner yet, are never touched", async () => {
+test("a live agent's stopped sidecar and volumes on its own runner, or on no runner yet, are never touched", async () => {
   const mine = await agent();
   const unrecorded = await agent({ on: null });
-  const a = leftovers(mine);
+  const a = leftovers(mine, { running: false });
   const b = leftovers(unrecorded, { running: false });
   expect(await run()).toMatchObject({ listed: true, removed: 0, stopped: 0 });
   expect(docker.ops()).not.toContain("remove");
@@ -221,4 +221,24 @@ test("a leftover removal that fails is retried by the next reconcile", async () 
   expect(await run()).toMatchObject({ removed: 1, removalFailed: [] });
   expect(docker.volumes.size).toBe(0);
   expect(cleanedShares()).toEqual([testRef(gone), testRef(gone)]);
+});
+
+test("a leftover running sidecar of a removed owner is stopped and removed", async () => {
+  const gone = await agent({ terminated: true });
+  const live = await agent();
+  const a = leftovers(gone);
+  const b = leftovers(live);
+  const listed = await runner.isolation.list();
+  expect(listed.find((w) => w.ownerId === gone)).toMatchObject({ running: true });
+  expect(listed.find((w) => w.ownerId === live)).toMatchObject({ running: true });
+
+  // The terminated owner's pieces are removed (the sidecar stopped first); the live owner's sidecar is stopped only.
+  expect(await run()).toMatchObject({ removed: 1, stopped: 1, stoppedOwners: [live] });
+  expect(docker.containers.has(a.mount)).toBe(false);
+  expect(docker.volumes.has(a.home)).toBe(false);
+  expect(docker.containers.get(b.mount)?.running).toBe(false);
+  expect(docker.volumes.has(b.home)).toBe(true);
+  const stops = docker.calls.filter((c) => c.op === "stop").map((c) => c.args[0]);
+  expect(stops.sort()).toEqual([`sidecar-${gone}`, `sidecar-${live}`].sort());
+  expect((await runner.isolation.list()).find((w) => w.ownerId === live)?.running).toBe(false);
 });

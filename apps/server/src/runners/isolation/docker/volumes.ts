@@ -35,29 +35,36 @@ const LIST_BOUND_MS = 10_000;
  * The owners (agent ids, `io.brownie.workload-of`) of this server's workload pieces beside the agent container: its
  * sidecars and its volumes (spec §6.5), found by `io.brownie.server=<serverId>`, so another server's are never
  * named. A browser profile (`io.brownie.browser-of`) is left out: the browser's own reconcile deletes it. Throws
- * when either listing fails, bounded: a partial listing must remove nothing.
+ * when either listing fails, bounded: a partial listing must remove nothing. An owner whose sidecar runs is reported
+ * as running, so a reconcile stops it.
  *
  * Share folders carry no label and aren't listed: `removeRest` deletes the volumes last, after the share cleanup, so
  * a share folder whose cleanup failed always has its owner's volumes beside it, and listing those runs the cleanup
  * again. A folder scan would also have to run on the runner's machine (an SSH runner's share root isn't the
  * server's), and a ref names its owner only through the database.
  */
-export async function listPieceOwners(docker: DockerClient, serverId: string): Promise<string[]> {
+export async function listPieceOwners(
+  docker: DockerClient,
+  serverId: string,
+): Promise<{ ownerId: string; running: boolean }[]> {
   const ours = `${LABEL_SERVER}=${serverId}`;
   const [containers, volumes] = await withTimeout(
     Promise.all([docker.listByLabel(ours), docker.listVolumesByLabel(ours)]),
     LIST_BOUND_MS,
     `Listing the workloads' sidecars and volumes didn't finish within ${LIST_BOUND_MS / 1000} s.`,
   );
-  const owners = new Set<string>();
+  const owners = new Map<string, boolean>();
   // A sidecar carries the owner but no agent id (the agent container, listed on its own, carries both).
-  for (const c of containers)
-    if (c.labels[LABEL_WORKLOAD_OF] && !(LABEL_AGENT_ID in c.labels))
-      owners.add(c.labels[LABEL_WORKLOAD_OF]);
-  for (const v of volumes)
-    if (v.labels[LABEL_WORKLOAD_OF] && !(LABEL_BROWSER_OF in v.labels))
-      owners.add(v.labels[LABEL_WORKLOAD_OF]);
-  return [...owners];
+  for (const c of containers) {
+    const owner = c.labels[LABEL_WORKLOAD_OF];
+    if (owner && !(LABEL_AGENT_ID in c.labels))
+      owners.set(owner, c.running || owners.get(owner) === true);
+  }
+  for (const v of volumes) {
+    const owner = v.labels[LABEL_WORKLOAD_OF];
+    if (owner && !(LABEL_BROWSER_OF in v.labels) && !owners.has(owner)) owners.set(owner, false);
+  }
+  return [...owners].map(([ownerId, running]) => ({ ownerId, running }));
 }
 
 /** A container remove that hasn't answered within this long fails the removal (the caller retries). */
