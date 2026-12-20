@@ -151,3 +151,39 @@ test("a runner dropped or rebuilt has its isolation disposed with its Connection
   await registry.close();
   expect(built.map((b) => b.isolation.disposed)).toEqual([1, 1, 1, 1]);
 });
+
+test("a dropped runner's isolation, and every one at close, is done disposing before its Connection closes", async () => {
+  let rows = [
+    { id: "r1", name: "gpu-box", sshHostKey: "a" },
+    { id: "r2", name: "cpu-box", sshHostKey: "a" },
+  ] as RunnerRow[];
+  const events: string[] = [];
+  const registry = new RunnerRegistry({
+    load: async () => rows,
+    build: (r) => {
+      const runner = createFakeRunner({
+        isolation: "host",
+        id: r.id,
+        name: r.name,
+        connection: { kind: "ssh" },
+      });
+      // Its mounts take a moment to be told to stop.
+      runner.isolation.dispose = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        events.push(`${r.name} disposed`);
+      };
+      runner.connection.close = async () => {
+        events.push(`${r.name} closed`);
+      };
+      return { runner };
+    },
+  });
+  await registry.reload();
+
+  rows = [{ id: "r2", name: "cpu-box", sshHostKey: "a" }] as RunnerRow[];
+  await registry.reload();
+  expect(events).toEqual(["gpu-box disposed", "gpu-box closed"]);
+
+  await registry.close();
+  expect(events.slice(2)).toEqual(["cpu-box disposed", "cpu-box closed"]);
+});

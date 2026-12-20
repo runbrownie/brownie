@@ -360,6 +360,47 @@ test("a remote reap kills only processes whose start time matches", async () => 
   expect(alive(renamed)).toBe(true);
 });
 
+const mountJournalOf = (ref: string) => path.join(scratch, ".brownie", "run", `${ref}.mount.json`);
+
+test("a remove after a restart reaps the mount a journal names, and unmounts it before the journal goes", async () => {
+  const { s, c } = await connected();
+  const { owner, spec } = await agent("a-orphan", "orphan");
+  // The server before its restart: its mount runs on, journaled on the host.
+  await isolation(c).ensure(spec, new AbortController().signal);
+  await expect
+    .poll(() => existsSync(mountJournalOf(owner.ownerRef)), { timeout: 10_000 })
+    .toBe(true);
+  const { pid } = JSON.parse(readFileSync(mountJournalOf(owner.ownerRef), "utf8")) as {
+    pid: number;
+  };
+  expect(alive(pid)).toBe(true);
+  const after = isolation(c);
+  const scripts = s.scripts.length;
+
+  await after.remove(owner, { agentId: "a-orphan" });
+
+  await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false);
+  expect(existsSync(mountJournalOf(owner.ownerRef))).toBe(false);
+  const ran = s.scripts.slice(scripts);
+  const unmount = ran.findIndex((x) => x.includes('"$f" -uz "$m"') && !x.includes("umask"));
+  const journalGone = ran.findIndex((x) => x.includes("/bin/rm") && x.includes(".mount.json"));
+  expect(unmount).toBeGreaterThan(-1);
+  expect(journalGone).toBeGreaterThan(unmount);
+});
+
+test("a malformed mount journal is dropped, never reaped, and the start goes on", async () => {
+  const { c } = await connected();
+  const { owner, spec } = await agent("a-badjournal", "badjournal");
+  mkdirSync(path.dirname(mountJournalOf(owner.ownerRef)), { recursive: true });
+  writeFileSync(mountJournalOf(owner.ownerRef), '{"pid":5}');
+
+  await isolation(c).ensure(spec, new AbortController().signal);
+
+  await expect
+    .poll(() => readFileSync(mountJournalOf(owner.ownerRef), "utf8"), { timeout: 10_000 })
+    .toContain('"comm"');
+});
+
 /** Where this server's `bwn` lands on the host (sid6 `abc123`). */
 const remoteBwn = () => path.join(scratch, ".brownie", "bin", "abc123", "bwn");
 

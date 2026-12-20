@@ -170,7 +170,7 @@ export class RunnerRegistry {
     // Unsubscribed first, so a closing Connection's last state change isn't taken for a reconnect.
     this.replace(next);
     for (const gone of closing) {
-      gone.runner.isolation.dispose?.();
+      await disposed(gone.runner);
       await gone.runner.connection.close();
     }
     this.emit();
@@ -180,7 +180,8 @@ export class RunnerRegistry {
   async close(): Promise<void> {
     for (const unsub of this.stateUnsubs.values()) unsub();
     this.stateUnsubs = new Map();
-    for (const e of this.entries.values()) e.runner.isolation.dispose?.();
+    // Each isolation is done (an SSH Host's mounts told to stop) while its Connection still carries it.
+    await Promise.all([...this.entries.values()].map((e) => disposed(e.runner)));
     const connections = new Set([...this.entries.values()].map((e) => e.runner.connection));
     for (const c of connections) await c.close();
   }
@@ -211,5 +212,14 @@ export class RunnerRegistry {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+}
+
+/** The runner's isolation disposed of (`dispose`, awaited); a failure there never keeps its Connection open. */
+async function disposed(runner: Runner): Promise<void> {
+  try {
+    await runner.isolation.dispose?.();
+  } catch {
+    // Nothing more to do for it: its Connection closes next.
   }
 }

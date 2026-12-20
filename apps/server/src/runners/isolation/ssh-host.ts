@@ -142,6 +142,25 @@ const BWN_WRITE = [
   '/bin/chmod 755 "$t" && /bin/mv -f "$t" "$d/bwn" || { /bin/rm -f "$t"; exit 1; }',
 ].join("\n");
 
+/** A mount's journal entry as `journalMount` writes it: its pid, start time and name. */
+type MountJournalEntry = { pid: number; start: string; comm: string };
+
+/** The mount journal's text as an entry, or undefined for anything else (not JSON, a field missing or mistyped). */
+function mountJournalEntry(text: string): MountJournalEntry | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof v !== "object" || v === null) return undefined;
+  const { pid, start, comm } = v as Record<string, unknown>;
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  if (typeof start !== "string" || start === "" || typeof comm !== "string" || comm === "")
+    return undefined;
+  return { pid, start, comm };
+}
+
 /** The CLI bundle as read, with its SHA-256 (hex), read again when the file changes. */
 type Bundle = { mtimeMs: number; size: number; text: string; sha256: string };
 
@@ -418,15 +437,9 @@ export class SshHostIsolation implements RunnerIsolation {
       return;
     }
     const runDir = posix.dirname(tokenFile);
-    const journalFile = posix.join(this.runDir(), `${ref}.mount.json`);
+    const journalFile = this.mountJournalFile(ref);
     // A mount a crashed server left (its journal entry is still on the host) is reaped before the next one starts.
-    const stale = await c
-      .run(["/bin/cat", "--", journalFile], { timeoutMs: STEP_MS })
-      .then((r) =>
-        r.code === 0 ? (JSON.parse(r.stdout) as { pid: number; start: string }) : undefined,
-      )
-      .catch(() => undefined);
-    if (stale) await this.journal.reap({ proc: stale, descendants: [] });
+    await this.reapOrphanMount(ref);
     const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
     const prepared = await this.step(MOUNT_POINT_PREPARE, [mountPoint, fusermount]);
     if (prepared.code !== 0)
@@ -518,6 +531,39 @@ export class SshHostIsolation implements RunnerIsolation {
     }
   }
 
+  /** The mount's process journal on the host: `~/.brownie/run/<ref>.mount.json`. */
+  private mountJournalFile(ownerRef: string): string {
+    return posix.join(this.runDir(), `${ownerRef}.mount.json`);
+  }
+
+  /**
+   * A mount no live mount here holds (a crashed or restarted server's, or one a drop left): its journal entry, when
+   * there and well formed, is reaped (pid, start time and name must match), its mount point is unmounted, and only then
+   * the entry goes. A malformed entry is never reaped, and goes too. Never throws: an unmount that failed keeps the
+   * entry, for the next start or stop to try again.
+   */
+  private async reapOrphanMount(ownerRef: string): Promise<void> {
+    const c = this.d.connection;
+    const journalFile = this.mountJournalFile(ownerRef);
+    const read = await c
+      .run(["/bin/cat", "--", journalFile], { timeoutMs: STEP_MS })
+      .catch(() => undefined);
+    if (read?.code !== 0) return;
+    const entry = mountJournalEntry(read.stdout);
+    if (entry) {
+      await this.journal.reap({ proc: entry, descendants: [] }).catch(() => 0);
+      const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
+      const { driveRoot } = this.paths(ownerRef);
+      const unmounted = await this.step(MOUNT_POINT_UNMOUNT, [driveRoot, fusermount]).catch(
+        () => undefined,
+      );
+      if (unmounted?.code !== 0) return;
+    }
+    await c
+      .run(["/bin/rm", "-f", "--", journalFile], { timeoutMs: STEP_MS })
+      .catch(() => undefined);
+  }
+
   /** A start that failed leaves no config, and the mount point only if it isn't empty (never recursive). */
   private async removeFailedMountFiles(configFile: string, mountPoint: string): Promise<void> {
     const c = this.d.connection;
@@ -525,9 +571,13 @@ export class SshHostIsolation implements RunnerIsolation {
     await c.run(["/bin/rmdir", "--", mountPoint], { timeoutMs: STEP_MS }).catch(() => undefined);
   }
 
+  /** Ends the owner's mount: the live one this isolation holds, else one being ended, else an orphan's journal entry. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
-    if (m) await this.endMount(ownerRef, m);
+    if (m) return this.endMount(ownerRef, m);
+    const ending = this.ending.get(ownerRef);
+    if (ending) return ending;
+    await this.reapOrphanMount(ownerRef);
   }
 
   private endMount(ownerRef: string, m: SshMount): Promise<void> {
@@ -622,18 +672,11 @@ export class SshHostIsolation implements RunnerIsolation {
     await c.run(["/bin/rmdir", "--", driveRoot], { timeoutMs: STEP_MS }).catch(() => undefined);
     const tokenFile = hostTokenFile(owner.ownerRef, c.sessionEnv(), this.home());
     const runDir = posix.dirname(tokenFile);
+    // The mount's journal entry is the stop's to remove (once its mount is reaped and unmounted), never this.
     await c
-      .run(
-        [
-          "/bin/rm",
-          "-f",
-          "--",
-          tokenFile,
-          posix.join(runDir, `${owner.ownerRef}.mount.toml`),
-          posix.join(this.runDir(), `${owner.ownerRef}.mount.json`),
-        ],
-        { timeoutMs: STEP_MS },
-      )
+      .run(["/bin/rm", "-f", "--", tokenFile, posix.join(runDir, `${owner.ownerRef}.mount.toml`)], {
+        timeoutMs: STEP_MS,
+      })
       .catch(() => undefined);
     return done;
   }
@@ -690,8 +733,11 @@ export class SshHostIsolation implements RunnerIsolation {
     return rows;
   }
 
-  /** The registry dropped the runner or the server shuts down: every mount this isolation holds is ended. */
-  dispose(): void {
-    for (const [ownerRef, m] of this.mounts) void this.endMount(ownerRef, m);
+  /**
+   * The registry dropped the runner or the server shuts down: every mount this isolation holds is ended. The registry
+   * waits for it before it closes the connection, so each mount is told to stop while the connection still carries it.
+   */
+  async dispose(): Promise<void> {
+    await Promise.all([...this.mounts].map(([ownerRef, m]) => this.endMount(ownerRef, m)));
   }
 }
