@@ -849,7 +849,7 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * A short exec as the agent (uid 1000) in the workload's container, with the fixed system PATH and the given env
+   * A short exec as the agent (uid 1000) in the workload's container, with the agent's system PATH and the given env
    * over it, bounded by `timeoutMs`. Docker can't kill an exec, so the command runs under the image's
    * `/usr/bin/timeout`, which kills it at the same bound: one that outlasts it never stays running in the container.
    */
@@ -863,7 +863,7 @@ export class DockerIsolation implements RunnerIsolation {
       cmd: [TIMEOUT_BIN, "-s", "KILL", `${Math.ceil(o.timeoutMs / 1000)}s`, ...cmd],
       user: AGENT_USER,
       env: [
-        `PATH=${AGENT_SYSTEM_PATH}`,
+        AGENT_SYSTEM_PATH,
         `HOME=${w.home}`,
         ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`),
       ],

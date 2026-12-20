@@ -18,10 +18,11 @@ import type {
 /** The throwaway's only writable folder: its `HOME` and `CODEX_HOME`, in memory, the agent user's alone. */
 export const THROWAWAY_HOME = "/run/throwaway";
 /**
- * The PATH a throwaway runs with: system folders only, never the image's (it starts with folders an agent can write
- * in its home, and a throwaway shares no home, but nothing it runs is looked up anywhere else).
+ * The PATH a throwaway runs with: the agent's system PATH (the image's root-owned mise shims, so `bwn` finds Node,
+ * then system folders), never the image's (it starts with folders an agent can write in its home, and a throwaway
+ * shares no home, but nothing it runs is looked up anywhere else).
  */
-export const THROWAWAY_PATH = `PATH=${AGENT_SYSTEM_PATH}`;
+export const THROWAWAY_PATH = AGENT_SYSTEM_PATH;
 /** Every throwaway carries it, with the server's id, so the boot sweep finds what a crash left. */
 export const LABEL_THROWAWAY = "io.brownie.throwaway";
 

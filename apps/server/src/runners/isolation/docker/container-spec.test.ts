@@ -7,7 +7,16 @@ import {
   testServerId,
 } from "../../../runtime/docker/testing/fake-docker.ts";
 import { ContainerManager } from "./agent-container.ts";
-import { containerSpec, hashOf, mapThrough, specHash, workloadNames } from "./container-spec.ts";
+import {
+  AGENT_SYSTEM_PATH,
+  containerSpec,
+  hashOf,
+  IMAGE_MISE_SHIMS,
+  mapThrough,
+  ROOT_EXEC_ENV,
+  specHash,
+  workloadNames,
+} from "./container-spec.ts";
 
 const names = workloadNames({ sid6: "abc123", ref: "p3dh8vcn" });
 const base = { imageId: "sha256:img1", names, drive: true };
@@ -136,6 +145,16 @@ test("the agent's id maps through a user namespace's map, and the identity map k
 
 const tmpfsOptions = (spec: ReturnType<typeof containerSpec>, target: string) =>
   (spec.HostConfig?.Tmpfs?.[target] ?? "").split(",");
+
+test("the agent's PATH puts the image's mise shims before the system folders; a root exec's has nothing from mise", () => {
+  const agent = AGENT_SYSTEM_PATH.slice("PATH=".length).split(":");
+  expect(agent[0]).toBe(IMAGE_MISE_SHIMS);
+  expect(agent.slice(1)).toEqual(["/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"]);
+  // Never a folder in the agent's home, where the agent could put its own node.
+  expect(agent.filter((d) => d.startsWith("/home"))).toEqual([]);
+  expect(ROOT_EXEC_ENV).toEqual(["PATH=/usr/sbin:/usr/bin:/sbin:/bin"]);
+  expect(ROOT_EXEC_ENV.join(":")).not.toContain("mise");
+});
 
 test("a plain agent runs as 1000 with no capabilities, no new privileges and a read-only root", () => {
   for (const dockerInside of ["off", "unavailable:no_sysbox", "unavailable:unknown"] as const) {
