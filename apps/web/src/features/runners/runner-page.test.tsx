@@ -108,7 +108,7 @@ test("a runner page that fails to load says so and retries", async () => {
   expect(await screen.findByRole("heading", { name: "Connection" })).toBeInTheDocument();
 });
 
-const okCheck = { id: "ssh", status: "ok" as const, title: "SSH connects" };
+const okCheck = { id: "ssh", name: "SSH connects", status: "ok" as const, title: "SSH connects" };
 
 test("Check again cancels a read in flight, so a stale reply can't end the check it started", async () => {
   const user = userEvent.setup();

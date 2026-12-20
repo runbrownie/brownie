@@ -77,6 +77,8 @@ export type RunnerList = z.infer<typeof runnerListSchema>;
 /** One row of a runner's checks (runners spec §13.3): its status and the fix's copy. */
 export const runnerCheckSchema = z.object({
   id: z.string(),
+  /** The check's name (design C4): it leads the row; `title` is the name only when the row passed. */
+  name: z.string(),
   status: z.enum(["ok", "warning", "failed"]),
   title: z.string(),
   fix: z.string().optional(),

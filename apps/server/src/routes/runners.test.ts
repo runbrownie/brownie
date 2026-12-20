@@ -208,6 +208,7 @@ test("a check run keeps rows in the spec's order", async () => {
   if (!host) throw new Error("no host runner");
   const row = (id: string, status: "ok" | "warning" | "failed" = "ok") => ({
     id,
+    name: id,
     status,
     title: id,
   });
@@ -251,7 +252,7 @@ test("the list, the page and a start read status and counts from the same last c
   if (!host) throw new Error("no host runner");
   const url = "/api/runners/this-machine-host";
   const checkWith = async (
-    rows: { id: string; status: "ok" | "warning" | "failed"; title: string }[],
+    rows: { id: string; name: string; status: "ok" | "warning" | "failed"; title: string }[],
   ) => {
     vi.spyOn(host.isolation, "check").mockResolvedValue(rows);
     await t.app.inject({ method: "POST", url: `${url}/check`, headers: { cookie } });
@@ -278,9 +279,14 @@ test("the list, the page and a start read status and counts from the same last c
 
   try {
     await checkWith([
-      { id: "harness", status: "warning", title: "Codex isn't installed for or." },
-      { id: "mindmount", status: "failed", title: "mindmount 0.0.1-rc.1 isn't installed." },
-      { id: "fusermount", status: "failed", title: "FUSE line." },
+      { id: "harness", name: "Codex", status: "warning", title: "Codex isn't installed for or." },
+      {
+        id: "mindmount",
+        name: "mindmount",
+        status: "failed",
+        title: "mindmount 0.0.1-rc.1 isn't installed.",
+      },
+      { id: "fusermount", name: "FUSE mounts", status: "failed", title: "FUSE line." },
     ]);
     const failing = {
       status: "unavailable",
@@ -294,7 +300,9 @@ test("the list, the page and a start read status and counts from the same last c
       reason: "FUSE line.",
     });
   } finally {
-    await checkWith([{ id: "harness", status: "warning", title: "Codex isn't installed for or." }]);
+    await checkWith([
+      { id: "harness", name: "Codex", status: "warning", title: "Codex isn't installed for or." },
+    ]);
   }
   const ready = { status: "ready", reason: undefined, failed: 0, warnings: 1 };
   expect(await read()).toEqual({ page: ready, list: ready, rows: 1 });

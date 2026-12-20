@@ -112,21 +112,6 @@ export function whatsKept(runner: RunnerHome): string {
     : `The session history stays here for good. ${drive}`;
 }
 
-/**
- * A check row's name by the server's row id (design C3/C4: the name leads every row). The server sends only a sentence
- * for a row that warns or fails, so the names are read from the ids; the passed rows' own titles are these names.
- */
-const CHECK_NAMES: Readonly<Record<string, string>> = {
-  connection: "Connection",
-  server_address: "Server address",
-  lan: "LAN",
-  storage_private: "Docker storage",
-  sysbox: "Sysbox",
-  fuse: "FUSE",
-  shared_root: "Shared mounts",
-};
-export const checkName = (id: string): string | undefined => CHECK_NAMES[id];
-
 /** "1 agent", "3 agents": the list row's right column. */
 export const agentCount = (n: number) => `${n} ${n === 1 ? "agent" : "agents"}`;
 /** "1 warning", "2 warnings": after the status and its glyph (design B3). */

@@ -6,6 +6,7 @@ import { createFakeRunner } from "./testing/fake-runner.ts";
 
 const row = (id: string, status: RunnerCheckDto["status"], title = id): RunnerCheckDto => ({
   id,
+  name: id,
   status,
   title,
 });

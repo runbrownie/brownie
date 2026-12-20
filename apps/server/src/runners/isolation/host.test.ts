@@ -646,14 +646,16 @@ test("this machine's Host runner reports FUSE mounts, mindmount and harness rows
   expect(await host.check()).toEqual([
     {
       id: "fusermount",
+      name: "FUSE mounts",
       status: "failed",
       title: FUSE_ALLOW_OTHER,
       command: "echo user_allow_other | sudo tee -a /etc/fuse.conf",
     },
-    { id: "mindmount", status: "ok", title: "mindmount" },
-    { id: "harness_claude", status: "ok", title: "Claude Code" },
+    { id: "mindmount", name: "mindmount", status: "ok", title: "mindmount" },
+    { id: "harness_claude", name: "Claude Code", status: "ok", title: "Claude Code" },
     {
       id: "harness_codex",
+      name: "Codex",
       status: "warning",
       title: "Codex isn't installed for or.",
       fix: "Agents here can't use Codex.",
@@ -671,6 +673,7 @@ test("this machine's Host runner reports FUSE mounts, mindmount and harness rows
     { id: "harness_claude", status: "failed", title: "Claude Code isn't installed for or." },
     { id: "harness_codex", status: "failed", title: "Codex isn't installed for or." },
   ]);
+  expect(rows.map((r) => r.name)).toEqual(["FUSE mounts", "mindmount", "Claude Code", "Codex"]);
   expect(rows[2]?.fix).toBe("Agents here can't use Claude Code.");
 
   // No fusermount3 fails the row even with fuse.conf set.

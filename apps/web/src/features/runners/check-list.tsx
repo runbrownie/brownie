@@ -6,7 +6,7 @@ import { CopyButton } from "@/components/copy-feedback";
 import { Spinner } from "@/components/ui/spinner";
 import { formatClockTime } from "@/features/session/format";
 import { linkClass, smallClass } from "@/features/settings/shared";
-import { RUNNER_PAGE_COPY as COPY, checkName } from "./messages";
+import { RUNNER_PAGE_COPY as COPY } from "./messages";
 
 type CheckListState = {
   checks: readonly RunnerCheckDto[];
@@ -91,11 +91,10 @@ const STATUS_GLYPH = {
 } as const;
 
 function CheckRow({ check, checking }: { check: RunnerCheckDto; checking: boolean }) {
-  // The row always leads with the check's name. The server's `title` is the name only when the row passed; a warning or
+  // The row always leads with the check's name. Its `title` is the name only when the row passed; a warning or
   // failed row's `title` is the result's sentence, which goes below.
-  const known = checkName(check.id);
-  const name = known ?? check.title;
-  const sentence = known && check.status !== "ok" ? check.title : undefined;
+  const { name } = check;
+  const sentence = check.status !== "ok" ? check.title : undefined;
   return (
     <li className="grid min-h-8 gap-1 px-2 py-1.5">
       <span className="flex min-w-0 items-start gap-x-2">

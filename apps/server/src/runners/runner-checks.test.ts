@@ -7,7 +7,7 @@ afterEach(() => {
 });
 
 const rows = (status: RunnerCheckDto["status"]): RunnerCheckDto[] => [
-  { id: "connection", status, title: "Connection" },
+  { id: "connection", name: "Connection", status, title: "Connection" },
 ];
 
 /** A runner whose check ends when the test says so. */

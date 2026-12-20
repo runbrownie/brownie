@@ -236,7 +236,9 @@ function Now({
         key: "error",
         node: (
           <span className="inline-flex flex-wrap items-baseline gap-x-2">
-            <span className="whitespace-pre-line text-destructive">{runnerNotice.text}</span>
+            <span className="whitespace-pre-line text-destructive">
+              <NoBreakHyphens>{runnerNotice.text}</NoBreakHyphens>
+            </span>
             <OpenRunnerLink name={runnerNotice.name} />
           </span>
         ),

@@ -55,6 +55,8 @@ export type ProcessTree = {
 export type WorkloadInfo = WorkloadRef & { running: boolean; complete: true };
 export type RunnerCheck = {
   id: string;
+  /** The check's name (design C4): it leads the row; `title` is the name only when the row passed. */
+  name: string;
   status: "ok" | "warning" | "failed";
   title: string;
   fix?: string;

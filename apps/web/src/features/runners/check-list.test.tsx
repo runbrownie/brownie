@@ -10,9 +10,15 @@ import { RunnerPageView } from "./runner-page";
 
 const AT = "2026-12-20T14:32:00.000Z"; // the tests run in UTC
 
-const ok = (id: string, title: string): RunnerCheckDto => ({ id, status: "ok", title });
+const ok = (id: string, title: string): RunnerCheckDto => ({
+  id,
+  name: title,
+  status: "ok",
+  title,
+});
 const fuse: RunnerCheckDto = {
   id: "fuse",
+  name: "FUSE",
   status: "failed",
   title: "gpu-box has no /dev/fuse.",
   fix: "Install fuse3 and load the module:",
@@ -20,6 +26,7 @@ const fuse: RunnerCheckDto = {
 };
 const sysbox: RunnerCheckDto = {
   id: "sysbox",
+  name: "Sysbox",
   status: "warning",
   title: "No Sysbox: agents here can't use Docker inside.",
   link: { text: "How to install Sysbox", url: "https://github.com/nestybox/sysbox#installation" },
@@ -102,6 +109,7 @@ test("a failed row shows its fix and a copyable command", async () => {
 test("a row's commandNote follows its command block and its link opens the docs", () => {
   const shared: RunnerCheckDto = {
     id: "shared_root",
+    name: "Shared mounts",
     status: "failed",
     title: "/ on gpu-box isn't a shared mount, so agents can't see the drive.",
     fix: "Make it shared:",
@@ -129,7 +137,7 @@ test("on macOS the rows that aren't run are absent and the LAN row is the Mac wa
     ok("docker", "Docker"),
     sysbox,
     ok("server_address", "Server address"),
-    { id: "lan", status: "warning", title: "LAN not blocked", fix: macFix },
+    { id: "lan", name: "LAN", status: "warning", title: "LAN not blocked", fix: macFix },
   ];
   render(
     <CheckList checks={mac} checking={false} lastCheckedAt={AT}>
