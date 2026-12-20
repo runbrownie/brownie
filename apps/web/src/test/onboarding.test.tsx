@@ -16,7 +16,7 @@ import { agentSummary, credential, harnessesBothBody } from "@/test/agent-screen
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { dockerRunner, hostRunner } from "@/test/session-fixtures";
+import { dockerRunner, hostRunner, sshHostRunner } from "@/test/session-fixtures";
 
 const auth = vi.hoisted(() => ({ signOut: vi.fn(async () => ({ data: null, error: null })) }));
 vi.mock("@/lib/auth-client", () => ({ authClient: auth }));
@@ -1039,6 +1039,20 @@ test("on a Host runner, Start with the box unticked shows 'Tick this to continue
   expect(box).toHaveAccessibleDescription(`${LOCAL_RISK_TEXT} Tick this to continue.`);
   expect(start).toBeEnabled();
   expect(creates()).toHaveLength(0);
+});
+
+test("on an SSH Host runner, the risk names the runner and its user and the box says what it consents to", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
+  );
+  renderApp(STEP_TWO, pending);
+  await ready();
+  const box = screen.getByRole("checkbox", {
+    name: "I understand this agent can read and change anything on gpu-box that ubuntu can.",
+  });
+  expect(box).toHaveAccessibleDescription(
+    "Claude Code will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary. Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.",
+  );
 });
 
 test("with the runner unavailable, there is no risk checkbox and Start shows its reason without creating", async () => {

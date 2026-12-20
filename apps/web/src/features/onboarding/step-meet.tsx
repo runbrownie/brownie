@@ -24,7 +24,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { FullAccessBadge, sandboxRiskCopy, unsandboxed } from "@/features/agents/sandbox-risk";
+import {
+  FullAccessBadge,
+  sandboxRiskCopy,
+  sshIdentityOf,
+  unsandboxed,
+} from "@/features/agents/sandbox-risk";
 import { defaultLabels } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
 import {
@@ -177,6 +182,8 @@ export function StepMeetBody({
   // Design §4: drawn only when a control has a real choice (the unset row is one); the runner is the server's.
   const hasOptions = options.harnesses.length > 1 || models.length > 0 || efforts.length > 0;
   const host = unsandboxed(options.runner);
+  const ssh = sshIdentityOf(options.runner);
+  const risk = sandboxRiskCopy(harness ? HARNESSES[harness].label : "", ssh);
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
@@ -437,7 +444,7 @@ export function StepMeetBody({
                 id={riskId}
                 className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
               >
-                {LOCAL_RISK}
+                {ssh ? risk.paragraph : LOCAL_RISK}
               </p>
               <div className="flex min-h-7 items-start gap-2 pointer-coarse:min-h-10 pointer-coarse:items-center">
                 <Checkbox
@@ -455,7 +462,7 @@ export function StepMeetBody({
                   className="mt-0.5 pointer-coarse:mt-0"
                 />
                 <label htmlFor={`${ids}-ack`} className="text-[0.8125rem] leading-[1.125rem]">
-                  {sandboxRiskCopy("").checkbox}
+                  {risk.checkbox}
                 </label>
               </div>
               {/* The checkbox's note line, reserved, so the refusal moves nothing below it (DESIGN.md Inputs). */}

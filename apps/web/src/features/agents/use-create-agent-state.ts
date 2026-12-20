@@ -36,7 +36,7 @@ import {
 import { agentsListQueryOptions } from "@/features/agents/api";
 import { deriveHandle, useTakenNames } from "@/features/agents/derive-handle";
 import type { MissingSecret } from "@/features/agents/profile-field";
-import { sandboxRiskCopy, unsandboxed } from "@/features/agents/sandbox-risk";
+import { sandboxRiskCopy, sshIdentityOf, unsandboxed } from "@/features/agents/sandbox-risk";
 import { effortLabel } from "@/features/config/effort-field";
 import { fieldForPath } from "@/features/config/fields";
 import { useModelRows } from "@/features/config/run-settings-section";
@@ -369,7 +369,7 @@ export function useCreateAgentState({
       case "runner":
         if (runnerList && runnerList.length === 0) return RUNNER_COPY.none;
         return localRisk && unsandboxed(runner) && !v.acknowledged
-          ? sandboxRiskCopy(current?.label ?? "").error
+          ? sandboxRiskCopy(current?.label ?? "", sshIdentityOf(runner)).error
           : undefined;
       default:
         return undefined;
@@ -608,6 +608,7 @@ export function useCreateAgentState({
     /** Whether a run of this harness on a runner that isn't sandboxed needs the acknowledgement (`localRisk`). */
     localRisk,
     riskOpen,
+    riskSsh: sshIdentityOf(runner),
     /** The runners offered (undefined while the list loads), and the one the form shows and sends. */
     runners: runnerList,
     runner,

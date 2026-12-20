@@ -29,6 +29,8 @@ export type RegisteredRunner = {
    * unavailable with this reason, so no runner field offers it.
    */
   held?: string;
+  /** The user an SSH runner connects as, named in the payloads so the web can say who an agent runs as. */
+  sshUser?: string;
   /** The row changed in a way the live runner can't follow (an SSH runner's pinned host key): `reload` builds it again. */
   stale?: (row: RunnerRow) => boolean;
 };
@@ -86,6 +88,11 @@ export class RunnerRegistry {
 
   get(name: string): Runner | undefined {
     return this.entries.get(name)?.runner;
+  }
+
+  /** The user an SSH runner connects as; undefined for a runner of this machine and for a name with none. */
+  sshUser(name: string): string | undefined {
+    return this.entries.get(name)?.sshUser;
   }
 
   byId(id: string): Runner | undefined {

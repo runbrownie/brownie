@@ -13,7 +13,7 @@ import { type Handler, json, mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { detail, dockerRunner, hostRunner } from "@/test/session-fixtures";
+import { detail, dockerRunner, hostRunner, sshHostRunner } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -59,6 +59,19 @@ test("on a Host runner, whose home is the user's own, the tree ends with the Hos
   mockApi({ ...agentRoutes({ runner: hostRunner }), ...filesApi(tree, {}) });
   renderApp(`/agents/${ref}/files`, alice);
   expect(await screen.findByText((_, el) => el?.textContent === HOST_NOTE)).toBeInTheDocument();
+  expect(screen.queryByText(/\/home\/agent/)).toBeNull();
+});
+
+test("on an SSH Host runner the tree ends with the note naming the user, the runner and the agent's home there", async () => {
+  mockApi({ ...agentRoutes({ runner: sshHostRunner }), ...filesApi(tree, {}) });
+  renderApp(`/agents/${ref}/files`, alice);
+  expect(
+    await screen.findByText(
+      (_, el) =>
+        el?.textContent ===
+        `It runs as ubuntu on gpu-box and can open that user's files. Its home there (~/.brownie/homes/${ref}), where it clones and builds, isn't shown here.`,
+    ),
+  ).toBeInTheDocument();
   expect(screen.queryByText(/\/home\/agent/)).toBeNull();
 });
 

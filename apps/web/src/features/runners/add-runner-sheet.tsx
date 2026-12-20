@@ -2,12 +2,14 @@ import { ApiError, RUNNER_NAME, runnerNameFromHost, THIS_MACHINE_HOST } from "@b
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
+import { FieldNote } from "@/components/field-note";
 import { FormField } from "@/components/form-field";
 import { useOutcome } from "@/components/forms/form-outcome";
 import { useFieldErrors } from "@/components/forms/use-field-errors";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { hostRunnerRiskCopy, SandboxRiskBlock } from "@/features/agents/sandbox-risk";
 import { FormFrame } from "@/features/settings/forms/form-frame";
 import { MoreOptions } from "@/features/sheets/more-options";
 import type { BodyProps } from "@/features/sheets/sheet-bodies";
@@ -18,15 +20,15 @@ import { ADD_RUNNER_COPY as COPY } from "./messages";
 import { focusSetupOf, forgetSetupFocus } from "./pending-focus";
 import { ServerAddressField, type ServerAddressValue } from "./server-address-field";
 
-type Field = "host" | "user" | "name" | "port" | "address";
-const FIELDS: readonly Field[] = ["host", "user", "name", "port", "address"];
+type Field = "host" | "user" | "name" | "port" | "address" | "risk";
+const FIELDS: readonly Field[] = ["host", "user", "name", "port", "address", "risk"];
 const ADD_RUNNER = { kind: "add-runner" } as const;
 
 /**
- * Whether the sheet offers Host isolation. S1 offers Docker only (CPO clarification 52); S3 flips this once Host's risk
- * block is ruled and written. Off, there is no Host option, no held state and no risk block.
+ * Whether the sheet offers Host isolation (design C1, item 4), with its risk block. Off, there is no Host option, no
+ * held state and no risk block.
  */
-export const OFFER_HOST_ISOLATION = false;
+export const OFFER_HOST_ISOLATION = true;
 
 const validPort = (port: string) =>
   /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
@@ -61,6 +63,7 @@ export default function AddRunnerSheet({
   const hostOff = useHostRunnersOff();
   const isolationNoteId = useId();
   const holdNoteId = useId();
+  const riskNoteId = useId();
 
   const [host, setHost] = useState("");
   const [user, setUser] = useState("");
@@ -69,10 +72,14 @@ export default function AddRunnerSheet({
   const [isolation, setIsolation] = useState<"docker" | "host">("docker");
   const [address, setAddress] = useState<ServerAddressValue>({ mode: "tunnel", address: "" });
   const [moreOpen, setMoreOpen] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
 
   const derived = runnerNameFromHost(host);
   const name = nameOverride ?? derived;
   const revealed = nameOverride !== undefined;
+  // Host isolation's risk names the runner and the user, so it shows once both are typed.
+  const riskIdentity = { runner: name || host.trim(), user: user.trim() };
+  const riskShown = offerHost && isolation === "host" && host.trim() !== "" && user.trim() !== "";
 
   const f = useFieldErrors<Field>({
     form,
@@ -82,6 +89,7 @@ export default function AddRunnerSheet({
       user: () => (user.trim() === "" ? COPY.enterUser : undefined),
       name: () => (RUNNER_NAME.test(name) ? undefined : COPY.nameSyntax),
       port: () => (validPort(port.trim()) ? undefined : COPY.portRange),
+      risk: () => (riskShown && !acknowledged ? hostRunnerRiskCopy(riskIdentity).error : undefined),
       address: () =>
         address.mode === "address" && address.address.trim() === "" ? COPY.enterAddress : undefined,
     },
@@ -249,6 +257,23 @@ export default function AddRunnerSheet({
           </p>
         )}
       </div>
+      {riskShown ? (
+        <div className="grid min-w-0 gap-1.5">
+          <SandboxRiskBlock
+            label=""
+            variant="runner"
+            ssh={riskIdentity}
+            checked={acknowledged}
+            onChange={(v) => {
+              setAcknowledged(v);
+              f.change("risk");
+            }}
+            invalid={Boolean(f.errors.risk)}
+            describedBy={f.errors.risk ? `${riskNoteId}-error` : undefined}
+          />
+          <FieldNote id={riskNoteId} error={f.errors.risk} />
+        </div>
+      ) : null}
       <MoreOptions
         open={moreOpen}
         onOpenChange={setMoreOpen}

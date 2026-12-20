@@ -47,6 +47,8 @@ export const runnerViewSchema = z.object({
   status: runnerStatusSchema,
   reason: z.string().optional(),
   capabilities: isolationCapabilitiesSchema,
+  /** The user an SSH runner's agents run as; absent for this machine's runners. */
+  sshUser: z.string().optional(),
 });
 export type RunnerView = z.infer<typeof runnerViewSchema>;
 

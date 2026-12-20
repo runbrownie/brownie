@@ -24,7 +24,7 @@ const HOST_OFF = "Host runners are turned off on this server.";
 const Page = () => <RunnerPageView name={useParams({ strict: false }).name ?? ""} />;
 
 /** The sheet at "/", and the runner page at "/settings/runners/$name", so an Add really navigates. */
-function renderFlow({ offerHost = false }: { offerHost?: boolean } = {}) {
+function renderFlow({ offerHost = true }: { offerHost?: boolean } = {}) {
   const qc = createQueryClient({ queries: { retry: false } });
   const root = createRootRoute({
     component: () => (
@@ -115,7 +115,7 @@ test("Host is held with the reason while Host runners are off", async () => {
     "GET /api/runners": () =>
       json(runnersBody({ host: { ...hostRunner, status: "unavailable", reason: HOST_OFF } })),
   });
-  renderFlow({ offerHost: true });
+  renderFlow();
   const host = await screen.findByRole("radio", { name: "Host" });
   await waitFor(() => expect(host).toHaveAttribute("aria-disabled", "true"));
   expect(host).toHaveAccessibleDescription(HOST_OFF);
@@ -126,7 +126,7 @@ test("Host is held with the reason while Host runners are off", async () => {
 test("a Host runner can be chosen when Host runners are on", async () => {
   const user = userEvent.setup();
   mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
-  renderFlow({ offerHost: true });
+  renderFlow();
   const host = await screen.findByRole("radio", { name: "Host" });
   await user.click(host);
   expect(host).toBeChecked();
@@ -134,9 +134,9 @@ test("a Host runner can be chosen when Host runners are on", async () => {
   expect(screen.queryByText(/TODO-COPY/)).not.toBeInTheDocument();
 });
 
-test("S1 offers Docker isolation only", async () => {
+test("without Host isolation offered, Docker is the only isolation", async () => {
   mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
-  renderFlow();
+  renderFlow({ offerHost: false });
   // One possible value is a line, not a control.
   const line = await screen.findByText("Isolation · Docker");
   expect(line).toHaveAccessibleDescription("Can't be changed later.");
@@ -256,4 +256,60 @@ test("an http address warns once the field is left, never while typing", async (
 
   await user.type(address, "/x");
   expect(address).not.toHaveAccessibleDescription(/uses http/);
+});
+
+test("choosing Host isolation shows the risk with the runner and user once both are typed", async () => {
+  const user = userEvent.setup();
+  mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
+  renderFlow();
+  await user.click(await screen.findByRole("radio", { name: "Host" }));
+  await user.type(screen.getByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  expect(screen.queryByText(/with full access and no sandbox/)).not.toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  expect(
+    screen.getByText(
+      "Agents on gpu-box will run as ubuntu with full access and no sandbox, so they can also open each other's files. Use Docker isolation unless you trust everything they will read and run.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("checkbox", {
+      name: "I understand agents on this runner can read and change anything on gpu-box that ubuntu can.",
+    }),
+  ).not.toBeChecked();
+});
+
+test("adding a Host runner without ticking the risk says so and adds nothing", async () => {
+  const user = userEvent.setup();
+  const add = vi.fn(() => json({ name: "gpu-box", publicKey: "k" }));
+  mockApi({
+    "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })),
+    "POST /api/runners": add,
+  });
+  renderFlow();
+  await user.click(await screen.findByRole("radio", { name: "Host" }));
+  await user.type(screen.getByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
+  expect(await screen.findByText("Confirm you understand the risk first.")).toBeInTheDocument();
+  expect(add).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("checkbox", { name: /I understand agents on this runner/ }),
+  ).toHaveFocus();
+});
+
+test("a Host runner is added once the risk is ticked", async () => {
+  const user = userEvent.setup();
+  const add = vi.fn(() => json({ name: "gpu-box", publicKey: "k" }));
+  mockApi({
+    "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })),
+    "POST /api/runners": add,
+    "GET /api/runners/gpu-box": () => json(notConnected()),
+  });
+  renderFlow();
+  await user.click(await screen.findByRole("radio", { name: "Host" }));
+  await user.type(screen.getByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  await user.click(screen.getByRole("checkbox", { name: /I understand agents on this runner/ }));
+  await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
+  await waitFor(() => expect(add).toHaveBeenCalled());
 });

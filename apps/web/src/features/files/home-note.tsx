@@ -16,3 +16,21 @@ export function HostNote() {
     </>
   );
 }
+
+/** On an SSH Host runner the agent runs as the runner's SSH user, and its home is a folder under theirs. */
+export function SshHostNote({
+  runner,
+  user,
+  agentRef,
+}: {
+  runner: string;
+  user: string;
+  agentRef: string;
+}) {
+  return (
+    <>
+      It runs as {user} on {runner} and can open that user's files. Its home there (
+      <code>~/.brownie/homes/{agentRef}</code>), where it clones and builds, isn't shown here.
+    </>
+  );
+}

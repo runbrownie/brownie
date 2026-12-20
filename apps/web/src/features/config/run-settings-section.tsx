@@ -29,6 +29,7 @@ import {
   FullAccessBadge,
   SandboxRiskBlock,
   sandboxRiskCopy,
+  sshIdentityOf,
   unsandboxed,
 } from "@/features/agents/sandbox-risk";
 import { runnersQueryOptions } from "@/features/runners/api";
@@ -247,7 +248,7 @@ function RunSettings({
       risk.reset();
       setAnnounce("");
     } else if (runnerNeedsAck(harnessMeta?.localRisk, savedRunner, next))
-      setAnnounce(sandboxRiskCopy(harnessMeta?.label ?? "").announce);
+      setAnnounce(sandboxRiskCopy(harnessMeta?.label ?? "", sshIdentityOf(next)).announce);
   }
 
   /** A profile's unset option: the profile names no runner and its agents get the team's default. */
@@ -649,7 +650,8 @@ function RunnerRow({
     : name !== undefined
       ? runnerLabel(name)
       : RUN_SETTINGS_COPY.teamDefault(runnerLabel(teamDefault ?? ""));
-  const copy = sandboxRiskCopy(riskLabel ?? "");
+  const ssh = sshIdentityOf(runner);
+  const copy = sandboxRiskCopy(riskLabel ?? "", ssh);
   const refused = askRisk && risk.refused && !risk.checked ? copy.error : undefined;
   const error = refused ?? note.error;
   // A Chief of Staff on a runner that isn't sandboxed always carries the badge, whatever its harness, as onboarding
@@ -714,6 +716,7 @@ function RunnerRow({
           {askRisk ? (
             <SandboxRiskBlock
               label={riskLabel ?? ""}
+              ssh={ssh}
               variant={forProfile ? "profile" : "agent"}
               checked={risk.checked}
               onChange={risk.setChecked}

@@ -192,6 +192,7 @@ function buildSshRunner(
     runner: { id: row.id, name: row.name, connection, isolation },
     unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
     ...(docker ? {} : { held: SSH_HOST_WORKLOADS_NOT_YET }),
+    sshUser: row.sshUser,
     stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
   };
 }

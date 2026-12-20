@@ -28,6 +28,21 @@ export const hostRunner: RunnerView = {
     home: "user",
   },
 };
+/** An SSH Host runner as the payloads carry it: ready, not sandboxed, the agent's home a folder Brownie owns. */
+export const sshHostRunner: RunnerView = {
+  name: "gpu-box",
+  label: "gpu-box",
+  status: "ready",
+  sshUser: "ubuntu",
+  capabilities: {
+    sandboxed: false,
+    image: false,
+    dockerInside: false,
+    browser: false,
+    clock: "host",
+    home: "owned",
+  },
+};
 /** This machine (Docker) as the payloads carry it: ready, sandboxed, with an image and Docker inside. */
 export const dockerRunner: RunnerView = {
   name: "this-machine-docker",
@@ -61,9 +76,19 @@ export const runnerRow = (r: RunnerView, o: Partial<RunnerListItem> = {}): Runne
 });
 /** `GET /api/runners`: both this-machine runners (each overridable), This machine (Docker) the default. */
 export const runnersBody = (
-  o: { docker?: Partial<RunnerView>; host?: Partial<RunnerView>; defaultRunner?: string } = {},
+  o: {
+    docker?: Partial<RunnerView>;
+    host?: Partial<RunnerView>;
+    /** More rows after this machine's two (an SSH runner's). */
+    more?: RunnerListItem[];
+    defaultRunner?: string;
+  } = {},
 ): RunnerList => ({
-  runners: [runnerRow({ ...dockerRunner, ...o.docker }), runnerRow({ ...hostRunner, ...o.host })],
+  runners: [
+    runnerRow({ ...dockerRunner, ...o.docker }),
+    runnerRow({ ...hostRunner, ...o.host }),
+    ...(o.more ?? []),
+  ],
   defaultRunner: o.defaultRunner ?? dockerRunner.name,
 });
 
