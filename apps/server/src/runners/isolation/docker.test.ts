@@ -1460,7 +1460,7 @@ test("volumeUsage measures the owner's volume on the runner's own Docker", async
   expect(await isolation.volumeUsage(OWNER.ownerRef)).toEqual({ bytes: 4096 });
 });
 
-test("a command as the agent runs with the image's PATH, which is where bwn's node is", async () => {
+test("a command as the agent runs with system folders and the image's tool shims, where bwn's node is", async () => {
   const { iso } = driveIsolation();
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   const w = await iso.ensure(SPEC, new AbortController().signal);
@@ -1474,6 +1474,8 @@ test("a command as the agent runs with the image's PATH, which is where bwn's no
     )
     .at(-1);
   const env = ((exec as NonNullable<typeof exec>).args[1] as { env: string[] }).env;
-  expect(env.some((e) => e.startsWith("PATH="))).toBe(false);
+  const path = env.find((e) => e.startsWith("PATH=")) ?? "";
+  expect(path).toContain("/usr/local/share/mise/shims");
+  expect(path).not.toContain("/home");
   expect(env).toContain("BROWNIE_URL=http://brownie:7000");
 });

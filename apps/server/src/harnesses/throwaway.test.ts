@@ -40,7 +40,7 @@ test("throwaway containers run hardened with no drive", async () => {
   expect(opts.NetworkingConfig).toBeUndefined();
   expect(Object.keys(host.Tmpfs ?? {})).toEqual(["/run/throwaway"]);
   // A fixed PATH of system folders, never the image's.
-  expect(opts.Env).toContain("PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+  expect(opts.Env).toContain("PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/share/mise/shims");
   expect(opts.Cmd?.[0]).toBe("/bin/sh");
   // Its output (a refreshed account file) is never kept by Docker: no logs, read from the attach stream.
   expect(host.LogConfig).toEqual({ Type: "none", Config: {} });
@@ -76,7 +76,7 @@ test("a throwaway that names files hands them back after its exit, read before i
   expect(cat).toEqual({
     cmd: ["/bin/cat", "/run/throwaway/auth.json"],
     user: "1000:1000",
-    env: ["PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+    env: ["PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/share/mise/shims"],
   });
   expect(docker.ops().at(-1)).toBe("remove");
   expect(docker.containers.size).toBe(0);

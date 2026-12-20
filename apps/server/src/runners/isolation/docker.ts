@@ -40,6 +40,7 @@ import type { ContainerManager } from "./docker/agent-container.ts";
 import {
   AGENT_GID,
   AGENT_HOME,
+  AGENT_SYSTEM_PATH,
   AGENT_UID,
   AGENT_USER,
   DRIVE_ROOT,
@@ -861,9 +862,11 @@ export class DockerIsolation implements RunnerIsolation {
     const exec = this.docker().execRun(w.containerId, {
       cmd: [TIMEOUT_BIN, "-s", "KILL", `${Math.ceil(o.timeoutMs / 1000)}s`, ...cmd],
       user: AGENT_USER,
-      // No PATH of ours: this is the agent's own exec, so it runs with the image's PATH, where `bwn`'s `node` is (the root
-      // execs' fixed PATH is for commands run as root).
-      env: [`HOME=${w.home}`, ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`)],
+      env: [
+        `PATH=${AGENT_SYSTEM_PATH}`,
+        `HOME=${w.home}`,
+        ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`),
+      ],
     });
     const timedOut = Symbol("timeout");
     const r = await Promise.race([

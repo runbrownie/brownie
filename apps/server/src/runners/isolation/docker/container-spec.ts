@@ -34,6 +34,14 @@ export const LABEL_IMAGE = "io.brownie.image";
  */
 export const ROOT_EXEC_ENV = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"];
 
+/**
+ * The PATH of a command run as the agent that must not look anywhere the agent can write (the start's server-address
+ * check, a throwaway): the system folders, then the image's system-wide tool shims, where the `node` that `bwn` runs on
+ * is (root-owned, not in the agent's home).
+ */
+export const AGENT_SYSTEM_PATH =
+  "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/share/mise/shims";
+
 /** The agent's ids inside its container, from the first process (spec §8.2): no remap. */
 export const AGENT_UID = 1000;
 export const AGENT_GID = 1000;
