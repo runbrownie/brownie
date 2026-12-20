@@ -227,6 +227,16 @@ jobs:
         run: scripts/smoke-cli.sh
       - if: failure()
         run: docker compose -f docker-compose.dev.yml logs --no-color mindmount-migrate mindmount-server rustfs
+      # The Docker int test removes its containers when it ends: what the daemon saw of them (a sidecar whose mount
+      # exited, its exit code), and what this runner offers a FUSE mount.
+      - if: failure()
+        run: |
+          docker version
+          ls -l /dev/fuse || true
+          findmnt -o TARGET,PROPAGATION / /var/lib || true
+          docker events --since 30m --until "$(date +%s)" --filter type=container \
+            --filter event=start --filter event=die --filter event=restart \
+            --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}} exit={{.Actor.Attributes.exitCode}}'
 
   # The vendored Codex protocol types must match the pinned Codex version.
   codex-protocol:
