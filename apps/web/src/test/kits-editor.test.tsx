@@ -46,7 +46,6 @@ const detail = (
       description: "Acme repo access",
       valid: true,
       carriedBy: { agents: agents.length, profiles: profiles.length },
-      path: `/h/of/kits/${name}`,
       files: [
         { file: "kit.yaml", content: p.kitYaml ?? KIT_YAML, hash: "h-k1" },
         {
@@ -301,7 +300,7 @@ test("Delete of a free kit is a destructive confirm naming the files; it lands o
   await displayName();
   await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog", { name: "Delete kit acme?" });
-  expect(dialog).toHaveTextContent("/h/of/kits/acme");
+  expect(dialog).toHaveTextContent("/kits/acme");
   expect(dialog).toHaveTextContent("kit.yaml and mcp.json");
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete kit acme" }));
   expect(await screen.findByText("Deleted acme.")).toBeInTheDocument();

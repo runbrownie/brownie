@@ -111,7 +111,6 @@ export const profileDetail = (
 ) => ({
   profile: {
     name,
-    path: `/h/of/profiles/${name}`,
     config,
     files: [],
     issues,
