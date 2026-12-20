@@ -13,8 +13,9 @@ const SERVER_ADDRESS_FIX = "Check the server address below.";
 /** Where the firewall rules are (Self-hosting → Hardening) and how to install Sysbox. */
 export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
 export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
-/** How to install mindmount: the Self-hosting overview, until the docs have a mindmount section of their own. */
-export const MINDMOUNT_DOCS_URL = "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
+/** How to install mindmount: its section on the Host runners page of the Self-hosting docs. */
+export const MINDMOUNT_DOCS_URL =
+  "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
 export const LAN_FIX =
