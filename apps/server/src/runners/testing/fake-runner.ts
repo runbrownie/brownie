@@ -47,6 +47,8 @@ const CAPABILITIES: Record<"host" | "docker", IsolationCapabilities> = {
 export class FakeConnection implements RunnerConnection {
   readonly kind = "this_machine" as const;
   readonly runs: string[][] = [];
+  /** Every path `readFile` was asked for, in order. */
+  readonly reads: string[] = [];
   readonly spawned: { cmd: string[]; transport: FakeTransport }[] = [];
   private current: ConnectionState = { state: "ready" };
   private readonly listeners = new Set<(s: ConnectionState) => void>();
@@ -54,6 +56,8 @@ export class FakeConnection implements RunnerConnection {
   constructor(
     private readonly o: {
       onRun?: (cmd: string[]) => RunResult;
+      /** The machine's files (`readFile`); a path it doesn't answer, or no script, can't be read. */
+      onReadFile?: (path: string) => string | undefined;
       docker?: DockerClient;
       endpoint?: ServerEndpoint;
     } = {},
@@ -81,6 +85,13 @@ export class FakeConnection implements RunnerConnection {
   async run(cmd: string[]) {
     this.runs.push(cmd);
     return this.o.onRun?.(cmd) ?? { code: 0, stdout: "", stderr: "" };
+  }
+  async readFile(path: string) {
+    this.reads.push(path);
+    const text = this.o.onReadFile?.(path);
+    if (text === undefined)
+      throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
+    return text;
   }
   docker() {
     return this.o.docker;

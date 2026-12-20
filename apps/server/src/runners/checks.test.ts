@@ -16,6 +16,7 @@ import {
   serverAddressCheck,
 } from "./checks.ts";
 import { ContainerManager } from "./isolation/docker/agent-container.ts";
+import { LAN_PROBE_SCRIPT } from "./isolation/docker/server-probe.ts";
 import { DockerIsolation } from "./isolation/docker.ts";
 import { HostIsolation } from "./isolation/host.ts";
 import { createFakeRunner, FakeConnection } from "./testing/fake-runner.ts";
@@ -30,8 +31,16 @@ let docker: FakeDockerClient;
 let subnets: ReturnType<typeof memoryWorkloadSubnets>;
 let runner: Runner;
 let connection: FakeConnection;
-/** What the machine answers to the checks' commands: `/usr/bin/test -c /dev/fuse`, `-d <root>`, and `findmnt`. */
-let machine: { fuse: boolean; propagation: string; roots: string[] };
+/**
+ * What the machine answers to the checks' commands (`/usr/bin/test -c /dev/fuse`, `-d <root>`, and `findmnt`) and its
+ * route table (`/proc/net/route`, undefined when it can't be read).
+ */
+let machine: { fuse: boolean; propagation: string; roots: string[]; routes?: string };
+/** A route table whose default route goes through 192.168.1.1 (little-endian hex `0101A8C0`). */
+const ROUTES =
+  "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
+  "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +
+  "eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n";
 
 function dockerRunner(platform: NodeJS.Platform = "linux"): Runner {
   connection = new FakeConnection({
@@ -45,6 +54,7 @@ function dockerRunner(platform: NodeJS.Platform = "linux"): Runner {
         return machine.roots.includes(cmd[2] ?? "") ? yes : no;
       return no;
     },
+    onReadFile: (path) => (path === "/proc/net/route" ? machine.routes : undefined),
   });
   const isolation = new DockerIsolation({
     checkImage: IMAGE,
@@ -83,6 +93,7 @@ beforeEach(() => {
     fuse: true,
     propagation: "shared",
     roots: ["/var/lib/docker", "/var/lib/containerd", "/var/lib/sysbox"],
+    routes: ROUTES,
   };
   runner = dockerRunner();
 });
@@ -203,8 +214,37 @@ const probeRun = (what: string) =>
     .find((o) => o.name === `brownie-abc123-probe-${what}`);
 const rowOf = async (id: string) => (await runner.isolation.check()).find((r) => r.id === id);
 
+/**
+ * The LAN probe's output: for each target it was given (`/bin/sh -c SCRIPT sh <host:port>…`), the line curl's run
+ * prints, `<target> <exit code> <time_connect>`, from what `answer` says that target does (default: dropped). A
+ * target answered undefined prints nothing.
+ */
+type LanAnswer = "timeout" | "refused" | "reached" | "error" | undefined;
+const LINE: Record<Exclude<LanAnswer, undefined>, string> = {
+  timeout: "28 0.000000",
+  refused: "7 0.000000",
+  // A listener that says nothing: connected, then the session ran out its time.
+  reached: "28 0.000412",
+  error: "6 0.000000",
+};
+function lanRun(answer: (target: string) => LanAnswer = () => "timeout", delayMs = 0) {
+  return (opts: ContainerCreateOptions) => {
+    if (opts.name !== "brownie-abc123-probe-lan") return undefined;
+    const targets = (opts.Cmd ?? []).slice(4);
+    const stdout = targets
+      .map((t) => {
+        const a = answer(t);
+        return a ? `${t} ${LINE[a]}\n` : "";
+      })
+      .join("");
+    return { code: 0, stdout, delayMs };
+  };
+}
+/** The probe network's bridge gateway, as the probe was given it. */
+const bridgeTarget = () => probeRun("lan")?.Cmd?.[4] ?? "";
+
 test("a refused probe connection warns LAN not blocked", async () => {
-  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 7 } : undefined);
+  docker.helperRun = lanRun((t) => (t.endsWith(":1") ? "refused" : "timeout"));
   expect(await rowOf("lan")).toEqual({
     id: "lan",
     status: "warning",
@@ -212,7 +252,8 @@ test("a refused probe connection warns LAN not blocked", async () => {
     fix: LAN_FIX,
     link: { text: "Self-hosting → Hardening", url: HARDENING_DOCS_URL },
   });
-  // The probe: hardened, on the brn-named probe network, connecting to its bridge gateway on port 1.
+  // The probe: hardened, on the brn-named probe network, one script connecting to the bridge gateway on port 1, the
+  // machine's default-route gateway on 53 and 80, and the metadata address, all at once.
   const probe = probeRun("lan");
   expect(probe).toMatchObject({
     Image: IMAGE,
@@ -224,32 +265,67 @@ test("a refused probe connection warns LAN not blocked", async () => {
       SecurityOpt: ["no-new-privileges:true"],
     },
   });
-  expect(probe?.Cmd?.[0]).toBe("/usr/bin/curl");
-  expect(probe?.Cmd?.at(-1)).toMatch(/^telnet:\/\/10\.213\.0\.\d+:1$/);
+  expect(probe?.Cmd?.slice(0, 4)).toEqual(["/bin/sh", "-c", LAN_PROBE_SCRIPT, "sh"]);
+  expect(LAN_PROBE_SCRIPT).toContain("/usr/bin/curl ");
   const created = docker.calls.find(
     (c) => c.op === "networkCreate" && c.args[0] === "brownie-abc123-net-probe",
   );
   const subnet = (created?.args[1] as { subnet: string; options: Record<string, string> }) ?? {};
-  expect(probe?.Cmd?.at(-1)).toBe(
-    `telnet://${subnet.subnet.replace(/\.(\d+)\/28$/, (_, n) => `.${Number(n) + 1}`)}:1`,
-  );
+  const gateway = subnet.subnet.replace(/\.(\d+)\/28$/, (_, n) => `.${Number(n) + 1}`);
+  expect(probe?.Cmd?.slice(4)).toEqual([
+    `${gateway}:1`,
+    "192.168.1.1:53",
+    "192.168.1.1:80",
+    "169.254.169.254:80",
+  ]);
+  expect(connection.reads).toEqual(["/proc/net/route"]);
   expect(subnet.options["com.docker.network.bridge.name"]).toMatch(/^brn[0-9a-f]{10}$/);
   // Nothing is left: the network is gone and its /28 is free.
   expect(docker.networks.has("brownie-abc123-net-probe")).toBe(false);
   expect(subnets.held.size).toBe(0);
   // A connection the gateway accepts, or a probe with no reading, doesn't show the rules are in either.
-  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 0 } : undefined);
+  docker.helperRun = lanRun((t) => (t.endsWith(":1") ? "reached" : "timeout"));
   expect((await rowOf("lan"))?.status).toBe("warning");
-  docker.helperRun = (opts) => (opts.name === "brownie-abc123-probe-lan" ? { code: 6 } : undefined);
+  docker.helperRun = lanRun((t) => (t.endsWith(":1") ? "error" : "timeout"));
+  expect((await rowOf("lan"))?.status).toBe("warning");
+  docker.helperRun = lanRun((t) => (t.endsWith(":1") ? undefined : "timeout"));
   expect((await rowOf("lan"))?.status).toBe("warning");
 });
 
-test("a probe timeout passes", async () => {
-  docker.helperRun = (opts) =>
-    opts.name === "brownie-abc123-probe-lan" ? { code: 28 } : undefined;
+test("a probe timeout on every target passes", async () => {
+  docker.helperRun = lanRun();
   expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(probeRun("lan")?.Cmd).toHaveLength(8);
   expect(docker.networks.has("brownie-abc123-net-probe")).toBe(false);
   expect(subnets.held.size).toBe(0);
+});
+
+// A host whose INPUT chain drops everything gives the bridge gateway's timeout while forwarded traffic goes out.
+test("the default-route gateway refusing alone warns", async () => {
+  docker.helperRun = lanRun((t) => (t === "192.168.1.1:80" ? "refused" : "timeout"));
+  expect(await rowOf("lan")).toMatchObject({ status: "warning", title: "LAN not blocked" });
+  docker.helperRun = lanRun((t) => (t === "192.168.1.1:53" ? "reached" : "timeout"));
+  expect(await rowOf("lan")).toMatchObject({ status: "warning", title: "LAN not blocked" });
+});
+
+test("the metadata address connecting alone warns", async () => {
+  docker.helperRun = lanRun((t) => (t === "169.254.169.254:80" ? "reached" : "timeout"));
+  expect(await rowOf("lan")).toMatchObject({ status: "warning", title: "LAN not blocked" });
+  expect(bridgeTarget()).toMatch(/^10\.213\.0\.\d+:1$/);
+});
+
+test("with no default route, the probe skips the gateway and the rest decides", async () => {
+  machine.routes = ROUTES.split("\n")
+    .filter((l) => !l.includes("\t00000000\t0101A8C0"))
+    .join("\n");
+  docker.helperRun = lanRun();
+  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(probeRun("lan")?.Cmd?.slice(5)).toEqual(["169.254.169.254:80"]);
+  // A route table it can't read is no default route either.
+  machine.routes = undefined;
+  docker.calls.length = 0;
+  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(probeRun("lan")?.Cmd?.slice(5)).toEqual(["169.254.169.254:80"]);
 });
 
 test("a storage root others can traverse warns and names the folder", async () => {
@@ -345,8 +421,7 @@ test("check rows keep the spec's order whatever their status", async () => {
   const order = ["fuse", "shared_root", "storage_private", "sysbox", "server_address", "lan"];
   // Everything passes, the slow probes last to answer.
   docker.runtimes = ["runc", "sysbox-runc"];
-  docker.helperRun = (opts) =>
-    opts.name === "brownie-abc123-probe-lan" ? { code: 28, delayMs: 30 } : { code: 0 };
+  docker.helperRun = (opts) => lanRun(undefined, 30)(opts) ?? { code: 0 };
   const ok = await runner.isolation.check();
   expect(ok.map((r) => r.id)).toEqual(order);
   expect(ok.every((r) => r.status === "ok")).toBe(true);
@@ -356,7 +431,7 @@ test("check rows keep the spec's order whatever their status", async () => {
   docker.helperRun = (opts) =>
     opts.name === "brownie-abc123-probe-storage"
       ? { stdout: "/check/0\n", delayMs: 30 }
-      : { code: 7 };
+      : (lanRun(() => "refused")(opts) ?? { code: 7 });
   const bad = await runner.isolation.check();
   expect(bad.map((r) => r.id)).toEqual(order);
   expect(bad.map((r) => r.status)).toEqual([
@@ -394,6 +469,7 @@ test("on macOS the LAN row is always the Mac warning", async () => {
   expect(probeRun("lan")).toBeUndefined();
   expect(probeRun("storage")).toBeUndefined();
   expect(connection.runs).toEqual([]);
+  expect(connection.reads).toEqual([]);
 });
 
 test("This machine (Host) checks its server address", async () => {

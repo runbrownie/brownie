@@ -51,7 +51,7 @@ import {
   type WorkloadSubnets,
 } from "./docker/networks.ts";
 import { joinRelay, leaveRelay, type RelayInputs } from "./docker/relay.ts";
-import { probeLan, probeServerThroughRelay } from "./docker/server-probe.ts";
+import { defaultGateway, probeLan, probeServerThroughRelay } from "./docker/server-probe.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
   ensureSidecar,
@@ -690,6 +690,16 @@ export class DockerIsolation implements RunnerIsolation {
    * Sysbox, the server address and the LAN. On macOS Docker runs in a VM the Mac's users can't reach: the FUSE, shared
    * root and storage rows describe that VM, so they aren't run, and the LAN row is always the Mac warning (spec §9.4).
    */
+  /** The machine's default-route gateway, from its `/proc/net/route`; undefined with none, or a table it can't read. */
+  private async hostGateway(): Promise<string | undefined> {
+    try {
+      return defaultGateway(await this.d.connection.readFile("/proc/net/route"));
+    } catch (err) {
+      this.d.log?.warn({ err }, "reading the route table for the LAN probe failed");
+      return undefined;
+    }
+  }
+
   async check(): Promise<RunnerCheck[]> {
     const docker = this.docker();
     const { connection } = this.d;
@@ -732,6 +742,7 @@ export class DockerIsolation implements RunnerIsolation {
               prefix,
               image: await image(),
               subnets: this.d.subnets,
+              hostGateway: await this.hostGateway(),
               ensureImage,
               ...log,
             }),

@@ -82,6 +82,11 @@ export interface RunnerConnection {
   spawn(cmd: string[], o: { env: Record<string, string>; cwd: string }): Transport;
   /** A short command, collected (probes, checks, reap). Bounded by a timeout. */
   run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult>;
+  /**
+   * A file of the machine itself, as text (`/proc/net/route`, a container's `/proc/<pid>/uid_map`): this machine
+   * reads it directly, an SSH machine with `/bin/cat` through `run`. Throws when it can't be read.
+   */
+  readFile(path: string): Promise<string>;
   /** The machine's Docker Engine API (dockerode), or undefined when it has none or the user can't reach it. */
   docker(): DockerClient | undefined;
   /** A TCP stream to an address as the machine sees it (browser CDP). */

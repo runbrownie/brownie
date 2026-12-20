@@ -1,4 +1,5 @@
 import { type ExecFileException, execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { spawnTransport, type Transport } from "@brownie/harness";
@@ -71,6 +72,10 @@ export class ThisMachineConnection implements RunnerConnection {
 
   run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult> {
     return thisMachineRun(cmd, o);
+  }
+
+  readFile(path: string): Promise<string> {
+    return readFile(path, "utf8");
   }
 
   docker(): DockerClient | undefined {

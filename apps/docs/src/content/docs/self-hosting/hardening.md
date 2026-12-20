@@ -40,10 +40,12 @@ The rules don't survive a reboot on their own. Save them with your distribution'
 
 ### Checking them
 
-Run the runner's checks again from Settings → Runners. The LAN row starts a probe container on a `brn` network and connects to the bridge's gateway, an address of the host, on port 1:
+Run the runner's checks again from Settings → Runners. The LAN row starts a probe container on a `brn` network and, all at once, connects to the bridge's gateway (an address of the host) on port 1, to the machine's default-route gateway (your router) on ports 53 and 80, and to the cloud metadata address `169.254.169.254` on port 80:
 
-- **Without the rules,** the host refuses the connection, and the row reads "LAN not blocked".
-- **With the rules,** the connection times out, and the row passes.
+- **Without the rules,** at least one of them refuses or accepts the connection, and the row reads "LAN not blocked".
+- **With the rules,** every connection times out, and the row passes.
+
+The probe checks both the host's `INPUT` chain and the traffic it forwards, so a host that drops everything coming in still warns while agents can reach the LAN. A pass is not proof, though: a router that silently drops ports 53 and 80, on a machine with no metadata address, times out like the rules do, so the row can pass without them.
 
 ## The agent network pool
 

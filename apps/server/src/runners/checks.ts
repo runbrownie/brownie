@@ -49,9 +49,10 @@ export async function serverAddressCheck(
 }
 
 /**
- * The LAN row (runners spec §9.4): the probe's connection to the bridge gateway timing out means the operator's
- * rules drop agent traffic to the host and the LAN, and passes. A refused or accepted connection warns "LAN not
- * blocked", and so does a probe that gave no reading: nothing showed the rules are in. On macOS the probe isn't run.
+ * The LAN row (runners spec §9.4): every one of the probe's connections (the bridge gateway, the machine's default-route
+ * gateway, the metadata address) timing out means the operator's rules drop agent traffic to the host and the LAN,
+ * and passes. A refused or accepted connection on any of them warns "LAN not blocked", and so does a probe that gave
+ * no reading: nothing showed the rules are in. On macOS the probe isn't run.
  */
 export async function lanCheck(
   probe: () => Promise<LanProbe>,
