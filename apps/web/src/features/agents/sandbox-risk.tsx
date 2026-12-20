@@ -142,17 +142,17 @@ export function SandboxRiskBlock({
  */
 export function FullAccessBadge({
   inline,
-  named,
+  runner,
 }: {
   inline?: boolean;
-  /** The runner's name is already beside the badge: "⚠ full access". */
-  named?: boolean;
+  /** The runner's label is already beside the badge. "Host" is dropped only when that label says it. */
+  runner?: string;
 } = {}) {
   const icon = (
     <TriangleAlert role="img" aria-label="Warning" className="size-3.5 shrink-0 text-warning" />
   );
   // In a subtitle that already names the harness, the runner reads first: "Codex · Host ⚠ full access".
-  if (named)
+  if (runner !== undefined && /\bHost\b/.test(runner))
     return (
       <span className="inline-flex items-center gap-1 text-[0.8125rem]">
         {icon}

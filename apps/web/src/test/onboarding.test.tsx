@@ -1045,6 +1045,21 @@ const SSH_RISK_START =
   "Claude Code will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary.";
 const SSH_ACK = "I understand this agent can read and change anything on gpu-box that ubuntu can.";
 
+test("on an SSH Host runner whose name doesn't say Host, the runner line reads 'Host · full access'", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
+  );
+  api.on("GET /api/runners", () => json(runnersBody()));
+  renderApp(STEP_TWO, pending);
+  await ready();
+  await screen.findByRole("checkbox", { name: SSH_ACK });
+  expect(
+    screen.getByText(
+      (_, el) => el?.tagName === "P" && /^Runner · gpu-box/.test(el.textContent ?? ""),
+    ),
+  ).toHaveTextContent("Runner · gpu-box Host · full access");
+});
+
 test("on an SSH Host runner with This machine (Docker) available, the risk names it as a sandboxed runner", async () => {
   api.on("GET /api/onboarding?", () =>
     json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
