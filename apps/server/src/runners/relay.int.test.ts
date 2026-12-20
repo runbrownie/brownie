@@ -8,7 +8,11 @@ import { type DriveSocket, startDriveSocket } from "../drive/socket-pipe.ts";
 import { startAgentListener } from "../mcp/listener.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { dockerodeClient } from "../runtime/docker/client.ts";
+import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { sid6 as sid6Of } from "../settings/team-settings.ts";
+import { ThisMachineConnection } from "./connection/this-machine.ts";
+import { ContainerManager } from "./isolation/docker/agent-container.ts";
+import { AGENT_USER, ROOT_EXEC_ENV, workloadNames } from "./isolation/docker/container-spec.ts";
 import { ensureWorkloadNetwork, removeWorkloadNetwork } from "./isolation/docker/networks.ts";
 import {
   driveNetworkName,
@@ -17,6 +21,7 @@ import {
   type RelayInputs,
   relayName,
 } from "./isolation/docker/relay.ts";
+import { DockerIsolation } from "./isolation/docker.ts";
 import { memoryWorkloadSubnets } from "./testing/memory-subnets.ts";
 
 /**
@@ -25,12 +30,14 @@ import { memoryWorkloadSubnets } from "./testing/memory-subnets.ts";
  * `BROWNIE_DOCKER_TESTS=1`. The relay image is `BROWNIE_TEST_RELAY_IMAGE` (default `brownie-relay:test`, built from
  * `images/relay`); it also stands in for the agents and the sidecar, since it has socat and a shell. The /28s come from
  * `BROWNIE_AGENT_SUBNETS` (default `10.213.0.0/16`). Everything it creates is named `<BROWNIE_CONTAINER_PREFIX>-<sid6>-…`
- * (default prefix `bwn-int`) under a fresh server id, and removed by name afterwards.
+ * (default prefix `bwn-int`) under a fresh server id, and removed by name afterwards. One agent workload runs from
+ * `BROWNIE_TEST_BASE_IMAGE` (default `brownie-base:test`) through `DockerIsolation`, stopped and started again.
  */
 const enabled = process.env.BROWNIE_DOCKER_TESTS === "1";
 const RELAY_IMAGE = process.env.BROWNIE_TEST_RELAY_IMAGE ?? "brownie-relay:test";
 const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
 const POOL = process.env.BROWNIE_AGENT_SUBNETS ?? "10.213.0.0/16";
+const BASE_IMAGE = process.env.BROWNIE_TEST_BASE_IMAGE ?? "brownie-base:test";
 
 const log = {
   fatal() {},
@@ -59,6 +66,11 @@ const box = {
 };
 const docker = dockerodeClient();
 const subnets = memoryWorkloadSubnets(POOL);
+/** The workload `DockerIsolation` runs (its own ledger, so the stand-ins' /28s don't count). */
+const agentC = { ownerId: randomUUID(), ownerRef: "c" };
+const agentSubnets = memoryWorkloadSubnets(POOL);
+const names = workloadNames({ sid6, ref: agentC.ownerRef, prefix: PREFIX });
+let isolation: DockerIsolation | undefined;
 
 let dir: string;
 let drive: Server;
@@ -174,6 +186,11 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
   }, 180_000);
 
   afterAll(async () => {
+    // The agent workload first (its container, volumes and network), then the stand-ins and the relay by name.
+    await isolation?.remove(agentC, { force: true }).catch(() => undefined);
+    const c = await docker.findContainer(names.container).catch(() => undefined);
+    if (c) await docker.remove(c.id, { force: true }).catch(() => undefined);
+    await docker.networkRemove(names.network).catch(() => undefined);
     for (const name of [box.a, box.b, box.sidecar, box.router, relayName(sid6, PREFIX)]) {
       const c = await docker.findContainer(name).catch(() => undefined);
       if (c) await docker.remove(c.id, { force: true }).catch(() => undefined);
@@ -262,4 +279,80 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
     );
     expect(left.stdout).toBe("");
   }, 60_000);
+
+  test("a stopped workload gives its network and /28 back, and its next start makes them again", async () => {
+    const hosts = new WorkspaceHosts();
+    isolation = new DockerIsolation({
+      connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
+      containers: new ContainerManager({
+        docker,
+        log,
+        imageLabels: () => ({
+          claude: "io.brownie.claude.version",
+          codex: "io.brownie.codex.version",
+        }),
+        serverId: async () => serverId,
+        prefix: PREFIX,
+      }),
+      hosts,
+      refOf: async (id) => (id === agentC.ownerId ? agentC.ownerRef : undefined),
+      subnets: agentSubnets,
+      transport: { commOf: () => "claude", binOf: () => "claude" },
+      relay: {
+        image: RELAY_IMAGE,
+        driveSocket: inputs.driveSocket,
+        drivePort: inputs.drivePort,
+        agentSocket: inputs.agentSocket,
+        agentPort: () => inputs.agentPort,
+        serverUid: inputs.serverUid,
+        serverGid: inputs.serverGid,
+      },
+      platform: "linux",
+    });
+    const spec = {
+      ...agentC,
+      agentId: agentC.ownerId,
+      image: BASE_IMAGE,
+      dockerInside: "off" as const,
+      env: {},
+      driveToken: "",
+    };
+    const reachesBrownie = async (id: string) => {
+      const r = await docker.execRun(id, {
+        cmd: ["/usr/bin/curl", "-sf", "-m", "5", "http://brownie:7000/api/status"],
+        user: AGENT_USER,
+        env: ROOT_EXEC_ENV,
+      });
+      return r.code === 0 && JSON.parse(r.stdout).serverId === serverId;
+    };
+    const relayId = async () => (await docker.findContainer(relayName(sid6, PREFIX)))?.id as string;
+
+    hosts.acquire(agentC.ownerId, agentC.ownerId);
+    const first = await isolation.ensure(spec, new AbortController().signal);
+    const id = first.containerId as string;
+    const cidr = agentSubnets.held.get(agentC.ownerId);
+    expect((await docker.networkInfo(names.network))?.subnet).toBe(cidr);
+    expect(await reachesBrownie(id)).toBe(true);
+
+    // The last process out (a hibernate): the container stops, and its network and /28 go.
+    expect(await isolation.stop(agentC, agentC.ownerId)).toEqual({ container: "stopped" });
+    expect((await docker.findContainer(names.container))?.running).toBe(false);
+    expect(await docker.networkInfo(names.network)).toBeUndefined();
+    expect(agentSubnets.held.has(agentC.ownerId)).toBe(false);
+    expect(Object.keys(await docker.containerNetworks(id))).toEqual([]);
+    expect(Object.keys(await docker.containerNetworks(await relayId()))).not.toContain(
+      names.network,
+    );
+
+    // The wake: the same container (nothing re-created) on its network again, reaching Brownie through the relay.
+    hosts.acquire(agentC.ownerId, agentC.ownerId);
+    const again = await isolation.ensure(spec, new AbortController().signal);
+    expect(again.containerId).toBe(id);
+    expect(again.container).toMatchObject({ action: "started" });
+    expect((await docker.networkInfo(names.network))?.subnet).toBe(
+      agentSubnets.held.get(agentC.ownerId),
+    );
+    expect(Object.keys(await docker.containerNetworks(id))).toEqual([names.network]);
+    expect(await reachesBrownie(id)).toBe(true);
+  }, 180_000);
 });

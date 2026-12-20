@@ -38,6 +38,8 @@ export interface FakeContainer {
   ports?: Record<string, number>;
   /** The networks it is on (its `NetworkMode`, its endpoints, and every `networkConnect`), each with its address. */
   networks?: Record<string, string>;
+  /** Networks it is still on that were removed under it: as the daemon, it can't start until it leaves them. */
+  goneNetworks?: Set<string>;
 }
 
 /**
@@ -234,6 +236,8 @@ export class FakeDockerClient implements DockerClient {
   async start(id: string) {
     this.rec("start", id);
     const c = this.byId(id);
+    const gone = [...(c.goneNetworks ?? [])][0];
+    if (gone) throw Object.assign(new Error(`network ${gone} not found`), { statusCode: 404 });
     if (!c.running) this.tokens.delete(id); // a new start: its tmpfs is empty
     c.running = true;
     // A new random host port per start, for every port the create options publish.
@@ -483,6 +487,7 @@ export class FakeDockerClient implements DockerClient {
     this.rec("networkDisconnect", containerId, network);
     const c = [...this.containers.values()].find((x) => x.id === containerId);
     if (c?.networks) delete c.networks[network];
+    c?.goneNetworks?.delete(network);
   }
   async containerNetworks(id: string) {
     this.rec("containerNetworks", id);
@@ -600,7 +605,13 @@ export class FakeDockerClient implements DockerClient {
       )
     )
       throw Object.assign(new Error(`network ${name} has active endpoints`), { statusCode: 403 });
-    this.networks.delete(name);
+    // A stopped container keeps its endpoint config for the removed network (a network made again is another one).
+    if (this.networks.delete(name))
+      for (const c of this.containers.values())
+        if (name in (c.networks ?? {})) {
+          c.goneNetworks ??= new Set();
+          c.goneNetworks.add(name);
+        }
   }
   async info() {
     this.rec("info");

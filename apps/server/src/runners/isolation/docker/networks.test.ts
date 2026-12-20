@@ -57,7 +57,7 @@ const held = async () =>
       .where(eq(schema.workloadSubnets.runnerId, runnerId))
   ).sort((a, b) => a.ownerId.localeCompare(b.ownerId));
 
-function isolation(pool = POOL) {
+function isolation(pool = POOL, hosts = new WorkspaceHosts()) {
   return new DockerIsolation({
     connection: new FakeConnection({ docker }),
     containers: new ContainerManager({
@@ -66,7 +66,7 @@ function isolation(pool = POOL) {
       serverId: testServerId,
       imageLabels: testImageLabels,
     }),
-    hosts: new WorkspaceHosts(),
+    hosts,
     refOf: async (id) => id.replace("owner-", "ref"),
     subnets: dbWorkloadSubnets({ db: t.db, runnerId: async () => runnerId, pool }),
     transport: { commOf: () => "claude", binOf: () => "claude" },
@@ -158,6 +158,123 @@ test("removing a workload frees its subnet", async () => {
   // The next agent takes it.
   await iso.ensure(spec(2), new AbortController().signal);
   expect(await held()).toEqual([{ ownerId: "owner-2", cidr: "10.213.0.0/28" }]);
+});
+
+const owner = (i: number) => ({ ownerId: `owner-${i}`, ownerRef: `ref${i}` });
+
+test("stopping a workload frees its network and subnet, and its next start makes them again", async () => {
+  const hosts = new WorkspaceHosts();
+  const iso = isolation(POOL, hosts);
+  hosts.acquire("owner-1", "owner-1");
+  await iso.ensure(spec(1), new AbortController().signal);
+  const id = containerOf("ref1")?.id;
+  expect(await held()).toEqual([{ ownerId: "owner-1", cidr: "10.213.0.0/28" }]);
+
+  // The agent's only process leaves (a hibernate): the container stops, leaves its network, and the network and its
+  // /28 go back to the pool.
+  expect(await iso.stop(owner(1), "owner-1")).toEqual({ container: "stopped" });
+  expect(containerOf("ref1")).toMatchObject({ id, running: false, networks: {} });
+  expect(docker.networks.has(networkOf("ref1"))).toBe(false);
+  expect(await held()).toEqual([]);
+  // The next agent takes the /28.
+  hosts.acquire("owner-2", "owner-2");
+  await iso.ensure(spec(2), new AbortController().signal);
+  expect(await held()).toEqual([{ ownerId: "owner-2", cidr: "10.213.0.0/28" }]);
+
+  // The wake: a /28 again, the network under the same name, and the same container (its spec hash didn't change)
+  // connected to it before its start.
+  hosts.acquire("owner-1", "owner-1");
+  docker.calls = [];
+  await iso.ensure(spec(1), new AbortController().signal);
+  expect(docker.ops()).not.toContain("create");
+  expect(docker.ops()).not.toContain("remove");
+  expect(containerOf("ref1")).toMatchObject({ id, running: true });
+  expect(Object.keys(containerOf("ref1")?.networks ?? {})).toEqual([networkOf("ref1")]);
+  expect(docker.networks.get(networkOf("ref1"))?.subnet).toBe("10.213.0.16/28");
+  expect(await held()).toEqual([
+    { ownerId: "owner-1", cidr: "10.213.0.16/28" },
+    { ownerId: "owner-2", cidr: "10.213.0.0/28" },
+  ]);
+  const ops = docker.ops();
+  expect(ops.indexOf("networkCreate")).toBeLessThan(ops.indexOf("networkConnect"));
+  expect(ops.indexOf("networkConnect")).toBeLessThan(ops.indexOf("start"));
+});
+
+test("with two processes on one container, the first exit keeps the subnet and the last exit frees it", async () => {
+  const hosts = new WorkspaceHosts();
+  const iso = isolation(POOL, hosts);
+  hosts.acquire("owner-1", "owner-1");
+  await iso.ensure(spec(1), new AbortController().signal);
+  hosts.acquire("owner-1", "session-b");
+  await iso.ensure({ ...spec(1), agentId: "session-b" }, new AbortController().signal);
+
+  expect(await iso.stop(owner(1), "owner-1")).toBeUndefined();
+  expect(containerOf("ref1")?.running).toBe(true);
+  expect(docker.networks.has(networkOf("ref1"))).toBe(true);
+  expect(await held()).toEqual([{ ownerId: "owner-1", cidr: "10.213.0.0/28" }]);
+
+  expect(await iso.stop(owner(1), "session-b")).toEqual({ container: "stopped" });
+  expect(containerOf("ref1")?.running).toBe(false);
+  expect(docker.networks.has(networkOf("ref1"))).toBe(false);
+  expect(await held()).toEqual([]);
+});
+
+test("a full pool is freed by one stop, so the next start succeeds", async () => {
+  const hosts = new WorkspaceHosts();
+  const iso = isolation("10.213.0.0/28", hosts);
+  hosts.acquire("owner-1", "owner-1");
+  await iso.ensure(spec(1), new AbortController().signal);
+  hosts.acquire("owner-2", "owner-2");
+  const err = await iso.ensure(spec(2), new AbortController().signal).catch((e: unknown) => e);
+  expect((err as AgentStartError).message).toBe(AGENT_SUBNETS_FULL);
+
+  // Owner 1 hibernates: its /28 is the one owner 2 starts on.
+  await iso.stop(owner(1), "owner-1");
+  await iso.ensure(spec(2), new AbortController().signal);
+  expect(containerOf("ref2")?.running).toBe(true);
+  expect(docker.networks.get(networkOf("ref2"))?.subnet).toBe("10.213.0.0/28");
+  expect(await held()).toEqual([{ ownerId: "owner-2", cidr: "10.213.0.0/28" }]);
+  // Owner 1's wake now finds the pool full, with the plain message.
+  hosts.acquire("owner-1", "owner-1");
+  const full = await iso.ensure(spec(1), new AbortController().signal).catch((e: unknown) => e);
+  expect((full as AgentStartError).message).toBe(AGENT_SUBNETS_FULL);
+  expect(containerOf("ref1")?.running).toBe(false);
+});
+
+test("a start racing a stop never leaves a running container without its network, nor two rows", async () => {
+  // Each order of the stop's release, the start's acquire and their container operations, by the same process (a wake
+  // right after a hibernate) and by a sibling joining as the last one leaves.
+  for (const sibling of [false, true])
+    for (const delay of [0, 1, 2, 5]) {
+      docker = new FakeDockerClient();
+      docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
+      await t.db
+        .delete(schema.workloadSubnets)
+        .where(eq(schema.workloadSubnets.runnerId, runnerId));
+      const hosts = new WorkspaceHosts();
+      const iso = isolation(POOL, hosts);
+      hosts.acquire("owner-1", "owner-1");
+      await iso.ensure(spec(1), new AbortController().signal);
+
+      const starter = sibling ? "session-b" : "owner-1";
+      const stopping = iso.stop(owner(1), "owner-1");
+      const starting = (async () => {
+        for (let i = 0; i < delay; i++) await new Promise((r) => setImmediate(r));
+        hosts.acquire("owner-1", starter);
+        await iso.ensure({ ...spec(1), agentId: starter }, new AbortController().signal);
+      })();
+      await Promise.all([stopping, starting]);
+
+      const c = containerOf("ref1");
+      const rows = await held();
+      const where = `sibling=${sibling} delay=${delay}`;
+      // The start ran last or kept the container: it runs, on its network, on its one /28.
+      expect(c?.running, where).toBe(true);
+      expect(Object.keys(c?.networks ?? {}), where).toEqual([networkOf("ref1")]);
+      expect(c?.goneNetworks?.size ?? 0, where).toBe(0);
+      expect(rows, where).toHaveLength(1);
+      expect(docker.networks.get(networkOf("ref1"))?.subnet, where).toBe(rows[0]?.cidr);
+    }
 });
 
 test("an exhausted pool fails the start with a plain message", async () => {

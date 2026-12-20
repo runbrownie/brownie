@@ -273,7 +273,12 @@ export class ContainerManager {
       this.log.info({ container: id, ref: i.ref, imageId }, `container ${action}`);
     }
 
-    if (!running) await this.docker.start(id);
+    if (!running) {
+      // A stop took the container off its network and removed it (runners spec §9.4); the caller made it again.
+      if (existing && !(i.names.network in (await this.docker.containerNetworks(id))))
+        await this.docker.networkConnect(id, i.names.network);
+      await this.docker.start(id);
+    }
     await this.waitReady(id, name, { check: ANSWER_CHECK, timeoutMs: READY_TIMEOUT_MS });
 
     const harnessVersions: Partial<Record<HarnessId, string>> = {};
@@ -390,6 +395,15 @@ export class ContainerManager {
       STOP_BOUND_MS,
       `Removing container ${id} didn't finish within ${STOP_BOUND_MS / 1000} s.`,
     );
+  }
+
+  /**
+   * Takes the agent's stopped container off a network (`id`: a listed one's, else found by name): its network is about
+   * to be removed, and `ensure` connects it again before its next start. No container, or one not on it, is fine.
+   */
+  async leaveNetwork(agentId: string, ref: string, network: string, id?: string): Promise<void> {
+    const target = id ?? (await this.ours(agentId, ref))?.id;
+    if (target) await this.docker.networkDisconnect(target, network);
   }
 
   async isRunning(agentId: string, ref: string): Promise<boolean> {

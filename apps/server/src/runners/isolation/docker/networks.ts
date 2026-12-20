@@ -71,7 +71,7 @@ export async function allocateSubnet(
   }
 }
 
-/** The owner's /28 on this runner is free again (its workload and network were removed). */
+/** The owner's /28 on this runner is free again (its workload stopped or was removed, and its network with it). */
 export async function freeSubnet(db: Db, runnerId: string, ownerId: string): Promise<void> {
   const t = schema.workloadSubnets;
   await db.delete(t).where(and(eq(t.runnerId, runnerId), eq(t.ownerId, ownerId)));

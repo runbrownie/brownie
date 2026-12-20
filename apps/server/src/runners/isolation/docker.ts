@@ -419,7 +419,16 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
-    // Docker refuses to remove a network the relay is still on.
+    await this.removeNetwork(owner, names);
+    await removeVolumes(docker, names);
+  }
+
+  /**
+   * The workload's network is removed and its /28 freed (spec §9.4), once nothing of it runs: the relay leaves it first
+   * (Docker refuses to remove a network the relay is still on), each step bounded.
+   */
+  private async removeNetwork(owner: WorkloadRef, names: WorkloadNames): Promise<void> {
+    const docker = this.docker();
     const relayOf = await this.d.containers.identity();
     await withTimeout(
       leaveRelay(docker, { ...relayOf, network: names.network }),
@@ -434,7 +443,45 @@ export class DockerIsolation implements RunnerIsolation {
       REMOVE_BOUND_MS,
       `Removing the network ${names.network} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
     );
-    await removeVolumes(docker, names);
+  }
+
+  /**
+   * A stopped workload gives its network and /28 back (spec §9.4), so a full pool has room again: its container leaves
+   * the network (the next `ensure` makes the network again, same name, and connects it before the start), then the
+   * network goes as at a removal. A failure is logged, never thrown: the container is stopped all the same, the owner
+   * keeps its /28 until the next stop or reconcile frees it, and its next start uses it.
+   */
+  private async freeNetwork(owner: WorkloadRef): Promise<void> {
+    try {
+      const names = await this.d.containers.names(owner.ownerRef);
+      await withTimeout(
+        this.d.containers.leaveNetwork(
+          owner.ownerId,
+          owner.ownerRef,
+          names.network,
+          owner.listedId,
+        ),
+        REMOVE_BOUND_MS,
+        `The container didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
+      );
+      await this.removeNetwork(owner, names);
+    } catch (err) {
+      this.d.log?.warn({ err, ref: owner.ownerRef }, "freeing a stopped workload's network failed");
+    }
+  }
+
+  /**
+   * Reconcile's part for a workload it lists as not running (spec §9.4): one stopped by something else than Brownie
+   * (out of memory, a daemon restart, a reboot) gives its network and /28 back. In the owner's chain, and only when no
+   * process of the workspace is live and its container still isn't running when it runs: a start in between keeps both.
+   */
+  async freeStopped(owner: WorkloadRef): Promise<void> {
+    const { hosts, containers } = this.d;
+    await hosts.containerOp(owner.ownerId, async () => {
+      if (hosts.live(owner.ownerId).size > 0) return;
+      if (await containers.isRunning(owner.ownerId, owner.ownerRef)) return;
+      await this.freeNetwork(owner);
+    });
   }
 
   /**
@@ -459,7 +506,8 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * Spec §9.2 step 1, §9.6, §11.3: with `agentId`, that process leaves its workspace's count, and the last one out stops
    * the owner's container (bounded `stop({t: 5})`), which kills everything in it, background shells included, then its
-   * sidecar (30 s grace). Volumes are kept. While another process of the workspace runs, nothing is stopped
+   * sidecar (30 s grace), then frees its network and /28 (spec §9.4; the next `ensure` allocates them again under the
+   * same network name). Volumes are kept. A hibernate, an archive, a move and a reconcile's stop all stop here. While another process of the workspace runs, nothing is stopped
    * (undefined); the stop runs in the owner's chain and is skipped if a sibling acquired between the release and the
    * stop (Q72). Without `agentId` (a reconcile's stop, no process leaving) the workload is stopped in the owner's chain
    * only if no process of the workspace is live when it runs. A listed one (`listedId`) is stopped by its id. A Docker
@@ -478,6 +526,8 @@ export class DockerIsolation implements RunnerIsolation {
       } else stopped = await containers.stopIfRunning(owner.ownerId, owner.ownerRef);
       // A leftover sidecar that ran with no agent container counts as the workload stopped.
       const sidecarStopped = await this.stopSidecar(owner);
+      // Nothing of the workload runs now: its network and /28 go back to the pool (spec §9.4).
+      await this.freeNetwork(owner);
       return stopped || sidecarStopped;
     };
     let stopped: boolean | undefined;

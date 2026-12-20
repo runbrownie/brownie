@@ -20,6 +20,7 @@ import type { AgentRecord } from "../principals/principal-store.ts";
 import { principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
+import { memoryWorkloadSubnets } from "../runners/testing/memory-subnets.ts";
 import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { HARNESS_WRAPPER, harnessPidFile } from "../runtime/docker/exec-transport.ts";
 import {
@@ -121,6 +122,8 @@ interface World {
   fakeLog: () => { kind: string; code?: number }[];
   ref: string;
   home: string;
+  /** The Docker runner's /28s, by owner. */
+  subnets: ReturnType<typeof memoryWorkloadSubnets>;
 }
 let world: World | undefined;
 const extra: ChildProcess[] = [];
@@ -222,7 +225,9 @@ async function setup(
   // One handle for the starts, the runtimes and the transport, as in buildApp.
   const hosts = new WorkspaceHosts();
   const driver = createClaudeDriver();
+  const subnets = memoryWorkloadSubnets();
   const runners = thisMachineRealRunners({
+    subnets,
     docker,
     containers,
     hosts,
@@ -284,6 +289,7 @@ async function setup(
     fakeLog: () => fake.log(),
     ref,
     home,
+    subnets,
   };
   return world;
 }
@@ -1095,3 +1101,52 @@ test("an unverified start stopped while a sibling runs: stop_failed, its count h
   // The stop waits out the real TERMINATE_BOUND_MS (5 s) on the unverified group, among real processes that fake timers
   // would stall: a longer bound for this test alone.
 }, 20_000);
+
+/** The agent's workload network, by the name its container runs on. */
+const networkOf = (w: World) => container(w)?.opts.HostConfig?.NetworkMode ?? "";
+
+test("hibernating an agent's only process stops the container and frees its /28; its wake allocates one again", async () => {
+  const w = await setup();
+  await idleAgent(w);
+  const cid = container(w)?.id;
+  const network = networkOf(w);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+  expect(w.docker.networks.get(network)?.subnet).toBe("10.213.0.0/28");
+
+  expect(await w.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(w.rt.live().status).toBe("hibernated"));
+  await w.rt.settled();
+  expect(container(w)).toMatchObject({ id: cid, running: false, networks: {} });
+  expect(w.docker.networks.has(network)).toBe(false);
+  expect(w.subnets.held.has(w.agent.id)).toBe(false);
+
+  // The wake: a /28 again, the same container connected to the network made again under the same name.
+  await idleAgent(w);
+  expect(container(w)).toMatchObject({ id: cid, running: true });
+  expect(Object.keys(container(w)?.networks ?? {})).toEqual([network]);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+  expect(w.docker.networks.get(network)?.subnet).toBe("10.213.0.0/28");
+});
+
+test("with two processes on one container, the first hibernate keeps the /28 and the last frees it", async () => {
+  const w = await setup();
+  await idleAgent(w);
+  const b = await secondProcess(w);
+  await sendAs(store, b.rt, { fromUserId: "u1", fromHandle: "or", body: "hi", urgent: false });
+  await until(() => expect(b.rt.live().status).toBe("idle"));
+  const network = networkOf(w);
+
+  expect(await b.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(b.rt.live().status).toBe("hibernated"));
+  await b.rt.settled();
+  expect(container(w)?.running).toBe(true);
+  expect(w.docker.networks.has(network)).toBe(true);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+
+  expect(await w.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(w.rt.live().status).toBe("hibernated"));
+  await w.rt.settled();
+  expect(container(w)?.running).toBe(false);
+  expect(w.docker.networks.has(network)).toBe(false);
+  expect(w.subnets.held.has(w.agent.id)).toBe(false);
+});

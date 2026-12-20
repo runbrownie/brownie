@@ -30,6 +30,8 @@ export type RunnerReconcile = {
  *   workload outlived the move), is force-removed, running or stopped. A moved agent's old workload must never keep
  *   running beside the new one, and a workload of the agent's current runner is never removed here.
  * - Any other running workload is stopped (a process lost its client and may still be draining background work).
+ * - A workload that isn't running gives back what it holds only while it runs (`freeStopped`: Docker's network and
+ *   /28), unless its agent has a live process.
  * - A running workload whose agent has a live process (`live`, a runner that came back) is left running.
  * - A runner that throws on `list()` is skipped: with no listing, nothing is stopped or removed.
  *
@@ -93,7 +95,18 @@ export async function reconcileRunner(d: {
         }
         return;
       }
-      if (!w.running || d.live?.(a.id)) return;
+      if (d.live?.(a.id)) return;
+      if (!w.running) {
+        // Stopped by something else than Brownie (a crash, a reboot): its network and /28 go back to the pool.
+        await runner.isolation.freeStopped?.(w).catch((err: unknown) => {
+          // Kept until the next reconcile or stop; its next start uses it.
+          log.warn(
+            { err, agent: a.id, runner: runner.name },
+            "freeing a stopped workload's network failed",
+          );
+        });
+        return;
+      }
       try {
         // A stop that did nothing (a Host workload has no container) isn't counted: only a workload really stopped is.
         if ((await runner.isolation.stop(w))?.container === "stopped") {

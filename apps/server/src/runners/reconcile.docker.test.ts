@@ -9,6 +9,7 @@ import type { ContainerCreateOptions } from "../runtime/docker/client.ts";
 import {
   FakeDockerClient,
   TEST_SERVER_ID,
+  testAgentLabels,
   testImageLabels,
   testServerId,
 } from "../runtime/docker/testing/fake-docker.ts";
@@ -21,7 +22,7 @@ import {
   LABEL_WORKLOAD_OF,
   workloadNames,
 } from "./isolation/docker/container-spec.ts";
-import { dbWorkloadSubnets } from "./isolation/docker/networks.ts";
+import { dbWorkloadSubnets, ensureWorkloadNetwork } from "./isolation/docker/networks.ts";
 import { DockerIsolation } from "./isolation/docker.ts";
 import { reconcileRunner } from "./reconcile.ts";
 import { upsertThisMachineRunners } from "./runners-service.ts";
@@ -50,6 +51,12 @@ const OTHER_SERVER = "def45600-0000-4000-8000-000000000002";
 
 let docker: FakeDockerClient;
 let runner: Runner;
+const subnets = () =>
+  dbWorkloadSubnets({
+    db: t.db,
+    runnerId: async () => runnerIds["this-machine-docker"] as string,
+    pool: "10.213.0.0/16",
+  });
 beforeEach(() => {
   docker = new FakeDockerClient();
   docker.images.set(MOUNT_IMAGE, { id: "sha256:mm", labels: {} });
@@ -69,11 +76,7 @@ beforeEach(() => {
       containers,
       hosts: new WorkspaceHosts(),
       refOf: async (id) => (await principalById(t.db, id))?.ref,
-      subnets: dbWorkloadSubnets({
-        db: t.db,
-        runnerId: async () => runnerIds["this-machine-docker"] as string,
-        pool: "10.213.0.0/16",
-      }),
+      subnets: subnets(),
       transport: { commOf: () => "claude", binOf: () => "claude" },
       log,
       drive: {
@@ -241,4 +244,60 @@ test("a leftover running sidecar of a removed owner is stopped and removed", asy
   const stops = docker.calls.filter((c) => c.op === "stop").map((c) => c.args[0]);
   expect(stops.sort()).toEqual([`sidecar-${gone}`, `sidecar-${live}`].sort());
   expect((await runner.isolation.list()).find((w) => w.ownerId === live)?.running).toBe(false);
+});
+
+/** An agent container on its own network and /28, as a start leaves it; `running` false: stopped under us (a crash). */
+async function onItsNetwork(id: string, running: boolean) {
+  const names = namesOf(id);
+  await ensureWorkloadNetwork(docker, subnets(), {
+    ownerId: id,
+    sid6: "abc123",
+    ref: testRef(id),
+    name: names.network,
+    labels: {},
+  });
+  const c = await docker.create({
+    name: names.container,
+    Labels: testAgentLabels(id),
+    HostConfig: { NetworkMode: names.network },
+  });
+  if (running) await docker.start(c);
+  return names;
+}
+
+const heldBy = async (id: string) =>
+  (await t.db.select().from(schema.workloadSubnets)).filter((r) => r.ownerId === id);
+
+test("a workload stopped under us (a crash, a reboot) gives its network and /28 back; a live one keeps them", async () => {
+  const crashed = await agent();
+  const live = await agent();
+  const a = await onItsNetwork(crashed, false);
+  const b = await onItsNetwork(live, false);
+  expect(await heldBy(crashed)).toHaveLength(1);
+
+  const r = await reconcileRunner({
+    runner,
+    db: t.db,
+    serverId: TEST_SERVER_ID,
+    log,
+    live: (id) => id === live,
+  });
+  expect(r).toMatchObject({ listed: true, stopped: 0, removed: 0 });
+  expect(await heldBy(crashed)).toEqual([]);
+  expect(docker.networks.has(a.network)).toBe(false);
+  // The container is kept, off the removed network: its next start connects it to the network made again.
+  expect(docker.containers.get(a.container)).toMatchObject({ running: false, networks: {} });
+  expect(await heldBy(live)).toHaveLength(1);
+  expect(docker.networks.has(b.network)).toBe(true);
+  for (const id of [crashed, live])
+    await t.db.delete(schema.workloadSubnets).where(eq(schema.workloadSubnets.ownerId, id));
+});
+
+test("a running leftover the reconcile stops gives its network and /28 back too", async () => {
+  const id = await agent();
+  const names = await onItsNetwork(id, true);
+  expect(await run()).toMatchObject({ stopped: 1, stoppedOwners: [id] });
+  expect(docker.containers.get(names.container)?.running).toBe(false);
+  expect(docker.networks.has(names.network)).toBe(false);
+  expect(await heldBy(id)).toEqual([]);
 });

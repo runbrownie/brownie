@@ -127,6 +127,12 @@ export interface RunnerIsolation {
    */
   forget?(owner: WorkloadRef): void;
   /**
+   * A workload the reconcile lists as not running, stopped by something else than Brownie (a crash, a daemon restart, a
+   * reboot), gives back what it holds only while it runs (Docker: its network and /28, spec §9.4). Absent where it holds
+   * nothing such.
+   */
+  freeStopped?(owner: WorkloadRef): Promise<void>;
+  /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
    * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't
    * Brownie's to track (a test's fake driver).

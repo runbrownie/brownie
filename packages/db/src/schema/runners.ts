@@ -52,7 +52,7 @@ export const runners = pgTable(
 
 /**
  * Each Docker workload's own network's subnet on a runner (runners spec §9.4): a /28 from `BROWNIE_AGENT_SUBNETS`, one
- * per owner, never two owners' alike. Freed when the workload is removed.
+ * per owner, never two owners' alike. Freed when the workload stops (allocated again at its next start) or is removed.
  */
 export const workloadSubnets = pgTable(
   "workload_subnets",

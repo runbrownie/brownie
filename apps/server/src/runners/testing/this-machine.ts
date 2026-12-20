@@ -5,6 +5,7 @@ import type { ContainerManager } from "../../runners/isolation/docker/agent-cont
 import type { DockerClient } from "../../runtime/docker/client.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { ThisMachineConnection } from "../connection/this-machine.ts";
+import type { WorkloadSubnets } from "../isolation/docker/networks.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
 import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
@@ -68,6 +69,8 @@ export function thisMachineRealRunners(o: {
   /** The harness binary inside the image. */
   dockerBin: string;
   ownerOf?: (agentId: string) => { id: string; ref: string } | undefined;
+  /** The Docker runner's /28 ledger; an in-memory one of its own by default. */
+  subnets?: WorkloadSubnets;
 }): RunnerRegistry {
   const connection = new ThisMachineConnection({ docker: o.docker, agentPort: () => 0 });
   const mm = fakeMindmount(path.join(o.home, ".fake-mindmount"));
@@ -82,7 +85,7 @@ export function thisMachineRealRunners(o: {
           containers: o.containers,
           hosts: o.hosts,
           refOf: o.refOf,
-          subnets: memoryWorkloadSubnets(),
+          subnets: o.subnets ?? memoryWorkloadSubnets(),
           transport: {
             commOf: () => "claude",
             binOf: () => o.dockerBin,
