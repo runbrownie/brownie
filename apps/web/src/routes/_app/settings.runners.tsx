@@ -1,6 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Outlet } from "@tanstack/react-router";
 import { runnersQueryOptions } from "@/features/runners/api";
-import { RunnersSection } from "@/features/runners/runners-section";
 
 export const Route = createFileRoute("/_app/settings/runners")({
   loader: async ({ context, preload }) => {
@@ -9,5 +8,5 @@ export const Route = createFileRoute("/_app/settings/runners")({
       preload ? qc.ensureQueryData(runnersQueryOptions) : qc.fetchQuery(runnersQueryOptions),
     ]);
   },
-  component: RunnersSection,
+  component: Outlet,
 });

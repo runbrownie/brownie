@@ -1,32 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 import { ErrorLine } from "@/components/error-line";
 import { runnersQueryOptions } from "@/features/runners/api";
-import { SettingsList, SettingsSection, smallClass } from "@/features/settings/shared";
+import { SettingsSection } from "@/features/settings/shared";
+import { DefaultRunnerField } from "./default-runner-field";
+import { RUNNER_COPY } from "./messages";
+import { RunnerList } from "./runner-list";
 
-/** Settings → Runners until the full page lands: every runner `GET /api/runners` lists, and why one isn't ready. */
+/** Settings → Runners (design B2): the default runner, then every runner `GET /api/runners` lists. */
 export function RunnersSection() {
   const query = useQuery({ ...runnersQueryOptions, refetchOnMount: false }); // the settings loader just fetched it
   const data = query.data;
   return (
-    <SettingsSection id="runners" title="Runners">
+    <SettingsSection id="runners" title={RUNNER_COPY.listLabel}>
       {!data && query.isError && (
-        <ErrorLine text="Couldn't load runners." onRetry={() => void query.refetch()} />
+        <ErrorLine text={RUNNER_COPY.listFailed} onRetry={() => void query.refetch()} />
       )}
       {data && (
-        <SettingsList>
-          {data.runners.map((r) => (
-            <li
-              key={r.name}
-              data-name={r.name}
-              className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 py-1.5"
-            >
-              <span className="flex min-h-9 items-center text-sm">{r.label}</span>
-              {r.reason && (
-                <span className={`${smallClass} text-muted-foreground`}>{r.reason}</span>
-              )}
-            </li>
-          ))}
-        </SettingsList>
+        <div className="grid max-w-xl gap-6">
+          <DefaultRunnerField runners={data.runners} value={data.defaultRunner} />
+          <RunnerList runners={data.runners} />
+        </div>
       )}
     </SettingsSection>
   );

@@ -6,6 +6,7 @@ import type {
   EventsPage,
   HarnessCapabilities,
   RunnerList,
+  RunnerListItem,
   RunnerView,
   SessionEvent,
 } from "@brownie/shared";
@@ -40,14 +41,21 @@ export const dockerRunner: RunnerView = {
     home: "owned",
   },
 };
+/** A row of `GET /api/runners` for a runner view: this machine's by default, with no warnings or agents. */
+export const runnerRow = (r: RunnerView, o: Partial<RunnerListItem> = {}): RunnerListItem => ({
+  ...r,
+  kind: "this_machine",
+  isolation: r.capabilities.sandboxed ? "docker" : "host",
+  warnings: 0,
+  lastCheckedAt: null,
+  agents: 0,
+  ...o,
+});
 /** `GET /api/runners`: both this-machine runners (each overridable), This machine (Docker) the default. */
 export const runnersBody = (
   o: { docker?: Partial<RunnerView>; host?: Partial<RunnerView>; defaultRunner?: string } = {},
 ): RunnerList => ({
-  runners: [
-    { ...dockerRunner, ...o.docker, agents: 0 },
-    { ...hostRunner, ...o.host, agents: 0 },
-  ],
+  runners: [runnerRow({ ...dockerRunner, ...o.docker }), runnerRow({ ...hostRunner, ...o.host })],
   defaultRunner: o.defaultRunner ?? dockerRunner.name,
 });
 

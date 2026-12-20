@@ -42,6 +42,8 @@ import { Route as AppAgentsRefSessionRouteImport } from './routes/_app/agents.$r
 import { Route as AppAgentsRefConfigRouteImport } from './routes/_app/agents.$ref_.config'
 import { Route as AppAgentsRefSessionsRouteImport } from './routes/_app/agents.$ref_.sessions'
 import { Route as AppAgentsRefUsageRouteImport } from './routes/_app/agents.$ref_.usage'
+import { Route as AppSettingsRunnersIndexRouteImport } from './routes/_app/settings.runners.index'
+import { Route as AppSettingsRunnersNameRouteImport } from './routes/_app/settings.runners.$name'
 import { Route as AppAgentsRefFilesSplatRouteImport } from './routes/_app/agents.$ref_.files.$'
 import { Route as AppSkillsGroupNameSplatRouteImport } from './routes/_app/skills.$group.$name.$'
 
@@ -209,6 +211,16 @@ const AppAgentsRefUsageRoute = AppAgentsRefUsageRouteImport.update({
   path: '/agents/$ref/usage',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsRunnersIndexRoute = AppSettingsRunnersIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppSettingsRunnersRoute,
+} as any)
+const AppSettingsRunnersNameRoute = AppSettingsRunnersNameRouteImport.update({
+  id: '/$name',
+  path: '/$name',
+  getParentRoute: () => AppSettingsRunnersRoute,
+} as any)
 const AppAgentsRefFilesSplatRoute = AppAgentsRefFilesSplatRouteImport.update({
   id: '/agents/$ref_/files/$',
   path: '/agents/$ref/files/$',
@@ -234,7 +246,7 @@ export interface FileRoutesByFullPath {
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/settings/runners': typeof AppSettingsRunnersRoute
+  '/settings/runners': typeof AppSettingsRunnersRouteWithChildren
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings/users': typeof AppSettingsUsersRoute
@@ -252,7 +264,9 @@ export interface FileRoutesByFullPath {
   '/agents/$ref/config': typeof AppAgentsRefConfigRoute
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
+  '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/agents/$ref/': typeof AppAgentsRefIndexRoute
+  '/settings/runners/': typeof AppSettingsRunnersIndexRoute
   '/agents/$ref/files/$': typeof AppAgentsRefFilesSplatRoute
   '/skills/$group/$name/$': typeof AppSkillsGroupNameSplatRoute
 }
@@ -267,7 +281,6 @@ export interface FileRoutesByTo {
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/settings/runners': typeof AppSettingsRunnersRoute
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings/users': typeof AppSettingsUsersRoute
@@ -285,7 +298,9 @@ export interface FileRoutesByTo {
   '/agents/$ref/config': typeof AppAgentsRefConfigRoute
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
+  '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/agents/$ref': typeof AppAgentsRefIndexRoute
+  '/settings/runners': typeof AppSettingsRunnersIndexRoute
   '/agents/$ref/files/$': typeof AppAgentsRefFilesSplatRoute
   '/skills/$group/$name/$': typeof AppSkillsGroupNameSplatRoute
 }
@@ -305,7 +320,7 @@ export interface FileRoutesById {
   '/_app/kits/$name': typeof AppKitsNameRoute
   '/_app/profiles/$name': typeof AppProfilesNameRoute
   '/_app/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/_app/settings/runners': typeof AppSettingsRunnersRoute
+  '/_app/settings/runners': typeof AppSettingsRunnersRouteWithChildren
   '/_app/settings/secrets': typeof AppSettingsSecretsRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
   '/_app/settings/users': typeof AppSettingsUsersRoute
@@ -323,7 +338,9 @@ export interface FileRoutesById {
   '/_app/agents/$ref_/config': typeof AppAgentsRefConfigRoute
   '/_app/agents/$ref_/sessions': typeof AppAgentsRefSessionsRoute
   '/_app/agents/$ref_/usage': typeof AppAgentsRefUsageRoute
+  '/_app/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/_app/agents/$ref/': typeof AppAgentsRefIndexRoute
+  '/_app/settings/runners/': typeof AppSettingsRunnersIndexRoute
   '/_app/agents/$ref_/files/$': typeof AppAgentsRefFilesSplatRoute
   '/_app/skills/$group/$name/$': typeof AppSkillsGroupNameSplatRoute
 }
@@ -361,7 +378,9 @@ export interface FileRouteTypes {
     | '/agents/$ref/config'
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
+    | '/settings/runners/$name'
     | '/agents/$ref/'
+    | '/settings/runners/'
     | '/agents/$ref/files/$'
     | '/skills/$group/$name/$'
   fileRoutesByTo: FileRoutesByTo
@@ -376,7 +395,6 @@ export interface FileRouteTypes {
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
-    | '/settings/runners'
     | '/settings/secrets'
     | '/settings/team'
     | '/settings/users'
@@ -394,7 +412,9 @@ export interface FileRouteTypes {
     | '/agents/$ref/config'
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
+    | '/settings/runners/$name'
     | '/agents/$ref'
+    | '/settings/runners'
     | '/agents/$ref/files/$'
     | '/skills/$group/$name/$'
   id:
@@ -431,7 +451,9 @@ export interface FileRouteTypes {
     | '/_app/agents/$ref_/config'
     | '/_app/agents/$ref_/sessions'
     | '/_app/agents/$ref_/usage'
+    | '/_app/settings/runners/$name'
     | '/_app/agents/$ref/'
+    | '/_app/settings/runners/'
     | '/_app/agents/$ref_/files/$'
     | '/_app/skills/$group/$name/$'
   fileRoutesById: FileRoutesById
@@ -677,6 +699,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentsRefUsageRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/runners/': {
+      id: '/_app/settings/runners/'
+      path: '/'
+      fullPath: '/settings/runners/'
+      preLoaderRoute: typeof AppSettingsRunnersIndexRouteImport
+      parentRoute: typeof AppSettingsRunnersRoute
+    }
+    '/_app/settings/runners/$name': {
+      id: '/_app/settings/runners/$name'
+      path: '/$name'
+      fullPath: '/settings/runners/$name'
+      preLoaderRoute: typeof AppSettingsRunnersNameRouteImport
+      parentRoute: typeof AppSettingsRunnersRoute
+    }
     '/_app/agents/$ref_/files/$': {
       id: '/_app/agents/$ref_/files/$'
       path: '/agents/$ref/files/$'
@@ -694,9 +730,22 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppSettingsRunnersRouteChildren {
+  AppSettingsRunnersNameRoute: typeof AppSettingsRunnersNameRoute
+  AppSettingsRunnersIndexRoute: typeof AppSettingsRunnersIndexRoute
+}
+
+const AppSettingsRunnersRouteChildren: AppSettingsRunnersRouteChildren = {
+  AppSettingsRunnersNameRoute: AppSettingsRunnersNameRoute,
+  AppSettingsRunnersIndexRoute: AppSettingsRunnersIndexRoute,
+}
+
+const AppSettingsRunnersRouteWithChildren =
+  AppSettingsRunnersRoute._addFileChildren(AppSettingsRunnersRouteChildren)
+
 interface AppSettingsRouteChildren {
   AppSettingsCredentialsRoute: typeof AppSettingsCredentialsRoute
-  AppSettingsRunnersRoute: typeof AppSettingsRunnersRoute
+  AppSettingsRunnersRoute: typeof AppSettingsRunnersRouteWithChildren
   AppSettingsSecretsRoute: typeof AppSettingsSecretsRoute
   AppSettingsTeamRoute: typeof AppSettingsTeamRoute
   AppSettingsUsersRoute: typeof AppSettingsUsersRoute
@@ -705,7 +754,7 @@ interface AppSettingsRouteChildren {
 
 const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsCredentialsRoute: AppSettingsCredentialsRoute,
-  AppSettingsRunnersRoute: AppSettingsRunnersRoute,
+  AppSettingsRunnersRoute: AppSettingsRunnersRouteWithChildren,
   AppSettingsSecretsRoute: AppSettingsSecretsRoute,
   AppSettingsTeamRoute: AppSettingsTeamRoute,
   AppSettingsUsersRoute: AppSettingsUsersRoute,

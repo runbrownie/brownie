@@ -1,11 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
-import { dockerRunner, hostRunner } from "@/test/session-fixtures";
+import { dockerRunner, hostRunner, runnerRow } from "@/test/session-fixtures";
 import { RunnerField, runnerOptions } from "./runner-field";
 
-const unavailableHost = { ...hostRunner, status: "unavailable" as const, agents: 0 };
-const docker = { ...dockerRunner, agents: 0 };
+const unavailableHost = runnerRow({ ...hostRunner, status: "unavailable" });
+const docker = runnerRow(dockerRunner);
 
 test("an unavailable runner is offered only when the agent already names it", () => {
   const list = [docker, unavailableHost];
@@ -17,7 +17,7 @@ test("an unavailable runner is offered only when the agent already names it", ()
 });
 
 test("an unreachable runner reads with its status word in the options", async () => {
-  const unreachable = { ...hostRunner, status: "unreachable" as const, agents: 0 };
+  const unreachable = runnerRow({ ...hostRunner, status: "unreachable" });
   render(<RunnerField options={[docker, unreachable]} value={docker.name} onChange={() => {}} />);
   await userEvent.click(screen.getByRole("combobox", { name: "Runner" }));
   expect(

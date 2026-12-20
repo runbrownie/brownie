@@ -8,6 +8,15 @@ export const RUNNER_COPY = {
   none: "Add a runner first",
   /** A spawned agent's runner is its spawner's (runners spec §6.3). */
   spawned: "Runs on its spawner's runner.",
+  /** Settings → Runners (design B2). */
+  defaultLabel: "Default runner",
+  /** The default field's note (design A1). */
+  defaultNote: "Used for new agents. Existing agents stay where they are.",
+  saved: "Saved",
+  /** The list's section label and its failure line. */
+  listLabel: "Runners",
+  listFailed: "Couldn't load runners.",
+  ready: "Ready",
   /** The standing badge of a runner that isn't sandboxed (DESIGN "Risk acknowledgements"). */
   fullAccess: "Host · full access",
 } as const;
@@ -40,3 +49,8 @@ export function whatsKept(runner: RunnerHome): string {
     ? `The session history stays here for good. Its home on ${runner.label} was deleted when it was terminated. ${drive}`
     : `The session history stays here for good. ${drive}`;
 }
+
+/** "1 agent", "3 agents": the list row's right column. */
+export const agentCount = (n: number) => `${n} ${n === 1 ? "agent" : "agents"}`;
+/** "· 1 warning", "· 2 warnings": after the status (design B3). */
+export const warningCount = (n: number) => `· ${n} ${n === 1 ? "warning" : "warnings"}`;
