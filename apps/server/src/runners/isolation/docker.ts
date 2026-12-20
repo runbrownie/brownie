@@ -407,9 +407,7 @@ export class DockerIsolation implements RunnerIsolation {
     const { serverId } = await this.d.containers.identity();
     if (!this.d.relay) throw new Error("a Docker workload mounts the drive without the relay");
     // The agent's 1000 as the host sees it: the same under runc, shifted under Sysbox's user namespace (check 3.4).
-    const maps = await this.idMaps(docker, containerId);
-    const uid = mapThrough(maps.uidMap, AGENT_UID);
-    const gid = mapThrough(maps.gidMap, AGENT_GID);
+    const { uid, gid } = await this.agentIds(docker, containerId);
     await this.d.containers.ensureImage(drive.mountImage, signal);
     const mountImageId = await docker.imageId(drive.mountImage);
     if (!mountImageId) throw new Error(`The mount image ${drive.mountImage} isn't available.`);
@@ -444,6 +442,33 @@ export class DockerIsolation implements RunnerIsolation {
     });
     if (link.code !== 0)
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
+  }
+
+  private async agentIds(
+    docker: DockerClient,
+    containerId: string,
+  ): Promise<{ uid: number; gid: number }> {
+    if ((this.d.platform ?? process.platform) !== "darwin") {
+      const pid = await docker.containerPid(containerId);
+      if (pid > 0 && (await this.sharesUserNamespace(pid)))
+        return { uid: AGENT_UID, gid: AGENT_GID };
+    }
+    const maps = await this.idMaps(docker, containerId);
+    return { uid: mapThrough(maps.uidMap, AGENT_UID), gid: mapThrough(maps.gidMap, AGENT_GID) };
+  }
+
+  /**
+   * Whether the container runs in the user namespace the daemon's own processes are in (an unprivileged LXC, plain runc
+   * inside it). Its maps read from in there show the parent namespace's ids, which aren't the agent's: its ids are its own.
+   * A link that can't be read, or reads empty, is "no": the maps decide then, identity is never guessed.
+   */
+  private async sharesUserNamespace(pid: number): Promise<boolean> {
+    const link = async (path: string) => {
+      const r = await this.d.connection.run(["/usr/bin/readlink", path]).catch(() => undefined);
+      return r && r.code === 0 ? r.stdout.trim() : "";
+    };
+    const target = await link(`/proc/${pid}/ns/user`);
+    return target !== "" && target === (await link("/proc/self/ns/user"));
   }
 
   /**
@@ -836,11 +861,9 @@ export class DockerIsolation implements RunnerIsolation {
     const exec = this.docker().execRun(w.containerId, {
       cmd: [TIMEOUT_BIN, "-s", "KILL", `${Math.ceil(o.timeoutMs / 1000)}s`, ...cmd],
       user: AGENT_USER,
-      env: [
-        ...ROOT_EXEC_ENV,
-        `HOME=${w.home}`,
-        ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`),
-      ],
+      // No PATH of ours: this is the agent's own exec, so it runs with the image's PATH, where `bwn`'s `node` is (the root
+      // execs' fixed PATH is for commands run as root).
+      env: [`HOME=${w.home}`, ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`)],
     });
     const timedOut = Symbol("timeout");
     const r = await Promise.race([

@@ -427,6 +427,50 @@ test("a replaced cat inside the container doesn't change the mapped uid", async 
   expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(false);
 });
 
+// The machine's own processes in a user namespace (an unprivileged LXC) with a plain runc container in the same one: the
+// maps read from in there show the parent's ids, which aren't the agent's.
+const readlinkRuns = (links: { target?: string; self?: string; fail?: boolean }) =>
+  new FakeConnection({
+    docker,
+    onRun: (cmd) => {
+      if (cmd[0] !== "/usr/bin/readlink" || links.fail) return { code: 1, stdout: "", stderr: "x" };
+      const out = cmd[1] === "/proc/self/ns/user" ? links.self : links.target;
+      return { code: 0, stdout: `${out}\n`, stderr: "" };
+    },
+  });
+const sidecarIds = async (connection: FakeConnection) => {
+  const { iso } = driveIsolation({ connection });
+  docker.idMap = () => "         0     165536      65536\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  return created(names.mount).Cmd;
+};
+
+test("a container in the machine's own user namespace runs the mount as the agent's own ids", async () => {
+  const connection = readlinkRuns({ target: "user:[4026531837]", self: "user:[4026531837]" });
+  expect(await sidecarIds(connection)).toEqual(
+    expect.arrayContaining(["--uid", "1000", "--gid", "1000"]),
+  );
+  const pid = await docker.containerPid(`${docker.containers.get(names.container)?.id}`);
+  expect(connection.runs).toEqual([
+    ["/usr/bin/readlink", `/proc/${pid}/ns/user`],
+    ["/usr/bin/readlink", "/proc/self/ns/user"],
+  ]);
+});
+
+test("a container in its own user namespace is mapped through its maps", async () => {
+  const connection = readlinkRuns({ target: "user:[4026532100]", self: "user:[4026531837]" });
+  expect(await sidecarIds(connection)).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
+});
+
+test("a namespace link that can't be read falls back to the maps", async () => {
+  expect(await sidecarIds(readlinkRuns({ fail: true }))).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
+});
+
 test("on macOS the maps are read inside the container: the daemon's /proc is in Docker's VM", async () => {
   const connection = new FakeConnection({ docker, onReadFile: () => undefined });
   const { iso } = driveIsolation({ connection, platform: "darwin" });
@@ -1414,4 +1458,22 @@ test("volumeUsage measures the owner's volume on the runner's own Docker", async
   docker.volumes.set(volume, {});
   docker.volumeBytes.set(volume, 4096);
   expect(await isolation.volumeUsage(OWNER.ownerRef)).toEqual({ bytes: 4096 });
+});
+
+test("a command as the agent runs with the image's PATH, which is where bwn's node is", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  await iso.runAsAgent(w, ["/usr/local/bin/bwn", "status"], {
+    env: { BROWNIE_URL: "http://brownie:7000" },
+    timeoutMs: 5_000,
+  });
+  const exec = docker.calls
+    .filter(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/usr/bin/timeout",
+    )
+    .at(-1);
+  const env = ((exec as NonNullable<typeof exec>).args[1] as { env: string[] }).env;
+  expect(env.some((e) => e.startsWith("PATH="))).toBe(false);
+  expect(env).toContain("BROWNIE_URL=http://brownie:7000");
 });

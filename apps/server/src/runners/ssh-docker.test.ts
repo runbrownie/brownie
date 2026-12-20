@@ -115,6 +115,7 @@ test("the uid maps are read on the remote through cat", async () => {
 
     const pid = await docker.containerPid(w.containerId as string);
     expect(ssh.runs).toEqual([
+      ["/usr/bin/readlink", `/proc/${pid}/ns/user`],
       ["/bin/cat", "--", `/proc/${pid}/uid_map`],
       ["/bin/cat", "--", `/proc/${pid}/gid_map`],
     ]);
