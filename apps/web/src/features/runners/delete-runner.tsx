@@ -9,7 +9,10 @@ import { linkClass, monoClass, smallClass } from "@/features/settings/shared";
 import { deleteRunner, runnerQueryKey, runnersQueryOptions } from "./api";
 import { RUNNER_PAGE_COPY as COPY } from "./messages";
 
-type Names = Pick<RunnerDetail, "name" | "label" | "agents" | "profiles" | "kits">;
+type Names = Pick<
+  RunnerDetail,
+  "name" | "label" | "agents" | "chiefsOfStaff" | "profiles" | "kits"
+>;
 
 /**
  * The runner page's Delete (design B5, CPO clarification 9): held (`aria-disabled`, focusable) and described by what
@@ -22,7 +25,8 @@ export function DeleteRunner({ runner }: { runner: Names }) {
   const reasonId = useId();
   const [open, setOpen] = useState(false);
   const counts = {
-    agents: runner.agents.total,
+    // `agents.total` is the agents the viewer can see; hidden Chiefs of Staff count among them.
+    agents: runner.agents.total + (runner.chiefsOfStaff?.length ?? 0),
     profiles: runner.profiles.length,
     kits: runner.kits.length,
   };
@@ -85,6 +89,7 @@ function UsedBy({ runner }: { runner: Names }) {
         </Link>
       ),
     })),
+    ...(runner.chiefsOfStaff ?? []).map((label) => ({ key: `c:${label}`, node: <>{label}</> })),
     ...runner.profiles.map((p) => ({
       key: `p:${p}`,
       node: (

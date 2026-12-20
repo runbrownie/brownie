@@ -192,3 +192,28 @@ test("Show more pages never list an agent twice when the first page is read agai
   expect(within(agents).getAllByRole("link", { name: /@dev-6$/ })).toHaveLength(1);
   act(() => focusManager.setFocused(undefined));
 });
+
+test("the Agents section counts hidden Chiefs of Staff and lists them as plain labels after the agents", async () => {
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          agents: {
+            total: 1,
+            offset: 0,
+            items: [{ ref: "r-ada", handle: "ada", displayName: "Ada" }],
+          },
+          chiefsOfStaff: ["Or's Chief of Staff"],
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const agents = await screen.findByRole("region", { name: "Agents" });
+  expect(within(agents).getByText("2 agents")).toBeInTheDocument();
+  expect(
+    within(agents)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(["Ada @ada", "Or's Chief of Staff"]);
+  expect(within(agents).getAllByRole("link")).toHaveLength(1);
+});

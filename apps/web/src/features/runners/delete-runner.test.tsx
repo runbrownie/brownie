@@ -93,3 +93,56 @@ test("a delete refused because something now uses the runner holds Delete with t
     screen.queryByText("This runner is still used by agents, profiles or kits."),
   ).not.toBeInTheDocument();
 });
+
+test("hidden Chiefs of Staff count among the agents holding Delete, listed by owner label", async () => {
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          agents: { total: 1, offset: 0, items: [agent("ada")] },
+          chiefsOfStaff: ["Or's Chief of Staff"],
+          profiles: ["coder"],
+          kits: ["gpu"],
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const del = await screen.findByRole("button", { name: "Delete" });
+  expect(del).toHaveAccessibleDescription(
+    /^2 agents, 1 profile and 1 kit use gpu-box\. Change their runner first\. @ada, Or's Chief of Staff, coder, gpu$/,
+  );
+});
+
+test("a delete refused for a hidden Chief of Staff holds Delete with it counted", async () => {
+  const user = userEvent.setup();
+  let detail = runnerDetail();
+  mockApi({
+    "GET /api/runners/gpu-box?": () => json(detail),
+    "DELETE /api/runners/gpu-box": () => {
+      detail = runnerDetail({ chiefsOfStaff: ["Or's Chief of Staff"] });
+      return json(
+        {
+          error: {
+            code: "runner_in_use",
+            message: "x",
+            agents: [],
+            chiefsOfStaff: ["Or's Chief of Staff"],
+            profiles: [],
+            kits: [],
+          },
+        },
+        409,
+      );
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  const dialog = await screen.findByRole("alertdialog");
+  await user.click(within(dialog).getByRole("button", { name: "Delete gpu-box" }));
+  const del = screen.getByRole("button", { name: "Delete" });
+  await waitFor(() =>
+    expect(del).toHaveAccessibleDescription(
+      /^1 agent uses gpu-box\. Change its runner first\. Or's Chief of Staff$/,
+    ),
+  );
+});

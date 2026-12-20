@@ -212,6 +212,8 @@ function AgentsSection() {
   // pages is listed once.
   const shown = [...new Map([...runner.agents.items, ...more].map((a) => [a.ref, a])).values()];
   const rest = runner.agents.total - shown.length;
+  // Agents the viewer can't see are named by their owner's label, plain text (vis §8).
+  const chiefs = runner.chiefsOfStaff ?? [];
   const next = useMutation({
     mutationFn: () => fetchRunnerAgents(runner.name, shown.length),
     onSuccess: (page) => setMore((m) => [...m, ...page.items]),
@@ -219,9 +221,9 @@ function AgentsSection() {
   return (
     <Section title={COPY.agents}>
       <p className={`${smallClass} text-muted-foreground tabular-nums`}>
-        {agentCount(runner.agents.total)}
+        {agentCount(runner.agents.total + chiefs.length)}
       </p>
-      {shown.length > 0 && (
+      {shown.length + chiefs.length > 0 && (
         <ul className="grid gap-1">
           {shown.map((a) => (
             <li key={a.ref}>
@@ -233,6 +235,11 @@ function AgentsSection() {
                 {a.displayName}{" "}
                 <span className={`${monoClass} text-muted-foreground`}>@{a.handle}</span>
               </Link>
+            </li>
+          ))}
+          {chiefs.map((label) => (
+            <li key={`cos:${label}`} className="text-sm">
+              {label}
             </li>
           ))}
         </ul>
