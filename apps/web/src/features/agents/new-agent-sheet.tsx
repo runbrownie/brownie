@@ -1,7 +1,8 @@
 import { type AgentSummary, ApiError, type CreateAgentBody } from "@brownie/shared";
 import { useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useRef } from "react";
+import { Button } from "@/components/ui/button";
 import { SheetBody } from "@/components/ui/sheet";
 import { notify } from "@/components/ui/toaster";
 import { createAgent } from "@/features/agents/api";
@@ -9,6 +10,7 @@ import { CreateAgentForm } from "@/features/agents/create-agent-form";
 import { useCreateAgentState } from "@/features/agents/use-create-agent-state";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
 import { profilesQueryOptions } from "@/features/profiles/api";
+import { RUNNER_COPY } from "@/features/runners/messages";
 import { requestComposerFocus } from "@/features/session/session-commands";
 import { credentialsQueryOptions, teamSettingsQueryOptions } from "@/features/settings/api";
 import {
@@ -201,6 +203,18 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
         }}
         submitClassName="h-auto min-h-8 min-w-32 whitespace-normal [overflow-wrap:anywhere]"
         outcome={s.outcome}
+        {...(s.runners?.length === 0
+          ? {
+              // No runner at all: the one step is to add one. The sheet closes and its draft stays for the next open.
+              primary: (
+                <Button asChild>
+                  <Link to="/settings/runners" onClick={() => closeSheet()}>
+                    {RUNNER_COPY.addRunner}
+                  </Link>
+                </Button>
+              ),
+            }
+          : {})}
       />
     </CreateAgentForm>
   );

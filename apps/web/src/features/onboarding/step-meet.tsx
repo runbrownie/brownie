@@ -155,7 +155,7 @@ export function StepMeetBody({
 
   // The first harness's models come with the preview; another one's from its own list.
   const otherModels = useQuery({
-    ...harnessModelsQueryOptions(harness ?? "claude"),
+    ...harnessModelsQueryOptions(harness ?? "claude", credential),
     enabled: harness !== undefined && harness !== options.harnesses[0],
   }).data;
   const models: readonly HarnessModel[] =

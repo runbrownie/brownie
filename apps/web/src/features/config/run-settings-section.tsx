@@ -2,7 +2,7 @@ import {
   HARNESSES,
   type HarnessId,
   harnessIdSchema,
-  type RunnerSummary,
+  type RunnerListItem,
   type RunnerView,
   runnerLabel,
 } from "@brownie/shared";
@@ -34,6 +34,7 @@ import {
 import { runnersQueryOptions } from "@/features/runners/api";
 import { RUNNER_COPY } from "@/features/runners/messages";
 import { RunnerField, runnerItemLabel, runnerOptions } from "@/features/runners/runner-field";
+import { SpawnedRunnerLine } from "@/features/runners/runner-select";
 import {
   credentialsQueryOptions,
   harnessesQueryOptions,
@@ -223,7 +224,12 @@ function RunSettings({
   const offered = runnerOptions(runnerList?.runners ?? [], savedName).filter(
     (r) => !chief || r.capabilities.sandboxed || r.name === savedName,
   );
-  const runnerEditable = readable && !readOnly && (!chief || chief.owner) && offered.length > 1;
+  // A profile's field also offers "Team default", so even one runner is a choice there.
+  const runnerEditable =
+    readable &&
+    !readOnly &&
+    (!chief || chief.owner) &&
+    offered.length > (file === "profile.yaml" ? 0 : 1);
   const builtInRow = (k: Row) => chief !== null && (k === "image" || k === "warmWindowMinutes");
   const needsAck = runnerNeedsAck(harnessMeta?.localRisk, savedRunner, runner);
 
@@ -242,6 +248,13 @@ function RunSettings({
       setAnnounce("");
     } else if (runnerNeedsAck(harnessMeta?.localRisk, savedRunner, next))
       setAnnounce(sandboxRiskCopy(harnessMeta?.label ?? "").announce);
+  }
+
+  /** A profile's unset option: the profile names no runner and its agents get the team's default. */
+  function chooseTeamDefault() {
+    update(FIELD_PATHS.runner, () => undefined);
+    risk.reset();
+    setAnnounce("");
   }
 
   // A runner that takes no image hides the row, unless the file still names one (so it can be removed).
@@ -325,6 +338,7 @@ function RunSettings({
           editable={runnerEditable}
           builtIn={chief !== null}
           onChange={chooseRunner}
+          onUnset={chooseTeamDefault}
           riskLabel={harnessMeta?.localRisk ? harnessMeta.label : undefined}
           askRisk={needsAck}
           risk={risk}
@@ -593,6 +607,7 @@ function RunnerRow({
   teamDefault,
   editable,
   onChange,
+  onUnset,
   riskLabel,
   askRisk,
   risk,
@@ -605,12 +620,14 @@ function RunnerRow({
   /** That runner as the server has it; undefined while unknown. */
   runner: RunnerView | undefined;
   /** What the field offers. */
-  options: readonly RunnerSummary[];
+  options: readonly RunnerListItem[];
   teamDefault: string | undefined;
   editable: boolean;
   /** A Chief of Staff's: a runner that isn't sandboxed always carries the badge. */
   builtIn?: boolean;
   onChange: (name: string) => void;
+  /** Picks the unset option (a profile's: its agents get the team's default). */
+  onUnset: () => void;
   /** The harness's label when running it unsandboxed widens what an agent can touch; undefined otherwise. */
   riskLabel: string | undefined;
   /** The pending runner is a switch to one that isn't sandboxed and needs the acknowledgement. */
@@ -623,6 +640,9 @@ function RunnerRow({
   const [open, setOpen] = useState(false);
   const { identity } = useConfigScope();
   const note = useFieldNote("runner");
+  // Only a profile's field has the unset option (design D5), with the note about spawned agents.
+  const unset =
+    forProfile && teamDefault ? { label: runnerLabel(teamDefault), select: onUnset } : undefined;
   const spawned = identity?.spawned === true;
   const text = runner
     ? runnerItemLabel(runner)
@@ -635,6 +655,13 @@ function RunnerRow({
   // A Chief of Staff on a runner that isn't sandboxed always carries the badge, whatever its harness, as onboarding
   // showed it (step-meet).
   const standing = unsandboxed(runner) && (riskLabel !== undefined || builtIn);
+  // A spawned agent's runner is its spawner's: a line and its note, never a control.
+  if (spawned && !askRisk)
+    return (
+      <SpawnedRunnerLine label={text} noteId="field-runner">
+        {standing ? <FullAccessBadge /> : null}
+      </SpawnedRunnerLine>
+    );
   // A switch that needs the acknowledgement (here or from the raw tab) always shows its block.
   if (!open && !askRisk)
     return (
@@ -660,14 +687,18 @@ function RunnerRow({
         <FieldNote
           id="field-runner"
           error={error}
-          help={
-            spawned ? RUNNER_COPY.spawned : standing ? RUN_SETTINGS_COPY.runsLocally : undefined
-          }
+          help={standing ? RUN_SETTINGS_COPY.runsLocally : unset ? RUNNER_COPY.specNote : undefined}
         />
       </div>
     );
   return (
-    <FieldShell name="runner" label={RUNNER_COPY.label} plainLabel error={error}>
+    <FieldShell
+      name="runner"
+      label={RUNNER_COPY.label}
+      plainLabel
+      error={error}
+      {...(unset ? { help: RUNNER_COPY.specNote } : {})}
+    >
       {({ id, describedBy, invalid }) => (
         <>
           <RunnerField
@@ -677,6 +708,8 @@ function RunnerRow({
             onChange={onChange}
             describedBy={describedBy}
             invalid={invalid}
+            handle={identity?.saved.handle}
+            teamDefault={unset}
           />
           {askRisk ? (
             <SandboxRiskBlock

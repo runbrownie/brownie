@@ -1024,8 +1024,8 @@ test.each([
       expect(await within(runnerRow).findByText("Host · full access")).toBeInTheDocument();
       await userEvent.click(within(section).getByRole("button", { name: "Change runner" }));
       expect(await optionNames(screen.getByRole("combobox", { name: "Runner" }))).toEqual([
-        "This machine (Docker)",
-        "This machine (Host)",
+        "This machine (Docker)This machine · Docker",
+        "This machine (Host)This machine · HostHost · full access",
       ]);
     } else {
       await waitFor(() => expect(api.calls.some((c) => c.url === "/api/runners")).toBe(true));

@@ -5,7 +5,7 @@ import { agentCount } from "./messages";
 import { RunnerStatusLine } from "./runner-status";
 
 /** Line 2 of a row (design B2): "SSH · Docker · ubuntu@gpu-box.lan", or "This machine · Host". */
-function RunnerKindLine({ runner }: { runner: RunnerListItem }) {
+export function RunnerKindLine({ runner }: { runner: RunnerListItem }) {
   const isolation = runner.isolation === "docker" ? "Docker" : "Host";
   if (runner.kind === "this_machine") return <>This machine · {isolation}</>;
   const port = runner.port && runner.port !== 22 ? `:${runner.port}` : "";
