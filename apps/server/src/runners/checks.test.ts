@@ -258,8 +258,8 @@ test("a storage root others can traverse warns and names the folder", async () =
   expect(await rowOf("storage_private")).toEqual({
     id: "storage_private",
     status: "warning",
-    title: "Docker's storage isn't private: others can open /var/lib/containerd.",
-    fix: "Take others' access away:",
+    title: "Other users on this machine can open Docker's storage: /var/lib/containerd.",
+    fix: "Remove their access:",
     command: "sudo chmod o-rwx /var/lib/containerd",
   });
   // The helper: nobody, hardened, no network, each root that exists bound read-only on its own.
@@ -297,7 +297,24 @@ test("a storage root others can traverse warns and names the folder", async () =
   expect(await rowOf("storage_private")).toEqual({
     id: "storage_private",
     status: "ok",
-    title: "Docker's storage is private",
+    title: "Docker storage",
+  });
+});
+
+test("the shared-root row names the machine and says the fix must be repeated after a reboot", async () => {
+  expect(await rowOf("shared_root")).toEqual({
+    id: "shared_root",
+    status: "ok",
+    title: "Shared mounts",
+  });
+  machine.propagation = "private";
+  expect(await rowOf("shared_root")).toEqual({
+    id: "shared_root",
+    status: "failed",
+    title: "/ on this machine isn't a shared mount, so agents can't see the drive.",
+    fix: "Make it shared:",
+    command: "sudo mount --make-rshared /",
+    commandNote: "(again after each reboot)",
   });
 });
 

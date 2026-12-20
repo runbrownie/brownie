@@ -59,6 +59,8 @@ export type RunnerCheck = {
   title: string;
   fix?: string;
   command?: string;
+  /** Text after the command, on the same line ("(again after each reboot)"). */
+  commandNote?: string;
   /** A docs link after the fix (the hardening page, how to install Sysbox). */
   link?: { text: string; url: string };
 };

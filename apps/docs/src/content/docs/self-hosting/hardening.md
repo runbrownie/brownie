@@ -60,8 +60,25 @@ If you change the range, change rule 1 above to match.
 The runner page checks this machine's Docker runner in this order.
 
 - **FUSE.** The drive mounts in a sidecar container through `/dev/fuse`. If it's missing: `sudo apt install fuse3 && sudo modprobe fuse`.
-- **Shared root.** The drive's mount reaches the agent's container through mount propagation, which needs the host's `/` to be a shared mount. `findmnt -no PROPAGATION /` prints `shared` on systemd machines by default.
-- **Docker's storage is private.** A Docker-inside agent's files live under Docker's storage roots: Docker's own (`DockerRootDir` from `docker info`, usually `/var/lib/docker`), `/var/lib/containerd` and `/var/lib/sysbox`. The file model relies on other users of the machine being unable to open them. A helper container tries to traverse each one as the unprivileged `nobody` user, and the row warns with the folder's name if it can. The stock permissions pass; if one fails, take others' access away, for example `sudo chmod o-rwx /var/lib/containerd`.
+- **Shared mounts.** The drive's mount reaches the agent's container through mount propagation, which needs the host's `/` to be a shared mount. `findmnt -no PROPAGATION /` prints `shared` on systemd machines by default. If it doesn't, `sudo mount --make-rshared /` fixes it until the next reboot. Either find out why `/` isn't shared (most systemd machines share it by default), or make the fix persistent with a systemd unit such as `/etc/systemd/system/make-root-shared.service`:
+
+  ```ini
+  [Unit]
+  Description=Make / a shared mount
+  DefaultDependencies=no
+  After=local-fs.target
+  Before=docker.service
+
+  [Service]
+  Type=oneshot
+  ExecStart=/usr/bin/mount --make-rshared /
+
+  [Install]
+  WantedBy=multi-user.target
+  ```
+
+  Then run `sudo systemctl enable --now make-root-shared.service`.
+- **Docker storage.** A Docker-inside agent's files live under Docker's storage roots: Docker's own (`DockerRootDir` from `docker info`, usually `/var/lib/docker`), `/var/lib/containerd` and `/var/lib/sysbox`. The file model relies on other users of the machine being unable to open them. A helper container tries to traverse each one as the unprivileged `nobody` user, and the row warns with the folder's name if it can. The stock permissions pass; if one fails, remove their access with one command listing every flagged folder, for example `sudo chmod o-rwx /var/lib/docker /var/lib/containerd`.
 - **Sysbox.** Without it, agents here can't use Docker inside. See [Docker inside](/self-hosting/docker-inside/) to install it. This row is only a warning.
 - **Server address.** A probe container on its own network asks Brownie, through the relay, for this server's id.
 - **LAN.** The probe described in [Checking them](#checking-them).

@@ -21,7 +21,7 @@ export const LAN_FIX_MAC =
 export const NO_SYSBOX = "No Sysbox: agents here can't use Docker inside.";
 export const FUSE_FIX = "Install fuse3 and load the module:";
 export const FUSE_COMMAND = "sudo apt install fuse3 && sudo modprobe fuse";
-export const STORAGE_PRIVATE = "Docker's storage is private";
+export const STORAGE_PRIVATE = "Docker storage";
 
 /**
  * The server-address row (runners spec §9.3, run on add and on each runner check): the runner's isolation asks
@@ -71,11 +71,17 @@ export async function lanCheck(
   return warning(LAN_FIX, { text: "Self-hosting → Hardening", url: HARDENING_DOCS_URL });
 }
 
+/** The runner's name inside a sentence: This machine's default name reads "this machine" (CPO clarification 35). */
+const inSentence = (machine: string) => (machine === "This machine" ? "this machine" : machine);
+
 /**
- * "Docker's storage is private" (runners spec §13.3, check 5): a storage root others can traverse warns, naming the
+ * "Docker storage" (runners spec §13.3, check 5): a storage root others can traverse warns, naming the
  * folder. A probe that couldn't run warns too, naming no folder.
  */
-export async function storagePrivateCheck(probe: () => Promise<string[]>): Promise<RunnerCheck> {
+export async function storagePrivateCheck(
+  probe: () => Promise<string[]>,
+  machine: string,
+): Promise<RunnerCheck> {
   const id = "storage_private";
   let open: string[];
   try {
@@ -84,7 +90,7 @@ export async function storagePrivateCheck(probe: () => Promise<string[]>): Promi
     return {
       id,
       status: "warning",
-      title: "Docker's storage couldn't be checked.",
+      title: `Couldn't check who can open Docker's storage on ${inSentence(machine)}.`,
     };
   }
   const [first] = open;
@@ -92,9 +98,9 @@ export async function storagePrivateCheck(probe: () => Promise<string[]>): Promi
   return {
     id,
     status: "warning",
-    title: `Docker's storage isn't private: others can open ${open.join(", ")}.`,
-    fix: "Take others' access away:",
-    command: open.map((f) => `sudo chmod o-rwx ${f}`).join(" && "),
+    title: `Other users on ${inSentence(machine)} can open Docker's storage: ${open.join(", ")}.`,
+    fix: "Remove their access:",
+    command: `sudo chmod o-rwx ${open.join(" ")}`,
   };
 }
 
@@ -143,12 +149,13 @@ export async function sharedRootCheck(
     .run(["/usr/bin/findmnt", "-no", "PROPAGATION", "/"], { timeoutMs: 5_000 })
     .catch(() => undefined);
   if (r?.code === 0 && /\bshared\b/.test(r.stdout))
-    return { id, status: "ok", title: "Shared root mount" };
+    return { id, status: "ok", title: "Shared mounts" };
   return {
     id,
     status: "failed",
-    title: `${machine}'s / isn't a shared mount.`,
+    title: `/ on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
+    commandNote: "(again after each reboot)",
   };
 }
