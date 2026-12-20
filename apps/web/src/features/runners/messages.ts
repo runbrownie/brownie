@@ -227,7 +227,7 @@ export const SERVER_ADDRESS_COPY = {
   httpBody:
     "Traffic between agents and Brownie isn't encrypted on the network. Use https, or the tunnel.",
   /** The Address field's own (visually hidden) label inside the Address choice. */
-  field: "Address",
+  field: "Server address",
 } as const;
 
 /** The runner page's Setup section (design C1-C2; CPO clarifications 49-51). */

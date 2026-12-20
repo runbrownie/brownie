@@ -26,7 +26,7 @@ export const CANT_REACH = (host: string, port: number) =>
 export const TIMED_OUT = (host: string) => `${host} didn't answer within 15 s.`;
 /** The host offers no host key type Brownie can check (Ed25519, ECDSA P-256, RSA). */
 export const HOST_KEY_TYPE_UNSUPPORTED = (host: string) =>
-  `TODO-COPY: ${host} offers no host key type Brownie supports (Ed25519, ECDSA P-256 or RSA)`;
+  `${host} offers no host key type Brownie can use (Ed25519, ECDSA P-256 or RSA).`;
 // The runner's own states (CPO clarification 50); `name` is the runner's name, the label people read.
 export const CONNECTING = (name: string) => `Connecting to ${name}…`;
 export const HOST_KEY_NOT_TRUSTED = (name: string) =>

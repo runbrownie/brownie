@@ -178,7 +178,7 @@ test("an empty Address says so on submit and takes focus", async () => {
   await user.click(screen.getByRole("button", { name: "More options" }));
   await user.click(screen.getByRole("radio", { name: "Address" }));
   await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
-  const address = await screen.findByRole("textbox", { name: "Address" });
+  const address = await screen.findByRole("textbox", { name: "Server address" });
   expect(address).toBeInvalid();
   expect(address).toHaveAccessibleDescription(/Enter an address\./);
   await waitFor(() => expect(address).toHaveFocus());
@@ -197,9 +197,9 @@ test("a refused server address is said on the Address field", async () => {
   await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
   await user.click(screen.getByRole("button", { name: "More options" }));
   await user.click(screen.getByRole("radio", { name: "Address" }));
-  await user.type(screen.getByRole("textbox", { name: "Address" }), "nonsense");
+  await user.type(screen.getByRole("textbox", { name: "Server address" }), "nonsense");
   await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
-  const address = await screen.findByRole("textbox", { name: "Address" });
+  const address = await screen.findByRole("textbox", { name: "Server address" });
   await waitFor(() => expect(address).toBeInvalid());
   expect(address).toHaveAccessibleDescription(message);
   expect(address).toHaveFocus();
@@ -212,7 +212,7 @@ test("the More options summary names the port and the address", async () => {
   expect(await screen.findByText("Port 22 · Server address: tunnel over SSH")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /More options/ }));
   await user.click(screen.getByRole("radio", { name: "Address" }));
-  await user.type(screen.getByRole("textbox", { name: "Address" }), "10.0.0.5:3000");
+  await user.type(screen.getByRole("textbox", { name: "Server address" }), "10.0.0.5:3000");
   expect(screen.getByText("Port 22 · Server address: 10.0.0.5:3000")).toBeInTheDocument();
 });
 
@@ -223,7 +223,7 @@ test("an http address warns once the field is left, never while typing", async (
   await user.type(await screen.findByRole("textbox", { name: "Host" }), "gpu-box.lan");
   await user.click(screen.getByRole("button", { name: "More options" }));
   await user.click(screen.getByRole("radio", { name: "Address" }));
-  const address = screen.getByRole("textbox", { name: "Address" });
+  const address = screen.getByRole("textbox", { name: "Server address" });
   expect(address).toHaveAccessibleDescription(
     "A host and port, or a URL, that agents on gpu-box can reach.",
   );
