@@ -259,13 +259,15 @@ function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number 
       },
       generationOf: async () => o.generationOf?.() ?? 3,
       mountImage: MOUNT_IMAGE,
-      relay: {
-        image: "relay:test",
-        driveSocket: "/nonexistent/drive.sock",
-        drivePort: 7070,
-        serverUid: 1000,
-        serverGid: 1000,
-      },
+    },
+    relay: {
+      image: "relay:test",
+      driveSocket: "/nonexistent/drive.sock",
+      drivePort: 7070,
+      agentSocket: "/nonexistent/agent.sock",
+      agentPort: () => 3001,
+      serverUid: 1000,
+      serverGid: 1000,
     },
     mountReadyMs: o.mountReadyMs ?? 1_000,
   });
@@ -487,6 +489,46 @@ test("remove runs the share cleanup, then deletes the volumes", async () => {
     Cmd: [OWNER.ownerRef],
     HostConfig: { Binds: ["/var/lib/brownie-share/abc123:/share:rshared"], NetworkMode: "none" },
   });
+});
+
+test("the relay joins the workload's network before the agent's container, and leaves it before the network goes", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const relay = docker.containers.get("brownie-abc123-relay");
+  if (!relay) throw new Error("no relay");
+  const ops = docker.calls.map((c) =>
+    c.op === "create" ? `create ${(c.args[0] as { name?: string }).name}` : c.op,
+  );
+  const join = docker.calls.findIndex(
+    (c) => c.op === "networkConnect" && c.args[1] === names.network,
+  );
+  expect(docker.calls[join]?.args).toEqual([relay.id, names.network, { aliases: ["brownie"] }]);
+  // The relay listens on the network (7000 to the agent socket) before the agent's container exists.
+  const listen = docker.calls.findIndex((c) => c.op === "execDetached");
+  expect(join).toBeLessThan(listen);
+  expect(listen).toBeLessThan(ops.indexOf(`create ${names.container}`));
+  expect(docker.calls[listen]?.args[1]).toMatchObject({
+    cmd: [
+      "/usr/bin/socat",
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay.networks?.[names.network] ?? "none"}`,
+      "UNIX-CONNECT:/run/brownie/agent.sock",
+    ],
+  });
+
+  docker.calls = [];
+  await iso.remove(OWNER, { agentId: OWNER.ownerId });
+  const leave = docker.calls.findIndex(
+    (c) => c.op === "networkDisconnect" && c.args[1] === names.network,
+  );
+  const removeNet = docker.calls.findIndex(
+    (c) => c.op === "networkRemove" && c.args[0] === names.network,
+  );
+  expect(leave).toBeGreaterThanOrEqual(0);
+  expect(leave).toBeLessThan(removeNet);
+  expect(docker.networks.has(names.network)).toBe(false);
+  // The relay stays for the runner's other workloads and its drive half.
+  expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
 });
 
 const browserOf = (agentId: string, ref: string) => ({

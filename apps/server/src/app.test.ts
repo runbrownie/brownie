@@ -37,7 +37,6 @@ test("the agent listener is up after buildApp, its port reaches the config, and 
   const port = t.app.agentListener.port;
   expect(port).toBeGreaterThan(0);
   expect(t.app.config.agentPort).toBe(port);
-  expect(t.app.config.agentUrl).toBe(`http://host.docker.internal:${port}`);
   const url = `http://127.0.0.1:${port}`;
   expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
     version: expect.any(String),

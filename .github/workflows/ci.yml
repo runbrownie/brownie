@@ -108,7 +108,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  linux-reach:
+  # The relay on a real daemon: agents reach Brownie at brownie:7000, sidecars the drive at drive:7070, nothing else.
+  relay-int:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -118,9 +119,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm vitest run apps/server/src/mcp/linux-reach.test.ts
+      - run: docker build -t brownie-relay:test images/relay
+      - run: pnpm vitest run apps/server/src/runners/relay.int.test.ts
         env:
-          BROWNIE_LINUX_REACH_TEST: "1"
+          BROWNIE_DOCKER_TESTS: "1"
+          BROWNIE_TEST_RELAY_IMAGE: brownie-relay:test
 
   # The real-browser smoke tests: the browser image built here, stock agent-browser at the pinned version.
   browser-int:

@@ -18,10 +18,27 @@ import { memoryWorkloadSubnets } from "./memory-subnets.ts";
  * connection (`connection.setState`) or read what the isolation was asked.
  */
 export function thisMachineTestRunners(
-  o: { allowHostRunners?: () => boolean; dockerAnswers?: () => boolean } = {},
+  o: {
+    allowHostRunners?: () => boolean;
+    dockerAnswers?: () => boolean;
+    /** The agent listener's port the Connection gives Host agents (`serverEndpoint`); 0 by default. */
+    agentPort?: number;
+  } = {},
 ): RunnerRegistry & { fakes: { docker: FakeRunner; host: FakeRunner } } {
-  const docker = createFakeRunner({ isolation: "docker", name: THIS_MACHINE_DOCKER });
-  const host = createFakeRunner({ isolation: "host", name: THIS_MACHINE_HOST });
+  const connection =
+    o.agentPort === undefined
+      ? undefined
+      : { endpoint: { kind: "tcp" as const, host: "127.0.0.1", port: o.agentPort } };
+  const docker = createFakeRunner({
+    isolation: "docker",
+    name: THIS_MACHINE_DOCKER,
+    ...(connection ? { connection } : {}),
+  });
+  const host = createFakeRunner({
+    isolation: "host",
+    name: THIS_MACHINE_HOST,
+    ...(connection ? { connection } : {}),
+  });
   const registry = RunnerRegistry.fixed([
     {
       runner: docker,
@@ -52,7 +69,7 @@ export function thisMachineRealRunners(o: {
   dockerBin: string;
   ownerOf?: (agentId: string) => { id: string; ref: string } | undefined;
 }): RunnerRegistry {
-  const connection = new ThisMachineConnection({ docker: o.docker, agentPort: 0 });
+  const connection = new ThisMachineConnection({ docker: o.docker, agentPort: () => 0 });
   const mm = fakeMindmount(path.join(o.home, ".fake-mindmount"));
   return RunnerRegistry.fixed([
     {

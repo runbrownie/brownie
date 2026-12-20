@@ -24,6 +24,8 @@ export interface FakeContainer {
   opts: ContainerCreateOptions;
   /** Published host ports by container port, re-rolled on every `start` (F7). */
   ports?: Record<string, number>;
+  /** The networks it is on (its `NetworkMode`, its endpoints, and every `networkConnect`), each with its address. */
+  networks?: Record<string, string>;
 }
 
 /**
@@ -190,6 +192,10 @@ export class FakeDockerClient implements DockerClient {
     // As the daemon: a name is one container's.
     if (this.containers.has(name))
       throw Object.assign(new Error(`name ${name} is already in use`), { statusCode: 409 });
+    const nets = new Set([
+      ...(opts.HostConfig?.NetworkMode ? [opts.HostConfig.NetworkMode] : []),
+      ...Object.keys(opts.NetworkingConfig?.EndpointsConfig ?? {}),
+    ]);
     this.containers.set(name, {
       id,
       name,
@@ -197,6 +203,7 @@ export class FakeDockerClient implements DockerClient {
       labels: opts.Labels ?? {},
       opts,
       ports: {},
+      networks: Object.fromEntries([...nets].map((n) => [n, this.addressOn(n)])),
     });
     return id;
   }
@@ -313,9 +320,49 @@ export class FakeDockerClient implements DockerClient {
   }
   async networkConnect(containerId: string, network: string, opts?: { aliases?: string[] }) {
     this.rec("networkConnect", containerId, network, opts);
-    this.byId(containerId);
+    const c = this.byId(containerId);
     if (!this.networks.has(network))
       throw Object.assign(new Error("no such network"), { statusCode: 404 });
+    // As the daemon: a container is on a network once.
+    c.networks ??= {};
+    if (network in c.networks)
+      throw Object.assign(
+        new Error(`endpoint with name ${c.name} already exists in network ${network}`),
+        {
+          statusCode: 403,
+        },
+      );
+    c.networks[network] = this.addressOn(network);
+  }
+  async networkDisconnect(containerId: string, network: string) {
+    this.rec("networkDisconnect", containerId, network);
+    const c = [...this.containers.values()].find((x) => x.id === containerId);
+    if (c?.networks) delete c.networks[network];
+  }
+  async containerNetworks(id: string) {
+    this.rec("containerNetworks", id);
+    return { ...this.byId(id).networks };
+  }
+  /** Each network's next address: from its subnet (after the gateway), else from a made-up /24 of its own. */
+  private nextAddress = new Map<string, number>();
+  private addressOn(network: string): string {
+    const n = (this.nextAddress.get(network) ?? 1) + 1;
+    this.nextAddress.set(network, n);
+    const subnet = this.networks.get(network)?.subnet;
+    if (subnet) {
+      const base = (subnet.split("/")[0] ?? "").split(".").map(Number);
+      return [base[0], base[1], base[2], (base[3] ?? 0) + n].join(".");
+    }
+    const index = [...this.networks.keys()].indexOf(network);
+    return `172.31.${index < 0 ? 255 : index}.${n}`;
+  }
+  /** Every detached exec, by container id: what it runs. */
+  detached = new Map<string, string[][]>();
+  async execDetached(id: string, o: { cmd: string[]; user: string; env?: string[] }) {
+    this.rec("execDetached", id, o);
+    const c = this.byId(id);
+    if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+    this.detached.set(id, [...(this.detached.get(id) ?? []), o.cmd]);
   }
   async hostPort(containerId: string, containerPort: "9410/tcp") {
     this.rec("hostPort", containerId, containerPort);
@@ -387,10 +434,10 @@ export class FakeDockerClient implements DockerClient {
   }
   async networkRemove(name: string) {
     this.rec("networkRemove", name);
-    // As the daemon: a network a running container is on has active endpoints.
+    // As the daemon: a network a running container is on (its own, or joined) has active endpoints.
     if (
       [...this.containers.values()].some(
-        (c) => c.running && c.opts.HostConfig?.NetworkMode === name,
+        (c) => c.running && (name in (c.networks ?? {}) || c.opts.HostConfig?.NetworkMode === name),
       )
     )
       throw Object.assign(new Error(`network ${name} has active endpoints`), { statusCode: 403 });
@@ -433,12 +480,6 @@ export class FakeDockerClient implements DockerClient {
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, timeoutMs)));
     if (delayMs > timeoutMs) return "timeout" as const;
     return { code: run.code ?? 0, stdout: run.stdout ?? "" };
-  }
-
-  bridge: { gateway?: string; subnet?: string } = {};
-  async bridgeNetwork() {
-    this.rec("bridgeNetwork");
-    return this.bridge;
   }
 }
 

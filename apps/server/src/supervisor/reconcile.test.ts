@@ -107,7 +107,7 @@ class Boot {
   readonly runners: RunnerRegistry;
 
   constructor() {
-    const connection = new ThisMachineConnection({ docker: this.docker, agentPort: 0 });
+    const connection = new ThisMachineConnection({ docker: this.docker, agentPort: () => 0 });
     const mm = fakeMindmount(path.join(home, "mm"));
     const host: Runner = {
       id: HOST_ID,

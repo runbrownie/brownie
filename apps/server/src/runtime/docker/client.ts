@@ -47,9 +47,9 @@ export interface DockerClient {
     id: string,
     o: { cmd: string[]; user: string; workdir: string; env: string[] },
   ): Promise<ExecStream>;
+  /** An exec started and left running in the container (nothing attached, never waited for): the relay's listeners. */
+  execDetached(id: string, o: { cmd: string[]; user: string; env?: string[] }): Promise<void>;
   logsTail(id: string, n: number): Promise<string>;
-  /** The default bridge network's first IPAM entry (`GET /networks/bridge`). */
-  bridgeNetwork(): Promise<{ gateway?: string; subnet?: string }>;
   /** Creates the network when missing (inter-container traffic off when `iccOff`); never recreates an existing one. */
   ensureNetwork(name: string, opts: { iccOff: boolean }): Promise<void>;
   /** Joins a container to one more network, with the aliases it answers to there (the relay's second network). */
@@ -58,6 +58,10 @@ export interface DockerClient {
     network: string,
     opts?: { aliases?: string[] },
   ): Promise<void>;
+  /** Takes a container off a network (by force); one that isn't on it, or a missing network, is fine. */
+  networkDisconnect(containerId: string, network: string): Promise<void>;
+  /** The networks a container is on, by name, each with the container's IPv4 address there ("" until it runs). */
+  containerNetworks(id: string): Promise<Record<string, string>>;
   /** The host port published for a container port (from inspect `NetworkSettings.Ports`), read after each start. */
   hostPort(containerId: string, containerPort: "9410/tcp"): Promise<number | undefined>;
   /** Whether the daemon is rootless (`SecurityOptions` contains `name=rootless`), and the runtimes it lists (`Runtimes`). */
@@ -303,19 +307,23 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       return { stdin: stream, stdout, stderr, closeStdin: () => stream.end(), exit };
     },
 
+    async execDetached(id, o) {
+      const exec = await docker.getContainer(id).exec({
+        Cmd: o.cmd,
+        User: o.user,
+        Env: o.env,
+        AttachStdin: false,
+        AttachStdout: false,
+        AttachStderr: false,
+      });
+      await exec.start({ Detach: true });
+    },
+
     async logsTail(id, n) {
       const buf = await docker
         .getContainer(id)
         .logs({ stdout: true, stderr: true, tail: n, follow: false });
       return demuxBuffer(Buffer.from(buf)).all; // stdout and stderr in the order they were written
-    },
-
-    async bridgeNetwork() {
-      const info = (await docker.getNetwork("bridge").inspect()) as {
-        IPAM?: { Config?: { Gateway?: string; Subnet?: string }[] };
-      };
-      const cfg = info.IPAM?.Config?.find((c) => c.Gateway && !c.Gateway.includes(":"));
-      return { gateway: cfg?.Gateway, subnet: cfg?.Subnet };
     },
 
     async ensureNetwork(name, opts) {
@@ -343,6 +351,25 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
         Container: containerId,
         EndpointConfig: opts?.aliases ? { Aliases: opts.aliases } : undefined,
       });
+    },
+
+    async networkDisconnect(containerId, network) {
+      try {
+        await docker.getNetwork(network).disconnect({ Container: containerId, Force: true });
+      } catch (err) {
+        // 404: no such network or container; 403: the container isn't on the network.
+        if (statusOf(err) !== 404 && statusOf(err) !== 403) throw err;
+      }
+    },
+
+    async containerNetworks(id) {
+      const info = await docker.getContainer(id).inspect();
+      return Object.fromEntries(
+        Object.entries(info.NetworkSettings?.Networks ?? {}).map(([name, n]) => [
+          name,
+          n?.IPAddress ?? "",
+        ]),
+      );
     },
 
     async hostPort(containerId, containerPort) {

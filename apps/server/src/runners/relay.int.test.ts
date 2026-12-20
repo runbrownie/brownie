@@ -1,0 +1,221 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { type DriveSocket, startDriveSocket } from "../drive/socket-pipe.ts";
+import { startAgentListener } from "../mcp/listener.ts";
+import { AgentTokens } from "../mcp/tokens.ts";
+import { dockerodeClient } from "../runtime/docker/client.ts";
+import { sid6 as sid6Of } from "../settings/team-settings.ts";
+import { ensureWorkloadNetwork, removeWorkloadNetwork } from "./isolation/docker/networks.ts";
+import {
+  driveNetworkName,
+  joinRelay,
+  leaveRelay,
+  type RelayInputs,
+  relayName,
+} from "./isolation/docker/relay.ts";
+import { memoryWorkloadSubnets } from "./testing/memory-subnets.ts";
+
+/**
+ * The relay against a real daemon (runners spec §9.2): two agent networks and the drive network, the relay on all
+ * three, the agent listener on its unix socket and a stand-in drive behind the drive socket. Gated:
+ * `BROWNIE_DOCKER_TESTS=1`. The relay image is `BROWNIE_TEST_RELAY_IMAGE` (default `brownie-relay:test`, built from
+ * `images/relay`); it also stands in for the agents and the sidecar, since it has socat and a shell. The /28s come from
+ * `BROWNIE_AGENT_SUBNETS` (default `10.213.0.0/16`). Everything it creates is named `<BROWNIE_CONTAINER_PREFIX>-<sid6>-…`
+ * (default prefix `bwn-int`) under a fresh server id, and removed by name afterwards.
+ */
+const enabled = process.env.BROWNIE_DOCKER_TESTS === "1";
+const RELAY_IMAGE = process.env.BROWNIE_TEST_RELAY_IMAGE ?? "brownie-relay:test";
+const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
+const POOL = process.env.BROWNIE_AGENT_SUBNETS ?? "10.213.0.0/16";
+
+const log = {
+  fatal() {},
+  trace() {},
+  silent() {},
+  level: "info",
+  info() {},
+  warn() {},
+  error() {},
+  debug() {},
+  child() {
+    return log;
+  },
+} as never;
+
+const serverId = randomUUID();
+const sid6 = sid6Of(serverId);
+const base = `${PREFIX}-${sid6}`;
+const net = { a: `${base}-net-a`, b: `${base}-net-b` };
+const box = { a: `${base}-agent-a`, b: `${base}-agent-b`, sidecar: `${base}-mount-a` };
+const docker = dockerodeClient();
+const subnets = memoryWorkloadSubnets(POOL);
+
+let dir: string;
+let drive: Server;
+let driveSocket: DriveSocket;
+let listener: Awaited<ReturnType<typeof startAgentListener>>;
+let inputs: RelayInputs;
+const ids: Record<keyof typeof box, string> = { a: "", b: "", sidecar: "" };
+/** The relay's own address on each of its networks. */
+let relayOn: Record<string, string> = {};
+/** Each agent container's address on its own network. */
+const agentIp: Record<"a" | "b", string> = { a: "", b: "" };
+
+/** A shell line in one of the stand-ins, as its own user; the exit code and what it printed. */
+const sh = (id: string, line: string) =>
+  docker.execRun(id, { cmd: ["/bin/sh", "-c", line], user: "" });
+/** Whether a TCP connection from the container to host:port opens (3 s at most). */
+const connects = async (id: string, host: string, port: number) =>
+  (await sh(id, `/usr/bin/socat -u /dev/null TCP:${host}:${port},connect-timeout=3`)).code === 0;
+
+/** A long-running stand-in on one network, from the relay image: no capabilities, as the image's user. */
+async function standIn(name: string, network: string, cmd: string[]): Promise<string> {
+  const id = await docker.create({
+    name,
+    Image: RELAY_IMAGE,
+    Entrypoint: cmd,
+    HostConfig: { NetworkMode: network, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges:true"] },
+  });
+  await docker.start(id);
+  return id;
+}
+
+describe.skipIf(!enabled)("the relay on a real daemon", () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(path.join(tmpdir(), "bwn-relay-int-"));
+    // The drive's stand-in, behind the drive socket as in production.
+    drive = createServer((_req, res) => res.end("drive-ok"));
+    await new Promise<void>((r) => drive.listen(0, "127.0.0.1", r));
+    const drivePort = (drive.address() as { port: number }).port;
+    driveSocket = await startDriveSocket({
+      socketPath: path.join(dir, "run", "drive.sock"),
+      driveUrl: `http://127.0.0.1:${drivePort}`,
+    });
+    // The agent listener on its socket alone: no TCP bind, so nothing reaches it but through the relay.
+    listener = await startAgentListener({
+      hosts: [],
+      port: 0,
+      allowedSources: [],
+      socketPath: path.join(dir, "run", "agent.sock"),
+      version: "int",
+      serverId: async () => serverId,
+      tokens: new AgentTokens(),
+      isEnded: async () => false,
+      mcp: async () => new Response("{}"),
+      secrets: async () => ({ ok: true, secrets: [] }),
+      gitCredential: async () => undefined,
+      log,
+    });
+    inputs = {
+      sid6,
+      prefix: PREFIX,
+      serverId,
+      serverUid: process.getuid?.() ?? 0,
+      serverGid: process.getgid?.() ?? 0,
+      driveSocket: driveSocket.path,
+      drivePort,
+      agentSocket: listener.socketPath as string,
+      agentPort: listener.port,
+      image: RELAY_IMAGE,
+      platform: "linux",
+    };
+    for (const k of ["a", "b"] as const)
+      await ensureWorkloadNetwork(docker, subnets, {
+        ownerId: k,
+        sid6,
+        ref: k,
+        name: net[k],
+        labels: {},
+      });
+    await joinRelay(docker, { ...inputs, network: net.a });
+    await joinRelay(docker, { ...inputs, network: net.b });
+    const relay = await docker.findContainer(relayName(sid6, PREFIX));
+    if (!relay) throw new Error("no relay");
+    relayOn = await docker.containerNetworks(relay.id);
+
+    ids.a = await standIn(box.a, net.a, ["/bin/sleep", "infinity"]);
+    // Agent B serves a port of its own, which agent A must not reach.
+    ids.b = await standIn(box.b, net.b, [
+      "/usr/bin/socat",
+      "TCP-LISTEN:8080,fork,reuseaddr",
+      "SYSTEM:echo agent-b",
+    ]);
+    ids.sidecar = await standIn(box.sidecar, driveNetworkName(sid6, PREFIX), [
+      "/bin/sleep",
+      "infinity",
+    ]);
+    for (const k of ["a", "b"] as const)
+      agentIp[k] = (await docker.containerNetworks(ids[k]))[net[k]] ?? "";
+  }, 180_000);
+
+  afterAll(async () => {
+    for (const name of [box.a, box.b, box.sidecar, relayName(sid6, PREFIX)]) {
+      const c = await docker.findContainer(name).catch(() => undefined);
+      if (c) await docker.remove(c.id, { force: true }).catch(() => undefined);
+    }
+    for (const name of [net.a, net.b, driveNetworkName(sid6, PREFIX)])
+      await docker.networkRemove(name).catch(() => undefined);
+    await listener?.close();
+    await driveSocket?.close();
+    await new Promise<void>((r) => (drive ? drive.close(() => r()) : r()));
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test("the relay offers 7000 only on agent networks and 7070 only on the drive network", async () => {
+    const driveNet = driveNetworkName(sid6, PREFIX);
+    expect(Object.keys(relayOn).sort()).toEqual([driveNet, net.a, net.b].sort());
+
+    // Each agent reaches the listener at brownie:7000, and it is this server's.
+    for (const k of ["a", "b"] as const) {
+      const r = await sh(ids[k], "/usr/bin/wget -q -T 5 -O - http://brownie:7000/api/status");
+      expect(r.code, `agent ${k}: ${r.stdout}`).toBe(0);
+      expect(JSON.parse(r.stdout)).toEqual({ version: "int", serverId });
+    }
+    // The sidecar reaches the drive at drive:7070.
+    const d = await sh(ids.sidecar, "/usr/bin/wget -q -T 5 -O - http://drive:7070/");
+    expect(d.code, d.stdout).toBe(0);
+    expect(d.stdout).toBe("drive-ok");
+
+    // 7070 isn't offered on an agent network, nor 7000 on the drive network.
+    expect(await connects(ids.a, relayOn[net.a] as string, 7070)).toBe(false);
+    expect(await connects(ids.b, relayOn[net.b] as string, 7070)).toBe(false);
+    expect(await connects(ids.sidecar, relayOn[driveNet] as string, 7000)).toBe(false);
+    // The ports that are offered do open, so the refusals above are the binds, not a dead relay.
+    expect(await connects(ids.a, relayOn[net.a] as string, 7000)).toBe(true);
+    expect(await connects(ids.sidecar, relayOn[driveNet] as string, 7070)).toBe(true);
+  }, 60_000);
+
+  test("an agent can't reach another agent or the drive network through the relay", async () => {
+    const driveNet = driveNetworkName(sid6, PREFIX);
+    // B's own port answers on B's network.
+    expect(await connects(ids.b, agentIp.b, 8080)).toBe(true);
+    // From A: B itself, the relay's address on B's network, and the relay's on the drive network all fail.
+    expect(await connects(ids.a, agentIp.b, 8080)).toBe(false);
+    expect(await connects(ids.a, relayOn[net.b] as string, 7000)).toBe(false);
+    expect(await connects(ids.a, relayOn[driveNet] as string, 7070)).toBe(false);
+    // `drive` is no name on an agent network.
+    expect(await connects(ids.a, "drive", 7070)).toBe(false);
+    expect((await sh(ids.a, "/usr/bin/wget -q -T 5 -O - http://drive:7070/")).code).not.toBe(0);
+  }, 60_000);
+
+  test("the relay leaves an agent network, which can then be removed, and the other keeps working", async () => {
+    await leaveRelay(docker, { sid6, prefix: PREFIX, serverId, network: net.a });
+    // Agent A's container is still on it: take it away first, as a workload's removal does.
+    await docker.remove(ids.a, { force: true });
+    await removeWorkloadNetwork(docker, subnets, { ownerId: "a", name: net.a });
+    const relay = await docker.findContainer(relayName(sid6, PREFIX));
+    expect(Object.keys(await docker.containerNetworks(relay?.id as string))).not.toContain(net.a);
+    const r = await sh(ids.b, "/usr/bin/wget -q -T 5 -O - http://brownie:7000/api/status");
+    expect(r.code).toBe(0);
+    // Its listener on that address is gone with it.
+    const left = await sh(
+      relay?.id as string,
+      `/bin/ps -o args | /bin/grep -F "bind=${relayOn[net.a]} " | /bin/grep -v grep; true`,
+    );
+    expect(left.stdout).toBe("");
+  }, 60_000);
+});

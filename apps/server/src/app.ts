@@ -78,7 +78,7 @@ import { dockerSocketPaths } from "./library/forbidden.ts";
 import { LibraryIndex } from "./library/library-index.ts";
 import { LibrarySweep } from "./library/library-sweep.ts";
 import { dbSourcesStore, SourcesService } from "./library/sources-service.ts";
-import { bridgeInfo, resolveAgentBindHosts } from "./mcp/bind-hosts.ts";
+import { resolveAgentBindHosts } from "./mcp/bind-hosts.ts";
 import { startAgentListener } from "./mcp/listener.ts";
 import { createBrownieMcp } from "./mcp/server.ts";
 import { AgentTokens } from "./mcp/tokens.ts";
@@ -502,7 +502,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // this-machine rows upserted, and the registry built from every row. The Docker one holds the one ContainerManager,
   // the workspace counts and the exec transport's reads; the Host one the process journal, whose reap is real whatever
   // the driver (it only ever signals a pid whose start time matches).
-  const thisMachine = new ThisMachineConnection({ docker, agentPort: config.agentPort });
+  // The port is read live: with BROWNIE_AGENT_PORT=0 it is known once the listener is bound.
+  const thisMachine = new ThisMachineConnection({ docker, agentPort: () => config.agentPort });
   const hostIsolation = new HostIsolation({
     connection: thisMachine,
     store,
@@ -551,13 +552,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
                 generationOf: async (id: string) =>
                   (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
                 mountImage: MOUNT_IMAGE,
-                relay: {
-                  image: config.relayImage,
-                  driveSocket: config.driveSocket,
-                  drivePort: Number(new URL(config.driveUrl).port) || 80,
-                  serverUid: process.getuid?.() ?? 0,
-                  serverGid: process.getgid?.() ?? 0,
-                },
+              },
+              relay: {
+                image: config.relayImage,
+                driveSocket: config.driveSocket,
+                drivePort: Number(new URL(config.driveUrl).port) || 80,
+                agentSocket: config.agentSocket,
+                agentPort: () => config.agentPort,
+                serverUid: process.getuid?.() ?? 0,
+                serverGid: process.getgid?.() ?? 0,
               },
             }),
       }),
@@ -1504,7 +1507,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
 
 /**
  * Binds the agent listener (spec §5.1, §5.3) with the Brownie MCP behind it. With `BROWNIE_AGENT_PORT=0` the port
- * the OS chose becomes `config.agentPort` (and a derived `agentUrl`'s port) before any agent can start.
+ * the OS chose becomes `config.agentPort` before any agent can start. It also answers on `BROWNIE_AGENT_SOCKET`.
  */
 async function listenForAgents(
   config: Config,
@@ -1538,11 +1541,7 @@ async function listenForAgents(
   },
 ) {
   const bind = resolveAgentBindHosts({
-    platform: process.platform,
     ...(config.agentHosts ? { override: config.agentHosts } : {}),
-    ...(process.platform === "linux" && !config.agentHosts
-      ? { bridge: await bridgeInfo(d.docker) }
-      : {}),
     interfaces: os.networkInterfaces(),
     localAllowed: config.allowHostRunners,
     warn: (msg) => d.log.warn(msg),
@@ -1681,9 +1680,10 @@ async function listenForAgents(
   };
   const listener = await startAgentListener({
     hosts: bind.hosts,
-    optionalHosts: bind.optionalHosts,
     port: config.agentPort,
     allowedSources: bind.allowedSources,
+    // The Docker relay's way in (runners spec §9.2).
+    socketPath: config.agentSocket,
     version: BROWNIE_VERSION,
     serverId: d.serverId,
     tokens: d.tokens,
@@ -1705,14 +1705,10 @@ async function listenForAgents(
       log: d.log,
     }),
   });
-  if (config.agentPort === 0) {
-    config.agentPort = listener.port;
-    const url = new URL(config.agentUrl);
-    if (url.port === "0") {
-      url.port = String(listener.port);
-      config.agentUrl = url.toString().replace(/\/$/, "");
-    }
-  }
-  d.log.info({ hosts: listener.hosts, port: listener.port }, "agent listener ready");
+  if (config.agentPort === 0) config.agentPort = listener.port;
+  d.log.info(
+    { hosts: listener.hosts, port: listener.port, socket: listener.socketPath },
+    "agent listener ready",
+  );
   return listener;
 }

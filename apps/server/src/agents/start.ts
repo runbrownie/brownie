@@ -24,8 +24,9 @@ import {
 import { mentionLookupFor } from "../principals/principal-text.ts";
 import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
 import type { DockerInsideMode } from "../runners/isolation/docker/container-spec.ts";
+import { AGENT_RELAY_URL } from "../runners/isolation/docker/relay.ts";
 import { RUNNER_UNREACHABLE, type RunnerRegistry, UNKNOWN_RUNNER } from "../runners/registry.ts";
-import type { Runner, WorkloadSpec } from "../runners/types.ts";
+import type { Runner, ServerEndpoint, WorkloadSpec } from "../runners/types.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
@@ -154,6 +155,16 @@ export async function checkSpawner(
 }
 
 /**
+ * A Host agent's `BROWNIE_URL`: the listener's TCP address its Connection gives (loopback on this machine; a forward
+ * over SSH). A unix socket is the relay's way in, never a Host process's.
+ */
+export function listenerUrlOf(endpoint: ServerEndpoint): string {
+  if (endpoint.kind !== "tcp") throw new Error("a Host agent reaches Brownie over TCP only");
+  const host = endpoint.host.includes(":") ? `[${endpoint.host}]` : endpoint.host;
+  return `http://${host}:${endpoint.port}`;
+}
+
+/**
  * Builds the spec for one process start. Holds the agent's workspace lock (keyed by ref)
  * around the whole thing, since `DrivePrepare` takes no lock itself.
  * Never log the spec or its env: it carries the decrypted credential and the agent token.
@@ -220,11 +231,11 @@ export function createPrepareStart(d: {
       const config = effective.config;
       const spawned = spawnerRow ? await checkSpawner(d, agent, effective) : null;
       const { capabilities } = runner.isolation;
-      // Where the process reaches the agent listener: a sandboxed workload through the bridge address
-      // (`BROWNIE_AGENT_URL`), one on the host over loopback, until the relay (spec §9).
+      // Where the process reaches the agent listener (spec §9.1): a sandboxed workload through the relay on its own
+      // network, a Host one at the address its Connection gives.
       const listenerUrl = capabilities.sandboxed
-        ? d.config.agentUrl
-        : `http://127.0.0.1:${d.config.agentPort}`;
+        ? AGENT_RELAY_URL
+        : listenerUrlOf(runner.connection.serverEndpoint());
       const browserOn = config.browser?.enabled === true;
       // Browser spec §4.5/§6.1: started here, before the credential work, and awaited after it, so a slow check overlaps
       // that work instead of following it. It never rejects: a failed check only costs a notice.

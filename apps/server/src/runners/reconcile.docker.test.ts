@@ -80,13 +80,15 @@ beforeEach(() => {
         tokens: { workload: () => "token" },
         generationOf: async () => 0,
         mountImage: MOUNT_IMAGE,
-        relay: {
-          image: "relay:test",
-          driveSocket: "/nonexistent/drive.sock",
-          drivePort: 7070,
-          serverUid: 1000,
-          serverGid: 1000,
-        },
+      },
+      relay: {
+        image: "relay:test",
+        driveSocket: "/nonexistent/drive.sock",
+        drivePort: 7070,
+        agentSocket: "/nonexistent/agent.sock",
+        agentPort: () => 3001,
+        serverUid: 1000,
+        serverGid: 1000,
       },
     }),
   };

@@ -56,8 +56,8 @@ export class ThisMachineConnection implements RunnerConnection {
     private readonly d: {
       /** The one Docker client of the server (dockerode connects lazily: building it makes no call). */
       docker: DockerClient;
-      /** The agent listener's port (`config.agentPort`). */
-      agentPort: number;
+      /** The agent listener's port (`config.agentPort`), read live: known once the listener is bound. */
+      agentPort: () => number;
     },
   ) {}
 
@@ -100,7 +100,7 @@ export class ThisMachineConnection implements RunnerConnection {
   }
 
   serverEndpoint(): ServerEndpoint {
-    return { kind: "tcp", host: "127.0.0.1", port: this.d.agentPort };
+    return { kind: "tcp", host: "127.0.0.1", port: this.d.agentPort() };
   }
 
   async close(): Promise<void> {}

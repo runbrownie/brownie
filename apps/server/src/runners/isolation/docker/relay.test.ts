@@ -3,12 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { FakeDockerClient } from "../../../runtime/docker/testing/fake-docker.ts";
-import { ensureRelay } from "./relay.ts";
+import { ensureRelay, joinRelay, leaveRelay } from "./relay.ts";
 
 const IMAGE = "ghcr.io/usebrownie/brownie/relay:test";
 let docker: FakeDockerClient;
 let dir: string;
 let socket: string;
+let agentSocket: string;
 
 beforeEach(() => {
   docker = new FakeDockerClient();
@@ -16,6 +17,8 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-test-"));
   socket = path.join(dir, "drive.sock");
   fs.writeFileSync(socket, ""); // only its identity matters here
+  agentSocket = path.join(dir, "agent.sock");
+  fs.writeFileSync(agentSocket, "");
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -26,6 +29,8 @@ const base = () => ({
   serverGid: 5678,
   driveSocket: socket,
   drivePort: 7070,
+  agentSocket,
+  agentPort: 3001,
   image: IMAGE,
   platform: "linux" as NodeJS.Platform,
 });
@@ -49,8 +54,9 @@ describe("ensureRelay", () => {
     expect(o.name).toBe("brownie-abc123-relay");
     expect(o.User).toBe("1234:5678");
     expect(o.Image).toBe("sha256:relay1");
+    // Bound to its own address on the drive network: never offered on an agent network it joins.
     expect(o.Cmd).toEqual([
-      "TCP-LISTEN:7070,fork,reuseaddr",
+      "TCP-LISTEN:7070,fork,reuseaddr,bind=drive",
       "UNIX-CONNECT:/run/brownie/drive.sock",
     ]);
     expect(o.Labels["io.brownie.server"]).toBe("srv-1");
@@ -60,7 +66,10 @@ describe("ensureRelay", () => {
       SecurityOpt: ["no-new-privileges:true"],
       RestartPolicy: { Name: "unless-stopped" },
       NetworkMode: "brownie-abc123-drive",
-      Mounts: [{ Type: "bind", Source: socket, Target: "/run/brownie/drive.sock" }],
+      Mounts: [
+        { Type: "bind", Source: socket, Target: "/run/brownie/drive.sock" },
+        { Type: "bind", Source: agentSocket, Target: "/run/brownie/agent.sock" },
+      ],
     });
     expect(o.NetworkingConfig.EndpointsConfig["brownie-abc123-drive"]?.Aliases).toEqual(["drive"]);
     expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
@@ -109,11 +118,24 @@ describe("ensureRelay", () => {
     expect(creates()).toHaveLength(2);
   });
 
+  test("a relay bound to a replaced agent socket file is recreated", async () => {
+    await ensureRelay(docker, base());
+    fs.writeFileSync(`${agentSocket}.new`, "");
+    fs.renameSync(`${agentSocket}.new`, agentSocket);
+
+    await ensureRelay(docker, base());
+
+    expect(creates()).toHaveLength(2);
+  });
+
   test("on macOS the relay forwards the drive over TCP to host.docker.internal", async () => {
     await ensureRelay(docker, { ...base(), platform: "darwin", drivePort: 7071 });
 
     const o = creates()[0] as unknown as { Cmd: string[]; HostConfig: { Mounts?: unknown[] } };
-    expect(o.Cmd).toEqual(["TCP-LISTEN:7070,fork,reuseaddr", "TCP:host.docker.internal:7071"]);
+    expect(o.Cmd).toEqual([
+      "TCP-LISTEN:7070,fork,reuseaddr,bind=drive",
+      "TCP:host.docker.internal:7071",
+    ]);
     expect(o.HostConfig.Mounts).toBeUndefined();
     // Its way out to the host is its own network, the one that isn't internal.
     expect(docker.networks.get("brownie-abc123-relay-out")?.internal).toBeUndefined();
@@ -158,5 +180,161 @@ describe("ensureRelay", () => {
 
     expect(id).toBe("c-other");
     expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
+  });
+});
+
+describe("the agent half", () => {
+  const RELAY = "brownie-abc123-relay";
+  const agentNet = async (name: string, subnet: string) =>
+    docker.networkCreate(name, { labels: {}, subnet });
+  const detached = () =>
+    docker.calls
+      .filter((c) => c.op === "execDetached")
+      .map((c) => c.args[1] as { cmd: string[]; user: string });
+
+  test("the relay joins an agent network as brownie and offers 7000 on its address there alone", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+
+    const address = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+
+    const relay = docker.containers.get(RELAY);
+    expect(relay?.running).toBe(true);
+    const connect = docker.calls.find(
+      (c) => c.op === "networkConnect" && c.args[1] === "brownie-abc123-net-a",
+    );
+    expect(connect?.args).toEqual([relay?.id, "brownie-abc123-net-a", { aliases: ["brownie"] }]);
+    // The address is read after the join: the relay's own on that network.
+    expect(address).toBe(relay?.networks?.["brownie-abc123-net-a"]);
+    expect(address).toMatch(/^10\.213\.0\./);
+    expect(detached()).toEqual([
+      {
+        cmd: [
+          "/usr/bin/socat",
+          `TCP-LISTEN:7000,fork,reuseaddr,bind=${address}`,
+          "UNIX-CONNECT:/run/brownie/agent.sock",
+        ],
+        user: "1234:5678",
+      },
+    ]);
+  });
+
+  test("each agent network gets its own listener, on the relay's address there", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    await agentNet("brownie-abc123-net-b", "10.213.0.16/28");
+
+    const a = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    const b = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-b" });
+
+    expect(a).not.toBe(b);
+    expect(detached().map((d) => d.cmd[1])).toEqual([
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${a}`,
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${b}`,
+    ]);
+    expect(creates()).toHaveLength(1);
+  });
+
+  test("a second join of the same network doesn't connect again", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+
+    expect(docker.calls.filter((c) => c.op === "networkConnect")).toHaveLength(1);
+    // The listener is started again; one already on that address keeps it, and the new one exits.
+    expect(new Set(detached().map((d) => d.cmd[1])).size).toBe(1);
+  });
+
+  test("on macOS the relay forwards 7000 over TCP to host.docker.internal", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+
+    const address = await joinRelay(docker, {
+      ...base(),
+      platform: "darwin",
+      agentPort: 4555,
+      network: "brownie-abc123-net-a",
+    });
+
+    expect(detached().map((d) => d.cmd)).toEqual([
+      [
+        "/usr/bin/socat",
+        `TCP-LISTEN:7000,fork,reuseaddr,bind=${address}`,
+        "TCP:host.docker.internal:4555",
+      ],
+    ]);
+    // No unix socket crosses into Docker's VM.
+    const o = creates()[0] as unknown as { HostConfig: { Mounts?: unknown[] } };
+    expect(o.HostConfig.Mounts).toBeUndefined();
+  });
+
+  test("a recreated relay joins its agent networks again and listens there", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    docker.calls = [];
+
+    await ensureRelay(docker, { ...base(), serverUid: 4321 });
+
+    const relay = docker.containers.get(RELAY);
+    expect(relay?.networks).toHaveProperty("brownie-abc123-net-a");
+    expect(detached()).toEqual([
+      expect.objectContaining({
+        cmd: expect.arrayContaining([
+          `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay?.networks?.["brownie-abc123-net-a"]}`,
+        ]),
+        user: "4321:5678",
+      }),
+    ]);
+  });
+
+  test("a stopped relay started again listens on its agent networks again", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    const relay = docker.containers.get(RELAY);
+    if (!relay) throw new Error("no relay");
+    docker.exit(relay.id);
+    docker.calls = [];
+
+    await ensureRelay(docker, base());
+
+    expect(docker.ops()).not.toContain("create");
+    expect(detached()).toHaveLength(1);
+  });
+
+  test("leaving stops the network's listener, then disconnects the relay", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    const address = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    docker.calls = [];
+
+    await leaveRelay(docker, {
+      sid6: "abc123",
+      serverId: "srv-1",
+      network: "brownie-abc123-net-a",
+    });
+
+    const relay = docker.containers.get(RELAY);
+    const kill = docker.calls.find((c) => c.op === "execRun")?.args[1] as { cmd: string[] };
+    expect(kill.cmd).toEqual([
+      "/usr/bin/pkill",
+      "-f",
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${address.replace(/\./g, "\\.")} `,
+    ]);
+    expect(docker.ops().indexOf("execRun")).toBeLessThan(docker.ops().indexOf("networkDisconnect"));
+    expect(relay?.networks).not.toHaveProperty("brownie-abc123-net-a");
+    // Docker can remove the network now.
+    await docker.networkRemove("brownie-abc123-net-a");
+    expect(docker.networks.has("brownie-abc123-net-a")).toBe(false);
+  });
+
+  test("leaving with no relay, or another server's, touches nothing", async () => {
+    await leaveRelay(docker, { sid6: "abc123", serverId: "srv-1", network: "n" });
+    docker.containers.set(RELAY, {
+      id: "c-theirs",
+      name: RELAY,
+      running: true,
+      labels: { "io.brownie.server": "srv-other" },
+      opts: {},
+      networks: { n: "10.0.0.2" },
+    });
+    await leaveRelay(docker, { sid6: "abc123", serverId: "srv-1", network: "n" });
+    expect(docker.ops()).not.toContain("execRun");
+    expect(docker.ops()).not.toContain("networkDisconnect");
   });
 });

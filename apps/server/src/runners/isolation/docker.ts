@@ -40,7 +40,7 @@ import {
   removeWorkloadNetwork,
   type WorkloadSubnets,
 } from "./docker/networks.ts";
-import { ensureRelay } from "./docker/relay.ts";
+import { joinRelay, leaveRelay } from "./docker/relay.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
   ensureSidecar,
@@ -75,14 +75,18 @@ export interface DockerDrive {
   generationOf: (ownerId: string) => Promise<number>;
   /** The mount image (`ghcr.io/mindmount-ai/mindmount:<pinned>`): the sidecar and the cleanup helper. */
   mountImage: string;
-  /** The relay's drive half, as `ensureRelay` takes it. */
-  relay: {
-    image: string;
-    driveSocket: string;
-    drivePort: number;
-    serverUid: number;
-    serverGid: number;
-  };
+}
+
+/** The runner's relay (spec §9.2), as `joinRelay` takes it: how agents reach Brownie, and sidecars the drive. */
+export interface DockerRelay {
+  image: string;
+  driveSocket: string;
+  drivePort: number;
+  agentSocket: string;
+  /** Read at each ensure: the listener's port is known once it is bound. */
+  agentPort: () => number;
+  serverUid: number;
+  serverGid: number;
 }
 
 type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout };
@@ -117,9 +121,14 @@ export class DockerIsolation implements RunnerIsolation {
       };
       /**
        * The drive mount (spec §7.5). Absent (a test whose drive is a fake, with no server to mount), the workload is
-       * its volumes and container alone, with no share folder.
+       * its volumes and container alone, with no share folder. It needs the relay, whose drive half the sidecar reaches.
        */
       drive?: DockerDrive;
+      /**
+       * The relay (spec §9.2): each workload's network is joined at its ensure, and left before the network is
+       * removed. Absent (a test with no server to reach), the workload has no way to Brownie.
+       */
+      relay?: DockerRelay;
       log?: { warn: (o: object, msg: string) => void };
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
@@ -153,9 +162,10 @@ export class DockerIsolation implements RunnerIsolation {
 
   /**
    * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the workload's own
-   * network on its /28 (spec §9.4; a full pool fails the start with `AGENT_SUBNETS_FULL`); the agent container
-   * (created or re-created by spec hash, started, answering); then, with the drive, the agent's ids read through the
-   * container's `uid_map`/`gid_map`, the relay and the sidecar with those ids, the token written into the sidecar,
+   * network on its /28 (spec §9.4; a full pool fails the start with `AGENT_SUBNETS_FULL`); the relay on that network as
+   * `brownie:7000` (spec §9.2); the agent container (created or re-created by spec hash, started, answering); then, with
+   * the drive, the agent's ids read through the container's `uid_map`/`gid_map`, the sidecar with those ids, the token
+   * written into the sidecar,
    * the mount's status waited for (15 s), and the `~/brownie` link made as the agent. While another process of the
    * workspace runs, a spec change keeps the running container (Q66).
    */
@@ -182,6 +192,8 @@ export class DockerIsolation implements RunnerIsolation {
         name: names.network,
         labels: { [LABEL_SERVER]: serverId, [LABEL_WORKLOAD_OF]: w.ownerId },
       });
+      // The relay answers on the workload's network as `brownie:7000` before the agent's first process runs.
+      if (this.d.relay) await this.joinRelay(this.d.relay, names.network, signal);
       const c = await containers.ensure({
         agentId: w.ownerId,
         ref: w.ownerRef,
@@ -214,8 +226,8 @@ export class DockerIsolation implements RunnerIsolation {
     containerId: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const { serverId, sid6, prefix } = await this.d.containers.identity();
-    await ensureRelay(docker, { sid6, prefix, serverId, ...drive.relay, signal });
+    const { serverId } = await this.d.containers.identity();
+    if (!this.d.relay) throw new Error("a Docker workload mounts the drive without the relay");
     // The agent's 1000 as the host sees it: the same under runc, shifted under Sysbox's user namespace (check 3.4).
     const maps = await docker.inspectContainer(containerId);
     const uid = mapThrough(maps.uidMap, AGENT_UID);
@@ -245,6 +257,21 @@ export class DockerIsolation implements RunnerIsolation {
     });
     if (link.code !== 0)
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
+  }
+
+  /** The relay joins the workload's network (spec §9.2), the relay itself ensured first. */
+  private async joinRelay(relay: DockerRelay, network: string, signal: AbortSignal): Promise<void> {
+    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    const { agentPort, ...rest } = relay;
+    await joinRelay(this.docker(), {
+      sid6,
+      prefix,
+      serverId,
+      ...rest,
+      agentPort: agentPort(),
+      network,
+      signal,
+    });
   }
 
   /**
@@ -360,6 +387,13 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
+    // Docker refuses to remove a network the relay is still on.
+    const relayOf = await this.d.containers.identity();
+    await withTimeout(
+      leaveRelay(docker, { ...relayOf, network: names.network }),
+      REMOVE_BOUND_MS,
+      `The relay didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
+    );
     await withTimeout(
       removeWorkloadNetwork(docker, this.d.subnets, {
         ownerId: owner.ownerId,

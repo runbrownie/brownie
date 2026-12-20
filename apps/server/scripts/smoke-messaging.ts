@@ -23,6 +23,7 @@ import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
+import { AGENT_RELAY_URL } from "../src/runners/isolation/docker/relay.ts";
 import { byHandle } from "./by-handle.ts";
 
 const LOCAL = process.argv.includes("--local");
@@ -517,7 +518,7 @@ try {
     `  human server http://${config.host}:${config.port}; agent listener port ${app.agentListener.port}, bound to ${JSON.stringify(listenerReady?.hosts)}`,
   );
   say(
-    `  MCP URL: ${LOCAL ? `http://127.0.0.1:${config.agentPort}/mcp` : `${config.agentUrl}/mcp`}`,
+    `  MCP URL: ${LOCAL ? `http://127.0.0.1:${config.agentPort}/mcp` : `${AGENT_RELAY_URL}/mcp`}`,
   );
 
   const users = await step("1. users @or and @sam signed up through the app", async () => {

@@ -41,7 +41,6 @@ export interface Config {
   harnessBins: Record<HarnessId, { host: string; docker: string }>;
   /** `BROWNIE_CLI_BUNDLE`: the CLI bundle the Host `bwn` launcher points at (Docker images carry their own). */
   cliBundle: string;
-  agentUrl: string;
   /** `BROWNIE_DRIVE_URL`: the mindmount drive server. */
   driveUrl: string;
   /**
@@ -49,6 +48,12 @@ export interface Config {
    * `$XDG_RUNTIME_DIR/brownie/drive.sock` when that folder is usable, else `<os.tmpdir()>/brownie-<uid>/drive.sock`).
    */
   driveSocket: string;
+  /**
+   * `BROWNIE_AGENT_SOCKET`: the unix socket the agent listener also answers on, for Docker runners' relay (runners spec
+   * §9.2; default `$XDG_RUNTIME_DIR/brownie/agent.sock` when that folder is usable, else
+   * `<os.tmpdir()>/brownie-<uid>/agent.sock`).
+   */
+  agentSocket: string;
   /** `BROWNIE_MINDMOUNT_BIN`: the `mindmount` binary a Host runner's drive mount starts. */
   mindmountBin: string;
   agentPort: number;
@@ -126,9 +131,9 @@ const envSchema = z.object({
   BROWNIE_DOCKER_CLAUDE_BIN: z.string().min(1).default("/usr/local/bin/claude"),
   BROWNIE_DOCKER_CODEX_BIN: z.string().min(1).default("/usr/local/bin/codex"),
   BROWNIE_CLI_BUNDLE: z.string().min(1).default(DEFAULT_CLI_BUNDLE),
-  BROWNIE_AGENT_URL: httpUrl.optional(),
   BROWNIE_DRIVE_URL: httpUrl.default("http://127.0.0.1:7070"),
   BROWNIE_DRIVE_SOCKET: z.string().min(1).optional(),
+  BROWNIE_AGENT_SOCKET: z.string().min(1).optional(),
   BROWNIE_MINDMOUNT_BIN: z.string().min(1).default("mindmount"),
   BROWNIE_AGENT_PORT: z.coerce
     .number({ message: "must be a port number" })
@@ -277,9 +282,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     driveUrl: e.BROWNIE_DRIVE_URL.replace(/\/$/, ""),
     driveSocket: path.resolve(e.BROWNIE_DRIVE_SOCKET ?? defaultDriveSocket(env)),
     mindmountBin: e.BROWNIE_MINDMOUNT_BIN,
-    agentUrl: (e.BROWNIE_AGENT_URL ?? `http://host.docker.internal:${agentPort}`).replace(
-      /\/$/,
-      "",
+    agentSocket: path.resolve(
+      e.BROWNIE_AGENT_SOCKET ?? path.join(runtimeRootPath(env), "agent.sock"),
     ),
     agentPort,
     agentHosts: agentHosts?.length ? agentHosts : undefined,

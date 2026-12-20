@@ -1156,7 +1156,10 @@ const browserPrepare = (
     prepare: drivePrepare,
     resolver,
     lock,
-    runners: thisMachineTestRunners({ allowHostRunners: () => brownieConfig.allowHostRunners }),
+    runners: thisMachineTestRunners({
+      allowHostRunners: () => brownieConfig.allowHostRunners,
+      agentPort: brownieConfig.agentPort,
+    }),
     neighborhood: new Neighborhood(t.db),
     agentBrowserRun: run,
     agentBrowserPin: "0.45.0",
@@ -1176,7 +1179,7 @@ test("with browser on, a local agent's env points at its own listener with its t
   expect(spec.env.BROWNIE_URL).toBe(`http://127.0.0.1:${brownieConfig.agentPort}`);
 });
 
-test("a Docker agent's browser URL uses the agentUrl host", async () => {
+test("a Docker agent reaches Brownie and its browser through the relay on its own network", async () => {
   await writeConfig(
     agent,
     "agent.yaml",
@@ -1185,7 +1188,7 @@ test("a Docker agent's browser URL uses the agentUrl host", async () => {
   let checks = 0;
   const prepare = createPrepareStart({
     db: t.db,
-    config: { ...brownieConfig, agentUrl: "http://host.docker.internal:3999" },
+    config: brownieConfig,
     harnesses: testHarnesses(new FakeDriver()),
     vault,
     prepare: drivePrepare,
@@ -1199,8 +1202,8 @@ test("a Docker agent's browser URL uses the agentUrl host", async () => {
     },
   });
   const spec = await prepare(agent, { agentToken: "tok-b" });
-  expect(spec.env.AGENT_BROWSER_CDP).toBe("ws://host.docker.internal:3999/browser");
-  expect(spec.env.BROWNIE_URL).toBe("http://host.docker.internal:3999");
+  expect(spec.env.AGENT_BROWSER_CDP).toBe("ws://brownie:7000/browser");
+  expect(spec.env.BROWNIE_URL).toBe("http://brownie:7000");
   expect(spec.env.PATH).toBeUndefined();
   expect(spec.browserNotice).toBeUndefined();
   expect(checks).toBe(0); // a Docker start never checks the host's agent-browser

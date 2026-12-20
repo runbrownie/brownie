@@ -61,10 +61,10 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   listByLabel: true,
   listByVolume: true,
   logsTail: true,
-  bridgeNetwork: true,
   hostPort: true,
   info: true,
   inspectContainer: true,
+  containerNetworks: true,
   volumeInspect: true,
   listVolumesByLabel: true,
   volumeSizes: true,
@@ -78,6 +78,8 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   execStream: false,
   ensureNetwork: false,
   networkConnect: false,
+  networkDisconnect: false,
+  execDetached: false,
   volumeCreate: false,
   volumeRemove: false,
   networkCreate: false,
@@ -167,6 +169,8 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       BROWNIE_ALLOW_HOST_RUNNERS: "true",
       // Every app binds a real agent listener: let the OS pick the port so test files can run in parallel.
       BROWNIE_AGENT_PORT: "0",
+      // Each app's own agent socket, in its own home: never another app's (or a live server's).
+      BROWNIE_AGENT_SOCKET: path.join(home, "run", "agent.sock"),
       BROWNIE_CLAUDE_BIN: versionOnlyClaude(),
       // Never the host's own `codex`: Codex is not installed unless a test points this at a fake.
       BROWNIE_CODEX_BIN: path.join(home, "no-codex", "codex"),

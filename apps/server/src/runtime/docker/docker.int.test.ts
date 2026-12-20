@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Docker from "dockerode";
@@ -98,6 +98,11 @@ const mountsUnderShare = () =>
       return target === share || target.startsWith(`${share}/`);
     });
 
+const placeholder = (file: string) => {
+  writeFileSync(file, "");
+  return file;
+};
+
 describe.skipIf(!enabled)("a Docker workload with its home volume and the drive", () => {
   beforeAll(async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
@@ -112,7 +117,7 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       driveUrl: url as string,
     });
     isolation = new DockerIsolation({
-      connection: new ThisMachineConnection({ docker, agentPort: 0 }),
+      connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
       containers: new ContainerManager({
         docker,
         log,
@@ -133,13 +138,16 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
         tokens,
         generationOf: async () => 0,
         mountImage: MOUNT_IMAGE,
-        relay: {
-          image: RELAY_IMAGE,
-          driveSocket: socket.path,
-          drivePort: Number(new URL(url as string).port) || 80,
-          serverUid: process.getuid?.() ?? 0,
-          serverGid: process.getgid?.() ?? 0,
-        },
+      },
+      relay: {
+        image: RELAY_IMAGE,
+        driveSocket: socket.path,
+        drivePort: Number(new URL(url as string).port) || 80,
+        // No agent listener in this test: the relay binds a placeholder, which nothing answers on.
+        agentSocket: placeholder(path.join(socketDir, "agent.sock")),
+        agentPort: () => 0,
+        serverUid: process.getuid?.() ?? 0,
+        serverGid: process.getgid?.() ?? 0,
       },
     });
   }, 120_000);
