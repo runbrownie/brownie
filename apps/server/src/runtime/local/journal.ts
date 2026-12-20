@@ -80,9 +80,20 @@ export function descendants(rows: PsRow[], root: number): PsRow[] {
   return out;
 }
 
-/** A pid we may ever signal: a real process, never init, never a process group, never the server itself. */
-const signallable = (p: JournaledPid) =>
-  Number.isSafeInteger(p.pid) && p.pid > 1 && p.pid !== process.pid && p.start.length > 0;
+/**
+ * A pid we may ever signal: a real process with a start time, never init, never a process group, never the server
+ * itself; on another machine (`remote`) only with its name too. An entry of any other shape (a journal file someone
+ * edited or a cut-off write left) is never signalled, and never throws.
+ */
+const signallable = (p: JournaledPid, remote: boolean) =>
+  typeof p === "object" &&
+  p !== null &&
+  Number.isSafeInteger(p.pid) &&
+  p.pid > 1 &&
+  p.pid !== process.pid &&
+  typeof p.start === "string" &&
+  p.start.length > 0 &&
+  (!remote || (typeof p.comm === "string" && p.comm.length > 0));
 
 type Run = Pick<RunnerConnection, "run">;
 
@@ -159,6 +170,8 @@ export class ProcessJournal {
   private readonly sleep: (ms: number) => Promise<void>;
   /** The harness's expected parent; undefined (remote) when it has none to check. */
   private readonly parentPid: number | undefined;
+  /** The processes are on another machine: an entry is reaped only with its name. */
+  private readonly remote: boolean;
 
   constructor(
     d: {
@@ -180,6 +193,7 @@ export class ProcessJournal {
   ) {
     const connection = d.connection ?? { run: thisMachineRun };
     const remote = d.remote ?? false;
+    this.remote = remote;
     this.ps = d.ps ?? (() => psOver(connection, remote));
     const startOf = d.startOf;
     this.identityOf = startOf
@@ -221,11 +235,14 @@ export class ProcessJournal {
     };
   }
 
-  /** SIGTERM every journaled pid whose start time still matches; 3 s; SIGKILL survivors that still match. Returns how many were signalled. */
+  /**
+   * SIGTERM every journaled pid whose start time (and name, remote) still matches; 3 s; SIGKILL survivors that still
+   * match. Returns how many were signalled.
+   */
   async reap(j: Pick<RuntimeJournal, "proc" | "descendants">): Promise<number> {
     const seen = new Set<number>();
     const journaled = [...(j.proc ? [j.proc] : []), ...(j.descendants ?? [])].filter((p) => {
-      if (!signallable(p) || seen.has(p.pid)) return false;
+      if (!signallable(p, this.remote) || seen.has(p.pid)) return false;
       seen.add(p.pid);
       return true;
     });
