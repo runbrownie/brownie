@@ -24,7 +24,7 @@ If a command fails, the agent is told what it means: 504 means the browser is st
 - When the agent hibernates, Brownie closes the browser gracefully and stops its container. A graceful close keeps cookies and the open tabs, and they come back on the next start.
 - If the browser has to be force-stopped (Brownie falls back to `docker stop` when the graceful close doesn't finish), tabs and cookies are not restored: the next start opens one empty tab and anything not yet written to disk is lost.
 - When Brownie shuts down, awake browsers are closed gracefully, except the browser of an agent with an open handoff request: it stays running across the restart.
-- Terminating or archiving an agent removes its browser container. A browser container whose agent Brownie doesn't know is left alone; remove it with `docker rm -f brownie-browser-<ref>`.
+- Terminating or archiving an agent removes its browser container. A browser container whose agent Brownie doesn't know is left alone; remove it with `docker rm -f` and its name (`docker ps -a --filter label=io.brownie.browser-of` lists browser containers).
 
 ## Watch and take over
 
@@ -90,8 +90,8 @@ Each awake browser uses about 580 MB of memory. There is no cap. The browser ima
 
 ## Files
 
-- The agent's drive folder is mounted into the browser read-only, at the same path the agent sees. `agent-browser upload <selector> <path>` works with any file in the workspace.
-- Downloads land in `downloads/` in the drive folder. There is no size cap and no cleanup.
+- Uploads come from the agent's own files. A Docker agent's browser sees the agent's home read-only, so a file on the drive has to be in the home to be uploaded. A Host agent's browser sees its drive folder read-only, at the same path the agent sees. `agent-browser upload <selector> <path>` works with any file there.
+- Downloads land in `downloads/`: a Docker agent's in a volume of its own, a Host agent's in its drive folder. There is no size cap and no cleanup.
 - `agent-browser download <selector> <path>` is refused over CDP. The agent clicks the download link instead, then reads the file from `downloads/`.
 
 ## Supported setups
@@ -101,16 +101,16 @@ Only setups someone has checked are listed as supported:
 - Linux with rootful Docker: checked in CI and on a Linux host.
 - Docker Desktop for Mac and for Windows: unverified. They are expected to work, but nobody has checked yet.
 
-Not supported: rootless Docker, a remote `DOCKER_HOST`, and Brownie running as root. On these the agent still runs, but its browser doesn't start, and the agent gets a notice.
+The browser runs on the agent's runner, on that runner's own Docker: a Docker runner's agents get a browser next to them on their network, and this machine's Host agents get one on this machine's Docker. An SSH Host runner has no Docker, so its agents have no browser. Not supported: rootless Docker and Brownie running as root. On these the agent still runs, but its browser doesn't start, and the agent gets a notice.
 
 ## Prerequisites
 
-Both runtimes need Docker on Brownie's computer for the browser container. A local agent also needs `agent-browser` on the host, at the version Brownie expects (`images/base/agent-browser-version`, currently 0.45.0): `npm i -g agent-browser@0.45.0`. If it is missing or a different version, the agent still starts, with a notice. Docker agents get `agent-browser` from the `base` image.
+The browser container needs Docker on the agent's runner (this machine's Docker, for a Host agent). A Host agent also needs `agent-browser` on the host, at the version Brownie expects (`images/base/agent-browser-version`, currently 0.45.0): `npm i -g agent-browser@0.45.0`. If it is missing or a different version, the agent still starts, with a notice. Docker agents get `agent-browser` from the `base` image.
 
 ## Limits
 
 1. **The agent drives a signed-in browser, so it can read what the browser holds, including cookies** (through CDP: `Network.getAllCookies`, agent-browser's `cookies`). Hiding the profile folder only stops copying the files.
-2. **Local agents run as the same OS user** and are usually in the `docker` group. They can reach the browser's published port and token file, read the profile folder, or `docker exec` into the browser container, so the takeover cut can't be enforced against them. A Docker agent can't do any of that.
+2. **Host agents run as the same OS user** and are usually in the `docker` group. They can reach the browser's published port and token file, read the profile folder, or `docker exec` into the browser container, so the takeover cut can't be enforced against them. A Docker agent can't do any of that.
 3. **Anything an agent prepared before a takeover** is not stopped by the cut. For example, a page script it injected, or a local process it detached on a local runtime.
 4. **The browser is detectable as automated by sites that look for agent-browser's `Runtime.enable` trace.** Cloudflare's managed checkbox fails with agent-browser's own click, so the agent asks for a handoff and a person clicks it. CreepJS rates the container 44% "like-headless" because there's no GPU.
 5. **The browser reaches your LAN** like any desktop browser on this computer.

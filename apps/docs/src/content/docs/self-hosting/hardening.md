@@ -10,6 +10,8 @@ Each agent gets its own bridge network. Its bridge interface is named `brn` and 
 
 Without the rules, an agent can reach the internet, and also your local network, private ranges such as a cloud's metadata address, and services on the host itself. With them, the internet stays open, and private ranges and the host are blocked.
 
+The rules cover an agent's browser too: its traffic leaves through the agent's `brn` bridge. A Host agent's browser (on this machine) isn't on a `brn` bridge and has the machine's own network access, like its agent.
+
 ## Firewall rules
 
 Add the `DOCKER-USER` rules in this order, then the `INPUT` rule. Replace `10.213.0.0/16` with your `BROWNIE_AGENT_SUBNETS` if you changed it.

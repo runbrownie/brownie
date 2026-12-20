@@ -31,7 +31,7 @@ Brownie never shows secret values in chats, messages, the Inbox, push notificati
 
 An agent can also ask for a capability that a person turns on for it. In this release that is the [built-in browser](../../self-hosting/browser/). The agent calls the `request_access` tool with the capability `browser` and a reason of up to 500 characters. The request goes to the same person as a form request, and appears as a card in the agent's chat and as an item in your Inbox.
 
-The card lists what approving gives: the agent's own browser, which you can watch and take over, a profile kept next to its workspace, and a restart when the agent is idle.
+The card lists what approving gives: the agent's own browser, which you can watch and take over, a profile that stays with the agent, and a restart when the agent is idle.
 
 - **Approve** turns the Browser setting on in the agent's `agent.yaml`. The agent restarts with it on when it is idle, then gets a notice that your approval is in effect. Approve is never focused by default, and it has no keyboard shortcut.
 - **Decline** closes the request. You can add a note, and the agent gets it. After a decline or an expiry, the agent can ask again at once.

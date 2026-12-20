@@ -80,7 +80,7 @@ jobs:
           context: images/browser
           platforms: ${{ matrix.platform }}
           load: true
-          tags: brownie-browser:test
+          tags: brownie-chromium:test
           provenance: false
           sbom: false
           no-cache: ${{ inputs.no_cache }}
@@ -111,7 +111,7 @@ jobs:
             ref="${IMAGE}@${DIGEST}"
             docker pull "$ref"
           else
-            ref=brownie-browser:test
+            ref=brownie-chromium:test
           fi
           images/browser/test/smoke.sh "$ref"
 

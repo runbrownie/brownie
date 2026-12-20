@@ -48,7 +48,7 @@ describe("approvingGives", () => {
   it("approvingGives('browser') lists the three Browser effects", () => {
     expect(approvingGives("browser")).toEqual([
       "its own browser that people can watch and take over",
-      "a profile kept next to its workspace",
+      "a profile that stays with the agent",
       "a restart when it's idle",
     ]);
   });

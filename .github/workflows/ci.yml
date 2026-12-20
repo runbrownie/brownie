@@ -154,13 +154,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: docker build -t brownie-browser:test images/browser
+      - run: docker build -t brownie-chromium:test images/browser
       # --ignore-scripts as in images/base/Dockerfile: the native binary comes from the platform package.
       - run: npm i -g --ignore-scripts agent-browser@$(cat images/base/agent-browser-version)
       - run: pnpm vitest run apps/server/src/browser/browser.int.test.ts
         env:
           BROWNIE_BROWSER_TESTS: "1"
-          BROWNIE_BROWSER_IMAGE: brownie-browser:test
+          BROWNIE_BROWSER_IMAGE: brownie-chromium:test
           BROWNIE_CONTAINER_PREFIX: ci-browser
 
   # The drive (mindmount) against its real services from docker-compose.dev.yml: Postgres, rustfs and the server.

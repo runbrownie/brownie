@@ -87,7 +87,7 @@ export function approvingGives(c: AccessCapability): string[] {
   return c === "browser"
     ? [
         "its own browser that people can watch and take over",
-        "a profile kept next to its workspace",
+        "a profile that stays with the agent",
         "a restart when it's idle",
       ]
     : [
