@@ -313,9 +313,12 @@ export class BrowserManager {
       e.endpoint = undefined;
       const runner = await this.runnerOf(agentId, e);
       if (runner) {
-        for (const c of await this.containersOf(runner, agentId))
-          if (c.running) await this.gracefulClose(runner, agentId, e, c.id);
-        await this.stopped(runner, agentId, e);
+        try {
+          for (const c of await this.containersOf(runner, agentId))
+            if (c.running) await this.gracefulClose(runner, agentId, e, c.id);
+        } finally {
+          await this.stopped(runner, agentId, e);
+        }
       }
       this.dropController(e);
       // Again at the end: a drop that landed during the close never decides over it.
@@ -366,14 +369,17 @@ export class BrowserManager {
       const runner = await this.runnerOf(agentId, e);
       if (runner) {
         const docker = runner.docker();
-        for (const c of await this.containersOf(runner, agentId)) {
-          try {
-            if (c.running) await this.gracefulClose(runner, agentId, e, c.id);
-          } finally {
-            await this.docker("remove", docker.remove(c.id, { force: true }));
+        try {
+          for (const c of await this.containersOf(runner, agentId)) {
+            try {
+              if (c.running) await this.gracefulClose(runner, agentId, e, c.id);
+            } finally {
+              await this.docker("remove", docker.remove(c.id, { force: true }));
+            }
           }
+        } finally {
+          await this.stopped(runner, agentId, e);
         }
-        await this.stopped(runner, agentId, e);
       }
       this.dropController(e);
       e.containerId = undefined;
@@ -823,7 +829,6 @@ export class BrowserManager {
       if (r === "exited") {
         this.set(agentId, e, "sleeping");
         this.d.log.info({ agent: agentId }, "browser_exited");
-        if (e.runner) await this.stopped(e.runner, agentId, e);
       } else {
         this.set(agentId, e, "unreachable");
         this.d.log.warn(
@@ -831,6 +836,8 @@ export class BrowserManager {
           "browser controller dropped",
         );
       }
+      // Keeps the network when the browser still runs (the runner checks), so the timeout case is safe too.
+      if (e.runner) await this.stopped(e.runner, agentId, e);
     });
   }
 

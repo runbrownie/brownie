@@ -348,7 +348,7 @@ export default {
         waitFor: "Can't reach the browser",
       },
     ),
-    ...["rootless", "remote", "root"].map((reason) =>
+    ...["rootless", "root"].map((reason) =>
       browserShot(
         `view-unsupported-${reason}`,
         (now) => [{ type: "browser", state: "unsupported", reason }, watching(now)],

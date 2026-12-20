@@ -1100,6 +1100,91 @@ test("a browser woken for a stopped agent makes the network and /28 first", asyn
   }
 });
 
+test("a browser whose close fails, with the agent stopped, still frees the network", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    // Only the browser holds the network now.
+    expect(docker.networks.has(names.network)).toBe(true);
+    // The container is gone from the network's point of view (exited), but the close's stop fails.
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "timeout";
+    };
+    docker.stopError = new Error("docker stop failed");
+
+    await expect(m.sleep(OWNER.ownerId, "shutdown")).rejects.toThrow();
+
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a browser whose remove fails, with the agent stopped, still frees the network", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    expect(docker.networks.has(names.network)).toBe(true);
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "exited";
+    };
+    docker.removeError = new Error("docker remove failed");
+
+    await expect(m.remove(OWNER.ownerId, "ended")).rejects.toThrow();
+
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a dropped controller whose wait times out keeps the network while the browser still runs", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    // The wait after the drop gives up while the container still runs.
+    docker.wait = async () => "timeout";
+
+    f.cdp.dropConnections();
+    await vi.waitFor(() => expect(m.state(OWNER.ownerId)).toBe("unreachable"));
+    expect(browserContainer()?.running).toBe(true);
+    expect(docker.networks.has(names.network)).toBe(true);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a dropped controller whose wait times out frees the network when the browser is gone by then", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "timeout";
+    };
+
+    f.cdp.dropConnections();
+    await vi.waitFor(() => expect(m.state(OWNER.ownerId)).toBe("unreachable"));
+    await vi.waitFor(() => expect(docker.networks.has(names.network)).toBe(false));
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
 test("an agent's stop with its browser asleep frees the network", async () => {
   const f = await forwarder();
   try {
