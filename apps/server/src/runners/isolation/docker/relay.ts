@@ -70,10 +70,12 @@ const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.stat
  * The relay (spec §9.2): one container per Docker runner, `brownie-<sid6>-relay`, run as the server's own uid:gid so it
  * can open the server's 0600 sockets, with nothing else: no capabilities, a read-only root, no-new-privileges. On the
  * runner's drive network, as `drive`, it forwards port 7070 and only that port to the drive socket, bound to its address
- * there; the agent socket is bound in for its agent half (`joinRelay`). On macOS unix sockets don't cross into Docker's
+ * there, to the drive network's own sources, and forwards no packet between its networks; the agent socket is bound in
+ * for its agent half (`joinRelay`). On macOS unix sockets don't cross into Docker's
  * VM, so it forwards over TCP to `host.docker.internal` on its own `relay-out` network instead. A relay whose spec
- * differs from what's wanted is recreated, and joins the agent networks the old one was on again; a stopped one of the
- * same spec is started and listens on its agent networks again; one another server labelled is never touched. Ensures
+ * differs from what's wanted is recreated, and joins the agent networks the old one was on again; one of the same spec
+ * is started when it is stopped and listens on its agent networks again, at every ensure (boot's included), so a
+ * listener that died comes back; one another server labelled is never touched. Ensures
  * of one relay run one at a time in this process, and one another process created meanwhile is used. Returns the
  * container id.
  */
@@ -93,7 +95,7 @@ export function joinRelay(
   i: RelayInputs & { network: string },
 ): Promise<string> {
   return inChain(relayName(i.sid6, i.prefix), async () => {
-    const id = await ensureRelayNow(docker, i);
+    const id = await ensureRelayNow(docker, i, i.network);
     return listenOn(docker, id, i, i.network);
   });
 }
@@ -120,24 +122,38 @@ export function leaveRelay(
   });
 }
 
-/** The agent half's socat on one address (spec §9.2). */
+/** The agent half's listen argument on one address, up to the source filter. */
+const agentListen = (address: string) =>
+  `TCP-LISTEN:${AGENT_RELAY_PORT},fork,reuseaddr,bind=${address},`;
+
+/**
+ * The agent half's socat on one address (spec §9.2). It accepts only sources in that network's own subnet: an agent
+ * that routes to another of the relay's addresses through this one reaches it (the relay's own addresses are all
+ * local to it) and is refused.
+ */
 export function agentListenerCmd(
   address: string,
-  target: { darwin: boolean; agentPort: number },
+  target: { darwin: boolean; agentPort: number; subnet: string },
 ): string[] {
   return [
     SOCAT,
-    `TCP-LISTEN:${AGENT_RELAY_PORT},fork,reuseaddr,bind=${address}`,
+    `${agentListen(address)}range=${target.subnet}`,
     target.darwin
       ? `TCP:host.docker.internal:${target.agentPort}`
       : `UNIX-CONNECT:${AGENT_SOCKET_TARGET}`,
   ];
 }
 
-/** Stops the agent half's socat on one address: its exact listen argument, followed by the target. */
+/** Stops the agent half's socat on one address: its exact listen argument, up to the source filter. */
 function stopListenerCmd(address: string): string[] {
-  const listen = `TCP-LISTEN:${AGENT_RELAY_PORT},fork,reuseaddr,bind=${address}`;
-  return [PKILL, "-f", `${listen.replace(/[.]/g, "\\.")} `];
+  return [PKILL, "-f", agentListen(address).replace(/[.]/g, "\\.")];
+}
+
+/** A network's IPv4 subnet, which a listener on it takes its sources from. */
+async function subnetOf(docker: DockerClient, network: string): Promise<string> {
+  const subnet = (await docker.networkInfo(network))?.subnet;
+  if (!subnet) throw new Error(`The network ${network} has no IPv4 subnet.`);
+  return subnet;
 }
 
 /** Joins the relay to an agent network when it isn't on it, reads its address there and starts the listener. */
@@ -154,8 +170,9 @@ async function listenOn(
   }
   if (!address) throw new Error(`The relay has no address on the network ${network}.`);
   const darwin = (i.platform ?? process.platform) === "darwin";
+  const subnet = await subnetOf(docker, network);
   await docker.execDetached(id, {
-    cmd: agentListenerCmd(address, { darwin, agentPort: i.agentPort }),
+    cmd: agentListenerCmd(address, { darwin, agentPort: i.agentPort, subnet }),
     user: `${i.serverUid}:${i.serverGid}`,
   });
   return address;
@@ -199,19 +216,63 @@ async function driveNetworkNeedsRecreate(
   return true;
 }
 
-async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<string> {
+async function ensureRelayNow(
+  docker: DockerClient,
+  i: RelayInputs,
+  /** The agent network the caller listens on itself (`joinRelay`), skipped here. */
+  except?: string,
+): Promise<string> {
   const darwin = (i.platform ?? process.platform) === "darwin";
   const name = relayName(i.sid6, i.prefix);
   const driveNet = driveNetworkName(i.sid6, i.prefix);
+  const relayOut = relayOutNetworkName(i.sid6, i.prefix);
+  const labels = { [LABEL_RELAY_SERVER]: i.serverId };
   const imageId = await resolveImage(docker, i);
+
+  // The agent networks a relay is on: its listeners there are execs, gone once it stops, so a relay started again or
+  // recreated listens on each of them again, and no awake agent loses Brownie.
+  const agentNetworksOf = async (id: string) =>
+    Object.keys(await docker.containerNetworks(id)).filter((n) => n !== driveNet && n !== relayOut);
+  const listenAgain = async (id: string, networks: string[]) => {
+    for (const network of networks.filter((n) => n !== except))
+      await listenOn(docker, id, i, network).catch(() => undefined); // removed meanwhile: its workload is gone
+  };
+  // A running relay listens on each of its agent networks again too: a listener that died comes back, and one still
+  // there keeps its address (the new one exits at once).
+  const started = async (c: { id: string; running: boolean }) => {
+    if (!c.running) await docker.start(c.id);
+    await listenAgain(c.id, await agentNetworksOf(c.id));
+    return c.id;
+  };
+  const removeRelay = async (id: string) => {
+    await docker.stop(id, 5);
+    await docker.remove(id, { force: true });
+  };
+
+  let existing = await docker.findContainer(name);
+  // Never another server's: two servers on one daemon can't share a relay, and this one doesn't remove theirs.
+  if (existing && existing.labels[LABEL_RELAY_SERVER] !== i.serverId)
+    throw new Error(`A container named ${name} exists that belongs to another server.`);
+  let agentNetworks: string[] = [];
+  if (await driveNetworkNeedsRecreate(docker, driveNet, existing?.id, i)) {
+    if (existing) {
+      agentNetworks = await agentNetworksOf(existing.id);
+      await removeRelay(existing.id);
+      existing = undefined;
+    }
+    await docker.networkRemove(driveNet);
+  }
+  // Internal: the drive network reaches nothing outside it (spec §9.4). On macOS the relay's way out is `relay-out`.
+  await docker.networkCreate(driveNet, { labels, internal: true });
 
   const spec = {
     Image: imageId,
     User: `${i.serverUid}:${i.serverGid}`,
     // Bound to its address on the drive network (the name `drive` is the relay itself there), so 7070 is never offered
-    // on an agent network the relay joins.
+    // on an agent network the relay joins, and from the drive network's sources alone: an agent that routes to that
+    // address through the relay's address on its own network reaches it there (it is local to the relay) and is refused.
     Cmd: [
-      `TCP-LISTEN:${DRIVE_RELAY_PORT},fork,reuseaddr,bind=drive`,
+      `TCP-LISTEN:${DRIVE_RELAY_PORT},fork,reuseaddr,bind=drive,range=${await subnetOf(docker, driveNet)}`,
       darwin ? `TCP:host.docker.internal:${i.drivePort}` : `UNIX-CONNECT:${SOCKET_TARGET}`,
     ],
     HostConfig: {
@@ -219,6 +280,8 @@ async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<str
       CapDrop: ["ALL"],
       ReadonlyRootfs: true,
       SecurityOpt: ["no-new-privileges:true"],
+      // The relay forwards no packet between its networks: an agent with its own routes gets nowhere through it.
+      Sysctls: { "net.ipv4.ip_forward": "0", "net.ipv4.conf.all.forwarding": "0" },
       RestartPolicy: { Name: "unless-stopped" as const },
       ...(darwin
         ? {}
@@ -247,43 +310,19 @@ async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<str
         spec,
         socket: darwin ? null : socketIdentity(i.driveSocket),
         agentSocket: darwin ? null : socketIdentity(i.agentSocket),
+        // The agent listeners' target on macOS: they are execs, so a new port takes a new relay.
+        agentPort: darwin ? i.agentPort : null,
       }),
     )
     .digest("hex");
 
-  // The agent networks a relay is on: its listeners there are execs, gone once it stops, so a relay started again or
-  // recreated listens on each of them again, and no awake agent loses Brownie.
-  const agentNetworksOf = async (id: string) =>
-    Object.keys(await docker.containerNetworks(id)).filter(
-      (n) => n !== driveNet && n !== relayOutNetworkName(i.sid6, i.prefix),
-    );
-  const listenAgain = async (id: string, networks: string[]) => {
-    for (const network of networks) await listenOn(docker, id, i, network).catch(() => undefined); // removed meanwhile: its workload is gone
-  };
-  const started = async (c: { id: string; running: boolean }) => {
-    if (c.running) return c.id;
-    await docker.start(c.id);
-    await listenAgain(c.id, await agentNetworksOf(c.id));
-    return c.id;
-  };
-  const existing = await docker.findContainer(name);
-  const recreateDriveNet = await driveNetworkNeedsRecreate(docker, driveNet, existing?.id, i);
-  let agentNetworks: string[] = [];
   if (existing) {
-    // Never another server's: two servers on one daemon can't share a relay, and this one doesn't remove theirs.
-    if (existing.labels[LABEL_RELAY_SERVER] !== i.serverId)
-      throw new Error(`A container named ${name} exists that belongs to another server.`);
-    if (existing.labels[LABEL_RELAY_SPEC] === hash && !recreateDriveNet) return started(existing);
+    if (existing.labels[LABEL_RELAY_SPEC] === hash) return started(existing);
     agentNetworks = await agentNetworksOf(existing.id);
-    await docker.stop(existing.id, 5);
-    await docker.remove(existing.id, { force: true });
+    await removeRelay(existing.id);
   }
 
-  const labels = { [LABEL_RELAY_SERVER]: i.serverId };
-  if (recreateDriveNet) await docker.networkRemove(driveNet);
-  // Internal: the drive network reaches nothing outside it (spec §9.4). On macOS the relay's way out is `relay-out`.
-  await docker.networkCreate(driveNet, { labels, internal: true });
-  if (darwin) await docker.networkCreate(relayOutNetworkName(i.sid6, i.prefix), { labels });
+  if (darwin) await docker.networkCreate(relayOut, { labels });
   let id: string;
   try {
     id = await docker.create({
@@ -303,7 +342,7 @@ async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<str
       throw err;
     return started(raced);
   }
-  if (darwin) await docker.networkConnect(id, relayOutNetworkName(i.sid6, i.prefix));
+  if (darwin) await docker.networkConnect(id, relayOut);
   await docker.start(id);
   await listenAgain(id, agentNetworks);
   return id;

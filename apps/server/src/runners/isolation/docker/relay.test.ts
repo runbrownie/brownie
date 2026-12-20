@@ -54,9 +54,11 @@ describe("ensureRelay", () => {
     expect(o.name).toBe("brownie-abc123-relay");
     expect(o.User).toBe("1234:5678");
     expect(o.Image).toBe("sha256:relay1");
-    // Bound to its own address on the drive network: never offered on an agent network it joins.
+    // Bound to its own address on the drive network: never offered on an agent network it joins, and taken only
+    // from the drive network's own sources.
+    const driveSubnet = (await docker.networkInfo("brownie-abc123-drive"))?.subnet;
     expect(o.Cmd).toEqual([
-      "TCP-LISTEN:7070,fork,reuseaddr,bind=drive",
+      `TCP-LISTEN:7070,fork,reuseaddr,bind=drive,range=${driveSubnet}`,
       "UNIX-CONNECT:/run/brownie/drive.sock",
     ]);
     expect(o.Labels["io.brownie.server"]).toBe("srv-1");
@@ -64,6 +66,8 @@ describe("ensureRelay", () => {
       CapDrop: ["ALL"],
       ReadonlyRootfs: true,
       SecurityOpt: ["no-new-privileges:true"],
+      // It forwards no packet between its networks.
+      Sysctls: { "net.ipv4.ip_forward": "0", "net.ipv4.conf.all.forwarding": "0" },
       RestartPolicy: { Name: "unless-stopped" },
       NetworkMode: "brownie-abc123-drive",
       Mounts: [
@@ -132,8 +136,9 @@ describe("ensureRelay", () => {
     await ensureRelay(docker, { ...base(), platform: "darwin", drivePort: 7071 });
 
     const o = creates()[0] as unknown as { Cmd: string[]; HostConfig: { Mounts?: unknown[] } };
+    const driveSubnet = (await docker.networkInfo("brownie-abc123-drive"))?.subnet;
     expect(o.Cmd).toEqual([
-      "TCP-LISTEN:7070,fork,reuseaddr,bind=drive",
+      `TCP-LISTEN:7070,fork,reuseaddr,bind=drive,range=${driveSubnet}`,
       "TCP:host.docker.internal:7071",
     ]);
     expect(o.HostConfig.Mounts).toBeUndefined();
@@ -257,7 +262,8 @@ describe("the agent half", () => {
       {
         cmd: [
           "/usr/bin/socat",
-          `TCP-LISTEN:7000,fork,reuseaddr,bind=${address}`,
+          // From that network's own sources alone.
+          `TCP-LISTEN:7000,fork,reuseaddr,bind=${address},range=10.213.0.0/28`,
           "UNIX-CONNECT:/run/brownie/agent.sock",
         ],
         user: "1234:5678",
@@ -273,9 +279,10 @@ describe("the agent half", () => {
     const b = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-b" });
 
     expect(a).not.toBe(b);
-    expect(detached().map((d) => d.cmd[1])).toEqual([
-      `TCP-LISTEN:7000,fork,reuseaddr,bind=${a}`,
-      `TCP-LISTEN:7000,fork,reuseaddr,bind=${b}`,
+    // The second join listens on A again too (every ensure does); that one exits, as A's address is taken.
+    expect([...new Set(detached().map((d) => d.cmd[1]))]).toEqual([
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${a},range=10.213.0.0/28`,
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${b},range=10.213.0.16/28`,
     ]);
     expect(creates()).toHaveLength(1);
   });
@@ -303,7 +310,7 @@ describe("the agent half", () => {
     expect(detached().map((d) => d.cmd)).toEqual([
       [
         "/usr/bin/socat",
-        `TCP-LISTEN:7000,fork,reuseaddr,bind=${address}`,
+        `TCP-LISTEN:7000,fork,reuseaddr,bind=${address},range=10.213.0.0/28`,
         "TCP:host.docker.internal:4555",
       ],
     ]);
@@ -324,7 +331,7 @@ describe("the agent half", () => {
     expect(detached()).toEqual([
       expect.objectContaining({
         cmd: expect.arrayContaining([
-          `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay?.networks?.["brownie-abc123-net-a"]}`,
+          `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay?.networks?.["brownie-abc123-net-a"]},range=10.213.0.0/28`,
         ]),
         user: "4321:5678",
       }),
@@ -345,6 +352,36 @@ describe("the agent half", () => {
     expect(detached()).toHaveLength(1);
   });
 
+  test("a running relay of the same spec listens on its agent networks again", async () => {
+    // At boot, or after a listener died: the relay runs and is kept, and each agent network gets its listener back.
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    await agentNet("brownie-abc123-net-b", "10.213.0.16/28");
+    const a = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
+    const b = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-b" });
+    docker.calls = [];
+
+    await ensureRelay(docker, base());
+
+    expect(docker.ops()).not.toContain("create");
+    expect(docker.ops()).not.toContain("start");
+    expect(detached().map((d) => d.cmd[1])).toEqual([
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${a},range=10.213.0.0/28`,
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${b},range=10.213.0.16/28`,
+    ]);
+  });
+
+  test("on macOS a relay whose listeners target another agent port is recreated", async () => {
+    await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
+    const darwin = { ...base(), platform: "darwin" as NodeJS.Platform };
+    await joinRelay(docker, { ...darwin, agentPort: 4555, network: "brownie-abc123-net-a" });
+    docker.calls = [];
+
+    await ensureRelay(docker, { ...darwin, agentPort: 4556 });
+
+    expect(creates()).toHaveLength(1);
+    expect(detached().map((d) => d.cmd[2])).toEqual(["TCP:host.docker.internal:4556"]);
+  });
+
   test("leaving stops the network's listener, then disconnects the relay", async () => {
     await agentNet("brownie-abc123-net-a", "10.213.0.0/28");
     const address = await joinRelay(docker, { ...base(), network: "brownie-abc123-net-a" });
@@ -361,7 +398,7 @@ describe("the agent half", () => {
     expect(kill.cmd).toEqual([
       "/usr/bin/pkill",
       "-f",
-      `TCP-LISTEN:7000,fork,reuseaddr,bind=${address.replace(/\./g, "\\.")} `,
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${address.replace(/\./g, "\\.")},`,
     ]);
     expect(docker.ops().indexOf("execRun")).toBeLessThan(docker.ops().indexOf("networkDisconnect"));
     expect(relay?.networks).not.toHaveProperty("brownie-abc123-net-a");

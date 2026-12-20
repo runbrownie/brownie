@@ -568,8 +568,11 @@ export class FakeDockerClient implements DockerClient {
     this.rec("networkInfo", name);
     const n = this.networks.get(name);
     if (!n) return undefined;
+    // A network made with no subnet has the made-up /24 its addresses come from (`addressOn`).
+    const index = [...this.networks.keys()].indexOf(name);
     return {
       internal: n.internal === true,
+      subnet: n.subnet ?? `172.31.${index}.0/24`,
       containerIds: [...this.containers.values()]
         .filter((c) => name in (c.networks ?? {}))
         .map((c) => c.id),

@@ -511,7 +511,8 @@ test("the relay joins the workload's network before the agent's container, and l
   expect(docker.calls[listen]?.args[1]).toMatchObject({
     cmd: [
       "/usr/bin/socat",
-      `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay.networks?.[names.network] ?? "none"}`,
+      // From the workload network's own /28 alone.
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay.networks?.[names.network] ?? "none"},range=10.213.0.0/28`,
       "UNIX-CONNECT:/run/brownie/agent.sock",
     ],
   });
