@@ -285,7 +285,14 @@ export class DockerIsolation implements RunnerIsolation {
   private async relayInputs(relay: DockerRelay): Promise<RelayInputs> {
     const { serverId, sid6, prefix } = await this.d.containers.identity();
     const { agentPort, ...rest } = relay;
-    return { sid6, prefix, serverId, ...rest, agentPort: agentPort() };
+    return {
+      sid6,
+      prefix,
+      serverId,
+      ...rest,
+      agentPort: agentPort(),
+      ...(this.d.log ? { log: this.d.log } : {}),
+    };
   }
 
   /** The relay joins the workload's network (spec §9.2), the relay itself ensured first. */

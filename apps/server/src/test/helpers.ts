@@ -68,6 +68,7 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   volumeInspect: true,
   listVolumesByLabel: true,
   volumeSizes: true,
+  networkInfo: true,
   wait: true,
   pull: false,
   create: false,

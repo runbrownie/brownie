@@ -181,6 +181,53 @@ describe("ensureRelay", () => {
     expect(id).toBe("c-other");
     expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
   });
+
+  test("a drive network that isn't internal is recreated when only the relay is on it", async () => {
+    // A network from before it was internal, with the relay of the same spec on it.
+    await ensureRelay(docker, base());
+    const net = docker.networks.get("brownie-abc123-drive");
+    if (!net) throw new Error("no drive network");
+    delete net.internal;
+    const first = docker.containers.get("brownie-abc123-relay")?.id;
+
+    await ensureRelay(docker, base());
+
+    expect(docker.networks.get("brownie-abc123-drive")?.internal).toBe(true);
+    const relay = docker.containers.get("brownie-abc123-relay");
+    expect(relay?.id).not.toBe(first);
+    expect(relay?.running).toBe(true);
+    expect(relay?.networks).toHaveProperty("brownie-abc123-drive");
+  });
+
+  test("a drive network that isn't internal is kept with a warning while a sidecar is on it", async () => {
+    const warned: string[] = [];
+    const log = { warn: (_: object, msg: string) => warned.push(msg) };
+    await ensureRelay(docker, base());
+    const net = docker.networks.get("brownie-abc123-drive");
+    if (!net) throw new Error("no drive network");
+    delete net.internal;
+    const sidecar = await docker.create({
+      name: "brownie-abc123-x-mount",
+      Image: "sha256:mm",
+      HostConfig: { NetworkMode: "brownie-abc123-drive" },
+    });
+    await docker.start(sidecar);
+    docker.calls = [];
+
+    await ensureRelay(docker, { ...base(), log });
+
+    expect(docker.networks.get("brownie-abc123-drive")?.internal).toBeUndefined();
+    expect(docker.ops()).not.toContain("networkRemove");
+    expect(docker.ops()).not.toContain("remove");
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain("isn't internal");
+
+    // Once no sidecar is attached, the next ensure recreates it.
+    await docker.stop(sidecar, 1);
+    await docker.remove(sidecar);
+    await ensureRelay(docker, { ...base(), log });
+    expect(docker.networks.get("brownie-abc123-drive")?.internal).toBe(true);
+  });
 });
 
 describe("the agent half", () => {

@@ -102,6 +102,8 @@ export interface DockerClient {
       options?: Record<string, string>;
     },
   ): Promise<void>;
+  /** A network's `internal` flag and the containers (ids) attached to it; undefined when there is no such network. */
+  networkInfo(name: string): Promise<{ internal: boolean; containerIds: string[] } | undefined>;
   /** Removes a network; a missing one is fine. */
   networkRemove(name: string): Promise<void>;
   /** Waits for the container to exit, or gives up after `timeoutMs`. */
@@ -534,6 +536,19 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
         });
       } catch (err) {
         if (statusOf(err) !== 409) throw err; // created concurrently
+      }
+    },
+
+    async networkInfo(name) {
+      try {
+        const info = await docker.getNetwork(name).inspect();
+        return {
+          internal: info.Internal === true,
+          containerIds: Object.keys(info.Containers ?? {}),
+        };
+      } catch (err) {
+        if (statusOf(err) === 404) return undefined;
+        throw err;
       }
     },
 

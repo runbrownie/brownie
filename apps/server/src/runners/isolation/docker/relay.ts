@@ -48,6 +48,7 @@ export interface RelayInputs {
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
+  log?: { warn: (o: object, msg: string) => void };
 }
 
 /** The socket file's identity: a server restart makes a new file, and a bind of the old one goes stale. */
@@ -175,6 +176,29 @@ function inChain<T>(name: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * An existing drive network that isn't `internal` (made before it was) is kept by `networkCreate`, so it is checked at
+ * each ensure, the first one after boot included. With no container but the relay on it, it is recreated (the caller
+ * removes the relay and the network); with a sidecar attached it can't be, and the log warns.
+ */
+async function driveNetworkNeedsRecreate(
+  docker: DockerClient,
+  network: string,
+  relayId: string | undefined,
+  i: RelayInputs,
+): Promise<boolean> {
+  const info = await docker.networkInfo(network);
+  if (!info || info.internal) return false;
+  if (info.containerIds.some((id) => id !== relayId)) {
+    i.log?.warn(
+      { network },
+      "the drive network isn't internal and a sidecar is attached to it, so it is kept until no sidecar runs",
+    );
+    return false;
+  }
+  return true;
+}
+
 async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<string> {
   const darwin = (i.platform ?? process.platform) === "darwin";
   const name = relayName(i.sid6, i.prefix);
@@ -243,18 +267,20 @@ async function ensureRelayNow(docker: DockerClient, i: RelayInputs): Promise<str
     return c.id;
   };
   const existing = await docker.findContainer(name);
+  const recreateDriveNet = await driveNetworkNeedsRecreate(docker, driveNet, existing?.id, i);
   let agentNetworks: string[] = [];
   if (existing) {
     // Never another server's: two servers on one daemon can't share a relay, and this one doesn't remove theirs.
     if (existing.labels[LABEL_RELAY_SERVER] !== i.serverId)
       throw new Error(`A container named ${name} exists that belongs to another server.`);
-    if (existing.labels[LABEL_RELAY_SPEC] === hash) return started(existing);
+    if (existing.labels[LABEL_RELAY_SPEC] === hash && !recreateDriveNet) return started(existing);
     agentNetworks = await agentNetworksOf(existing.id);
     await docker.stop(existing.id, 5);
     await docker.remove(existing.id, { force: true });
   }
 
   const labels = { [LABEL_RELAY_SERVER]: i.serverId };
+  if (recreateDriveNet) await docker.networkRemove(driveNet);
   // Internal: the drive network reaches nothing outside it (spec §9.4). On macOS the relay's way out is `relay-out`.
   await docker.networkCreate(driveNet, { labels, internal: true });
   if (darwin) await docker.networkCreate(relayOutNetworkName(i.sid6, i.prefix), { labels });

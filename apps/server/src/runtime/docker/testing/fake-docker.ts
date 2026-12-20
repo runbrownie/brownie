@@ -439,6 +439,17 @@ export class FakeDockerClient implements DockerClient {
       ...(opts.options ? { options: opts.options } : {}),
     });
   }
+  async networkInfo(name: string) {
+    this.rec("networkInfo", name);
+    const n = this.networks.get(name);
+    if (!n) return undefined;
+    return {
+      internal: n.internal === true,
+      containerIds: [...this.containers.values()]
+        .filter((c) => name in (c.networks ?? {}))
+        .map((c) => c.id),
+    };
+  }
   async networkRemove(name: string) {
     this.rec("networkRemove", name);
     // As the daemon: a network a running container is on (its own, or joined) has active endpoints.
