@@ -1054,19 +1054,7 @@ export class SshConnection implements RunnerConnection {
       if (this.gate.admitsNow("long"))
         return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
       const extra = [...this.extras].find((x) => x.gate.admitsNow("long"));
-      if (extra) {
-        this.keepExtra(extra);
-        const slot = await extra.gate.acquire("long", { capped: true });
-        return {
-          client: extra.client,
-          slot: {
-            release: () => {
-              slot.release();
-              this.idleCheck(extra);
-            },
-          },
-        };
-      }
+      if (extra) return this.extraSlot(extra);
       if (this.extraOpening) {
         await this.extraOpening;
         continue;
@@ -1075,12 +1063,31 @@ export class SshConnection implements RunnerConnection {
         return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
       const opening = this.openExtra();
       this.extraOpening = opening;
+      let opened: ExtraConnection;
       try {
-        await opening;
+        opened = await opening;
       } finally {
         if (this.extraOpening === opening) this.extraOpening = undefined;
       }
+      // The session that opened it takes it (even if a slot of the first one freed meanwhile): an extra connection
+      // never sits unused with no idle time running.
+      if (this.extras.has(opened) && opened.gate.admitsNow("long")) return this.extraSlot(opened);
     }
+  }
+
+  /** A long slot of an extra connection; its release starts the connection's idle time when it was the last. */
+  private async extraSlot(extra: ExtraConnection): Promise<{ client: Client; slot: ChannelSlot }> {
+    this.keepExtra(extra);
+    const slot = await extra.gate.acquire("long", { capped: true });
+    return {
+      client: extra.client,
+      slot: {
+        release: () => {
+          slot.release();
+          this.idleCheck(extra);
+        },
+      },
+    };
   }
 
   /**
@@ -1165,7 +1172,11 @@ export class SshConnection implements RunnerConnection {
     if (st.open > 0 || st.queued > 0) return;
     x.idle = this.timers.setTimeout(() => {
       x.idle = undefined;
-      if (this.extras.has(x) && x.gate.stats().open === 0) void this.endClient(x.client);
+      const now = x.gate.stats();
+      if (!this.extras.has(x) || now.open > 0 || now.queued > 0) return;
+      // Out of the set before it is ended: a long session never picks a connection that is closing.
+      this.extras.delete(x);
+      void this.endClient(x.client);
     }, this.d.extraIdleMs ?? EXTRA_IDLE_MS);
   }
 

@@ -63,6 +63,11 @@ export interface FakeSshServer {
   readonly refusedOpens: number;
   /** The next `n` channel opens are refused as OpenSSH refuses one past `MaxSessions`. */
   refuseOpens(n: number): void;
+  /**
+   * From now on a client whose key is accepted waits before it is told so (its connection isn't ready), until the
+   * returned release is called, as a slow host would.
+   */
+  holdAuth(): () => void;
   /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
   authorize(publicKey: string): void;
   /** How each exec request is answered; the default runs the command with `/bin/sh -c` (see `realShell`). */
@@ -188,6 +193,7 @@ export async function startFakeSshServer(o: {
   const tcpForwards: string[] = [];
   const state = { exec: realShell(o.home, children) };
   const channels = { open: 0, peak: 0, refused: 0, refuseNext: 0 };
+  let authHeld: Promise<void> | undefined;
 
   const ssh = new Server({ hostKeys: [o.hostKey, ...(o.moreHostKeys ?? [])] }, (client) => {
     client.on("error", () => {});
@@ -200,8 +206,10 @@ export async function startFakeSshServer(o: {
         ctx.key.data.equals(authorized.getPublicSSH())
       ) {
         if (!ctx.signature) return ctx.accept();
-        if (ctx.blob && authorized.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true)
+        if (ctx.blob && authorized.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true) {
+          if (authHeld) return void authHeld.then(() => ctx.accept());
           return ctx.accept();
+        }
       }
       ctx.reject(["publickey"]);
     });
@@ -426,6 +434,16 @@ export async function startFakeSshServer(o: {
     },
     authorize(publicKey) {
       authorized = parse(publicKey);
+    },
+    holdAuth() {
+      let release!: () => void;
+      authHeld = new Promise((r) => {
+        release = r;
+      });
+      return () => {
+        authHeld = undefined;
+        release();
+      };
     },
     get exec() {
       return state.exec;

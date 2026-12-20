@@ -1709,6 +1709,56 @@ test("an extra connection with no sessions closes after its idle time", async ()
   await first.p.exit;
 });
 
+test("an extra connection whose idle time is up is closed, and no session picks it meanwhile", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+  second.p.endInput();
+  await second.p.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+
+  timers.fire();
+
+  // Closing from the moment its time is up, before the host has seen it off.
+  expect(c.channelStats().connections).toBe(1);
+  const third = await catUp(c);
+  expect(s.connections).toBe(3);
+  for (const x of [first, third]) x.p.endInput();
+  await Promise.all([first.p.exit, third.p.exit]);
+});
+
+test("an extra connection is taken by the session that opened it, even when the first one freed a slot meanwhile", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  // The first connection is full: the second session opens an extra one, slow to be ready.
+  const release = s.holdAuth();
+  const attempts = s.authAttempts.length;
+  const second = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  await vi.waitFor(() => expect(s.authAttempts.length).toBeGreaterThan(attempts));
+  // Meanwhile the first one's session ends: a slot there is free when the extra one is ready.
+  first.p.endInput();
+  await first.p.exit;
+
+  release();
+  const out = second.stdout[Symbol.asyncIterator]();
+  await second.write("up");
+  expect((await out.next()).value).toBe("up");
+  expect(c.channelStats().perConnection.map((g) => g.sessions)).toEqual([0, 1]);
+
+  // So it is never left open with nothing to close it: its idle time runs once its session ends.
+  second.endInput();
+  await second.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+  timers.fire();
+  await vi.waitFor(() => expect(s.openConnections).toBe(1));
+});
+
 test("an extra connection checks the pinned host key", async () => {
   const s = await server({ maxSessions: 3 });
   const timers = fakeTimers();
