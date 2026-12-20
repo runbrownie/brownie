@@ -48,7 +48,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   onOpenChange(o: boolean): void;
-  title: string;
+  title: ReactNode;
   body: ReactNode;
   /** A muted line under the body, outside the description (e.g. the error that led here). */
   detail?: ReactNode;

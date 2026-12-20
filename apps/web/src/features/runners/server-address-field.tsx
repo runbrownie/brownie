@@ -1,3 +1,4 @@
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { FieldShell } from "@/components/field-shell";
 import { Input } from "@/components/ui/input";
@@ -11,6 +12,18 @@ export const usesHttp = (address: string): boolean => {
   const a = address.trim();
   return a !== "" && !/^https:\/\//i.test(a);
 };
+
+/** The plain-http warning as a standing line (the runner page's read-only address): the field's note, same icon and tone. */
+export function HttpNote() {
+  return (
+    <p className="flex items-start gap-1.5 text-[0.8125rem] leading-[1.125rem] text-foreground">
+      <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-warning" />
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        {COPY.httpTitle} {COPY.httpBody}
+      </span>
+    </p>
+  );
+}
 
 /**
  * How agents on the runner's machine reach Brownie (design C5): "Tunnel over SSH" (the default) or an address, which

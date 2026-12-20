@@ -86,13 +86,27 @@ test("Add derives the name from the host and says it can't change", async () => 
   mockApi({ "GET /api/runners": () => json(runnersBody()) });
   renderFlow();
   await user.type(await screen.findByRole("textbox", { name: "Host" }), "GPU-Box.lan");
-  expect(screen.getByText("gpu-box")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Add gpu-box" })).toBeInTheDocument();
+  // "Name · gpu-box · Change": one space around each dot.
+  const line = screen.getByRole("button", { name: "Change" }).closest("p");
+  expect(line?.textContent).toBe("Name · gpu-box · ChangeCan't be changed later.");
   // The Name line and Isolation both say it.
   expect(screen.getAllByText("Can't be changed later.")).toHaveLength(2);
 
   await user.click(screen.getByRole("button", { name: "Change" }));
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("gpu-box");
+});
+
+test("the Name line waits for a host to derive a name from", async () => {
+  const user = userEvent.setup();
+  mockApi({ "GET /api/runners": () => json(runnersBody()) });
+  renderFlow();
+  const host = await screen.findByRole("textbox", { name: "Host" });
+  expect(screen.queryByRole("button", { name: "Change" })).not.toBeInTheDocument();
+  await user.type(host, "gpu-box.lan");
+  expect(screen.getByRole("button", { name: "Change" })).toBeInTheDocument();
+  await user.clear(host);
+  expect(screen.queryByRole("button", { name: "Change" })).not.toBeInTheDocument();
 });
 
 test("Host is held with the reason while Host runners are off", async () => {
@@ -123,7 +137,10 @@ test("a Host runner can be chosen when Host runners are on", async () => {
 test("S1 offers Docker isolation only", async () => {
   mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
   renderFlow();
-  expect(await screen.findByRole("radio", { name: "Docker" })).toBeChecked();
+  // One possible value is a line, not a control.
+  const line = await screen.findByText("Isolation · Docker");
+  expect(line).toHaveAccessibleDescription("Can't be changed later.");
+  expect(screen.queryByRole("radio", { name: "Docker" })).not.toBeInTheDocument();
   expect(screen.queryByRole("radio", { name: "Host" })).not.toBeInTheDocument();
   expect(screen.queryByText(/TODO-COPY/)).not.toBeInTheDocument();
 });
@@ -211,8 +228,11 @@ test("the More options summary names the port and the address", async () => {
   renderFlow();
   expect(await screen.findByText("Port 22 · Server address: tunnel over SSH")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /More options/ }));
+  // Open, the fields say it: the summary is only for the folded state.
+  expect(screen.queryByText(/^Port 22 · Server address/)).not.toBeInTheDocument();
   await user.click(screen.getByRole("radio", { name: "Address" }));
   await user.type(screen.getByRole("textbox", { name: "Server address" }), "10.0.0.5:3000");
+  await user.click(screen.getByRole("button", { name: /More options/ }));
   expect(screen.getByText("Port 22 · Server address: 10.0.0.5:3000")).toBeInTheDocument();
 });
 

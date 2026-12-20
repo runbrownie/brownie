@@ -7,10 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { rekeyRunner, runnerQueryKey, runnersQueryOptions } from "./api";
 import { REKEY_COPY as COPY } from "./messages";
+import { NoBreakHyphens } from "./runner-notice";
 import { failureText } from "./setup-section";
 
 /**
- * New key (CPO clarifications 50 and 51), in the runner page's Connection section: a fresh SSH key replaces the old one;
+ * New key (CPO clarifications 50 and 51), beside Copy public key (Setup's, or Connection's once Setup is gone): a fresh SSH key replaces the old one;
  * the runner, its agents and its pinned host key stay, and the runner reads Not connected until the new key is added on
  * its machine and Connect runs. It asks first only while the runner is connected, because that drops the connection
  * and stops what runs on it. `onRekeyed` is told once the page has the new key (Setup comes back from step 1).
@@ -57,10 +58,13 @@ export function NewKey({
   }
 
   return (
-    <div className="grid gap-1">
+    // Beside Copy public key: its outcome line wraps under the pair.
+    <div className="contents">
       <Button
-        variant="outline"
-        className="w-fit"
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="w-fit pointer-coarse:min-h-10"
         aria-disabled={pending || disabled || undefined}
         aria-busy={pending || undefined}
         onClick={() => {
@@ -76,8 +80,8 @@ export function NewKey({
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={COPY.title(runner.label)}
-        body={COPY.body(runner.label)}
+        title={<NoBreakHyphens>{COPY.title(runner.label)}</NoBreakHyphens>}
+        body={<NoBreakHyphens>{COPY.body(runner.label)}</NoBreakHyphens>}
         confirmLabel={COPY.confirm}
         pendingLabel={COPY.pending}
         onConfirm={make}

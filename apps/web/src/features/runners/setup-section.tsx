@@ -1,6 +1,5 @@
 import { ApiError, type OfferedHostKey, type RunnerDetail } from "@brownie/shared";
-import { type Ref, useEffect, useId, useRef, useState } from "react";
-import { CodeText } from "@/components/code-text";
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { Elapsed } from "@/components/elapsed";
 import { InlineOutcome } from "@/components/inline-outcome";
 import { Button } from "@/components/ui/button";
@@ -9,7 +8,9 @@ import { monoClass, smallClass } from "@/features/settings/shared";
 import { FORM_MSG } from "@/lib/form-messages";
 import { connectRunner, fetchHostKey, trustHostKey } from "./api";
 import { CopyAction, KeyBlock } from "./copy-block";
+import { fingerprintText } from "./host-key-format";
 import { SETUP_COPY as COPY, RUNNER_PAGE_COPY } from "./messages";
+import { NoBreakCodeText, NoBreakHyphens } from "./runner-notice";
 
 /** How long a connect runs before its elapsed time shows (DESIGN "Long operations"). */
 const ELAPSED_AFTER_MS = 10_000;
@@ -33,6 +34,8 @@ export function SetupSection({
   onAttempt,
   onBusyChange,
   onDone,
+  newKey,
+  heldBy,
 }: {
   runner: Pick<RunnerDetail, "name" | "label" | "connection">;
   headingRef: Ref<HTMLHeadingElement>;
@@ -40,6 +43,10 @@ export function SetupSection({
   /** Whether a connect is in flight (the page holds New key meanwhile). */
   onBusyChange(busy: boolean): void;
   onDone(connected: boolean): Promise<void> | void;
+  /** New key, beside Copy public key. */
+  newKey?: ReactNode;
+  /** The id of the host-key change block while one stands: Connect is held until it is trusted, and says nothing of its own. */
+  heldBy?: string | undefined;
 }) {
   const headingId = useId();
   const connectRef = useRef<HTMLButtonElement>(null);
@@ -98,7 +105,7 @@ export function SetupSection({
   }
 
   async function connect() {
-    if (busy) return;
+    if (busy || heldBy) return;
     setFailed(undefined);
     onAttempt();
     if (pinned) return finish(() => connectRunner(name));
@@ -134,10 +141,14 @@ export function SetupSection({
       </h3>
       <div className="grid min-w-0 gap-2">
         <p className="text-sm [overflow-wrap:anywhere]">
-          <CodeText text={replacing ? COPY.replaceKey(user, label) : COPY.addKey(user, label)} />
+          <NoBreakCodeText
+            text={replacing ? COPY.replaceKey(user, label) : COPY.addKey(user, label)}
+          />
         </p>
         {connection.publicKey && (
-          <KeyBlock value={connection.publicKey} copyLabel={RUNNER_PAGE_COPY.copyPublicKey} />
+          <KeyBlock value={connection.publicKey} copyLabel={RUNNER_PAGE_COPY.copyPublicKey}>
+            {newKey}
+          </KeyBlock>
         )}
       </div>
       <div className="grid min-w-0 gap-2">
@@ -149,17 +160,18 @@ export function SetupSection({
             className="grid min-w-0 gap-2 border-l border-border pl-3 outline-none" // ui-contract:allow programmatic focus target, not interactive
           >
             <p className={`${smallClass} [overflow-wrap:anywhere]`}>
-              {COPY.hostKeyIs(label)}{" "}
+              <NoBreakHyphens>{COPY.hostKeyIs(label)}</NoBreakHyphens>{" "}
               <span className={`${monoClass} select-text`}>
-                {key.sha256} ({key.type})
+                {fingerprintText(key.sha256, key.type)}
               </span>
             </p>
             <p className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
-              <CodeText text={COPY.checkIt(file, label)} />
+              <NoBreakCodeText text={COPY.checkIt(file, label)} />
             </p>
             <CopyAction
               text={`ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub`}
               label={COPY.copyCommand}
+              accessibleName={COPY.copyCommandName}
             />
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -179,7 +191,8 @@ export function SetupSection({
           <Button
             ref={connectRef}
             className="w-fit"
-            aria-disabled={running || undefined}
+            aria-disabled={running || heldBy ? true : undefined}
+            aria-describedby={heldBy}
             aria-busy={running || undefined}
             onClick={() => void connect()}
           >
@@ -187,13 +200,16 @@ export function SetupSection({
             {COPY.connect}
           </Button>
         )}
-        <InlineOutcome tone={running ? "pending" : failed ? "error" : undefined}>
+        <InlineOutcome
+          multiline
+          tone={running ? "pending" : failed && !heldBy ? "error" : undefined}
+        >
           {running ? (
             <>
               {COPY.connecting} {since && <Elapsed since={since} hideUnderMs={ELAPSED_AFTER_MS} />}
             </>
           ) : (
-            failed && <CodeText text={failed} />
+            failed && !heldBy && <NoBreakCodeText text={failed} />
           )}
         </InlineOutcome>
       </div>

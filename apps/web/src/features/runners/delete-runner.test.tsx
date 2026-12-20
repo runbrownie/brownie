@@ -16,7 +16,7 @@ test("Delete is held and described while anything uses the runner", async () => 
   const user = userEvent.setup();
   const api = mockApi({ "GET /api/runners/gpu-box?": () => json(used) });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  const del = await screen.findByRole("button", { name: "Delete" });
+  const del = await screen.findByRole("button", { name: "Delete…" });
   expect(del).toHaveAttribute("aria-disabled", "true");
   expect(del).toHaveAccessibleDescription(
     /^3 agents and 1 profile use gpu-box\. Change their runner first\./,
@@ -46,7 +46,7 @@ test("an unused runner is deleted after its confirm", async () => {
     "GET /api/runners": () => json({ runners: [], defaultRunner: "this-machine-docker" }),
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  await user.click(await screen.findByRole("button", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog", { name: "Delete gpu-box?" });
   expect(dialog).toHaveTextContent(
     "Its SSH key is deleted. Remove the key from ~/.ssh/authorized_keys on gpu-box.",
@@ -81,11 +81,11 @@ test("a delete refused because something now uses the runner holds Delete with t
     },
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  await user.click(await screen.findByRole("button", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog");
   await user.click(within(dialog).getByRole("button", { name: "Delete gpu-box" }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
-  const del = screen.getByRole("button", { name: "Delete" });
+  const del = screen.getByRole("button", { name: "Delete…" });
   await waitFor(() => expect(del).toHaveAttribute("aria-disabled", "true"));
   expect(del).toHaveAccessibleDescription(/^1 kit uses gpu-box\. Change its runner first\./);
   // The page says it in its own words, never the server's.
@@ -107,7 +107,7 @@ test("hidden Chiefs of Staff count among the agents holding Delete, listed by ow
       ),
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  const del = await screen.findByRole("button", { name: "Delete" });
+  const del = await screen.findByRole("button", { name: "Delete…" });
   expect(del).toHaveAccessibleDescription(
     /^2 agents, 1 profile and 1 kit use gpu-box\. Change their runner first\. Agents @ada, Or's Chief of Staff · Profile coder · Kit gpu$/,
   );
@@ -136,10 +136,10 @@ test("a delete refused for a hidden Chief of Staff holds Delete with it counted"
     },
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  await user.click(await screen.findByRole("button", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog");
   await user.click(within(dialog).getByRole("button", { name: "Delete gpu-box" }));
-  const del = screen.getByRole("button", { name: "Delete" });
+  const del = screen.getByRole("button", { name: "Delete…" });
   await waitFor(() =>
     expect(del).toHaveAccessibleDescription(
       /^1 agent uses gpu-box\. Change its runner first\. Agent Or's Chief of Staff$/,
@@ -160,7 +160,7 @@ test("the held Delete lists what names the runner, plural per kind, each name li
       ),
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  const del = await screen.findByRole("button", { name: "Delete" });
+  const del = await screen.findByRole("button", { name: "Delete…" });
   expect(del).toHaveAccessibleDescription(
     /Agents @atlas, @orion, Or's Chief of Staff · Profiles researcher, coder · Kit acme$/,
   );
@@ -182,6 +182,6 @@ test("two kits read as Kits", async () => {
     "GET /api/runners/gpu-box?": () => json(runnerDetail({ kits: ["a", "b"] })),
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
-  const del = await screen.findByRole("button", { name: "Delete" });
+  const del = await screen.findByRole("button", { name: "Delete…" });
   expect(del).toHaveAccessibleDescription(/Kits a, b$/);
 });

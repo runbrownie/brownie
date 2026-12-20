@@ -1,6 +1,7 @@
 import type { AgentSummary, RunnerView } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { codeTextClass } from "@/components/code-text";
 import { runnersQueryOptions } from "./api";
 
 /** The runner notice's copy (design F1-F2; CPO clarification 39: no copy for a runner that is back). */
@@ -33,6 +34,21 @@ export function NoBreakHyphens({ children }: { children: string }) {
       </span>
     ) : (
       part
+    ),
+  );
+}
+
+/** Server and feature copy with `code` spans, whose plain text keeps runner names whole ({@link NoBreakHyphens}). */
+export function NoBreakCodeText({ text }: { text: string }) {
+  return text.split("`").map((part, i) =>
+    i % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+      <code key={i} className={codeTextClass}>
+        {part}
+      </code>
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+      <NoBreakHyphens key={i}>{part}</NoBreakHyphens>
     ),
   );
 }

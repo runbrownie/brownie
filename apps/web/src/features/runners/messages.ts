@@ -137,6 +137,8 @@ export const RUNNER_PAGE_COPY = {
   serverAddress: "Server address",
   agents: "Agents",
   delete: "Delete",
+  /** The page's Delete button: it opens a confirm, so it ends in an ellipsis. */
+  deleteAction: "Delete…",
   checkAgain: "Check again",
   loadFailed: "Couldn't load this runner.",
   lastChecked: (at: string) => `Last checked ${at}`,
@@ -246,6 +248,8 @@ export const SETUP_COPY = {
   checkIt: (file: string, label: string) =>
     `To check it, run \`ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub\` on ${label}.`,
   copyCommand: "Copy command",
+  /** The Copy command button's accessible name; its visible words stay "Copy command". */
+  copyCommandName: "Copy fingerprint command",
   trust: "Trust and connect",
   cancel: "Cancel",
 } as const;

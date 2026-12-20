@@ -17,7 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { CodeText, codeTextClass } from "@/components/code-text";
+import { CodeText } from "@/components/code-text";
 import { ErrorLine } from "@/components/error-line";
 import { InlineOutcome } from "@/components/inline-outcome";
 import { ReadOnlyLine } from "@/components/read-only-line";
@@ -37,11 +37,13 @@ import { CheckList } from "./check-list";
 import { KeyBlock } from "./copy-block";
 import { DeleteRunner } from "./delete-runner";
 import { HostKeyChange } from "./host-key-change";
+import { hostKeyText } from "./host-key-format";
 import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
 import { NewKey } from "./new-key";
 import { takeSetupFocus } from "./pending-focus";
-import { NoBreakHyphens } from "./runner-notice";
+import { NoBreakCodeText, NoBreakHyphens } from "./runner-notice";
 import { RunnerStatusLine } from "./runner-status";
+import { HttpNote, usesHttp } from "./server-address-field";
 import { SetupSection } from "./setup-section";
 
 type FocusTarget = "setup" | "checks" | "status";
@@ -58,6 +60,8 @@ type RunnerPageState = {
   /** Setup stays up from the first Connect until one succeeds, even when the runner's status moves on (a failed connect). */
   setupLatched: boolean;
   latchSetup(latched: boolean): void;
+  /** The host-key change block's id: a held Connect points at it. */
+  hostKeyBlockId: string;
   /** A connect is in flight in Setup: New key waits for it. */
   setupBusy: boolean;
   setSetupBusy(busy: boolean): void;
@@ -74,6 +78,13 @@ export const isNotConnected = (r: Pick<RunnerDetail, "status" | "reason">) =>
 /** Whether an SSH runner's connection is up now (its Connection check passed); a new key drops it. */
 export const isConnected = (r: Pick<RunnerDetail, "status" | "checks">) =>
   r.status === "ready" || r.checks.some((c) => c.id === "connection" && c.status === "ok");
+
+/**
+ * Whether Setup shows: while the runner has never connected (or was just given a new key) and from the first Connect
+ * until one succeeds. A changed host key is the block's alone, unless the server still has the runner as never connected.
+ */
+export const setupShowing = (r: RunnerDetail, latched: boolean) =>
+  r.connection.hostKeyChange ? isNotConnected(r) : isNotConnected(r) || latched;
 
 /** A check that didn't start: the server's refusal in its words, else that it couldn't be reached. */
 const checkFailureText = (e: unknown) => (e instanceof ApiError ? e.message : FORM_MSG.unreachable);
@@ -101,6 +112,7 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
     },
     onSettled: () => qc.invalidateQueries({ queryKey: key, exact: true }),
   });
+  const hostKeyBlockId = useId();
   const [setupLatched, latchSetup] = useState(false);
   const [setupBusy, setSetupBusy] = useState(false);
   const [focusRequest, setFocusRequest] = useState<FocusTarget>();
@@ -117,6 +129,7 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
   }, [addedName]);
   const state: RunnerPageState = {
     runner,
+    hostKeyBlockId,
     setupLatched,
     latchSetup,
     setupBusy,
@@ -177,12 +190,13 @@ function Section({
  * keys, and Trust the new host key re-pins the offered one (the server refuses if the host offers another by then).
  */
 function HostKeyChangeSection() {
-  const { runner, requestFocus } = useRunnerPage();
+  const { runner, requestFocus, hostKeyBlockId } = useRunnerPage();
   const qc = useQueryClient();
   const [failed, setFailed] = useState<string>();
   const change = runner.connection.hostKeyChange;
-  // Re-pinned but still unreachable: the block is gone, and the reason it gives stays where it was.
-  if (!change) return failed ? <InlineOutcome tone="error">{failed}</InlineOutcome> : null;
+  // Re-pinned but still unreachable: the block is gone, and the reason it gives is Status's (until the page has it).
+  if (!change)
+    return failed && !runner.reason ? <InlineOutcome tone="error">{failed}</InlineOutcome> : null;
   // The offered key as "<type> SHA256:<base64>": the server matches the SHA256 part.
   const sha256 = change.offered.split(" ").at(-1) ?? "";
   const trust = async () => {
@@ -201,6 +215,7 @@ function HostKeyChangeSection() {
   return (
     <div className="grid gap-1">
       <HostKeyChange
+        id={hostKeyBlockId}
         runnerLabel={runner.label}
         oldFingerprint={change.pinned}
         newFingerprint={change.offered}
@@ -213,15 +228,20 @@ function HostKeyChangeSection() {
 
 /** Status: the status line, its reason when it isn't ready, "Last checked 14:32" and Check again (design B4). */
 function StatusSection() {
-  const { runner, checkAgain, checkFailed } = useRunnerPage();
+  const { runner, checkAgain, checkFailed, setupLatched } = useRunnerPage();
   const heading = useRef<HTMLHeadingElement>(null);
   useHeadingFocus("status", heading);
+  // One error, one place: Setup shows it under Connect (Status reads Not connected, no reason); a changed host key is
+  // the block's alone; otherwise the reason is Status's.
+  const setupShown = setupShowing(runner, setupLatched);
+  const showReason =
+    runner.reason && !isNotConnected(runner) && !setupShown && !runner.connection.hostKeyChange;
   return (
     <Section title={COPY.status} headingRef={heading}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <RunnerStatusLine
-          status={runner.status}
-          reason={runner.reason}
+          status={setupShown ? "unavailable" : runner.status}
+          reason={setupShown ? RUNNER_NOT_CONNECTED : runner.reason}
           failed={runner.failed}
           warnings={runner.warnings}
         />
@@ -230,30 +250,22 @@ function StatusSection() {
             {COPY.lastChecked(formatClockTime(runner.lastCheckedAt, new Date()))}
           </span>
         )}
-        {/* Held, not disabled, while a check runs: focus stays on it (design J). */}
-        <Button
-          variant="outline"
-          size="sm"
-          aria-disabled={runner.checking || undefined}
-          onClick={checkAgain}
-        >
-          {runner.checking && <Spinner />}
-          {COPY.checkAgain}
-        </Button>
+        {/* Held, not disabled, while a check runs: focus stays on it (design J). Nothing to check before Connect. */}
+        {!setupShown && (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-disabled={runner.checking || undefined}
+            onClick={checkAgain}
+          >
+            {runner.checking && <Spinner />}
+            {COPY.checkAgain}
+          </Button>
+        )}
       </div>
-      {runner.reason && !isNotConnected(runner) && (
+      {showReason && runner.reason && (
         <p className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
-          {runner.reason.split("`").map((part, i) =>
-            i % 2 === 1 ? (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
-              <code key={i} className={codeTextClass}>
-                {part}
-              </code>
-            ) : (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
-              <NoBreakHyphens key={i}>{part}</NoBreakHyphens>
-            ),
-          )}
+          <NoBreakCodeText text={runner.reason} />
         </p>
       )}
       <InlineOutcome tone={checkFailed ? "error" : undefined}>{checkFailed}</InlineOutcome>
@@ -290,11 +302,19 @@ function ChecksBody({ runner }: { runner: RunnerDetail }) {
  * hasn't since), and from the first Connect until one succeeds. When it does, Setup gives way to Checks.
  */
 function SetupPageSection() {
-  const { runner, setupLatched, latchSetup, requestFocus, setSetupBusy } = useRunnerPage();
+  const {
+    runner,
+    setupLatched,
+    latchSetup,
+    requestFocus,
+    setSetupBusy,
+    setupBusy,
+    hostKeyBlockId,
+  } = useRunnerPage();
   const qc = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   useHeadingFocus("setup", heading);
-  if (!isNotConnected(runner) && !setupLatched) return null;
+  if (!setupShowing(runner, setupLatched)) return null;
 
   async function done(connected: boolean) {
     const key = runnerQueryKey(runner.name);
@@ -319,6 +339,18 @@ function SetupPageSection() {
       onAttempt={() => latchSetup(true)}
       onBusyChange={setSetupBusy}
       onDone={done}
+      heldBy={runner.connection.hostKeyChange ? hostKeyBlockId : undefined}
+      newKey={
+        <NewKey
+          runner={runner}
+          connected={isConnected(runner)}
+          disabled={setupBusy}
+          onRekeyed={() => {
+            latchSetup(false);
+            requestFocus("setup");
+          }}
+        />
+      }
     />
   );
 }
@@ -328,14 +360,33 @@ function ConnectionSection() {
   const { runner, setupLatched, latchSetup, requestFocus, setupBusy } = useRunnerPage();
   const c = runner.connection;
   // Setup shows the key itself.
-  const setupShown = isNotConnected(runner) || setupLatched;
+  const setupShown = setupShowing(runner, setupLatched);
   const noteId = useId();
+  const newKey = (
+    <NewKey
+      runner={runner}
+      connected={isConnected(runner)}
+      disabled={setupBusy}
+      onRekeyed={() => {
+        latchSetup(false);
+        requestFocus("setup");
+      }}
+    />
+  );
   return (
     <Section title={COPY.connection}>
       <div className="grid gap-0">
-        {c.host && <ReadOnlyLine label={COPY.host}>{c.host}</ReadOnlyLine>}
+        {c.host && (
+          <ReadOnlyLine label={COPY.host}>
+            <span className={monoClass}>{c.host}</span>
+          </ReadOnlyLine>
+        )}
         {c.port !== undefined && <ReadOnlyLine label={COPY.port}>{c.port}</ReadOnlyLine>}
-        {c.user && <ReadOnlyLine label={COPY.user}>{c.user}</ReadOnlyLine>}
+        {c.user && (
+          <ReadOnlyLine label={COPY.user}>
+            <span className={monoClass}>{c.user}</span>
+          </ReadOnlyLine>
+        )}
         <ReadOnlyLine label={COPY.isolation} describedBy={noteId}>
           {c.isolation === "docker" ? "Docker" : "Host"}
         </ReadOnlyLine>
@@ -346,25 +397,18 @@ function ConnectionSection() {
       {c.publicKey && !setupShown && (
         <div className="grid gap-1">
           <h4 className={`${smallClass} text-muted-foreground`}>{COPY.publicKey}</h4>
-          <KeyBlock value={c.publicKey} copyLabel={COPY.copyPublicKey} />
+          <KeyBlock value={c.publicKey} copyLabel={COPY.copyPublicKey}>
+            {newKey}
+          </KeyBlock>
         </div>
       )}
       {c.hostKey && (
         <div className="grid gap-1">
           <h4 className={`${smallClass} text-muted-foreground`}>{COPY.hostKey}</h4>
-          <p className={`${monoClass} select-text [overflow-wrap:anywhere]`}>{c.hostKey}</p>
+          <p className={`${monoClass} select-text [overflow-wrap:anywhere]`}>
+            {hostKeyText(c.hostKey)}
+          </p>
         </div>
-      )}
-      {c.kind === "ssh" && (
-        <NewKey
-          runner={runner}
-          connected={isConnected(runner)}
-          disabled={setupBusy}
-          onRekeyed={() => {
-            latchSetup(false);
-            requestFocus("setup");
-          }}
-        />
       )}
     </Section>
   );
@@ -381,7 +425,10 @@ function ServerAddressSection() {
         <p className="text-sm">{COPY.tunnel}</p>
       ) : (
         // Typed addresses are edited in S1; here the address is a read-only line.
-        <ReadOnlyLine label={COPY.address}>{a.url}</ReadOnlyLine>
+        <>
+          <ReadOnlyLine label={COPY.address}>{a.url}</ReadOnlyLine>
+          {usesHttp(a.url) && <HttpNote />}
+        </>
       )}
     </Section>
   );

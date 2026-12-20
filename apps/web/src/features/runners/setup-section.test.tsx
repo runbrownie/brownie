@@ -36,6 +36,11 @@ const rekeyed = () =>
     connection: { ...base, publicKey: NEW_KEY, hostKey: PINNED },
   });
 
+/** The innermost element reading `text`: runner names are their own nowrap spans, so the words are split across nodes. */
+const reading = (text: string) => (_: string, el: Element | null) =>
+  el !== null && el.textContent === text && ![...el.children].some((c) => c.textContent === text);
+const REFUSED_TEXT = "gpu-box refused the key. Check it's in authorized_keys for ubuntu.";
+
 const OFFERED = { type: "ssh-ed25519", sha256: "SHA256:offeredOffered" };
 const REFUSED = "gpu-box refused the key. Check it's in `authorized_keys` for ubuntu.";
 
@@ -57,12 +62,19 @@ test("Connect shows the fingerprint with the command to check it, then Trust and
     "1. Add this key to ~/.ssh/authorized_keys for ubuntu on gpu-box.",
   );
 
+  // The runner's name never breaks at its hyphen in the step's sentence.
+  const step = screen.getByText("1. Add this key to", { exact: false });
+  expect(within(step).getByText("gpu-box.")).toHaveAttribute("data-nobreak");
   await user.click(screen.getByRole("button", { name: "Connect" }));
   expect(await screen.findByText("SHA256:offeredOffered (ssh-ed25519)")).toBeInTheDocument();
   // The button that was pressed is gone: the key to check takes focus.
   expect(screen.getByText(/To check it, run/).parentElement).toHaveFocus();
   expect(screen.getByText(/To check it, run/).textContent).toBe(
     "To check it, run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on gpu-box.",
+  );
+  // The visible words stay "Copy command"; its name says what it copies.
+  expect(screen.getByRole("button", { name: "Copy fingerprint command" })).toHaveTextContent(
+    "Copy command",
   );
   // Nothing is trusted until the person says so.
   expect(api.calls.some((c) => c.url.endsWith("/trust"))).toBe(false);
@@ -121,7 +133,7 @@ test("a host that can't be reached says why under Connect, in the server's words
   });
   renderInRouter(<RunnerPageView name="gpu-box" />);
   await user.click(await screen.findByRole("button", { name: "Connect" }));
-  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(await screen.findByText(reading(message))).toBeInTheDocument();
   // Setup stays up to try again.
   expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
 });
@@ -136,9 +148,7 @@ test("a refused key after Trust and connect shows the connect failure and keeps 
   renderInRouter(<RunnerPageView name="gpu-box" />);
   await user.click(await screen.findByRole("button", { name: "Connect" }));
   await user.click(await screen.findByRole("button", { name: "Trust and connect" }));
-  expect(await screen.findByText(/gpu-box refused the key\./)).toHaveTextContent(
-    REFUSED.replaceAll("`", ""),
-  );
+  expect(await screen.findByText(reading(REFUSED_TEXT))).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Setup" })).toBeInTheDocument();
 });
 
@@ -283,12 +293,12 @@ test("a new key after a first connect that failed still says to replace the old 
   renderInRouter(<RunnerPageView name="gpu-box" />);
   await user.click(await screen.findByRole("button", { name: "Connect" }));
   await user.click(await screen.findByRole("button", { name: "Trust and connect" }));
-  await screen.findByText(/gpu-box refused the key\./);
+  await screen.findByText(reading(REFUSED_TEXT));
   expect(screen.getByText(/^1\. Add this key to/)).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "New key" }));
   expect(await screen.findByText(/^1\. Replace Brownie's old key in/)).toBeInTheDocument();
-  expect(screen.queryByText(/gpu-box refused the key\./)).not.toBeInTheDocument();
+  expect(screen.queryByText(reading(REFUSED_TEXT))).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
 });
 
@@ -317,8 +327,8 @@ test("opening another runner starts its Setup over", async () => {
   });
   renderInRouter(<Switch />);
   await user.click(await screen.findByRole("button", { name: "Connect" }));
-  await screen.findByText(message);
+  await screen.findByText(reading(message));
   await user.click(screen.getByRole("button", { name: "switch" }));
   expect(await screen.findByRole("heading", { name: "other-box" })).toBeInTheDocument();
-  await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByText(reading(message))).not.toBeInTheDocument());
 });

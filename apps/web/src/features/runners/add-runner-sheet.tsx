@@ -5,6 +5,7 @@ import { useId, useRef, useState } from "react";
 import { FormField } from "@/components/form-field";
 import { useOutcome } from "@/components/forms/form-outcome";
 import { useFieldErrors } from "@/components/forms/use-field-errors";
+import { ReadOnlyLine } from "@/components/read-only-line";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { FormFrame } from "@/features/settings/forms/form-frame";
@@ -193,44 +194,48 @@ export default function AddRunnerSheet({
           className="font-mono"
         />
       ) : (
-        <p className="flex flex-wrap items-center gap-x-2 text-[0.8125rem] leading-[1.125rem]">
-          <span>{COPY.name} ·</span>
-          <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{name || "…"}</span>
-          <span aria-hidden="true">·</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            inForm
-            data-skip-validate
-            onClick={() => setNameOverride(name)}
-          >
-            {COPY.change}
-          </Button>
-          <span className="basis-full text-muted-foreground">{COPY.nameNote}</span>
-        </p>
+        host.trim() !== "" && (
+          <p className="text-[0.8125rem] leading-[1.125rem]">
+            {COPY.name} · <span className="font-mono [overflow-wrap:anywhere]">{name || "…"}</span>{" "}
+            ·{" "}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              inForm
+              data-skip-validate
+              onClick={() => setNameOverride(name)}
+            >
+              {COPY.change}
+            </Button>
+            <span className="block text-muted-foreground">{COPY.nameNote}</span>
+          </p>
+        )
       )}
       <div className="grid min-w-0 gap-2">
-        <SegmentedControl<"docker" | "host">
-          legend={COPY.isolation}
-          legendVisible
-          name="runner-isolation"
-          value={isolation}
-          describedBy={isolationNoteId}
-          options={[
-            { value: "docker" as const, label: COPY.docker },
-            ...(offerHost
-              ? [
-                  {
-                    value: "host" as const,
-                    label: COPY.hostIsolation,
-                    ...(hostOff ? { unavailable: true, describedBy: holdNoteId } : {}),
-                  },
-                ]
-              : []),
-          ]}
-          onChange={setIsolation}
-        />
+        {offerHost ? (
+          <SegmentedControl<"docker" | "host">
+            legend={COPY.isolation}
+            legendVisible
+            name="runner-isolation"
+            value={isolation}
+            describedBy={isolationNoteId}
+            options={[
+              { value: "docker" as const, label: COPY.docker },
+              {
+                value: "host" as const,
+                label: COPY.hostIsolation,
+                ...(hostOff ? { unavailable: true, describedBy: holdNoteId } : {}),
+              },
+            ]}
+            onChange={setIsolation}
+          />
+        ) : (
+          // One possible value is never a control (DESIGN "Forms"): Docker reads as a line.
+          <ReadOnlyLine label={COPY.isolation} describedBy={isolationNoteId}>
+            {COPY.docker}
+          </ReadOnlyLine>
+        )}
         <p
           id={isolationNoteId}
           className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground"
@@ -246,10 +251,14 @@ export default function AddRunnerSheet({
       <MoreOptions
         open={moreOpen}
         onOpenChange={setMoreOpen}
-        summary={COPY.optionsSummary(
-          port.trim(),
-          address.mode === "address" ? address.address.trim() : undefined,
-        )}
+        summary={
+          moreOpen
+            ? undefined
+            : COPY.optionsSummary(
+                port.trim(),
+                address.mode === "address" ? address.address.trim() : undefined,
+              )
+        }
       >
         <FormField
           name="runner-port"
