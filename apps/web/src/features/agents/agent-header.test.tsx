@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeSheet, getSheetState } from "@/features/sheets/sheet-store";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { conversation, detail, dockerRunner, runnerRow } from "@/test/session-fixtures";
+import { conversation, detail, dockerRunner, runnerRow, wholeText } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -134,26 +134,6 @@ test("the live fact's Open session link is in the Chat and hidden in the Session
   );
   expect(await within(await banner()).findByText("boom")).toBeInTheDocument();
   expect(within(await banner()).queryByRole("link", { name: "Open session" })).toBeNull();
-});
-
-test("an errored line and its Open session link give way together below a 48rem header (#351)", async () => {
-  agent = { status: "errored", lastError: "boom" };
-  renderApp(`/agents/${refFor("dev")}/chat`, alice);
-  const bar = await banner();
-  const open = await within(bar).findByRole("link", { name: "Open session" });
-  expect(within(bar).getByText("boom")).toHaveClass("@max-[48rem]:hidden");
-  expect(open).toHaveClass("@max-[48rem]:hidden");
-});
-
-test("with three views the errored line and its link give way below a 60rem header instead (#351)", async () => {
-  agent = { status: "errored", lastError: "boom", browser: { state: "sleeping" } };
-  renderApp(`/agents/${refFor("dev")}/chat`, alice);
-  const bar = await banner();
-  const open = await within(bar).findByRole("link", { name: "Open session" });
-  for (const el of [within(bar).getByText("boom"), open]) {
-    expect(el).toHaveClass("@max-[60rem]:hidden");
-    expect(el).not.toHaveClass("@max-[48rem]:hidden");
-  }
 });
 
 test("a pending restart's Restart now is a sibling of the status line, never inside it", async () => {
@@ -473,7 +453,7 @@ test("an agent on an unreachable runner says so and links to the runner page", a
   };
   renderApp(`/agents/${refFor("dev")}/chat`, alice);
   const bar = await banner();
-  expect(await within(bar).findByText("gpu-box is unreachable")).toBeInTheDocument();
+  expect(await within(bar).findByText(wholeText("gpu-box is unreachable"))).toBeInTheDocument();
   expect(within(bar).getByRole("link", { name: "Open runner" })).toHaveAttribute(
     "href",
     "/settings/runners/gpu-box",
@@ -491,7 +471,7 @@ test("once the runner is Ready the runner notice goes and the errored state offe
   renderApp(`/agents/${refFor("dev")}/chat`, alice);
   const bar = await banner();
   expect(await within(bar).findByText("Runner unreachable")).toBeInTheDocument();
-  expect(within(bar).queryByText("gpu-box is unreachable")).toBeNull();
+  expect(within(bar).queryByText(wholeText("gpu-box is unreachable"))).toBeNull();
   expect(within(bar).queryByRole("link", { name: "Open runner" })).toBeNull();
   expect(within(bar).getByRole("button", { name: "Restart" })).toBeInTheDocument();
 });

@@ -34,6 +34,7 @@ import {
   hostRunner,
   runnerRow,
   runnersBody,
+  wholeText,
 } from "@/test/session-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -1435,7 +1436,7 @@ test("an agent on an unreachable runner says so and links to the runner page", a
     seed: seedGpuBox("unreachable"),
   });
   const now = within(await section("Now"));
-  expect(now.getByText("gpu-box is unreachable")).toBeInTheDocument();
+  expect(now.getByText(wholeText("gpu-box is unreachable"))).toBeInTheDocument();
   expect(now.getByRole("link", { name: "Open runner" })).toHaveAttribute(
     "href",
     "/settings/runners/gpu-box",
@@ -1481,7 +1482,7 @@ test("once the runner is Ready the runner notice goes and the errored state offe
   });
   const now = within(await section("Now"));
   expect(now.getByText("Runner unreachable")).toBeInTheDocument();
-  expect(now.queryByText("gpu-box is unreachable")).toBeNull();
+  expect(now.queryByText(wholeText("gpu-box is unreachable"))).toBeNull();
   expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
 });
 

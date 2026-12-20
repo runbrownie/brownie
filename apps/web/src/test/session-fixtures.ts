@@ -42,6 +42,12 @@ export const dockerRunner: RunnerView = {
     home: "owned",
   },
 };
+/** A text matcher for a line whose words are split across elements (runner names keep their hyphens
+ *  in a no-break span): the innermost element whose whole text is `text`. */
+export const wholeText =
+  (text: string) =>
+  (_: string, el: Element | null): boolean =>
+    el?.textContent === text && !Array.from(el.children).some((c) => c.textContent === text);
 /** A row of `GET /api/runners` for a runner view: this machine's by default, with no warnings or agents. */
 export const runnerRow = (r: RunnerView, o: Partial<RunnerListItem> = {}): RunnerListItem => ({
   ...r,
