@@ -125,6 +125,7 @@ test("a runtime change (local → docker) waits for idle; the old process is cle
             },
           },
   });
+  h.rt.nextImageRunner = docker.name; // the Supervisor checked img:1 on the Docker runner
   await idle();
   expect(h.rt.started?.config.runner).toBe("this-machine-host");
   await h.send("work");

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -307,11 +308,32 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
 
   /** The browser's page targets, read through the forwarder. */
   async function pageUrls(e: BrowserEndpoint): Promise<string[]> {
-    const res = await fetch(`http://127.0.0.1:${e.port}/json/list`, {
-      headers: { authorization: `Bearer ${e.token}` },
-    });
-    const list = (await res.json()) as { type: string; url: string }[];
-    return list.filter((t) => t.type === "page").map((t) => t.url);
+    const socket = await e.connect();
+    try {
+      const body = await new Promise<string>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: e.host,
+            port: e.port,
+            path: "/json/list",
+            headers: { authorization: `Bearer ${e.token}`, connection: "close" },
+            createConnection: () => socket as never,
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+            res.on("error", reject);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      const list = JSON.parse(body) as { type: string; url: string }[];
+      return list.filter((t) => t.type === "page").map((t) => t.url);
+    } finally {
+      socket.destroy();
+    }
   }
 
   async function until<T>(
@@ -732,11 +754,13 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       await dockerCli("pull", "-q", PROBE_IMAGE);
       return {
         ip,
-        async probe(script: string): Promise<string> {
+        /** `tls` runs it in the browser image (it has openssl, and no entrypoint here), else in the probe image. */
+        async probe(script: string, tls = false): Promise<string> {
           const c = await dk.createContainer({
             name: `${PREFIX}-probe-${randomBytes(4).toString("hex")}`,
-            Image: PROBE_IMAGE,
-            Cmd: ["sh", "-c", script],
+            Image: tls ? IMAGE : PROBE_IMAGE,
+            ...(tls ? { Entrypoint: ["/bin/sh", "-c"] } : {}),
+            Cmd: tls ? [script] : ["sh", "-c", script],
             HostConfig: { NetworkMode: netName },
           });
           try {
@@ -769,24 +793,26 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       const e = await manager.ensureAwake(a.id, "takeover");
       const agentNet = await onAgentNetwork(a);
       try {
-        const get = (header: string) =>
-          `wget -S -T 5 -O /dev/null ${header} http://${agentNet.ip}:9410/json/version 2>&1; true`;
+        // The forwarder serves TLS 1.3 only: the probe speaks it with openssl, from the agent's network. The certificate
+        // is the server's to pin; the token is what this test checks.
+        const get = (headers: string) =>
+          `(printf 'GET /json/version HTTP/1.1\\r\\nHost: x\\r\\n${headers}\\r\\n'; sleep 2) | ` +
+          `openssl s_client -quiet -tls1_3 -connect ${agentNet.ip}:9410 2>&1; true`;
+        const probe = (headers: string) => agentNet.probe(get(headers), true);
         // With the token it answers, so a refusal below is the token's, not a network fault.
         const withToken = await until(
-          () => agentNet.probe(get(`--header 'Authorization: Bearer ${e.token}'`)),
+          () => probe(`Authorization: Bearer ${e.token}\\r\\n`),
           (out) => out.includes("HTTP/1.1 200"),
           30_000,
         );
         expect(withToken).toContain("HTTP/1.1 200");
-        const none = await agentNet.probe(get(""));
+        const none = await probe("");
         expect(none).toContain("HTTP/1.1 401");
         expect(none).not.toContain("HTTP/1.1 200");
-        const wrong = await agentNet.probe(get("--header 'Authorization: Bearer wrong'"));
+        const wrong = await probe("Authorization: Bearer wrong\\r\\n");
         expect(wrong).toContain("HTTP/1.1 401");
         // A WebSocket upgrade without the token is refused too, before it reaches Chrome.
-        const upgrade = await agentNet.probe(
-          get("--header 'Connection: Upgrade' --header 'Upgrade: websocket'"),
-        );
+        const upgrade = await probe("Connection: Upgrade\\r\\nUpgrade: websocket\\r\\n");
         expect(upgrade).toContain("HTTP/1.1 401");
       } finally {
         await agentNet.close();
