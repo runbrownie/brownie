@@ -16,7 +16,7 @@ import path from "node:path";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
 import ssh2 from "ssh2";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
@@ -31,6 +31,7 @@ import {
   startFakeSshServer,
 } from "../testing/fake-ssh-server.ts";
 import type { Workload, WorkloadSpec } from "../types.ts";
+import { TOKEN_ROTATE_MS } from "./host-shared.ts";
 import { AGENT_GITCONFIG, SshHostIsolation } from "./ssh-host.ts";
 
 // SshHostIsolation over the in-process ssh2 server: its "host" is this machine, with HOME at a scratch folder, so what
@@ -210,6 +211,43 @@ test("the remote token file is 0600", async () => {
   // The mount's end takes its token file with it.
   await host.stop(owner, "a-token");
   expect(existsSync(tokenFile)).toBe(false);
+});
+
+test("a token rotation and a start writing the token at once each write their own temp file", async () => {
+  const { s, c } = await connected();
+  // The rotation's tick, run by the test instead of after half an hour.
+  const ticks: (() => void)[] = [];
+  const setInterval = globalThis.setInterval;
+  vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms: number) => {
+    if (ms === TOKEN_ROTATE_MS) ticks.push(fn);
+    return setInterval(fn, ms);
+  }) as typeof globalThis.setInterval);
+  closers.push(() => vi.restoreAllMocks());
+  const host = isolation(c);
+  const { owner, spec } = await agent("a-rotate", "rotater");
+  await host.ensure(spec, new AbortController().signal);
+  const tokenFile = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.token`);
+  // Both writes are held on the host until both have arrived: they overlap.
+  const held: Parameters<FakeSshServer["exec"]>[] = [];
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (script.includes("/bin/mv -f") && script.includes(".token"))
+      held.push([command, channel, script]);
+    else shell(command, channel, script);
+  };
+
+  ticks.at(-1)?.();
+  const start = host.ensure(spec, new AbortController().signal);
+  await vi.waitFor(() => expect(held).toHaveLength(2));
+
+  const temps = held.map(([, , script]) => /'([^']*)'$/.exec(script)?.[1]);
+  expect(temps[0]).toMatch(/\.tmp$/);
+  expect(new Set(temps).size).toBe(2);
+  for (const h of held) shell(...h);
+  await start;
+  expect(readFileSync(tokenFile, "utf8")).toBe("drive-token-of-a-rotate");
+  expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+  expect(readdirSync(path.dirname(tokenFile)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
 });
 
 /**

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -382,9 +382,13 @@ export class SshHostIsolation implements RunnerIsolation {
     });
   }
 
-  /** A file written owner-only on the host through stdin, replacing the old one atomically (the token file rule). */
+  /**
+   * A file written owner-only on the host through stdin, replacing the old one atomically (the token file rule). Each
+   * write has its own temp file: a rotation and a start writing the token at once never cut each other's short.
+   */
   private async writePrivate(file: string, text: string): Promise<void> {
-    const r = await this.step(WRITE_PRIVATE_FILE, [file, tokenTempFile(file, "ssh")], text);
+    const tmp = tokenTempFile(file, `ssh-${randomUUID()}`);
+    const r = await this.step(WRITE_PRIVATE_FILE, [file, tmp], text);
     if (r.code !== 0)
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, `${file}: ${r.stderr.trim()}`);
   }
