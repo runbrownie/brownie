@@ -37,7 +37,7 @@ export function RunnerField({
   invalid?: boolean | undefined;
   /** With no runner: a refused Create makes the line itself the error (one message, focusable). */
   refused?: boolean | undefined;
-  /** The agent the field is for, named in the unreachable note. */
+  /** The agent the field is for, named in the unreachable note ("" before it has one; undefined for a profile). */
   handle?: string | undefined;
   /** A profile's or kit's unset option. */
   teamDefault?: TeamDefaultOption | undefined;

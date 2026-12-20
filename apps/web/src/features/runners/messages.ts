@@ -15,10 +15,13 @@ export const RUNNER_COPY = {
   specNote: "Spawned agents always run on their spawner's runner.",
   /** An unreachable runner can still be chosen (design D2). */
   unreachableNote: (label: string, handle: string | undefined) =>
-    // A profile has no agent to name (CPO clarification 43).
-    handle
-      ? `${label} is unreachable. @${handle} won't start until it's back.`
-      : `${label} is unreachable. Agents you make from this profile won't start until it's back.`,
+    // A profile has no agent to name (CPO clarification 43). A new agent with no handle yet has none to name either:
+    // the note is then the approved notice alone (design F1).
+    handle === undefined
+      ? `${label} is unreachable. Agents you make from this profile won't start until it's back.`
+      : handle
+        ? `${label} is unreachable. @${handle} won't start until it's back.`
+        : `${label} is unreachable.`,
   /** A spawned agent's runner is its spawner's (runners spec §6.3). */
   spawned: "Runs on its spawner's runner.",
   /** Settings → Runners (design B2). */

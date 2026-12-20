@@ -263,20 +263,21 @@ async function routedRow(
   })) as HTMLElement;
 }
 
-test("timeline: an error on an unreachable runner names it and links to the runner page", async () => {
-  const row = await routedRow([runnerError], onGpuBox("unreachable"));
-  await waitFor(() => expect(row).toHaveTextContent("gpu-box is unreachable"));
-  expect(within(row).getByRole("link", { name: "Open runner" })).toHaveAttribute(
-    "href",
-    "/settings/runners/gpu-box",
-  );
-});
-
-test("timeline: once the runner is Ready the error keeps its own words and drops the runner link", async () => {
-  const row = await routedRow([runnerError], onGpuBox("ready"));
-  expect(row).toHaveTextContent("Runner unreachable");
-  expect(within(row).queryByRole("link", { name: "Open runner" })).toBeNull();
-});
+test.each(["unreachable", "ready"] as const)(
+  "timeline: a past runner error keeps its own words and its runner link while the runner is %s",
+  async (status) => {
+    // History is what happened: only the live surfaces (the header, Now) read the runner's status today.
+    const row = await routedRow([runnerError], onGpuBox(status));
+    await waitFor(() =>
+      expect(within(row).getByRole("link", { name: "Open runner" })).toHaveAttribute(
+        "href",
+        "/settings/runners/gpu-box",
+      ),
+    );
+    expect(row).toHaveTextContent("Runner unreachable");
+    expect(row).not.toHaveTextContent("gpu-box is unreachable");
+  },
+);
 
 test("timeline: a move waiting for the agent's other sessions reads as its sentence, without a runner link", async () => {
   const row = await routedRow(

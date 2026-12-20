@@ -1,4 +1,9 @@
-import type { AnyEvent, ServerEvent, SubagentProgress } from "@brownie/shared";
+import {
+  type AnyEvent,
+  type ServerEvent,
+  type SubagentProgress,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert, CircleX, GitFork, Info, ShieldAlert, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
@@ -7,7 +12,7 @@ import { Isolated, UntrustedReason } from "@/components/untrusted-text";
 import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
-import { isPendingMove, OpenRunnerLink, useRunnerNotice } from "@/features/runners/runner-notice";
+import { isPendingMove, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
@@ -362,27 +367,15 @@ function quietIcon(e: AnyEvent): ReactNode {
 const FIX_LINK =
   "text-[0.8125rem] leading-[1.125rem] text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring";
 
-/** A runner error's way out: the runner's page while the agent's runner is down, else (Host runners off) how to turn them on. */
+/**
+ * A runner error's way out: the agent's runner page, or (on this machine's Host runner, which is unavailable only when
+ * Host runners are off) how to turn them on. A past row keeps its words and its way out: it never reads the runner's
+ * status today, which only the live surfaces (the header, Now) show.
+ */
 function RunnerFix({ agentRef }: { agentRef: string }) {
-  const notice = useRunnerNotice(useAgentSummary(agentRef));
-  if (notice) return <OpenRunnerLink name={notice.name} />;
+  const runner = useAgentSummary(agentRef)?.runner;
+  if (runner && runner.name !== THIS_MACHINE_HOST) return <OpenRunnerLink name={runner.name} />;
   return <RunnerOffWhy />;
-}
-
-/** An error's message; a runner error names the runner while it is down (design F1-F2). */
-type ErrorEvent = Extract<AnyEvent, { type: "error" }>;
-
-function ErrorMessage({ event, agentRef }: { event: ErrorEvent; agentRef: string }) {
-  return event.fix === "runner" ? (
-    <RunnerErrorMessage message={event.message} agentRef={agentRef} />
-  ) : (
-    <>{event.message}</>
-  );
-}
-
-function RunnerErrorMessage({ message, agentRef }: { message: string; agentRef: string }) {
-  const notice = useRunnerNotice(useAgentSummary(agentRef));
-  return <>{notice ? notice.text : message}</>;
 }
 
 /** Where an error's `fix` points (spec §15, UI design §4.4). */
@@ -721,7 +714,7 @@ export function TimelineRow(props: TimelineRowProps) {
               <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
             )}
             <span className="min-w-0">
-              <ErrorMessage event={row.event} agentRef={props.agentRef} />
+              {row.event.message}
               {row.count !== undefined && row.lastAt !== undefined && (
                 <span className="text-muted-foreground tabular-nums">
                   {` · ${row.count} times · last ${formatLastAt(new Date(row.lastAt), new Date())}`}

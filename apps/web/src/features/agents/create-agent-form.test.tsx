@@ -22,6 +22,7 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
 import { pickOption } from "@/test/select-helpers";
+import { dockerRunner, runnerRow } from "@/test/session-fixtures";
 import { arrivalsSettled } from "./new-agent-sheet";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
@@ -96,4 +97,19 @@ test("with no runner the sheet's primary is Add a runner and the draft is kept",
   expect(peekDraft("new-agent")).toMatchObject({ displayName: "dev" });
   expect(api.calls.some((c) => c.method === "POST" && c.url === "/api/agents")).toBe(false);
   await screen.findByRole("heading", { name: "Runners" });
+});
+
+test("an unreachable runner's note in the new agent form names the draft's handle", async () => {
+  const gpuBox = runnerRow(
+    { ...dockerRunner, name: "gpu-box", label: "gpu-box", status: "unreachable" },
+    { kind: "ssh", host: "gpu-box.lan", user: "ubuntu" },
+  );
+  await open({ runners: { runners: [runnerRow(dockerRunner), gpuBox], defaultRunner: "gpu-box" } });
+  const runner = screen.getByRole("combobox", { name: "Runner" });
+  // Before a name is typed there is no handle to name yet: the note still says the runner is unreachable.
+  expect(screen.getByText("gpu-box is unreachable.")).toBeInTheDocument();
+  await userEvent.type(screen.getByRole("textbox", { name: "Display name" }), "Dev");
+  const note = await screen.findByText("gpu-box is unreachable. @dev won't start until it's back.");
+  expect(runner).toHaveAccessibleDescription(expect.stringContaining(note.textContent ?? ""));
+  expect(screen.queryByText(/Agents you make from this profile/)).toBeNull();
 });

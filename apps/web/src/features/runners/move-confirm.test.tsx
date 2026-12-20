@@ -5,7 +5,7 @@ import {
   type RunnerListItem,
   type RunnerView,
 } from "@brownie/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { claudeModelsBody, harnessesBothBody } from "@/test/agent-screens-fixtures";
@@ -319,3 +319,32 @@ test("a saved move that waits on other live sessions shows the server's notice",
   expect(within(bar).queryByText("Moving @dev to gpu-box when idle.")).toBeNull();
   expect(within(bar).queryByText("Restarting @dev when idle.")).toBeNull();
 });
+
+/** The page with the runner list failing, and agent.yaml edited by hand to `next`. */
+async function editYamlWithoutRunners(next: string) {
+  api.on("GET /api/runners", () => json({ error: { code: "internal", message: "down" } }, 500));
+  renderApp(`/agents/${DEV}/config`, alice);
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(screen.getByRole("tab", { name: "agent.yaml" }));
+  // The editor's plain fallback is the tab's only text box.
+  const editor = await screen.findByRole("textbox");
+  fireEvent.change(editor, { target: { value: next } });
+}
+
+test("with the runner list unavailable a runner change still asks first, naming what is known", async () => {
+  await editYamlWithoutRunners("runner: gpu-box\nmodel: sonnet\n");
+  const dialog = await confirmShown("Move @dev to gpu-box?");
+  expect(
+    within(dialog).getByText(
+      "Files in its home on This machine (Docker) are deleted. Push code first.",
+    ),
+  ).toBeInTheDocument();
+}, 15_000);
+
+test("with the runner list unavailable a change to an unknown target is refused, not saved", async () => {
+  await editYamlWithoutRunners("model: sonnet\n");
+  await userEvent.click(save());
+  expect(await screen.findByText("Couldn't save. Try again.")).toBeInTheDocument();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(puts()).toHaveLength(0);
+}, 15_000);

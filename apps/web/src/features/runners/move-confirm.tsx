@@ -3,10 +3,16 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { MOVE_COPY } from "./messages";
 
 /** A saved runner change: the agent, the runner it leaves and the one it goes to, and what goes with it. */
+/** Where a move goes: a listed runner, or only its name when the list can't be read. */
+export type MoveTarget = Pick<RunnerView, "name" | "label">;
+
+/** A runner change that can't be named: the runner list can't be read and the draft or the agent names no runner. */
+export const UNRESOLVED_MOVE = "unresolved";
+
 export type Move = {
   handle: string;
   from: RunnerView;
-  to: RunnerView;
+  to: MoveTarget;
   /** The agent's browser setting is on: the move deletes its profile, so it is signed out (CPO clarification 37). */
   browserOn: boolean;
   /** Its live spawned agents (and its sessions'), which move with it (runners spec §6.6). */

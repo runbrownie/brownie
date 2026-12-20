@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { json, mockApi } from "@/test/mock-api";
@@ -104,4 +105,90 @@ test("a runner page that fails to load says so and retries", async () => {
   fail = false;
   await user.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("heading", { name: "Connection" })).toBeInTheDocument();
+});
+
+const okCheck = { id: "ssh", status: "ok" as const, title: "SSH connects" };
+
+test("Check again cancels a read in flight, so a stale reply can't end the check it started", async () => {
+  const user = userEvent.setup();
+  let reply: ((r: Response) => void) | undefined;
+  let reads = 0;
+  mockApi({
+    "GET /api/runners/gpu-box?": () => {
+      reads++;
+      // The first read answers; the second (a refetch on focus) hangs until the test answers it.
+      if (reads === 1)
+        return json(runnerDetail({ checks: [okCheck], lastCheckedAt: "2026-12-20T10:00:00.000Z" }));
+      if (reads === 2) return new Promise<Response>((r) => (reply = r));
+      return json(runnerDetail({ checks: [okCheck], checking: true }));
+    },
+    // The check starts slowly: the old read answers first.
+    "POST /api/runners/gpu-box/check": () => new Promise<Response>((r) => (started = r)),
+  });
+  let started: ((r: Response) => void) | undefined;
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await screen.findByText("SSH connects");
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  await waitFor(() => expect(reads).toBe(2));
+  await user.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Checking…")).toBeInTheDocument();
+  // The read from before the click answers with the old run.
+  await act(async () => {
+    reply?.(json(runnerDetail({ checks: [okCheck], lastCheckedAt: "2026-12-20T10:00:00.000Z" })));
+    // Long enough for the reply to be read and land in the cache, if it still can.
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  expect(screen.getByText("Checking…")).toBeInTheDocument();
+  // Nothing is announced: the run the page waits for hasn't ended.
+  for (const region of screen.getAllByRole("status")) expect(region).toHaveTextContent("");
+  await act(async () => started?.(json({ checking: true }, 202)));
+  act(() => focusManager.setFocused(undefined));
+});
+
+test("a Check again that can't reach the server says so", async () => {
+  const user = userEvent.setup();
+  mockApi({
+    "GET /api/runners/gpu-box?": () => json(runnerDetail({ checks: [okCheck] })),
+    "POST /api/runners/gpu-box/check": () => Promise.reject(new TypeError("Failed to fetch")),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await screen.findByText("SSH connects");
+  await user.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Couldn't reach the server. Try again.")).toBeInTheDocument();
+  expect(screen.queryByText("Checking…")).toBeNull();
+});
+
+const agentAt = (n: number) => ({ ref: `a${n}`, handle: `dev-${n}`, displayName: `Dev ${n}` });
+
+test("Show more pages never list an agent twice when the first page is read again", async () => {
+  const user = userEvent.setup();
+  let first = [1, 2, 3, 4, 5];
+  mockApi({
+    "GET /api/runners/gpu-box?agentsOffset=0": () =>
+      json(runnerDetail({ agents: { total: 7, offset: 0, items: first.map(agentAt) } })),
+    "GET /api/runners/gpu-box?agentsOffset=5": () =>
+      json(runnerDetail({ agents: { total: 7, offset: 5, items: [6, 7].map(agentAt) } })),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await user.click(await screen.findByRole("button", { name: "Show 2 more" }));
+  await screen.findByRole("link", { name: /@dev-7/ });
+  // Agent 1 left the runner: the first page now ends with agent 6, which the second page already listed.
+  first = [2, 3, 4, 5, 6];
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("region", { name: "Agents" })).queryByRole("link", {
+        name: /@dev-1$/,
+      }),
+    ).toBeNull(),
+  );
+  const agents = screen.getByRole("region", { name: "Agents" });
+  expect(within(agents).getAllByRole("link", { name: /@dev-6$/ })).toHaveLength(1);
+  act(() => focusManager.setFocused(undefined));
 });

@@ -6,11 +6,13 @@ import { createContext, type ReactNode, use, useId, useState } from "react";
 import { CodeText } from "@/components/code-text";
 import { CopyFailed, CopyIcon, useCopy } from "@/components/copy-feedback";
 import { ErrorLine } from "@/components/error-line";
+import { InlineOutcome } from "@/components/inline-outcome";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { formatClockTime } from "@/features/session/format";
 import { linkClass, monoClass, smallClass } from "@/features/settings/shared";
+import { FORM_MSG } from "@/lib/form-messages";
 import { fetchRunnerAgents, runnerQueryKey, runnerQueryOptions, startRunnerCheck } from "./api";
 import { CheckList, CommandBlock } from "./check-list";
 import { DeleteRunner } from "./delete-runner";
@@ -21,7 +23,12 @@ type RunnerPageState = {
   runner: RunnerDetail;
   /** Starts a check; the rows read Checking… at once and the page polls until the run ends. */
   checkAgain(): void;
+  /** Why the last Check again didn't start, until the next one. */
+  checkFailed: string | undefined;
 };
+
+/** A check that didn't start: the server's refusal in its words, else that it couldn't be reached. */
+const checkFailureText = (e: unknown) => (e instanceof ApiError ? e.message : FORM_MSG.unreachable);
 
 const RunnerPageContext = createContext<RunnerPageState | null>(null);
 
@@ -34,21 +41,24 @@ function useRunnerPage(): RunnerPageState {
 /** The runner's detail and its Check again, for the page's sections. */
 function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; children: ReactNode }) {
   const qc = useQueryClient();
+  const key = runnerQueryKey(runner.name);
   const check = useMutation({
     mutationFn: () => startRunnerCheck(runner.name),
-    onMutate: () => {
+    onMutate: async () => {
+      // A read already on its way carries the run before this one: it must not land after the swap, or the rows flip
+      // back and the summary is announced twice.
+      await qc.cancelQueries({ queryKey: key, exact: true });
       // Every row swaps to Checking… now; the detail's `checking` keeps the poll going until the run ends.
-      qc.setQueryData(runnerQueryKey(runner.name), (d: RunnerDetail | undefined) =>
-        d ? { ...d, checking: true } : d,
-      );
+      qc.setQueryData(key, (d: RunnerDetail | undefined) => (d ? { ...d, checking: true } : d));
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: runnerQueryKey(runner.name), exact: true }),
+    onSettled: () => qc.invalidateQueries({ queryKey: key, exact: true }),
   });
   const state: RunnerPageState = {
     runner,
     checkAgain: () => {
       if (!runner.checking) check.mutate();
     },
+    checkFailed: check.isError ? checkFailureText(check.error) : undefined,
   };
   return <RunnerPageContext value={state}>{children}</RunnerPageContext>;
 }
@@ -68,7 +78,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 /** Status: the status line, its reason when it isn't ready, "Last checked 14:32" and Check again (design B4). */
 function StatusSection() {
-  const { runner, checkAgain } = useRunnerPage();
+  const { runner, checkAgain, checkFailed } = useRunnerPage();
   return (
     <Section title={COPY.status}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -94,6 +104,7 @@ function StatusSection() {
           {runner.reason}
         </p>
       )}
+      <InlineOutcome tone={checkFailed ? "error" : undefined}>{checkFailed}</InlineOutcome>
     </Section>
   );
 }
@@ -197,7 +208,9 @@ function ServerAddressSection() {
 function AgentsSection() {
   const { runner } = useRunnerPage();
   const [more, setMore] = useState<RunnerAgent[]>([]);
-  const shown = [...runner.agents.items, ...more];
+  // The first page is read again (the check's poll, a refocus) while later pages stay: an agent that moved between
+  // pages is listed once.
+  const shown = [...new Map([...runner.agents.items, ...more].map((a) => [a.ref, a])).values()];
   const rest = runner.agents.total - shown.length;
   const next = useMutation({
     mutationFn: () => fetchRunnerAgents(runner.name, shown.length),

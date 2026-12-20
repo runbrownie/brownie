@@ -48,3 +48,33 @@ test("the default field's note says existing agents stay", () => {
     screen.getByText("Used for new agents. Existing agents stay where they are."),
   ).toBeInTheDocument();
 });
+
+test("a second pick while the default saves is held, so replies can't land out of order", async () => {
+  let answer: ((r: Response) => void) | undefined;
+  const api = mockApi({
+    "PATCH /api/settings/team": () => new Promise<Response>((r) => (answer = r)),
+    "GET /api/runners": () => json({ runners, defaultRunner: hostRunner.name }),
+  });
+  renderField();
+  const trigger = screen.getByRole("combobox", { name: "Default runner" });
+  await userEvent.click(trigger);
+  await userEvent.click(await screen.findByRole("option", { name: /This machine \(Host\)/ }));
+  await waitFor(() => expect(trigger).toHaveAttribute("aria-disabled", "true"));
+  await userEvent.click(trigger);
+  const docker = screen.queryByRole("option", { name: /This machine \(Docker\)/ });
+  if (docker) await userEvent.click(docker);
+  expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+  answer?.(
+    json({
+      name: "",
+      warmWindowMinutes: 70,
+      loopGuardMessages: 10,
+      loopGuardWindowMinutes: 10,
+      defaultRunner: hostRunner.name,
+      updatedAt: null,
+      updatedBy: null,
+    }),
+  );
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+  expect(trigger).not.toHaveAttribute("aria-disabled");
+});

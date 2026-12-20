@@ -61,7 +61,10 @@ export function RunnerSelect({
   /** The chosen runner's name; undefined is the team default (with `teamDefault`). */
   value: string | undefined;
   onChange(name: string): void;
-  /** The agent this runner is for, named in the unreachable note. */
+  /**
+   * The agent this runner is for, named in the unreachable note: "" for a new agent with no handle yet, undefined
+   * for a profile (no agent).
+   */
   handle?: string | undefined;
   teamDefault?: TeamDefaultOption | undefined;
   id?: string | undefined;
