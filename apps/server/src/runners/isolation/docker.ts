@@ -2,6 +2,7 @@ import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { AgentStartError } from "../../agents/errors.ts";
 import { DockerRunnerBrowser } from "../../browser/runner-browser.ts";
+import { LABEL_BROWSER_OF } from "../../browser/spec.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { DriveTokens } from "../../drive/tokens.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
@@ -171,16 +172,42 @@ export class DockerIsolation implements RunnerIsolation {
     this.browser = new DockerRunnerBrowser({
       connection: d.connection,
       publish: (d.platform ?? process.platform) === "darwin",
-      network: (owner) => this.browserNetwork(owner),
+      hold: (owner, signal, start) => this.holdForBrowser(owner, signal, start),
+      release: (owner) => this.d.hosts.containerOp(owner.ownerId, () => this.releaseNetwork(owner)),
     });
   }
 
   /**
-   * The network an owner's browser joins: the workload's own (spec §9.4, §11), which the agent's start makes. A browser
-   * started while the agent is stopped finds no network, and its start fails.
+   * The owner's browser starts on the workload's own network (spec §9.4, §11). In the owner's container chain, as the
+   * agent's start makes it: the network on its /28 (made first when the agent is stopped, the same name, so the
+   * browser's spec doesn't change), then `start`, which runs the browser container. No stop or reconcile can free the
+   * network between the two. The relay isn't joined: the browser needs only egress, and the agent's own start joins it.
+   * A `start` that fails gives the network back when nothing else runs on it.
    */
-  private async browserNetwork(owner: WorkloadRef): Promise<string> {
-    return (await this.d.containers.names(owner.ownerRef)).network;
+  private async holdForBrowser<T>(
+    owner: WorkloadRef,
+    signal: AbortSignal,
+    start: (network: string) => Promise<T>,
+  ): Promise<T> {
+    const docker = this.docker();
+    const names = await this.d.containers.names(owner.ownerRef);
+    const { serverId, sid6 } = await this.d.containers.identity();
+    return this.d.hosts.containerOp(owner.ownerId, async () => {
+      signal.throwIfAborted();
+      await ensureWorkloadNetwork(docker, this.d.subnets, {
+        ownerId: owner.ownerId,
+        sid6,
+        ref: owner.ownerRef,
+        name: names.network,
+        labels: { [LABEL_SERVER]: serverId, [LABEL_WORKLOAD_OF]: owner.ownerId },
+      });
+      try {
+        return await start(names.network);
+      } catch (err) {
+        await this.releaseNetwork(owner);
+        throw err;
+      }
+    });
   }
 
   /** Docker inside follows the Connection's Sysbox reading (peeked: never a daemon call). */
@@ -500,24 +527,45 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * A stopped workload gives its network and /28 back (spec §9.4), so a full pool has room again: its container leaves
-   * the network (the next `ensure` makes the network again, same name, and connects it before the start), then the
-   * network goes as at a removal. A failure is logged, never thrown: the container is stopped all the same, the owner
-   * keeps its /28 until the next stop or reconcile frees it, and its next start uses it.
+   * The workload's network and /28 go back to the pool (spec §9.4, §11) once neither the agent's container nor any
+   * browser of the workload runs, read from Docker when it runs: the agent's container by its name and label, the
+   * browsers by theirs (`browser-of`, mounting the workload's home: the owner's and its sessions'). Then the agent's
+   * container and each stopped browser leave the network (their next start connects them to the network made again,
+   * same name), and the network goes as at a removal. The one place a network is freed short of a removal: the agent's
+   * stop, the browser's sleep, remove or exit, and the reconcile all come here. Runs in the owner's container chain (the
+   * caller's), so a start of the agent or of a browser never interleaves with it. A failure is logged, never thrown:
+   * the owner keeps its /28 until the next stop or reconcile frees it, and its next start uses it.
    */
-  private async freeNetwork(owner: WorkloadRef): Promise<void> {
+  private async releaseNetwork(owner: WorkloadRef): Promise<void> {
     try {
+      const docker = this.docker();
       const names = await this.d.containers.names(owner.ownerRef);
-      await withTimeout(
+      if (await this.d.containers.isRunning(owner.ownerId, owner.ownerRef)) return;
+      const browsers = (
+        await withTimeout(
+          docker.listByVolume(names.home),
+          REMOVE_BOUND_MS,
+          `Listing the browsers of ${owner.ownerRef} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+        )
+      ).filter((c) => LABEL_BROWSER_OF in c.labels);
+      if (browsers.some((c) => c.running)) return;
+      const leave = async (what: string, p: Promise<void>) =>
+        withTimeout(
+          p,
+          REMOVE_BOUND_MS,
+          `The ${what} didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
+        );
+      await leave(
+        "container",
         this.d.containers.leaveNetwork(
           owner.ownerId,
           owner.ownerRef,
           names.network,
           owner.listedId,
         ),
-        REMOVE_BOUND_MS,
-        `The container didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
       );
+      for (const c of browsers)
+        await leave("browser", docker.networkDisconnect(c.id, names.network));
       await this.removeNetwork(owner, names);
     } catch (err) {
       this.d.log?.warn({ err, ref: owner.ownerRef }, "freeing a stopped workload's network failed");
@@ -525,16 +573,15 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * Reconcile's part for a workload it lists as not running (spec §9.4): one stopped by something else than Brownie
-   * (out of memory, a daemon restart, a reboot) gives its network and /28 back. In the owner's chain, and only when no
-   * process of the workspace is live and its container still isn't running when it runs: a start in between keeps both.
+   * Reconcile's part for a workload it lists as not running (spec §9.4, §11): one stopped by something else than
+   * Brownie (out of memory, a daemon restart, a reboot) gives its network and /28 back unless a browser of it runs. In
+   * the owner's chain, and only when no process of the workspace is live when it runs: a start in between keeps both.
    */
   async freeStopped(owner: WorkloadRef): Promise<void> {
-    const { hosts, containers } = this.d;
+    const { hosts } = this.d;
     await hosts.containerOp(owner.ownerId, async () => {
       if (hosts.live(owner.ownerId).size > 0) return;
-      if (await containers.isRunning(owner.ownerId, owner.ownerRef)) return;
-      await this.freeNetwork(owner);
+      await this.releaseNetwork(owner);
     });
   }
 
@@ -560,8 +607,8 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * Spec §9.2 step 1, §9.6, §11.3: with `agentId`, that process leaves its workspace's count, and the last one out stops
    * the owner's container (bounded `stop({t: 5})`), which kills everything in it, background shells included, then its
-   * sidecar (30 s grace), then frees its network and /28 (spec §9.4; the next `ensure` allocates them again under the
-   * same network name). Volumes are kept. A hibernate, an archive, a move and a reconcile's stop all stop here. While another process of the workspace runs, nothing is stopped
+   * sidecar (30 s grace), then frees its network and /28 unless its browser runs (spec §9.4, §11; the next `ensure`
+   * allocates them again under the same network name). Volumes are kept. A hibernate, an archive, a move and a reconcile's stop all stop here. While another process of the workspace runs, nothing is stopped
    * (undefined); the stop runs in the owner's chain and is skipped if a sibling acquired between the release and the
    * stop (Q72). Without `agentId` (a reconcile's stop, no process leaving) the workload is stopped in the owner's chain
    * only if no process of the workspace is live when it runs. A listed one (`listedId`) is stopped by its id. A Docker
@@ -580,8 +627,9 @@ export class DockerIsolation implements RunnerIsolation {
       } else stopped = await containers.stopIfRunning(owner.ownerId, owner.ownerRef);
       // A leftover sidecar that ran with no agent container counts as the workload stopped.
       const sidecarStopped = await this.stopSidecar(owner);
-      // Nothing of the workload runs now: its network and /28 go back to the pool (spec §9.4).
-      await this.freeNetwork(owner);
+      // The agent's container is stopped: its network and /28 go back to the pool unless its browser still runs
+      // (a takeover, an open handoff request), whose own stop frees them then (spec §9.4, §11).
+      await this.releaseNetwork(owner);
       return stopped || sidecarStopped;
     };
     let stopped: boolean | undefined;

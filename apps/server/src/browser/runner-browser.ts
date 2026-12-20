@@ -15,18 +15,24 @@ export const hostBrowsersNetwork = (i: { prefix: string; sid6: string }) =>
   `${i.prefix}-${i.sid6}-host-browsers`;
 
 /**
- * A runner's browser on its own Docker (runners spec §11). The container joins `network`'s answer. The server reaches
- * the forwarder through the runner's Connection: at the container's address on that network and 9410, or, when the
- * port is published (`publish`: macOS, whose containers' addresses the host can't reach, and this machine's Host), at
- * 127.0.0.1 and the published port.
+ * A runner's browser on its own Docker (runners spec §11). The container's start runs inside `hold`, with the network
+ * it joins made and held. The server reaches the forwarder through the runner's Connection: at the container's address
+ * on that network and 9410, or, when the port is published (`publish`: macOS, whose containers' addresses the host
+ * can't reach, and this machine's Host), at 127.0.0.1 and the published port.
  */
 export class DockerRunnerBrowser implements RunnerBrowser {
   constructor(
     private readonly d: {
       connection: Pick<RunnerConnection, "docker" | "connectTcp">;
       publish: boolean;
-      /** The network the owner's browser joins, ready to be joined. */
-      network(owner: WorkloadRef, signal: AbortSignal): Promise<string>;
+      /** Runs `start` with the network the owner's browser joins made, and held until `start` has settled. */
+      hold<T>(
+        owner: WorkloadRef,
+        signal: AbortSignal,
+        start: (network: string) => Promise<T>,
+      ): Promise<T>;
+      /** The owner's browser stopped: its network goes if nothing else runs on it. Never throws. */
+      release(owner: WorkloadRef): Promise<void>;
     },
   ) {}
 
@@ -36,8 +42,16 @@ export class DockerRunnerBrowser implements RunnerBrowser {
     return docker;
   }
 
-  async ensure(owner: WorkloadRef, signal: AbortSignal): Promise<BrowserPlacement> {
-    return { network: await this.d.network(owner, signal), publish: this.d.publish };
+  ensure<T>(
+    owner: WorkloadRef,
+    signal: AbortSignal,
+    start: (placement: BrowserPlacement) => Promise<T>,
+  ): Promise<T> {
+    return this.d.hold(owner, signal, (network) => start({ network, publish: this.d.publish }));
+  }
+
+  stopped(owner: WorkloadRef): Promise<void> {
+    return this.d.release(owner);
   }
 
   async forwarder(containerId: string): Promise<ForwarderAddress | undefined> {
@@ -69,11 +83,13 @@ export function hostRunnerBrowser(d: {
   const browser: DockerRunnerBrowser = new DockerRunnerBrowser({
     connection: d.connection,
     publish: true,
-    network: async () => {
+    // The shared network stays: it holds no /28 of an agent.
+    hold: async (_owner, _signal, start) => {
       const name = await d.network();
       await browser.docker().ensureNetwork(name, { iccOff: true });
-      return name;
+      return start(name);
     },
+    release: async () => {},
   });
   return browser;
 }

@@ -86,10 +86,21 @@ export interface RunnerBrowser {
   /** This runner's Docker Engine, where the browser's container and volumes are made. Throws when it has none. */
   docker(): DockerClient;
   /**
-   * Where the owner's browser container runs, ready to be joined: a Docker agent's own network (the agent's container
-   * made it), or this machine's Host browsers' network.
+   * Runs `start` (the browser container's create, join and start) with the network it runs on made and held: a Docker
+   * agent's own network, made with its /28 first when the agent is stopped, in the owner's container chain, so no stop
+   * frees it before the browser runs (spec §11); or this machine's Host browsers' network.
    */
-  ensure(owner: WorkloadRef, signal: AbortSignal): Promise<BrowserPlacement>;
+  ensure<T>(
+    owner: WorkloadRef,
+    signal: AbortSignal,
+    start: (placement: BrowserPlacement) => Promise<T>,
+  ): Promise<T>;
+  /**
+   * The owner's browser stopped (a sleep, a remove, an exit): a Docker agent's network and its /28 go when neither the
+   * agent's container nor any of its browsers runs (spec §11). Never throws: a failure is logged, and the next stop or
+   * reconcile frees them.
+   */
+  stopped(owner: WorkloadRef): Promise<void>;
   /** A running browser container's forwarder; undefined when it has no address (not running). */
   forwarder(containerId: string): Promise<ForwarderAddress | undefined>;
 }

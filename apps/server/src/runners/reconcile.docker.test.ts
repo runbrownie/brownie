@@ -301,3 +301,47 @@ test("a running leftover the reconcile stops gives its network and /28 back too"
   expect(docker.networks.has(names.network)).toBe(false);
   expect(await heldBy(id)).toEqual([]);
 });
+
+/** The owner's browser container on its network, mounting its home (as the browser manager makes it). */
+async function browserOnItsNetwork(id: string, running: boolean) {
+  const names = namesOf(id);
+  const c = await docker.create({
+    name: names.browser,
+    Labels: { [LABEL_BROWSER_OF]: id },
+    HostConfig: {
+      NetworkMode: names.network,
+      Mounts: [{ Type: "volume", Source: names.home, Target: "/home/agent", ReadOnly: true }],
+    },
+  });
+  if (running) await docker.start(c);
+  return c;
+}
+
+test("reconcile frees a network neither the agent nor its browser runs on", async () => {
+  const idle = await agent();
+  const browsing = await agent();
+  const a = await onItsNetwork(idle, false);
+  const aBrowser = await browserOnItsNetwork(idle, false);
+  const b = await onItsNetwork(browsing, false);
+  await browserOnItsNetwork(browsing, true);
+
+  expect(await run()).toMatchObject({ listed: true, stopped: 0, removed: 0 });
+
+  // Neither runs: the network and its /28 go, and both containers are kept off it for their next starts.
+  expect(docker.networks.has(a.network)).toBe(false);
+  expect(await heldBy(idle)).toEqual([]);
+  expect(docker.containers.get(a.container)?.networks).toEqual({});
+  expect(docker.containers.get(a.browser)?.id).toBe(aBrowser);
+  expect(docker.containers.get(a.browser)?.networks).toEqual({});
+  // A browser kept awake while its agent is stopped holds the network: nothing of it is taken away.
+  expect(docker.networks.has(b.network)).toBe(true);
+  expect(docker.calls.filter((c) => c.args.includes(b.network)).map((c) => c.op)).not.toContain(
+    "networkDisconnect",
+  );
+  expect(docker.calls.filter((c) => c.args.includes(b.network)).map((c) => c.op)).not.toContain(
+    "networkRemove",
+  );
+  expect(await heldBy(browsing)).toHaveLength(1);
+  expect(docker.containers.get(b.browser)?.networks?.[b.network]).toBeDefined();
+  await t.db.delete(schema.workloadSubnets).where(eq(schema.workloadSubnets.ownerId, browsing));
+});

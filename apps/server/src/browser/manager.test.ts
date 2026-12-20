@@ -374,7 +374,8 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
     new DockerRunnerBrowser({
       connection,
       publish,
-      network: async (owner) => `tl-test-net-${owner.ownerRef}`,
+      hold: async (owner, _signal, start) => start(`tl-test-net-${owner.ownerRef}`),
+      release: async () => {},
     });
   const onRunner = (runner: RunnerBrowser) =>
     manager({

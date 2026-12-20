@@ -9,7 +9,7 @@ import {
   LABEL_SPEC_HASH,
   LABEL_WORKLOAD_OF,
 } from "../runners/isolation/docker/container-spec.ts";
-import type { ForwarderAddress, RunnerBrowser } from "../runners/types.ts";
+import type { ForwarderAddress, RunnerBrowser, WorkloadRef } from "../runners/types.ts";
 import type { ContainerInfo, DockerClient } from "../runtime/docker/client.ts";
 import { ensurePrivateDir, runtimeDir } from "../runtime-dir.ts";
 import type { SessionClock } from "../viewports/sessions.ts";
@@ -143,6 +143,8 @@ type Entry = {
   cut: boolean;
   /** The agent's runner's browser, as last read: a close or remove still reaches it when the agent can't be read. */
   runner?: RunnerBrowser;
+  /** The workload the browser runs beside (its network's), as last read: its stop frees that network. */
+  owner?: WorkloadRef;
   /** Starts, sleeps and removes run one at a time per agent, in call order. */
   chain: Promise<unknown>;
   /** Bumped by every start and attach, and by every sleep and remove as it begins and ends: a drop's late check never overwrites what they decided. */
@@ -310,9 +312,11 @@ export class BrowserManager {
       // Closing from here on: an ensureAwake now waits for a fresh start instead of getting the dying endpoint.
       e.endpoint = undefined;
       const runner = await this.runnerOf(agentId, e);
-      if (runner)
+      if (runner) {
         for (const c of await this.containersOf(runner, agentId))
           if (c.running) await this.gracefulClose(runner, agentId, e, c.id);
+        await this.stopped(runner, agentId, e);
+      }
       this.dropController(e);
       // Again at the end: a drop that landed during the close never decides over it.
       e.epoch++;
@@ -369,6 +373,7 @@ export class BrowserManager {
             await this.docker("remove", docker.remove(c.id, { force: true }));
           }
         }
+        await this.stopped(runner, agentId, e);
       }
       this.dropController(e);
       e.containerId = undefined;
@@ -532,7 +537,9 @@ export class BrowserManager {
   private async runnerOf(agentId: string, e: Entry): Promise<RunnerBrowser | undefined> {
     let runner: RunnerBrowser | undefined;
     try {
-      runner = (await this.d.agentOf(agentId))?.runner;
+      const agent = await this.d.agentOf(agentId);
+      runner = agent?.runner;
+      if (agent) e.owner = { ownerId: agent.storage.ownerId, ownerRef: agent.storage.ownerRef };
     } catch (err) {
       this.d.log.warn(
         { agent: agentId, code: browserErrorCode(err) },
@@ -541,6 +548,22 @@ export class BrowserManager {
     }
     if (runner) e.runner = runner;
     return runner ?? e.runner;
+  }
+
+  /**
+   * The agent's browser no longer runs (a sleep, a remove, an exit): its runner frees the network it held when nothing
+   * else runs on it (runners spec §11). Never fails the caller.
+   */
+  private async stopped(runner: RunnerBrowser, agentId: string, e: Entry): Promise<void> {
+    if (!e.owner) return;
+    await runner
+      .stopped(e.owner)
+      .catch((err: unknown) =>
+        this.d.log.warn(
+          { agent: agentId, code: browserErrorCode(err) },
+          "freeing the browser's network failed",
+        ),
+      );
   }
 
   /** Only containers labelled as this agent's, on its runner's Docker: a foreign one is never closed or removed. */
@@ -627,12 +650,8 @@ export class BrowserManager {
 
     step();
     const { storage } = agent;
-    // The network the browser joins, ready (a Docker agent's own, spec §11).
-    const placement = await this.docker(
-      "network",
-      runner.ensure({ ownerId: storage.ownerId, ownerRef: storage.ownerRef }, signal),
-    );
-    step();
+    const owner = { ownerId: storage.ownerId, ownerRef: storage.ownerRef };
+    e.owner = owner;
 
     // The run state's root is checked before anything is written there (a link or another user's folder fails).
     if (this.d.runRoot) await ensurePrivateDir(this.d.runRoot);
@@ -654,55 +673,64 @@ export class BrowserManager {
     }
 
     const proxy = agent.browser.proxy;
-    const { options, specHash } = browserCreateOptions({
-      agentId,
-      network: placement.network,
-      publish: placement.publish,
-      imageId,
-      storage,
-      runDir,
-      // The volumes belong to the agent's own uid; a folder on this machine's drive to the server's.
-      uid: storage.files.kind === "volumes" ? AGENT_UID : this.d.uid,
-      gid: storage.files.kind === "volumes" ? AGENT_GID : this.d.gid,
-      tz: config.teamTimezone,
-      lang: LANG,
-      ...(proxy ? { proxy: { type: proxy.scheme } } : {}),
-    });
-
     // Named for its profile volume, `brownie-<sid6>-browser-<ref>` (runners spec §11).
     const name = storage.profile;
     step();
-    let found = await this.docker("find", docker.findContainer(name));
-    if (found && found.labels[LABEL_BROWSER_OF] !== agentId)
+    const existing = await this.docker("find", docker.findContainer(name));
+    if (existing && existing.labels[LABEL_BROWSER_OF] !== agentId)
       throw new BrowserStartError("foreign_container", "the container isn't this agent's browser");
-    if (found && !found.running && found.labels[LABEL_SPEC_HASH] !== specHash) {
-      // A changed spec applies on the next start, never to a running browser (spec §4.6).
-      await this.docker("remove", docker.remove(found.id));
-      found = undefined;
-    }
+    // A watcher never starts the browser (P11): only a running one is attached, and no network is made for it.
+    if (o.attachOnly && !existing?.running) throw new NotRunning();
 
-    // A watcher never starts the browser (P11): only a running one is attached.
-    if (o.attachOnly && !found?.running) throw new NotRunning();
-
-    let token: string | undefined;
-    let id: string;
-    if (found?.running) {
-      // Already up (kept across a restart): its forwarder holds the token it started with.
-      id = found.id;
-      token = await readForwarderToken(runDir);
-      if (!token) throw new BrowserStartError("start_failed", "no token for a running browser");
-    } else {
+    // The container starts with its network made and held (a Docker agent's own, made first when the agent is
+    // stopped, runners spec §11): no stop frees it between the two.
+    const { id, token } = await runner.ensure(owner, signal, async (placement) => {
+      step();
+      const { options, specHash } = browserCreateOptions({
+        agentId,
+        network: placement.network,
+        publish: placement.publish,
+        imageId,
+        storage,
+        runDir,
+        // The volumes belong to the agent's own uid; a folder on this machine's drive to the server's.
+        uid: storage.files.kind === "volumes" ? AGENT_UID : this.d.uid,
+        gid: storage.files.kind === "volumes" ? AGENT_GID : this.d.gid,
+        tz: config.teamTimezone,
+        lang: LANG,
+        ...(proxy ? { proxy: { type: proxy.scheme } } : {}),
+      });
+      let found = existing;
+      if (found && !found.running && found.labels[LABEL_SPEC_HASH] !== specHash) {
+        // A changed spec applies on the next start, never to a running browser (spec §4.6).
+        await this.docker("remove", docker.remove(found.id));
+        found = undefined;
+      }
+      if (found?.running) {
+        // Already up (kept across a restart): its forwarder holds the token it started with.
+        const token = await readForwarderToken(runDir);
+        if (!token) throw new BrowserStartError("start_failed", "no token for a running browser");
+        return { id: found.id, token };
+      }
       await this.writeProxy(agentId, runDir, proxy);
       // A fresh proxy.conf: whatever change a hold put off is applied.
       e.configSleepOwed = undefined;
       step();
-      token = await writeForwarderToken(runDir);
+      const token = await writeForwarderToken(runDir);
       // A remove or shutdown that came during the lookup must not leave a container behind.
       step();
-      id = found ? found.id : await this.docker("create", docker.create(options));
+      let id: string;
+      if (found) {
+        id = found.id;
+        // A stop that freed the network took the container off it (runners spec §11): it joins the one made again,
+        // under the same name, so its spec is unchanged.
+        if (!(placement.network in (await this.docker("inspect", docker.containerNetworks(id)))))
+          await this.docker("network", docker.networkConnect(id, placement.network));
+      } else id = await this.docker("create", docker.create(options));
       step();
       await this.docker("start", docker.start(id));
-    }
+      return { id, token };
+    });
     e.containerId = id;
 
     const forwarder = await this.docker("inspect", runner.forwarder(id));
@@ -795,6 +823,7 @@ export class BrowserManager {
       if (r === "exited") {
         this.set(agentId, e, "sleeping");
         this.d.log.info({ agent: agentId }, "browser_exited");
+        if (e.runner) await this.stopped(e.runner, agentId, e);
       } else {
         this.set(agentId, e, "unreachable");
         this.d.log.warn(
