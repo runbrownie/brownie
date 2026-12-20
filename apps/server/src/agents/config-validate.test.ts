@@ -10,6 +10,8 @@ import {
 } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
 import { FIELD_MSG } from "../field-messages.ts";
+import { RunnerRegistry } from "../runners/registry.ts";
+import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { harnessChangeIssue, validateConfigWrite } from "./config-validate.ts";
 
@@ -18,6 +20,14 @@ const runners = {
   off: thisMachineTestRunners({ allowHostRunners: () => false }),
 };
 const runnersWith = (hostOn: boolean) => (hostOn ? runners.on : runners.off);
+/** This machine's two runners and an SSH Host runner, `gpu-box`: two runners that aren't sandboxed. */
+const withSshHost = RunnerRegistry.fixed(
+  [
+    createFakeRunner({ isolation: "docker", name: "this-machine-docker" }),
+    createFakeRunner({ isolation: "host", name: "this-machine-host" }),
+    createFakeRunner({ isolation: "host", name: "gpu-box" }),
+  ].map((runner) => ({ runner })),
+);
 
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 const agent: Actor = { kind: "agent", id: "a1", ref: "a1a1a1a1", handle: "hr" };
@@ -51,6 +61,8 @@ const check = (
     localKits?: string[];
     /** Whether This machine (Host) is on (the server's gate); default on. */
     hostOn?: boolean;
+    /** The live runners; This machine's two (Host as `hostOn` says) by default. */
+    runners?: RunnerRegistry;
     acknowledgedRisk?: string;
     persistent?: boolean;
     persona?: string;
@@ -70,7 +82,7 @@ const check = (
     handle: o.handle ?? "dev",
     refs: refs(),
     localKits: new Set(o.localKits ?? []),
-    runners: runnersWith(o.hostOn ?? true),
+    runners: o.runners ?? runnersWith(o.hostOn ?? true),
     ...(o.acknowledgedRisk !== undefined ? { acknowledgedRisk: o.acknowledgedRisk } : {}),
   });
 const messages = (...a: Parameters<typeof check>) => check(...a).map((i) => i.message);
@@ -785,12 +797,26 @@ describe("local Codex (spec §13.1)", () => {
       }),
     ).toEqual([]);
   });
-  test("later edits that keep local don't ask again; docker never asks", () => {
-    expect(
-      messages(codex({ runner: "this-machine-host", model: "x" }), {
+  test("a write that keeps an unsandboxed runner needs no new acknowledgement", () => {
+    for (const runner of ["this-machine-host", "gpu-box"])
+      expect(
+        messages(codex({ runner, model: "x" }), {
+          before: codex({ runner }),
+          runners: withSshHost,
+        }),
+      ).toEqual([]);
+  });
+  test("a move from This machine (Host) to an SSH Host runner needs the acknowledgement", () => {
+    const move = (acknowledgedRisk?: string) =>
+      messages(codex({ runner: "gpu-box" }), {
         before: codex({ runner: "this-machine-host" }),
-      }),
-    ).toEqual([]);
+        runners: withSshHost,
+        ...(acknowledgedRisk ? { acknowledgedRisk } : {}),
+      });
+    expect(move()).toEqual([ACK]);
+    expect(move("codex-local")).toEqual([]);
+  });
+  test("docker never asks", () => {
     expect(
       messages(codex({ runner: "this-machine-docker" }), {
         before: codex({ runner: "this-machine-host" }),

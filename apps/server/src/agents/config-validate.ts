@@ -123,8 +123,9 @@ export function harnessChangeIssue(
 /**
  * Spec §13.1: a human's write that creates a harness's agent or profile on a runner that isn't sandboxed, or switches
  * one to it, must carry the harness's `localRisk` (read from the registry, never a harness name). Null when it does,
- * when it was already outside a sandbox under this harness, or when the harness has no such risk. `beforeSandboxed` and
- * `afterSandboxed` are the runners' `sandboxed` capability (undefined: no runner named).
+ * when it was already outside a sandbox on this very runner under this harness, or when the harness has no such risk.
+ * A move from one runner that isn't sandboxed to another (This machine (Host) to an SSH Host runner) asks again.
+ * `beforeSandboxed` and `afterSandboxed` are the runners' `sandboxed` capability (undefined: no runner named).
  */
 export function localRiskIssue(i: {
   file: "agent.yaml" | "profile.yaml";
@@ -133,12 +134,22 @@ export function localRiskIssue(i: {
   beforeHarness: HarnessId | undefined;
   beforeSandboxed: boolean | undefined;
   afterSandboxed: boolean | undefined;
+  /** The runner names the stored and the written file name (undefined: none). */
+  beforeRunner: string | undefined;
+  afterRunner: string | undefined;
   acknowledgedRisk: string | undefined;
 }): ProfileIssue | null {
   const risk = i.harness ? HARNESSES[i.harness].localRisk : undefined;
   if (!i.harness || !risk || i.afterSandboxed !== false) return null;
-  // Already outside a sandbox under this very harness: nothing new. A stored file naming no (or another) harness doesn't count.
-  if (i.beforeSandboxed === false && i.beforeHarness === i.harness) return null;
+  // Already outside a sandbox on this very runner under this very harness: nothing new. A stored file naming no (or
+  // another) harness doesn't count, nor does another runner that isn't sandboxed.
+  if (
+    i.beforeSandboxed === false &&
+    i.beforeHarness === i.harness &&
+    i.beforeRunner !== undefined &&
+    i.beforeRunner === i.afterRunner
+  )
+    return null;
   if (i.acknowledgedRisk === risk) return null;
   return {
     severity: "error",
@@ -338,6 +349,8 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
       beforeHarness: harnessIdOf(i.before),
       beforeSandboxed,
       afterSandboxed,
+      beforeRunner,
+      afterRunner,
       acknowledgedRisk: i.acknowledgedRisk,
     });
     if (risk) out.push(risk);
