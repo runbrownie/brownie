@@ -114,7 +114,15 @@ export interface RunnerBrowser {
   stopped(owner: WorkloadRef): Promise<void>;
   /** A running browser container's forwarder; undefined when it has no address (not running). */
   forwarder(containerId: string): Promise<ForwarderAddress | undefined>;
+  /**
+   * Whether the browser can run here (spec §11, `browserSupport`): this runner's Docker is asked (a rootless one
+   * can't), and this machine's Host also refuses a server running as root. Throws when the Docker doesn't answer.
+   */
+  support(): Promise<BrowserSupport>;
 }
+
+/** Where the built-in browser can't run: a rootless Docker, or (this machine's Host) a server running as root. */
+export type BrowserSupport = { ok: true } | { ok: false; reason: "rootless" | "root" };
 
 /** How the server reaches a runner's machine. One per runner, kept open while the server runs. */
 export interface RunnerConnection {
@@ -147,6 +155,11 @@ export type { IsolationCapabilities };
 export interface RunnerIsolation {
   readonly kind: "host" | "docker";
   readonly capabilities: IsolationCapabilities;
+  /**
+   * Whether this runner's agents can have the built-in browser (spec §11): absent where the Isolation has none
+   * (`capabilities.browser` false).
+   */
+  browserSupport?(): Promise<BrowserSupport>;
   /**
    * Where an owner's workload works and sees the drive, known before `ensure` (the start writes the instructions and
    * config with these paths first): the same values `ensure` returns as `cwd` and `driveRoot`. `bwn` is the absolute

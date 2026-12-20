@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
@@ -20,13 +20,19 @@ import {
   UPSTREAM_MAX_PAYLOAD,
 } from "./relay.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
-import { folderStorage, profileOf, thisMachineBrowser } from "./testing/storage.ts";
+import { fakeForwarderExec } from "./testing/fake-forwarder.ts";
+import { testForwarderCert } from "./testing/forwarder-cert.ts";
+import {
+  folderStorage,
+  profileOf,
+  TEST_BROWSER_OWNER,
+  thisMachineBrowser,
+} from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 
-let home: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let cdp: FakeCdpBrowser;
@@ -38,17 +44,17 @@ let log: FastifyBaseLogger;
 const closers: (() => Promise<void>)[] = [];
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-work-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
-  cdp = await createFakeCdpBrowser();
-  docker.portFor = (c) => {
-    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
-    if (!run) throw new Error("no run dir mount");
-    cdp.token = readFileSync(path.join(run, "token"), "utf8");
-    return cdp.port;
-  };
+  cdp = await createFakeCdpBrowser({ tls: testForwarderCert() });
+  fakeForwarderExec(docker, {
+    cert: testForwarderCert(),
+    onToken: (_c, token) => {
+      cdp.token = token;
+    },
+  });
+  docker.portFor = () => cdp.port;
   cdp.onBrowserClose(() => {
     const c = docker.containers.get(profileOf("ref"));
     if (c?.running) docker.exit(c.id);
@@ -73,13 +79,11 @@ afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(closers.splice(0).map((c) => c()));
   await cdp.close();
-  await rm(home, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
-    runRoot: home,
     config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
@@ -576,8 +580,20 @@ test("a real 4 s bound: the agent's start is cut off at 4 s and answers 504", as
 }, 10_000);
 
 test("a failed start, an unsupported setup and a proxy secret with a bad value answer 502", async () => {
-  // Unsupported, for real: Brownie running as root.
-  const root = await setup(manager({ uid: 0 }));
+  // Unsupported, for real: Brownie running as root, its Host browser asked.
+  const root = await setup(
+    manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir),
+              browser: { enabled: true },
+              runner: thisMachineBrowser(docker, TEST_BROWSER_OWNER, 0),
+            }
+          : undefined,
+    }),
+  );
   const { token } = tokens.mint(AGENT);
   expect((await open(root.port, { token })).status).toBe(502);
 

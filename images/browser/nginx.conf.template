@@ -1,4 +1,5 @@
-# The CDP forwarder (spec §6.3). launch.sh replaces __TOKEN__ and writes /tmp/nginx.conf.
+# The CDP forwarder (spec §6.3). launch.sh replaces __TOKEN__ and writes /run/browser/nginx.conf (a tmpfs).
+# It serves TLS only, with the certificate made at this start; the server pins it (runners spec §11).
 # nginx backgrounds itself (no "daemon off"); everything writable lives under /tmp.
 pid /tmp/nginx.pid;
 error_log /tmp/nginx-error.log warn;
@@ -22,7 +23,10 @@ http {
     }
 
     server {
-        listen 0.0.0.0:9410;
+        listen 0.0.0.0:9410 ssl;
+        ssl_certificate /run/browser/cert.pem;
+        ssl_certificate_key /run/browser/key.pem;
+        ssl_protocols TLSv1.3;
 
         if ($http_authorization != "Bearer __TOKEN__") {
             return 401;

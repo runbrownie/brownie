@@ -1,6 +1,7 @@
 import type {
   BrowserOwner,
   BrowserPlacement,
+  BrowserSupport,
   ForwarderAddress,
   RunnerBrowser,
   RunnerConnection,
@@ -8,6 +9,7 @@ import type {
 } from "../runners/types.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { BROWSER_PORT, FORWARDER_PORT } from "./spec.ts";
+import { browserSupport } from "./support.ts";
 
 export const NO_BROWSER_DOCKER = "This runner's Docker Engine isn't reachable for the browser.";
 
@@ -36,6 +38,11 @@ export class DockerRunnerBrowser implements RunnerBrowser {
       ): Promise<T>;
       /** The owner's browser stopped: its network goes if nothing else runs on it. Never throws. */
       release(owner: WorkloadRef): Promise<void>;
+      /**
+       * The server's uid when the browser runs as the server's user (this machine's Host): root is refused then. A
+       * Docker runner's browser runs as the agent's ids, so only its Docker is asked.
+       */
+      serverUid?: number;
     },
   ) {}
 
@@ -47,6 +54,15 @@ export class DockerRunnerBrowser implements RunnerBrowser {
 
   identity(): Promise<BrowserOwner> {
     return this.d.identity();
+  }
+
+  support(): Promise<BrowserSupport> {
+    const uid = this.d.serverUid;
+    // The Docker is read only when asked: root is refused before it (a runner with none throws then).
+    return browserSupport({
+      docker: { info: () => this.docker().info() },
+      ...(uid !== undefined ? { uid } : {}),
+    });
   }
 
   ensure<T>(
@@ -88,11 +104,14 @@ export function hostRunnerBrowser(d: {
   network: () => Promise<string>;
   /** The server and this machine's Host runner. */
   identity: () => Promise<BrowserOwner>;
+  /** The server's uid: its browser runs as the server's user, so a server running as root has none. */
+  serverUid: number;
 }): DockerRunnerBrowser {
   const browser: DockerRunnerBrowser = new DockerRunnerBrowser({
     connection: d.connection,
     publish: true,
     identity: d.identity,
+    serverUid: d.serverUid,
     // The shared network stays: it holds no /28 of an agent.
     hold: async (_owner, _signal, start) => {
       const name = await d.network();

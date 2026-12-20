@@ -63,6 +63,8 @@ const requestRestart = vi.fn(async () => {});
 const secretValues = new Map<string, string>();
 /** Whether this server can run the browser (browser spec §4.5), as ConfigService asks it. */
 let support: { ok: true } | { ok: false; reason: "rootless" | "root" } = { ok: true };
+/** The runners the browser's support was asked of. */
+let supportAsked: (string | undefined)[] = [];
 let sysbox: "present" | "absent" | "unknown" = "present";
 let sysboxReads = 0;
 
@@ -183,7 +185,10 @@ beforeAll(async () => {
     agents: {} as never,
     log: { error: () => {} },
     secretValue: async (key: string) => secretValues.get(key),
-    browserSupport: async () => support,
+    browserSupport: async (runner) => {
+      supportAsked.push(runner);
+      return support;
+    },
     defaultImage: "img:1",
     sysbox: async () => {
       sysboxReads += 1;
@@ -965,7 +970,11 @@ describe("the Browser setting on a setup that can't run it (browser spec §8.7)"
   test("with the setting on, the config carries a warning on browser.enabled naming why", async () => {
     await saveYaml(`${YAML}browser:\n  enabled: true\n`, human);
     support = { ok: false, reason: "rootless" };
-    expect((await cfg.getConfig(ref, SYSTEM)).issues).toEqual([
+    supportAsked = [];
+    const { issues } = await cfg.getConfig(ref, SYSTEM);
+    // The agent's runner is asked (runners spec §11).
+    expect(supportAsked).toEqual(["this-machine-docker"]);
+    expect(issues).toEqual([
       {
         severity: "warning",
         file: "agent.yaml",

@@ -160,8 +160,13 @@ export class ConfigService {
       harnesses?: Pick<HarnessRegistry, "get">;
       /** A secret's value by key, for the proxy password's value rule (browser spec §9); without it none is checked. */
       secretValue?: (key: string) => Promise<string | undefined>;
-      /** Whether this server can run the browser (browser spec §4.5); without it every setup counts as able. */
-      browserSupport?: () => Promise<{ ok: true } | { ok: false; reason: BrowserUnsupported }>;
+      /**
+       * Whether the named runner can run the browser (browser spec §4.5, runners spec §11); without it every setup
+       * counts as able.
+       */
+      browserSupport?: (
+        runner: string | undefined,
+      ) => Promise<{ ok: true } | { ok: false; reason: BrowserUnsupported }>;
       /** Whether this host's Docker lists Sysbox (spec §4): a warning on `docker.enabled` when absent, and `host` in the config. */
       sysbox: () => Promise<SysboxSupport>;
       /** The server's default image (`config.defaultImage`), the `host` fact Configure shows as the image placeholder. */
@@ -180,11 +185,13 @@ export class ConfigService {
    * Browser spec §8.7: a warning on `browser.enabled` while the setting is on and this setup can't run the browser
    * (rootless Docker, or a server running as root). Saving it on stays allowed; a failed check is no issue.
    */
-  private async browserSupportIssue(doc: ConfigDoc): Promise<ProfileIssue | null> {
+  private async browserSupportIssue(doc: ConfigDoc, runner: unknown): Promise<ProfileIssue | null> {
     const b = doc.yaml.browser;
     const on = b !== null && typeof b === "object" && (b as { enabled?: unknown }).enabled === true;
     if (!on || !this.d.browserSupport) return null;
-    const s = await this.d.browserSupport().catch(() => ({ ok: true }) as const);
+    const s = await this.d
+      .browserSupport(typeof runner === "string" ? runner : undefined)
+      .catch(() => ({ ok: true }) as const);
     if (s.ok) return null;
     return {
       severity: "warning",
@@ -342,12 +349,9 @@ export class ConfigService {
     }
     // A secret rotated to a value the proxy can't take since the save: the next browser start fails (spec §10).
     const proxyIssue = await this.proxyPasswordIssue(parsed.doc, PROXY_PASSWORD_REFUSED);
-    const supportIssue = await this.browserSupportIssue(parsed.doc);
-    const dockerIssue = this.dockerSupportIssue(
-      parsed.doc,
-      sysbox,
-      this.sandboxedOf(current?.config.runner ?? parsed.doc.yaml.runner),
-    );
+    const runner = current?.config.runner ?? parsed.doc.yaml.runner;
+    const supportIssue = await this.browserSupportIssue(parsed.doc, runner);
+    const dockerIssue = this.dockerSupportIssue(parsed.doc, sysbox, this.sandboxedOf(runner));
     const config: AgentConfigResponse = {
       files,
       issues: [

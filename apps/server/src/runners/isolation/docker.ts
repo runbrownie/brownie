@@ -20,6 +20,7 @@ import {
 } from "../checks.ts";
 import type {
   BrowserOwner,
+  BrowserSupport,
   IsolationCapabilities,
   ProbeResult,
   RunnerBrowser,
@@ -288,6 +289,15 @@ export class DockerIsolation implements RunnerIsolation {
       this.d.runnerId(),
     ]);
     return { serverId, runnerId };
+  }
+
+  /**
+   * Whether this runner's Docker can run the browser (spec §11): its daemon is asked, and a rootless one can't. The
+   * browser runs as the agent's ids here, so the server's own user doesn't matter. Throws when the Docker doesn't
+   * answer.
+   */
+  browserSupport(): Promise<BrowserSupport> {
+    return this.browser.support();
   }
 
   /** Docker inside follows the Connection's Sysbox reading (peeked: never a daemon call). */

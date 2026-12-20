@@ -288,10 +288,19 @@ export class FakeDockerClient implements DockerClient {
   serverCheckCode = 0;
   /** What it prints; undefined: what `bwn` prints (`ok <id>` on exit 0, else nothing). */
   serverCheckStdout: string | undefined;
+  /** Answers an exec before the built-in ones (an image's own script, the browser's provisioning); undefined: not it. */
+  execHook:
+    | ((
+        c: FakeContainer,
+        o: { cmd: string[]; user: string; env?: string[]; stdin?: string },
+      ) => { code: number; stdout: string } | undefined)
+    | undefined;
   async execRun(id: string, o: { cmd: string[]; user: string; env?: string[]; stdin?: string }) {
     this.rec("execRun", id, o);
     const c = this.byId(id);
     if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+    const hooked = this.execHook?.(c, o);
+    if (hooked) return hooked;
     // A command under `/usr/bin/timeout -s KILL <n>s` runs as itself here.
     const cmd = o.cmd[0] === "/usr/bin/timeout" ? o.cmd.slice(4) : o.cmd;
     const [bin, arg, arg2] = cmd;

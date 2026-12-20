@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,13 +10,14 @@ import { CdpClient, FORBIDDEN_METHODS } from "./cdp-client.ts";
 import { BrowserController, FETCH_PATTERNS } from "./controller.ts";
 import { type BrowserEndpoint, BrowserManager, type BrowserState } from "./manager.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
+import { fakeForwarderExec } from "./testing/fake-forwarder.ts";
+import { testForwarderCert } from "./testing/forwarder-cert.ts";
 import { folderStorage, thisMachineBrowser } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 
-let home: string;
 let workdir: string;
 let cdp: FakeCdpBrowser;
 let logCalls: { level: string; args: unknown[] }[];
@@ -26,7 +27,6 @@ const endpoint = (): BrowserEndpoint =>
   loopbackEndpoint(cdp.port, cdp.token, `/devtools/browser/${cdp.browserId}`);
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-work-")));
   cdp = await createFakeCdpBrowser();
   logCalls = [];
@@ -50,7 +50,6 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   await cdp.close();
-  await rm(home, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
@@ -637,14 +636,17 @@ describe("BrowserManager with the controller", () => {
   test("a dropped connection fires onDrop; BrowserManager then closes the agent's relay sockets, reports unreachable while the container runs, and reconnects only on the next ensureAwake", async () => {
     const docker = new FakeDockerClient();
     docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
-    docker.portFor = (c) => {
-      const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
-      if (!run) throw new Error("no run dir mount");
-      cdp.token = readFileSync(path.join(run, "token"), "utf8");
-      return cdp.port;
-    };
+    // The manager's forwarder serves TLS with the certificate the container's exec printed.
+    await cdp.close();
+    cdp = await createFakeCdpBrowser({ tls: testForwarderCert() });
+    fakeForwarderExec(docker, {
+      cert: testForwarderCert(),
+      onToken: (_c, token) => {
+        cdp.token = token;
+      },
+    });
+    docker.portFor = () => cdp.port;
     const m = new BrowserManager({
-      runRoot: home,
       config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
       uid: 1000,
       gid: 1000,

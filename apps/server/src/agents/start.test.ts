@@ -1146,7 +1146,7 @@ test("a spawned agent whose own secret is missing fails closed with the copy", a
 const BROWSER_YAML = `${LEAD_YAML}browser:\n  enabled: true\n`;
 const browserPrepare = (
   run: (bin: string, args: string[]) => Promise<{ code: number; stdout: string }>,
-  browserSupported?: () => Promise<{ ok: boolean }>,
+  browserSupported?: (runner: string) => Promise<{ ok: boolean }>,
 ) => {
   const prepare = createPrepareStart({
     db: t.db,
@@ -1252,13 +1252,19 @@ test.each(["rootless", "root"])(
   async (reason) => {
     await writeConfig(agent, "agent.yaml", BROWSER_YAML);
     let checks = 0;
+    const asked: string[] = [];
     const spec = await browserPrepare(
       async () => {
         checks += 1;
         return { code: 0, stdout: "agent-browser 0.45.0\n" };
       },
-      async () => ({ ok: false, reason }),
+      async (runner) => {
+        asked.push(runner);
+        return { ok: false, reason };
+      },
     )(agent);
+    // The agent's own runner is asked (runners spec §11).
+    expect(asked).toEqual(["this-machine-host"]);
     expect(spec.browserNotice).toEqual({
       type: "browser_unsupported",
       text: "The built-in browser needs Docker on this computer, not rootless or remote, and Brownie not running as root.",

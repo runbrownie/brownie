@@ -1,10 +1,4 @@
-import { rm } from "node:fs/promises";
-import path from "node:path";
 import { BROWSER_PROXY_MSG, PROXY_PASSWORD_REFUSED, proxyPasswordValueOk } from "@brownie/shared";
-import { ensureRunDir, replaceSecretFile } from "./forwarder-token.ts";
-
-/** tinyproxy's config in `browser-run/`, mounted at `/run/browser/proxy.conf` (spec §10). */
-const PROXY_FILE = "proxy.conf";
 
 /**
  * The one rule for a proxy password value (`@`, quotes, whitespace refused: tinyproxy's `upstream` parser, F10); the
@@ -56,15 +50,4 @@ export function renderProxyConf(p: {
     `upstream ${p.scheme} ${auth}${p.host}:${p.port}`,
     "",
   ].join("\n");
-}
-
-/** Writes `proxy.conf` (0600, in the 0700 run dir) through a rename, so the container never reads half a file. */
-export async function writeProxyConf(runDir: string, text: string): Promise<void> {
-  await ensureRunDir(runDir);
-  await replaceSecretFile(path.join(runDir, PROXY_FILE), text);
-}
-
-/** No proxy: no `proxy.conf` (an old password never lingers on disk). */
-export async function removeProxyConf(runDir: string): Promise<void> {
-  await rm(path.join(runDir, PROXY_FILE), { force: true });
 }

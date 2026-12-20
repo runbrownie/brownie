@@ -133,9 +133,9 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
       network: async () => BROWSERS_NET,
       identity: async () => TEST_BROWSER_OWNER,
+      serverUid: process.getuid?.() ?? 1000,
     });
     manager = new BrowserManager({
-      runRoot: home,
       config: { browserImage: IMAGE, teamTimezone: "UTC" },
       uid: process.getuid?.() ?? 1000,
       gid: process.getgid?.() ?? 1000,

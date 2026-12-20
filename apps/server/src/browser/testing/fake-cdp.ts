@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
+import tls from "node:tls";
 import { type WebSocket, WebSocketServer } from "ws";
 
 export type CdpCall = { method: string; params: Record<string, unknown>; sessionId?: string };
@@ -92,7 +93,12 @@ export const loopbackEndpoint = (port: number, token: string, wsPath: string) =>
  * enough `Target.*`, `Emulation.*`, `Network.setUserAgentOverride`, `Fetch.*`, `Browser.*`, `Page.*`, `Input.*` and
  * `Runtime.evaluate` for Brownie's controller. Every call is recorded.
  */
-export async function createFakeCdpBrowser(): Promise<FakeCdpBrowser> {
+export async function createFakeCdpBrowser(
+  o: {
+    /** Serve TLS with this key and certificate, as the browser image's forwarder does; plain HTTP without. */
+    tls?: { key: string; cert: string };
+  } = {},
+): Promise<FakeCdpBrowser> {
   const browserId = randomUUID();
   const calls: CdpCall[] = [];
   const targets = new Map<string, FakeTarget>();
@@ -312,8 +318,13 @@ export async function createFakeCdpBrowser(): Promise<FakeCdpBrowser> {
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
+  // With TLS, the port is a TLS front whose sockets the HTTP server serves.
+  const front = o.tls
+    ? tls.createServer({ key: o.tls.key, cert: o.tls.cert }, (s) => server.emit("connection", s))
+    : server;
+  front.on("tlsClientError", () => {});
+  await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+  const port = (front.address() as AddressInfo).port;
 
   return {
     port,
@@ -389,6 +400,7 @@ export async function createFakeCdpBrowser(): Promise<FakeCdpBrowser> {
       for (const s of sockets) s.terminate();
       wss.close();
       server.closeAllConnections();
+      if (front !== server) await new Promise<void>((resolve) => front.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

@@ -1,4 +1,4 @@
-import type { RunnerBrowser } from "../runners/types.ts";
+import type { BrowserOwner, RunnerBrowser } from "../runners/types.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { withTimeout } from "../with-timeout.ts";
 import { type BrowserManager, browserErrorCode } from "./manager.ts";
@@ -18,7 +18,7 @@ const LIST_BOUND_MS = 10_000;
  */
 async function listRunner(
   browser: RunnerBrowser,
-): Promise<{ containers: string[]; profiles: string[] }> {
+): Promise<{ owner: BrowserOwner; containers: string[]; profiles: string[] }> {
   const docker: DockerClient = browser.docker();
   const [owner, listed, volumes] = await withTimeout(
     Promise.all([
@@ -31,6 +31,7 @@ async function listRunner(
   );
   // A container or volume with an empty label is no agent's: never closed or removed (spec §4.1).
   return {
+    owner,
     containers: listed.flatMap((c) =>
       isBrowserOf(c.labels, owner) ? [c.labels[LABEL_BROWSER_OF] as string] : [],
     ),
@@ -55,6 +56,12 @@ async function listRunner(
  * Then every profile volume (labelled `browser-of`) whose agent is terminated is deleted: a terminate whose own delete
  * failed, or that came while the server was down.
  *
+ * A former runner's (runners spec §11): a live or archived agent whose runner of record (its workspace's `workload_runner_id`) is
+ * another runner than the one a browser or profile was listed on moved away while that runner couldn't be reached.
+ * Its container there is removed (no graceful close: its profile goes too) and then its profile volume, on that
+ * runner only, never through the agent's own entry (its browser on its current runner may be awake). Never on the
+ * agent's runner of record, and never for an agent with none recorded.
+ *
  * A runner whose Docker can't be listed (unreachable, or none) is skipped and logged, never taken for empty: nothing
  * of it is closed or removed, and it is reconciled when it turns ready again (`when: "ready"`), where only the
  * removals run (its agents may be awake by then). Runners sharing one Docker (this machine's Host and Docker) each list
@@ -69,6 +76,8 @@ export async function reconcileBrowsers(d: {
     stateOf(agentId: string): Promise<"live" | "archived" | "terminated" | "unknown">;
     browserOn(agentId: string): Promise<boolean>;
     requestOpen(agentId: string): Promise<boolean>;
+    /** The id of the runner the agent's workspace is recorded on (`workload_runner_id`); null when none is. */
+    runnerOf(agentId: string): Promise<string | null>;
   };
   log?: ReconcileLog;
   when?: "boot" | "ready";
@@ -82,12 +91,15 @@ export async function reconcileBrowsers(d: {
     m.set(id, on);
   };
   const skipped: string[] = [];
+  /** Each listed runner's id: the runner label its browsers carry. */
+  const runnerIds = new Map<RunnerBrowser, string>();
   await Promise.all(
     d.runners.map(async (runner) => {
       const browser = runner.isolation.browser;
       if (!browser) return;
       try {
         const found = await listRunner(browser);
+        runnerIds.set(browser, found.owner.runnerId);
         for (const id of found.containers) add(ids, id, browser);
         for (const id of found.profiles) add(profileIds, id, browser);
       } catch (err) {
@@ -100,11 +112,23 @@ export async function reconcileBrowsers(d: {
     }),
   );
   const boot = (d.when ?? "boot") === "boot";
+  /** An agent's runners that aren't its runner of record: the ones it moved away from. */
+  const formerOf = async (agentId: string, on: RunnerBrowser[]): Promise<RunnerBrowser[]> => {
+    const record = await d.agents.runnerOf(agentId);
+    return record === null ? [] : on.filter((r) => runnerIds.get(r) !== record);
+  };
   await Promise.all(
-    [...ids].map(async ([agentId, on]) => {
+    [...ids].map(async ([agentId, listedOn]) => {
       try {
         const state = await d.agents.stateOf(agentId);
         if (state === "unknown") return;
+        let on = listedOn;
+        if (state !== "terminated") {
+          const former = await formerOf(agentId, on);
+          for (const runner of former) await removeFormer(runner, agentId);
+          on = on.filter((r) => !former.includes(r));
+          if (on.length === 0) return;
+        }
         if (state !== "live" || !(await d.agents.browserOn(agentId))) {
           for (const runner of on) {
             await d.manager.remove(agentId, "boot", { runner });
@@ -123,15 +147,18 @@ export async function reconcileBrowsers(d: {
       }
     }),
   );
-  // Profiles with no container left: only a terminated agent's go.
+  // Profiles with no container left: a terminated agent's go, and any agent's on a former runner.
   await Promise.all(
     [...profileIds]
       .map(([id, on]) => [id, on.filter((r) => !ids.get(id)?.includes(r))] as const)
       .filter(([, on]) => on.length > 0)
       .map(async ([agentId, on]) => {
         try {
-          if ((await d.agents.stateOf(agentId)) === "terminated")
+          const state = await d.agents.stateOf(agentId);
+          if (state === "terminated")
             for (const runner of on) await d.manager.deleteProfile(agentId, { runner });
+          else if (state !== "unknown")
+            for (const runner of await formerOf(agentId, on)) await removeFormer(runner, agentId);
         } catch (err) {
           d.log?.warn(
             { agent: agentId, code: browserErrorCode(err) },
@@ -141,6 +168,28 @@ export async function reconcileBrowsers(d: {
       }),
   );
   return { skipped };
+}
+
+/**
+ * A moved agent's browser left on its former runner (runners spec §11): its containers there, then its profile
+ * volumes, each labelled as this agent's browser of this server and that runner. Bounded per call; a failure throws
+ * (the agent's reconcile logs it, and the runner's next reconcile tries again).
+ */
+async function removeFormer(browser: RunnerBrowser, agentId: string): Promise<void> {
+  const docker = browser.docker();
+  const owner = await browser.identity();
+  const mine = (labels: Record<string, string>) =>
+    labels[LABEL_BROWSER_OF] === agentId && isBrowserOf(labels, owner);
+  const bound = <T>(what: string, p: Promise<T>) =>
+    withTimeout(p, LIST_BOUND_MS, `Docker didn't answer the former browser's ${what}.`);
+  for (const c of (await bound("list", docker.listByLabel(LABEL_BROWSER_OF))).filter((c) =>
+    mine(c.labels),
+  ))
+    await bound("remove", docker.remove(c.id, { force: true }));
+  for (const v of (
+    await bound("volume list", docker.listVolumesByLabel(`${LABEL_BROWSER_OF}=${agentId}`))
+  ).filter((v) => mine(v.labels)))
+    await bound("volume remove", docker.volumeRemove(v.name));
 }
 
 /**

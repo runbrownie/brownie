@@ -93,8 +93,8 @@ export type AccessDeps = {
   settingOn(ref: string, c: AccessCapability): Promise<boolean>;
   /** Whether the running process started with the capability on; undefined when there is no running process. */
   startedWith(agentId: string, c: AccessCapability): boolean | undefined;
-  /** Whether this server can run the built-in browser here (spec §4.5, Q2). */
-  browserSupport(): Promise<{ ok: true } | { ok: false; reason: UnsupportedReason }>;
+  /** Whether the agent's runner can run the built-in browser (spec §4.5, Q2; runners spec §11), by the agent's ref. */
+  browserSupport(ref: string): Promise<{ ok: true } | { ok: false; reason: UnsupportedReason }>;
   /** Whether this host's Docker lists Sysbox (spec §4, PR 3): Docker inside needs it present. */
   sysbox(): Promise<SysboxSupport>;
   /**
@@ -268,7 +268,7 @@ export class FormService {
           );
         if (open) throw new FormRefusedError(alreadyAsked(c, open.id));
         if (c === "browser") {
-          const support = await access.browserSupport();
+          const support = await access.browserSupport(caller.ref);
           if (!support.ok)
             throw new FormRefusedError(`${browserUnsupportedMessage(support.reason)} Ask a human.`);
         } else {
@@ -1030,7 +1030,7 @@ async function blockerOf(
   if (r.agentKind === "ephemeral") return { blocker: "spawned" };
   if (settingOn) return null;
   if (r.capability === "browser") {
-    const support = await access.browserSupport();
+    const support = await access.browserSupport(r.ref);
     return support.ok ? null : { blocker: "browser_unsupported", unsupported: support.reason };
   }
   const refused = await dockerBlocker(access, r.ref);

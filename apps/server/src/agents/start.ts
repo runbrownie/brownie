@@ -220,8 +220,11 @@ export function createPrepareStart(d: {
   agentBrowserRun?: RunBin;
   /** The expected agent-browser version (a test injects it). */
   agentBrowserPin?: string;
-  /** Whether this setup can run the built-in browser (browser spec §4.5); absent: supported. A throw counts as supported. */
-  browserSupported?: () => Promise<{ ok: boolean }>;
+  /**
+   * Whether the agent's runner, by name, can run the built-in browser (browser spec §4.5, runners spec §11); absent:
+   * supported. A throw counts as supported.
+   */
+  browserSupported?: (runner: string) => Promise<{ ok: boolean }>;
   /** The agent's Docker inside setting as its agent.yaml has it (T-11 §6.7); absent: off. */
   dockerSetting?: (ref: string) => Promise<boolean>;
   /** The host's Sysbox reading (T-11 §4); a start asks with `fresh: true`. Absent: unknown. */
@@ -269,7 +272,7 @@ export function createPrepareStart(d: {
       // that work instead of following it. It never rejects: a failed check only costs a notice.
       const checkBrowser = async (): Promise<PreparedSpec["browserNotice"]> => {
         try {
-          const support = await d.browserSupported?.();
+          const support = await d.browserSupported?.(runner.name);
           if (support && !support.ok)
             return { type: "browser_unsupported", text: notices.browserUnsupported() };
           // A sandboxed workload's image carries agent-browser; elsewhere the agent runs the machine's own.

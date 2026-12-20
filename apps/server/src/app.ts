@@ -41,7 +41,6 @@ import { BrowserManager } from "./browser/manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./browser/reconcile.ts";
 import { BrowserRelay } from "./browser/relay.ts";
 import { hostBrowsersNetwork, hostRunnerBrowser } from "./browser/runner-browser.ts";
-import { browserSupport } from "./browser/support.ts";
 import { ChiefOfStaffService } from "./chief-of-staff/chief-of-staff-service.ts";
 import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions.ts";
 import { OrgActions } from "./chief-of-staff/org-actions.ts";
@@ -164,6 +163,7 @@ import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
 import { sshDockerIsolation } from "./runners/ssh-docker.ts";
+import type { BrowserSupport } from "./runners/types.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -561,6 +561,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         serverId: await settings.serverId(),
         runnerId: await hostRunnerId(),
       }),
+      serverUid: process.getuid?.() ?? -1,
     }),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
@@ -740,6 +741,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
   });
+  // Runners spec §11: whether the browser can run is its runner's to say (its Isolation's), asked of the agent's runner
+  // by name. A runner this server doesn't know, or one without the browser, has nothing to warn about here: the
+  // browser's own start reads it as unsupported.
+  const browserSupportOn = async (name: string | undefined): Promise<BrowserSupport> => {
+    const isolation = name === undefined ? undefined : runners.get(name)?.isolation;
+    return isolation?.browserSupport ? isolation.browserSupport() : { ok: true };
+  };
   const prepareStart = createPrepareStart({
     db: deps.db,
     config,
@@ -751,7 +759,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     hosts,
     neighborhood,
-    browserSupported: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+    browserSupported: browserSupportOn,
     // T-11 §6.7: the agent's Docker inside setting as its agent.yaml has it, and Sysbox read fresh at each start.
     dockerSetting: async (ref) => (await configStore.dockerOf(ref)).enabled,
     sysbox: (o) => sysboxSupport({ docker }, o),
@@ -795,7 +803,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           ? started.browser?.enabled === true
           : started.docker?.enabled === true;
       },
-      browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+      browserSupport: async (ref) => browserSupportOn(await configStore.runnerOf(ref)),
       sysbox: () => sysboxSupport({ docker }),
       sandboxedOf: async (ref) => {
         const name = await configStore.runnerOf(ref);
@@ -1084,7 +1092,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     harnesses,
     secretValue: (key) => secretValue(deps.db, vault, key),
-    browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+    browserSupport: browserSupportOn,
     sysbox: () => sysboxSupport({ docker }),
     defaultImage: config.defaultImage,
   });
@@ -1539,6 +1547,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     },
     browserOn,
     requestOpen: async (id: string) => (await handoffs.open(id)) !== undefined,
+    // The runner its workspace is recorded on: a browser left on another one is a former runner's (spec §11).
+    runnerOf: async (id: string) => {
+      const a = await store.agentByIdSystem(id);
+      if (!a) return null;
+      const [row] = await deps.db
+        .select({ runnerId: schema.agents.workloadRunnerId })
+        .from(schema.agents)
+        .where(eq(schema.agents.id, workspaceOwner(a)));
+      return row?.runnerId ?? null;
+    },
   };
   try {
     await reconcile({
