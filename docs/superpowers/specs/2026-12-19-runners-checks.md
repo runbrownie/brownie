@@ -125,7 +125,7 @@ A container stands in for that host, made from the mount image: Debian, fuse3, `
 
 ### 3.3 The sidecar with a hardened agent container
 
-- **The sidecar:** `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, the share folder bound at `/shared` with `rshared`, `mount /shared/fs --uid 1000 --gid 1000 --token-file /run/mm/token`. The token was written into its tmpfs over an exec with stdin.
+- **The sidecar:** `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, the share folder bound at `/shared` with `rshared`, `mount /shared/fs --uid 1000 --gid 1000 --token-file /run/mm/token`. (The product now uses `/mnt/shared` and `/mnt/shared/fs`: Ubuntu 25.04 and later confine `fusermount3` with an AppArmor profile that allows FUSE mounts only under `$HOME`, `/mnt`, `/media`, `/tmp` and `/run/user`, and this check ran on an older host.) The token was written into its tmpfs over an exec with stdin.
 - **The agent:** the base image as `--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges:true --read-only --tmpfs /tmp`, with a home volume.
   - The agent's capability sets are all zero: `CapInh/CapPrm/CapEff/CapBnd/CapAmb 0000000000000000`.
   - `/etc` is read-only.

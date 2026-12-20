@@ -345,8 +345,8 @@ Details:
 
 One mount container per workload, `brownie-<sid6>-mount-<ref>`, from the pinned `ghcr.io/mindmount-ai/mindmount` image:
 - `devices: /dev/fuse`, `CapAdd SYS_ADMIN`, `apparmor:unconfined` where AppArmor is on;
-- the host share folder `/var/lib/brownie-share/<sid6>/<ref>` at `/shared` with `rshared`, passed as `HostConfig.Binds` so the daemon creates it (checked: the Mounts API refuses a missing source; Binds creates it root-owned). It needs the host's `/` to be a shared mount, which is the systemd default; the runner check has a row for it;
-- `mount /shared/fs --uid <agent uid> --gid <agent gid> --token-file /run/mm/token --config /etc/brownie-mount.toml`, where the ids are the agent's (1000) **as the host sees them**. Under Sysbox the container has its own user namespace (check 3.4: `uid_map 0 165536 65536`, so 1000 is 166536), so the start creates the agent container first, reads its `uid_map`/`gid_map` (the identity for a plain container), then starts the sidecar. The mount arrives in the running container through the parent bind;
+- the host share folder `/var/lib/brownie-share/<sid6>/<ref>` at `/mnt/shared` with `rshared`, passed as `HostConfig.Binds` so the daemon creates it (checked: the Mounts API refuses a missing source; Binds creates it root-owned). It needs the host's `/` to be a shared mount, which is the systemd default; the runner check has a row for it. The share sits under `/mnt` because Ubuntu 25.04 and later ship an AppArmor profile for `fusermount3` that allows FUSE mounts only under `$HOME`, `/mnt`, `/media`, `/tmp` and `/run/user`, and it applies to the helper inside the sidecar too (a mount at `/shared/fs` failed there with "Permission denied");
+- `mount /mnt/shared/fs --uid <agent uid> --gid <agent gid> --token-file /run/mm/token --config /etc/brownie-mount.toml`, where the ids are the agent's (1000) **as the host sees them**. Under Sysbox the container has its own user namespace (check 3.4: `uid_map 0 165536 65536`, so 1000 is 166536), so the start creates the agent container first, reads its `uid_map`/`gid_map` (the identity for a plain container), then starts the sidecar. The maps are read on the runner's machine at `/proc/<pid>/uid_map` and `gid_map` for the container's init pid (SSH: `/bin/cat` through the Connection), never by an exec inside the container, so nothing the container holds can change the ids. On macOS the daemon's machine is Docker's VM, so the maps are read by a root exec in the container there. The mount arrives in the running container through the parent bind;
 - network `brownie-<sid6>-drive` (§9.4), not the agent's network.
 
 The agent container binds the **share folder itself** (not its `fs`) at `/home/agent/.drive` with `rslave`. It needs no capability, no device and no token. The drive is at `/home/agent/.drive/fs`, and the start makes the link `~/brownie` → `.drive/fs` in the home. Check 3 showed why: a bind of `fs` taken after the sidecar mounted binds the FUSE mount itself, so after a sidecar restart the agent keeps the dead mount ("Transport endpoint is not connected"). With the parent bound, the new mount propagates in, and the agent never restarts. The mount is `nosuid,nodev` (mindmount's own options). This bind is the one host path an agent container sees, and what it shows is a FUSE mount. On a macOS Docker host, the share folder, its propagation and the cleanup helper all live inside Docker's VM; the binds are the same, because the daemon resolves them there (check 7).
@@ -361,7 +361,7 @@ The agent container binds the **share folder itself** (not its `fs`) at `/home/a
 
 **Token delivery:** the server writes the token into the sidecar's tmpfs `/run/mm/token` through an exec with stdin, at start and at each rotation.
 
-**Health:** the start waits for `/shared/fs/.mindmount/status` (bounded, 15 s; measured 0.42-0.44 s from sidecar start). A dead sidecar is a failed start ("The drive couldn't be mounted."). The sidecar has `restart: unless-stopped`; a restarted one needs the token written again, which the server does when the status check fails. Stop gives the sidecar 30 s for the flush.
+**Health:** the start waits for `/mnt/shared/fs/.mindmount/status` (bounded, 15 s; measured 0.42-0.44 s from sidecar start). A dead sidecar is a failed start ("The drive couldn't be mounted."). The sidecar has `restart: unless-stopped`; a restarted one needs the token written again, which the server does when the status check fails. Stop gives the sidecar 30 s for the flush.
 
 ### 7.6 What the server writes, and where (Or: nothing is copied)
 
@@ -472,7 +472,8 @@ Docker-inside containers keep a root entrypoint inside Sysbox: Sysbox maps the c
 Differences from §8.2:
 - `Runtime: sysbox-runc`;
 - the data volume;
-- no `User`, and no `CapDrop ALL` (capabilities are namespaced, and dockerd needs them inside);
+- `User 0:0`, set explicitly so an image's `USER` can't change it, and no `CapDrop ALL` (capabilities are namespaced, and dockerd needs them inside). The drop is explicit: `/usr/bin/setpriv --reuid=1000 --regid=1000 --init-groups`;
+- `/run/brownie` is root's, mode 0755, in every mode; only this entrypoint writes there. The wait for dockerd is bounded: a failed marker is final, and a timeout reads as unknown;
 - `no-new-privileges` **kept**: check 6 ran dockerd and an inner `docker run` with it. The entrypoint therefore drops with `setpriv`, never `su` or `sudo`;
 - **no `ReadonlyRootfs`**: with it, Sysbox mounts the cgroup tree read-only and inner containers can't start (check 6).
 
@@ -504,25 +505,25 @@ One container per Docker runner, `brownie-<sid6>-relay`, from `images/relay`, a 
 
 - **Networks:** the relay joins every agent network with the alias `brownie` and listens there on 7000 (the agent listener). It also joins the runner's drive network with the alias `drive` and listens there on 7070 (the drive, §7.1). Each port is offered only on its own network.
 - **Where it forwards, and only there:**
-  - this machine: the server's agent socket (`BROWNIE_AGENT_SOCKET`, default `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock`), bind-mounted into the relay alone;
+  - this machine: the server's agent socket (`BROWNIE_AGENT_SOCKET`, default `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock`), bind-mounted into the relay alone. The socket file is bound, never its folder: the default folder is the server's runtime folder, which holds other files the relay has no business seeing. A server restart makes a new socket file, so the socket's identity is part of the relay's spec hash and the relay is recreated. The agent containers' hashes don't include it, so they keep running;
   - SSH with the tunnel: the reverse streamlocal socket the server forwards to on the remote (`~/.brownie/run/agent.sock`), bind-mounted into the relay;
   - SSH with a typed address: that address, over the relay's separate `brownie-<sid6>-relay-out` network;
   - **this machine on macOS:** `host.docker.internal:<agentPort>` for 7000 and `host.docker.internal:<drive port>` for 7070, over TCP, because unix sockets don't cross into Docker's VM (CPO clarification 14). The relay keeps its own `relay-out` network for this. The listener binds 127.0.0.1 there as today, and the source check accepts what Docker's VM forwards from the host's loopback.
-- **It can't bridge agents:** socat forwards to one fixed endpoint and routes nothing. A test asserts that an agent can't reach another agent or the relay's other networks through it (**P**).
+- **It can't bridge agents:** socat forwards to one fixed endpoint and routes nothing. Each listener binds the relay's address on its own network and accepts only that network's subnet (`bind=<relay ip>`, `range=<subnet>`), and the relay has `net.ipv4.ip_forward=0` and `net.ipv4.conf.all.forwarding=0`, so it forwards no packet between its networks. The listeners are re-made at every `ensure`. A test asserts that an agent can't reach another agent or the relay's other networks through it (**P**).
 - **Reachability:** the server's listener also listens on that unix socket (new), next to its TCP binds for Host runners. `bind-hosts.ts` loses the Docker bridge gateway, and the source-CIDR check covers TCP binds only (the socket is reachable only by the relay).
 
 ### 9.3 The server-address check (Or)
 
 `GET /api/status` on the listener returns `{ serverId }`. It is checked from the runner side:
 - **on add and on each runner check:** a throwaway container on a probe network through the relay (Docker), or `curl` through the Connection (Host);
-- **at every agent start:** `bwn status --server-id` as the agent, before the harness.
+- **at every agent start:** `bwn status --server-id` as the agent, before the harness. On a match it prints `ok <id>`, and the start and the probe require that line, so an older `bwn` that ignores the flag can't pass.
 
 A mismatch or a failure fails the start with "This runner reaches a different Brownie server" or "This runner can't reach Brownie". Plain `http` in a typed address shows a warning on the runner page (**Or**). The listener can bind beyond localhost through `BROWNIE_AGENT_HOST`, as today (**Or**).
 
 ### 9.4 Networks and egress (Or)
 
 - **One bridge network per workload**, `brownie-<sid6>-net-<ref>`, with bridge name `brn<10 hex>` (≤ 15 characters). The agent, its browser and the relay are on it. Agents can't reach each other because they share no network.
-- **Subnets:** Docker's default address pools run out at about 30 networks, so Brownie gives each agent network an explicit /28 from `BROWNIE_AGENT_SUBNETS` (default `10.213.0.0/16`, 4096 networks). Allocation is recorded in Postgres with the workload, and a create that hits an overlap picks the next free /28 (TL).
+- **Subnets:** Docker's default address pools run out at about 30 networks, so Brownie gives each agent network an explicit /28 from `BROWNIE_AGENT_SUBNETS` (default `10.213.0.0/16`, 4096 networks). Allocation is recorded in Postgres with the workload, and a create that hits an overlap picks the next free /28 (TL). A workload's network and its /28 are freed when its container stops (the last process out, so hibernation too), and on a move or termination. The next start allocates a /28 again under the same lock and makes the network under the same name, so the spec hash doesn't change. Reconcile frees the network of a workload that stopped without it (a crash).
 - **The sidecar** is on `brownie-<sid6>-drive`, which reaches the drive and nothing else.
 - **Egress:** the internet is open. Private ranges and the host are blocked; Brownie is reachable on-net through the relay, so the rules need no exception (**P**). The rules are root firewall rules the operator adds, documented in `apps/docs` (self-hosting → hardening):
   - `DOCKER-USER`, in this order:
@@ -531,8 +532,8 @@ A mismatch or a failure fails the start with "This runner reaches a different Br
   - `INPUT`: `-i brn+ -j DROP`.
 
   These rules need root, so they are **untested in the checks** (TL). The hardening PR tests them on a host where the operator can add them, and the docs give the exact commands.
-- **On macOS** there are no rules to add: they would have to live in Docker's VM. The LAN check isn't run there; the row is always the warning "LAN not blocked" with the fix line "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that." (CPO clarification 14). The `shared_root` and `storage_private` rows aren't run either: they describe Docker's VM, which the Mac's users can't reach, and the drive mount's health check at each start covers propagation (TL, 3).
-- **Detecting them:** the runner check starts a probe container on a `brn`-named probe network and connects to the bridge gateway on port 1. "Connection refused" means packets reach the host, and the runner page shows "LAN not blocked" (**Or**). A timeout means the rules are in.
+- **On macOS** there are no rules to add: they would have to live in Docker's VM. The LAN check isn't run there; the row is always the warning "LAN not blocked" with the fix line "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that." (CPO clarification 14). The `shared_root`, `storage_private` and `/dev/fuse` rows aren't run either: they describe Docker's VM, which the Mac's users can't reach, and the drive mount's health check at each start covers propagation and a VM without FUSE (TL, 3).
+- **Detecting them:** the runner check starts a probe container on a `brn`-named probe network and connects, all at once, to three targets: the bridge gateway on port 1, the machine's default-route gateway on 53 then 80, and `169.254.169.254:80`. The row is ok only when every connect times out. Any connect or refusal means packets get through, and the runner page shows "LAN not blocked" (**Or**). A probe that gives no reading warns the same way. A pass isn't proof: a router that silently drops ports 53 and 80, on a machine with no metadata address, times out the way the rules do. The hardening docs say so.
 
 ## 10. Credentials (Or)
 
@@ -603,7 +604,7 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
 ### 12.2 Env
 
 `buildAgentEnv` loses its `runtime` argument. The Isolation adds:
-- **Host:** the allowlist from the server env (this machine) or the SSH session's env (SSH Host), `bwn`'s folder first on `PATH`, and `HOME` (SSH Host: the agent's home folder).
+- **Host:** the allowlist from the server env (this machine) or the SSH session's env (SSH Host), `bwn`'s folder first on `PATH`, and `HOME` (SSH Host: the agent's home folder). Commands run as the agent go through `/usr/bin/env -i`, so nothing else of the server's env reaches them. Their `PATH` is the agent's base `PATH`, because `bwn`'s shebang needs `node` from it.
 - **Docker:** nothing beyond the image's env.
 
 Both get `BROWNIE_URL`, `BROWNIE_DRIVE`, `BROWNIE_AGENT_TOKEN`, `CLAUDE_CONFIG_DIR`/`CODEX_HOME` (drive paths) and the credential env.
@@ -647,7 +648,7 @@ The isolation is Docker (the default) or Host, chosen at add time and fixed afte
 
 ### 13.3 The checks (Or; P)
 
-Each check is a row with ok, warning or failed status and the fix's copy. The rows are written in the plan and checked by the designer.
+Each check is a row with ok, warning or failed status and the fix's copy. A row may also carry a note after the fix's command (`commandNote`) and a docs link (`link`). The rows are written in the plan and checked by the designer.
 
 **SSH runners are Linux only**, in both isolations (**Or**, CPO clarification 18). The first row after the connection reads `uname -s`; anything but `Linux` fails it with "SSH runners need a Linux machine." and the runner can't be used. There's no SSH to a Mac, so SSH Host has no NFS mount and no Mac builds.
 
@@ -661,7 +662,7 @@ Each check is a row with ok, warning or failed status and the fix's copy. The ro
 - "Docker's storage is private": the storage roots from `docker info` (Docker, containerd, Sysbox) aren't traversable by others, statted by a helper container. A warning names the folder (check 5);
 - Sysbox present (a warning only, affects Docker inside);
 - the server address through the relay (§9.3);
-- "LAN not blocked" (a warning);
+- "LAN not blocked" (a warning; three targets, §9.4);
 - plain http (a warning).
 
 **Host isolation:**
@@ -843,7 +844,7 @@ Record what fails and the fix: tmpfs flags, env, paths.
 5. `feat(credentials)`: one Inbox item per lost ChatGPT sign-in, the expired notice, the logout rule, the per-call placement of §12, and the optional server-side refresh (§10.3).
 6. `feat(runners)`, hardening:
    - the container spec;
-   - per-agent networks;
+   - per-agent networks, freed on stop;
    - the relay's agent half and the agent socket, the server-address check;
    - the egress docs and the LAN probe;
    - Docker inside per check 5 and check 6.
@@ -857,7 +858,7 @@ Record what fails and the fix: tmpfs flags, env, paths.
 - PR7 has the browser's loopback-published port.
 
 **Stack 2: SSH.**
-1. The SSH connection: `ssh2`, keys, pinning, reconnect, the add flow API and the Add SSH runner screen, the checks.
+1. The SSH connection: `ssh2`, keys, pinning, reconnect, the add flow API and the Add SSH runner screen, the checks, and `readFile` over SSH (`/bin/cat <path>` through `run`).
 2. SSH Docker: the Docker API over SSH, the reverse tunnel into the relay, the typed address, the browser stream.
 3. SSH Host: exec channels, mount, homes, reap.
 
