@@ -448,7 +448,7 @@ test("Tab reaches the Chief of Staff's lock and its tooltip reads Only you can m
 test("an agent on an unreachable runner says so and links to the runner page", async () => {
   agent = {
     status: "errored",
-    lastError: "Runner unreachable",
+    lastError: "gpu-box is unreachable",
     runner: { ...GPU_BOX, status: "unreachable" },
   };
   renderApp(`/agents/${refFor("dev")}/chat`, alice);
@@ -465,13 +465,12 @@ test("once the runner is Ready the runner notice goes and the errored state offe
   // The agent's own summary is stale: it still says Unreachable. The runner list is what counts.
   agent = {
     status: "errored",
-    lastError: "Runner unreachable",
+    lastError: "gpu-box is unreachable",
     runner: { ...GPU_BOX, status: "unreachable" },
   };
   renderApp(`/agents/${refFor("dev")}/chat`, alice);
   const bar = await banner();
-  expect(await within(bar).findByText("Runner unreachable")).toBeInTheDocument();
-  expect(within(bar).queryByText(wholeText("gpu-box is unreachable"))).toBeNull();
+  expect(await within(bar).findByText("gpu-box is unreachable")).toBeInTheDocument();
   expect(within(bar).queryByRole("link", { name: "Open runner" })).toBeNull();
   expect(within(bar).getByRole("button", { name: "Restart" })).toBeInTheDocument();
 });

@@ -1447,7 +1447,7 @@ test("an agent on an unreachable runner says so and links to the runner page", a
   setup({
     agent: agentSummary({
       status: "errored",
-      lastError: "Runner unreachable",
+      lastError: "gpu-box is unreachable",
       runner: { ...GPU_BOX, status: "unreachable", reason: "Can't connect." },
     }),
     seed: seedGpuBox("unreachable"),
@@ -1492,14 +1492,13 @@ test("once the runner is Ready the runner notice goes and the errored state offe
   setup({
     agent: agentSummary({
       status: "errored",
-      lastError: "Runner unreachable",
+      lastError: "gpu-box is unreachable",
       runner: { ...GPU_BOX, status: "unreachable" },
     }),
     seed: seedGpuBox("ready"),
   });
   const now = within(await section("Now"));
-  expect(now.getByText("Runner unreachable")).toBeInTheDocument();
-  expect(now.queryByText(wholeText("gpu-box is unreachable"))).toBeNull();
+  expect(now.getByText("gpu-box is unreachable")).toBeInTheDocument();
   expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
 });
 

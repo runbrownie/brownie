@@ -13,7 +13,7 @@ export const Route = createFileRoute("/_app/settings/runners/$name")({
   component: RunnerPage,
 });
 
-/** The runner page (design B4): deep-linked from "Runner unreachable". */
+/** The runner page (design B4): deep-linked from "<runner> is unreachable". */
 function RunnerPage() {
   const { name } = Route.useParams();
   return <RunnerPageView name={name} />;

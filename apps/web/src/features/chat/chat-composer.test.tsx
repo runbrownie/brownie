@@ -649,7 +649,7 @@ test("a failed wake says Not started with the runner link", async () => {
       to: mentioned(t),
       status: "start_failed",
       id: "r1",
-      reason: "Runner unreachable",
+      reason: "gpu-box is unreachable",
     })),
   });
   renderApp(`/agents/${refFor("dev")}/chat`, alice);
@@ -672,7 +672,7 @@ test("a failed wake on a runner that is Ready again says nothing about the runne
       to: mentioned(t),
       status: "start_failed",
       id: "r1",
-      reason: "Runner unreachable",
+      reason: "gpu-box is unreachable",
     })),
   });
   renderApp(`/agents/${refFor("dev")}/chat`, alice);

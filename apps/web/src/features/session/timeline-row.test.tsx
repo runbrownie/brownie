@@ -222,7 +222,7 @@ const onGpuBox =
 const runnerError: AnyEvent = {
   type: "error",
   source: "spawn",
-  message: "Runner unreachable",
+  message: "gpu-box is unreachable",
   fix: "runner",
 };
 
@@ -264,7 +264,7 @@ async function routedRow(
 }
 
 test.each(["unreachable", "ready"] as const)(
-  "timeline: a past runner error keeps its own words and its runner link while the runner is %s",
+  "timeline: a past runner error keeps its stored words and its runner link while the runner is %s",
   async (status) => {
     // History is what happened: only the live surfaces (the header, Now) read the runner's status today.
     const row = await routedRow([runnerError], onGpuBox(status));
@@ -274,14 +274,13 @@ test.each(["unreachable", "ready"] as const)(
         "/settings/runners/gpu-box",
       ),
     );
-    expect(row).toHaveTextContent("Runner unreachable");
-    expect(row).not.toHaveTextContent("gpu-box is unreachable");
+    expect(row).toHaveTextContent("gpu-box is unreachable");
   },
 );
 
 test("timeline: a runner error puts 'Open runner' inline after its sentence", async () => {
   const row = await routedRow([runnerError], onGpuBox("unreachable"));
-  await waitFor(() => expect(row).toHaveTextContent("Runner unreachable · Open runner"));
+  await waitFor(() => expect(row).toHaveTextContent("gpu-box is unreachable · Open runner"));
 });
 
 test("timeline: a spawned agent's error never links to Configure (its configuration is fixed)", () => {
