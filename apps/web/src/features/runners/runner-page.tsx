@@ -105,7 +105,7 @@ function StatusSection() {
       </div>
       {runner.reason && (
         <p className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
-          {runner.reason}
+          <CodeText text={runner.reason} />
         </p>
       )}
       <InlineOutcome tone={checkFailed ? "error" : undefined}>{checkFailed}</InlineOutcome>

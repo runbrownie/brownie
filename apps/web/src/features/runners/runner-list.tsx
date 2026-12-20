@@ -35,9 +35,11 @@ export function RunnerList({ runners }: { runners: readonly RunnerListItem[] }) 
               params={{ name: r.name }}
               className="grid min-h-10 grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 px-2 py-1.5 hover:bg-accent min-[40rem]:grid-cols-[minmax(0,1fr)_auto]"
             >
-              <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className="flex min-w-0 items-baseline gap-x-3">
                 <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{r.label}</span>
-                <RunnerStatusLine status={r.status} failed={r.failed} warnings={r.warnings} />
+                <span className="shrink-0">
+                  <RunnerStatusLine status={r.status} failed={r.failed} warnings={r.warnings} />
+                </span>
               </span>
               <span
                 className={`${smallClass} min-w-0 text-muted-foreground min-[40rem]:col-start-1 min-[40rem]:row-start-2`}

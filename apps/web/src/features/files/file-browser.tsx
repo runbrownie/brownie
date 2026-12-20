@@ -288,7 +288,7 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
         </Pane>
       );
     }
-    return <FolderPane key={path} path={path} drill={drill} />;
+    return <FolderPane key={path} path={path} drill={drill} footer={footer} />;
   }
   if (view.kind === "text") return null;
   return (
@@ -333,7 +333,7 @@ function RootListing({ footer }: { footer: ReactNode }) {
 }
 
 /** A folder: its strip (the link target comes with the listing) and the listing, one query. */
-function FolderPane({ path, drill }: { path: string; drill: boolean }) {
+function FolderPane({ path, drill, footer }: { path: string; drill: boolean; footer: ReactNode }) {
   const root = useFileRoot();
   const list = useQuery(folderQuery(root, path));
   const emptyRoot = use(EmptyRootContext);
@@ -369,6 +369,10 @@ function FolderPane({ path, drill }: { path: string; drill: boolean }) {
             emptyRoot
           ) : (
             <FolderListing listing={list.data} now={new Date(list.dataUpdatedAt)} />
+          )}
+          {/* The tree, whose end carries the note, is out of sight in the drill layout: the root's listing ends with it. */}
+          {drill && path === "" && footer && (
+            <p className="px-2 pt-1 text-[0.8125rem] text-muted-foreground">{footer}</p>
           )}
         </PaneScroll>
       </Pane>

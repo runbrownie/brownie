@@ -183,3 +183,27 @@ test("every row leads with the check's name, and a warning or failure puts its s
   expect(warned).toHaveTextContent(/^WarningSysbox/);
   expect(warned).toHaveTextContent(sysbox.title);
 });
+
+test("a check's sentence and a runner's reason show inline code as code, without the backticks", async () => {
+  const sentence: RunnerCheckDto = {
+    id: "fuse",
+    name: "FUSE",
+    status: "failed",
+    title: "this machine needs `user_allow_other` in /etc/fuse.conf",
+  };
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          checks: [sentence],
+          lastCheckedAt: AT,
+          reason: "Add `user_allow_other` to /etc/fuse.conf.",
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const code = await screen.findAllByText("user_allow_other");
+  expect(code).toHaveLength(2);
+  for (const el of code) expect(el.tagName).toBe("CODE");
+  expect(screen.queryByText(/`/)).toBeNull();
+});

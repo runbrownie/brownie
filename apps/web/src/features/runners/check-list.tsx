@@ -124,7 +124,11 @@ function CheckFix({ check, sentence }: { check: RunnerCheckDto; sentence: string
   if (!sentence && !check.fix && !check.command && !check.link) return null;
   return (
     <div className={`${smallClass} grid min-w-0 gap-1 pl-26 text-muted-foreground`}>
-      {sentence && <p className="[overflow-wrap:anywhere]">{sentence}</p>}
+      {sentence && (
+        <p className="[overflow-wrap:anywhere]">
+          <CodeText text={sentence} />
+        </p>
+      )}
       {check.fix && (
         <p className="[overflow-wrap:anywhere]">
           <CodeText text={check.fix} />

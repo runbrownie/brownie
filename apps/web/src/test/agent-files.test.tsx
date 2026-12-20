@@ -62,6 +62,20 @@ test("on a Host runner, whose home is the user's own, the tree ends with the Hos
   expect(screen.queryByText(/\/home\/agent/)).toBeNull();
 });
 
+test.each([
+  ["a runner with its own home", dockerRunner, HOME_NOTE],
+  ["a Host runner", hostRunner, HOST_NOTE],
+])(
+  "on a phone, where the tree is out of sight, the root listing ends with the note (%s)",
+  async (_name, runner, note) => {
+    mockApi({ ...agentRoutes({ runner }), ...filesApi(tree, {}) });
+    stubPageWidth(375);
+    renderApp(`/agents/${ref}/files`, alice);
+    expect(await screen.findByText((_, el) => el?.textContent === note)).toBeInTheDocument();
+    expect(screen.queryByRole("tree")).toBeNull();
+  },
+);
+
 test("a deleted workspace says so, without a tree or Refresh", async () => {
   mockApi({
     ...agentRoutes(),

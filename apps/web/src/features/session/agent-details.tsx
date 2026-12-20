@@ -749,11 +749,13 @@ function DockerInsideRow({
  * target, while the process still runs on the one the restart's runner line comes from. Labels are the runner list's.
  * A move already waiting for the agent's other sessions names both itself (`pendingMove`).
  */
-function usePendingMove(agent: AgentSummary): { from: string; to: string } | undefined {
+function usePendingMove(
+  agent: AgentSummary,
+): { from: string; to: string; waitsForSessions?: true } | undefined {
   const change = agent.restartPending ? runnerChangeOf(agent.restartChanges) : undefined;
   const list = useQuery({ ...runnersQueryOptions, enabled: change !== undefined }).data;
   const waiting = agent.pendingMove;
-  if (waiting?.from) return { from: waiting.from, to: waiting.to };
+  if (waiting?.from) return { from: waiting.from, to: waiting.to, waitsForSessions: true };
   if (!change) return undefined;
   // A side that names no runner ("default") runs on the team's default.
   const label = (name: string) => {
@@ -806,7 +808,12 @@ function Runner({ agent }: { agent: AgentSummary }) {
           <>
             <dt className="text-muted-foreground">{RUNNER_COPY.label}</dt>
             <dd className="grid min-w-0 gap-0.5">
-              {move ? (
+              {move?.waitsForSessions ? (
+                // The Now line already says it waits for the other sessions: the row names only where it runs.
+                <span className="[overflow-wrap:anywhere]">
+                  <NoBreakHyphens>{move.from}</NoBreakHyphens>
+                </span>
+              ) : move ? (
                 <span className="text-muted-foreground [overflow-wrap:anywhere]">
                   <NoBreakHyphens>{MOVE_COPY.afterTurn(move.from, move.to)}</NoBreakHyphens>
                 </span>

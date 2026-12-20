@@ -1499,7 +1499,6 @@ test("a pending move is a neutral state, not Errored, and survives a copy change
   const nowSection = await section("Now");
   expect(nowSection).toHaveTextContent("Moves to gpu-box once its other sessions stop.");
   expect(within(nowSection).queryByRole("link", { name: "Open runner" })).toBeNull();
-  expect(rowValue(await section("Runner"), "Runner")).toBe(
-    "This machine (Docker) · moves to gpu-box after this turn",
-  );
+  // Now already says it waits for the other sessions: the row names only where it runs, with no turn hint.
+  expect(rowValue(await section("Runner"), "Runner")).toBe("This machine (Docker)");
 });

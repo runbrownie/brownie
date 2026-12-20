@@ -23,7 +23,7 @@ function Row({ row }: { row: Pending }) {
           <span className="min-w-0 flex-1 break-words">{visibleControls(row.name)}</span>
         )}
         <span className="shrink-0 text-muted-foreground tabular-nums">
-          {formatSize(row.file.size)}
+          {status.kind === "sending" ? `${percent}%` : formatSize(row.file.size)}
         </span>
         {status.kind === "clash" && (
           <>
@@ -48,7 +48,7 @@ function Row({ row }: { row: Pending }) {
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent}
-          className="h-0.5 bg-muted"
+          className="h-1.5 overflow-hidden rounded-full bg-muted"
         >
           <div className="h-full bg-foreground" style={{ width: `${percent}%` }} />
         </div>
