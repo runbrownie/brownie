@@ -18,10 +18,13 @@ import { failureText } from "./setup-section";
 export function NewKey({
   runner,
   connected,
+  disabled = false,
   onRekeyed,
 }: {
   runner: Pick<RunnerDetail, "name" | "label">;
   connected: boolean;
+  /** Held while a connect is in flight: a new key would drop it. */
+  disabled?: boolean;
   onRekeyed(): void;
 }) {
   const qc = useQueryClient();
@@ -58,9 +61,13 @@ export function NewKey({
       <Button
         variant="outline"
         className="w-fit"
-        aria-disabled={pending || undefined}
+        aria-disabled={pending || disabled || undefined}
         aria-busy={pending || undefined}
-        onClick={() => (connected ? setOpen(true) : void act())}
+        onClick={() => {
+          if (disabled) return;
+          if (connected) setOpen(true);
+          else void act();
+        }}
       >
         {pending && <Spinner />}
         {COPY.action}

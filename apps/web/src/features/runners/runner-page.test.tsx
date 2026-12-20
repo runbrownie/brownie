@@ -141,6 +141,40 @@ test("a runner whose host key changed shows both keys, and Trust the new host ke
   expect(screen.getByText(offered)).toBeInTheDocument();
 });
 
+test("a re-pin that leaves the runner unreachable says why, and focus moves to Status", async () => {
+  const user = userEvent.setup();
+  const change = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };
+  const reason = "gpu-box refused the key. Check it's in `authorized_keys` for ubuntu.";
+  let repinned = false;
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: change.pinned,
+            ...(repinned ? {} : { hostKeyChange: change }),
+          },
+        }),
+      ),
+    "POST /api/runners/gpu-box/repin": () => {
+      repinned = true;
+      return json({ state: "unreachable", reason });
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(await screen.findByText(/gpu-box refused the key\./)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Trust the new host key" })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Status" })).toHaveFocus());
+});
+
 test("a re-pin the server refuses says why and keeps the block", async () => {
   const user = userEvent.setup();
   const change = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };

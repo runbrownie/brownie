@@ -14,12 +14,18 @@ import { closeSheet, getSheetState } from "@/features/sheets/sheet-store";
 import { FORM_MSG } from "@/lib/form-messages";
 import { addRunner, runnersQueryOptions } from "./api";
 import { ADD_RUNNER_COPY as COPY } from "./messages";
-import { focusSetupOf } from "./pending-focus";
+import { focusSetupOf, forgetSetupFocus } from "./pending-focus";
 import { ServerAddressField, type ServerAddressValue } from "./server-address-field";
 
 type Field = "host" | "user" | "name" | "port" | "address";
 const FIELDS: readonly Field[] = ["host", "user", "name", "port", "address"];
 const ADD_RUNNER = { kind: "add-runner" } as const;
+
+/**
+ * Whether the sheet offers Host isolation. S1 offers Docker only (CPO clarification 52); S3 flips this once Host's risk
+ * block is ruled and written. Off, there is no Host option, no held state and no risk block.
+ */
+export const OFFER_HOST_ISOLATION = false;
 
 const validPort = (port: string) =>
   /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
@@ -40,7 +46,11 @@ function useHostRunnersOff(): boolean {
  * change later), Isolation, and More options (Port, Server address). A success opens the runner's page, where Setup
  * has the key to authorize and Connect.
  */
-export default function AddRunnerSheet({ sheetId, close }: BodyProps<typeof ADD_RUNNER>) {
+export default function AddRunnerSheet({
+  sheetId,
+  close,
+  offerHost = OFFER_HOST_ISOLATION,
+}: BodyProps<typeof ADD_RUNNER> & { offerHost?: boolean }) {
   const qc = useQueryClient();
   const router = useRouter();
   const form = useRef<HTMLFormElement>(null);
@@ -100,7 +110,12 @@ export default function AddRunnerSheet({ sheetId, close }: BodyProps<typeof ADD_
         await qc.invalidateQueries({ queryKey: runnersQueryOptions.queryKey, exact: true });
         focusSetupOf(added.name);
         if (getSheetState().parent?.id === sheetId) closeSheet();
-        await router.navigate({ to: "/settings/runners/$name", params: { name: added.name } });
+        try {
+          await router.navigate({ to: "/settings/runners/$name", params: { name: added.name } });
+        } catch (navErr) {
+          forgetSetupFocus();
+          throw navErr;
+        }
       } catch (err) {
         if (err instanceof ApiError && err.code === "runner_exists") {
           if (!revealed) setNameOverride(name);
@@ -204,11 +219,15 @@ export default function AddRunnerSheet({ sheetId, close }: BodyProps<typeof ADD_
           describedBy={isolationNoteId}
           options={[
             { value: "docker" as const, label: COPY.docker },
-            {
-              value: "host" as const,
-              label: COPY.hostIsolation,
-              ...(hostOff ? { unavailable: true, describedBy: holdNoteId } : {}),
-            },
+            ...(offerHost
+              ? [
+                  {
+                    value: "host" as const,
+                    label: COPY.hostIsolation,
+                    ...(hostOff ? { unavailable: true, describedBy: holdNoteId } : {}),
+                  },
+                ]
+              : []),
           ]}
           onChange={setIsolation}
         />
@@ -218,15 +237,10 @@ export default function AddRunnerSheet({ sheetId, close }: BodyProps<typeof ADD_
         >
           {COPY.isolationNote}
         </p>
-        {hostOff && (
+        {offerHost && hostOff && (
           <p id={holdNoteId} className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
             {COPY.hostRunnersOff}
           </p>
-        )}
-        {isolation === "host" && (
-          <div className="border-l border-border pl-3 text-[0.8125rem] leading-[1.125rem]">
-            {COPY.hostRiskTodo}
-          </div>
         )}
       </div>
       <MoreOptions

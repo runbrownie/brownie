@@ -61,6 +61,7 @@ export function ServerAddressField({
                 id={a.id}
                 name="server-address"
                 aria-describedby={a.describedBy}
+                aria-invalid={a.invalid || undefined}
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}

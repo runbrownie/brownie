@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { expect, test } from "vitest";
 import { json, mockApi } from "@/test/mock-api";
 import { renderInRouter } from "@/test/render-in-router";
@@ -58,6 +59,8 @@ test("Connect shows the fingerprint with the command to check it, then Trust and
 
   await user.click(screen.getByRole("button", { name: "Connect" }));
   expect(await screen.findByText("SHA256:offeredOffered (ssh-ed25519)")).toBeInTheDocument();
+  // The button that was pressed is gone: the key to check takes focus.
+  expect(screen.getByText(/To check it, run/).parentElement).toHaveFocus();
   expect(screen.getByText(/To check it, run/).textContent).toBe(
     "To check it, run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub on gpu-box.",
   );
@@ -232,4 +235,90 @@ test("an unreadable key shows the reason and New key brings Setup back with the 
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(await screen.findByRole("heading", { name: "Setup" })).toBeInTheDocument();
   expect(screen.getByText(NEW_KEY)).toBeInTheDocument();
+});
+
+const pinnedFresh = () =>
+  runnerDetail({
+    status: "unavailable",
+    reason: "Not connected",
+    connection: { ...base, publicKey: OLD_KEY, hostKey: PINNED },
+  });
+
+test("New key while a connect is in flight is held", async () => {
+  const user = userEvent.setup();
+  let release: (r: Response) => void = () => {};
+  const api = mockApi({
+    "GET /api/runners/gpu-box?": () => json(rekeyed()),
+    "POST /api/runners/gpu-box/connect": () => new Promise<Response>((r) => (release = r)),
+    "POST /api/runners/gpu-box/rekey": () => json({ publicKey: NEW_KEY }),
+    "GET /api/runners": () => json({ runners: [], defaultRunner: "this-machine-docker" }),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await user.click(await screen.findByRole("button", { name: "Connect" }));
+  const newKey = await screen.findByRole("button", { name: "New key" });
+  expect(newKey).toHaveAttribute("aria-disabled", "true");
+  await user.click(newKey);
+  expect(api.calls.some((c) => c.url.endsWith("/rekey"))).toBe(false);
+
+  release(json({ state: "unreachable", reason: REFUSED }));
+  await waitFor(() => expect(newKey).not.toHaveAttribute("aria-disabled"));
+});
+
+test("a new key after a first connect that failed still says to replace the old key and starts over", async () => {
+  const user = userEvent.setup();
+  let detail = fresh();
+  mockApi({
+    "GET /api/runners/gpu-box?": () => json(detail),
+    "POST /api/runners/gpu-box/host-key": () => json(OFFERED),
+    "POST /api/runners/gpu-box/trust": () => {
+      detail = pinnedFresh();
+      return json({ state: "unreachable", reason: REFUSED });
+    },
+    "POST /api/runners/gpu-box/rekey": () => {
+      detail = rekeyed();
+      return json({ publicKey: NEW_KEY });
+    },
+    "GET /api/runners": () => json({ runners: [], defaultRunner: "this-machine-docker" }),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await user.click(await screen.findByRole("button", { name: "Connect" }));
+  await user.click(await screen.findByRole("button", { name: "Trust and connect" }));
+  await screen.findByText(/gpu-box refused the key\./);
+  expect(screen.getByText(/^1\. Add this key to/)).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "New key" }));
+  expect(await screen.findByText(/^1\. Replace Brownie's old key in/)).toBeInTheDocument();
+  expect(screen.queryByText(/gpu-box refused the key\./)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
+});
+
+/** A page that can be pointed at another runner, as a route-param change does. */
+function Switch() {
+  const [name, setName] = useState("gpu-box");
+  return (
+    <>
+      <button type="button" onClick={() => setName("other-box")}>
+        switch
+      </button>
+      <RunnerPageView name={name} />
+    </>
+  );
+}
+
+test("opening another runner starts its Setup over", async () => {
+  const user = userEvent.setup();
+  const message = "Can't reach gpu-box:22. Check the host, the port and any firewall in between.";
+  mockApi({
+    "GET /api/runners/gpu-box?": () => json(fresh()),
+    "GET /api/runners/other-box?": () =>
+      json({ ...fresh(), name: "other-box", label: "other-box" }),
+    "POST /api/runners/gpu-box/host-key": () =>
+      json({ error: { code: "runner_unreachable", message } }, 502),
+  });
+  renderInRouter(<Switch />);
+  await user.click(await screen.findByRole("button", { name: "Connect" }));
+  await screen.findByText(message);
+  await user.click(screen.getByRole("button", { name: "switch" }));
+  expect(await screen.findByRole("heading", { name: "other-box" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText(message)).not.toBeInTheDocument());
 });

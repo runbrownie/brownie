@@ -1,5 +1,5 @@
 import { ApiError, type OfferedHostKey, type RunnerDetail } from "@brownie/shared";
-import { type Ref, useId, useRef, useState } from "react";
+import { type Ref, useEffect, useId, useRef, useState } from "react";
 import { CodeText } from "@/components/code-text";
 import { Elapsed } from "@/components/elapsed";
 import { InlineOutcome } from "@/components/inline-outcome";
@@ -31,11 +31,14 @@ export function SetupSection({
   runner,
   headingRef,
   onAttempt,
+  onBusyChange,
   onDone,
 }: {
   runner: Pick<RunnerDetail, "name" | "label" | "connection">;
   headingRef: Ref<HTMLHeadingElement>;
   onAttempt(): void;
+  /** Whether a connect is in flight (the page holds New key meanwhile). */
+  onBusyChange(busy: boolean): void;
   onDone(connected: boolean): Promise<void> | void;
 }) {
   const headingId = useId();
@@ -49,10 +52,31 @@ export function SetupSection({
   const [failed, setFailed] = useState<string>();
   const { name, label, connection } = runner;
   const pinned = Boolean(connection.hostKey);
-  // Fixed while Setup stays up: a first connect that failed after the pin is still the first key.
-  const [replacing] = useState(pinned);
+  // A new key makes Setup read "Replace…"; a first connect that failed after the pin is still the first key.
+  const [replacing, setReplacing] = useState(pinned);
+  const prevKey = useRef(connection.publicKey);
   const user = connection.user ?? "";
   const running = busy;
+
+  useEffect(() => {
+    onBusyChange(busy);
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
+
+  // A new key starts Setup over: step 1 reads "Replace…" and nothing of the old key's attempt is left.
+  useEffect(() => {
+    if (prevKey.current === connection.publicKey) return;
+    prevKey.current = connection.publicKey;
+    setReplacing(true);
+    setOffered(undefined);
+    setFailed(undefined);
+  }, [connection.publicKey]);
+
+  // The key to check takes focus once it is on screen: the button that was pressed is gone.
+  const reviewing = offered !== undefined;
+  useEffect(() => {
+    if (reviewing) reviewRef.current?.focus();
+  }, [reviewing]);
 
   async function finish(attempt: () => Promise<{ state: string; reason?: string | undefined }>) {
     setBusy(true);
@@ -83,8 +107,6 @@ export function SetupSection({
     try {
       const key = await fetchHostKey(name);
       setOffered(key);
-      // The button that was pressed is gone: the key to check takes focus.
-      queueMicrotask(() => reviewRef.current?.focus());
     } catch (e) {
       setFailed(failureText(e));
     }

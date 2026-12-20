@@ -1,4 +1,10 @@
-import { ApiError, RUNNER_AGENTS_PAGE, type RunnerAgent, type RunnerDetail } from "@brownie/shared";
+import {
+  ApiError,
+  RUNNER_AGENTS_PAGE,
+  RUNNER_NOT_CONNECTED,
+  type RunnerAgent,
+  type RunnerDetail,
+} from "@brownie/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -31,12 +37,17 @@ import { CheckList } from "./check-list";
 import { KeyBlock } from "./copy-block";
 import { DeleteRunner } from "./delete-runner";
 import { HostKeyChange } from "./host-key-change";
-import { agentCount, RUNNER_PAGE_COPY as COPY, NOT_CONNECTED } from "./messages";
+import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
 import { NewKey } from "./new-key";
 import { takeSetupFocus } from "./pending-focus";
 import { NoBreakHyphens } from "./runner-notice";
 import { RunnerStatusLine } from "./runner-status";
 import { SetupSection } from "./setup-section";
+
+type FocusTarget = "setup" | "checks" | "status";
+
+/** How long a focus request waits for its heading to mount before it is dropped (a later mount must not steal focus). */
+const FOCUS_REQUEST_MS = 2000;
 
 type RunnerPageState = {
   runner: RunnerDetail;
@@ -47,15 +58,18 @@ type RunnerPageState = {
   /** Setup stays up from the first Connect until one succeeds, even when the runner's status moves on (a failed connect). */
   setupLatched: boolean;
   latchSetup(latched: boolean): void;
-  /** The heading focus is waiting to move to: Setup after Add or a new key, Checks after the first connect. */
-  focusRequest: "setup" | "checks" | undefined;
-  requestFocus(target: "setup" | "checks"): void;
+  /** A connect is in flight in Setup: New key waits for it. */
+  setupBusy: boolean;
+  setSetupBusy(busy: boolean): void;
+  /** The heading focus is waiting to move to: Setup after Add or a new key, Checks after the first connect, Status after a re-pin. */
+  focusRequest: FocusTarget | undefined;
+  requestFocus(target: FocusTarget): void;
   clearFocus(): void;
 };
 
 /** Whether the runner has never connected, or was given a new key and hasn't since (the server's "Not connected"). */
 export const isNotConnected = (r: Pick<RunnerDetail, "status" | "reason">) =>
-  r.status === "unavailable" && r.reason === NOT_CONNECTED;
+  r.status === "unavailable" && r.reason === RUNNER_NOT_CONNECTED;
 
 /** Whether an SSH runner's connection is up now (its Connection check passed); a new key drops it. */
 export const isConnected = (r: Pick<RunnerDetail, "status" | "checks">) =>
@@ -88,7 +102,14 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
     onSettled: () => qc.invalidateQueries({ queryKey: key, exact: true }),
   });
   const [setupLatched, latchSetup] = useState(false);
-  const [focusRequest, setFocusRequest] = useState<RunnerPageState["focusRequest"]>();
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<FocusTarget>();
+  // A request whose heading never mounts (no checks rendered, say) expires.
+  useEffect(() => {
+    if (!focusRequest) return;
+    const t = setTimeout(() => setFocusRequest(undefined), FOCUS_REQUEST_MS);
+    return () => clearTimeout(t);
+  }, [focusRequest]);
   // Add SSH runner left a note to land on Setup.
   const addedName = runner.name;
   useEffect(() => {
@@ -98,6 +119,8 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
     runner,
     setupLatched,
     latchSetup,
+    setupBusy,
+    setSetupBusy,
     focusRequest,
     requestFocus: setFocusRequest,
     clearFocus: () => setFocusRequest(undefined),
@@ -113,7 +136,7 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
  * Focuses `ref` when the page asks for `target` (after Add, a new key or the first connect), once the heading is
  * there: the request waits until the section mounts.
  */
-function useHeadingFocus(target: "setup" | "checks", ref: { current: HTMLElement | null }) {
+function useHeadingFocus(target: FocusTarget, ref: { current: HTMLElement | null }) {
   const { focusRequest, clearFocus } = useRunnerPage();
   useEffect(() => {
     if (focusRequest !== target || !ref.current) return;
@@ -154,21 +177,26 @@ function Section({
  * keys, and Trust the new host key re-pins the offered one (the server refuses if the host offers another by then).
  */
 function HostKeyChangeSection() {
-  const { runner } = useRunnerPage();
+  const { runner, requestFocus } = useRunnerPage();
   const qc = useQueryClient();
   const [failed, setFailed] = useState<string>();
   const change = runner.connection.hostKeyChange;
-  if (!change) return null;
+  // Re-pinned but still unreachable: the block is gone, and the reason it gives stays where it was.
+  if (!change) return failed ? <InlineOutcome tone="error">{failed}</InlineOutcome> : null;
   // The offered key as "<type> SHA256:<base64>": the server matches the SHA256 part.
   const sha256 = change.offered.split(" ").at(-1) ?? "";
   const trust = async () => {
     setFailed(undefined);
     try {
-      await repinHostKey(runner.name, sha256);
+      const result = await repinHostKey(runner.name, sha256);
+      if (result.state !== "ready") setFailed(result.reason ?? FORM_MSG.unreachable);
+      await qc.invalidateQueries({ queryKey: runnerQueryKey(runner.name), exact: true });
+      // The block is about to go: focus moves to Status, where the runner's state reads.
+      requestFocus("status");
     } catch (e) {
       setFailed(checkFailureText(e));
+      await qc.invalidateQueries({ queryKey: runnerQueryKey(runner.name), exact: true });
     }
-    await qc.invalidateQueries({ queryKey: runnerQueryKey(runner.name), exact: true });
   };
   return (
     <div className="grid gap-1">
@@ -186,8 +214,10 @@ function HostKeyChangeSection() {
 /** Status: the status line, its reason when it isn't ready, "Last checked 14:32" and Check again (design B4). */
 function StatusSection() {
   const { runner, checkAgain, checkFailed } = useRunnerPage();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useHeadingFocus("status", heading);
   return (
-    <Section title={COPY.status}>
+    <Section title={COPY.status} headingRef={heading}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <RunnerStatusLine
           status={runner.status}
@@ -260,7 +290,7 @@ function ChecksBody({ runner }: { runner: RunnerDetail }) {
  * hasn't since), and from the first Connect until one succeeds. When it does, Setup gives way to Checks.
  */
 function SetupPageSection() {
-  const { runner, setupLatched, latchSetup, requestFocus } = useRunnerPage();
+  const { runner, setupLatched, latchSetup, requestFocus, setSetupBusy } = useRunnerPage();
   const qc = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   useHeadingFocus("setup", heading);
@@ -277,7 +307,9 @@ function SetupPageSection() {
       await qc.invalidateQueries({ queryKey: key, exact: true });
     }
     latchSetup(false);
-    requestFocus("checks");
+    // Checks only has a heading to take focus once a run is on or has finished.
+    const after = qc.getQueryData<RunnerDetail>(key);
+    requestFocus(after && (after.checking || after.checks.length > 0) ? "checks" : "status");
   }
 
   return (
@@ -285,6 +317,7 @@ function SetupPageSection() {
       runner={runner}
       headingRef={heading}
       onAttempt={() => latchSetup(true)}
+      onBusyChange={setSetupBusy}
       onDone={done}
     />
   );
@@ -292,7 +325,7 @@ function SetupPageSection() {
 
 /** Connection (SSH runners): Host, Port and User, the fixed Isolation, the public key and the pinned host key (design B4). */
 function ConnectionSection() {
-  const { runner, setupLatched, latchSetup, requestFocus } = useRunnerPage();
+  const { runner, setupLatched, latchSetup, requestFocus, setupBusy } = useRunnerPage();
   const c = runner.connection;
   // Setup shows the key itself.
   const setupShown = isNotConnected(runner) || setupLatched;
@@ -326,6 +359,7 @@ function ConnectionSection() {
         <NewKey
           runner={runner}
           connected={isConnected(runner)}
+          disabled={setupBusy}
           onRekeyed={() => {
             latchSetup(false);
             requestFocus("setup");
@@ -435,7 +469,7 @@ export const RunnerPage = {
 /** This machine's runners: Status, Checks and Agents; they can't be deleted, so no Delete at all (design B4). */
 function ThisMachineRunnerPage({ runner }: { runner: RunnerDetail }) {
   return (
-    <RunnerPage.Provider runner={runner}>
+    <RunnerPage.Provider key={runner.name} runner={runner}>
       <RunnerPage.Status />
       <RunnerPage.Checks />
       <RunnerPage.Agents />
@@ -446,7 +480,7 @@ function ThisMachineRunnerPage({ runner }: { runner: RunnerDetail }) {
 /** An SSH runner: every section, in design B4's order. */
 function SshRunnerPage({ runner }: { runner: RunnerDetail }) {
   return (
-    <RunnerPage.Provider runner={runner}>
+    <RunnerPage.Provider key={runner.name} runner={runner}>
       <RunnerPage.HostKeyChange />
       <RunnerPage.Setup />
       <RunnerPage.Status />

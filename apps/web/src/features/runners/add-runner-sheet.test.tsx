@@ -24,7 +24,7 @@ const HOST_OFF = "Host runners are turned off on this server.";
 const Page = () => <RunnerPageView name={useParams({ strict: false }).name ?? ""} />;
 
 /** The sheet at "/", and the runner page at "/settings/runners/$name", so an Add really navigates. */
-function renderFlow() {
+function renderFlow({ offerHost = false }: { offerHost?: boolean } = {}) {
   const qc = createQueryClient({ queries: { retry: false } });
   const root = createRootRoute({
     component: () => (
@@ -42,7 +42,12 @@ function renderFlow() {
           <SheetHeader>
             <SheetTitle>Add SSH runner</SheetTitle>
           </SheetHeader>
-          <AddRunnerSheet spec={{ kind: "add-runner" }} sheetId={1} close={vi.fn()} />
+          <AddRunnerSheet
+            spec={{ kind: "add-runner" }}
+            sheetId={1}
+            close={vi.fn()}
+            offerHost={offerHost}
+          />
         </SheetContent>
       </Sheet>
     ),
@@ -96,7 +101,7 @@ test("Host is held with the reason while Host runners are off", async () => {
     "GET /api/runners": () =>
       json(runnersBody({ host: { ...hostRunner, status: "unavailable", reason: HOST_OFF } })),
   });
-  renderFlow();
+  renderFlow({ offerHost: true });
   const host = await screen.findByRole("radio", { name: "Host" });
   await waitFor(() => expect(host).toHaveAttribute("aria-disabled", "true"));
   expect(host).toHaveAccessibleDescription(HOST_OFF);
@@ -107,10 +112,20 @@ test("Host is held with the reason while Host runners are off", async () => {
 test("a Host runner can be chosen when Host runners are on", async () => {
   const user = userEvent.setup();
   mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
-  renderFlow();
+  renderFlow({ offerHost: true });
   const host = await screen.findByRole("radio", { name: "Host" });
   await user.click(host);
   expect(host).toBeChecked();
+  // The risk block is S3's: nothing unruled renders.
+  expect(screen.queryByText(/TODO-COPY/)).not.toBeInTheDocument();
+});
+
+test("S1 offers Docker isolation only", async () => {
+  mockApi({ "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })) });
+  renderFlow();
+  expect(await screen.findByRole("radio", { name: "Docker" })).toBeChecked();
+  expect(screen.queryByRole("radio", { name: "Host" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/TODO-COPY/)).not.toBeInTheDocument();
 });
 
 test("after Add, focus is on the Setup heading and the key has a Copy public key button", async () => {
@@ -152,6 +167,53 @@ test("a name that is taken is said on the Name field, in the server's words", as
   const name = await screen.findByRole("textbox", { name: "Name" });
   await waitFor(() => expect(name).toHaveAccessibleDescription(message));
   expect(name).toHaveFocus();
+});
+
+test("an empty Address says so on submit and takes focus", async () => {
+  const user = userEvent.setup();
+  const api = mockApi({ "GET /api/runners": () => json(runnersBody()) });
+  renderFlow();
+  await user.type(await screen.findByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.click(screen.getByRole("radio", { name: "Address" }));
+  await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
+  const address = await screen.findByRole("textbox", { name: "Address" });
+  expect(address).toBeInvalid();
+  expect(address).toHaveAccessibleDescription(/Enter an address\./);
+  await waitFor(() => expect(address).toHaveFocus());
+  expect(api.calls.some((c) => c.method === "POST")).toBe(false);
+});
+
+test("a refused server address is said on the Address field", async () => {
+  const user = userEvent.setup();
+  const message = "Enter a host and port, or a URL.";
+  mockApi({
+    "GET /api/runners": () => json(runnersBody()),
+    "POST /api/runners": () => json({ error: { code: "invalid_server_address", message } }, 400),
+  });
+  renderFlow();
+  await user.type(await screen.findByRole("textbox", { name: "Host" }), "gpu-box.lan");
+  await user.type(screen.getByRole("textbox", { name: "User" }), "ubuntu");
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  await user.click(screen.getByRole("radio", { name: "Address" }));
+  await user.type(screen.getByRole("textbox", { name: "Address" }), "nonsense");
+  await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
+  const address = await screen.findByRole("textbox", { name: "Address" });
+  await waitFor(() => expect(address).toBeInvalid());
+  expect(address).toHaveAccessibleDescription(message);
+  expect(address).toHaveFocus();
+});
+
+test("the More options summary names the port and the address", async () => {
+  const user = userEvent.setup();
+  mockApi({ "GET /api/runners": () => json(runnersBody()) });
+  renderFlow();
+  expect(await screen.findByText("Port 22 · Server address: tunnel over SSH")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /More options/ }));
+  await user.click(screen.getByRole("radio", { name: "Address" }));
+  await user.type(screen.getByRole("textbox", { name: "Address" }), "10.0.0.5:3000");
+  expect(screen.getByText("Port 22 · Server address: 10.0.0.5:3000")).toBeInTheDocument();
 });
 
 test("an http address warns once the field is left, never while typing", async () => {
