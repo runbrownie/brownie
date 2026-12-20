@@ -143,14 +143,16 @@ export async function bootRunners(d: {
  * An SSH runner (runners spec §13): its own Connection, connecting at once when its host key is pinned (none is never
  * connected: "Not connected"). Only the sealed key is held; it's opened into memory at each connect. On Docker it makes
  * the reverse tunnel at each connect and runs agents in containers (`d.ssh.docker`); on Host it makes the loopback
- * forwards at each connect and runs agents as the SSH user (`d.ssh.host`). Either way its first ensure records it as
- * the workload's runner of record.
+ * forwards at each connect and runs agents as the SSH user (`d.ssh.host`), and is unavailable while
+ * `BROWNIE_ALLOW_HOST_RUNNERS` is off (spec §5.4: the same opt-in as This machine's Host, read at each status). Either
+ * way its first ensure records it as the workload's runner of record.
  */
 function buildSshRunner(
   row: RunnerRow,
   d: {
     db: Db;
     vault: Pick<Vault, "open">;
+    allowHostRunners: () => boolean;
     log?: SshLog;
     awaitingConnect?: Set<string>;
     ssh: SshRunnerParts;
@@ -191,7 +193,10 @@ function buildSshRunner(
   );
   return {
     runner: { id: row.id, name: row.name, connection, isolation },
-    unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
+    unavailable: () => {
+      if (!docker && !d.allowHostRunners()) return HOST_RUNNERS_OFF;
+      return pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED;
+    },
     sshUser: row.sshUser,
     stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
   };
