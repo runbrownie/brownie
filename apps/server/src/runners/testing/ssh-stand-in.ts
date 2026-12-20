@@ -21,7 +21,7 @@ import { sshDockerIsolation } from "../ssh-docker.ts";
 import { memoryWorkloadSubnets } from "./memory-subnets.ts";
 
 /**
- * The stand-in remote for the gated SSH Docker int tests (`ssh-docker.int.test.ts`, `ssh-channels.int.test.ts`): the
+ * The stand-in remote for the gated SSH Docker int tests (`ssh-docker.int.test.ts`, `ssh-sessions.int.test.ts`): the
  * Sysbox container running sshd and its own dockerd described in the S1 PR, with `--device /dev/fuse` and `/` made
  * rshared by its entrypoint, user `ubuntu` in its docker group, `AllowStreamLocalForwarding yes`. Never a real host. Run
  * by hand (CI has no Sysbox), with:
@@ -87,8 +87,8 @@ export type StandIn = {
  */
 export async function startStandIn(o: {
   owners: StandInOwner[];
-  /** The connection's channel cap; its default when absent. */
-  maxChannels?: number;
+  /** The connection's exec-session cap; its default when absent. */
+  maxSessions?: number;
 }): Promise<StandIn> {
   const env = standInEnv;
   if (!env.container) throw new Error("BROWNIE_SSH_CONTAINER names the stand-in's container.");
@@ -206,7 +206,7 @@ export async function startStandIn(o: {
       },
       serverAddress: runner.serverAddress,
       serverSid6: sid6,
-      ...(o.maxChannels !== undefined ? { maxChannels: o.maxChannels } : {}),
+      ...(o.maxSessions !== undefined ? { maxSessions: o.maxSessions } : {}),
     });
     const state = await conn.connect();
     if (state.state !== "ready")

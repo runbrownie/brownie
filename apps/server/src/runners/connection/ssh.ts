@@ -16,7 +16,7 @@ import {
   ChannelGate,
   type ChannelKind,
   type ChannelStats,
-  DEFAULT_SSH_MAX_CHANNELS,
+  DEFAULT_SSH_MAX_SESSIONS,
 } from "./channel-gate.ts";
 
 const { Client } = ssh2;
@@ -467,8 +467,8 @@ export class SshConnection implements RunnerConnection {
       tunnel?: SshTunnelTargets;
       /** How the runner's agents reach Brownie; the tunnel by default. */
       serverAddress?: SshServerAddress;
-      /** The exec sessions run at once (`BROWNIE_SSH_MAX_CHANNELS`, 3 or more); `DEFAULT_SSH_MAX_CHANNELS` by default. */
-      maxChannels?: number;
+      /** The exec sessions run at once (`BROWNIE_SSH_MAX_SESSIONS`, 3 or more); `DEFAULT_SSH_MAX_SESSIONS` by default. */
+      maxSessions?: number;
       /** The wait before a refused channel is opened again (a test passes its own). */
       retryWait?: (ms: number) => Promise<void>;
       /**
@@ -484,11 +484,11 @@ export class SshConnection implements RunnerConnection {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
     };
-    this.gate = new ChannelGate(d.maxChannels ?? DEFAULT_SSH_MAX_CHANNELS);
+    this.gate = new ChannelGate(d.maxSessions ?? DEFAULT_SSH_MAX_SESSIONS);
     this.retryWait = d.retryWait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** The channels open and waiting now, and their peaks (the measurement in `ssh-channels.int.test.ts` reads them). */
+  /** The channels open and waiting now, and their peaks (the measurement in `ssh-sessions.int.test.ts` reads them). */
   channelStats(): ChannelStats {
     return this.gate.stats();
   }

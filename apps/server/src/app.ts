@@ -622,7 +622,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // here, and its workloads are a Docker isolation on its own Docker, sharing the workspace counts and the transport's
     // reads.
     ssh: {
-      maxChannels: config.sshMaxChannels,
+      maxSessions: config.sshMaxSessions,
       serverSid6,
       tunnel: {
         agent: () => ({ kind: "unix", path: config.agentSocket }),

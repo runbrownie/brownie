@@ -5,7 +5,7 @@ import { type HarnessId, teamZoneDefault, zoneSchema } from "@brownie/shared";
 import { z } from "zod";
 import { DEFAULT_CLIENT_ORIGIN } from "./auth/origins.ts";
 import { expandHome } from "./host-path.ts";
-import { DEFAULT_SSH_MAX_CHANNELS, MIN_CHANNEL_CAP } from "./runners/connection/channel-gate.ts";
+import { DEFAULT_SSH_MAX_SESSIONS, MIN_CHANNEL_CAP } from "./runners/connection/channel-gate.ts";
 import { runtimeRootPath } from "./runtime-dir.ts";
 import { BROWNIE_IMAGE_TAG } from "./version.ts";
 
@@ -64,8 +64,8 @@ export interface Config {
   agentSubnets: string;
   /** `BROWNIE_TIMEZONE` (S9): the zone agent-created schedules default to, named in the generated CLAUDE.md. */
   teamTimezone: string;
-  /** `BROWNIE_SSH_MAX_CHANNELS`: the channels an SSH runner's connection opens at once; more wait (`ChannelGate`). */
-  sshMaxChannels: number;
+  /** `BROWNIE_SSH_MAX_SESSIONS`: the exec sessions an SSH runner's connection runs at once; more wait (`ChannelGate`). */
+  sshMaxSessions: number;
 }
 
 const DEFAULT_CLI_BUNDLE = fileURLToPath(new URL("../../../apps/cli/dist/bwn.js", import.meta.url));
@@ -144,12 +144,12 @@ const envSchema = z.object({
     .default("10.213.0.0/16")
     .refine(isAgentSubnetPool, "must be an IPv4 CIDR of /28 or wider, like 10.213.0.0/16"),
   BROWNIE_TIMEZONE: zoneSchema.optional(),
-  // Two channels are kept for short commands, so one is left for a long one only from 3 (`ChannelGate`).
-  BROWNIE_SSH_MAX_CHANNELS: z.coerce
+  // Two sessions are kept for short commands, so one is left for a long one only from 3 (`ChannelGate`).
+  BROWNIE_SSH_MAX_SESSIONS: z.coerce
     .number({ message: "must be an integer of 3 or more" })
     .int("must be an integer of 3 or more")
     .min(MIN_CHANNEL_CAP, "must be an integer of 3 or more")
-    .default(DEFAULT_SSH_MAX_CHANNELS),
+    .default(DEFAULT_SSH_MAX_SESSIONS),
   // "none", or a comma list; each entry is checked in loadConfig, which knows NODE_ENV.
   BROWNIE_CLIENT_ORIGINS: z
     .string()
@@ -292,6 +292,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     agentHosts: agentHosts?.length ? agentHosts : undefined,
     agentSubnets: e.BROWNIE_AGENT_SUBNETS,
     teamTimezone: e.BROWNIE_TIMEZONE ?? teamZoneDefault(),
-    sshMaxChannels: e.BROWNIE_SSH_MAX_CHANNELS,
+    sshMaxSessions: e.BROWNIE_SSH_MAX_SESSIONS,
   };
 }

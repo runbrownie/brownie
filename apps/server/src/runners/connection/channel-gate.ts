@@ -5,7 +5,7 @@
  *
  * Only sessions are capped: `MaxSessions` counts shell, exec and subsystem sessions, not forwarded channels, so the
  * Docker socket's streamlocal forwards and `connectTcp`'s forwards are counted (`open`, `peak`) but never wait. The
- * measurement (`ssh-channels.int.test.ts`) saw 17 channels at once on a default sshd with three agents and their
+ * measurement (`ssh-sessions.int.test.ts`) saw 17 channels at once on a default sshd with three agents and their
  * browsers, none refused; capping them with the sessions made tool calls wait behind the harnesses and browser streams
  * until they timed out. The Docker API's calls share at most `DOCKER_POOL` channels of their own (`DockerSocketPool`
  * in `ssh.ts`, a gate of the same kind). The reverse tunnel's streams are opened by the host: counted (`tunnel`), never
@@ -23,8 +23,8 @@
 
 export type ChannelKind = "short" | "long";
 
-/** The sessions a connection runs at once unless `BROWNIE_SSH_MAX_CHANNELS` says otherwise. */
-export const DEFAULT_SSH_MAX_CHANNELS = 8;
+/** The sessions a connection runs at once unless `BROWNIE_SSH_MAX_SESSIONS` says otherwise. */
+export const DEFAULT_SSH_MAX_SESSIONS = 8;
 /** The smallest cap the gate works with: one long and the two kept for short ones. */
 export const MIN_CHANNEL_CAP = 3;
 /** The slots long channels leave free. */
@@ -36,8 +36,8 @@ export type ChannelStats = {
   /** The most open at once since the last `resetPeak`. */
   peak: number;
   /** Capped channels open now (on a connection: its exec sessions, what sshd's `MaxSessions` counts) and their peak. */
-  capped: number;
-  peakCapped: number;
+  sessions: number;
+  peakSessions: number;
   /** Opens waiting for a slot now, and the most at once. */
   queued: number;
   peakQueued: number;
@@ -67,7 +67,7 @@ export class ChannelGate {
 
   constructor(readonly cap: number) {
     if (!Number.isInteger(cap) || cap < MIN_CHANNEL_CAP)
-      throw new Error(`The channel cap must be an integer of ${MIN_CHANNEL_CAP} or more.`);
+      throw new Error(`The session cap must be an integer of ${MIN_CHANNEL_CAP} or more.`);
   }
 
   /**
@@ -110,8 +110,8 @@ export class ChannelGate {
     return {
       open: this.open,
       peak: this.peaks.open,
-      capped: this.capped,
-      peakCapped: this.peaks.capped,
+      sessions: this.capped,
+      peakSessions: this.peaks.capped,
       queued: this.queue.length,
       peakQueued: this.peaks.queued,
       tunnel: this.tunnel,

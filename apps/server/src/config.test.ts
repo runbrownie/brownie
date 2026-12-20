@@ -58,12 +58,12 @@ describe("loadConfig", () => {
     // BROWNIE_AGENT_URL is gone: Docker agents reach Brownie through the relay (runners spec §9.2).
     expect(o).not.toHaveProperty("agentUrl");
   });
-  test("BROWNIE_SSH_MAX_CHANNELS defaults to 8 and must be an integer of 3 or more", () => {
-    expect(loadConfig(ok).sshMaxChannels).toBe(8);
-    expect(loadConfig({ ...ok, BROWNIE_SSH_MAX_CHANNELS: "30" }).sshMaxChannels).toBe(30);
+  test("BROWNIE_SSH_MAX_SESSIONS defaults to 8 and must be an integer of 3 or more", () => {
+    expect(loadConfig(ok).sshMaxSessions).toBe(8);
+    expect(loadConfig({ ...ok, BROWNIE_SSH_MAX_SESSIONS: "30" }).sshMaxSessions).toBe(30);
     for (const bad of ["2", "0", "-1", "4.5", "many"])
-      expect(() => loadConfig({ ...ok, BROWNIE_SSH_MAX_CHANNELS: bad })).toThrow(
-        /BROWNIE_SSH_MAX_CHANNELS/,
+      expect(() => loadConfig({ ...ok, BROWNIE_SSH_MAX_SESSIONS: bad })).toThrow(
+        /BROWNIE_SSH_MAX_SESSIONS/,
       );
   });
   test("BROWNIE_AGENT_SUBNETS defaults to 10.213.0.0/16 and must be an IPv4 CIDR of /28 or wider", () => {

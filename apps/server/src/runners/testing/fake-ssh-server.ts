@@ -57,7 +57,7 @@ export interface FakeSshServer {
   /** Channels the clients opened (sessions and forwards) that are open now, and the most at once. */
   readonly openChannels: number;
   readonly peakChannels: number;
-  /** Channel opens refused so far (`maxChannels` or `refuseOpens`). */
+  /** Channel opens refused so far (`maxSessions` or `refuseOpens`). */
   readonly refusedOpens: number;
   /** The next `n` channel opens are refused as OpenSSH refuses one past `MaxSessions`. */
   refuseOpens(n: number): void;
@@ -122,6 +122,8 @@ function forward(ch: ssh2.ServerChannel, target: Duplex): void {
     clientDone = true;
     maybeClose();
   });
+  // A target that is gone stops the pipe reading the channel: drain it, or the channel never emits its close.
+  target.on("close", () => ch.resume());
   target.on("error", () => ch.destroy());
   ch.on("close", () => target.destroy());
 }

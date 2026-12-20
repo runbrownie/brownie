@@ -97,8 +97,8 @@ test("the counters follow capped and uncapped channels, the tunnel's streams and
   expect(g.stats()).toEqual({
     open: 2,
     peak: 2,
-    capped: 1,
-    peakCapped: 1,
+    sessions: 1,
+    peakSessions: 1,
     queued: 0,
     peakQueued: 0,
     tunnel: 1,
@@ -107,9 +107,9 @@ test("the counters follow capped and uncapped channels, the tunnel's streams and
   a.release();
   endTunnel();
   endTunnel();
-  expect(g.stats()).toMatchObject({ open: 1, peak: 2, capped: 0, tunnel: 0, peakTunnel: 1 });
+  expect(g.stats()).toMatchObject({ open: 1, peak: 2, sessions: 0, tunnel: 0, peakTunnel: 1 });
   g.resetPeak();
-  expect(g.stats()).toMatchObject({ peak: 1, peakCapped: 0, peakTunnel: 0 });
+  expect(g.stats()).toMatchObject({ peak: 1, peakSessions: 0, peakTunnel: 0 });
   b.release();
 });
 
@@ -117,7 +117,7 @@ test("an uncapped channel never waits, and doesn't take a capped slot", async ()
   const g = new ChannelGate(3);
   const held = await Promise.all([take(g, "short"), take(g, "short"), take(g, "short")]);
   const free = await take(g, "long", false);
-  expect(g.stats()).toMatchObject({ open: 4, capped: 3, queued: 0 });
+  expect(g.stats()).toMatchObject({ open: 4, sessions: 3, queued: 0 });
   free.release();
   const w = take(g, "short");
   expect(await settled(w)).toBe(false);

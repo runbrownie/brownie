@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { fetchJsonVersion } from "../browser/cdp-client.ts";
 import { type BrowserEndpoint, BrowserManager } from "../browser/manager.ts";
 import { BROWNIE_IMAGE_TAG } from "../version.ts";
-import { DEFAULT_SSH_MAX_CHANNELS } from "./connection/channel-gate.ts";
+import { DEFAULT_SSH_MAX_SESSIONS } from "./connection/channel-gate.ts";
 import { AGENT_RELAY_URL } from "./isolation/docker/relay.ts";
 import {
   type StandIn,
@@ -62,7 +62,7 @@ async function phase(
     cap,
     phase: name,
     peak: st.peak,
-    peakSessions: st.peakCapped,
+    peakSessions: st.peakSessions,
     peakQueued: st.peakQueued,
     peakTunnel: st.peakTunnel,
     ms: Date.now() - t0,
@@ -76,7 +76,7 @@ async function measure(cap: number, label: string, rows: Row[]): Promise<void> {
     ownerId: randomUUID(),
     ownerRef: `ch${randomBytes(4).toString("hex")}`,
   }));
-  const s = await startStandIn({ owners, maxChannels: cap });
+  const s = await startStandIn({ owners, maxSessions: cap });
   try {
     const browsers = new BrowserManager({
       config: { browserImage: BROWSER_IMAGE, teamTimezone: "UTC" },
@@ -204,7 +204,7 @@ describe.skipIf(!standInEnv.enabled)("SSH channels on the stand-in (measurement)
   test("three agents with browsers through a start, a turn and a stop, uncapped and at the default cap", async () => {
     const rows: Row[] = [];
     await measure(UNCAPPED, "none", rows);
-    await measure(DEFAULT_SSH_MAX_CHANNELS, String(DEFAULT_SSH_MAX_CHANNELS), rows);
+    await measure(DEFAULT_SSH_MAX_SESSIONS, String(DEFAULT_SSH_MAX_SESSIONS), rows);
     console.log(
       `\nSSH channels, ${AGENTS} agents with browsers (stand-in, MaxSessions 10):\n${table(rows)}\n`,
     );
