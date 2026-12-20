@@ -165,7 +165,6 @@ import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
 import { sshDockerIsolation } from "./runners/ssh-docker.ts";
-import type { BrowserSupport } from "./runners/types.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
