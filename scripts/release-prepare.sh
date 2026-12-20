@@ -44,9 +44,10 @@ git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bo
 git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
   tag -a "$tag" -m "release $tag"
 
-# Which images changed since the previous release. With no previous release, or a forced rebuild, both did.
+# Which images changed since the previous release. With no previous release, or a forced rebuild, all three did.
 base_changed=true
 browser_changed=true
+relay_changed=true
 reason="no previous release"
 if [ "$force" = true ]; then
   reason="force_rebuild"
@@ -54,6 +55,7 @@ elif [ -n "$prev" ]; then
   reason="diff against $prev"
   base_changed=false
   browser_changed=false
+  relay_changed=false
   if ! git diff --quiet "$prev" "$tag" -- images/base apps/cli packages/shared pnpm-lock.yaml '.github/workflows/base-image*.yml'; then
     base_changed=true
   fi
@@ -64,6 +66,9 @@ elif [ -n "$prev" ]; then
   if ! git diff --quiet "$prev" "$tag" -- images/browser '.github/workflows/browser-image*.yml'; then
     browser_changed=true
   fi
+  if ! git diff --quiet "$prev" "$tag" -- images/relay '.github/workflows/relay-image*.yml'; then
+    relay_changed=true
+  fi
 fi
 
 {
@@ -72,13 +77,14 @@ fi
   echo "prev=${prev#v}"
   echo "base_changed=$base_changed"
   echo "browser_changed=$browser_changed"
+  echo "relay_changed=$relay_changed"
 } >> "${GITHUB_OUTPUT:-/dev/null}"
 {
   echo "### Release plan ($mode)"
   echo "- version: \`$version\` (previous: \`${prev:-none}\`)"
-  echo "- base image changed: \`$base_changed\`, browser image changed: \`$browser_changed\` ($reason)"
+  echo "- base image changed: \`$base_changed\`, browser image changed: \`$browser_changed\`, relay image changed: \`$relay_changed\` ($reason)"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-echo "release $tag, previous '${prev:-none}', base_changed=$base_changed, browser_changed=$browser_changed ($reason)"
+echo "release $tag, previous '${prev:-none}', base_changed=$base_changed, browser_changed=$browser_changed, relay_changed=$relay_changed ($reason)"
 
 if [ "$mode" = push ]; then
   # One atomic push: if main moved since this run started, it is rejected and nothing is published.

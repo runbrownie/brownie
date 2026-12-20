@@ -32,15 +32,18 @@ import { BrowserViews } from "./view.ts";
  * The real-browser smoke tests (spec §16 items 1, 2, 3 and 5, and §5.1's measurements): the real browser image, the real BrowserManager on the
  * local Docker, the real relay on an agent listener, and stock agent-browser (on PATH, or AGENT_BROWSER_BIN) driving
  * it through AGENT_BROWSER_CDP and AGENT_BROWSER_CDP_HEADERS as an agent does. Each test has its own agent, so its
- * own container (`brownie-browser-browser-t-*`), profile and workspace. No boot reconcile runs here: the
+ * own container (`brownie-browser-<prefix>-*`, the name the manager derives from the agent's ref), profile and workspace. No boot reconcile runs here: the
  * Docker host may carry another server's containers, and every lookup and removal is scoped to this file's agents.
- * Gated: `BROWNIE_BROWSER_TESTS=1`, with `BROWNIE_BROWSER_IMAGE` naming a built browser image.
+ * Gated: `BROWNIE_BROWSER_TESTS=1`, with `BROWNIE_BROWSER_IMAGE` naming a built browser image. Every agent ref, volume, proxy
+ * container and network it creates starts with `<BROWNIE_CONTAINER_PREFIX>-` (default `bwn-int`), and `afterAll` removes
+ * whatever is left by that prefix.
  */
 
 const enabled = process.env.BROWNIE_BROWSER_TESTS === "1";
 const suite = enabled ? describe : describe.skip;
 
 const IMAGE = process.env.BROWNIE_BROWSER_IMAGE ?? "brownie-browser:test";
+const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
 const AGENT_BROWSER = process.env.AGENT_BROWSER_BIN ?? "agent-browser";
 /** One agent-browser command; the first one also starts the browser (and a slow start answers 504). */
 const COMMAND_MS = 60_000;
@@ -77,7 +80,7 @@ const secretValues = new Map<string, string>();
  * v1.0.5: v1.0.4 segfaults (exit 139) on Chromium's first connections through tinyproxy.
  * Its own network, its port published on the browser network's gateway, as a user's proxy outside that network is.
  */
-const SOCKS_IMAGE = "browser-t-microsocks:local";
+const SOCKS_IMAGE = `${PREFIX}-microsocks:local`;
 const SOCKS_DOCKERFILE = `FROM public.ecr.aws/docker/library/alpine:3.20 AS build
 RUN apk add --no-cache build-base
 ADD https://github.com/rofl0r/microsocks/archive/refs/tags/v1.0.5.tar.gz /src.tar.gz
@@ -129,7 +132,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         return (
           a && {
             ref: a.ref,
-            storage: folderStorage(a.workdir, `tl-runners-pr4a-${a.ref}`),
+            storage: folderStorage(a.workdir, `${a.ref}-profile`),
             browser: { enabled: true, ...(a.proxy ? { proxy: a.proxy } : {}) },
           }
         );
@@ -168,6 +171,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
   afterAll(async () => {
     await listener?.close();
     await pages?.close();
+    await sweepByPrefix();
     if (networkCreated) {
       const net = dk.getNetwork(BROWSER_NETWORK);
       const attached = Object.keys((await net.inspect()).Containers ?? {});
@@ -177,8 +181,33 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
     if (socksImageBuilt) await dk.getImage(SOCKS_IMAGE).remove({ force: true });
   });
 
+  /** Whatever a failed test left, by the test prefix: browsers, proxies, their networks and the profile volumes. */
+  async function sweepByPrefix() {
+    const containerPrefixes = [`brownie-browser-${PREFIX}-`, `${PREFIX}-`];
+    for (const c of await dk.listContainers({ all: true })) {
+      const names = c.Names.map((n) => n.replace(/^\//, ""));
+      if (names.some((n) => containerPrefixes.some((p) => n.startsWith(p))))
+        await dk
+          .getContainer(c.Id)
+          .remove({ force: true })
+          .catch(() => undefined);
+    }
+    for (const n of await dk.listNetworks())
+      if (n.Name.startsWith(`${PREFIX}-`))
+        await dk
+          .getNetwork(n.Id)
+          .remove()
+          .catch(() => undefined);
+    for (const v of (await dk.listVolumes()).Volumes ?? [])
+      if (v.Name.startsWith(`${PREFIX}-`))
+        await dk
+          .getVolume(v.Name)
+          .remove({ force: true })
+          .catch(() => undefined);
+  }
+
   async function newAgent(o: { proxy?: BrowserConfig["proxy"] } = {}): Promise<Agent> {
-    const ref = `browser-t-${randomBytes(4).toString("hex")}`;
+    const ref = `${PREFIX}-${randomBytes(4).toString("hex")}`;
     const id = `${ref}-agent`;
     const workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-int-work-")));
     const abHome = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-int-ab-")));
@@ -209,7 +238,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         .remove({ force: true })
         .catch(() => undefined);
     await dk
-      .getVolume(`tl-runners-pr4a-${a.ref}`)
+      .getVolume(`${a.ref}-profile`)
       .remove({ force: true })
       .catch(() => undefined);
     await rm(a.workdir, { recursive: true, force: true });
@@ -612,7 +641,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
   type Socks = { ip: string; port: number; close(): Promise<void> };
 
   /**
-   * A SOCKS5 proxy with a username and password (microsocks) in a `browser-t-*` container on its own `browser-t-*`
+   * A SOCKS5 proxy with a username and password (microsocks) in a `<prefix>-socks-*` container on its own `<prefix>-socksnet-*`
    * network, published on the browser network's gateway. `hosts` are `name:ip` entries only its resolver knows.
    */
   async function startSocks(o: {
@@ -621,7 +650,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
     hosts: string[];
   }): Promise<Socks> {
     if (!socksImageBuilt) {
-      const dir = await mkdtemp(path.join(os.tmpdir(), "browser-t-socks-"));
+      const dir = await mkdtemp(path.join(os.tmpdir(), "browser-int-socks-"));
       try {
         await writeFile(path.join(dir, "Dockerfile"), SOCKS_DOCKERFILE);
         await dockerCli("build", "-q", "-t", SOCKS_IMAGE, dir);
@@ -631,13 +660,13 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       }
     }
     const tag = randomBytes(4).toString("hex");
-    const netName = `browser-t-socksnet-${tag}`;
+    const netName = `${PREFIX}-socksnet-${tag}`;
     const net = await dk.createNetwork({ Name: netName, Driver: "bridge" });
     const gateway = await browserGateway();
     let container: Docker.Container | undefined;
     try {
       container = await dk.createContainer({
-        name: `browser-t-socks-${tag}`,
+        name: `${PREFIX}-socks-${tag}`,
         Image: SOCKS_IMAGE,
         Cmd: ["-i", "0.0.0.0", "-p", "1080", "-u", o.user, "-P", o.password],
         ExposedPorts: { "1080/tcp": {} },

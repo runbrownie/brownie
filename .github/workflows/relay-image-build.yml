@@ -1,0 +1,133 @@
+name: Relay image build
+
+# Reusable: one native build per arch of images/relay (socat on Alpine). Test mode loads the image locally; push mode
+# pushes by digest (untagged), pulls that digest back for the smoke test, and only then uploads the digest for the merge
+# job. Nothing untested is ever tagged.
+on:
+  workflow_call:
+    inputs:
+      push:
+        type: boolean
+        required: true
+      write_cache:
+        type: boolean
+        required: true
+      no_cache:
+        type: boolean
+        required: true
+      # The git ref to build (the release tag); empty builds the triggering ref.
+      ref:
+        type: string
+        required: false
+        default: ""
+
+# No permissions block: a reusable workflow can only downgrade the caller's token, and an explicit block would set
+# packages to none and break the GHCR push. The caller's per-job grants (contents: read; packages: write only on the
+# publishing jobs) are the real limit.
+
+env:
+  IMAGE: ghcr.io/usebrownie/brownie/relay
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+
+      - name: Log in to GHCR
+        if: ${{ inputs.push }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build (test mode, load locally)
+        if: ${{ !inputs.push }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/relay
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: brownie-relay:test
+          provenance: false
+          sbom: false
+          no-cache: ${{ inputs.no_cache }}
+          cache-from: type=gha,scope=relay-image-${{ matrix.arch }}
+          cache-to: ${{ inputs.write_cache && format('type=gha,scope=relay-image-{0},mode=max', matrix.arch) || '' }}
+
+      - name: Build and push by digest
+        id: push
+        if: ${{ inputs.push }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/relay
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          sbom: false
+          no-cache: ${{ inputs.no_cache }}
+          cache-from: type=gha,scope=relay-image-${{ matrix.arch }}
+          cache-to: ${{ inputs.write_cache && format('type=gha,scope=relay-image-{0},mode=max', matrix.arch) || '' }}
+
+      # The image forwards a TCP port to a unix socket, as the relay does, as a non-root uid:gid with no capabilities and
+      # a read-only root.
+      - name: Smoke test
+        env:
+          PUSH: ${{ inputs.push }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          if [ "$PUSH" = true ]; then
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$DIGEST'"; exit 1; }
+            ref="${IMAGE}@${DIGEST}"
+            docker pull "$ref"
+          else
+            ref=brownie-relay:test
+          fi
+          sock_dir="$(mktemp -d)"
+          chmod 0777 "$sock_dir"
+          docker run -d --name relay-smoke-upstream --user 4242:4242 -v "$sock_dir:/s" --entrypoint /usr/bin/socat "$ref" \
+            UNIX-LISTEN:/s/up.sock,fork,mode=0600 EXEC:/bin/cat
+          for _ in $(seq 1 20); do [ -S "$sock_dir/up.sock" ] && break; sleep 0.5; done
+          docker run -d --name relay-smoke --user 4242:4242 --cap-drop ALL --read-only --security-opt no-new-privileges:true \
+            -v "$sock_dir/up.sock:/run/brownie/drive.sock" "$ref" \
+            TCP-LISTEN:7070,fork,reuseaddr UNIX-CONNECT:/run/brownie/drive.sock
+          sleep 2
+          got="$(docker run --rm --network "container:relay-smoke" --entrypoint /bin/sh "$ref" \
+            -c 'echo ping | /usr/bin/socat -t2 - TCP:127.0.0.1:7070')"
+          docker rm -f relay-smoke relay-smoke-upstream
+          [ "$got" = ping ] || { echo "::error::the relay did not forward, got '$got'"; exit 1; }
+
+      - name: Export digest
+        if: ${{ inputs.push }}
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-relay-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1

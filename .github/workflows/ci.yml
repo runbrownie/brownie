@@ -145,12 +145,15 @@ jobs:
         env:
           BROWNIE_BROWSER_TESTS: "1"
           BROWNIE_BROWSER_IMAGE: brownie-browser:test
+          BROWNIE_CONTAINER_PREFIX: ci-browser
 
   # The drive (mindmount) against its real services from docker-compose.dev.yml: Postgres, rustfs and the server.
   # The CLI smoke runs here too: the server refuses to boot without a drive that trusts its issuer key.
+  # The Docker int test runs here too, since it needs the same mindmount: the base and relay images are built in the
+  # job and stay local (tags `brownie-*:test`; nothing is pushed or logged in to a registry).
   drive-int:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       BROWNIE_SECRET_KEY: drive-int-test-key-0123456789abcdef0123
       BROWNIE_DRIVE_ISSUER_PUB: ${{ github.workspace }}/.drive-issuer.pub
@@ -181,6 +184,28 @@ jobs:
       - run: pnpm vitest run apps/server/src/drive/*.int.test.ts
         env:
           BROWNIE_DRIVE_TESTS: "1"
+      # The Docker workload against the real daemon and this drive. The CLI is already built above; the images are built from this checkout's files; the
+      # token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
+      - name: Build the base and relay images
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker build -t brownie-relay:test images/relay
+          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+            --secret id=github_token,env=GITHUB_TOKEN \
+            --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
+            --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
+            --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
+            images/base
+      # The test's share folder, where the drive's sidecar mounts a folder; the runner user owns it.
+      - run: sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /var/lib/brownie-share
+      - run: pnpm vitest run apps/server/src/runtime/docker/docker.int.test.ts
+        env:
+          BROWNIE_DOCKER_TESTS: "1"
+          BROWNIE_DRIVE_TESTS: "1"
+          BROWNIE_TEST_BASE_IMAGE: brownie-base:test
+          BROWNIE_TEST_RELAY_IMAGE: brownie-relay:test
       # Boots the built server (BROWNIE_SECRET_KEY above is the key the drive was started with) on a throwaway database.
       - name: CLI smoke
         run: scripts/smoke-cli.sh
