@@ -71,6 +71,7 @@ if (!captureArg) {
   console.error("usage: pnpm shots <capture-file> [--out <dir>] [--skip-build]");
   process.exit(2);
 }
+const driveUrl: string = driveUrlEnv;
 const captureFile = path.resolve(process.cwd(), captureArg);
 const adminUrl = process.env.SHOTS_DATABASE_URL;
 if (!adminUrl) {
@@ -90,8 +91,8 @@ const outDir = path.resolve(
 );
 
 // The app won't boot without a drive (and its default URL could be a live one), so the drive is the caller's.
-const driveUrl = process.env.BROWNIE_DRIVE_URL;
-if (!driveUrl) {
+const driveUrlEnv = process.env.BROWNIE_DRIVE_URL;
+if (!driveUrlEnv) {
   console.error(
     "Set BROWNIE_DRIVE_URL to a throwaway mindmount drive that trusts this BROWNIE_SECRET_KEY's issuer key (`pnpm drive-issuer-key`); the app can't boot without one.",
   );
