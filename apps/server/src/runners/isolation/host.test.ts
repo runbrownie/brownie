@@ -24,6 +24,7 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
+import { MINDMOUNT_DOCS_URL } from "../checks.ts";
 import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
 import type { Workload, WorkloadSpec } from "../types.ts";
@@ -676,7 +677,60 @@ test("this machine's Host runner reports FUSE mounts, mindmount and harness rows
   expect(rows.map((r) => r.name)).toEqual(["FUSE mounts", "mindmount", "Claude Code", "Codex"]);
   expect(rows[2]?.fix).toBe("Agents here can't use Claude Code.");
 
-  // No fusermount3 fails the row even with fuse.conf set.
+  // No fusermount3 fails the row even with fuse.conf set, naming the machine and the package.
   bins.delete("/usr/bin/fusermount3");
-  expect((await host.check())[0]).toMatchObject({ id: "fusermount", status: "failed" });
+  expect((await host.check())[0]).toEqual({
+    id: "fusermount",
+    name: "FUSE mounts",
+    status: "failed",
+    title: "This machine has no fusermount3.",
+    fix: "Install fuse3:",
+    command: "sudo apt install fuse3",
+  });
+});
+
+test("an SSH host's missing fusermount3 names the host", async () => {
+  const connection = new FakeConnection({
+    onRun: () => ({ code: 1, stdout: "", stderr: "" }),
+  });
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+    machine: "gpu-box",
+    installs: { user: "or", harnesses: [] },
+  });
+  expect((await host.check())[0]).toMatchObject({ title: "gpu-box has no fusermount3." });
+});
+
+test("mindmount takes the version from the second word of its --version line", async () => {
+  const line = (out: string) =>
+    new HostIsolation({
+      connection: new FakeConnection({
+        onRun: (cmd) =>
+          cmd[0] === "/opt/mm/mindmount"
+            ? { code: 0, stdout: out, stderr: "" }
+            : { code: 0, stdout: "", stderr: "" },
+        onReadFile: () => "user_allow_other\n",
+      }),
+      store,
+      bwnDir: "/nonexistent/bin",
+      drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+      installs: { user: "or", harnesses: [] },
+    })
+      .check()
+      .then((rows) => rows.find((r) => r.id === "mindmount"));
+  expect(await line("mindmount 0.0.1-rc.1 (commit f4a353a5086c)\n")).toMatchObject({
+    status: "ok",
+  });
+  expect(await line("mindmount 0.0.2 (commit f4a353a5086c)\n")).toEqual({
+    id: "mindmount",
+    name: "mindmount",
+    status: "failed",
+    title: "mindmount 0.0.1-rc.1 isn't installed.",
+    link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
+  });
+  // The pinned version only counts as the version, not as any other word of the line.
+  expect(await line("mindmount 0.0.2 (0.0.1-rc.1)\n")).toMatchObject({ status: "failed" });
 });

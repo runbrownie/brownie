@@ -137,6 +137,8 @@ export class HostIsolation implements RunnerIsolation {
       serverId?: () => Promise<string>;
       /** The browser on this machine's Docker (`hostRunnerBrowser`); only ever used on this machine. */
       browser?: RunnerBrowser;
+      /** The runner's name in the install rows' sentences; default "This machine". */
+      machine?: string;
       /**
        * What the install rows look for (runners spec §13.3): each harness's binary, and the user agents run as. Absent
        * (a test), those rows aren't run.
@@ -574,7 +576,7 @@ export class HostIsolation implements RunnerIsolation {
     if (this.d.installs) {
       const c = this.d.connection;
       rows.push(
-        await fuseMountsCheck(c, this.d.fusermountBin ?? FUSERMOUNT3),
+        await fuseMountsCheck(c, this.d.fusermountBin ?? FUSERMOUNT3, this.d.machine),
         await mindmountCheck(c, this.d.drive.mindmountBin),
         ...(await harnessChecks(c, this.d.installs.harnesses, this.d.installs.user)),
       );

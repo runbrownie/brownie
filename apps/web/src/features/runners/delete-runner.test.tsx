@@ -146,3 +146,42 @@ test("a delete refused for a hidden Chief of Staff holds Delete with it counted"
     ),
   );
 });
+
+test("the held Delete lists what names the runner, plural per kind, each name linked but a Chief of Staff", async () => {
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          agents: { total: 2, offset: 0, items: [agent("atlas"), agent("orion")] },
+          chiefsOfStaff: ["Or's Chief of Staff"],
+          profiles: ["researcher", "coder"],
+          kits: ["acme"],
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const del = await screen.findByRole("button", { name: "Delete" });
+  expect(del).toHaveAccessibleDescription(
+    /Agents @atlas, @orion, Or's Chief of Staff · Profiles researcher, coder · Kit acme$/,
+  );
+  const reason = document.getElementById(del.getAttribute("aria-describedby") ?? "") as HTMLElement;
+  expect(within(reason).getByRole("link", { name: "@orion" })).toHaveAttribute(
+    "href",
+    "/agents/r-orion/chat",
+  );
+  expect(within(reason).getByRole("link", { name: "coder" })).toHaveAttribute(
+    "href",
+    "/profiles/coder",
+  );
+  expect(within(reason).getByRole("link", { name: "acme" })).toHaveAttribute("href", "/kits/acme");
+  expect(within(reason).queryByRole("link", { name: /Chief of Staff/ })).not.toBeInTheDocument();
+});
+
+test("two kits read as Kits", async () => {
+  mockApi({
+    "GET /api/runners/gpu-box?": () => json(runnerDetail({ kits: ["a", "b"] })),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const del = await screen.findByRole("button", { name: "Delete" });
+  expect(del).toHaveAccessibleDescription(/Kits a, b$/);
+});

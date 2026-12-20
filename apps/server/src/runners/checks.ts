@@ -13,6 +13,8 @@ const SERVER_ADDRESS_FIX = "Check the server address below.";
 /** Where the firewall rules are (Self-hosting → Hardening) and how to install Sysbox. */
 export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
 export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
+/** How to install mindmount: the Self-hosting overview, until the docs have a mindmount section of their own. */
+export const MINDMOUNT_DOCS_URL = "https://usebrownie.co/self-hosting/overview/";
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
 export const LAN_FIX =
@@ -185,19 +187,21 @@ export const FUSE_CONF_COMMAND = "echo user_allow_other | sudo tee -a /etc/fuse.
 export async function fuseMountsCheck(
   connection: Pick<RunnerConnection, "run" | "readFile">,
   fusermount: string,
+  machine = "This machine",
 ): Promise<RunnerCheck> {
   const id = "fusermount";
   const present = await connection
     .run(["/usr/bin/test", "-x", fusermount], { timeoutMs: 5_000 })
     .then((r) => r.code === 0)
     .catch(() => false);
-  // TODO-COPY: the row's sentence and fix when fusermount3 itself is missing (design C4 has only the fuse.conf line).
   if (!present)
     return {
       id,
       name: FUSE_MOUNTS,
       status: "failed",
-      title: "TODO-COPY: fusermount3 isn't installed.",
+      title: `${machine} has no fusermount3.`,
+      fix: "Install fuse3:",
+      command: "sudo apt install fuse3",
     };
   const conf = await connection.readFile("/etc/fuse.conf").catch(() => "");
   if (/^\s*user_allow_other\s*$/m.test(conf))
@@ -211,22 +215,24 @@ export async function fuseMountsCheck(
   };
 }
 
-/** "mindmount": the binary the drive mount starts answers `--version` with the pinned release. */
+/**
+ * "mindmount": the binary the drive mount starts answers `--version` with the pinned release. It prints
+ * `mindmount <version> (commit <sha>)`: the second word is the version.
+ */
 export async function mindmountCheck(
   connection: Pick<RunnerConnection, "run">,
   bin: string,
 ): Promise<RunnerCheck> {
   const id = "mindmount";
   const r = await connection.run([bin, "--version"], { timeoutMs: 5_000 }).catch(() => undefined);
-  if (r?.code === 0 && r.stdout.split(/\s+/).includes(MINDMOUNT_VERSION))
+  if (r?.code === 0 && r.stdout.trim().split(/\s+/)[1] === MINDMOUNT_VERSION)
     return { id, name: "mindmount", status: "ok", title: "mindmount" };
   return {
     id,
     name: "mindmount",
     status: "failed",
     title: `mindmount ${MINDMOUNT_VERSION} isn't installed.`,
-    // TODO-COPY: the mindmount install line (design C4: "with the install line").
-    fix: "TODO-COPY: how to install mindmount.",
+    link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
   };
 }
 
