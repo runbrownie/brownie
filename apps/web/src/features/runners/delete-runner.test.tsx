@@ -109,7 +109,7 @@ test("hidden Chiefs of Staff count among the agents holding Delete, listed by ow
   renderInRouter(<RunnerPageView name="gpu-box" />);
   const del = await screen.findByRole("button", { name: "Delete" });
   expect(del).toHaveAccessibleDescription(
-    /^2 agents, 1 profile and 1 kit use gpu-box\. Change their runner first\. @ada, Or's Chief of Staff, coder, gpu$/,
+    /^2 agents, 1 profile and 1 kit use gpu-box\. Change their runner first\. Agents @ada, Or's Chief of Staff · Profile coder · Kit gpu$/,
   );
 });
 
@@ -142,7 +142,7 @@ test("a delete refused for a hidden Chief of Staff holds Delete with it counted"
   const del = screen.getByRole("button", { name: "Delete" });
   await waitFor(() =>
     expect(del).toHaveAccessibleDescription(
-      /^1 agent uses gpu-box\. Change its runner first\. Or's Chief of Staff$/,
+      /^1 agent uses gpu-box\. Change its runner first\. Agent Or's Chief of Staff$/,
     ),
   );
 });

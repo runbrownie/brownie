@@ -57,9 +57,13 @@ export function DeleteRunner({ runner }: { runner: Names }) {
         {COPY.delete}
       </Button>
       {held && (
-        <p id={reasonId} className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
-          {COPY.deleteHeld(runner.label, counts)} <UsedBy runner={runner} />
-        </p>
+        <div
+          id={reasonId}
+          className={`${smallClass} grid gap-1 text-muted-foreground [overflow-wrap:anywhere]`}
+        >
+          <p>{COPY.deleteHeld(runner.label, counts)}</p>
+          <UsedBy runner={runner} />
+        </div>
       )}
       <ConfirmDialog
         open={open}
@@ -74,47 +78,75 @@ export function DeleteRunner({ runner }: { runner: Names }) {
   );
 }
 
-/** What names the runner, as links: the agents the page has loaded, then profiles and kits. */
+/** What names the runner, as links on one line grouped by kind: "Agents @atlas, @orion · Profile researcher · Kit acme". */
 function UsedBy({ runner }: { runner: Names }) {
-  const links: { key: string; node: ReactNode }[] = [
-    ...runner.agents.items.map((a) => ({
-      key: `a:${a.ref}`,
-      node: (
-        <Link
-          to="/agents/$ref/chat"
-          params={{ ref: a.ref }}
-          className={`${monoClass} ${linkClass}`}
-        >
-          @{a.handle}
-        </Link>
-      ),
-    })),
-    ...(runner.chiefsOfStaff ?? []).map((label) => ({ key: `c:${label}`, node: <>{label}</> })),
-    ...runner.profiles.map((p) => ({
-      key: `p:${p}`,
-      node: (
-        <Link to="/profiles/$name" params={{ name: p }} className={linkClass}>
-          {p}
-        </Link>
-      ),
-    })),
-    ...runner.kits.map((k) => ({
-      key: `k:${k}`,
-      node: (
-        <Link to="/kits/$name" params={{ name: k }} className={linkClass}>
-          {k}
-        </Link>
-      ),
-    })),
-  ];
+  const groups: {
+    key: string;
+    one: string;
+    many: string;
+    nodes: { key: string; node: ReactNode }[];
+  }[] = [
+    {
+      key: "agent",
+      one: "Agent",
+      many: "Agents",
+      nodes: [
+        ...runner.agents.items.map((a) => ({
+          key: `a:${a.ref}`,
+          node: (
+            <Link
+              to="/agents/$ref/chat"
+              params={{ ref: a.ref }}
+              className={`${monoClass} ${linkClass}`}
+            >
+              @{a.handle}
+            </Link>
+          ),
+        })),
+        ...(runner.chiefsOfStaff ?? []).map((label) => ({ key: `c:${label}`, node: <>{label}</> })),
+      ],
+    },
+    {
+      key: "profile",
+      one: "Profile",
+      many: "Profiles",
+      nodes: runner.profiles.map((p) => ({
+        key: p,
+        node: (
+          <Link to="/profiles/$name" params={{ name: p }} className={linkClass}>
+            {p}
+          </Link>
+        ),
+      })),
+    },
+    {
+      key: "kit",
+      one: "Kit",
+      many: "Kits",
+      nodes: runner.kits.map((k) => ({
+        key: k,
+        node: (
+          <Link to="/kits/$name" params={{ name: k }} className={linkClass}>
+            {k}
+          </Link>
+        ),
+      })),
+    },
+  ].filter((g) => g.nodes.length > 0);
   return (
-    <>
-      {links.map((l, i) => (
-        <Fragment key={l.key}>
-          {i > 0 && ", "}
-          {l.node}
+    <p>
+      {groups.map((g, gi) => (
+        <Fragment key={g.key}>
+          {gi > 0 && " · "}
+          {g.nodes.length === 1 ? g.one : g.many}{" "}
+          {g.nodes.map((n, i) => (
+            <Fragment key={n.key}>
+              {i > 0 && ", "}
+              {n.node}
+            </Fragment>
+          ))}
         </Fragment>
       ))}
-    </>
+    </p>
   );
 }

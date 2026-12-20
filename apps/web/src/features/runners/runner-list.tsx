@@ -37,7 +37,7 @@ export function RunnerList({ runners }: { runners: readonly RunnerListItem[] }) 
             >
               <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
                 <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{r.label}</span>
-                <RunnerStatusLine status={r.status} warnings={r.warnings} />
+                <RunnerStatusLine status={r.status} failed={r.failed} warnings={r.warnings} />
               </span>
               <span
                 className={`${smallClass} min-w-0 text-muted-foreground min-[40rem]:col-start-1 min-[40rem]:row-start-2`}

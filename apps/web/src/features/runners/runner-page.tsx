@@ -14,7 +14,7 @@ import { formatClockTime } from "@/features/session/format";
 import { linkClass, monoClass, smallClass } from "@/features/settings/shared";
 import { FORM_MSG } from "@/lib/form-messages";
 import { fetchRunnerAgents, runnerQueryKey, runnerQueryOptions, startRunnerCheck } from "./api";
-import { CheckList, CommandBlock } from "./check-list";
+import { CheckList } from "./check-list";
 import { DeleteRunner } from "./delete-runner";
 import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
 import { RunnerStatusLine } from "./runner-status";
@@ -82,7 +82,11 @@ function StatusSection() {
   return (
     <Section title={COPY.status}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <RunnerStatusLine status={runner.status} warnings={runner.warnings} />
+        <RunnerStatusLine
+          status={runner.status}
+          failed={runner.failed}
+          warnings={runner.warnings}
+        />
         {runner.lastCheckedAt && (
           <span className={`${smallClass} text-muted-foreground`}>
             {COPY.lastChecked(formatClockTime(runner.lastCheckedAt, new Date()))}
@@ -120,7 +124,7 @@ function ChecksSection() {
         checking={runner.checking}
         lastCheckedAt={runner.lastCheckedAt}
       >
-        <CheckList.Summary />
+        <CheckList.Announcer />
         <CheckList.Rows />
       </CheckList>
     </Section>
@@ -200,7 +204,8 @@ function ServerAddressSection() {
       {a.mode === "tunnel" ? (
         <p className="text-sm">{COPY.tunnel}</p>
       ) : (
-        <CommandBlock command={a.url} />
+        // Typed addresses are edited in S1; here the address is a read-only line.
+        <ReadOnlyLine label={COPY.address}>{a.url}</ReadOnlyLine>
       )}
     </Section>
   );
@@ -250,7 +255,8 @@ function AgentsSection() {
         <Button
           variant="ghost"
           size="sm"
-          className="w-fit"
+          // Pulled back by its padding, so its label lines up with the links above.
+          className="-ml-2.5 w-fit"
           aria-busy={next.isPending || undefined}
           onClick={() => !next.isPending && next.mutate()}
         >
@@ -331,7 +337,9 @@ export function RunnerPageView({ name }: { name: string }) {
         >
           {COPY.back}
         </Link>
-        <h2 className="text-sm font-medium [overflow-wrap:anywhere]">{runner?.label ?? name}</h2>
+        <h2 className="font-heading text-base leading-5 font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">
+          {runner?.label ?? name}
+        </h2>
       </div>
       {!runner && query.isError && (
         <LoadFailed error={query.error} retry={() => void query.refetch()} />

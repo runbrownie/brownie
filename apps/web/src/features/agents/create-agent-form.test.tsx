@@ -113,3 +113,15 @@ test("an unreachable runner's note in the new agent form names the draft's handl
   expect(runner).toHaveAccessibleDescription(expect.stringContaining(note.textContent ?? ""));
   expect(screen.queryByText(/Agents you make from this profile/)).toBeNull();
 });
+
+test("the unreachable note names the handle derived from the display name, not only an edited one", async () => {
+  const gpuBox = runnerRow(
+    { ...dockerRunner, name: "gpu-box", label: "gpu-box", status: "unreachable" },
+    { kind: "ssh", host: "gpu-box.lan", user: "ubuntu" },
+  );
+  await open({ runners: { runners: [runnerRow(dockerRunner), gpuBox], defaultRunner: "gpu-box" } });
+  await userEvent.type(screen.getByRole("textbox", { name: "Display name" }), "Orbit Control");
+  expect(
+    await screen.findByText("gpu-box is unreachable. @orbit-control won't start until it's back."),
+  ).toBeInTheDocument();
+});

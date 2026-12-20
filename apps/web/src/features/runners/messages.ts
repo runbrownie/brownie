@@ -76,10 +76,10 @@ export const MOVE_COPY = {
    */
   body: (from: MoveFrom, browserOn: boolean): string => {
     if (from.capabilities.home === "user") return "Its browser is signed out of every site.";
-    const home = `Files in its home on ${from.label} are deleted${browserOn ? ", and its browser is signed out of every site" : ""}. Push code first.`;
-    return from.status === "unreachable"
-      ? `${home} ${from.label} is unreachable; its home is deleted when it's back.`
-      : home;
+    // CPO clarification 46: nothing can be pushed from a runner that can't be reached.
+    if (from.status === "unreachable")
+      return `${from.label} is unreachable, so code it hasn't pushed is lost${browserOn ? " and its browser is signed out of every site" : ""}. Its home is deleted when ${from.label} is back.`;
+    return `Files in its home on ${from.label} are deleted${browserOn ? ", and its browser is signed out of every site" : ""}. Push code first.`;
   },
   /** The muted line: what moves with it, and its live spawned agents with their count. */
   kept: (spawned: number): string => {
@@ -110,10 +110,27 @@ export function whatsKept(runner: RunnerHome): string {
     : `The session history stays here for good. ${drive}`;
 }
 
+/**
+ * A check row's name by the server's row id (design C3/C4: the name leads every row). The server sends only a sentence
+ * for a row that warns or fails, so the names are read from the ids; the passed rows' own titles are these names.
+ */
+const CHECK_NAMES: Readonly<Record<string, string>> = {
+  connection: "Connection",
+  server_address: "Server address",
+  lan: "LAN",
+  storage_private: "Docker storage",
+  sysbox: "Sysbox",
+  fuse: "FUSE",
+  shared_root: "Shared mounts",
+};
+export const checkName = (id: string): string | undefined => CHECK_NAMES[id];
+
 /** "1 agent", "3 agents": the list row's right column. */
 export const agentCount = (n: number) => `${n} ${n === 1 ? "agent" : "agents"}`;
-/** "· 1 warning", "· 2 warnings": after the status (design B3). */
-export const warningCount = (n: number) => `· ${n} ${n === 1 ? "warning" : "warnings"}`;
+/** "1 warning", "2 warnings": after the status and its glyph (design B3). */
+export const warningCount = (n: number) => `${n} ${n === 1 ? "warning" : "warnings"}`;
+/** "1 failed", "2 failed": the same place (CPO clarification on status and counts). */
+export const failedCount = (n: number) => `${n} failed`;
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** "a", "a and b", "a, b and c". */
@@ -155,6 +172,7 @@ export const RUNNER_PAGE_COPY = {
   hostKey: "Host key",
   /** The server address as Add SSH runner's segmented control names it (design C5). */
   tunnel: "Tunnel over SSH",
+  address: "Address",
   showMore: (n: number) => `Show ${n} more`,
   /** Delete's reason while anything names the runner (design B5): "2 agents, 1 profile and 1 kit use gpu-box. Change their runner first." (CPO clarification 41). */
   deleteHeld: (label: string, n: { agents: number; profiles: number; kits: number }) => {

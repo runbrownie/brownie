@@ -55,6 +55,19 @@ test("warnings add a count after the status", async () => {
     />,
   );
   const [docker, host] = (await screen.findAllByRole("link")) as [HTMLElement, HTMLElement];
-  expect(within(docker).getByText("· 2 warnings")).toBeInTheDocument();
-  expect(within(host).getByText("· 1 warning")).toBeInTheDocument();
+  expect(within(docker).getByText("2 warnings")).toBeInTheDocument();
+  expect(within(host).getByText("1 warning")).toBeInTheDocument();
+});
+
+test("a failed count and the warnings follow the status", async () => {
+  renderInRouter(
+    <RunnerList
+      runners={[ssh("down", { status: "unreachable", failed: 1, warnings: 2 }), ssh("up")]}
+    />,
+  );
+  const [down, up] = (await screen.findAllByRole("link")) as [HTMLElement, HTMLElement];
+  expect(within(down).getByText("Unreachable")).toBeInTheDocument();
+  expect(within(down).getByText("1 failed")).toBeInTheDocument();
+  expect(within(down).getByText("2 warnings")).toBeInTheDocument();
+  expect(up).not.toHaveTextContent("failed");
 });

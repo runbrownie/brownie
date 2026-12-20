@@ -50,18 +50,19 @@ test("Check again swaps every row to Checking without moving rows", async () => 
   expect(during).toHaveLength(3);
   during.forEach((row, i) => {
     expect(within(row).getByText("Checking…")).toBeInTheDocument();
-    expect(row).toHaveTextContent(rows[i]?.title ?? "");
+    expect(row).toHaveTextContent(["Connection", "FUSE", "Sysbox"][i] ?? "");
     expect(within(row).queryByText(/^(Passed|Warning|Failed)$/)).not.toBeInTheDocument();
   });
   // The fix line goes with the result, so the rows keep only their names while they run.
   expect(screen.queryByText("Install fuse3 and load the module:")).not.toBeInTheDocument();
+  expect(screen.queryByText(fuse.title)).not.toBeInTheDocument();
   expect(again).toHaveFocus();
 });
 
 test("a run's end is announced once in a polite region", () => {
   const view = (o: { checking: boolean; checks: RunnerCheckDto[] }) => (
     <CheckList checks={o.checks} checking={o.checking} lastCheckedAt={AT}>
-      <CheckList.Summary />
+      <CheckList.Announcer />
       <CheckList.Rows />
     </CheckList>
   );
@@ -132,29 +133,45 @@ test("on macOS the rows that aren't run are absent and the LAN row is the Mac wa
   ];
   render(
     <CheckList checks={mac} checking={false} lastCheckedAt={AT}>
-      <CheckList.Summary />
+      <CheckList.Announcer />
       <CheckList.Rows />
     </CheckList>,
   );
   const titles = rowsOf().map((r) => r.textContent);
   expect(titles).toEqual([
     "PassedDocker",
-    expect.stringContaining(sysbox.title),
+    expect.stringContaining(`WarningSysbox${sysbox.title}`),
     "PassedServer address",
-    `WarningLAN not blocked${macFix}`,
+    `WarningLANLAN not blocked${macFix}`,
   ]);
   expect(screen.queryByText(/fuse|shared mount|storage/i)).not.toBeInTheDocument();
-  expect(screen.getByText("2 warnings · Checked 14:32")).toBeInTheDocument();
 });
 
 test.each([
   [AT, "All checks passed at 14:32."],
   ["2026-12-02T11:51:00.000Z", "All checks passed at 2 Dec, 11:51."],
-])("a clean run says so, with the app's time format: %s", (at, line) => {
+])("a clean run is announced as such, with the app's time format: %s", (at, line) => {
+  const view = (checking: boolean) => (
+    <CheckList checks={[ok("connection", "Connection")]} checking={checking} lastCheckedAt={at}>
+      <CheckList.Announcer />
+    </CheckList>
+  );
+  const { rerender } = render(view(true));
+  rerender(view(false));
+  expect(screen.getByRole("status")).toHaveTextContent(line);
+});
+
+test("every row leads with the check's name, and a warning or failure puts its sentence and fix below", () => {
   render(
-    <CheckList checks={[ok("connection", "Connection")]} checking={false} lastCheckedAt={at}>
-      <CheckList.Summary />
+    <CheckList checks={rows} checking={false} lastCheckedAt={AT}>
+      <CheckList.Rows />
     </CheckList>,
   );
-  expect(screen.getByText(line)).toBeInTheDocument();
+  const [passed, failed, warned] = rowsOf() as [HTMLElement, HTMLElement, HTMLElement];
+  expect(passed).toHaveTextContent(/^PassedConnection$/);
+  expect(failed).toHaveTextContent(/^FailedFUSE/);
+  expect(failed).toHaveTextContent(fuse.title);
+  expect(failed).toHaveTextContent(fuse.fix ?? "");
+  expect(warned).toHaveTextContent(/^WarningSysbox/);
+  expect(warned).toHaveTextContent(sysbox.title);
 });

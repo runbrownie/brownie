@@ -82,7 +82,10 @@ export function DefaultRunnerField({
               ))}
             </SelectContent>
           </Select>
-          <InlineOutcome tone={outcome?.tone}>{outcome?.text}</InlineOutcome>
+          {/* The outcome's line is reserved, so Saved appearing moves nothing (DESIGN Validation). */}
+          <div className="min-h-[1.125rem]">
+            <InlineOutcome tone={outcome?.tone}>{outcome?.text}</InlineOutcome>
+          </div>
         </div>
       )}
     </FieldShell>

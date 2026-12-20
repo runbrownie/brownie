@@ -6,7 +6,7 @@ import { CopyButton } from "@/components/copy-feedback";
 import { Spinner } from "@/components/ui/spinner";
 import { formatClockTime } from "@/features/session/format";
 import { linkClass, smallClass } from "@/features/settings/shared";
-import { RUNNER_PAGE_COPY as COPY } from "./messages";
+import { RUNNER_PAGE_COPY as COPY, checkName } from "./messages";
 
 type CheckListState = {
   checks: readonly RunnerCheckDto[];
@@ -38,10 +38,10 @@ const summaryOf = (checks: readonly RunnerCheckDto[], at: string) =>
   );
 
 /**
- * "2 failed · 1 warning · Checked 14:32", and a polite region that says it once when a run ends, never per row and
- * not for the rows the page opened with.
+ * A polite region that says "2 failed · 1 warning · Checked 14:32" once when a run ends, never per row and not for
+ * the rows the page opened with. Nothing is drawn: the page's status line already carries "Last checked 14:32".
  */
-function CheckListSummary() {
+function CheckListAnnouncer() {
   const { checks, checking, lastCheckedAt } = useCheckList();
   const summary = lastCheckedAt && checks.length > 0 ? summaryOf(checks, lastCheckedAt) : null;
   const [wasChecking, setWasChecking] = useState(checking);
@@ -51,12 +51,9 @@ function CheckListSummary() {
     if (!checking) setAnnounced(summary ?? "");
   }
   return (
-    <>
-      {summary && <p className={`${smallClass} text-muted-foreground`}>{summary}</p>}
-      <p role="status" aria-live="polite" className="sr-only">
-        {announced}
-      </p>
-    </>
+    <p role="status" aria-live="polite" className="sr-only">
+      {announced}
+    </p>
   );
 }
 
@@ -94,6 +91,11 @@ const STATUS_GLYPH = {
 } as const;
 
 function CheckRow({ check, checking }: { check: RunnerCheckDto; checking: boolean }) {
+  // The row always leads with the check's name. The server's `title` is the name only when the row passed; a warning or
+  // failed row's `title` is the result's sentence, which goes below.
+  const known = checkName(check.id);
+  const name = known ?? check.title;
+  const sentence = known && check.status !== "ok" ? check.title : undefined;
   return (
     <li className="grid min-h-8 gap-1 px-2 py-1.5">
       <span className="flex min-w-0 items-start gap-x-2">
@@ -111,18 +113,19 @@ function CheckRow({ check, checking }: { check: RunnerCheckDto; checking: boolea
             </>
           )}
         </span>
-        <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{check.title}</span>
+        <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{name}</span>
       </span>
-      {!checking && check.status !== "ok" && <CheckFix check={check} />}
+      {!checking && check.status !== "ok" && <CheckFix check={check} sentence={sentence} />}
     </li>
   );
 }
 
-/** A warning or failed row's second part at 13px: the fix, its command with a Copy button, the command's note, the docs link. */
-function CheckFix({ check }: { check: RunnerCheckDto }) {
-  if (!check.fix && !check.command && !check.link) return null;
+/** A warning or failed row's second part at 13px: the result's sentence, the fix, its command with a Copy button, the command's note, the docs link. */
+function CheckFix({ check, sentence }: { check: RunnerCheckDto; sentence: string | undefined }) {
+  if (!sentence && !check.fix && !check.command && !check.link) return null;
   return (
     <div className={`${smallClass} grid min-w-0 gap-1 pl-26 text-muted-foreground`}>
+      {sentence && <p className="[overflow-wrap:anywhere]">{sentence}</p>}
       {check.fix && (
         <p className="[overflow-wrap:anywhere]">
           <CodeText text={check.fix} />
@@ -147,7 +150,7 @@ function CheckFix({ check }: { check: RunnerCheckDto }) {
 }
 
 /** A command on a code plate with the code block's Copy button. */
-export function CommandBlock({ command }: { command: string }) {
+function CommandBlock({ command }: { command: string }) {
   return (
     <div className="group/code relative min-w-0">
       <pre className="overflow-x-auto rounded-md border border-code-border bg-code py-1.5 pr-9 pl-2.5 font-mono text-[0.8125rem] whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
@@ -159,6 +162,6 @@ export function CommandBlock({ command }: { command: string }) {
 }
 
 export const CheckList = Object.assign(CheckListRoot, {
-  Summary: CheckListSummary,
+  Announcer: CheckListAnnouncer,
   Rows: CheckListRows,
 });
