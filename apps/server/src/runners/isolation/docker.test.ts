@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
@@ -756,4 +759,84 @@ test("the sidecar's spec change waits while another process of the workspace run
   await iso.ensure(SPEC, new AbortController().signal);
   expect(sidecarId()).not.toBe(first);
   expect(created(names.mount).Image).toBe("sha256:mm2");
+});
+
+// Tech-lead ruling: only the relay's spec hash holds the agent socket's identity, so a server restart (a new socket
+// file) recreates the relay and leaves every agent's container, and what runs in it, alone.
+test("a server restart recreates the relay and leaves the agent container alone", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bwn-restart-"));
+  try {
+    const driveSocket = path.join(dir, "drive.sock");
+    const agentSocket = path.join(dir, "agent.sock");
+    fs.writeFileSync(driveSocket, "");
+    fs.writeFileSync(agentSocket, "");
+    docker.containers.clear();
+    docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
+    docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
+    const subnets = memoryWorkloadSubnets();
+    /** The server as one process starts it: its own isolation, container manager and workspace hosts. */
+    const boot = () => {
+      const bootHosts = new WorkspaceHosts();
+      const iso = new DockerIsolation({
+        connection: new FakeConnection({ docker }),
+        containers: new ContainerManager({
+          docker,
+          log,
+          serverId: testServerId,
+          imageLabels: testImageLabels,
+        }),
+        hosts: bootHosts,
+        refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+        subnets,
+        transport: { commOf: () => "claude", binOf: () => "claude" },
+        log,
+        relay: {
+          image: "relay:test",
+          driveSocket,
+          drivePort: 7070,
+          agentSocket,
+          agentPort: () => 3001,
+          serverUid: 1000,
+          serverGid: 1000,
+        },
+      });
+      bootHosts.acquire(OWNER.ownerId, OWNER.ownerId);
+      return iso;
+    };
+    const relayName = "brownie-abc123-relay";
+
+    const before = await boot().ensure(SPEC, new AbortController().signal);
+    const relayBefore = docker.containers.get(relayName)?.id;
+    const agentBefore = docker.containers.get(names.container);
+    expect(agentBefore?.running).toBe(true);
+    expect(relayBefore).toBeDefined();
+
+    // The restart: the server binds its agent socket again, a new file at the same path.
+    const inode = fs.statSync(agentSocket).ino;
+    fs.writeFileSync(`${agentSocket}.new`, "");
+    fs.renameSync(`${agentSocket}.new`, agentSocket);
+    expect(fs.statSync(agentSocket).ino).not.toBe(inode);
+    docker.calls.length = 0;
+
+    const after = await boot().ensure(SPEC, new AbortController().signal);
+
+    // The relay is a new container, on the agent's network again.
+    const relay = docker.containers.get(relayName);
+    expect(relay?.id).not.toBe(relayBefore);
+    expect(relay?.running).toBe(true);
+    expect(relay?.networks?.[names.network]).toBeDefined();
+    // The agent's container is the same one, still running, never stopped, removed or created again.
+    expect(after.containerId).toBe(before.containerId);
+    const agent = docker.containers.get(names.container);
+    expect(agent?.id).toBe(agentBefore?.id);
+    expect(agent?.running).toBe(true);
+    const touched = docker.calls.filter(
+      (c) =>
+        (["stop", "remove", "start", "kill"].includes(c.op) && c.args[0] === before.containerId) ||
+        (c.op === "create" && (c.args[0] as { name?: string }).name === names.container),
+    );
+    expect(touched).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
