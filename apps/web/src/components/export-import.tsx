@@ -89,7 +89,6 @@ function HostRiskImportDialog({
       onOpenChange={(o) => {
         if (!o) onCancel();
       }}
-      // TODO-COPY: the title and button of this dialog aren't in the spec; they name the act, as the other confirms do.
       title={`Import ${kind}?`}
       body={copy.paragraph}
       detail={

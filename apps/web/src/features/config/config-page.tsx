@@ -42,6 +42,7 @@ import { isRunning, useHandle, useRunningReports } from "@/features/agents/use-a
 import { runnersQueryOptions } from "@/features/runners/api";
 import { MOVE_COPY, moveConfirms } from "@/features/runners/messages";
 import { liveSpawnedOf, type Move, MoveConfirm } from "@/features/runners/move-confirm";
+import { isPendingMove } from "@/features/runners/runner-notice";
 import { agentDetailQueryOptions, agentsQueryOptions } from "@/features/session/api";
 import { SessionConfigState } from "@/features/sessions/session-config-state";
 import { harnessesQueryOptions } from "@/features/settings/api";
@@ -420,21 +421,27 @@ function AgentConfigEditor({
     if (readOnly || meta.saving || !dirty) return;
     setOutcome(NO_PAGE_OUTCOME);
     const before = draft.identity.saved.handle;
+    const moveTo = movesTo(state.saved?.["agent.yaml"], files["agent.yaml"])?.to;
     // What the save is doing once it stands, from the draft as it was sent.
-    const doing = (handle: string) =>
-      outcomeLine({
-        handle,
-        running,
-        changedIdentity: draft.identity.changed,
-        filesChanged: state.dirty.size > 0,
-        runningReports,
-        dockerChanged: dockerSaveRecreates(
-          state.saved?.["agent.yaml"],
-          files["agent.yaml"],
-          sandboxedOf,
-        ),
-        tense: "after",
-      });
+    const doing = (handle: string, lastError?: string) =>
+      moveTo
+        ? // A move waiting on other live sessions says so in the server's words (CPO clarification 29).
+          isPendingMove(lastError)
+          ? lastError
+          : MOVE_COPY.movingWhenIdle(handle, moveTo.label)
+        : outcomeLine({
+            handle,
+            running,
+            changedIdentity: draft.identity.changed,
+            filesChanged: state.dirty.size > 0,
+            runningReports,
+            dockerChanged: dockerSaveRecreates(
+              state.saved?.["agent.yaml"],
+              files["agent.yaml"],
+              sandboxedOf,
+            ),
+            tense: "after",
+          });
     setRestored(null);
     // The harness's `localRisk` is the server's: a save is not judged until the list is in (an unloaded list reads as no
     // risk). A list that can't be had leaves the judgement to the server, which refuses an unacknowledged switch.
@@ -485,7 +492,7 @@ function AgentConfigEditor({
   /** The save itself, once nothing more is asked; `ack` is the acknowledgement the draft needs. */
   async function commit(
     ack: { acknowledgedRisk: string } | undefined,
-    doing: (handle: string) => string | undefined,
+    doing: (handle: string, lastError?: string) => string | undefined,
     before: string,
   ) {
     try {
@@ -501,7 +508,11 @@ function AgentConfigEditor({
           ? { kind: "error", text: CONFIG_PAGE_MSG.hasErrors }
           : r.failed
             ? { kind: "error", text: IDENTITY_NOT_SAVED }
-            : { kind: "saved", text: CONFIG_PAGE_MSG.saved, consequence: doing(r.agent.handle) },
+            : {
+                kind: "saved",
+                text: CONFIG_PAGE_MSG.saved,
+                consequence: doing(r.agent.handle, r.agent.lastError),
+              },
       );
     } catch {
       setOutcome({ kind: "error", text: CONFIG_PAGE_MSG.couldntSave });

@@ -65,7 +65,6 @@ type MoveFrom = {
 export const MOVE_COPY = {
   title: (handle: string, to: string) => `Move @${handle} to ${to}?`,
   confirm: (handle: string) => `Move @${handle}`,
-  // TODO-COPY: the pending label isn't in the spec; "Moving…" follows the dialogs' "Restarting…", "Deleting…".
   pending: "Moving…",
   /**
    * What the move deletes: the home on the runner it leaves, with the browser's sign-ins when its browser is on; a
@@ -83,13 +82,14 @@ export const MOVE_COPY = {
   kept: (spawned: number): string => {
     const kept = "Its drive folder, settings and sessions move with it";
     if (spawned === 0) return `${kept}.`;
-    // TODO-COPY: CPO clarifications 21 and 29 give the plural ("2 spawned agents"); the singular here is a placeholder.
     if (spawned === 1)
       return `${kept}, and so does its 1 spawned agent. If it's running, it's stopped, and its home is deleted too.`;
     return `${kept}, and so do its ${spawned} spawned agents. Running ones are stopped, and their homes are deleted too.`;
   },
   /** The save bar's consequence while the draft changes the runner (design E1). */
   whenIdle: (handle: string, to: string) => `Moves @${handle} to ${to} when idle.`,
+  /** The line under Saved. once the move is requested (CPO clarification 44). */
+  movingWhenIdle: (handle: string, to: string) => `Moving @${handle} to ${to} when idle.`,
   /** Agent details' Runner row while the move waits for the turn (design E3). */
   afterTurn: (to: string) => `${to} · moves after this turn`,
 } as const;

@@ -38,6 +38,8 @@ let yaml: string;
 let runners: RunnerListItem[];
 let others: AgentSummary[];
 let api: MockApi;
+// The agent's lastError in the save's response: the server's notice while a move waits for other sessions.
+let savedLastError: string | undefined;
 
 const config = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
@@ -87,13 +89,14 @@ beforeEach(() => {
   yaml = "runner: this-machine-docker\nmodel: sonnet\n";
   runners = [runnerRow(dockerRunner), runnerRow(hostRunner), sshRow(gpuBox)];
   others = [];
+  savedLastError = undefined;
   api = mockApi({
     [`GET /api/agents/${DEV}`]: () => json(detail(agent)),
     [`GET /api/agents/${DEV}/config`]: () => json(config()),
     [`PUT /api/agents/${DEV}/configure`]: (b) => {
       const files = (b as { files: Record<string, { content: string }> }).files;
       return json({
-        agent: detail(agent).agent,
+        agent: { ...detail(agent).agent, lastError: savedLastError },
         files: {
           ...config().files,
           ...Object.fromEntries(
@@ -294,3 +297,25 @@ test.each([
     expect(within(dialog).getByText(body)).toBeInTheDocument();
   },
 );
+
+test("a saved move shows the move line under Saved., not the restart line", async () => {
+  await moveTo("gpu-box");
+  const dialog = await confirmShown("Move @dev to gpu-box?");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Move @dev" }));
+  const bar = screen.getByRole("region", { name: "Save" });
+  expect(await within(bar).findByText("Moving @dev to gpu-box when idle.")).toBeInTheDocument();
+  expect(within(bar).queryByText("Restarting @dev when idle.")).toBeNull();
+});
+
+test("a saved move that waits on other live sessions shows the server's notice", async () => {
+  savedLastError = "Moves to gpu-box once its other sessions stop.";
+  await moveTo("gpu-box");
+  const dialog = await confirmShown("Move @dev to gpu-box?");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Move @dev" }));
+  const bar = screen.getByRole("region", { name: "Save" });
+  expect(
+    await within(bar).findByText("Moves to gpu-box once its other sessions stop."),
+  ).toBeInTheDocument();
+  expect(within(bar).queryByText("Moving @dev to gpu-box when idle.")).toBeNull();
+  expect(within(bar).queryByText("Restarting @dev when idle.")).toBeNull();
+});
