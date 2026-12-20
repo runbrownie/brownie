@@ -77,7 +77,7 @@ describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
       throw new Error(`${image} isn't on the stand-in's Docker (nothing is pulled).`);
     const label = `io.brownie.ssh-int=${marker}`;
     const id = await docker.create({
-      name: `tl-runners-s1-int-${marker.slice(-8)}`,
+      name: `ssh-int-${marker.slice(-8)}`,
       Image: image,
       Cmd: ["sleep", "300"],
       Labels: { "io.brownie.ssh-int": marker },
