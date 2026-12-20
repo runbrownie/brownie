@@ -45,7 +45,7 @@ import { BrowserViews } from "./view.ts";
 const enabled = process.env.BROWNIE_BROWSER_TESTS === "1";
 const suite = enabled ? describe : describe.skip;
 
-const IMAGE = process.env.BROWNIE_BROWSER_IMAGE ?? "brownie-browser:test";
+const IMAGE = process.env.BROWNIE_BROWSER_IMAGE ?? "brownie-chromium:test";
 const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
 const AGENT_BROWSER = process.env.AGENT_BROWSER_BIN ?? "agent-browser";
 /** One agent-browser command; the first one also starts the browser (and a slow start answers 504). */
@@ -81,6 +81,9 @@ let networkCreated = false;
 const agents = new Map<string, Agent>();
 /** The secrets the manager reads (the proxy password), by key. */
 const secretValues = new Map<string, string>();
+
+/** The probe container's image: busybox's wget and nc, on the agent's network. */
+const PROBE_IMAGE = "public.ecr.aws/docker/library/alpine:3.20";
 
 /**
  * The test SOCKS5 proxy's image: microsocks built from a pinned source tag (no binary is committed), removed after.
@@ -707,6 +710,111 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       throw err;
     }
   }
+
+  /**
+   * A browser container as a Docker agent's other containers see it: joined to a plain network of its own (the agent's `brn`
+   * bridge, with inter-container traffic on), and its address there. `probe` runs a busybox shell script in a container on
+   * that network and returns its output. The network, the probe and the join go away in `close`.
+   */
+  async function onAgentNetwork(a: Agent) {
+    const tag = randomBytes(4).toString("hex");
+    const netName = `${PREFIX}-agentnet-${tag}`;
+    const net = await dk.createNetwork({ Name: netName, Driver: "bridge" });
+    try {
+      await net.connect({ Container: containerName(a.ref) });
+      const ip = (await dk.getContainer(containerName(a.ref)).inspect()).NetworkSettings.Networks[
+        netName
+      ]?.IPAddress;
+      if (!ip) throw new Error("the browser container has no address on the agent's network");
+      await dockerCli("pull", "-q", PROBE_IMAGE);
+      return {
+        ip,
+        async probe(script: string): Promise<string> {
+          const c = await dk.createContainer({
+            name: `${PREFIX}-probe-${randomBytes(4).toString("hex")}`,
+            Image: PROBE_IMAGE,
+            Cmd: ["sh", "-c", script],
+            HostConfig: { NetworkMode: netName },
+          });
+          try {
+            await c.start();
+            await c.wait();
+            return demuxLogs(await c.logs({ stdout: true, stderr: true }));
+          } finally {
+            await c.remove({ force: true }).catch(() => undefined);
+          }
+        },
+        async close() {
+          await dk
+            .getContainer(containerName(a.ref))
+            .inspect()
+            .then(() => net.disconnect({ Container: containerName(a.ref), Force: true }))
+            .catch(() => undefined);
+          await net.remove().catch(() => undefined);
+        },
+      };
+    } catch (err) {
+      await net.remove().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  test(
+    "a connection to the forwarder without the token is refused",
+    async () => {
+      const a = await newAgent();
+      const e = await manager.ensureAwake(a.id, "takeover");
+      const agentNet = await onAgentNetwork(a);
+      try {
+        const get = (header: string) =>
+          `wget -S -T 5 -O /dev/null ${header} http://${agentNet.ip}:9410/json/version 2>&1; true`;
+        // With the token it answers, so a refusal below is the token's, not a network fault.
+        const withToken = await until(
+          () => agentNet.probe(get(`--header 'Authorization: Bearer ${e.token}'`)),
+          (out) => out.includes("HTTP/1.1 200"),
+          30_000,
+        );
+        expect(withToken).toContain("HTTP/1.1 200");
+        const none = await agentNet.probe(get(""));
+        expect(none).toContain("HTTP/1.1 401");
+        expect(none).not.toContain("HTTP/1.1 200");
+        const wrong = await agentNet.probe(get("--header 'Authorization: Bearer wrong'"));
+        expect(wrong).toContain("HTTP/1.1 401");
+        // A WebSocket upgrade without the token is refused too, before it reaches Chrome.
+        const upgrade = await agentNet.probe(
+          get("--header 'Connection: Upgrade' --header 'Upgrade: websocket'"),
+        );
+        expect(upgrade).toContain("HTTP/1.1 401");
+      } finally {
+        await agentNet.close();
+      }
+    },
+    TEST_MS,
+  );
+
+  test(
+    "Chrome's DevTools port isn't reachable from the agent's network",
+    async () => {
+      const a = await newAgent();
+      await manager.ensureAwake(a.id, "takeover");
+      const agentNet = await onAgentNetwork(a);
+      try {
+        // The forwarder is up on that address (the control), and Chrome's own port is not: it listens on 127.0.0.1 only.
+        const up = await until(
+          () => agentNet.probe(`nc -z -w 3 ${agentNet.ip} 9410 && echo open || echo closed`),
+          (out) => out.includes("open") && !out.includes("closed"),
+          30_000,
+        );
+        expect(up).toContain("open");
+        expect(
+          await agentNet.probe(`nc -z -w 3 ${agentNet.ip} 9222 && echo open || echo closed`),
+        ).toContain("closed");
+      } finally {
+        await agentNet.close();
+      }
+    },
+    TEST_MS,
+  );
 
   /** Runs `script` with sh in the agent's browser container, as its own user; returns stdout and stderr. */
   /** A non-TTY container's multiplexed log (8-byte frame headers: stream, 0, 0, 0, size): stdout and stderr as text. */
