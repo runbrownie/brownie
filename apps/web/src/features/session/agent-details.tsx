@@ -766,7 +766,13 @@ function usePendingMove(
 }
 
 /** The runner's label with its status; one that can't be used links to its page (design F1). */
-function RunnerLabel({ runner }: { runner: RunnerView }) {
+function RunnerLabel({ runner: named }: { runner: RunnerView }) {
+  // The list is the live state: the agent's own view of its runner may predate a runner turned off or unreachable.
+  const live = useQuery({
+    ...runnersQueryOptions,
+    select: (l) => l.runners.find((r) => r.name === named.name),
+  }).data;
+  const runner = live ? { ...named, status: live.status, label: live.label } : named;
   const text = runnerItemLabel(runner);
   if (runner.status === "ready")
     return (

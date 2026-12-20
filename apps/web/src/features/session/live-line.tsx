@@ -13,6 +13,7 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { whoText } from "@/features/principals/who-text";
+import { MOVE_COPY } from "@/features/runners/messages";
 import {
   NoBreakHyphens,
   OpenRunnerLink,
@@ -25,7 +26,7 @@ import { formatInboxTime, formatResetTime } from "./format";
 import { UnpinDialog } from "./unpin-dialog";
 
 export type LiveFact = {
-  kind: "terminated" | "errored" | "queued" | "restart" | "tasks" | "crons";
+  kind: "terminated" | "errored" | "move" | "queued" | "restart" | "tasks" | "crons";
   /** The whole line; for `tasks` the counts and the since are joined with " · ". */
   text: string;
   /** The full text when `text` is shortened. */
@@ -117,6 +118,8 @@ export function liveFact(
       text: firstLine(agent.lastError),
       title: agent.lastError,
     };
+  // A pending move is a neutral fact (CPO cl.48): the short form; Agent details says when.
+  if (agent.pendingMove) return { kind: "move", text: MOVE_COPY.headerLine(agent.pendingMove.to) };
   if (agent.pulling) return { kind: "queued", text: "Pulling the image…" };
   if (agent.restartPending) return restartFact(agent.restartChanges);
   const tasks = agent.background.tasks;
@@ -199,26 +202,26 @@ export function LiveLine({
         role="status"
         title={fact.title}
         className={cn(
-          "hidden min-w-0 grow basis-0 truncate text-[0.8125rem] text-muted-foreground sm:block",
+          // With "Open runner" after it the text is its own width (the link sits right after it) and shrinks only
+          // when the header is full; any other fact takes the free room.
+          "hidden min-w-0 truncate text-[0.8125rem] text-muted-foreground sm:block",
+          fact.runner === undefined ? "grow basis-0" : "shrink grow-0 basis-auto",
           // The pending restart is also in the details and the timeline, an error in the details' Now: below this
           // header width the line would be cut to a letter or two beside the status badge, so it gives way entirely.
-          (fact.kind === "restart" || fact.kind === "errored") && giveWay,
+          (fact.kind === "restart" || fact.kind === "errored" || fact.kind === "move") && giveWay,
         )}
       >
-        {fact.kind === "errored" && fact.runner !== undefined ? (
+        {fact.kind === "move" || (fact.kind === "errored" && fact.runner !== undefined) ? (
           <NoBreakHyphens>{fact.text}</NoBreakHyphens>
         ) : (
           fact.text
         )}
       </span>
       {fact.runner !== undefined && (
-        <span
-          className={cn(
-            "hidden shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground sm:block",
-            giveWay,
-          )}
-        >
-          {" · "}
+        // The one part of an errored runner line that stays below the give-way width, on a phone too: the way to
+        // the runner's page, with no reason or separator beside it.
+        <span className="shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground">
+          <span className={cn("hidden sm:inline", giveWay)}>{" · "}</span>
           <OpenRunnerLink
             name={fact.runner}
             className="underline-offset-2 hover:text-foreground hover:underline"

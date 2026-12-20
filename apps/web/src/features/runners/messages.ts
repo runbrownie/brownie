@@ -96,6 +96,8 @@ export const MOVE_COPY = {
   /** Agent details' Runner row while the move waits for the turn (design E3): "This machine (Docker) · moves to gpu-box after this turn". */
   afterTurn: (from: string, to: string) => `${from} · moves to ${to} after this turn`,
   /** A move waiting for the agent's other sessions (CPO clarification 29): a neutral notice, never an error. */
+  /** The header's live line with a move pending (CPO clarification 48): short, in both cases; Agent details keeps the when. */
+  headerLine: (to: string) => `Moves to ${to}`,
   waitsForSessions: (to: string) => `Moves to ${to} once its other sessions stop.`,
 } as const;
 

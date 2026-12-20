@@ -104,6 +104,17 @@ describe("liveFact priority", () => {
     expect(liveFact(agent({ status: "queued" }), ctx)).toBeNull();
   });
 
+  test("a pending move reads the short form with the runner's label, neutral, in both cases", () => {
+    const to = "gpu-box";
+    for (const status of ["hibernated", "idle"] as const)
+      expect(
+        liveFact(agent({ status, pendingMove: { to, from: "This machine (Docker)" } }), ctx),
+      ).toMatchObject({
+        kind: "move",
+        text: "Moves to gpu-box",
+      });
+  });
+
   test("restart pending", () => {
     expect(liveFact(agent({ restartPending: true }), ctx)).toMatchObject({
       kind: "restart",

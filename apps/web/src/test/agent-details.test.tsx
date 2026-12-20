@@ -614,6 +614,23 @@ test("Runner: the runner row names the agent's runner, with its status and reaso
   expect(off.queryByText("Host runners are turned off on this server.")).toBeNull();
 });
 
+test("Runner: an agent on an unavailable runner reads the label with Unavailable, as a link to the runner", async () => {
+  const reason = "Host runners are turned off on this server.";
+  // The agent's own view says ready; the runners list says the runner is turned off now.
+  setup({
+    agent: agentSummary({ runner: hostRunner }),
+    seed: (qc) =>
+      qc.setQueryData(
+        runnersQueryOptions.queryKey,
+        runnersBody({ host: { status: "unavailable", reason } }),
+      ),
+  });
+  const row = within(await section("Runner"));
+  expect(
+    await row.findByRole("link", { name: "This machine (Host) · Unavailable" }),
+  ).toHaveAttribute("href", "/settings/runners/this-machine-host");
+});
+
 test("Runner: a pending move keeps the current runner, with 'moves to <new> after this turn'", async () => {
   const gpuBox = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
   const moving = {
