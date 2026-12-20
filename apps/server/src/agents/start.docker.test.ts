@@ -47,7 +47,13 @@ import type { AgentConfigStore } from "./config-store.ts";
 import { EventBus } from "./event-bus.ts";
 import { EventStore } from "./event-store.ts";
 import { AgentRuntimes } from "./runtimes.ts";
-import { createPrepareStart, NO_SERVER, type PrepareStart, WRONG_SERVER } from "./start.ts";
+import {
+  createPrepareStart,
+  NO_SERVER,
+  type PrepareStart,
+  SERVER_CHECK_MS,
+  WRONG_SERVER,
+} from "./start.ts";
 import { docAt, setAgentDoc, testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
@@ -577,7 +583,7 @@ test("an image removed after it was seen fails that start, and the next wake pul
   expect(w.docker.ops()).toContain("pull");
 });
 
-const statusRuns = (w: World) => execRuns(w).filter((c) => c[1] === "status");
+const statusRuns = (w: World) => execRuns(w).filter((c) => c.includes("status"));
 
 test("a start whose runner reaches another server fails with the different-server message", async () => {
   const w = await setup("reply", undefined, {}, { serverCheck: true });
@@ -586,9 +592,21 @@ test("a start whose runner reaches another server fails with the different-serve
   await until(() => expect(w.rt.live().status).toBe("errored"));
   expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: WRONG_SERVER });
   // Checked as the agent, with the server's id, and never reached the harness; the workload is stopped.
-  expect(statusRuns(w)).toEqual([["/usr/local/bin/bwn", "status", "--server-id", TEST_SERVER_ID]]);
+  // Under the image's `timeout`, which kills it at the check's bound: Docker can't kill an exec.
+  expect(statusRuns(w)).toEqual([
+    [
+      "/usr/bin/timeout",
+      "-s",
+      "KILL",
+      `${SERVER_CHECK_MS / 1000}s`,
+      "/usr/local/bin/bwn",
+      "status",
+      "--server-id",
+      TEST_SERVER_ID,
+    ],
+  ]);
   const call = w.docker.calls.find(
-    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[1] === "status",
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd.includes("status"),
   );
   const o = call?.args[1] as { user: string; env: string[] };
   expect(o.user).toBe("1000:1000");
@@ -623,7 +641,7 @@ test("a start whose runner reaches this server runs the check before the harness
   expect(statusRuns(w)).toHaveLength(1);
   const calls = w.docker.calls;
   const check = calls.findIndex(
-    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[1] === "status",
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd.includes("status"),
   );
   expect(check).toBeGreaterThan(-1);
   expect(check).toBeLessThan(calls.findIndex((c) => c.op === "execStream"));

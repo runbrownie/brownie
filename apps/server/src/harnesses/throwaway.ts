@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { AsyncQueue, ProcessNotRunningError, type Transport } from "@brownie/harness";
 import {
   AGENT_USER,
@@ -117,17 +118,20 @@ async function runKeepingFiles(
   });
   let timer: NodeJS.Timeout | undefined;
   try {
-    const out: Buffer[] = [];
+    // The output so far, decoded as it comes (a character split across chunks waits for its rest), and searched for
+    // the mark only where a mark not yet found could be: from the last mark's length before the old end.
+    const decoder = new StringDecoder("utf8");
+    let text = "";
     const done = new Promise<{ code: number | null; stdout: string }>((resolve) => {
-      const at = new RegExp(`\\n${mark} (\\d+)\\n`);
+      const at = new RegExp(`\\n${mark} (\\d+)\\n`, "g");
       run.stdout.on("data", (c: Buffer) => {
-        out.push(Buffer.from(c));
-        const text = Buffer.concat(out).toString("utf8");
+        at.lastIndex = Math.max(0, text.length - (mark.length + 16));
+        text += decoder.write(c);
         const m = at.exec(text);
         if (m) resolve({ code: Number(m[1]), stdout: text.slice(0, m.index) });
       });
       // The keeper itself gone (killed, or no shell): what came out is all there is.
-      void run.exit.then((code) => resolve({ code, stdout: Buffer.concat(out).toString("utf8") }));
+      void run.exit.then((code) => resolve({ code, stdout: text + decoder.end() }));
     });
     run.stderr.resume();
     if (i.stdin !== undefined) run.stdin.write(i.stdin);

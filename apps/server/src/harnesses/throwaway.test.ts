@@ -82,6 +82,20 @@ test("a throwaway that names files hands them back after its exit, read before i
   expect(docker.containers.size).toBe(0);
 });
 
+test("a throwaway that names files finds its exit in output that comes a byte at a time", async () => {
+  // Every character and the mark split across chunks, a multi-byte character included.
+  const docker = new FakeDockerClient();
+  docker.helperRun = () => ({ code: 7, stdout: "héllo wörld\nline two", chunkBytes: 1 });
+  const r = await runThrowaway(docker, {
+    image: "brownie-base:test",
+    serverId: "server-1",
+    cmd: ["/usr/bin/true"],
+    timeoutMs: 5_000,
+    files: ["/run/throwaway/auth.json"],
+  });
+  expect(r.result).toEqual({ code: 7, stdout: "héllo wörld\nline two" });
+});
+
 test("a throwaway that names files and times out still hands them back", async () => {
   const docker = new FakeDockerClient();
   docker.helperRun = () => ({ delayMs: 60_000, files: { "/run/throwaway/auth.json": "new" } });

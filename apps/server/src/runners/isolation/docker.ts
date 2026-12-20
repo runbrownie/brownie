@@ -77,6 +77,8 @@ export const TOKEN_ROTATE_MS = 30 * 60_000;
 export const MOUNT_HEALTH_MS = 10_000;
 /** A sidecar stop that hasn't answered within its grace and this much more is reported as failed. */
 const SIDECAR_STOP_BOUND_MS = SIDECAR_STOP_SECONDS * 1000 + 10_000;
+/** The image's coreutils `timeout`, by absolute path: it bounds an exec Docker itself can't kill (`runAsAgent`). */
+const TIMEOUT_BIN = "/usr/bin/timeout";
 /** The link from the home to the drive (spec §7.3), made as the agent: relative, so it resolves in the home. */
 export const DRIVE_LINK_CMD = ["/bin/ln", "-sfn", ".drive/fs", DRIVE_ROOT];
 
@@ -562,7 +564,8 @@ export class DockerIsolation implements RunnerIsolation {
 
   /**
    * A short exec as the agent (uid 1000) in the workload's container, with the fixed system PATH and the given env
-   * over it, bounded by `timeoutMs`.
+   * over it, bounded by `timeoutMs`. Docker can't kill an exec, so the command runs under the image's
+   * `/usr/bin/timeout`, which kills it at the same bound: one that outlasts it never stays running in the container.
    */
   async runAsAgent(
     w: Workload,
@@ -571,7 +574,7 @@ export class DockerIsolation implements RunnerIsolation {
   ): Promise<RunResult> {
     if (!w.containerId) throw new Error("a Docker workload ran a command without its container");
     const exec = this.docker().execRun(w.containerId, {
-      cmd,
+      cmd: [TIMEOUT_BIN, "-s", "KILL", `${Math.ceil(o.timeoutMs / 1000)}s`, ...cmd],
       user: AGENT_USER,
       env: [
         ...ROOT_EXEC_ENV,

@@ -24,6 +24,8 @@ export interface HelperRun {
   stdout?: string;
   /** Files it wrote at once, by path (an attached container's: read with `/bin/cat` while it runs). */
   files?: Record<string, string>;
+  /** An attached container's output comes in pieces of this many bytes (else in one). */
+  chunkBytes?: number;
 }
 
 export interface FakeContainer {
@@ -277,7 +279,9 @@ export class FakeDockerClient implements DockerClient {
     this.rec("execRun", id, o);
     const c = this.byId(id);
     if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
-    const [bin, arg, arg2] = o.cmd;
+    // A command under `/usr/bin/timeout -s KILL <n>s` runs as itself here.
+    const cmd = o.cmd[0] === "/usr/bin/timeout" ? o.cmd.slice(4) : o.cmd;
+    const [bin, arg, arg2] = cmd;
     if (bin === "/bin/sh" && arg === "-c" && arg2 === `/bin/cat > ${MOUNT_TOKEN_FILE}`) {
       this.tokens.set(id, [...(this.tokens.get(id) ?? []), o.stdin ?? ""]);
       return { code: 0, stdout: "" };
@@ -288,7 +292,7 @@ export class FakeDockerClient implements DockerClient {
     if (arg === "status" && arg2 === "--server-id")
       return {
         code: this.serverCheckCode,
-        stdout: this.serverCheckStdout ?? bwnStatusStdout(this.serverCheckCode, o.cmd),
+        stdout: this.serverCheckStdout ?? bwnStatusStdout(this.serverCheckCode, cmd),
       };
     if (bin === "/usr/bin/test" && arg === "-f" && arg2 === DOCKER_FAILED_MARKER)
       return { code: this.dockerFailed(c) ? 0 : 1, stdout: "" };
@@ -425,11 +429,15 @@ export class FakeDockerClient implements DockerClient {
         if (run.files) this.files.set(id, new Map(Object.entries(run.files)));
         timer = setTimeout(() => {
           if (over) return;
-          stdout.write(run.stdout ?? "");
           // A throwaway kept for its files (`THROWAWAY_KEEP_SCRIPT`): the mark and the code, then it runs on.
           const [, , script, , mark] = opts.Cmd ?? [];
-          if (script === THROWAWAY_KEEP_SCRIPT) stdout.write(`\n${mark} ${run.code ?? 0}\n`);
-          else finish(run.code ?? 0);
+          const keep = script === THROWAWAY_KEEP_SCRIPT;
+          const out = Buffer.from(
+            `${run.stdout ?? ""}${keep ? `\n${mark} ${run.code ?? 0}\n` : ""}`,
+          );
+          const size = run.chunkBytes ?? Math.max(out.length, 1);
+          for (let at = 0; at < out.length; at += size) stdout.write(out.subarray(at, at + size));
+          if (!keep) finish(run.code ?? 0);
         }, run.delayMs ?? 0);
       })();
     });
