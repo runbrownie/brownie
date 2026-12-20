@@ -1,0 +1,517 @@
+import { execFileSync } from "node:child_process";
+import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import ssh2 from "ssh2";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  type FakeSshServer,
+  makeHostKey,
+  opensshFingerprint,
+  startFakeSshServer,
+} from "../testing/fake-ssh-server.ts";
+import {
+  CANT_REACH,
+  fetchHostKey,
+  formatHostKey,
+  HOST_KEY_CHANGED,
+  KEY_REFUSED,
+  parseHostKey,
+  SshConnection,
+  type SshLog,
+  TIMED_OUT,
+} from "./ssh.ts";
+
+const HOST = "127.0.0.1";
+const USER = "ubuntu";
+
+/** Clearly fake keys, made for this file's run only: never written to disk, never committed. */
+const clientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const otherClientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const hostKey = makeHostKey("ed25519");
+
+/**
+ * The key's secret lines, as they would appear anywhere it leaked: the PEM's base64 lines but the first (the header
+ * every OpenSSH key shares, and the public key).
+ */
+const secretLines = (pem: string) =>
+  pem
+    .split("\n")
+    .filter((l) => l && !l.startsWith("-----"))
+    .slice(1);
+
+let scratch: string;
+const servers: FakeSshServer[] = [];
+const connections: SshConnection[] = [];
+const closers: (() => Promise<void> | void)[] = [];
+
+beforeEach(() => {
+  scratch = mkdtempSync(path.join(tmpdir(), "ssh-conn-test-"));
+});
+
+afterEach(async () => {
+  for (const c of connections.splice(0)) await c.close();
+  for (const s of servers.splice(0)) await s.close();
+  for (const f of closers.splice(0)) await f();
+  vi.restoreAllMocks();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+async function server(o: Partial<Parameters<typeof startFakeSshServer>[0]> = {}) {
+  const s = await startFakeSshServer({
+    hostKey,
+    user: USER,
+    authorizedKey: clientKey.public,
+    home: scratch,
+    ...o,
+  });
+  servers.push(s);
+  return s;
+}
+
+/** Fake timers for the reconnect backoff: each delay asked for is recorded, and the test fires it. */
+function fakeTimers() {
+  const delays: number[] = [];
+  let pending: (() => void) | undefined;
+  return {
+    delays,
+    get pending() {
+      return pending;
+    },
+    setTimeout(fn: () => void, ms: number) {
+      delays.push(ms);
+      pending = fn;
+      return fn;
+    },
+    clearTimeout(h: unknown) {
+      if (h === pending) pending = undefined;
+    },
+    fire() {
+      const fn = pending;
+      pending = undefined;
+      fn?.();
+    },
+  };
+}
+
+function connection(
+  port: number,
+  o: {
+    privateKey?: string;
+    hostKey?: string;
+    timers?: ReturnType<typeof fakeTimers>;
+    log?: SshLog;
+    readyTimeoutMs?: number;
+  } = {},
+) {
+  const c = new SshConnection({
+    runner: { id: "r1", host: HOST, port, user: USER },
+    privateKey: () => o.privateKey ?? clientKey.private,
+    hostKey: "hostKey" in o ? o.hostKey : opensshFingerprint(hostKey),
+    timers: o.timers ?? fakeTimers(),
+    log: o.log,
+    readyTimeoutMs: o.readyTimeoutMs,
+  });
+  connections.push(c);
+  return c;
+}
+
+async function collect(it: AsyncIterable<string>): Promise<string[]> {
+  const out: string[] = [];
+  for await (const l of it) out.push(l);
+  return out;
+}
+
+test("a changed host key blocks the connection with the host-key message, and shows the key offered", async () => {
+  const s = await server();
+  const timers = fakeTimers();
+  const pinned = opensshFingerprint(makeHostKey("ed25519"));
+  const c = connection(s.port, { hostKey: pinned, timers });
+
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(HOST) });
+  expect(c.offeredHostKey).toEqual(parseHostKey(opensshFingerprint(hostKey)));
+  // Nothing was sent to a host that isn't the one trusted: no authentication was even tried.
+  expect(s.authAttempts).toEqual([]);
+  await expect(c.run(["true"])).rejects.toThrow(HOST_KEY_CHANGED(HOST));
+
+  // It keeps trying on the backoff, and the reason sticks while the key is still the other one.
+  expect(timers.delays).toEqual([1000]);
+  timers.fire();
+  await vi.waitFor(() => expect(timers.delays).toEqual([1000, 2000]));
+  expect(c.state).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(HOST) });
+});
+
+test("with no host key trusted yet, nothing connects", async () => {
+  const s = await server();
+  const c = connection(s.port, { hostKey: undefined });
+
+  const state = await c.connect();
+  expect(state.state).toBe("unreachable");
+  expect(s.connections).toBe(0);
+  await expect(c.run(["true"])).rejects.toThrow();
+});
+
+test("a refused key gets the authorized_keys message naming the user", async () => {
+  const s = await server();
+  const c = connection(s.port, { privateKey: otherClientKey.private });
+
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: KEY_REFUSED(HOST, USER) });
+  expect(s.authAttempts).toContain("publickey");
+});
+
+test.each([
+  {
+    case: "a closed port",
+    start: async () => {
+      const probe = net.createServer();
+      await new Promise<void>((r) => probe.listen(0, HOST, () => r()));
+      const port = (probe.address() as net.AddressInfo).port;
+      await new Promise<void>((r) => probe.close(() => r()));
+      return port;
+    },
+    reason: (port: number) => CANT_REACH(HOST, port),
+  },
+  {
+    case: "a host that never answers",
+    start: async () => {
+      const silent = net.createServer(() => {});
+      await new Promise<void>((r) => silent.listen(0, HOST, () => r()));
+      closers.push(() => {
+        silent.close();
+      });
+      return (silent.address() as net.AddressInfo).port;
+    },
+    reason: () => TIMED_OUT(HOST),
+  },
+])("$case is unreachable with its message", async ({ start, reason }) => {
+  const port = await start();
+  const c = connection(port, { readyTimeoutMs: 300 });
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: reason(port) });
+});
+
+test("a dropped connection ends its processes, rejects its pending runs and reconnects with capped backoff", async () => {
+  const s = await server();
+  const timers = fakeTimers();
+  const c = connection(s.port, { timers });
+  const states: string[] = [];
+  c.onState((st) => states.push(st.state));
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const proc = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  const out = proc.stdout[Symbol.asyncIterator]();
+  await proc.write("hello");
+  expect((await out.next()).value).toBe("hello");
+
+  // A run whose command never answers is pending when the network goes.
+  const realExec = s.exec;
+  s.exec = (command, channel) => {
+    if (command.includes("never-answers")) return;
+    realExec(command, channel);
+  };
+  const pending = c.run(["never-answers"]);
+  await vi.waitFor(() => expect(s.commands.some((x) => x.includes("never-answers"))).toBe(true));
+
+  await s.stopListening();
+  s.drop();
+
+  expect(await proc.exit).toEqual({ code: null, signal: null });
+  expect((await out.next()).done).toBe(true);
+  await expect(pending).rejects.toThrow(CANT_REACH(HOST, s.port));
+  await expect(proc.write("again")).rejects.toThrow();
+  await vi.waitFor(() =>
+    expect(c.state).toEqual({ state: "unreachable", reason: CANT_REACH(HOST, s.port) }),
+  );
+
+  // Each failed attempt doubles the wait, up to a minute.
+  await vi.waitFor(() => expect(timers.delays).toEqual([1000]));
+  for (let i = 0; i < 8; i++) {
+    const n = timers.delays.length;
+    timers.fire();
+    await vi.waitFor(() => expect(timers.delays.length).toBe(n + 1));
+  }
+  expect(timers.delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+
+  // The host comes back: the next attempt connects, and a later drop starts the backoff from 1 s again.
+  await s.listenAgain();
+  timers.fire();
+  await vi.waitFor(() => expect(c.state).toEqual({ state: "ready" }));
+  expect((await c.run(["echo", "back"])).stdout).toBe("back\n");
+  s.drop();
+  await vi.waitFor(() => expect(timers.delays.at(-1)).toBe(1000));
+  expect(states).toEqual(["ready", "unreachable", "ready", "unreachable"]);
+});
+
+test("a spawned process gets its arguments, exactly its env and its cwd, and a pid file while it runs", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  const cwd = path.join(scratch, "work dir");
+  fs.mkdirSync(cwd);
+
+  const tricky = `it's "$HOME" \`id\` ; echo no`;
+  const proc = c.spawn(
+    ["/bin/sh", "-c", 'printf "%s\\n" "$1" "$TRICKY" "$PWD" "home:$HOME"; read x', "sh", tricky],
+    { env: { PATH: "/usr/bin:/bin", TRICKY: tricky }, cwd, ref: "agent-1" },
+  );
+  const lines = collect(proc.stdout);
+  // The pid file is the process's own: read it from the (scratch) home while it runs.
+  const pidFile = path.join(scratch, ".brownie", "run", "agent-1.pid");
+  await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true));
+  expect(Number(fs.readFileSync(pidFile, "utf8").trim())).toBeGreaterThan(1);
+  await proc.write("");
+  expect(await proc.exit).toEqual({ code: 0, signal: null });
+  expect(await lines).toEqual([tricky, tricky, cwd, "home:"]);
+  expect(fs.existsSync(pidFile)).toBe(false);
+});
+
+test("terminate signals the spawned process's group through its pid file", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+
+  // `cat` reads the transport's stdin, so it also ends with the test process whatever happens.
+  const proc = c.spawn(
+    ["/bin/sh", "-c", "trap 'echo got-term; exit 7' TERM; exec 3<&0; cat <&3 & wait"],
+    { env: { PATH: "/usr/bin:/bin" }, cwd: scratch },
+  );
+  const lines = collect(proc.stdout);
+  await vi.waitFor(() =>
+    expect(fs.readdirSync(path.join(scratch, ".brownie", "run")).length).toBe(1),
+  );
+  expect(await proc.terminate()).toBe(true);
+  expect(await proc.exit).toEqual({ code: 7, signal: null });
+  expect(await lines).toEqual(["got-term"]);
+});
+
+test("run collects the output and exit code, and passes stdin", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+
+  expect(
+    await c.run(["/bin/sh", "-c", 'read x; echo "out:$x"; echo err >&2; exit 3'], {
+      stdin: "in\n",
+    }),
+  ).toEqual({
+    code: 3,
+    stdout: "out:in\n",
+    stderr: "err\n",
+  });
+});
+
+test("run times out with timedOut", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  s.exec = () => {};
+
+  expect(await c.run(["sleep", "100"], { timeoutMs: 200 })).toEqual({
+    code: null,
+    stdout: "",
+    stderr: "",
+    timedOut: true,
+  });
+});
+
+test("readFile reads a remote file through cat, and throws when cat fails", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  const file = path.join(scratch, "route's file");
+  writeFileSync(file, "Iface\tDestination\neth0\t00000000\n");
+
+  expect(await c.readFile(file)).toBe("Iface\tDestination\neth0\t00000000\n");
+  expect(s.commands.at(-1)).toContain("/bin/cat");
+  await expect(c.readFile(path.join(scratch, "missing"))).rejects.toThrow();
+});
+
+test("the private key is never written to a file, nor shown in a state, an error or a log", async () => {
+  const s = await server();
+  const spies = [
+    ...(
+      [
+        "writeFileSync",
+        "appendFileSync",
+        "writeSync",
+        "writeFile",
+        "appendFile",
+        "write",
+        "createWriteStream",
+      ] as const
+    ).map((name) => vi.spyOn(fs, name)),
+    ...(["writeFile", "appendFile"] as const).map((name) => vi.spyOn(fs.promises, name)),
+  ];
+  const logged: unknown[] = [];
+  const log: SshLog = {
+    info: (...a: unknown[]) => logged.push(a),
+    warn: (...a: unknown[]) => logged.push(a),
+  };
+
+  const ok = connection(s.port, { log });
+  expect(await ok.connect()).toEqual({ state: "ready" });
+  expect((await ok.run(["echo", "hi"])).stdout).toBe("hi\n");
+  // A key the host refuses, and a key that doesn't parse: neither shows in the state, an error or the logs.
+  const refused = connection(s.port, { log, privateKey: otherClientKey.private });
+  await refused.connect();
+  const broken = connection(s.port, { log, privateKey: `${otherClientKey.private.slice(0, 200)}` });
+  const brokenState = await broken.connect();
+  const brokenRun = await broken.run(["true"]).catch((e: Error) => e);
+
+  const seen = JSON.stringify(
+    [spies.map((sp) => sp.mock.calls), logged, refused.state, brokenState, brokenRun, ok.state],
+    (_k, v) =>
+      Buffer.isBuffer(v) || v instanceof Uint8Array
+        ? Buffer.from(v).toString("utf8")
+        : v instanceof Error
+          ? `${v.message} ${v.stack}`
+          : v,
+  );
+  for (const key of [clientKey.private, otherClientKey.private])
+    for (const line of secretLines(key)) expect(seen).not.toContain(line);
+});
+
+test("the fingerprint names the key type the host offered", async () => {
+  for (const type of ["ed25519", "ecdsa"] as const) {
+    const key = makeHostKey(type);
+    const s = await server({ hostKey: key });
+    const offered = await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 });
+
+    // What `ssh-keygen -lf /etc/ssh/ssh_host_<type>_key.pub` prints for the host's own public key.
+    const parsed = ssh2.utils.parseKey(key);
+    if (parsed instanceof Error) throw parsed;
+    const pub = path.join(scratch, `host_${type}.pub`);
+    writeFileSync(pub, `${parsed.type} ${parsed.getPublicSSH().toString("base64")}\n`);
+    const [, sha256] = execFileSync("ssh-keygen", ["-lf", pub], { encoding: "utf8" }).split(" ");
+
+    expect(offered).toEqual({
+      type: type === "ed25519" ? "ssh-ed25519" : "ecdsa-sha2-nistp256",
+      sha256,
+    });
+    // And a connection pinned to it connects.
+    expect(await connection(s.port, { hostKey: formatHostKey(offered) }).connect()).toEqual({
+      state: "ready",
+    });
+  }
+});
+
+test("fetchHostKey learns the offered key without authenticating", async () => {
+  const s = await server();
+  expect(await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).toEqual(
+    parseHostKey(opensshFingerprint(hostKey)),
+  );
+  expect(s.connections).toBe(1);
+  expect(s.authAttempts).toEqual([]);
+});
+
+test("fetchHostKey from a closed port rejects with the can't-reach message", async () => {
+  const s = await server();
+  await s.stopListening();
+  await expect(fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).rejects.toThrow(
+    CANT_REACH(HOST, s.port),
+  );
+});
+
+test("a pin that isn't a type and a SHA256 fingerprint is refused", () => {
+  expect(parseHostKey("ssh-ed25519 SHA256:abc")).toEqual({
+    type: "ssh-ed25519",
+    sha256: "SHA256:abc",
+  });
+  for (const bad of ["", "SHA256:abc", "ssh-ed25519 MD5:aa:bb", "ssh-ed25519 SHA256:", "x y z"])
+    expect(parseHostKey(bad)).toBeUndefined();
+});
+
+test("docker over the connection lists containers, and a hijacked exec carries stdin and stdout", async () => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  const fake = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://docker");
+    const p = url.pathname.replace(/^\/v[\d.]+/, "");
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "GET" && p === "/containers/json") {
+      const filters = JSON.parse(url.searchParams.get("filters") ?? "{}");
+      return res.end(
+        JSON.stringify([
+          { Id: "c1", State: "running", Labels: { [filters.label?.[0] ?? "none"]: "yes" } },
+        ]),
+      );
+    }
+    if (req.method === "POST" && p === "/containers/c1/exec") {
+      res.statusCode = 201;
+      return res.end(JSON.stringify({ Id: "e1" }));
+    }
+    if (req.method === "GET" && p === "/exec/e1/json")
+      return res.end(JSON.stringify({ ExitCode: 0, Running: false }));
+    res.statusCode = 404;
+    res.end(JSON.stringify({ message: `no ${req.method} ${p}` }));
+  });
+  // The exec's start is hijacked: the raw stream echoes what came in on stdin, framed as stdout.
+  fake.on("upgrade", (req, socket) => {
+    if (!/\/exec\/e1\/start$/.test(req.url ?? "")) return socket.destroy();
+    socket.write(
+      "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+    );
+    const chunks: Buffer[] = [];
+    socket.on("data", (d: Buffer) => chunks.push(d));
+    socket.on("end", () => {
+      const body = Buffer.from(`got:${Buffer.concat(chunks).toString("utf8")}`);
+      const header = Buffer.alloc(8);
+      header[0] = 1;
+      header.writeUInt32BE(body.length, 4);
+      socket.end(Buffer.concat([header, body]));
+    });
+  });
+  await new Promise<void>((r) => fake.listen(dockerSock, () => r()));
+  closers.push(() => new Promise<void>((r) => fake.close(() => r())));
+
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+  });
+  const c = connection(s.port);
+  expect(c.docker()).toBeUndefined();
+  await c.connect();
+  const docker = c.docker();
+  if (!docker) throw new Error("no docker");
+
+  expect(await docker.listByLabel("io.brownie.server")).toEqual([
+    { id: "c1", running: true, labels: { "io.brownie.server": "yes" } },
+  ]);
+  expect(await docker.execRun("c1", { cmd: ["cat"], user: "1000", stdin: "secret-in" })).toEqual({
+    code: 0,
+    stdout: "got:secret-in",
+  });
+  expect(s.forwards.every((f) => f === "unix:/var/run/docker.sock")).toBe(true);
+});
+
+test("connectTcp forwards to an address as the host sees it", async () => {
+  const echo = net.createServer((sock) => sock.pipe(sock));
+  await new Promise<void>((r) => echo.listen(0, HOST, () => r()));
+  closers.push(() => new Promise<void>((r) => echo.close(() => r())));
+  const echoPort = (echo.address() as net.AddressInfo).port;
+  const s = await server({
+    tcp: (host, port) =>
+      host === "10.0.0.5" && port === 9410 ? net.connect(echoPort, HOST) : undefined,
+  });
+  const c = connection(s.port);
+  await c.connect();
+
+  const stream = await c.connectTcp("10.0.0.5", 9410);
+  const reply = new Promise<string>((r) => stream.once("data", (d: Buffer) => r(d.toString())));
+  stream.write("ping");
+  expect(await reply).toBe("ping");
+  stream.destroy();
+  expect(s.forwards).toEqual(["tcp:10.0.0.5:9410"]);
+  await expect(c.connectTcp("10.0.0.6", 1)).rejects.toThrow();
+});
+
+test("close ends the connection and stops reconnecting", async () => {
+  const s = await server();
+  const timers = fakeTimers();
+  const c = connection(s.port, { timers });
+  await c.connect();
+  await c.close();
+
+  await expect(c.run(["true"])).rejects.toThrow();
+  expect(timers.pending).toBeUndefined();
+  expect(c.docker()).toBeUndefined();
+});
