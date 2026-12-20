@@ -1,11 +1,13 @@
 import type { AnyEvent, ServerEvent, SubagentProgress } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
-import { CircleAlert, CircleX, GitFork, ShieldAlert, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleX, GitFork, Info, ShieldAlert, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Isolated, UntrustedReason } from "@/components/untrusted-text";
+import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
+import { isPendingMove, OpenRunnerLink, useRunnerNotice } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
@@ -360,6 +362,29 @@ function quietIcon(e: AnyEvent): ReactNode {
 const FIX_LINK =
   "text-[0.8125rem] leading-[1.125rem] text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring";
 
+/** A runner error's way out: the runner's page while the agent's runner is down, else (Host runners off) how to turn them on. */
+function RunnerFix({ agentRef }: { agentRef: string }) {
+  const notice = useRunnerNotice(useAgentSummary(agentRef));
+  if (notice) return <OpenRunnerLink name={notice.name} />;
+  return <RunnerOffWhy />;
+}
+
+/** An error's message; a runner error names the runner while it is down (design F1-F2). */
+type ErrorEvent = Extract<AnyEvent, { type: "error" }>;
+
+function ErrorMessage({ event, agentRef }: { event: ErrorEvent; agentRef: string }) {
+  return event.fix === "runner" ? (
+    <RunnerErrorMessage message={event.message} agentRef={agentRef} />
+  ) : (
+    <>{event.message}</>
+  );
+}
+
+function RunnerErrorMessage({ message, agentRef }: { message: string; agentRef: string }) {
+  const notice = useRunnerNotice(useAgentSummary(agentRef));
+  return <>{notice ? notice.text : message}</>;
+}
+
 /** Where an error's `fix` points (spec §15, UI design §4.4). */
 function FixLink({
   fix,
@@ -388,7 +413,7 @@ function FixLink({
     );
   // Nothing to link to: an operator has to allow Host runners (S5 UI design §3.2). The row
   // explains how, as Agent details' Runner section does.
-  if (fix === "runner") return <RunnerOffWhy />;
+  if (fix === "runner") return <RunnerFix agentRef={agentRef} />;
   // The agent's own configuration files (one that fails its schema, a skill that doesn't resolve).
   if (fix === "config")
     return (
@@ -689,9 +714,14 @@ export function TimelineRow(props: TimelineRowProps) {
       return (
         <div {...rp} className="space-y-1">
           <p className="flex items-center gap-1.5 text-sm">
-            <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+            {isPendingMove(row.event.message) ? (
+              // A move waiting for the agent's other sessions is a notice, not a failure (CPO clarification 29).
+              <Info aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+            )}
             <span className="min-w-0">
-              {row.event.message}
+              <ErrorMessage event={row.event} agentRef={props.agentRef} />
               {row.count !== undefined && row.lastAt !== undefined && (
                 <span className="text-muted-foreground tabular-nums">
                   {` · ${row.count} times · last ${formatLastAt(new Date(row.lastAt), new Date())}`}

@@ -137,6 +137,7 @@ function setup(props: Props = {}) {
       stub("/agents/$ref/config"),
       stub("/agents/$ref/sessions"),
       stub("/agents/$ref/browser"),
+      stub("/settings/runners/$name"),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -1414,4 +1415,84 @@ test("the strip shows no Configure link on an ended session, as the menu shows n
   });
   const strip = (await screen.findByRole("heading", { name: "Agent details" })).parentElement;
   expect(within(strip as HTMLElement).queryByRole("link", { name: /Configure/ })).toBeNull();
+});
+
+const GPU_BOX = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+const seedGpuBox = (status: "ready" | "unreachable") => (qc: QueryClient) =>
+  qc.setQueryData(runnersQueryOptions.queryKey, {
+    ...runnersBody(),
+    runners: [...runnersBody().runners, runnerRow({ ...GPU_BOX, status }, { kind: "ssh" })],
+  });
+
+test("an agent on an unreachable runner says so and links to the runner page", async () => {
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: "Runner unreachable",
+      runner: { ...GPU_BOX, status: "unreachable" },
+    }),
+    seed: seedGpuBox("unreachable"),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText("gpu-box is unreachable")).toBeInTheDocument();
+  expect(now.getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+  const row = within(await section("Runner"));
+  expect(row.getByRole("link", { name: "gpu-box · Unreachable" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+});
+
+test("an unavailable runner's notice is its reason, with the runner link", async () => {
+  const reason = "Host runners are turned off on this server.";
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: reason,
+      runner: { ...hostRunner, status: "unavailable", reason },
+    }),
+    seed: (qc) =>
+      qc.setQueryData(
+        runnersQueryOptions.queryKey,
+        runnersBody({ host: { status: "unavailable", reason } }),
+      ),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText(reason)).toBeInTheDocument();
+  expect(now.getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/this-machine-host",
+  );
+});
+
+test("once the runner is Ready the runner notice goes and the errored state offers Wake", async () => {
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: "Runner unreachable",
+      runner: { ...GPU_BOX, status: "unreachable" },
+    }),
+    seed: seedGpuBox("ready"),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText("Runner unreachable")).toBeInTheDocument();
+  expect(now.queryByText("gpu-box is unreachable")).toBeNull();
+  expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
+});
+
+test("a move that waits for the agent's other sessions shows its sentence with no runner link", async () => {
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: "Moves to gpu-box once its other sessions stop.",
+      runner: { ...GPU_BOX, status: "ready" },
+    }),
+    seed: seedGpuBox("ready"),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText("Moves to gpu-box once its other sessions stop.")).toBeInTheDocument();
+  expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
 });

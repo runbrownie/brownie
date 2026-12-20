@@ -13,6 +13,7 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { whoText } from "@/features/principals/who-text";
+import { OpenRunnerLink, type RunnerNotice } from "@/features/runners/runner-notice";
 import { cn } from "@/lib/utils";
 import { setWorkspacePin } from "./api";
 import { NETWORK_ERROR } from "./composer";
@@ -33,6 +34,8 @@ export type LiveFact = {
   suffix?: string;
   /** `tasks` only: "since 14:02", the oldest task's start. */
   since?: string;
+  /** `errored` only: the runner the line is about; "Open runner" follows the text (design F1). */
+  runner?: string;
 };
 
 /** "Waiting on 2 shells" / "2 shells in background": the head of the tasks line and of the badge's name. */
@@ -91,9 +94,19 @@ function restartFact(changes: string[]): LiveFact {
  * The one fact the session header shows beside the status badge (U2 §8.2), the first that applies.
  * Rate-limited has none (the badge carries its reset time). Times are absolute, never ticking.
  */
-export function liveFact(agent: AgentSummary, ctx: { now: Date }): LiveFact | null {
+export function liveFact(
+  agent: AgentSummary,
+  ctx: { now: Date; runner?: RunnerNotice | null },
+): LiveFact | null {
   if (agent.status === "terminated" || agent.terminatedAt)
     return { kind: "terminated", text: terminatedText(agent, ctx.now) };
+  if (agent.status === "errored" && ctx.runner)
+    return {
+      kind: "errored",
+      text: ctx.runner.text,
+      title: agent.lastError ?? ctx.runner.text,
+      runner: ctx.runner.name,
+    };
   if (agent.status === "errored" && agent.lastError)
     return {
       kind: "errored",
@@ -190,6 +203,15 @@ export function LiveLine({
       >
         {fact.text}
       </span>
+      {fact.runner !== undefined && (
+        <OpenRunnerLink
+          name={fact.runner}
+          className={cn(
+            "hidden shrink-0 text-[0.8125rem] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:block",
+            giveWay,
+          )}
+        />
+      )}
       {sessionOf !== undefined && (
         // From the Chat: the fact's detail is in the session. Never shown in the Session itself.
         <Link

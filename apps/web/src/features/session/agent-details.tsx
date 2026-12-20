@@ -13,7 +13,7 @@ import {
 } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy, RotateCw, X } from "lucide-react";
+import { CircleAlert, Copy, RotateCw, X } from "lucide-react";
 import {
   type ReactNode,
   type RefObject,
@@ -49,12 +49,14 @@ import { MOBILE, useMedia, WIDE, XWIDE } from "@/lib/breakpoints";
 import { usePref } from "@/lib/prefs";
 import { useViewerIsHuman } from "@/lib/session";
 import { useShortcut } from "@/lib/shortcuts";
+import { cn } from "@/lib/utils";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
 import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
 import { runnersQueryOptions } from "../runners/api";
 import { MOVE_COPY, RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
+import { isPendingMove, OpenRunnerLink, useRunnerNotice } from "../runners/runner-notice";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
@@ -208,6 +210,7 @@ function Now({
   onAgent?: (a: AgentSummary) => void;
 }) {
   const terminated = isTerminated(agent);
+  const runnerNotice = useRunnerNotice(agent);
   const rows: { key: string; node: ReactNode }[] = [];
   if (terminated) {
     const now = new Date();
@@ -229,10 +232,30 @@ function Now({
       ),
     });
   } else {
-    if (agent.status === "errored" && agent.lastError)
+    if (agent.status === "errored" && runnerNotice)
       rows.push({
         key: "error",
-        node: <span className="whitespace-pre-line text-destructive">{agent.lastError}</span>,
+        node: (
+          <span className="inline-flex flex-wrap items-baseline gap-x-2">
+            <span className="whitespace-pre-line text-destructive">{runnerNotice.text}</span>
+            <OpenRunnerLink name={runnerNotice.name} />
+          </span>
+        ),
+      });
+    else if (agent.status === "errored" && agent.lastError)
+      rows.push({
+        key: "error",
+        // A move that waits for the agent's other sessions is a notice, not a failure (CPO clarification 29).
+        node: (
+          <span
+            className={cn(
+              "whitespace-pre-line",
+              !isPendingMove(agent.lastError) && "text-destructive",
+            )}
+          >
+            {agent.lastError}
+          </span>
+        ),
       });
     const detail = detailText(agent);
     if (detail) rows.push({ key: "detail", node: <span>{detail}</span> });
@@ -736,6 +759,22 @@ function usePendingMove(agent: AgentSummary): { from: string; to: string } | und
   return { from: label(change.from), to: agent.runner?.label ?? label(change.to) };
 }
 
+/** The runner's label with its status; one that can't be used links to its page (design F1). */
+function RunnerLabel({ runner }: { runner: RunnerView }) {
+  const text = runnerItemLabel(runner);
+  if (runner.status === "ready") return <span className="[overflow-wrap:anywhere]">{text}</span>;
+  return (
+    <span className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
+      {runner.status === "unreachable" && (
+        <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
+      )}
+      <Link to="/settings/runners/$name" params={{ name: runner.name }} className={LINK_CLASS}>
+        {text}
+      </Link>
+    </span>
+  );
+}
+
 function Runner({ agent }: { agent: AgentSummary }) {
   const parentHandle = useHandle(agent.session?.parentRef ?? "");
   const move = usePendingMove(agent);
@@ -768,7 +807,7 @@ function Runner({ agent }: { agent: AgentSummary }) {
                   </span>
                 </>
               ) : (
-                <span className="[overflow-wrap:anywhere]">{runnerItemLabel(agent.runner)}</span>
+                <RunnerLabel runner={agent.runner} />
               )}
               {agent.runner.status !== "ready" && agent.runner.reason && (
                 <span className="text-muted-foreground">{agent.runner.reason}</span>

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeSheet, getSheetState } from "@/features/sheets/sheet-store";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { conversation, detail } from "@/test/session-fixtures";
+import { conversation, detail, dockerRunner, runnerRow } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -21,7 +21,11 @@ const json = (data: unknown) =>
 let agent: Parameters<typeof detail>[0];
 /** Other agents in the list (a session's parent). */
 let others: ReturnType<typeof detail>["agent"][];
+/** The runner status `GET /api/runners` answers for gpu-box. */
+let gpuBox: "ready" | "unreachable";
+const GPU_BOX = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
 beforeEach(() => {
+  gpuBox = "unreachable";
   agent = {};
   others = [];
   vi.stubGlobal(
@@ -31,6 +35,11 @@ beforeEach(() => {
         return json({ entries: [], nextCursor: null, newerCursor: null, working: null });
       if (url.startsWith(`/api/agents/${refFor("dev")}/events`)) return json(conversation());
       if (url === `/api/agents/${refFor("dev")}`) return json(detail(agent));
+      if (url === "/api/runners")
+        return json({
+          runners: [runnerRow({ ...GPU_BOX, status: gpuBox }, { kind: "ssh" })],
+          defaultRunner: "gpu-box",
+        });
       if (url.startsWith("/api/agents?"))
         return json({
           agents: [detail(agent).agent, ...others],
@@ -454,4 +463,35 @@ test("Tab reaches the Chief of Staff's lock and its tooltip reads Only you can m
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   expect(lock).toHaveFocus();
+});
+
+test("an agent on an unreachable runner says so and links to the runner page", async () => {
+  agent = {
+    status: "errored",
+    lastError: "Runner unreachable",
+    runner: { ...GPU_BOX, status: "unreachable" },
+  };
+  renderApp(`/agents/${refFor("dev")}/chat`, alice);
+  const bar = await banner();
+  expect(await within(bar).findByText("gpu-box is unreachable")).toBeInTheDocument();
+  expect(within(bar).getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+});
+
+test("once the runner is Ready the runner notice goes and the errored state offers Wake", async () => {
+  gpuBox = "ready";
+  // The agent's own summary is stale: it still says Unreachable. The runner list is what counts.
+  agent = {
+    status: "errored",
+    lastError: "Runner unreachable",
+    runner: { ...GPU_BOX, status: "unreachable" },
+  };
+  renderApp(`/agents/${refFor("dev")}/chat`, alice);
+  const bar = await banner();
+  expect(await within(bar).findByText("Runner unreachable")).toBeInTheDocument();
+  expect(within(bar).queryByText("gpu-box is unreachable")).toBeNull();
+  expect(within(bar).queryByRole("link", { name: "Open runner" })).toBeNull();
+  expect(within(bar).getByRole("button", { name: "Restart" })).toBeInTheDocument();
 });

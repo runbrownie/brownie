@@ -16,12 +16,22 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { agentsListQueryOptions } from "@/features/session/api";
 import { createQueryClient } from "@/lib/query-client";
 import { longPress } from "@/test/long-press";
 import { json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary, envelope, resetSeq, se, toolCallEv } from "@/test/session-fixtures";
+import {
+  agentSummary,
+  dockerRunner,
+  envelope,
+  resetSeq,
+  runnerRow,
+  runnersBody,
+  se,
+  toolCallEv,
+} from "@/test/session-fixtures";
 import { ConfigChangedLine } from "./config-changed-line";
 import { groupWork, mergeFailures } from "./display-passes";
 import { rowMenuItems } from "./row-menu";
@@ -191,6 +201,90 @@ test("timeline: a runner error has no fix link but explains the gate in its Why 
   expect(await screen.findByText(/An operator has to turn on Host runners/)).toHaveTextContent(
     "BROWNIE_ALLOW_HOST_RUNNERS=true",
   );
+});
+
+const GPU_BOX = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+/** An errored agent on gpu-box, which `GET /api/runners` reports as `status`. */
+const onGpuBox =
+  (status: "ready" | "unreachable") => (qc: ReturnType<typeof createQueryClient>) => {
+    qc.setQueryData(agentsListQueryOptions("exclude").queryKey, [
+      agentSummary({
+        ref: refFor("dev"),
+        status: "errored",
+        runner: { ...GPU_BOX, status: "unreachable" },
+      }),
+    ]);
+    qc.setQueryData(runnersQueryOptions.queryKey, {
+      ...runnersBody(),
+      runners: [...runnersBody().runners, runnerRow({ ...GPU_BOX, status }, { kind: "ssh" })],
+    });
+  };
+const runnerError: AnyEvent = {
+  type: "error",
+  source: "spawn",
+  message: "Runner unreachable",
+  fix: "runner",
+};
+
+/** The first row of the events in a router, with the cache `seed` fills; waits for the router. */
+async function routedRow(
+  events: AnyEvent[],
+  seed: (qc: ReturnType<typeof createQueryClient>) => void,
+) {
+  const { rows } = buildRows(events.map((e) => se(e, null)));
+  const qc = createQueryClient({ queries: { retry: false } });
+  seed(qc);
+  const root = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={qc}>
+        <TimelineRow
+          agentRef={refFor("dev")}
+          spawned={false}
+          row={rows[0] as Row}
+          expanded={new Set()}
+          toggle={() => {}}
+          rowProps={() => ({ "data-row": "" })}
+          failedIds={new Set()}
+          interruptedEnds={new Set()}
+        />
+      </QueryClientProvider>
+    ),
+  });
+  const runner = createRoute({ getParentRoute: () => root, path: "/settings/runners/$name" });
+  const router = createRouter({
+    routeTree: root.addChildren([runner]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  return (await waitFor(() => {
+    const el = document.querySelector<HTMLElement>("[data-row]");
+    if (!el) throw new Error("no row yet");
+    return el;
+  })) as HTMLElement;
+}
+
+test("timeline: an error on an unreachable runner names it and links to the runner page", async () => {
+  const row = await routedRow([runnerError], onGpuBox("unreachable"));
+  await waitFor(() => expect(row).toHaveTextContent("gpu-box is unreachable"));
+  expect(within(row).getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+});
+
+test("timeline: once the runner is Ready the error keeps its own words and drops the runner link", async () => {
+  const row = await routedRow([runnerError], onGpuBox("ready"));
+  expect(row).toHaveTextContent("Runner unreachable");
+  expect(within(row).queryByRole("link", { name: "Open runner" })).toBeNull();
+});
+
+test("timeline: a move waiting for the agent's other sessions reads as its sentence, without a runner link", async () => {
+  const row = await routedRow(
+    [{ type: "error", source: "spawn", message: "Moves to gpu-box once its other sessions stop." }],
+    () => {},
+  );
+  expect(row).toHaveTextContent("Moves to gpu-box once its other sessions stop.");
+  expect(within(row).queryByRole("link")).toBeNull();
 });
 
 test("timeline: a spawned agent's error never links to Configure (its configuration is fixed)", () => {
