@@ -513,16 +513,21 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /**
-   * A short command as the Connection's user (the agent's own user on a Host runner), over the launcher's `env`: the
-   * system `env` sets what the command needs, so nothing of the server's own environment reaches it.
+   * A short command as the Connection's user (the agent's own user on a Host runner), with the environment a Host agent
+   * gets: the system `env -i` clears the server's own, then sets the base env (the allowlisted names, the `bwn` folder
+   * first on PATH, so the launcher finds its `node` as the agent's does), the workload's HOME and `o.env`.
    */
   async runAsAgent(
     w: Workload,
     cmd: string[],
     o: { env: Record<string, string>; timeoutMs: number },
   ): Promise<RunResult> {
-    const env = Object.entries({ HOME: w.home, ...o.env }).map(([k, v]) => `${k}=${v}`);
-    return this.d.connection.run(["/usr/bin/env", ...env, ...cmd], { timeoutMs: o.timeoutMs });
+    const env = Object.entries({ ...this.baseEnv(), HOME: w.home, ...o.env }).map(
+      ([k, v]) => `${k}=${v}`,
+    );
+    return this.d.connection.run(["/usr/bin/env", "-i", ...env, ...cmd], {
+      timeoutMs: o.timeoutMs,
+    });
   }
 
   /** The server-address probe (spec §9.3): `curl` through the Connection to the address its agents use. */

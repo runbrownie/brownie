@@ -22,8 +22,9 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
+import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
-import type { WorkloadSpec } from "../types.ts";
+import type { Workload, WorkloadSpec } from "../types.ts";
 import { HostIsolation } from "./host.ts";
 
 /** A drive for a Host that never mounts in its test (a stop, the base env). */
@@ -154,6 +155,28 @@ test("a Host base env is the server's allowlisted names only, with the bwn folde
     serverEnv: {},
   });
   expect(bare.baseEnv()).toEqual({ PATH: "/bh/bin" });
+});
+
+test("a command run as a Host agent gets the agent's environment, none of the server's own", async () => {
+  vi.stubEnv("BWN_SERVER_ONLY", "server-secret");
+  try {
+    const host = new HostIsolation({
+      connection: new ThisMachineConnection({ docker: {} as never, agentPort: () => 0 }),
+      store,
+      bwnDir: "/bh/bin",
+      drive: NO_MOUNT,
+      serverEnv: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", DATABASE_URL: "postgres://server-only" },
+    });
+    const r = await host.runAsAgent(
+      { home: "/home/agent" } as Workload,
+      ["/bin/sh", "-c", 'echo "$BWN_SERVER_ONLY|$DATABASE_URL|$PATH|$HOME|$LANG|$BROWNIE_URL"'],
+      { env: { BROWNIE_URL: "http://brownie:7000" }, timeoutMs: 5000 },
+    );
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe("||/bh/bin:/usr/bin:/bin|/home/agent|C.UTF-8|http://brownie:7000");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 // The drive mount: `BROWNIE_MINDMOUNT_BIN` is a fake script that does what the real one does at the edges.
