@@ -4,8 +4,10 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { signedInActor, signedInUser } from "../auth/scope.ts";
+import { ApiError } from "../errors.ts";
 import { hiddenOwnerLabels } from "../principals/hidden-agents.ts";
 import type { Viewer } from "../principals/viewer.ts";
+import { UNKNOWN_RUNNER } from "../runners/registry.ts";
 import { parseTeamSettingsPatch } from "../settings/team-settings.ts";
 
 /** S10 §8.3: the team settings, human session only; the local runtime flag is env-only (Q7) and read-only here. */
@@ -37,6 +39,11 @@ export async function applyTeamSettings(
   userId: string,
   actor: ReturnType<typeof signedInActor>,
 ): Promise<(keyof TeamSettingsValues)[]> {
+  // The runner new agents start on must exist on this server (runners spec §6.3).
+  if (patch.defaultRunner !== undefined && !app.runners.get(patch.defaultRunner)) {
+    const message = UNKNOWN_RUNNER(patch.defaultRunner);
+    throw new ApiError(400, "invalid_settings", message, { fields: { defaultRunner: message } });
+  }
   const { changed } = await app.teamSettings.update(patch, userId, actor);
   app.bus.publishAll({ type: "settings_changed" });
   return changed;

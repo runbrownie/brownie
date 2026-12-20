@@ -1,5 +1,11 @@
 import { type Db, schema } from "@brownie/db";
-import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
+import {
+  RUNNER_AGENTS_PAGE,
+  type RunnerAgent,
+  type RunnerCheckDto,
+  THIS_MACHINE_DOCKER,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 import { storedRunner } from "../agents/config-store.ts";
 import { HOST_RUNNERS_OFF } from "../config.ts";
@@ -9,7 +15,7 @@ import {
   RunnerRegistry,
   type RunnerRow,
 } from "./registry.ts";
-import type { RunnerConnection, RunnerIsolation } from "./types.ts";
+import type { Runner, RunnerConnection, RunnerIsolation } from "./types.ts";
 
 /** This machine's two rows, upserted at every boot (runners spec §6.2). */
 const THIS_MACHINE_ROWS = [
@@ -150,3 +156,162 @@ export async function agentsPerRunner(db: Db): Promise<Map<string, number>> {
   }
   return counts;
 }
+
+/**
+ * The order of a runner's check rows (runners spec §13.3, both isolations merged: a runner has one list, so they never
+ * clash). A row this list doesn't know comes after the known ones, in the order it came.
+ */
+const CHECK_ORDER = [
+  "connection",
+  "linux",
+  "docker",
+  "streamlocal",
+  "fusermount",
+  "mindmount",
+  "bwn",
+  "harness",
+  "glibc",
+  "fuse",
+  "shared_root",
+  "storage_private",
+  "sysbox",
+  "server_address",
+  "lan",
+  "plain_http",
+];
+
+/** Rows in the spec's order, whatever order the isolation produced them in. */
+export function inSpecOrder(rows: RunnerCheckDto[]): RunnerCheckDto[] {
+  const rank = (id: string) => {
+    const i = CHECK_ORDER.indexOf(id);
+    return i === -1 ? CHECK_ORDER.length : i;
+  };
+  return rows
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => rank(a.row.id) - rank(b.row.id) || a.i - b.i)
+    .map((x) => x.row);
+}
+
+export type CheckState = {
+  checks: RunnerCheckDto[];
+  lastCheckedAt: Date | null;
+  checking: boolean;
+};
+
+/**
+ * Each runner's last check result, kept in memory (runners spec §13.3): rows in the spec's order and when they were
+ * taken. A check runs in the background; a second request while one runs joins it. A check that throws leaves the
+ * previous rows and their time as they were.
+ */
+export class RunnerChecks {
+  private readonly last = new Map<string, { checks: RunnerCheckDto[]; at: Date }>();
+  private readonly running = new Map<string, Promise<void>>();
+
+  constructor(private readonly d: { now?: () => Date; onError?: (err: unknown) => void } = {}) {}
+
+  get(name: string): CheckState {
+    const l = this.last.get(name);
+    return {
+      checks: l?.checks ?? [],
+      lastCheckedAt: l?.at ?? null,
+      checking: this.running.has(name),
+    };
+  }
+
+  /** The rows that warn in the last check (a failed row is the runner's status, not a warning). */
+  warnings(name: string): number {
+    return (this.last.get(name)?.checks ?? []).filter((c) => c.status === "warning").length;
+  }
+
+  /** Starts the runner's check in the background; resolves when it ends (the route doesn't wait). */
+  start(runner: Pick<Runner, "name" | "isolation">): Promise<void> {
+    const running = this.running.get(runner.name);
+    if (running) return running;
+    const run = (async () => {
+      try {
+        const rows = await runner.isolation.check();
+        this.last.set(runner.name, {
+          checks: inSpecOrder(rows),
+          at: this.d.now?.() ?? new Date(),
+        });
+      } catch (err) {
+        this.d.onError?.(err);
+      } finally {
+        this.running.delete(runner.name);
+      }
+    })();
+    this.running.set(runner.name, run);
+    return run;
+  }
+
+  forget(name: string): void {
+    this.last.delete(name);
+  }
+}
+
+/** What names a runner (runners spec §14): agents, profiles and kits, each by its `runner:` read leniently. */
+export type RunnerNames = { agents: RunnerAgent[]; profiles: string[]; kits: string[] };
+
+export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
+  const out = new Map<string, RunnerNames>();
+  const of = (name: string) => {
+    const n = out.get(name) ?? { agents: [], profiles: [], kits: [] };
+    out.set(name, n);
+    return n;
+  };
+  const agentRows = await db
+    .select({
+      content: schema.configDocuments.content,
+      ref: schema.principals.ref,
+      handle: schema.principals.handle,
+      displayName: schema.agents.displayName,
+    })
+    .from(schema.configDocuments)
+    .innerJoin(schema.agents, eq(schema.agents.id, schema.configDocuments.ownerId))
+    .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
+    .where(
+      and(
+        eq(schema.configDocuments.ownerKind, "agent"),
+        eq(schema.configDocuments.name, "agent.yaml"),
+        isNull(schema.agents.terminatedAt),
+        isNull(schema.agents.deletedAt),
+      ),
+    );
+  for (const { content, ...agent } of agentRows) {
+    const name = storedRunner(content);
+    if (name !== null) of(name).agents.push(agent);
+  }
+  const defs = await db
+    .select({
+      kind: schema.configDocuments.ownerKind,
+      owner: schema.configDocuments.ownerId,
+      content: schema.configDocuments.content,
+    })
+    .from(schema.configDocuments)
+    .where(
+      or(
+        and(
+          eq(schema.configDocuments.ownerKind, "profile"),
+          eq(schema.configDocuments.name, "profile.yaml"),
+        ),
+        and(
+          eq(schema.configDocuments.ownerKind, "kit"),
+          eq(schema.configDocuments.name, "kit.yaml"),
+        ),
+      ),
+    );
+  for (const { kind, owner, content } of defs) {
+    const name = storedRunner(content);
+    if (name !== null) of(name)[kind === "profile" ? "profiles" : "kits"].push(owner);
+  }
+  for (const n of out.values()) {
+    n.agents.sort((a, b) => a.handle.localeCompare(b.handle));
+    n.profiles.sort();
+    n.kits.sort();
+  }
+  return out;
+}
+
+/** One page of the runner's agents, five at a time. */
+export const agentsPage = (agents: RunnerAgent[], offset: number) =>
+  agents.slice(offset, offset + RUNNER_AGENTS_PAGE);

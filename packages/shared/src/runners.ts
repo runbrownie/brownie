@@ -41,9 +41,14 @@ export const runnerViewSchema = z.object({
 });
 export type RunnerView = z.infer<typeof runnerViewSchema>;
 
-/** A row of `GET /api/runners`: the runner and how many agents name it. */
+/**
+ * A row of `GET /api/runners`: the runner, how many agents name it, how many of its last check's rows warn or failed,
+ * and when that check ran (null before the first one).
+ */
 export const runnerSummarySchema = runnerViewSchema.extend({
   agents: z.number().int().nonnegative(),
+  warnings: z.number().int().nonnegative(),
+  lastCheckedAt: z.string().nullable(),
 });
 export type RunnerSummary = z.infer<typeof runnerSummarySchema>;
 
@@ -56,6 +61,68 @@ export const runnerListSchema = z.object({
   defaultRunner: z.string(),
 });
 export type RunnerList = z.infer<typeof runnerListSchema>;
+
+/** One row of a runner's checks (runners spec §13.3): its status and the fix's copy. */
+export const runnerCheckSchema = z.object({
+  id: z.string(),
+  status: z.enum(["ok", "warning", "failed"]),
+  title: z.string(),
+  fix: z.string().optional(),
+  command: z.string().optional(),
+  /** Text after the command, on the same line ("(again after each reboot)"). */
+  commandNote: z.string().optional(),
+  /** A docs link after the fix. */
+  link: z.object({ text: z.string(), url: z.string() }).optional(),
+});
+export type RunnerCheckDto = z.infer<typeof runnerCheckSchema>;
+
+/** A person or agent that names a runner, as the runner page links it. */
+export const runnerAgentSchema = z.object({
+  ref: z.string(),
+  handle: z.string(),
+  displayName: z.string(),
+});
+export type RunnerAgent = z.infer<typeof runnerAgentSchema>;
+
+/** How agents reach the runner's machine: this machine has nothing to show; an SSH runner its address, key and host key. */
+export const runnerConnectionSchema = z.object({
+  kind: z.enum(["this_machine", "ssh"]),
+  isolation: z.enum(["host", "docker"]),
+  host: z.string().optional(),
+  port: z.number().int().optional(),
+  user: z.string().optional(),
+  publicKey: z.string().optional(),
+  /** The pinned host key; absent until the first connect. */
+  hostKey: z.string().optional(),
+  serverAddress: z
+    .union([
+      z.object({ mode: z.literal("tunnel") }),
+      z.object({ mode: z.literal("typed"), url: z.string() }),
+    ])
+    .optional(),
+});
+export type RunnerConnectionDto = z.infer<typeof runnerConnectionSchema>;
+
+/** Agents named by a runner are listed five at a time. */
+export const RUNNER_AGENTS_PAGE = 5;
+
+/**
+ * `GET /api/runners/:name` (`?agentsOffset=` pages the agents by 5): the runner, its last check's rows (in the spec's
+ * order; empty before the first), whether a check is running, and what names it.
+ */
+export const runnerDetailSchema = runnerSummarySchema.omit({ agents: true }).extend({
+  checks: z.array(runnerCheckSchema),
+  checking: z.boolean(),
+  connection: runnerConnectionSchema,
+  agents: z.object({
+    total: z.number().int().nonnegative(),
+    offset: z.number().int().nonnegative(),
+    items: z.array(runnerAgentSchema),
+  }),
+  profiles: z.array(z.string()),
+  kits: z.array(z.string()),
+});
+export type RunnerDetail = z.infer<typeof runnerDetailSchema>;
 
 const THIS_MACHINE_LABELS: Record<string, string> = {
   [THIS_MACHINE_DOCKER]: "This machine (Docker)",
