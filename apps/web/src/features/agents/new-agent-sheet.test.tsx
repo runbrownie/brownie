@@ -1239,7 +1239,10 @@ test("picking a profile locks its harness and prefills its fields, each saying F
   expect(
     screen.getByText("Set by profile backend-dev. Choose Blank to change."),
   ).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Opus");
+  // The profile's credential has its own model list, which loads after the pick.
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Opus"),
+  );
   expect(screen.getByRole("combobox", { name: "Effort" })).toHaveTextContent("Low");
   expect(screen.getByRole("textbox", { name: "Image" })).toHaveValue("ghcr.io/acme/agent:1");
   expect(screen.getByRole("combobox", { name: "Credential" })).toHaveTextContent("prod");

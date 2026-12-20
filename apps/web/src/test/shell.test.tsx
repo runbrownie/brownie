@@ -302,7 +302,7 @@ const liveAgents = () =>
       }),
   });
 
-test("nav order: Inbox, Tasks, Profiles, Kits, Skills, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
+test("nav order: Inbox, Tasks, Team files, Profiles, Kits, Skills, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
   liveAgents();
   localStorage.clear();
   renderApp("/inbox", alice);
@@ -314,6 +314,7 @@ test("nav order: Inbox, Tasks, Profiles, Kits, Skills, Schedules, Usage, Setting
   ).toEqual([
     "/inbox",
     "/tasks",
+    "/files",
     "/profiles",
     "/kits",
     "/skills",
@@ -321,6 +322,7 @@ test("nav order: Inbox, Tasks, Profiles, Kits, Skills, Schedules, Usage, Setting
     "/usage",
     "/settings",
   ]);
+  expect(within(nav).getByRole("link", { name: "Team files" })).toHaveAttribute("href", "/files");
   expect(within(nav).getByRole("link", { name: "Profiles" })).toHaveAttribute("href", "/profiles");
   expect(within(nav).getByRole("link", { name: "Kits" })).toHaveAttribute("href", "/kits");
   const agents = screen.getByRole("link", { name: "Agents" });

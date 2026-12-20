@@ -157,7 +157,8 @@ export const ChatComposer = memo(function ChatComposer({
   const fileCount = useSyncExternalStore(store.subscribe, () => store.summary().count);
   const fileCountRef = useRef(fileCount);
   fileCountRef.current = fileCount;
-  const runner = useAgentSummary(agentRef)?.runner;
+  // Read only for a failed wake: what the layout (or the pane) fetched, never a second GET on mount.
+  const runner = useAgentSummary(agentRef, { refetchOnMount: false })?.runner;
   const runnerOf = useRef(runner);
   runnerOf.current = runner;
   const onEdit = useCallback(() => setRefusal(undefined), []);

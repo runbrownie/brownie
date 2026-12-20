@@ -373,7 +373,7 @@ const FIX_LINK =
  * status today, which only the live surfaces (the header, Now) show.
  */
 function RunnerFix({ agentRef }: { agentRef: string }) {
-  const runner = useAgentSummary(agentRef)?.runner;
+  const runner = useAgentSummary(agentRef, { refetchOnMount: false })?.runner;
   if (runner && runner.name !== THIS_MACHINE_HOST) return <OpenRunnerLink name={runner.name} />;
   return <RunnerOffWhy />;
 }
