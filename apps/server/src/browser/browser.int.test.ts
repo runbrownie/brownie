@@ -189,8 +189,9 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
     await sweepByPrefix();
     if (networkCreated) {
       const net = dk.getNetwork(BROWSERS_NET);
-      const attached = Object.keys((await net.inspect()).Containers ?? {});
-      if (attached.length === 0) await net.remove();
+      // The sweep above removes every network of the test prefix, this one included.
+      const found = await net.inspect().catch(() => undefined);
+      if (found && Object.keys(found.Containers ?? {}).length === 0) await net.remove();
     }
     if (home) await rm(home, { recursive: true, force: true });
     if (socksImageBuilt) await dk.getImage(SOCKS_IMAGE).remove({ force: true });
