@@ -92,6 +92,8 @@ test("the runner list says how each runner is reached", async () => {
   const pick = (n: string) => rows.find((r) => r.name === n);
   expect(pick("this-machine-host")).toMatchObject({ kind: "this_machine", isolation: "host" });
   expect(pick("this-machine-docker")).toMatchObject({ kind: "this_machine", isolation: "docker" });
+  expect(pick("this-machine-host")).not.toHaveProperty("host");
+  expect(pick("this-machine-host")).not.toHaveProperty("user");
   expect(pick("list-box")).toMatchObject({
     kind: "ssh",
     isolation: "docker",
@@ -149,6 +151,7 @@ test("this-machine runners can't be deleted", async () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe("this_machine_runner");
+    expect(res.json().error.message).toBe("This machine's runners are built in, so they can't be deleted.");
   }
   expect(await t.sql`select 1 from runners where connection = 'this_machine'`).toHaveLength(2);
 });

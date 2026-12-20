@@ -130,12 +130,11 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
     const { name } = req.params;
     const [row] = await app.db.select().from(schema.runners).where(eq(schema.runners.name, name));
     if (!row) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
-    // TODO-COPY: the refusal's sentence (the page shows its own copy from `{ agents, profiles, kits }`).
     if (row.connection === "this_machine")
-      throw new ApiError(400, "this_machine_runner", "This machine's runners can't be deleted.");
+      throw new ApiError(400, "this_machine_runner", "This machine's runners are built in, so they can't be deleted.");
     const names = (await namedRunners(app.db)).get(name);
     if (names && (names.agents.length || names.profiles.length || names.kits.length)) {
-      throw new ApiError(409, "runner_in_use", `Something still uses ${name}.`, {
+      throw new ApiError(409, "runner_in_use", "This runner is still used by agents, profiles or kits.", {
         agents: names.agents,
         profiles: names.profiles,
         kits: names.kits,
