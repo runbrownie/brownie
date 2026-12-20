@@ -27,6 +27,10 @@ export const LINK_CLASS =
 
 /** One active agent's display name (cached list): `null` when the ref isn't active, `undefined`
  *  until the list has loaded. */
+/** A reason that starts a sentence ("Connecting to gpu-box…") reads lowercase after a colon; one that starts with a name stays. */
+const afterColon = (reason: string): string =>
+  reason.startsWith("Connecting to ") ? `c${reason.slice(1)}` : reason;
+
 export function useAgentName(agentRef: string): string | null | undefined {
   // A primitive select: every agent_status frame patches the list, but a link only re-renders when
   // its own name changes.
@@ -226,7 +230,8 @@ export function MessageBlock(props: {
   ) : queued ? (
     <span className="flex items-center gap-1 text-muted-foreground">
       <Clock aria-hidden="true" className="size-3.5" />
-      {queued.text ?? (queued.reason ? `Not delivered yet: ${queued.reason}` : "Not delivered yet")}
+      {queued.text ??
+        (queued.reason ? `Not delivered yet: ${afterColon(queued.reason)}` : "Not delivered yet")}
     </span>
   ) : null;
   // A delivered Brownie notice is no card: a quiet line with the Brownie mark and its badge, the
