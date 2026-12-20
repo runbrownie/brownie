@@ -82,6 +82,7 @@ wait_exec() { # wait_exec CONTAINER: a plain container is ready once an exec as 
 
 # The ids of the process the root entrypoint execs (tini's child, once it is the command): its real, effective, saved
 # and filesystem ids, read as root with absolute paths and a system-only PATH.
+# shellcheck disable=SC2016 # the snippet must expand inside the container, not on the host
 MAIN_IDS_PROBE='for s in /proc/[0-9]*/status; do
   /usr/bin/grep -q "^PPid:[[:space:]]*1\$" "$s" 2>/dev/null && /usr/bin/grep -q "^Name:[[:space:]]*sleep\$" "$s" 2>/dev/null &&
     /usr/bin/grep -E "^(Uid|Gid):" "$s"

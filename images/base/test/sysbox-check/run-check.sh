@@ -78,6 +78,7 @@ ROOT_PATH_NAMES="bash env setpriv id mkdir rm touch test seq sleep kill chgrp ch
 AGENT_PATH_DIRS="/home/agent/.local/share/mise/shims /home/agent/.local/bin /home/agent/.local/npm/bin
   /home/agent/.local/share/pnpm /home/agent/.local/cargo/bin /home/agent/.local/go/bin"
 # The ids of the process the root entrypoint execs (tini's child, once it is the command), as in smoke.sh.
+# shellcheck disable=SC2016 # the snippet must expand inside the container, not on the host
 MAIN_IDS_PROBE='for s in /proc/[0-9]*/status; do
   /usr/bin/grep -q "^PPid:[[:space:]]*1\$" "$s" 2>/dev/null && /usr/bin/grep -q "^Name:[[:space:]]*sleep\$" "$s" 2>/dev/null &&
     /usr/bin/grep -E "^(Uid|Gid):" "$s"
