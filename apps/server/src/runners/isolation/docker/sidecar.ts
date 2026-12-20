@@ -187,8 +187,16 @@ export async function waitMounted(
     if (!c?.running || Date.now() >= deadline) break;
     await sleep(POLL_MS);
   }
+  throw await mountFailed(docker, sidecarId);
+}
+
+/** `MOUNT_FAILED` with the sidecar's last log lines as the detail (what its mount said before it stopped). */
+export async function mountFailed(
+  docker: DockerClient,
+  sidecarId: string,
+): Promise<AgentStartError> {
   const logs = await withTimeout(docker.logsTail(sidecarId, LOG_TAIL_LINES), 5_000, "timed out")
     .then((l) => l.trim())
     .catch(() => "");
-  throw new AgentStartError(MOUNT_FAILED, undefined, undefined, logs.slice(-2000) || undefined);
+  return new AgentStartError(MOUNT_FAILED, undefined, undefined, logs.slice(-2000) || undefined);
 }

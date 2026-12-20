@@ -462,6 +462,22 @@ test("a sidecar that never reports ready fails the start with the mount message"
   ).toBe(false);
 });
 
+test("a sidecar whose token write fails fails the start with the mount message and its logs", async () => {
+  const { iso } = driveIsolation();
+  docker.tokenWriteCode = 137;
+  docker.logs = "mindmount: fuse: device not found\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const err = await iso.ensure(SPEC, new AbortController().signal).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(AgentStartError);
+  expect((err as AgentStartError).message).toBe(MOUNT_FAILED);
+  expect((err as AgentStartError).detail).toContain("fuse: device not found");
+  expect(
+    docker.calls.some(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/bin/ln",
+    ),
+  ).toBe(false);
+});
+
 test("stop gives the sidecar 30 seconds and keeps the volumes", async () => {
   const { iso } = driveIsolation();
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);

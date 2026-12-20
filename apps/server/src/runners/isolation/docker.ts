@@ -57,6 +57,7 @@ import {
   ensureSidecar,
   MOUNT_READY_MS,
   mountAnswers,
+  mountFailed,
   SIDECAR_STOP_SECONDS,
   waitMounted,
   writeMountToken,
@@ -274,7 +275,14 @@ export class DockerIsolation implements RunnerIsolation {
     // The generation is read once: every token this workload gets names the subject it started with, so a move's bump
     // is never minted into a workload left on the old runner (spec §6.6).
     const generation = await drive.generationOf(w.ownerId);
-    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation));
+    // A token write that fails at the start is a sidecar whose mount stopped (it exited, or restarts): the start fails
+    // with what the mount said, as when it never reports ready.
+    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)).catch(
+      async (err: unknown) => {
+        this.d.log?.warn({ err, container: sidecarId }, "writing the drive token failed");
+        throw await mountFailed(docker, sidecarId);
+      },
+    );
     await waitMounted(docker, sidecarId, names.mount, this.d.mountReadyMs ?? MOUNT_READY_MS);
     this.keepAwake(docker, drive, w, sidecarId, generation);
     const link = await docker.execRun(containerId, {

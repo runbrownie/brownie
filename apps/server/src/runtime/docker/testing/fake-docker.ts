@@ -282,6 +282,8 @@ export class FakeDockerClient implements DockerClient {
     this.files.delete(id);
     this.containers.delete(c.name);
   }
+  /** What the token write into a sidecar exits with (not 0: its mount stopped under it, and nothing is written). */
+  tokenWriteCode = 0;
   /** What `bwn status --server-id` exits with in any container: 0 (this server), 2 (another) or 1 (no answer). */
   serverCheckCode = 0;
   /** What it prints; undefined: what `bwn` prints (`ok <id>` on exit 0, else nothing). */
@@ -294,6 +296,7 @@ export class FakeDockerClient implements DockerClient {
     const cmd = o.cmd[0] === "/usr/bin/timeout" ? o.cmd.slice(4) : o.cmd;
     const [bin, arg, arg2] = cmd;
     if (bin === "/bin/sh" && arg === "-c" && arg2 === `/bin/cat > ${MOUNT_TOKEN_FILE}`) {
+      if (this.tokenWriteCode !== 0) return { code: this.tokenWriteCode, stdout: "" };
       this.tokens.set(id, [...(this.tokens.get(id) ?? []), o.stdin ?? ""]);
       return { code: 0, stdout: "" };
     }
