@@ -346,7 +346,7 @@ Details:
 One mount container per workload, `brownie-<sid6>-mount-<ref>`, from the pinned `ghcr.io/mindmount-ai/mindmount` image:
 - `devices: /dev/fuse`, `CapAdd SYS_ADMIN`, `apparmor:unconfined` where AppArmor is on;
 - the host share folder `/var/lib/brownie-share/<sid6>/<ref>` at `/mnt/shared` with `rshared`, passed as `HostConfig.Binds` so the daemon creates it (checked: the Mounts API refuses a missing source; Binds creates it root-owned). It needs the host's `/` to be a shared mount, which is the systemd default; the runner check has a row for it. The share sits under `/mnt` because Ubuntu 25.04 and later ship an AppArmor profile for `fusermount3` that allows FUSE mounts only under `$HOME`, `/mnt`, `/media`, `/tmp` and `/run/user`, and it applies to the helper inside the sidecar too (a mount at `/shared/fs` failed there with "Permission denied");
-- `mount /mnt/shared/fs --uid <agent uid> --gid <agent gid> --token-file /run/mm/token --config /etc/brownie-mount.toml`, where the ids are the agent's (1000) **as the host sees them**. Under Sysbox the container has its own user namespace (check 3.4: `uid_map 0 165536 65536`, so 1000 is 166536), so the start creates the agent container first, reads its `uid_map`/`gid_map` (the identity for a plain container), then starts the sidecar. The maps are read on the runner's machine at `/proc/<pid>/uid_map` and `gid_map` for the container's init pid (SSH: `/bin/cat` through the Connection), never by an exec inside the container, so nothing the container holds can change the ids. On macOS the daemon's machine is Docker's VM, so the maps are read by a root exec in the container there. The mount arrives in the running container through the parent bind;
+- `mount /mnt/shared/fs --uid <agent uid> --gid <agent gid> --token-file /run/mm/token --config /etc/brownie-mount.toml`, where the ids are the agent's (1000) **as the host sees them**. Under Sysbox the container has its own user namespace (check 3.4: `uid_map 0 165536 65536`, so 1000 is 166536), so the start creates the agent container first, reads its `uid_map`/`gid_map` (the identity for a plain container), then starts the sidecar. The maps are read on the runner's machine at `/proc/<pid>/uid_map` and `gid_map` for the container's init pid (SSH: `/bin/cat` through the Connection), never by an exec inside the container, so nothing the container holds can change the ids. A reader in the same user namespace as the process sees its map to the namespace's parent, so on a machine that is itself in a user namespace (Sysbox, LXC, Proxmox) a plain container's map isn't the identity. So the start first compares the links `/proc/<pid>/ns/user` and `/proc/self/ns/user`, both read on the machine through the Connection: the same namespace means the ids are 1000:1000 as they are. A different namespace, or a read that fails, maps through `uid_map` and `gid_map`. On macOS the daemon's machine is Docker's VM, so the maps are read by a root exec in the container there. The mount arrives in the running container through the parent bind;
 - network `brownie-<sid6>-drive` (§9.4), not the agent's network.
 
 The agent container binds the **share folder itself** (not its `fs`) at `/home/agent/.drive` with `rslave`. It needs no capability, no device and no token. The drive is at `/home/agent/.drive/fs`, and the start makes the link `~/brownie` → `.drive/fs` in the home. Check 3 showed why: a bind of `fs` taken after the sidecar mounted binds the FUSE mount itself, so after a sidecar restart the agent keeps the dead mount ("Transport endpoint is not connected"). With the parent bound, the new mount propagates in, and the agent never restarts. The mount is `nosuid,nodev` (mindmount's own options). This bind is the one host path an agent container sees, and what it shows is a FUSE mount. On a macOS Docker host, the share folder, its propagation and the cleanup helper all live inside Docker's VM; the binds are the same, because the daemon resolves them there (check 7).
@@ -462,6 +462,7 @@ Notes:
 - The ready marker (`/run/brownie/ready`) goes, because there's no entrypoint work to wait for. The start waits for the drive status and an exec that answers.
 - Root execs from the server: the home scrub runs as the agent. The pid file and kill execs keep absolute paths and `ROOT_EXEC_ENV`.
 - The image's `PATH` keeps the agent-writable folders (under `~/.local`), and root commands never use it (**CTO rule**).
+- Commands the server runs as the agent (`runAsAgent`, such as the server-address check) and throwaways use `AGENT_SYSTEM_PATH`: the image's root-owned mise shims, then the system folders, so the image's `bwn` (a Node script) finds the image's Node. Root execs keep `ROOT_EXEC_ENV`, with nothing from mise.
 
 ### 8.3 Docker inside (P, 4)
 
@@ -502,13 +503,13 @@ The agent listener (MCP, `/api/secrets` for `bwn`, `/api/status`, the `/browser`
 
 ### 9.2 The relay (P, 3)
 
-One container per Docker runner, `brownie-<sid6>-relay`, from `images/relay`, a minimal image with `socat`, run as the server's own uid:gid so it can open the server's 0600 sockets (the drive socket pipe likewise, TL). It has `CapDrop ALL`, a read-only root, no-new-privileges and `restart: unless-stopped`.
+One container per Docker runner, `brownie-<sid6>-relay`, from `images/relay`, a minimal image with `socat`, run as the server's own uid:gid so it can open the server's 0600 sockets (on SSH, as the SSH user's uid:gid, read on the remote with `/usr/bin/id`, because sshd creates the forwarded sockets owned by that user with mode 0600) (the drive socket pipe likewise, TL). It has `CapDrop ALL`, a read-only root, no-new-privileges and `restart: unless-stopped`.
 
 - **Networks:** the relay joins every agent network with the alias `brownie` and listens there on 7000 (the agent listener). It also joins the runner's drive network with the alias `drive` and listens there on 7070 (the drive, §7.1). Each port is offered only on its own network.
 - **Where it forwards, and only there:**
   - this machine: the server's agent socket (`BROWNIE_AGENT_SOCKET`, default `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock`), bind-mounted into the relay alone. The socket file is bound, never its folder: the default folder is the server's runtime folder, which holds other files the relay has no business seeing. A server restart makes a new socket file, so the socket's identity is part of the relay's spec hash and the relay is recreated. The agent containers' hashes don't include it, so they keep running;
   - SSH with the tunnel: the reverse streamlocal socket the server forwards to on the remote (`~/.brownie/run/<sid6>/agent.sock`: each server on one SSH account has its own folder), bind-mounted into the relay;
-  - SSH with a typed address: that address, over the relay's separate `brownie-<sid6>-relay-out` network;
+  - SSH with a typed address: that address, over the relay's separate `brownie-<sid6>-relay-out` network. The typed address is for the agent listener only: the drive (7070) always goes through the reverse forward's drive socket (decision D82);
   - **this machine on macOS:** `host.docker.internal:<agentPort>` for 7000 and `host.docker.internal:<drive port>` for 7070, over TCP, because unix sockets don't cross into Docker's VM (CPO clarification 14). The relay keeps its own `relay-out` network for this. The listener binds 127.0.0.1 there as today, and the source check accepts what Docker's VM forwards from the host's loopback.
 - **It can't bridge agents:** socat forwards to one fixed endpoint and routes nothing. Each listener binds the relay's address on its own network and accepts only that network's subnet (`bind=<relay ip>`, `range=<subnet>`), and the relay has `net.ipv4.ip_forward=0` and `net.ipv4.conf.all.forwarding=0`, so it forwards no packet between its networks. The listeners are re-made at every `ensure`. A test asserts that an agent can't reach another agent or the relay's other networks through it (**P**).
 - **Reachability:** the server's listener also listens on that unix socket (new), next to its TCP binds for Host runners. `bind-hosts.ts` loses the Docker bridge gateway, and the source-CIDR check covers TCP binds only (the socket is reachable only by the relay).
@@ -663,7 +664,7 @@ Each check is a row with ok, warning or failed status and the fix's copy. A row 
 - the connection and host key;
 - a Linux machine;
 - Docker reachable as this user (the `docker.sock` access);
-- streamlocal forwarding allowed (`AllowStreamLocalForwarding`) (**P**);
+- streamlocal forwarding allowed (`AllowStreamLocalForwarding`), needed with a typed address too, because the drive always goes through the tunnel; the row fails when the drive's forward can't be made (**P**, CPO clarification 54);
 - `/dev/fuse` present;
 - the host's `/` is a shared mount (sidecar propagation);
 - "Docker's storage is private": the storage roots from `docker info` (Docker, containerd, Sysbox) aren't traversable by others, statted by a helper container. A warning names the folder (check 5);
@@ -687,7 +688,7 @@ They run on add, on demand (Check again), on reconnect, and the server-address a
 ### 13.4 The server address (Or)
 
 - **Default: the reverse tunnel** over the SSH connection. Docker uses streamlocal into the relay; Host uses a loopback TCP forward. The server needs no public address.
-- **Typed:** a host and port, or a URL, used by the relay (Docker) or directly (Host).
+- **Typed:** a host and port, or a URL, used by the relay (Docker) or directly (Host). On Docker it carries the agent listener only; the drive stays on the tunnel.
 
 ## 14. UI (the designer designs; this is the contract)
 
