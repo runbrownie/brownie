@@ -12,7 +12,13 @@ import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { sid6 as sid6Of } from "../settings/team-settings.ts";
 import { ThisMachineConnection } from "./connection/this-machine.ts";
 import { ContainerManager } from "./isolation/docker/agent-container.ts";
-import { AGENT_USER, ROOT_EXEC_ENV, workloadNames } from "./isolation/docker/container-spec.ts";
+import {
+  AGENT_USER,
+  IMAGE_BWN,
+  IMAGE_MISE_SHIMS,
+  ROOT_EXEC_ENV,
+  workloadNames,
+} from "./isolation/docker/container-spec.ts";
 import { ensureWorkloadNetwork, removeWorkloadNetwork } from "./isolation/docker/networks.ts";
 import {
   driveNetworkName,
@@ -355,5 +361,36 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
     );
     expect(Object.keys(await docker.containerNetworks(id))).toEqual([names.network]);
     expect(await reachesBrownie(id)).toBe(true);
+
+    // The base image's `bwn` runs on the image's Node, found through the agent's PATH: a start's server-address check
+    // (as the agent, in the workload) and the runner's probe (a throwaway, through the relay) both pass.
+    const check = await isolation.runAsAgent(
+      again,
+      [IMAGE_BWN, "status", "--server-id", serverId],
+      { env: { BROWNIE_URL: "http://brownie:7000" }, timeoutMs: 15_000 },
+    );
+    expect(check).toMatchObject({ code: 0 });
+    expect(check.stdout).toContain(serverId);
+    expect(await isolation.probeServer({ serverId, image: BASE_IMAGE })).toBe("match");
+
+    // The shims folder and everything under the image's mise are root's, and nothing there is the agent's to write.
+    const owner = await docker.execRun(id, {
+      cmd: ["/usr/bin/stat", "-c", "%u:%g %a", IMAGE_MISE_SHIMS],
+      user: "0",
+      env: ROOT_EXEC_ENV,
+    });
+    expect(owner.stdout.trim()).toBe("0:0 755");
+    const notRoots = await docker.execRun(id, {
+      cmd: ["/usr/bin/find", "/usr/local/share/mise", "!", "-user", "0", "-print", "-quit"],
+      user: "0",
+      env: ROOT_EXEC_ENV,
+    });
+    expect(notRoots).toMatchObject({ code: 0, stdout: "" });
+    const writable = await docker.execRun(id, {
+      cmd: ["/usr/bin/find", "/usr/local/share/mise", "-writable", "-print", "-quit"],
+      user: AGENT_USER,
+      env: ROOT_EXEC_ENV,
+    });
+    expect(writable).toMatchObject({ code: 0, stdout: "" });
   }, 180_000);
 });
