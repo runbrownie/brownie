@@ -165,6 +165,7 @@ test("importing a profile that names a Host runner asks for the risk acknowledge
           error: {
             code: "invalid_config",
             message: "The configuration has errors.",
+            name: "research",
             issues: [
               {
                 severity: "error",
@@ -183,7 +184,8 @@ test("importing a profile that names a Host runner asks for the risk acknowledge
     },
   });
   renderApp("/profiles", alice);
-  await importFile(zip("research.brownie-profile.zip"));
+  // A download that was renamed still titles the dialog with the archive's own name.
+  await importFile(zip("research (1).zip"));
   const dialog = await screen.findByRole("alertdialog");
   expect(within(dialog).getByText("Import research?")).toBeVisible();
   expect(dialog).toHaveTextContent("It runs Codex on This machine (Host).");

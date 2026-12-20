@@ -67,13 +67,17 @@ export function ExportButton({
   );
 }
 
-/** The harness whose Host risk a refused import asks to acknowledge: the server's 400 `invalid_config` carries its sentence. */
-function riskOf(e: unknown): { label: string; id: string } | null {
+/** The harness whose Host risk a refused import asks to acknowledge: the server's 400 `invalid_config` carries its sentence and the archive's own name. */
+function riskOf(e: unknown, kind: ExportKind): { label: string; id: string; name: string } | null {
   if (!(e instanceof ApiError) || e.status !== 400 || e.code !== "invalid_config") return null;
   const issues = Array.isArray(e.body.issues) ? (e.body.issues as { message?: unknown }[]) : [];
   for (const h of Object.values(HARNESSES)) {
     if (h.localRisk && issues.some((i) => i.message === localRiskUnacknowledged(h.label)))
-      return { label: h.label, id: h.localRisk };
+      return {
+        label: h.label,
+        id: h.localRisk,
+        name: typeof e.body.name === "string" ? e.body.name : kind,
+      };
   }
   return null;
 }
@@ -152,7 +156,12 @@ export function ImportButton({
   const picker = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState(false);
   // An import the server refused until its Host risk is acknowledged.
-  const [asking, setAsking] = useState<{ file: File; label: string; id: string } | null>(null);
+  const [asking, setAsking] = useState<{
+    file: File;
+    label: string;
+    id: string;
+    name: string;
+  } | null>(null);
   const choose = async (input: HTMLInputElement) => {
     const file = input.files?.[0];
     // Cleared so choosing the same file again (after a fix on this server) fires again.
@@ -162,7 +171,7 @@ export function ImportButton({
     try {
       notify({ text: `Imported ${kind} ${(await importZip(file)).name}` });
     } catch (e) {
-      const risk = riskOf(e);
+      const risk = riskOf(e, kind);
       if (risk) setAsking({ file, ...risk });
       else notify({ text: failureText(e) });
     } finally {
@@ -174,7 +183,7 @@ export function ImportButton({
       {asking ? (
         <HostRiskImportDialog
           kind={kind}
-          name={asking.file.name.replace(/\.brownie-(profile|kit)\.zip$|\.zip$/i, "")}
+          name={asking.name}
           label={asking.label}
           onCancel={() => setAsking(null)}
           onImport={async () => {

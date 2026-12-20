@@ -117,6 +117,8 @@ test("importing a local Codex profile is a new local profile: it needs it too", 
   const refused = await post();
   expect(refused.statusCode).toBe(400);
   expect(refused.body).toContain(ACK);
+  // The dialog titles itself from the archive's own name, not the downloaded file's.
+  expect(refused.json().error.name).toBe("cx-imp");
   expect(await stored("cx-imp")).toBeUndefined();
   expect((await post("?acknowledgedRisk=codex-local")).statusCode).toBe(201);
   expect(await stored("cx-imp")).toBe(yaml("local"));

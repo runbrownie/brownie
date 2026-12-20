@@ -231,13 +231,20 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
         issues: [],
         missing,
       });
-    await app.profiles.importDocuments(
-      bundle.name,
-      bundle.documents,
-      humanOf(req),
-      req.query.acknowledgedRisk,
-      bundle.files,
-    );
+    try {
+      await app.profiles.importDocuments(
+        bundle.name,
+        bundle.documents,
+        humanOf(req),
+        req.query.acknowledgedRisk,
+        bundle.files,
+      );
+    } catch (e) {
+      // A refusal carries the archive's own name, so the web titles its risk dialog from it, not from the file's name.
+      if (e instanceof ApiError && e.code === "invalid_config")
+        throw new ApiError(e.status, e.code, e.message, { ...e.extra, name: bundle.name });
+      throw e;
+    }
     return reply.code(201).send({ profile: await detailOf(bundle.name, req.viewer) });
   });
 
