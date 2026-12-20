@@ -1,6 +1,8 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { resetToasts } from "@/components/ui/toaster";
 import { closeSheet } from "@/features/sheets/sheet-store";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json, mockApi } from "@/test/mock-api";
@@ -15,6 +17,8 @@ vi.mock("@/lib/ws", () => ({
 }));
 beforeEach(() => fakeMatchMedia.install(false));
 afterEach(() => {
+  resetToasts();
+  toast.dismiss();
   act(() => closeSheet());
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -149,4 +153,52 @@ test("an import naming what this server lacks shows the server's one message nam
   await importFile(zip("needy.brownie-profile.zip"));
   expect(await screen.findByText(message)).toBeInTheDocument();
   expect(screen.queryByText("Research")).not.toBeInTheDocument();
+});
+
+test("importing a profile that names a Host runner asks for the risk acknowledgement, then imports", async () => {
+  const rows = [summary("writer", "Writer")];
+  const api = mockApi({
+    "GET /api/profiles": () => json({ profiles: rows }),
+    "POST /api/profiles/import": () =>
+      json(
+        {
+          error: {
+            code: "invalid_config",
+            message: "The configuration has errors.",
+            issues: [
+              {
+                severity: "error",
+                file: "profile.yaml",
+                path: "runner",
+                message: "Running Codex on a Host runner needs your explicit acknowledgement.",
+              },
+            ],
+          },
+        },
+        400,
+      ),
+    "POST /api/profiles/import?": () => {
+      rows.push(summary("research", "Research"));
+      return json(detail("research", "Research"), 201);
+    },
+  });
+  renderApp("/profiles", alice);
+  await importFile(zip("research.brownie-profile.zip"));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("Codex will run directly on this machine with full access.");
+  // Nothing is imported until the box is ticked.
+  await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));
+  expect(await within(dialog).findByText("Confirm you understand the risk first.")).toBeVisible();
+  expect(imports(api)).toHaveLength(1);
+  await userEvent.click(
+    within(dialog).getByRole("checkbox", {
+      name: "I understand agents from this profile can read and change anything on this machine that the user running Brownie can.",
+    }),
+  );
+  await userEvent.click(within(dialog).getByRole("button", { name: "Import profile" }));
+  expect(await screen.findByText("Imported profile research")).toBeInTheDocument();
+  expect(
+    api.calls.filter((c) => c.url === "/api/profiles/import?acknowledgedRisk=codex-local"),
+  ).toHaveLength(1);
+  expect(await screen.findByText("Research")).toBeInTheDocument();
 });

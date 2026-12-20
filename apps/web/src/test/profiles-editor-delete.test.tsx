@@ -84,13 +84,13 @@ async function pressDelete() {
 }
 const deletes = (api: MockApi) => api.calls.filter((c) => c.method === "DELETE");
 
-test("a permitted delete is a destructive confirm naming the files; agents made from it are unaffected", async () => {
+test("a permitted delete is a destructive confirm saying what is deleted and that agents keep their own copy", async () => {
   const api = setup({ "DELETE /api/profiles/designer": () => json(null, 204) });
   const { router } = await pressDelete();
-  const dialog = screen.getByRole("alertdialog", { name: "Delete profile designer?" });
-  expect(dialog).toHaveTextContent("/profiles/designer");
-  expect(dialog).toHaveTextContent("profile.yaml, AGENTS.md and settings.json");
-  expect(dialog).toHaveTextContent("Agents already created from it are unaffected.");
+  const dialog = screen.getByRole("alertdialog", { name: "Delete the profile designer?" });
+  expect(dialog).toHaveTextContent(
+    "Its settings, files and skills are deleted. Agents made from it keep their own copy.",
+  );
   expect(deletes(api)).toHaveLength(0);
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete profile designer" }));
   expect(await screen.findByText("Deleted designer.")).toBeInTheDocument();

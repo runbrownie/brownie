@@ -1,10 +1,13 @@
-import { ApiError } from "@brownie/shared";
+import { ApiError, HARNESSES, localRiskUnacknowledged } from "@brownie/shared";
 import { Download, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { NETWORK_ERROR } from "@/components/composer/composer";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { notify } from "@/components/ui/toaster";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { sandboxRiskCopy } from "@/features/agents/sandbox-risk";
 import { saveBlob } from "@/lib/api-fetch";
 
 /** What moves between servers as an export (CPO clarification 15). */
@@ -51,6 +54,68 @@ export function ExportButton({
   );
 }
 
+/** The harness whose Host risk a refused import asks to acknowledge: the server's 400 `invalid_config` carries its sentence. */
+function riskOf(e: unknown): { label: string; id: string } | null {
+  if (!(e instanceof ApiError) || e.status !== 400 || e.code !== "invalid_config") return null;
+  const issues = Array.isArray(e.body.issues) ? (e.body.issues as { message?: unknown }[]) : [];
+  for (const h of Object.values(HARNESSES)) {
+    if (h.localRisk && issues.some((i) => i.message === localRiskUnacknowledged(h.label)))
+      return { label: h.label, id: h.localRisk };
+  }
+  return null;
+}
+
+/**
+ * The Risk acknowledgement of an import that names a Host runner (DESIGN "Risk acknowledgements"), in a dialog: the
+ * Host risk paragraph and the box. Import stays refused until it is ticked.
+ */
+function HostRiskImportDialog({
+  kind,
+  label,
+  onCancel,
+  onImport,
+}: {
+  kind: ExportKind;
+  label: string;
+  onCancel(): void;
+  onImport(): Promise<void>;
+}) {
+  const [checked, setChecked] = useState(false);
+  const id = `import-ack-${useId()}`;
+  const copy = sandboxRiskCopy(label);
+  return (
+    <ConfirmDialog
+      open
+      onOpenChange={(o) => {
+        if (!o) onCancel();
+      }}
+      // TODO-COPY: the title and button of this dialog aren't in the spec; they name the act, as the other confirms do.
+      title={`Import ${kind}?`}
+      body={copy.paragraph}
+      detail={
+        <span className="flex items-start gap-2 pointer-coarse:items-center">
+          <Checkbox
+            id={id}
+            checked={checked}
+            onCheckedChange={(c) => setChecked(c === true)}
+            className="mt-0.5 pointer-coarse:mt-0"
+          />
+          <label htmlFor={id} className="text-[0.8125rem] leading-[1.125rem]">
+            {copy.profileCheckbox}
+          </label>
+        </span>
+      }
+      confirmLabel={`Import ${kind}`}
+      pendingLabel="Importing…"
+      tone="default"
+      onConfirm={async () => {
+        if (!checked) throw new ApiError(400, "risk_unacknowledged", copy.error);
+        await onImport();
+      }}
+    />
+  );
+}
+
 /**
  * "Import" in the Profiles or Kits header: a file picker for an export's `.zip`. The result is a toast: "Imported
  * <kind> <name>", or the server's refusal as it words it (a taken name, the wrong kind of export, the one message
@@ -62,10 +127,12 @@ export function ImportButton({
 }: {
   kind: ExportKind;
   /** Posts the zip; resolves to the imported item. */
-  importZip(file: File): Promise<{ name: string }>;
+  importZip(file: File, acknowledgedRisk?: string): Promise<{ name: string }>;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState(false);
+  // An import the server refused until its Host risk is acknowledged.
+  const [asking, setAsking] = useState<{ file: File; label: string; id: string } | null>(null);
   const choose = async (input: HTMLInputElement) => {
     const file = input.files?.[0];
     // Cleared so choosing the same file again (after a fix on this server) fires again.
@@ -75,13 +142,27 @@ export function ImportButton({
     try {
       notify({ text: `Imported ${kind} ${(await importZip(file)).name}` });
     } catch (e) {
-      notify({ text: failureText(e) });
+      const risk = riskOf(e);
+      if (risk) setAsking({ file, ...risk });
+      else notify({ text: failureText(e) });
     } finally {
       setPending(false);
     }
   };
   return (
     <>
+      {asking ? (
+        <HostRiskImportDialog
+          kind={kind}
+          label={asking.label}
+          onCancel={() => setAsking(null)}
+          onImport={async () => {
+            const name = (await importZip(asking.file, asking.id)).name;
+            setAsking(null);
+            notify({ text: `Imported ${kind} ${name}` });
+          }}
+        />
+      ) : null}
       <input
         ref={picker}
         hidden

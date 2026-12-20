@@ -730,7 +730,6 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         name={name}
-        files={profile.files.flatMap((f) => (f.content === null ? [] : [f.file]))}
         blockers={profile.spawnableBy}
         onDelete={async () => {
           try {

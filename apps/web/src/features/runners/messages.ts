@@ -15,8 +15,10 @@ export const RUNNER_COPY = {
   specNote: "Spawned agents always run on their spawner's runner.",
   /** An unreachable runner can still be chosen (design D2). */
   unreachableNote: (label: string, handle: string | undefined) =>
-    // TODO-COPY: D2 words this for a named agent ("@dev"); a profile or kit has none, so it says "The agent".
-    `${label} is unreachable. ${handle ? `@${handle}` : "The agent"} won't start until it's back.`,
+    // A profile has no agent to name (CPO clarification 43).
+    handle
+      ? `${label} is unreachable. @${handle} won't start until it's back.`
+      : `${label} is unreachable. Agents you make from this profile won't start until it's back.`,
   /** A spawned agent's runner is its spawner's (runners spec §6.3). */
   spawned: "Runs on its spawner's runner.",
   /** Settings → Runners (design B2). */

@@ -39,6 +39,16 @@ test("an unreachable runner can be chosen with the won't-start note", async () =
   expect(trigger).toHaveAccessibleDescription(note.textContent ?? "");
 });
 
+test("a profile's unreachable runner says agents made from the profile won't start", async () => {
+  render(<RunnerSelect options={[docker, host, gpuBox]} value="gpu-box" onChange={() => {}} />);
+  const note = screen.getByText(
+    "gpu-box is unreachable. Agents you make from this profile won't start until it's back.",
+  );
+  expect(screen.getByRole("combobox", { name: "Runner" })).toHaveAccessibleDescription(
+    note.textContent ?? "",
+  );
+});
+
 test("a spawned agent's runner is a read-only line with the spawner note", () => {
   render(<SpawnedRunnerLine label="gpu-box" noteId="field-runner" />);
   expect(screen.queryByRole("combobox")).toBeNull();

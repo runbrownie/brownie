@@ -75,12 +75,22 @@ export const exportProfile = (name: string) => apiDownload(`${path(name)}/export
 
 /** 201 with the new profile. A taken name is a 409 `name_taken`, another kind of export a 422 `bad_export`, and what
  *  this server lacks a 400 `invalid_config` whose one message names every missing item. Nothing is written then. */
-export const importProfile = (file: Blob) =>
-  apiFetch("/api/profiles/import", {
-    method: "POST",
-    zip: file,
-    schema: profileDetailResponseSchema,
-  }).then((r) => r.profile);
+export const importProfile = ({
+  file,
+  acknowledgedRisk,
+}: {
+  file: Blob;
+  /** The harness's `localRisk` id, once a human ticked the Host risk (the server refuses without it). */
+  acknowledgedRisk?: string;
+}) =>
+  apiFetch(
+    `/api/profiles/import${acknowledgedRisk ? `?acknowledgedRisk=${encodeURIComponent(acknowledgedRisk)}` : ""}`,
+    {
+      method: "POST",
+      zip: file,
+      schema: profileDetailResponseSchema,
+    },
+  ).then((r) => r.profile);
 
 /** Import: the new profile is cached and the list refetches, so its row appears. */
 export function useImportProfile() {

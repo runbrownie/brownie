@@ -16,7 +16,12 @@ export function ProfilesHeader({ documentTitle }: { documentTitle?: string }) {
       documentTitle={documentTitle}
       actions={
         <>
-          <ImportButton kind="profile" importZip={imported.mutateAsync} />
+          <ImportButton
+            kind="profile"
+            importZip={(file, acknowledgedRisk) =>
+              imported.mutateAsync({ file, ...(acknowledgedRisk ? { acknowledgedRisk } : {}) })
+            }
+          />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

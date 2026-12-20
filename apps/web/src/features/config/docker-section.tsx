@@ -59,14 +59,14 @@ function useDockerDraft() {
   const docker = at.ok && isRec(at.value) ? at.value : undefined;
   const saved = s.state.savedYaml?.docker;
   const runner = readString(readAt(s.state.doc, FIELD_PATHS.runner));
+  const named = runnerNamed(runner.ok ? runner.value : undefined, s.state.effective?.values.runner);
   return {
+    runnerLabel: named?.label ?? (runner.ok ? runner.value : undefined) ?? "its runner",
     bad: !at.ok || (at.value !== undefined && !isRec(at.value)),
     on: docker?.enabled === true,
     savedOn: isRec(saved) && saved.enabled === true,
     // An unknown runner makes no claim: it reads as sandboxed, as the server's payload does.
-    draftSandboxed: !unsandboxed(
-      runnerNamed(runner.ok ? runner.value : undefined, s.state.effective?.values.runner),
-    ),
+    draftSandboxed: !unsandboxed(named),
     // Host facts the payload doesn't carry (a form without them) make no claim.
     sysbox: s.state.host?.sysbox ?? ("unknown" as const),
   };
@@ -192,6 +192,7 @@ function DockerForm() {
     savedOn: d.savedOn,
     draftOn: d.on,
     sysbox: d.sysbox,
+    runnerLabel: d.runnerLabel,
     issue,
     error: note.error,
     warning: note.warning,

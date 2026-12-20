@@ -352,10 +352,6 @@ export function KitEditor({ kit: initial, target }: { kit: KitDetail; target: Ro
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
           name={name}
-          files={[
-            ...kit.files.flatMap((f) => (f.content === null ? [] : [f.file])),
-            ...(kit.bundledSkills.length > 0 ? ["skills/"] : []),
-          ]}
           carriers={kit.carriers}
           onDelete={async () => {
             try {

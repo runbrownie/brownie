@@ -7,6 +7,7 @@ const base: DockerSectionInput = {
   savedOn: false,
   draftOn: false,
   sysbox: "present",
+  runnerLabel: "gpu-box",
 };
 
 /** The control and note the section shows: what a human reads, not how it is derived. */
@@ -19,7 +20,7 @@ test.each<[string, Partial<DockerSectionInput>, ReturnType<typeof shown>]>([
   [
     "Docker, no Sysbox, off: a held checkbox with the reason and a docs link",
     { sysbox: "absent" },
-    { control: "held", text: COPY.heldReason, tone: "muted", link: "docs" },
+    { control: "held", text: "Needs Sysbox on gpu-box.", tone: "muted", link: "docs" },
   ],
   [
     "Docker, no Sysbox, on: an enabled checkbox with the warning",

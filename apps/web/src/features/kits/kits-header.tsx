@@ -16,7 +16,7 @@ export function KitsHeader({ documentTitle }: { documentTitle?: string }) {
       documentTitle={documentTitle}
       actions={
         <>
-          <ImportButton kind="kit" importZip={imported.mutateAsync} />
+          <ImportButton kind="kit" importZip={(file) => imported.mutateAsync(file)} />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
