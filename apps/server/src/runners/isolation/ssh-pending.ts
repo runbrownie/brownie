@@ -4,9 +4,9 @@ import type { RunnerConnection, RunnerIsolation, StopResult, WorkloadInfo } from
 
 /**
  * Why an SSH runner can't be used until its isolation lands (S2: Docker, S3: Host): its unavailable reason, and what
- * its workload calls throw. Unruled copy; the stack merges with S2 and S3, which remove it.
+ * its workload calls throw (CPO clarification 52). S3 removes it with this isolation.
  */
-export const SSH_WORKLOADS_NOT_YET = "TODO-COPY: SSH runners can't run agents yet";
+export const SSH_WORKLOADS_NOT_YET = "Agents can't run on SSH runners yet.";
 
 /**
  * An SSH runner's isolation before S2 (Docker) and S3 (Host): its check is the shared SSH rows (the connection, then

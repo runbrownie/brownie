@@ -269,12 +269,13 @@ export async function harnessChecks(
   });
 }
 
-// The SSH rows both SSH isolations share (runners spec §13.3): the connection, then the Linux machine.
+// The SSH rows both SSH isolations share (runners spec §13.3): the connection, then the Linux machine. Row names are
+// CPO clarification 52; a failed connection row's title is the connection's own reason.
 
 /** CPO clarification 18: SSH runners are Linux only, in both isolations. */
 export const SSH_NEEDS_LINUX = "SSH runners need a Linux machine.";
 const CONNECTION = "Connection";
-const LINUX = "Linux machine";
+const LINUX = "Linux";
 
 /**
  * The connection row (design C4): ok while the Connection is ready; else failed, titled with the reason it isn't (the

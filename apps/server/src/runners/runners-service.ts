@@ -484,20 +484,25 @@ export const agentsPage = (agents: RunnerAgent[], offset: number): RunnerAgent[]
     .slice(offset, offset + RUNNER_AGENTS_PAGE)
     .map(({ ref, handle, displayName }) => ({ ref, handle, displayName }));
 
-// Adding an SSH runner (runners spec §13.1). Unruled copy is marked TODO-COPY.
+// Adding an SSH runner (runners spec §13.1); the refusals' copy is CPO clarification 52, `name` the runner's name.
 
 export const RUNNER_NAME_TAKEN = (name: string) =>
-  `TODO-COPY: a runner named ${name} already exists`;
-export const RUNNER_NAME_RESERVED = "TODO-COPY: names starting with this-machine are reserved";
-export const RUNNER_NAME_FROM_HOST = "TODO-COPY: no runner name can be made from this host";
-export const INVALID_SERVER_ADDRESS =
-  "TODO-COPY: the server address must be a host and port, or an http(s) URL";
-export const NOT_AN_SSH_RUNNER = "TODO-COPY: this machine's runners have no host key";
-export const HOST_KEY_MISMATCH =
-  "TODO-COPY: the host now offers another key than the one shown; check it again";
-export const HOST_KEY_ALREADY_TRUSTED = "TODO-COPY: this runner's host key is already trusted";
-export const NO_HOST_KEY_TRUSTED = "TODO-COPY: this runner has no trusted host key to replace";
-export const HOST_KEY_UNCHANGED = "TODO-COPY: the host key hasn't changed";
+  `There's already a runner called ${name}. Choose another name.`;
+export const RUNNER_NAME_RESERVED =
+  "That name is reserved for This machine's runners. Choose another name.";
+/** No name was given and none can be made from the host. */
+export const RUNNER_NAME_FROM_HOST = "Enter a name for this runner.";
+export const INVALID_SERVER_ADDRESS = "Enter a host and port, or a URL.";
+/** API-only (the page never offers a host key step for This machine): plain, no copy. */
+export const NOT_AN_SSH_RUNNER = "Not an SSH runner.";
+/** The host offers another key than the one the person checked (trust or re-pin), or the pin changed meanwhile. */
+export const HOST_KEY_MISMATCH = (name: string) =>
+  `${name}'s host key changed while you were checking it. Check the new one.`;
+export const HOST_KEY_ALREADY_TRUSTED = (name: string) => `${name}'s host key is already trusted.`;
+/** Connect or re-pin before any host key was trusted. */
+export const NO_HOST_KEY_TRUSTED = (name: string) => `Trust ${name}'s host key first.`;
+/** A re-pin when the host still offers the pinned key. */
+export const HOST_KEY_UNCHANGED = (name: string) => `${name}'s host key hasn't changed.`;
 
 /**
  * A typed server address (runners spec §13.4) as stored: a URL with http or https, lowercased host, no trailing slash;
@@ -605,7 +610,7 @@ export class SshRunners {
   async connect(name: string): Promise<ConnectionState> {
     const row = await this.sshRow(name);
     if (!row.sshHostKey || !parseHostKey(row.sshHostKey))
-      throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED);
+      throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED(row.name));
     this.d.awaitingConnect?.delete(row.id);
     return this.started(row);
   }
@@ -621,9 +626,11 @@ export class SshRunners {
    */
   async trust(name: string, sha256: string): Promise<ConnectionState> {
     const row = await this.sshRow(name);
-    if (row.sshHostKey) throw new ApiError(409, "host_key_trusted", HOST_KEY_ALREADY_TRUSTED);
+    if (row.sshHostKey)
+      throw new ApiError(409, "host_key_trusted", HOST_KEY_ALREADY_TRUSTED(row.name));
     const offered = await this.offered(row);
-    if (offered.sha256 !== sha256) throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH);
+    if (offered.sha256 !== sha256)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
     return this.pin(row, offered, null);
   }
 
@@ -634,11 +641,13 @@ export class SshRunners {
   async repin(name: string, sha256: string): Promise<ConnectionState> {
     const row = await this.sshRow(name);
     const pinned = row.sshHostKey ? parseHostKey(row.sshHostKey) : undefined;
-    if (!row.sshHostKey || !pinned) throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED);
+    if (!row.sshHostKey || !pinned)
+      throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED(row.name));
     const offered = await this.offered(row);
     if (offered.type === pinned.type && offered.sha256 === pinned.sha256)
-      throw new ApiError(409, "host_key_unchanged", HOST_KEY_UNCHANGED);
-    if (offered.sha256 !== sha256) throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH);
+      throw new ApiError(409, "host_key_unchanged", HOST_KEY_UNCHANGED(row.name));
+    if (offered.sha256 !== sha256)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
     return this.pin(row, offered, row.sshHostKey);
   }
 
@@ -660,7 +669,8 @@ export class SshRunners {
         ),
       )
       .returning({ id: schema.runners.id });
-    if (updated.length === 0) throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH);
+    if (updated.length === 0)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
     this.d.awaitingConnect?.delete(row.id);
     await this.d.runners.reload();
     return this.started(row);

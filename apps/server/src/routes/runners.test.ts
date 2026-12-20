@@ -7,7 +7,17 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { VaultError } from "../crypto/vault.ts";
 import { SSH_NEEDS_LINUX } from "../runners/checks.ts";
 import { CANT_REACH, HOST_KEY_CHANGED } from "../runners/connection/ssh.ts";
+import { SSH_WORKLOADS_NOT_YET } from "../runners/isolation/ssh-pending.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
+import {
+  HOST_KEY_ALREADY_TRUSTED,
+  HOST_KEY_MISMATCH,
+  HOST_KEY_UNCHANGED,
+  INVALID_SERVER_ADDRESS,
+  NO_HOST_KEY_TRUSTED,
+  RUNNER_NAME_RESERVED,
+  RUNNER_NAME_TAKEN,
+} from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import {
   type FakeSshServer,
@@ -721,13 +731,17 @@ test("a runner's name is derived from the host, and a taken or reserved name is 
   );
   const taken = await addRunner(cookie, { host: "name-box.example.com", user: "root", port: 2222 });
   expect(taken.statusCode).toBe(409);
-  expect(taken.json().error.code).toBe("runner_exists");
+  expect(taken.json().error).toMatchObject({
+    code: "runner_exists",
+    message: RUNNER_NAME_TAKEN("name-box"),
+  });
   const reserved = await addRunner(cookie, {
     host: "gpu.lan",
     user: "ubuntu",
     name: "this-machine-gpu",
   });
   expect(reserved.statusCode).toBe(400);
+  expect(reserved.json().error.message).toBe(RUNNER_NAME_RESERVED);
   expect(await t.sql`select 1 from runners where name = 'this-machine-gpu'`).toHaveLength(0);
   // The first one is untouched by the refused add.
   expect((await detailOf(cookie, "name-box")).connection).toMatchObject({
@@ -802,7 +816,10 @@ test.each([
     serverAddress: typed,
   });
   expect(res.statusCode).toBe(400);
-  expect(res.json().error.code).toBe("invalid_server_address");
+  expect(res.json().error).toMatchObject({
+    code: "invalid_server_address",
+    message: INVALID_SERVER_ADDRESS,
+  });
   expect(await t.sql`select 1 from runners where name = 'bad-addr'`).toHaveLength(0);
 });
 
@@ -842,7 +859,10 @@ test("trust pins exactly the fingerprint the person saw", async () => {
     payload: { sha256: fingerprintOf(hostKeyB).sha256 },
   });
   expect(wrong.statusCode).toBe(409);
-  expect(wrong.json().error.code).toBe("host_key_mismatch");
+  expect(wrong.json().error).toMatchObject({
+    code: "host_key_mismatch",
+    message: HOST_KEY_MISMATCH("pin-box"),
+  });
   expect((await keyRow(name))?.ssh_host_key).toBeNull();
 
   const right = await t.app.inject({
@@ -862,12 +882,19 @@ test("trust pins exactly the fingerprint the person saw", async () => {
     payload: { sha256: offered.json().sha256 },
   });
   expect(again.statusCode).toBe(409);
+  expect(again.json().error.message).toBe(HOST_KEY_ALREADY_TRUSTED("pin-box"));
 
   // The connect ran the checks: connected, and a Linux machine.
   const detail = await checkedDetail(cookie, name);
-  expect(detail.checks.map((c: { id: string; status: string }) => [c.id, c.status])).toEqual([
-    ["connection", "ok"],
-    ["linux", "ok"],
+  expect(
+    detail.checks.map((c: { id: string; name: string; status: string }) => [
+      c.id,
+      c.name,
+      c.status,
+    ]),
+  ).toEqual([
+    ["connection", "Connection", "ok"],
+    ["linux", "Linux", "ok"],
   ]);
   expect(detail.connection.hostKey).toBe(opensshFingerprint(hostKeyA));
   expect(detail.connection).not.toHaveProperty("hostKeyChange");
@@ -941,7 +968,9 @@ test("a changed host key shows the pinned and offered fingerprints, and repin ne
   expect((await keyRow(name))?.ssh_host_key).toBe(opensshFingerprint(hostKeyB));
   expect((await detailOf(cookie, name)).connection).not.toHaveProperty("hostKeyChange");
   // An unchanged key has nothing to re-pin.
-  expect((await repin({ sha256: offered, acknowledged: true })).statusCode).toBe(409);
+  const unchanged = await repin({ sha256: offered, acknowledged: true });
+  expect(unchanged.statusCode).toBe(409);
+  expect(unchanged.json().error.message).toBe(HOST_KEY_UNCHANGED(name));
   await removeRunnerRow(name);
 });
 
@@ -1113,7 +1142,10 @@ test("connect with a pinned host key connects without a fingerprint step and a r
   // Never trusted: nothing to connect with, and the host was not contacted.
   const refused = await post(cookie, "/api/runners/pin-box/connect");
   expect(refused.statusCode).toBe(409);
-  expect(refused.json().error.code).toBe("no_host_key");
+  expect(refused.json().error).toMatchObject({
+    code: "no_host_key",
+    message: NO_HOST_KEY_TRUSTED("pin-box"),
+  });
   expect(s.connections).toBe(0);
 
   const offered = (await post(cookie, "/api/runners/pin-box/host-key")).json();
@@ -1204,8 +1236,7 @@ test("an SSH runner isn't offered in the runner field until it can run agents (S
   // The field offers no unavailable runner: one never connected reads "Not connected"; a connected, checked one is
   // still unavailable until its isolation can run agents.
   expect(item("new-box")).toMatchObject({ status: "unavailable", reason: RUNNER_NOT_CONNECTED });
-  expect(item("linux-box")).toMatchObject({ status: "unavailable" });
-  expect(item("linux-box").reason).not.toBe(RUNNER_NOT_CONNECTED);
+  expect(item("linux-box")).toMatchObject({ status: "unavailable", reason: SSH_WORKLOADS_NOT_YET });
   await removeRunnerRow("new-box");
   await removeRunnerRow("linux-box");
 });
