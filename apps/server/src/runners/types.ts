@@ -13,7 +13,8 @@ export type ConnectionState =
 export type RunResult = { code: number | null; stdout: string; stderr: string; timedOut?: true };
 export type ServerEndpoint =
   | { kind: "unix"; path: string }
-  | { kind: "tcp"; host: string; port: number };
+  /** `url`: a typed server address as typed (its scheme and path), which an agent uses instead of `http://host:port`. */
+  | { kind: "tcp"; host: string; port: number; url?: string };
 export type WorkloadRef = {
   ownerId: string;
   ownerRef: string;

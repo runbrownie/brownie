@@ -408,12 +408,16 @@ const emptyTunnel = (): Tunnel => ({
   state: { ok: true },
 });
 
-/** A typed address as the relay reaches it: its host and port (https 443, http 80 unless the URL names one). */
-function typedEndpoint(url: string): { host: string; port: number } {
+/**
+ * A typed address as an agent reaches it: its host and port (https 443, http 80 unless the URL names one) and the URL
+ * itself, scheme and path kept, without a trailing slash.
+ */
+function typedEndpoint(url: string): ServerEndpoint & { kind: "tcp" } {
   const u = new URL(url);
   const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
   // An IPv6 literal without its brackets.
-  return { host: u.hostname.replace(/^\[(.*)\]$/, "$1"), port };
+  const host = u.hostname.replace(/^\[(.*)\]$/, "$1");
+  return { kind: "tcp", host, port, url: `${u.origin}${u.pathname.replace(/\/+$/, "")}` };
 }
 
 /** The tunnel as made at one connect. */
@@ -1405,7 +1409,7 @@ export class SshConnection implements RunnerConnection {
    */
   serverEndpoint(): ServerEndpoint {
     const address = this.d.serverAddress ?? { mode: "tunnel" };
-    if (address.mode === "typed") return { kind: "tcp", ...typedEndpoint(address.url) };
+    if (address.mode === "typed") return typedEndpoint(address.url);
     const tunnel = this.madeTunnel();
     if (!tunnel.state.ok) throw new Error(`The reverse tunnel failed: ${tunnel.state.reason}`);
     // An SSH Host's agents reach the listener at its loopback forward on the host.

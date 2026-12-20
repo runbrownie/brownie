@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { listenerUrlOf } from "../server-url.ts";
 import {
   type FakeSshServer,
   makeHostKey,
@@ -848,8 +849,8 @@ test("a typed address forwards the drive alone, and is the server endpoint", asy
   expect(await c.connect()).toEqual({ state: "ready" });
   expect(await plain.connect()).toEqual({ state: "ready" });
 
-  expect(c.serverEndpoint()).toEqual({ kind: "tcp", host: "brownie.example.com", port: 443 });
-  expect(plain.serverEndpoint()).toEqual({ kind: "tcp", host: "10.0.0.9", port: 8080 });
+  expect(c.serverEndpoint()).toMatchObject({ kind: "tcp", host: "brownie.example.com", port: 443 });
+  expect(plain.serverEndpoint()).toMatchObject({ kind: "tcp", host: "10.0.0.9", port: 8080 });
   // The drive has no public address: it goes through the tunnel whatever the server address.
   expect(s.reverseForwards).toEqual([remoteRun("drive.sock"), remoteRun("drive.sock")]);
   expect(c.tunnelState()).toEqual({ ok: true });
@@ -919,6 +920,31 @@ test("an SSH Host's loopback forwards are bound on the host's loopback and reach
   // The session's own env, read at connect, is where an SSH Host's base env comes from.
   expect(c.sessionEnv().HOME).toBe(scratch);
   expect(c.homeDir()).toBe(scratch);
+});
+
+test("a typed https address reaches an SSH Host agent as https with its path", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, {
+    loopback: tunnel,
+    serverAddress: { mode: "typed", url: "https://brownie.example.com/x/" },
+  });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(listenerUrlOf(c.serverEndpoint())).toBe("https://brownie.example.com/x");
+});
+
+test("the tunnel's loopback forward stays http://127.0.0.1:<port>", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const endpoint = c.serverEndpoint();
+  if (endpoint.kind !== "tcp") throw new Error("not a TCP endpoint");
+  expect(listenerUrlOf(endpoint)).toBe(`http://127.0.0.1:${endpoint.port}`);
 });
 
 test("a server that refuses TCP forwarding leaves an SSH Host's connection ready and reports the failure", async () => {
