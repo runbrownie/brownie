@@ -304,6 +304,26 @@ test("a storage root others can traverse warns and names the folder", async () =
   });
 });
 
+test("two checks at once run the storage probe one at a time", async () => {
+  // The probe's container has one name: a second probe at once would remove the first's as a leftover.
+  let running = 0;
+  let most = 0;
+  docker.helperRun = async (opts) => {
+    if (opts.name !== "brownie-abc123-probe-storage") return {};
+    running += 1;
+    most = Math.max(most, running);
+    await new Promise((r) => setImmediate(r));
+    running -= 1;
+    return { stdout: "" };
+  };
+
+  const [a, b] = await Promise.all([runner.isolation.check(), runner.isolation.check()]);
+
+  expect(most).toBe(1);
+  for (const rows of [a, b])
+    expect(rows.find((r) => r.id === "storage_private")).toMatchObject({ status: "ok" });
+});
+
 test("the shared-root row names the machine and says the fix must be repeated after a reboot", async () => {
   expect(await rowOf("shared_root")).toEqual({
     id: "shared_root",

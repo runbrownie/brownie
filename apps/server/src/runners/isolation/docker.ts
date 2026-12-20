@@ -112,8 +112,11 @@ type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout
 export class DockerIsolation implements RunnerIsolation {
   readonly kind = "docker" as const;
   private readonly awake = new Map<string, Awake>();
-  /** The tail of the server-address probes: they share one probe network, so they run one at a time. */
-  private probes: Promise<unknown> = Promise.resolve();
+  /**
+   * The tail of each kind of probe: the server-address and LAN probes share one probe network ("network"), and the
+   * storage probe's container has one name ("storage"), so each kind runs one at a time.
+   */
+  private readonly probes = new Map<"network" | "storage", Promise<unknown>>();
 
   constructor(
     private readonly d: {
@@ -606,13 +609,16 @@ export class DockerIsolation implements RunnerIsolation {
         ...(this.d.log ? { log: this.d.log } : {}),
       });
     };
-    return this.inProbeChain(run);
+    return this.inProbeChain("network", run);
   }
 
-  /** Runs `run` after every probe before it: the probes share one probe network, so they run one at a time. */
-  private inProbeChain<T>(run: () => Promise<T>): Promise<T> {
-    const result = this.probes.then(run);
-    this.probes = result.catch(() => undefined);
+  /** Runs `run` after every probe of its kind before it (`probes`). */
+  private inProbeChain<T>(kind: "network" | "storage", run: () => Promise<T>): Promise<T> {
+    const result = (this.probes.get(kind) ?? Promise.resolve()).then(run);
+    this.probes.set(
+      kind,
+      result.catch(() => undefined),
+    );
     return result;
   }
 
@@ -650,21 +656,23 @@ export class DockerIsolation implements RunnerIsolation {
       darwin
         ? undefined
         : storagePrivateCheck(
-            async () =>
-              probeStorage(docker, connection, {
-                serverId,
-                sid6,
-                prefix,
-                image: await image(),
-                ensureImage,
-              }),
+            () =>
+              this.inProbeChain("storage", async () =>
+                probeStorage(docker, connection, {
+                  serverId,
+                  sid6,
+                  prefix,
+                  image: await image(),
+                  ensureImage,
+                }),
+              ),
             machine,
           ),
       sysboxCheck(docker),
       serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" }),
       lanCheck(
         () =>
-          this.inProbeChain(async () =>
+          this.inProbeChain("network", async () =>
             probeLan(docker, {
               serverId,
               sid6,
