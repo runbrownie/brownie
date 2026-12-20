@@ -144,7 +144,8 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
       mindmountBin: "mindmount",
       installs: {
         harnesses: [
-          { id: "claude", bin: "claude" },
+          // No harness is installed on the stand-in: `sleep` stands in for Claude Code in the reap test.
+          { id: "claude", bin: "/bin/sleep" },
           { id: "codex", bin: "codex" },
         ],
         user: "ubuntu",
@@ -220,11 +221,26 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
 
   test("a process spawned with its ref writes its pid file and the remote reap ends only it", async () => {
     const owner = owners[1] as (typeof owners)[number];
-    const ours = conn.spawn(["/bin/sleep", "300"], {
-      env: { PATH: "/usr/bin:/bin" },
-      cwd: "/home/ubuntu",
-      ref: owner.ownerRef,
-    });
+    // Through the isolation, as the runtime starts a harness: only a process it spawned is journaled.
+    const ours = isolation.transport(
+      {
+        ownerId: owner.ownerId,
+        ownerRef: owner.ownerRef,
+        cwd: "/home/ubuntu",
+        driveRoot: "/home/ubuntu",
+        home: "/home/ubuntu",
+      },
+      {
+        agentId: owner.ownerId,
+        ref: owner.ownerRef,
+        cwd: "/home/ubuntu",
+        env: { PATH: "/usr/bin:/bin" },
+        bin: "claude",
+        harness: { id: "claude", permissionMode: "auto" },
+        mounts: [],
+      },
+      ["300"],
+    );
     const otherRef = `${owner.ownerRef}x`;
     const other = conn.spawn(["/bin/sleep", "300"], {
       env: { PATH: "/usr/bin:/bin" },
