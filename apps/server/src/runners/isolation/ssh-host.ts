@@ -370,9 +370,10 @@ export class SshHostIsolation implements RunnerIsolation {
       timeoutMs: 60_000,
       stdin: bundle.text,
     });
-    // TODO-COPY: a start's failure when bwn can't be written to the host.
     if (r.code !== 0)
-      throw new Error(`bwn wasn't written to ${this.d.machine}: ${r.stderr.trim()}`);
+      throw new Error(
+        `Brownie couldn't set up ${this.d.machine} for this agent: ${r.stderr.trim() || "the write failed"}.`,
+      );
   }
 
   private async step(script: string, args: string[], stdin?: string): Promise<RunResult> {

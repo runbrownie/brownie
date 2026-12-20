@@ -469,6 +469,23 @@ test("an SSH Host start writes this server's bwn to the remote and skips it when
   expect(readdirSync(path.dirname(remoteBwn()))).toEqual(["bwn"]);
 });
 
+test("a start whose bwn can't be written to the host fails naming the host and the reason", async () => {
+  const { s, c } = await connected();
+  const host = isolation(c, { cliBundle: cliBundle("#!/bin/sh\necho bwn-one\n") });
+  const { spec } = await agent("a-bwnfail", "bwnfail");
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("the written bwn does not match")) return shell(command, channel, script);
+    channel.stderr.write("/bin/cat: write error: No space left on device");
+    channel.exit(1);
+    channel.end();
+  };
+
+  await expect(host.ensure(spec, new AbortController().signal)).rejects.toThrow(
+    "Brownie couldn't set up gpu-box for this agent: /bin/cat: write error: No space left on device.",
+  );
+});
+
 test("an SSH Host agent's bwn is this server's, found on its PATH", async () => {
   const { c } = await connected();
   const host = isolation(c, { cliBundle: cliBundle("#!/bin/sh\necho this-server\n") });
