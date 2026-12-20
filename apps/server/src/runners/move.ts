@@ -37,6 +37,11 @@ export type MoveDeps = {
   /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
   setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
   /**
+   * Stops a running spawned agent's process through its own runtime, recorded as stopped for the move (no crash).
+   * Resolves false when none ran there; the move then stops it on the runner.
+   */
+  stopForMove?: (agentId: string) => Promise<boolean>;
+  /**
    * The built-in browsers: an agent's (and each session's) is closed and removed, then its profile deleted, before its
    * workload is removed.
    */
@@ -47,8 +52,8 @@ export type MoveDeps = {
 /**
  * Moves an agent's workload from one runner to another (runners spec §6.6). The caller holds the workspace lock and no
  * process of the workspace runs. Then:
- * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped, not waited for), then the
- *    workload; an unreachable one only forgets it (no more token writes);
+ * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped through its runtime, as a
+ *    stop for the move, not waited for), then the workload; an unreachable one only forgets it (no more token writes);
  * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
  *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
  * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
@@ -71,10 +76,12 @@ export async function moveWorkload(
   const spawned = await liveSpawnedOf(d.db, agent.id);
   if (d.from && ready) {
     // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
-    // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one).
+    // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one). A
+    // running one stops through its runtime, which records the exit as the move's; a stop under it would be a crash.
     for (const child of spawned)
       for (const id of [child.id, ...(await sessionsOf(d.db, child.id)).map((s) => s.id)])
-        await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
+        if (!(await d.stopForMove?.(id)))
+          await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
   if (d.from) {
@@ -217,6 +224,7 @@ export function createMoveOnStart(d: {
   acl: MoveDeps["acl"];
   tokens: MoveDeps["tokens"];
   browsers?: MoveDeps["browsers"];
+  stopForMove?: MoveDeps["stopForMove"];
   log?: Log;
 }): (agent: AgentRecord) => Promise<void> {
   return async (agent) => {
@@ -246,6 +254,7 @@ export function createMoveOnStart(d: {
           ready: (r) => d.runners.status(r.name).state === "ready",
           setRunner: runnerWriter(d.configs, d.lock),
           ...(d.browsers ? { browsers: d.browsers } : {}),
+          ...(d.stopForMove ? { stopForMove: d.stopForMove } : {}),
           ...(d.log ? { log: d.log } : {}),
         },
         owner,

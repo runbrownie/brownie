@@ -7,7 +7,9 @@ import { claudeProjectDirName } from "@brownie/harness";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { agentDoc, docAt, setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
+import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
 import { AclSync } from "../drive/acl-sync.ts";
 import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
@@ -90,8 +92,8 @@ async function agent(
   return { id, ref };
 }
 
-const record = async (id: string) => {
-  const [r] = await agentRecords(t.db, SYSTEM, eq(schema.agents.id, id));
+const record = async (id: string, db = t.db) => {
+  const [r] = await agentRecords(db, SYSTEM, eq(schema.agents.id, id));
   if (!r) throw new Error(`no agent ${id}`);
   return r;
 };
@@ -429,4 +431,76 @@ test("moving a This machine Host agent deletes its browser profile", async () =>
   // Nothing of the Host home is deleted: the workload isn't removed.
   expect(host.isolation.removeCalls).toEqual([]);
   expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
+
+test("a spawner's move stops a running spawned agent with no crash", async () => {
+  const h = new RuntimeHarness();
+  await h.setup();
+  closers.push(() => h.close());
+  await upsertThisMachineRunners(h.t.db);
+  const rows = await h.t.db.select().from(schema.runners);
+  const on = (kind: "docker" | "host") =>
+    createFakeRunner({
+      isolation: kind,
+      id: rows.find((r) => r.name === `this-machine-${kind}`)?.id as string,
+      name: `this-machine-${kind}`,
+    });
+  const host = on("host");
+  const docker = on("docker");
+  const spawner = randomUUID();
+  await insertAgent(h.t.sql, { id: spawner, handle: `sp-${spawner.slice(0, 8)}` });
+  await h.t.db
+    .update(schema.agents)
+    .set({ workloadRunnerId: host.id })
+    .where(eq(schema.agents.id, spawner));
+  // The spawned agent's own runtime, mid-turn on its spawner's runner.
+  const rt = await h.makeRuntime({
+    runner: host,
+    seed: (id) =>
+      h.t.db
+        .update(schema.agents)
+        .set({ kind: "ephemeral", reportsTo: spawner, workloadRunnerId: host.id })
+        .where(eq(schema.agents.id, id))
+        .then(() => undefined),
+  });
+  const child = h.agentId;
+  await h.send("hi");
+  h.driver.last.emit(ev.session("sess-1"), ev.turn());
+  await rt.settled();
+  // What a stop through the runner does to a running process: it is killed under its runtime.
+  host.isolation.onStop = async (_w, agentId) => {
+    if (agentId === child && !h.driver.last.exited) h.driver.last.exit(137);
+    return undefined;
+  };
+  const drive = createFakeDrive();
+  const [spawnerRow] = await agentRecords(h.t.db, SYSTEM, eq(schema.agents.id, spawner));
+  if (!spawnerRow) throw new Error("no spawner");
+
+  await moveWorkload(
+    {
+      from: host,
+      to: docker,
+      drive,
+      db: h.t.db,
+      acl: new AclSync({ db: h.t.db, drive }),
+      tokens: new AgentTokens(),
+      stopForMove: async (id) => (id === child ? rt.stopForMove() : false),
+    },
+    spawnerRow,
+    [],
+  );
+  await rt.settled();
+
+  const events = (await h.store.after(child, 0, 1000)).map((e) => e.event);
+  expect(events).toContainEqual(expect.objectContaining({ type: "hibernated", reason: "moved" }));
+  expect(events.filter((e) => e.type === "exited")).toEqual([
+    expect.objectContaining({ expected: true }),
+  ]);
+  expect(rt.live().status).toBe("hibernated");
+  expect(rt.live().errorKind).toBeUndefined();
+  // No crash recovery starts it again on the runner it left.
+  expect(h.driver.starts).toHaveLength(1);
+  const [row] = await h.t.sql`select status, error_kind from agents where id = ${child}`;
+  expect(row).toEqual({ status: "hibernated", error_kind: null });
+  expect((await record(child, h.t.db)).workloadRunnerId).toBe(docker.id);
 });

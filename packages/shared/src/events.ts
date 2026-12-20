@@ -312,6 +312,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
       "server_restarted",
       "terminated",
       "crons_stopped",
+      "moved",
     ]),
     by: z.string().optional(),
     tasks: z.array(z.object({ taskId: z.string(), description: z.string().optional() })),

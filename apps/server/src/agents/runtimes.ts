@@ -228,6 +228,14 @@ export class AgentRuntimes {
   }
 
   /**
+   * A spawner's move stops this agent's running process through its runtime (runners spec §6.6), so no crash is seen.
+   * False when no runtime is loaded or none ran: nothing of it was stopped.
+   */
+  async stopForMove(agentId: string): Promise<boolean> {
+    return (await this.byId(agentId)?.stopForMove()) ?? false;
+  }
+
+  /**
    * Why the next start of the agent with this ref can't go ahead (I7 §9.2, runners spec §6.2): its runner of record
    * isn't sandboxed and is turned off (`runnerDisabled`). Undefined otherwise; an unknown runner's start fails closed
    * on its own.

@@ -825,6 +825,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       acl,
       tokens,
       browsers,
+      // A spawned agent's running process stops through its own runtime: no crash is seen or shown.
+      stopForMove: (id) => runtimes.stopForMove(id),
       log: app.log,
     }),
     signInLost,

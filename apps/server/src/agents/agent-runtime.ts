@@ -300,7 +300,9 @@ export type HibernateReason =
   | "apply_changes"
   | "shutdown"
   | "archived"
-  | "crons_stopped";
+  | "crons_stopped"
+  // Runners spec §6.6: its spawner's move stops it (the move then takes its workload along); never a crash, no wake.
+  | "moved";
 
 /** The live non-ambient tasks and crons a stop would kill (spec §9.4). */
 export type LostWork = {
@@ -3429,6 +3431,23 @@ export class AgentRuntime {
    * stopped, spec §5.7).
    */
   async stop(opts?: { graceMs?: number; termWaitMs?: number }) {
+    await this.stopAndWait(() => (this.archived ? "archived" : "shutdown"), opts);
+  }
+
+  /**
+   * A spawner's move stops this spawned agent (runners spec §6.6): `stop()`'s path with the hibernate recorded as
+   * `moved`, so the exit is a deliberate stop (no crash, no recovery, no wake). Resolves true when a process was
+   * running and its exit is recorded; false when none ran (the move stops what the runner still holds itself).
+   */
+  stopForMove(): Promise<boolean> {
+    return this.stopAndWait(() => "moved");
+  }
+
+  /** `stop()` and `stopForMove()`: begins (or joins) the stop as a hibernate of `reasonOf()` and waits for its exit. */
+  private async stopAndWait(
+    reasonOf: () => HibernateReason,
+    opts?: { graceMs?: number; termWaitMs?: number },
+  ): Promise<boolean> {
     // Synchronously, before any await: nothing launches from here on (refuseWhileStopping), even a start already
     // inside prepareStart, and an apply-restart waiting for its moment is dropped.
     this.stopsInProgress += 1;
@@ -3444,7 +3463,7 @@ export class AgentRuntime {
         // Task 15b: journaled before the stop, so a server killed before the exit is recorded still nudges.
         if (this.proc && this.openTurnId && !this.archived) await this.markTurnCut();
         // After the stop begins, so no write slips in between: `stopping` holds them from here.
-        this.beginHibernate(this.archived ? "archived" : "shutdown", opts);
+        this.beginHibernate(reasonOf(), opts);
         this.clearRestartNow();
         this.publishStatus();
         // The stop under way is the one to wait for: this one, or a Restart's or a failed start's (each with its own
@@ -3454,6 +3473,7 @@ export class AgentRuntime {
       // stop() is idempotent per process: this joins the stop already under way.
       if (proc && (await proc.stop()).timedOut) await this.escalate(proc); // spec §9.6
       await this.settled();
+      return Boolean(proc);
     } finally {
       this.stopsInProgress -= 1;
     }
@@ -5457,7 +5477,11 @@ export class AgentRuntime {
       if (canAttempt && this.messageStartsAttempt() && this.hasDeliverable())
         await this.beginAttempt(attemptOwed, false);
     } else if (intent?.kind === "hibernate") {
-      if (intent.reason !== "shutdown" && intent.reason !== "archived") {
+      if (
+        intent.reason !== "shutdown" &&
+        intent.reason !== "archived" &&
+        intent.reason !== "moved"
+      ) {
         // Only an apply-restart (or Stop crons taking it over) restarts for config: a self-edit's wake, or crons it lost.
         const applies = intent.reason === "apply_changes" || intent.reason === "crons_stopped";
         const configWake =
@@ -5747,12 +5771,14 @@ export class AgentRuntime {
   ): boolean {
     const proc = this.proc;
     if (!proc || proc === this.deadProc || proc === this.failingProc) return false;
-    const final = reason === "shutdown" || reason === "archived";
+    const final = reason === "shutdown" || reason === "archived" || reason === "moved";
     if (this.stopping) {
-      // A shutdown or archive takes over a hibernate already stopping: the same stop goes on, but its exit must
-      // record the shutdown (notice, no wake). The snapshot stays the one taken when the stop began.
+      // A shutdown, archive or move takes over a hibernate already stopping: the same stop goes on, but its exit must
+      // record the shutdown (notice, no wake) or the move (no wake). The snapshot stays the one taken when the stop
+      // began. A move never replaces a shutdown or an archive: their exit records more, and wakes no more.
       if (!final || this.afterExit?.kind !== "hibernate") return false;
-      this.afterExit.reason = reason;
+      const ending = this.afterExit.reason === "shutdown" || this.afterExit.reason === "archived";
+      if (!(reason === "moved" && ending)) this.afterExit.reason = reason;
       this.restartPending = false;
       this.pendingWake = false;
       return true;
