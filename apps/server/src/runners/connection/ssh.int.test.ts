@@ -9,13 +9,13 @@ import { fetchHostKey, formatHostKey, SshConnection } from "./ssh.ts";
  * dockerd, user `ubuntu`, never a real host. Gated: `BROWNIE_SSH_TESTS=1`, with `BROWNIE_SSH_HOST` and
  * `BROWNIE_SSH_PORT` (its sshd) and `BROWNIE_SSH_CONTAINER` (its name: the test authorizes its key with `docker exec`,
  * and takes it out again at the end). The hijacked exec runs in a container of `BROWNIE_SSH_TEST_IMAGE` (default
- * `busybox:latest`), which must already be on the stand-in's Docker: nothing is pulled.
+ * `public.ecr.aws/docker/library/busybox:latest`), which must already be on the stand-in's Docker: nothing is pulled.
  */
 const enabled = process.env.BROWNIE_SSH_TESTS === "1";
 const host = process.env.BROWNIE_SSH_HOST ?? "127.0.0.1";
 const port = Number(process.env.BROWNIE_SSH_PORT ?? 22);
 const container = process.env.BROWNIE_SSH_CONTAINER ?? "";
-const image = process.env.BROWNIE_SSH_TEST_IMAGE ?? "busybox:latest";
+const image = process.env.BROWNIE_SSH_TEST_IMAGE ?? "public.ecr.aws/docker/library/busybox:latest";
 const AUTHORIZED_KEYS = "/home/ubuntu/.ssh/authorized_keys";
 
 describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
