@@ -71,7 +71,6 @@ if (!captureArg) {
   console.error("usage: pnpm shots <capture-file> [--out <dir>] [--skip-build]");
   process.exit(2);
 }
-const driveUrl: string = driveUrlEnv;
 const captureFile = path.resolve(process.cwd(), captureArg);
 const adminUrl = process.env.SHOTS_DATABASE_URL;
 if (!adminUrl) {
@@ -98,6 +97,7 @@ if (!driveUrlEnv) {
   );
   process.exit(2);
 }
+const driveUrl: string = driveUrlEnv;
 
 const t0 = Date.now();
 const log = (m: string) => console.log(`[shots +${((Date.now() - t0) / 1000).toFixed(1)}s] ${m}`);
