@@ -19,10 +19,16 @@ const hasHome = (r: RunnerHome): r is NonNullable<RunnerHome> => r?.capabilities
 
 const DRIVE_LATER = "Its drive folder is deleted 3 days later unless you pin it.";
 
-/** The Terminate dialog's last lines: a runner with an agent home deletes it now (CPO clarification 31). */
-export function terminateDeletes(runner: RunnerHome): string {
-  return hasHome(runner)
-    ? `Its home on ${runner.label} is deleted now, with any code it hasn't pushed. ${DRIVE_LATER}`
+/**
+ * The Terminate dialog's last lines: a runner with an agent home deletes it now (CPO clarification 31), and a browser
+ * that is on loses its sign-ins with it (clarification 37).
+ */
+export function terminateDeletes(runner: RunnerHome, browserOn = false): string {
+  if (hasHome(runner))
+    return `Its home on ${runner.label} is deleted now, with any code it hasn't pushed${browserOn ? " and its browser's sign-ins" : ""}. ${DRIVE_LATER}`;
+  // A runner with no home still deletes the browser's profile on terminate (CPO clarification 37).
+  return browserOn && runner
+    ? `Its browser is signed out of every site. ${DRIVE_LATER}`
     : DRIVE_LATER;
 }
 

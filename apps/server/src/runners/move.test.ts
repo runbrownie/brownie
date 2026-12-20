@@ -380,3 +380,27 @@ test("a start whose agent names another runner than its runner of record moves f
   expect((await record(fresh.id)).workloadRunnerId).toBeNull();
   expect((await record(fresh.id)).driveGeneration).toBe(0);
 });
+
+test("moving a This machine Host agent to This machine Docker keeps its browser profile", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  // The profile volume's name depends on the server and the agent, not the runner, and Host's remove deletes nothing:
+  // the move closes the browser's container and leaves the volume, which the Docker runner's browser then reuses.
+  const closed: string[] = [];
+  const { move } = setup(host, docker, {
+    browsers: {
+      // What the manager's `remove` does: the container goes, the profile stays (only terminate deletes it).
+      remove: async (id) => {
+        closed.push(id);
+      },
+    },
+  });
+  const a = await agent({ on: host });
+
+  await move(a);
+
+  expect(closed).toEqual([a.id]);
+  // Nothing removed the workload, so nothing took the profile with the home.
+  expect(host.isolation.removeCalls).toEqual([]);
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});

@@ -96,6 +96,7 @@ export function TerminateButton({
       <TerminateDialog
         handle={agent.handle}
         runner={agent.runner}
+        browserOn={agent.browser != null}
         open={open}
         onOpenChange={setOpen}
         onConfirm={confirm}
