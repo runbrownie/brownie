@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -97,6 +98,15 @@ async function connected(): Promise<{ s: FakeSshServer; c: SshConnection }> {
   return { s, c };
 }
 
+/** This server's CLI bundle with `text` (a script here, so the host's `bwn` can be run), outside the host's home. */
+function cliBundle(text: string): string {
+  const dir = path.join(scratch, "server");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "bwn.js");
+  writeFileSync(file, text);
+  return file;
+}
+
 function isolation(
   c: SshConnection,
   o: Partial<ConstructorParameters<typeof SshHostIsolation>[0]> = {},
@@ -117,7 +127,8 @@ function isolation(
       ],
       user: USER,
     },
-    bwnVersion: "1.2.3",
+    cliBundle: o.cliBundle ?? cliBundle("#!/bin/sh\necho bwn\n"),
+    serverSid6: "abc123",
     mountReadyMs: 10_000,
     ...o,
   });
@@ -274,6 +285,88 @@ test("a remote reap kills only processes whose start time matches", async () => 
   expect(alive(renamed)).toBe(true);
 });
 
+/** Where this server's `bwn` lands on the host (sid6 `abc123`). */
+const remoteBwn = () => path.join(scratch, ".brownie", "bin", "abc123", "bwn");
+
+test("an SSH Host start writes this server's bwn to the remote and skips it when unchanged", async () => {
+  const { s, c } = await connected();
+  const bundle = cliBundle("#!/bin/sh\necho bwn-one\n");
+  const host = isolation(c, { cliBundle: bundle });
+  const first = await agent("a-bwn1", "bwnone");
+  const second = await agent("a-bwn2", "bwntwo");
+
+  await host.ensure(first.spec, new AbortController().signal);
+  expect(readFileSync(remoteBwn(), "utf8")).toBe("#!/bin/sh\necho bwn-one\n");
+  expect(statSync(remoteBwn()).mode & 0o777).toBe(0o755);
+  expect(statSync(path.dirname(remoteBwn())).mode & 0o777).toBe(0o700);
+  // It reached the host on stdin: no command line carried it.
+  expect(s.commands.join("\n")).not.toContain("bwn-one");
+  expect(s.scripts.join("\n")).not.toContain("bwn-one");
+  const written = statSync(remoteBwn()).ino;
+
+  // Unchanged: the next start keeps the file it finds.
+  await host.ensure(second.spec, new AbortController().signal);
+  expect(statSync(remoteBwn()).ino).toBe(written);
+
+  // A rebuilt bundle replaces it at the next start.
+  writeFileSync(bundle, "#!/bin/sh\necho bwn-two-rebuilt\n");
+  await host.ensure(first.spec, new AbortController().signal);
+  expect(readFileSync(remoteBwn(), "utf8")).toBe("#!/bin/sh\necho bwn-two-rebuilt\n");
+  expect(readdirSync(path.dirname(remoteBwn()))).toEqual(["bwn"]);
+});
+
+test("an SSH Host agent's bwn is this server's, found on its PATH", async () => {
+  const { c } = await connected();
+  const host = isolation(c, { cliBundle: cliBundle("#!/bin/sh\necho this-server\n") });
+  const { spec } = await agent("a-bwnpath", "bwnpath");
+
+  const w = await host.ensure(spec, new AbortController().signal);
+
+  expect(host.paths(spec.ownerRef).bwn).toBe(remoteBwn());
+  const r = await host.runAsAgent(w, ["bwn"], { env: {}, timeoutMs: 10_000 });
+  expect(r.stdout.trim()).toBe("this-server");
+});
+
+/** Answers `node --version` as a host with that Node.js would (`undefined`: none); every other command runs as usual. */
+function nodeSays(s: FakeSshServer, version: string | undefined) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("'node' '--version'")) return shell(command, channel, script);
+    if (version === undefined) channel.stderr.write("sh: 1: node: not found\n");
+    else channel.write(`${version}\n`);
+    channel.exit(version === undefined ? 127 : 0);
+    channel.end();
+  };
+}
+
+const SUPPORTED_SYSTEMS = {
+  text: "Supported systems",
+  url: "https://usebrownie.co/self-hosting/ssh-runners/#ssh-host-requirements",
+};
+
+test.each([
+  ["v20.11.0", "failed", "gpu-box has Node.js 20.11.0; bwn needs 24 or later."],
+  [undefined, "failed", "gpu-box has no Node.js; bwn needs Node.js 24 or later."],
+  ["v24.0.0", "ok", "Node.js"],
+  ["v25.2.1", "ok", "Node.js"],
+])(
+  "Node older than 24 fails its row with the version found (%s)",
+  async (version, status, title) => {
+    const { s, c } = await connected();
+    nodeSays(s, version);
+
+    const rows = await isolation(c, { mindmountBin: "/nonexistent/mindmount" }).check();
+
+    expect(rows.find((r) => r.id === "node")).toEqual({
+      id: "node",
+      name: "Node.js",
+      status,
+      title,
+      ...(status === "failed" ? { link: SUPPORTED_SYSTEMS } : {}),
+    });
+  },
+);
+
 /** Answers `ldd --version` as a host with that glibc would; every other command runs as usual. */
 function lddSays(s: FakeSshServer, firstLine: string) {
   const shell = s.exec;
@@ -291,6 +384,7 @@ test.each([
     "failed",
     "gpu-box has glibc 2.31; it needs 2.35 or later.",
   ],
+  ["no glibc version", "failed", "gpu-box has no glibc; it needs 2.35 or later."],
   ["ldd (Ubuntu GLIBC 2.35-0ubuntu3.8) 2.35", "ok", "glibc"],
   ["ldd (GNU libc) 2.40", "ok", "glibc"],
 ])("an old glibc fails its row with the version found (%s)", async (line, status, title) => {
@@ -300,7 +394,13 @@ test.each([
   // No mindmount there: the fake one serves on any argument, so its row would wait out its timeout.
   const rows = await isolation(c, { mindmountBin: "/nonexistent/mindmount" }).check();
 
-  expect(rows.find((r) => r.id === "glibc")).toMatchObject({ status, title });
+  expect(rows.find((r) => r.id === "glibc")).toEqual({
+    id: "glibc",
+    name: "glibc",
+    status,
+    title,
+    ...(status === "failed" ? { link: SUPPORTED_SYSTEMS } : {}),
+  });
 });
 
 test.each([

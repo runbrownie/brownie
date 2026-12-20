@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
@@ -14,11 +16,11 @@ import type { DriveTokens } from "../../drive/tokens.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import {
-  bwnCheck,
   fuseMountsCheck,
   glibcCheck,
   harnessChecks,
   mindmountCheck,
+  nodeCheck,
   serverAddressCheck,
   sshChecks,
 } from "../checks.ts";
@@ -119,6 +121,26 @@ const MOUNT_POINT_UNMOUNT = [
 /** A folder made owner-only (`$1`), its missing parents too. */
 const PRIVATE_FOLDER = 'umask 077 && /bin/mkdir -p "$1" && /bin/chmod 700 "$1"';
 
+/**
+ * Writes this server's `bwn` (stdin) to `$1/bwn` (D88): the folder owner-only (never a link), the bundle to a temp file
+ * there under umask 077, its SHA-256 checked against `$2` (a cut-off stdin never lands), then made runnable and moved
+ * over the old one atomically, so a start running the old one never sees it missing.
+ */
+const BWN_WRITE = [
+  "umask 077",
+  'd="$1"; want="$2"; t="$1/.bwn.$$"',
+  '/bin/mkdir -p "$d" || exit 1',
+  'if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then echo "$d is not a folder of the user" >&2; exit 1; fi',
+  '/bin/chmod 700 "$d" || exit 1',
+  '/bin/cat > "$t" || { /bin/rm -f "$t"; exit 1; }',
+  'got="$(/usr/bin/sha256sum < "$t")"',
+  'if [ "$got" != "$want  -" ]; then /bin/rm -f "$t"; echo "the written bwn does not match" >&2; exit 1; fi',
+  '/bin/chmod 755 "$t" && /bin/mv -f "$t" "$d/bwn" || { /bin/rm -f "$t"; exit 1; }',
+].join("\n");
+
+/** The CLI bundle as read, with its SHA-256 (hex), read again when the file changes. */
+type Bundle = { mtimeMs: number; size: number; text: string; sha256: string };
+
 /** What an SSH Host reads of its Connection beyond `RunnerConnection`: the user's home and ids, its env, the forwards. */
 export type SshHostConnection = RunnerConnection &
   Pick<SshConnection, "homeDir" | "remoteIds" | "sessionEnv" | "driveLoopbackUrl">;
@@ -160,6 +182,9 @@ export class SshHostIsolation implements RunnerIsolation {
   private readonly mounts = new Map<string, SshMount>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly ending = new Map<string, Promise<void>>();
+  private bundle?: Bundle;
+  /** The `bwn` write in flight: starts at the same time share it. */
+  private bwnWriting?: Promise<void>;
   readonly snapshot?: (harnessPid: number | undefined, ref: string) => Promise<ProcessTree>;
 
   constructor(
@@ -176,8 +201,10 @@ export class SshHostIsolation implements RunnerIsolation {
       mindmountBin: string;
       /** What the install rows look for: each harness's binary on the host, and the SSH user. */
       installs: { harnesses: readonly { id: HarnessId; bin: string }[]; user: string };
-      /** This server's version: the `bwn` row wants the same. */
-      bwnVersion: string;
+      /** This server's CLI bundle (`BROWNIE_CLI_BUNDLE`), written to the host as its `bwn` before each start (D88). */
+      cliBundle: string;
+      /** This server's sid6: the host's `bwn` is `~/.brownie/bin/<sid6>/bwn`, so servers sharing a user don't clash. */
+      serverSid6: string;
       hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
       log?: { warn: (o: object, msg: string) => void };
       /** This server's id, for the server-address row; absent (a test), the row isn't run. */
@@ -225,15 +252,66 @@ export class SshHostIsolation implements RunnerIsolation {
     return pid;
   }
 
-  paths(ownerRef: string): WorkloadPaths {
-    const driveRoot = hostMountPoint(ownerRef, this.home());
-    // `bwn` on the agent's PATH (the SSH session's): the `bwn` row checks the one found there.
-    return { cwd: posix.join(driveRoot, "agents", ownerRef), driveRoot, bwn: "bwn" };
+  /** The folder of this server's `bwn` on the host: `~/.brownie/bin/<sid6>`, first on every agent process's PATH. */
+  private bwnDir(): string {
+    if (!PLAIN_REF.test(this.d.serverSid6))
+      throw new Error(`Not a plain sid: ${JSON.stringify(this.d.serverSid6)}`);
+    return posix.join(this.home(), ".brownie", "bin", this.d.serverSid6);
   }
 
-  /** The SSH session's allowlisted names (read at connect); `bwn` is on its PATH already. */
+  paths(ownerRef: string): WorkloadPaths {
+    const driveRoot = hostMountPoint(ownerRef, this.home());
+    return {
+      cwd: posix.join(driveRoot, "agents", ownerRef),
+      driveRoot,
+      bwn: posix.join(this.bwnDir(), "bwn"),
+    };
+  }
+
+  /** The SSH session's allowlisted names (read at connect), with this server's `bwn` folder first on PATH. */
   baseEnv(): Record<string, string> {
-    return allowlistedEnv(this.d.connection.sessionEnv());
+    return allowlistedEnv(this.d.connection.sessionEnv(), this.bwnDir());
+  }
+
+  /** The CLI bundle and its SHA-256, read again only when the file changed (a rebuild). */
+  private async readBundle(): Promise<Bundle> {
+    const s = await stat(this.d.cliBundle);
+    const b = this.bundle;
+    if (b && b.mtimeMs === s.mtimeMs && b.size === s.size) return b;
+    const text = await readFile(this.d.cliBundle, "utf8");
+    // Hashed as it goes over the wire (stdin is text): the host's sha256sum of what it got must match.
+    const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
+    this.bundle = { mtimeMs: s.mtimeMs, size: s.size, text, sha256 };
+    return this.bundle;
+  }
+
+  /**
+   * D88: this server's `bwn` on the host, so the agent's `bwn` is always this server's version and there's nothing to
+   * install. Kept when the host's file already has the bundle's SHA-256; otherwise written through stdin (never a
+   * command line) and moved into place.
+   */
+  private ensureBwn(): Promise<void> {
+    if (!this.bwnWriting)
+      this.bwnWriting = this.writeBwn().finally(() => {
+        this.bwnWriting = undefined;
+      });
+    return this.bwnWriting;
+  }
+
+  private async writeBwn(): Promise<void> {
+    const bundle = await this.readBundle();
+    const dir = this.bwnDir();
+    const there = await this.d.connection
+      .run(["/usr/bin/sha256sum", "--", posix.join(dir, "bwn")], { timeoutMs: STEP_MS })
+      .catch(() => undefined);
+    if (there?.code === 0 && there.stdout.split(/\s/)[0] === bundle.sha256) return;
+    const r = await this.d.connection.run(["/bin/sh", "-c", BWN_WRITE, "sh", dir, bundle.sha256], {
+      timeoutMs: 60_000,
+      stdin: bundle.text,
+    });
+    // TODO-COPY: a start's failure when bwn can't be written to the host.
+    if (r.code !== 0)
+      throw new Error(`bwn wasn't written to ${this.d.machine}: ${r.stderr.trim()}`);
   }
 
   private async step(script: string, args: string[], stdin?: string): Promise<RunResult> {
@@ -255,6 +333,7 @@ export class SshHostIsolation implements RunnerIsolation {
     const home = this.agentHome(w.ownerRef);
     const made = await this.step(HOME_PREPARE, [home], AGENT_GITCONFIG);
     if (made.code !== 0) throw new Error(`The home wasn't made: ${made.stderr.trim()}`);
+    await this.ensureBwn();
     const { cwd, driveRoot } = this.paths(w.ownerRef);
     const key = w.ownerRef;
     let pending = this.starting.get(key);
@@ -543,7 +622,7 @@ export class SshHostIsolation implements RunnerIsolation {
 
   /**
    * The runner page's rows (runners spec §13.3, Host): the connection and Linux, then FUSE mounts, mindmount at the pin,
-   * `bwn` at this server's version, one row per harness, glibc, and the server address. Not connected or not Linux,
+   * Node.js for this server's `bwn` (D88), one row per harness, glibc, and the server address. Not connected or not Linux,
    * nothing else runs.
    */
   async check(): Promise<RunnerCheck[]> {
@@ -555,7 +634,7 @@ export class SshHostIsolation implements RunnerIsolation {
       ...shared,
       await fuseMountsCheck(c, this.d.fusermountBin ?? FUSERMOUNT3, machine),
       await mindmountCheck(c, this.d.mindmountBin),
-      await bwnCheck(c, this.d.bwnVersion),
+      await nodeCheck(c, machine),
       ...(await harnessChecks(c, installs.harnesses, installs.user)),
       await glibcCheck(c, machine),
     ];

@@ -84,6 +84,7 @@ export default defineConfig({
             "docker-runtime",
             "agent-listener",
             "local-runtime",
+            "ssh-runners",
             "codex",
             "rate-limits-crashes-and-restarts",
             "profiles",

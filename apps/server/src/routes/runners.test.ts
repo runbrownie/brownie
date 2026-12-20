@@ -1282,7 +1282,7 @@ test("no runner reads a held reason: a connected SSH Host runner is offered in t
   const { cookie } = await t.signUpUser();
   // Its rows all pass (the rows themselves are ssh-host.test.ts's).
   vi.spyOn(SshHostIsolation.prototype, "check").mockImplementation(async () =>
-    ["connection", "linux", "fusermount", "mindmount", "bwn", "glibc", "server_address"].map(
+    ["connection", "linux", "fusermount", "mindmount", "node", "glibc", "server_address"].map(
       (id) => ({ id, name: id, status: "ok" as const, title: id }),
     ),
   );

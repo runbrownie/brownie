@@ -17,6 +17,10 @@ export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside
 /** How to install mindmount: its section on the Host runners page of the Self-hosting docs. */
 export const MINDMOUNT_DOCS_URL =
   "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
+/** What an SSH Host needs: its section on the SSH runners page of the Self-hosting docs. */
+export const SSH_HOST_DOCS_URL =
+  "https://usebrownie.co/self-hosting/ssh-runners/#ssh-host-requirements";
+const SUPPORTED_SYSTEMS = { text: "Supported systems", url: SSH_HOST_DOCS_URL };
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
 export const LAN_FIX =
@@ -271,25 +275,33 @@ export async function harnessChecks(
   });
 }
 
-const BWN = "bwn";
+const NODE = "Node.js";
+/** The oldest Node.js the CLI bundle runs on (it targets node24). */
+const NODE_MIN = 24;
 
 /**
- * "bwn" (an SSH Host's, spec §12.4): the `bwn` on the SSH user's PATH answers `--version` with this server's version.
- * TODO-COPY: the install line the design names (§12.4) isn't written yet, so the row has no fix line.
+ * "Node.js" (an SSH Host's, D88): the server writes its own `bwn` to the host before each start, and that bundle runs on
+ * the `node` on the SSH user's PATH, 24 or later. An older one fails naming the version found; none fails too.
  */
-export async function bwnCheck(
+export async function nodeCheck(
   connection: Pick<RunnerConnection, "run">,
-  version: string,
+  machine: string,
 ): Promise<RunnerCheck> {
-  const id = "bwn";
-  const r = await connection.run(["bwn", "--version"], { timeoutMs: 5_000 }).catch(() => undefined);
-  if (r?.code === 0 && !r.timedOut && r.stdout.trim() === version)
-    return { id, name: BWN, status: "ok", title: BWN };
+  const id = "node";
+  const r = await connection
+    .run(["node", "--version"], { timeoutMs: 5_000 })
+    .catch(() => undefined);
+  const m = r?.code === 0 && !r.timedOut ? /^v?(\d+)\.(\d+)\.(\d+)/.exec(r.stdout.trim()) : null;
+  if (m && Number(m[1]) >= NODE_MIN) return { id, name: NODE, status: "ok", title: NODE };
   return {
     id,
-    name: BWN,
+    name: NODE,
     status: "failed",
-    title: `bwn isn't at this server's version (${version}).`,
+    // TODO-COPY: CPO ruling pending
+    title: m
+      ? `${inSentence(machine)} has Node.js ${m.slice(1, 4).join(".")}; bwn needs ${NODE_MIN} or later.`
+      : `${inSentence(machine)} has no Node.js; bwn needs Node.js ${NODE_MIN} or later.`,
+    link: SUPPORTED_SYSTEMS,
   };
 }
 
@@ -320,14 +332,15 @@ export async function glibcCheck(
       name: GLIBC,
       status: "failed",
       title: `${inSentence(machine)} has glibc ${found.join(".")}; it needs ${min}.${minor} or later.`,
+      link: SUPPORTED_SYSTEMS,
     };
   }
-  // TODO-COPY: no glibc version could be read.
   return {
     id,
     name: GLIBC,
     status: "failed",
     title: `${inSentence(machine)} has no glibc; it needs ${min}.${minor} or later.`,
+    link: SUPPORTED_SYSTEMS,
   };
 }
 

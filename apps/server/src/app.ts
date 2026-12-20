@@ -653,7 +653,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
             harnesses: harnessIdSchema.options.map((id) => ({ id, bin: id })),
             user: runner.user,
           },
-          bwnVersion: BROWNIE_VERSION,
+          // This server's own bwn, written to the host before each start (D88).
+          cliBundle: config.cliBundle,
+          serverSid6,
           hosts,
           log: app.log,
           serverId: () => settings.serverId(),
