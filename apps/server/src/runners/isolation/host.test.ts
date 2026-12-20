@@ -607,3 +607,73 @@ test("close waits for a mount still starting, then ends it", async () => {
   await starting;
   expect(pidAlive(mm.pid())).toBe(false);
 });
+
+test("this machine's Host runner reports FUSE mounts, mindmount and harness rows", async () => {
+  // This machine's files and binaries, as its Connection reads and runs them.
+  const files = new Map([["/etc/fuse.conf", "# mount_max = 1000\n#user_allow_other\n"]]);
+  const bins = new Map([
+    ["/usr/bin/fusermount3", ""],
+    ["/opt/mm/mindmount", "mindmount 0.0.1-rc.1\n"],
+    ["/opt/claude", "2.1.0 (Claude Code)\n"],
+  ]);
+  const connection = new FakeConnection({
+    onReadFile: (p) => files.get(p),
+    onRun: (cmd) => {
+      const [bin = "", ...args] = cmd;
+      if (bin === "/usr/bin/test")
+        return { code: bins.has(args.at(-1) ?? "") ? 0 : 1, stdout: "", stderr: "" };
+      const out = bins.get(bin);
+      return out === undefined
+        ? { code: 127, stdout: "", stderr: `${bin}: not found` }
+        : { code: 0, stdout: out, stderr: "" };
+    },
+  });
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+    installs: {
+      user: "or",
+      harnesses: [
+        { id: "claude", bin: "/opt/claude" },
+        { id: "codex", bin: "/opt/codex" },
+      ],
+    },
+  });
+
+  // No user_allow_other (a commented line isn't one); Codex missing while Claude Code is there warns.
+  expect(await host.check()).toEqual([
+    {
+      id: "fusermount",
+      status: "failed",
+      title: FUSE_ALLOW_OTHER,
+      command: "echo user_allow_other | sudo tee -a /etc/fuse.conf",
+    },
+    { id: "mindmount", status: "ok", title: "mindmount" },
+    { id: "harness_claude", status: "ok", title: "Claude Code" },
+    {
+      id: "harness_codex",
+      status: "warning",
+      title: "Codex isn't installed for or.",
+      fix: "Agents here can't use Codex.",
+    },
+  ]);
+
+  // fuse.conf set; another mindmount than the pinned one; neither harness: both harness rows fail.
+  files.set("/etc/fuse.conf", "user_allow_other\n");
+  bins.set("/opt/mm/mindmount", "mindmount 0.0.2\n");
+  bins.delete("/opt/claude");
+  const rows = await host.check();
+  expect(rows.map(({ id, status, title }) => ({ id, status, title }))).toEqual([
+    { id: "fusermount", status: "ok", title: "FUSE mounts" },
+    { id: "mindmount", status: "failed", title: "mindmount 0.0.1-rc.1 isn't installed." },
+    { id: "harness_claude", status: "failed", title: "Claude Code isn't installed for or." },
+    { id: "harness_codex", status: "failed", title: "Codex isn't installed for or." },
+  ]);
+  expect(rows[2]?.fix).toBe("Agents here can't use Claude Code.");
+
+  // No fusermount3 fails the row even with fuse.conf set.
+  bins.delete("/usr/bin/fusermount3");
+  expect((await host.check())[0]).toMatchObject({ id: "fusermount", status: "failed" });
+});

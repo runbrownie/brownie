@@ -6,6 +6,7 @@ import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import {
   type HarnessId,
+  harnessIdSchema,
   type SysboxSupport,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
@@ -540,6 +541,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     serverId: () => settings.serverId(),
+    // The install rows of its check: each harness's host binary, run as the server's own OS user.
+    installs: {
+      harnesses: harnessIdSchema.options.map((id) => ({ id, bin: config.harnessBins[id].host })),
+      user: os.userInfo().username,
+    },
     // Runners spec §11: this machine's Host keeps today's browser container, on this machine's Docker.
     browser: hostRunnerBrowser({
       connection: thisMachine,

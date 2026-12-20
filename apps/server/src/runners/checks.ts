@@ -1,4 +1,6 @@
+import { HARNESSES, type HarnessId } from "@brownie/shared";
 import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
+import { FUSE_ALLOW_OTHER, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { sysboxSupport } from "../runtime/docker/sysbox.ts";
 import type { LanProbe } from "./isolation/docker/server-probe.ts";
@@ -159,4 +161,78 @@ export async function sharedRootCheck(
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",
   };
+}
+
+// The Host install rows (runners spec §13.3, design C4's Host table). This machine's copy: S3 names an SSH host instead.
+
+/** The copyable fix for a fuse.conf without `user_allow_other` (design C6). */
+export const FUSE_CONF_COMMAND = "echo user_allow_other | sudo tee -a /etc/fuse.conf";
+
+/**
+ * "FUSE mounts": `fusermount3` is there and /etc/fuse.conf allows `user_allow_other` (mindmount rc.1 always mounts
+ * with `allow_other`), or the drive can't be mounted.
+ */
+export async function fuseMountsCheck(
+  connection: Pick<RunnerConnection, "run" | "readFile">,
+  fusermount: string,
+): Promise<RunnerCheck> {
+  const id = "fusermount";
+  const present = await connection
+    .run(["/usr/bin/test", "-x", fusermount], { timeoutMs: 5_000 })
+    .then((r) => r.code === 0)
+    .catch(() => false);
+  // TODO-COPY: the row's sentence and fix when fusermount3 itself is missing (design C4 has only the fuse.conf line).
+  if (!present) return { id, status: "failed", title: "TODO-COPY: fusermount3 isn't installed." };
+  const conf = await connection.readFile("/etc/fuse.conf").catch(() => "");
+  if (/^\s*user_allow_other\s*$/m.test(conf)) return { id, status: "ok", title: "FUSE mounts" };
+  return { id, status: "failed", title: FUSE_ALLOW_OTHER, command: FUSE_CONF_COMMAND };
+}
+
+/** "mindmount": the binary the drive mount starts answers `--version` with the pinned release. */
+export async function mindmountCheck(
+  connection: Pick<RunnerConnection, "run">,
+  bin: string,
+): Promise<RunnerCheck> {
+  const id = "mindmount";
+  const r = await connection.run([bin, "--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  if (r?.code === 0 && r.stdout.split(/\s+/).includes(MINDMOUNT_VERSION))
+    return { id, status: "ok", title: "mindmount" };
+  return {
+    id,
+    status: "failed",
+    title: `mindmount ${MINDMOUNT_VERSION} isn't installed.`,
+    // TODO-COPY: the mindmount install line (design C4: "with the install line").
+    fix: "TODO-COPY: how to install mindmount.",
+  };
+}
+
+/**
+ * One row per harness: its binary answers `--version` as the user agents run as. A missing one warns while another
+ * harness is there, and fails when none is (no agent could start here).
+ */
+export async function harnessChecks(
+  connection: Pick<RunnerConnection, "run">,
+  harnesses: readonly { id: HarnessId; bin: string }[],
+  user: string,
+): Promise<RunnerCheck[]> {
+  const found = await Promise.all(
+    harnesses.map(async (h) => {
+      const r = await connection
+        .run([h.bin, "--version"], { timeoutMs: 5_000 })
+        .catch(() => undefined);
+      return r?.code === 0 && !r.timedOut;
+    }),
+  );
+  const any = found.some(Boolean);
+  return harnesses.map((h, i): RunnerCheck => {
+    const id = `harness_${h.id}`;
+    const name = HARNESSES[h.id].label;
+    if (found[i]) return { id, status: "ok", title: name };
+    return {
+      id,
+      status: any ? "warning" : "failed",
+      title: `${name} isn't installed for ${user}.`,
+      fix: `Agents here can't use ${name}.`,
+    };
+  });
 }
