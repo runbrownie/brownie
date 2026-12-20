@@ -1146,7 +1146,9 @@ test("a spawned agent whose own secret is missing fails closed with the copy", a
 const BROWSER_YAML = `${LEAD_YAML}browser:\n  enabled: true\n`;
 const browserPrepare = (
   run: (bin: string, args: string[]) => Promise<{ code: number; stdout: string }>,
-  browserSupported?: (runner: string) => Promise<{ ok: boolean }>,
+  browserSupported?: (
+    runner: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: "rootless" | "root" | "no_browser" }>,
 ) => {
   const prepare = createPrepareStart({
     db: t.db,
@@ -1247,9 +1249,13 @@ test("with browser on, the agent's CLAUDE.md carries the browser lines", async (
   expect(md(agent)).toContain("423 Locked");
 });
 
-test.each(["rootless", "root"])(
+test.each([
+  ["rootless", "The built-in browser can't run on This machine (Host): its Docker is rootless."],
+  ["root", "The built-in browser can't run while Brownie runs as root."],
+  ["no_browser", "The built-in browser needs a Docker runner. Move this agent to one to use it."],
+] as const)(
   "an unsupported setup (%s) starts the agent with the one unsupported notice",
-  async (reason) => {
+  async (reason, text) => {
     await writeConfig(agent, "agent.yaml", BROWSER_YAML);
     let checks = 0;
     const asked: string[] = [];
@@ -1265,10 +1271,7 @@ test.each(["rootless", "root"])(
     )(agent);
     // The agent's own runner is asked (runners spec §11).
     expect(asked).toEqual(["this-machine-host"]);
-    expect(spec.browserNotice).toEqual({
-      type: "browser_unsupported",
-      text: "The built-in browser needs Docker on this computer, not rootless or remote, and Brownie not running as root.",
-    });
+    expect(spec.browserNotice).toEqual({ type: "browser_unsupported", text });
     expect(checks).toBe(0);
   },
 );
@@ -1285,7 +1288,7 @@ test("a supported setup with browser off never probes support", async () => {
   let probes = 0;
   await browserPrepare(found("0.45.0"), async () => {
     probes += 1;
-    return { ok: false };
+    return { ok: false, reason: "rootless" };
   })(agent);
   expect(probes).toBe(0);
 });

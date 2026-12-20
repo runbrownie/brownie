@@ -166,13 +166,20 @@ test("a blocker from the GET view shows its human line as a status, not an alert
   expect(posts("/approve")).toHaveLength(0);
 });
 
-test("the browser blocker is worded by the reason the GET view carries", async () => {
-  setup(access(), { got: access({ blocker: "browser_unsupported", unsupported: "root" }) });
-  expect(
-    await screen.findByText("This server can't run browsers because it runs as root."),
-  ).toBeInTheDocument();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
+test.each([
+  ["rootless", "The built-in browser can't run on gpu-box: its Docker is rootless."],
+  ["root", "The built-in browser can't run while Brownie runs as root."],
+  ["no_browser", "The built-in browser needs a Docker runner."],
+] as const)(
+  "the browser blocker is worded by the reason the GET view carries (%s)",
+  async (unsupported, line) => {
+    setup(access(), {
+      got: access({ blocker: "browser_unsupported", unsupported, unsupportedRunner: "gpu-box" }),
+    });
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
 
 test("the open Docker inside card names it in its heading and lists its three gives", async () => {
   setup(access({ capability: "docker" }));

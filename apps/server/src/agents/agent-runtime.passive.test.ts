@@ -236,7 +236,7 @@ test("recordReportNotice on a running idle manager queues the notice without sen
 
 test.each([
   ["browser_tool_missing", notices.browserToolMissing({}, "0.45.0")],
-  ["browser_unsupported", notices.browserUnsupported()],
+  ["browser_unsupported", notices.browserUnsupported({ runner: "gpu-box", cause: "rootless" })],
 ] as const)(
   "launching queues %s as a passive notice that wakes nothing by itself",
   async (type, text) => {

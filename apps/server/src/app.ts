@@ -7,9 +7,11 @@ import { type Db, schema } from "@brownie/db";
 import {
   type HarnessId,
   harnessIdSchema,
+  runnerLabel,
   type SysboxSupport,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
+  type UnsupportedReason,
 } from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
@@ -742,11 +744,21 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
   });
   // Runners spec §11: whether the browser can run is its runner's to say (its Isolation's), asked of the agent's runner
-  // by name. A runner this server doesn't know, or one without the browser, has nothing to warn about here: the
-  // browser's own start reads it as unsupported.
-  const browserSupportOn = async (name: string | undefined): Promise<BrowserSupport> => {
+  // by name. A runner this server doesn't know has nothing to warn about here: the browser's own start reads it as
+  // unsupported. A runner whose isolation has no browser (SSH Host) is `no_browser`; `runner` is its label (CPO cl.55).
+  const browserSupportOn = async (
+    name: string | undefined,
+  ): Promise<
+    { ok: true } | { ok: false; reason: UnsupportedReason; runner: string | undefined }
+  > => {
     const isolation = name === undefined ? undefined : runners.get(name)?.isolation;
-    return isolation?.browserSupport ? isolation.browserSupport() : { ok: true };
+    const runner = name === undefined ? undefined : runnerLabel(name);
+    if (isolation && !isolation.capabilities.browser)
+      return { ok: false, reason: "no_browser", runner };
+    const s = isolation?.browserSupport
+      ? await isolation.browserSupport()
+      : ({ ok: true } as const);
+    return s.ok ? s : { ok: false, reason: s.reason, runner };
   };
   const prepareStart = createPrepareStart({
     db: deps.db,

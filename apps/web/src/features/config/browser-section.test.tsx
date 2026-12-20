@@ -79,12 +79,12 @@ test("on a setup that can't run it, the note is the config issue in warning tone
     severity: "warning",
     file: "agent.yaml",
     path: "browser.enabled",
-    message: "This server can't run browsers: Docker is rootless",
+    message: "The built-in browser can't run on gpu-box: its Docker is rootless.",
   };
   show({ yaml: on, issues: [issue] });
   await section();
   expect(checkbox()).toHaveAccessibleDescription(
-    "This server can't run browsers: Docker is rootless",
+    "The built-in browser can't run on gpu-box: its Docker is rootless.",
   );
   const note = document.getElementById("field-browserEnabled-error");
   expect(note).toHaveAttribute("data-tone", "warning");

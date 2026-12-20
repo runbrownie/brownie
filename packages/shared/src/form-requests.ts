@@ -178,6 +178,8 @@ export const formRequestViewSchema = z.object({
   blocker: z.enum(ACCESS_BLOCKERS).nullable(),
   /** The reason a browser can't run, with a `browser_unsupported` blocker. */
   unsupported: z.enum(UNSUPPORTED_REASONS).optional(),
+  /** The agent's runner as people read it, for the line that names it (CPO clarification 55). */
+  unsupportedRunner: z.string().optional(),
   /** Who turned the setting on for an `already_on` access request: a principal, or null for Brownie (a file edit). */
   resolvedBy: z.object({ ref: z.string(), handle: z.string(), name: z.string() }).nullable(),
 });

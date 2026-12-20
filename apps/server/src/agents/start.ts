@@ -1,6 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import type { AgentRuntimeSpec } from "@brownie/harness";
-import { namesServerId, type SysboxSupport } from "@brownie/shared";
+import { namesServerId, type SysboxSupport, type UnsupportedReason } from "@brownie/shared";
 import { type MentionPrincipal, mentionOf, renderMentions } from "@brownie/shared/mentions";
 import { eq } from "drizzle-orm";
 import {
@@ -224,7 +224,9 @@ export function createPrepareStart(d: {
    * Whether the agent's runner, by name, can run the built-in browser (browser spec §4.5, runners spec §11); absent:
    * supported. A throw counts as supported.
    */
-  browserSupported?: (runner: string) => Promise<{ ok: boolean }>;
+  browserSupported?: (
+    runner: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: UnsupportedReason }>;
   /** The agent's Docker inside setting as its agent.yaml has it (T-11 §6.7); absent: off. */
   dockerSetting?: (ref: string) => Promise<boolean>;
   /** The host's Sysbox reading (T-11 §4); a start asks with `fresh: true`. Absent: unknown. */
@@ -274,7 +276,10 @@ export function createPrepareStart(d: {
         try {
           const support = await d.browserSupported?.(runner.name);
           if (support && !support.ok)
-            return { type: "browser_unsupported", text: notices.browserUnsupported() };
+            return {
+              type: "browser_unsupported",
+              text: notices.browserUnsupported({ runner: runner.name, cause: support.reason }),
+            };
           // A sandboxed workload's image carries agent-browser; elsewhere the agent runs the machine's own.
           if (capabilities.sandboxed) return undefined;
           const pin = d.agentBrowserPin ?? AGENT_BROWSER_VERSION;

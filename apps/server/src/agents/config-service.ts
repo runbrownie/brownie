@@ -24,11 +24,11 @@ import {
   type ProfileIssue,
   planMcpSecrets,
   type SysboxSupport,
+  type UnsupportedReason,
 } from "@brownie/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { type Document, isMap, parseDocument } from "yaml";
 import { proxyPasswordProblem } from "../browser/proxy-conf.ts";
-import type { Unsupported as BrowserUnsupported } from "../browser/support.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { ApiError } from "../errors.ts";
 import { effortLookupFor } from "../harnesses/efforts.ts";
@@ -166,7 +166,9 @@ export class ConfigService {
        */
       browserSupport?: (
         runner: string | undefined,
-      ) => Promise<{ ok: true } | { ok: false; reason: BrowserUnsupported }>;
+      ) => Promise<
+        { ok: true } | { ok: false; reason: UnsupportedReason; runner?: string | undefined }
+      >;
       /** Whether this host's Docker lists Sysbox (spec §4): a warning on `docker.enabled` when absent, and `host` in the config. */
       sysbox: () => Promise<SysboxSupport>;
       /** The server's default image (`config.defaultImage`), the `host` fact Configure shows as the image placeholder. */
@@ -197,7 +199,7 @@ export class ConfigService {
       severity: "warning",
       file: "agent.yaml",
       path: "browser.enabled",
-      message: browserUnsupportedMessage(s.reason),
+      message: browserUnsupportedMessage(s.reason, s.runner),
     };
   }
 
