@@ -14,7 +14,7 @@ const SERVER_ADDRESS_FIX = "Check the server address below.";
 export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
 export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
 /** How to install mindmount: the Self-hosting overview, until the docs have a mindmount section of their own. */
-export const MINDMOUNT_DOCS_URL = "https://usebrownie.co/self-hosting/overview/";
+export const MINDMOUNT_DOCS_URL = "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
 export const LAN_FIX =
