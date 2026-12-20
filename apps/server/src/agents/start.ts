@@ -246,13 +246,14 @@ export function createPrepareStart(d: {
         agent.kind === "ephemeral" ? await activeSpawnerOf(d.db, agent) : undefined;
       const resolved = await d.resolver.effective(agent, spawnerRow);
       // Runners spec §6.4: the agent's runner must exist and be ready, checked before anything is touched (no prepare,
-      // no mounts, no process). Unreachable is "Runner unreachable"; this machine's unavailable runner gives its reason
+      // no mounts, no process). Unreachable is "<runner> is unreachable"; this machine's unavailable runner gives its reason
       // (the Host gate off, no Docker Engine). There is no failover.
       const runner = d.runners.get(resolved.config.runner);
       if (!runner) throw new AgentStartError(UNKNOWN_RUNNER(resolved.config.runner), "runner");
       let status = d.runners.status(runner.name);
       if (status.state !== "ready") status = await d.runners.recheck(runner.name);
-      if (status.state === "unreachable") throw new AgentStartError(RUNNER_UNREACHABLE, "runner");
+      if (status.state === "unreachable")
+        throw new AgentStartError(RUNNER_UNREACHABLE(runner.name), "runner");
       if (status.state === "unavailable") throw new AgentStartError(status.reason, "runner");
       const effective = resolved;
       const config = effective.config;

@@ -1,5 +1,5 @@
 import type { schema } from "@brownie/db";
-import { THIS_MACHINE_DOCKER } from "@brownie/shared";
+import { runnerLabel, THIS_MACHINE_DOCKER } from "@brownie/shared";
 import type { RunnerChecks } from "./runners-service.ts";
 import type { ConnectionState, Runner } from "./types.ts";
 
@@ -10,8 +10,11 @@ export type RunnerRow = typeof schema.runners.$inferSelect;
 export const UNKNOWN_RUNNER = (n: string) => `Runner \`${n}\` doesn't exist on this server.`;
 /** This machine (Docker)'s reason when the Docker Engine doesn't answer (runners spec §6.2). */
 export const NO_DOCKER_ENGINE = "This machine has no Docker Engine.";
-/** Waking an agent whose runner isn't ready fails with this (runners spec §6.4); there is no failover. */
-export const RUNNER_UNREACHABLE = "Runner unreachable";
+/**
+ * Waking an agent whose runner isn't reachable fails with this (runners spec §6.4, cl.48); there is no failover. It
+ * names the runner by its label, written into the error when it happens, so every row it holds reads the same.
+ */
+export const RUNNER_UNREACHABLE = (name: string) => `${runnerLabel(name)} is unreachable`;
 
 /**
  * A live runner as the registry holds it. `unavailable` is this machine's missing precondition (no Docker Engine, the

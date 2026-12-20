@@ -5,7 +5,7 @@ import { makeTestApp } from "../test/helpers.ts";
 
 /**
  * Runners spec §6.4 through the real start path (REST message → runtime → prepareStart → error event, lastError): an
- * agent whose runner isn't ready never starts, and is left errored with "Runner unreachable". There is no failover.
+ * agent whose runner isn't ready never starts, and is left errored with "<runner> is unreachable", its label written with the error. There is no failover.
  */
 const fake = createFakeClaude({ scenario: "reply" });
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -32,7 +32,7 @@ const get = async (url: string) => {
 const sessionStarts = () =>
   fake.log().filter((e) => e.kind === "start" && !e.argv.includes("--version"));
 
-test("waking an agent whose runner isn't ready fails with Runner unreachable", async () => {
+test("waking an agent whose runner isn't ready fails naming the unreachable runner", async () => {
   const agent = await t.seedAgent({ handle: "on-host" });
   // This machine's Connection drops, as an SSH runner's would (the Connection is the boundary).
   const connection = t.app.runners.get("this-machine-host")?.connection as {
@@ -50,13 +50,13 @@ test("waking an agent whose runner isn't ready fails with Runner unreachable", a
     expect(res.statusCode).toBe(202);
     const agentUrl = `/api/agents/${agent.ref}`;
     await until(async () => (await get(agentUrl)).agent.status === "errored");
-    expect((await get(agentUrl)).agent.lastError).toBe("Runner unreachable");
+    expect((await get(agentUrl)).agent.lastError).toBe("This machine (Host) is unreachable");
     const errors = (
       (await get(`${agentUrl}/events`)).events as { event: { type: string; message?: string } }[]
     )
       .map((e) => e.event)
       .filter((e) => e.type === "error");
-    expect(errors.map((e) => e.message)).toEqual(["Runner unreachable"]);
+    expect(errors.map((e) => e.message)).toEqual(["This machine (Host) is unreachable"]);
     expect(sessionStarts()).toEqual([]);
   } finally {
     connection.state = was;

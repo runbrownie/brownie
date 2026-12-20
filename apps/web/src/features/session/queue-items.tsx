@@ -61,6 +61,9 @@ export const QueueItems = memo(function QueueItems({
   onUndo?: (id: string, entry: CancelledEntry) => void;
 }) {
   const reason = heldReason(agent);
+  // An errored agent's error holds every row, so every row names it (cl.48: "Not delivered yet: gpu-box is
+  // unreachable" on each); a passing status says it once, on the first (U3 §7.6).
+  const everyRow = agent.status === "errored";
   const holder = holderOf(agent.takeover, selfMention);
   const view = queueView(items, cancelled);
   // Once unfolded, a long queue stays unfolded; `revealFrom` is the first block the disclosure
@@ -109,14 +112,17 @@ export const QueueItems = memo(function QueueItems({
                 urgent={q.urgent}
                 brief
                 agentRef={agent.ref}
-                // The reason once, on the first held block; the rest only say they wait (U3 §7.6).
+                // The reason on the first held block, or on each when the agent's error holds them all.
                 {...(young
                   ? {}
                   : {
                       queued:
                         q.waitReason === "paused" && holder && index === 0
                           ? { text: waitsForHandback(holder) }
-                          : { reason: index === 0 ? messageReason(q, reason) : undefined },
+                          : {
+                              reason:
+                                index === 0 || everyRow ? messageReason(q, reason) : undefined,
+                            },
                     })}
                 {...(q.scheduleKey
                   ? {
