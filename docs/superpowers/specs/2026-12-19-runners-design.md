@@ -74,7 +74,7 @@ A VM-backed Docker host is detected by the server's own platform (`process.platf
 | Four concrete drivers | Simple to read, but every workload rule has four owners. | Rejected (P). |
 | A Brownie runner daemon on each machine | Robust remote ops, but software we install, version and upgrade on machines we don't own; the brief's flow is a key in `authorized_keys`. | Rejected (P, Or). |
 
-For SSH, the server speaks SSH **in process with `ssh2`** (**P**, 4). The key is decrypted into memory only and never written to a file. The host key is pinned in the verifier callback. One multiplexed connection per runner carries the Docker API, exec channels, the reverse tunnel and the browser stream. The system `ssh` binary with ControlMaster was rejected: it needs key files on disk and fragile control sockets. The brief's `ssh … docker exec` describes the mechanism, not the tool (**P**).
+For SSH, the server speaks SSH **in process with `ssh2`** (**P**, 4). The key is decrypted into memory only and never written to a file. The host key is pinned in the verifier callback. One multiplexed connection per runner carries the Docker API, exec channels, the reverse tunnel and the browser stream. On SSH Host, long-lived exec sessions (a mount, a harness process) past that connection's share of `MaxSessions` go on extra connections to the same host, with the same key and pinned host key, closed when idle (decision D86). The system `ssh` binary with ControlMaster was rejected: it needs key files on disk and fragile control sockets. The brief's `ssh … docker exec` describes the mechanism, not the tool (**P**).
 
 ## 5. The runner interface
 
@@ -597,7 +597,7 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
 - **Each runner's own Docker:** the browser container and its volumes live on the agent's runner's daemon, not the server's. The profile volume goes with the home: on terminate and on move (`isolation.remove`). A This machine (Host) agent's profile is deleted on a move too, so no volume is ever shared between the server's uid and the agent's 1000. Browser containers and profile volumes carry `io.brownie.server` and `io.brownie.runner`, and every remove and reconcile filters on both.
 - **A Docker-inside agent and its browser** (TL): the agent is root in its own network namespace on the shared bridge, so it could take its browser's forwarder token off the wire and get past the server's gates on its own browser. It gains nothing on other agents or the host. This is accepted for Stack 1 and documented in the browser docs. Stack 2 moves the forwarder to TLS with a per-start certificate the server pins.
 - **This machine, Host:** keeps today's browser container (**Or**). It mounts the agent's drive folder read-only at the same path, with downloads to `<drive folder>/downloads`. agent-browser must be on the host, checked with a notice as today.
-- **SSH Host:** has no browser (**Or**).
+- **SSH Host:** has no browser (**Or**). A This machine (Host) agent moved to an SSH Host runner loses its profile with the move, as any This machine (Host) move does, and its browser notice is the Host one (CPO clarification 55).
 
 ## 12. Processes and probes
 
