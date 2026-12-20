@@ -41,6 +41,6 @@ The tool refuses at once, and stores nothing, when:
 - the agent was spawned by another agent. Ask the spawner to request the Browser, then spawn again;
 - the Browser is already on in the agent's saved configuration. It may apply at the agent's next restart;
 - the agent already has an open request for the Browser;
-- this setup can't run browsers, for example because its Docker runs rootless or on a remote host. A person has to change the setup;
+- the agent's runner can't run the browser: its Docker is rootless, Brownie runs as root, or it is a Host runner. A person has to change the setup;
 - no person is up the agent's reporting line;
 - the agent was terminated or archived while it was asking.
