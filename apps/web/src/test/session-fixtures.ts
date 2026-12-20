@@ -5,6 +5,7 @@ import type {
   Envelope,
   EventsPage,
   HarnessCapabilities,
+  RunnerDetail,
   RunnerList,
   RunnerListItem,
   RunnerView,
@@ -57,6 +58,31 @@ export const runnersBody = (
 ): RunnerList => ({
   runners: [runnerRow({ ...dockerRunner, ...o.docker }), runnerRow({ ...hostRunner, ...o.host })],
   defaultRunner: o.defaultRunner ?? dockerRunner.name,
+});
+
+/** `GET /api/runners/:name` for an SSH runner on Docker, ready, nothing naming it and no check run yet. */
+export const runnerDetail = (o: Partial<RunnerDetail> = {}): RunnerDetail => ({
+  ...dockerRunner,
+  name: "gpu-box",
+  label: "gpu-box",
+  warnings: 0,
+  lastCheckedAt: null,
+  checks: [],
+  checking: false,
+  connection: {
+    kind: "ssh",
+    isolation: "docker",
+    host: "gpu-box.lan",
+    port: 22,
+    user: "ubuntu",
+    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample brownie@gpu-box",
+    hostKey: "SHA256:k3yN0wPinnedHostKeyFingerprintExample",
+    serverAddress: { mode: "tunnel" },
+  },
+  agents: { total: 0, offset: 0, items: [] },
+  profiles: [],
+  kits: [],
+  ...o,
 });
 
 let seq = 0;
