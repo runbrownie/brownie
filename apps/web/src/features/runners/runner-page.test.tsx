@@ -34,6 +34,8 @@ test("this-machine runners have no Delete and no Connection section", async () =
   expect(screen.getByText("User · ubuntu")).toBeInTheDocument();
   expect(screen.getByText("Isolation · Docker")).toBeInTheDocument();
   expect(screen.getByText("Fixed at creation.")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Brownie's public key" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Host key" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Server address" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
 });
@@ -68,6 +70,8 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
     />,
   );
   expect(screen.getByText("The host key changed.")).toBeInTheDocument();
+  expect(screen.getByText("Old")).toBeInTheDocument();
+  expect(screen.getByText("New")).toBeInTheDocument();
   expect(screen.getByText("SHA256:oldOldOld")).toBeInTheDocument();
   expect(screen.getByText("SHA256:newNewNew")).toBeInTheDocument();
   expect(
@@ -86,4 +90,18 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
   );
   await user.click(trust);
   expect(onTrust).toHaveBeenCalledOnce();
+});
+
+test("a runner page that fails to load says so and retries", async () => {
+  const user = userEvent.setup();
+  let fail = true;
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      fail ? json({ error: { code: "internal", message: "boom" } }, 500) : json(runnerDetail()),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  expect(await screen.findByText("Couldn't load this runner.")).toBeInTheDocument();
+  fail = false;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "Connection" })).toBeInTheDocument();
 });

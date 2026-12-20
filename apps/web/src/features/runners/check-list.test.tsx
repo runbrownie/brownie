@@ -146,3 +146,15 @@ test("on macOS the rows that aren't run are absent and the LAN row is the Mac wa
   expect(screen.queryByText(/fuse|shared mount|storage/i)).not.toBeInTheDocument();
   expect(screen.getByText("2 warnings · Checked 14:32")).toBeInTheDocument();
 });
+
+test.each([
+  [AT, "All checks passed at 14:32."],
+  ["2026-12-02T11:51:00.000Z", "All checks passed at 2 Dec, 11:51."],
+])("a clean run says so, with the app's time format: %s", (at, line) => {
+  render(
+    <CheckList checks={[ok("connection", "Connection")]} checking={false} lastCheckedAt={at}>
+      <CheckList.Summary />
+    </CheckList>,
+  );
+  expect(screen.getByText(line)).toBeInTheDocument();
+});

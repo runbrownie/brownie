@@ -19,7 +19,7 @@ test("Delete is held and described while anything uses the runner", async () => 
   const del = await screen.findByRole("button", { name: "Delete" });
   expect(del).toHaveAttribute("aria-disabled", "true");
   expect(del).toHaveAccessibleDescription(
-    /^3 agents and 1 profile use gpu-box\. Move them first\./,
+    /^3 agents and 1 profile use gpu-box\. Change their runner first\./,
   );
   const reason = document.getElementById(del.getAttribute("aria-describedby") ?? "") as HTMLElement;
   expect(within(reason).getByRole("link", { name: "coder" })).toHaveAttribute(
@@ -87,7 +87,7 @@ test("a delete refused because something now uses the runner holds Delete with t
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   const del = screen.getByRole("button", { name: "Delete" });
   await waitFor(() => expect(del).toHaveAttribute("aria-disabled", "true"));
-  expect(del).toHaveAccessibleDescription(/^1 kit uses gpu-box\. Move them first\./);
+  expect(del).toHaveAccessibleDescription(/^1 kit uses gpu-box\. Change its runner first\./);
   // The page says it in its own words, never the server's.
   expect(
     screen.queryByText("This runner is still used by agents, profiles or kits."),

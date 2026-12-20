@@ -4,8 +4,19 @@ export const RUNNER_COPY = {
   /** After an item's label when the runner can't be used (its reason is the item's second line). */
   unavailable: "Unavailable",
   unreachable: "Unreachable",
-  /** No runner can be chosen. Settings → Runners comes with PR8, so this is text, not a link yet. */
+  /** No runner can be chosen (the refusal of a Create with none). */
   none: "Add a runner first",
+  /** The field's slot with no runner (design D6), and the sheet's primary beside it. */
+  noneAvailable: "No runner is available.",
+  addRunner: "Add a runner",
+  /** A profile's or kit's unset option (design D5): "Team default (This machine (Docker))". */
+  teamDefault: (label: string) => `Team default (${label})`,
+  /** Under a profile's or kit's runner (design D5). */
+  specNote: "Spawned agents always run on their spawner's runner.",
+  /** An unreachable runner can still be chosen (design D2). */
+  unreachableNote: (label: string, handle: string | undefined) =>
+    // TODO-COPY: D2 words this for a named agent ("@dev"); a profile or kit has none, so it says "The agent".
+    `${label} is unreachable. ${handle ? `@${handle}` : "The agent"} won't start until it's back.`,
   /** A spawned agent's runner is its spawner's (runners spec §6.3). */
   spawned: "Runs on its spawner's runner.",
   /** Settings → Runners (design B2). */
@@ -70,33 +81,33 @@ export const RUNNER_PAGE_COPY = {
   agents: "Agents",
   delete: "Delete",
   checkAgain: "Check again",
-  // TODO-COPY: the design has no line for a runner page that fails to load (the list's is "Couldn't load runners.").
   loadFailed: "Couldn't load this runner.",
   lastChecked: (at: string) => `Last checked ${at}`,
   /** A check row's word, always beside its glyph (design C3, J). */
   check: { ok: "Passed", warning: "Warning", failed: "Failed", checking: "Checking…" },
-  /** "2 failed · 1 warning · Checked 14:32" (design C3): only the counts a run has. */
+  /** "2 failed · 1 warning · Checked 14:32" (design C3): only the counts a run has; a clean run says so (CPO clarification 41). */
   summary: (failed: number, warnings: number, at: string) =>
-    [
-      failed > 0 ? `${failed} failed` : "",
-      warnings > 0 ? plural(warnings, "warning") : "",
-      `Checked ${at}`,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    failed === 0 && warnings === 0
+      ? `All checks passed at ${at}.`
+      : [
+          failed > 0 ? `${failed} failed` : "",
+          warnings > 0 ? plural(warnings, "warning") : "",
+          `Checked ${at}`,
+        ]
+          .filter(Boolean)
+          .join(" · "),
   host: "Host",
   port: "Port",
   user: "User",
   isolation: "Isolation",
   isolationNote: "Fixed at creation.",
-  // TODO-COPY: B4 names "the public key" and "the host key" as the Connection's last two items, not their labels.
-  publicKey: "Public key",
+  publicKey: "Brownie's public key",
   copyPublicKey: "Copy public key",
   hostKey: "Host key",
   /** The server address as Add SSH runner's segmented control names it (design C5). */
   tunnel: "Tunnel over SSH",
   showMore: (n: number) => `Show ${n} more`,
-  /** Delete's reason while anything names the runner (design B5): "3 agents and 1 profile use gpu-box. Move them first." */
+  /** Delete's reason while anything names the runner (design B5): "2 agents, 1 profile and 1 kit use gpu-box. Change their runner first." (CPO clarification 41). */
   deleteHeld: (label: string, n: { agents: number; profiles: number; kits: number }) => {
     const parts = [
       n.agents ? plural(n.agents, "agent") : "",
@@ -104,7 +115,7 @@ export const RUNNER_PAGE_COPY = {
       n.kits ? plural(n.kits, "kit") : "",
     ].filter(Boolean);
     const one = n.agents + n.profiles + n.kits === 1;
-    return `${andList(parts)} ${one ? "uses" : "use"} ${label}. Move them first.`;
+    return `${andList(parts)} ${one ? "uses" : "use"} ${label}. Change ${one ? "its" : "their"} runner first.`;
   },
   deleteTitle: (label: string) => `Delete ${label}?`,
   deleteBody: (label: string) =>
@@ -117,7 +128,6 @@ export const RUNNER_PAGE_COPY = {
     `If you didn't reinstall ${label} or change its SSH host keys, someone may be intercepting the connection.`,
   hostKeyCheckbox: (label: string) => `I checked the new fingerprint on ${label}.`,
   hostKeyTrust: "Trust the new host key",
-  // TODO-COPY: B6 shows "the old and new SHA256 fingerprints" without naming the two lines.
   hostKeyOld: "Old",
   hostKeyNew: "New",
 } as const;
