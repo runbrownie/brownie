@@ -30,7 +30,8 @@ export function SshHostNote({
   return (
     <>
       It runs as {user} on {runner} and can open that user's files. Its home there (
-      <code>~/.brownie/homes/{agentRef}</code>), where it clones and builds, isn't shown here.
+      <code className="[overflow-wrap:anywhere]">~/.brownie/homes/{agentRef}</code>), where it
+      clones and builds, isn't shown here.
     </>
   );
 }
