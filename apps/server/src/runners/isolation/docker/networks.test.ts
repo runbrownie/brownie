@@ -167,7 +167,7 @@ test("an exhausted pool fails the start with a plain message", async () => {
   expect(err).toBeInstanceOf(AgentStartError);
   expect((err as AgentStartError).message).toBe(AGENT_SUBNETS_FULL);
   expect(AGENT_SUBNETS_FULL).toBe(
-    "This runner has no free network left for another agent: every /28 of BROWNIE_AGENT_SUBNETS is taken.",
+    "This runner has no free network left for another agent. Stop an agent on it, or ask whoever runs the server to widen BROWNIE_AGENT_SUBNETS.",
   );
   // Nothing of the second workload's network or container was made.
   expect(containerOf("ref2")).toBeUndefined();

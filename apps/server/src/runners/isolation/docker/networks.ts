@@ -10,7 +10,7 @@ const BLOCK = 2 ** (32 - AGENT_SUBNET_PREFIX);
 
 /** A start that finds every /28 of the runner's `BROWNIE_AGENT_SUBNETS` taken fails with this. */
 export const AGENT_SUBNETS_FULL =
-  "This runner has no free network left for another agent: every /28 of BROWNIE_AGENT_SUBNETS is taken.";
+  "This runner has no free network left for another agent. Stop an agent on it, or ask whoever runs the server to widen BROWNIE_AGENT_SUBNETS.";
 
 const toInt = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
 const toIp = (n: number) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join(".");
