@@ -943,7 +943,8 @@ test("a changed host key shows the pinned and offered fingerprints, and repin ne
     offered: opensshFingerprint(hostKeyB),
   });
   expect(blocked.status).toBe("unreachable");
-  expect(blocked.reason).toBe(HOST_KEY_CHANGED("127.0.0.1"));
+  expect(blocked.reason).toBe(HOST_KEY_CHANGED("rekey-box"));
+  expect(blocked.reason).not.toContain("127.0.0.1");
 
   const offered = fingerprintOf(hostKeyB).sha256;
   const repin = (payload: Record<string, unknown>) =>

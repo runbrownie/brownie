@@ -17,16 +17,16 @@ type Client = ssh2.Client;
 type ClientChannel = ssh2.ClientChannel;
 
 // Copy (CPO clarification 49).
-export const HOST_KEY_CHANGED = (host: string) =>
-  `${host}'s host key has changed since you trusted it. If no one reinstalled or rekeyed ${host}, don't trust the new key.`;
-export const KEY_REFUSED = (host: string, user: string) =>
-  `${host} refused the key. Check it's in \`authorized_keys\` for ${user}.`;
+export const HOST_KEY_CHANGED = (name: string) =>
+  `${name}'s host key has changed since you trusted it. If no one reinstalled or rekeyed ${name}, don't trust the new key.`;
+export const KEY_REFUSED = (name: string, user: string) =>
+  `${name} refused the key. Check it's in \`authorized_keys\` for ${user}.`;
 export const CANT_REACH = (host: string, port: number) =>
   `Can't reach ${host}:${port}. Check the host, the port and any firewall in between.`;
-export const TIMED_OUT = (host: string) => `${host} didn't answer within 15 s.`;
+export const TIMED_OUT = (name: string) => `${name} didn't answer within 15 s.`;
 /** The host offers no host key type Brownie can check (Ed25519, ECDSA P-256, RSA). */
-export const HOST_KEY_TYPE_UNSUPPORTED = (host: string) =>
-  `${host} offers no host key type Brownie can use (Ed25519, ECDSA P-256 or RSA).`;
+export const HOST_KEY_TYPE_UNSUPPORTED = (name: string) =>
+  `${name} offers no host key type Brownie can use (Ed25519, ECDSA P-256 or RSA).`;
 // The runner's own states (CPO clarification 50); `name` is the runner's name, the label people read.
 export const CONNECTING = (name: string) => `Connecting to ${name}…`;
 export const HOST_KEY_NOT_TRUSTED = (name: string) =>
@@ -98,12 +98,13 @@ const noCommonHostKeyType = (err: SshError) =>
   err.level === "handshake" && /no matching host key/i.test(err.message);
 
 /** The reason a connect failed, as the runner shows it. A changed host key is decided by the caller. */
-function classify(err: SshError, host: string, port: number, user: string) {
-  if (err.level === "client-authentication") return KEY_REFUSED(host, user);
-  if (noCommonHostKeyType(err)) return HOST_KEY_TYPE_UNSUPPORTED(host);
+function classify(err: SshError, t: { name: string; host: string; port: number; user: string }) {
+  const { name, host, port, user } = t;
+  if (err.level === "client-authentication") return KEY_REFUSED(name, user);
+  if (noCommonHostKeyType(err)) return HOST_KEY_TYPE_UNSUPPORTED(name);
   // A handshake that didn't finish in time; a keepalive timeout is a drop and reads as one.
-  if (err.level === "client-timeout" && !/keepalive/i.test(err.message)) return TIMED_OUT(host);
-  if (err.code === "ETIMEDOUT") return TIMED_OUT(host);
+  if (err.level === "client-timeout" && !/keepalive/i.test(err.message)) return TIMED_OUT(name);
+  if (err.code === "ETIMEDOUT") return TIMED_OUT(name);
   // Refused, reset, no route, no such name, or the socket closed before the handshake.
   return CANT_REACH(host, port);
 }
@@ -355,7 +356,7 @@ export class SshConnection implements RunnerConnection {
         return resolve(this.current);
       }
       const pin = this.pin;
-      const { host, port, user } = this.d.runner;
+      const { name, host, port, user } = this.d.runner;
       const client = new Client();
       this.attempt = client;
       let mismatch: HostKey | undefined;
@@ -375,7 +376,7 @@ export class SshConnection implements RunnerConnection {
       });
       client.on("error", (err: SshError) => {
         if (err.level === "client-authentication") refused = true;
-        failure ??= mismatch ? HOST_KEY_CHANGED(host) : classify(err, host, port, user);
+        failure ??= mismatch ? HOST_KEY_CHANGED(name) : classify(err, { name, host, port, user });
       });
       // The host's end of the socket closed: so is the connection (ssh2 may keep a half-open socket until then).
       client.on("end", () => client.destroy());
@@ -691,6 +692,8 @@ export class SshConnection implements RunnerConnection {
  * default order), so a host with several keys shows the pinned type's.
  */
 export function fetchHostKey(o: {
+  /** The runner's name: the subject of the failure messages. */
+  name: string;
   host: string;
   port: number;
   timeoutMs?: number;
@@ -702,7 +705,10 @@ export function fetchHostKey(o: {
     let offered: HostKey | undefined;
     let failure: Error | undefined;
     client.on("error", (err: SshError) => {
-      if (!offered) failure ??= new Error(classify(err, o.host, o.port, ""));
+      if (!offered)
+        failure ??= new Error(
+          classify(err, { name: o.name, host: o.host, port: o.port, user: "" }),
+        );
     });
     client.on("close", () => {
       if (offered) resolve(offered);

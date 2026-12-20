@@ -30,7 +30,7 @@ describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
     execFileSync("docker", ["exec", "-i", container, "sh", "-c", `cat >> ${AUTHORIZED_KEYS}`], {
       input: `${key.public}\n`,
     });
-    const offered = await fetchHostKey({ host, port, timeoutMs: 15_000 });
+    const offered = await fetchHostKey({ name: "int-box", host, port, timeoutMs: 15_000 });
     conn = new SshConnection({
       runner: { id: randomUUID(), name: "stand-in", host, port, user: "ubuntu" },
       privateKey: () => key.private,
@@ -56,7 +56,7 @@ describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
   });
 
   test("the fingerprint is the one ssh-keygen prints on the host, for the type it offered", async () => {
-    const offered = await fetchHostKey({ host, port, timeoutMs: 15_000 });
+    const offered = await fetchHostKey({ name: "int-box", host, port, timeoutMs: 15_000 });
     const file = `/etc/ssh/ssh_host_${offered.type === "ssh-ed25519" ? "ed25519" : offered.type.startsWith("ecdsa") ? "ecdsa" : "rsa"}_key.pub`;
     const printed = execFileSync("docker", ["exec", container, "ssh-keygen", "-lf", file], {
       encoding: "utf8",

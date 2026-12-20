@@ -688,6 +688,7 @@ export class SshRunners {
       // The pinned type first, as the connection asks: a host with several keys shows the one that was trusted.
       const type = row.sshHostKey ? parseHostKey(row.sshHostKey)?.type : undefined;
       return await (this.d.fetchHostKey ?? fetchHostKey)({
+        name: row.name,
         host: row.sshHost ?? "",
         port: row.sshPort ?? 22,
         ...(type ? { type } : {}),
@@ -714,12 +715,12 @@ export class SshRunners {
  * connection is blocked on it; undefined otherwise.
  */
 export function hostKeyChangeOf(
-  row: Pick<RunnerRow, "sshHost" | "sshHostKey">,
+  row: Pick<RunnerRow, "name" | "sshHostKey">,
   connection: RunnerConnection | undefined,
 ): { pinned: string; offered: string } | undefined {
   if (!(connection instanceof SshConnection) || !connection.offeredHostKey || !row.sshHostKey)
     return undefined;
   const s = connection.state;
-  if (s.state === "ready" || s.reason !== HOST_KEY_CHANGED(row.sshHost ?? "")) return undefined;
+  if (s.state === "ready" || s.reason !== HOST_KEY_CHANGED(row.name)) return undefined;
   return { pinned: row.sshHostKey, offered: formatHostKey(connection.offeredHostKey) };
 }

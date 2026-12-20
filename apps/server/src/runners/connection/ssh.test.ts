@@ -67,6 +67,7 @@ vi.mock("node:fs/promises", async (actual) => fsWrites.promises(await actual()))
 vi.mock("fs/promises", async (actual) => fsWrites.promises(await actual()));
 
 const HOST = "127.0.0.1";
+const NAME = "gpu-box";
 const USER = "ubuntu";
 
 /** Clearly fake keys, made for this file's run only: never written to disk, never committed. */
@@ -172,16 +173,16 @@ test("a changed host key blocks the connection with the host-key message, and sh
   const pinned = opensshFingerprint(makeHostKey("ed25519"));
   const c = connection(s.port, { hostKey: pinned, timers });
 
-  expect(await c.connect()).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(HOST) });
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(NAME) });
   expect(c.offeredHostKey).toEqual(parseHostKey(opensshFingerprint(hostKey)));
   // Nothing was sent to a host that isn't the one trusted: no authentication was even tried.
   expect(s.authAttempts).toEqual([]);
-  await expect(c.run(["true"])).rejects.toThrow(HOST_KEY_CHANGED(HOST));
+  await expect(c.run(["true"])).rejects.toThrow(HOST_KEY_CHANGED(NAME));
 
   // Nothing retries on a timer: it waits for the person. A Connect tries again, and the reason sticks while the key is
   // still the other one.
   expect(timers.delays).toEqual([]);
-  expect(await c.connect()).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(HOST) });
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: HOST_KEY_CHANGED(NAME) });
   expect(s.connections).toBe(2);
   expect(timers.delays).toEqual([]);
 });
@@ -234,7 +235,10 @@ test("a refused key gets the authorized_keys message naming the user", async () 
   const s = await server();
   const c = connection(s.port, { privateKey: otherClientKey.private });
 
-  expect(await c.connect()).toEqual({ state: "unreachable", reason: KEY_REFUSED(HOST, USER) });
+  const state = await c.connect();
+  expect(state).toEqual({ state: "unreachable", reason: KEY_REFUSED(NAME, USER) });
+  // The runner is the subject, not its host.
+  expect(KEY_REFUSED(NAME, USER)).not.toContain(HOST);
   expect(s.authAttempts).toContain("publickey");
 });
 
@@ -243,7 +247,7 @@ test("a refused key isn't retried on a timer, and a connect once the key is auth
   const timers = fakeTimers();
   const c = connection(s.port, { timers });
 
-  expect(await c.connect()).toEqual({ state: "unreachable", reason: KEY_REFUSED(HOST, USER) });
+  expect(await c.connect()).toEqual({ state: "unreachable", reason: KEY_REFUSED(NAME, USER) });
   // A host's fail2ban counts each refused attempt: none is made until the person connects again.
   expect(timers.delays).toEqual([]);
   expect(s.connections).toBe(1);
@@ -304,7 +308,7 @@ test.each([
       });
       return (silent.address() as net.AddressInfo).port;
     },
-    reason: () => TIMED_OUT(HOST),
+    reason: () => TIMED_OUT(NAME),
   },
 ])("$case is unreachable with its message", async ({ start, reason }) => {
   const port = await start();
@@ -530,7 +534,7 @@ test("the fingerprint names the key type the host offered", async () => {
   for (const type of ["ed25519", "ecdsa"] as const) {
     const key = makeHostKey(type);
     const s = await server({ hostKey: key });
-    const offered = await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 });
+    const offered = await fetchHostKey({ name: NAME, host: HOST, port: s.port, timeoutMs: 5000 });
 
     // What `ssh-keygen -lf /etc/ssh/ssh_host_<type>_key.pub` prints for the host's own public key.
     const parsed = ssh2.utils.parseKey(key);
@@ -555,11 +559,17 @@ test("a host with several keys shows the pinned type's, and a connection pinned 
   const s = await server({ hostKey, moreHostKeys: [ecdsa] });
   const pinned = parseHostKey(opensshFingerprint(ecdsa));
 
-  expect(await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).toEqual(
+  expect(await fetchHostKey({ name: NAME, host: HOST, port: s.port, timeoutMs: 5000 })).toEqual(
     parseHostKey(opensshFingerprint(hostKey)),
   );
   expect(
-    await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000, type: "ecdsa-sha2-nistp256" }),
+    await fetchHostKey({
+      name: NAME,
+      host: HOST,
+      port: s.port,
+      timeoutMs: 5000,
+      type: "ecdsa-sha2-nistp256",
+    }),
   ).toEqual(pinned);
   expect(await connection(s.port, { hostKey: opensshFingerprint(ecdsa) }).connect()).toEqual({
     state: "ready",
@@ -569,18 +579,18 @@ test("a host with several keys shows the pinned type's, and a connection pinned 
 test("a host offering only a key type Brownie doesn't support says so, not that it can't be reached", async () => {
   const s = await server({ hostKey: makeHostKey("ecdsa-p384") });
 
-  await expect(fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).rejects.toThrow(
-    HOST_KEY_TYPE_UNSUPPORTED(HOST),
-  );
+  await expect(
+    fetchHostKey({ name: NAME, host: HOST, port: s.port, timeoutMs: 5000 }),
+  ).rejects.toThrow(HOST_KEY_TYPE_UNSUPPORTED(NAME));
   expect(await connection(s.port).connect()).toEqual({
     state: "unreachable",
-    reason: HOST_KEY_TYPE_UNSUPPORTED(HOST),
+    reason: HOST_KEY_TYPE_UNSUPPORTED(NAME),
   });
 });
 
 test("fetchHostKey learns the offered key without authenticating", async () => {
   const s = await server();
-  expect(await fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).toEqual(
+  expect(await fetchHostKey({ name: NAME, host: HOST, port: s.port, timeoutMs: 5000 })).toEqual(
     parseHostKey(opensshFingerprint(hostKey)),
   );
   expect(s.connections).toBe(1);
@@ -590,9 +600,9 @@ test("fetchHostKey learns the offered key without authenticating", async () => {
 test("fetchHostKey from a closed port rejects with the can't-reach message", async () => {
   const s = await server();
   await s.stopListening();
-  await expect(fetchHostKey({ host: HOST, port: s.port, timeoutMs: 5000 })).rejects.toThrow(
-    CANT_REACH(HOST, s.port),
-  );
+  await expect(
+    fetchHostKey({ name: NAME, host: HOST, port: s.port, timeoutMs: 5000 }),
+  ).rejects.toThrow(CANT_REACH(HOST, s.port));
 });
 
 test("a pin that isn't a type and a SHA256 fingerprint is refused", () => {
