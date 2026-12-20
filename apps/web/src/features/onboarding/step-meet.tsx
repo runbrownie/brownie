@@ -29,7 +29,6 @@ import {
   sandboxRiskCopy,
   sshIdentityOf,
   unsandboxed,
-  useSandboxRiskParagraph,
 } from "@/features/agents/sandbox-risk";
 import { defaultLabels } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
@@ -64,6 +63,9 @@ const SKIP_FAILED = "Couldn't skip for now. Try again.";
 /** CPO: a Host runner, chosen because Docker is missing. */
 const LOCAL_RISK =
   "Docker isn't available on this server, so your Chief of Staff will run directly on this machine with full access. It has no sandbox, and it can do anything on this machine that the user running Brownie can. You can move it to Docker later, once Docker is installed.";
+/** CPO cl.60: a Host runner that is an SSH machine (the team's default), the same for both harnesses. */
+const sshRisk = (runner: string, user: string) =>
+  `Your team's default runner is ${runner}, a Host runner, so your Chief of Staff will run directly on ${runner} as ${user}, with no sandbox: it can do anything there that ${user} can. You can move it to a Docker runner later.`;
 const TICK = "Tick this to continue.";
 const STARTING = "Starting…";
 /** Elapsed time joins the pending Start after 10 s (DESIGN.md: long operations). */
@@ -185,10 +187,7 @@ export function StepMeetBody({
   const host = unsandboxed(options.runner);
   const ssh = sshIdentityOf(options.runner);
   const risk = sandboxRiskCopy(ssh);
-  const sshParagraph = useSandboxRiskParagraph(harness ? HARNESSES[harness].label : "", ssh);
-  // The SSH paragraph is about the harness: with none known (its credential's CLI isn't installed) or while the runner
-  // list loads there is no paragraph, and the checkbox (which names the host and user) still gates Start.
-  const riskParagraph = ssh ? (harness ? sshParagraph : undefined) : LOCAL_RISK;
+  const riskParagraph = ssh ? sshRisk(ssh.runner, ssh.user) : LOCAL_RISK;
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
