@@ -186,3 +186,87 @@ export const RUNNER_PAGE_COPY = {
   hostKeyOld: "Old",
   hostKeyNew: "New",
 } as const;
+
+/** The server's reason for an SSH runner that was added and never connected, or re-keyed and not connected since. */
+export const NOT_CONNECTED = "Not connected";
+
+/** Add SSH runner (design C1, C5; CPO clarification 49). Lines marked TODO-COPY are not ruled yet. */
+export const ADD_RUNNER_COPY = {
+  title: "Add SSH runner",
+  triggerLabel: "Add SSH runner",
+  host: "Host",
+  user: "User",
+  name: "Name",
+  change: "Change",
+  nameNote: "Can't be changed later.",
+  isolation: "Isolation",
+  docker: "Docker",
+  hostIsolation: "Host",
+  isolationNote: "Can't be changed later.",
+  hostRunnersOff: "Host runners are turned off on this server.",
+  /** The sheet's primary: "Add gpu-box". TODO-COPY: the name is empty until a host is typed. */
+  submit: (name: string) => `Add ${name || "runner"}`,
+  /** TODO-COPY: the pending label follows the sheets' "Creating…" pattern. */
+  pending: "Adding…",
+  /** TODO-COPY: the empty-field messages follow FORM_MSG's "Enter a …" pattern. */
+  enterHost: "Enter a host.",
+  enterUser: "Enter a user.",
+  /** TODO-COPY: Address chosen and left empty. */
+  enterAddress: "Enter an address.",
+  /** TODO-COPY: the port rule (the server refuses outside 1 to 65535). */
+  portRange: "Use a port from 1 to 65535.",
+  /** TODO-COPY: the name's own rule when it was changed by hand. */
+  nameSyntax: "Use lowercase letters, digits, -.",
+  moreOptions: "More options",
+  port: "Port",
+  /** "Port 22 · Server address: tunnel over SSH" (design C1). TODO-COPY: the typed-address variant. */
+  optionsSummary: (port: string, address: string | undefined) =>
+    `Port ${port} · Server address: ${address || "tunnel over SSH"}`,
+  /** The risk block of an SSH Host runner is S3's copy (design D4). TODO-COPY. */
+  hostRiskTodo: "TODO-COPY: the risk block for an SSH Host runner (design D4).",
+} as const;
+
+/** The server address control (design C5). */
+export const SERVER_ADDRESS_COPY = {
+  label: "Server address",
+  tunnel: "Tunnel over SSH",
+  address: "Address",
+  help: (label: string) => `A host and port, or a URL, that agents on ${label} can reach.`,
+  httpTitle: "The server address uses http.",
+  httpBody:
+    "Traffic between agents and Brownie isn't encrypted on the network. Use https, or the tunnel.",
+  /** TODO-COPY: the field's own label inside the Address choice. */
+  field: "Address",
+} as const;
+
+/** The runner page's Setup section (design C1-C2; CPO clarifications 49-51). */
+export const SETUP_COPY = {
+  title: "Setup",
+  addKey: (user: string, label: string) =>
+    `1. Add this key to \`~/.ssh/authorized_keys\` for ${user} on ${label}.`,
+  /** After a new key (CPO clarification 51). */
+  replaceKey: (user: string, label: string) =>
+    `1. Replace Brownie's old key in \`~/.ssh/authorized_keys\` for ${user} on ${label} with this one.`,
+  connectStep: "2. Connect",
+  connect: "Connect",
+  connecting: "Connecting…",
+  hostKeyIs: (label: string) => `${label}'s host key:`,
+  /** "To check it, run `ssh-keygen -lf …` on gpu-box." */
+  checkIt: (file: string, label: string) =>
+    `To check it, run \`ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub\` on ${label}.`,
+  /** TODO-COPY: the host-key command's copy button. */
+  copyCommand: "Copy command",
+  trust: "Trust and connect",
+  cancel: "Cancel",
+} as const;
+
+/** New key (CPO clarifications 50 and 51). */
+export const REKEY_COPY = {
+  action: "New key",
+  title: (label: string) => `Make a new key for ${label}?`,
+  body: (label: string) =>
+    `Its running agents stop until you add the new key on ${label} and connect again.`,
+  confirm: "Make new key",
+  /** TODO-COPY: the confirm's pending label. */
+  pending: "Making a new key…",
+} as const;

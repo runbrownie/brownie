@@ -1,10 +1,17 @@
 import { ApiError, RUNNER_AGENTS_PAGE, type RunnerAgent, type RunnerDetail } from "@brownie/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy } from "lucide-react";
-import { createContext, type ReactNode, use, useId, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type Ref,
+  use,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { CodeText, codeTextClass } from "@/components/code-text";
-import { CopyFailed, CopyIcon, useCopy } from "@/components/copy-feedback";
 import { ErrorLine } from "@/components/error-line";
 import { InlineOutcome } from "@/components/inline-outcome";
 import { ReadOnlyLine } from "@/components/read-only-line";
@@ -21,11 +28,15 @@ import {
   startRunnerCheck,
 } from "./api";
 import { CheckList } from "./check-list";
+import { KeyBlock } from "./copy-block";
 import { DeleteRunner } from "./delete-runner";
 import { HostKeyChange } from "./host-key-change";
-import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
+import { agentCount, RUNNER_PAGE_COPY as COPY, NOT_CONNECTED } from "./messages";
+import { NewKey } from "./new-key";
+import { takeSetupFocus } from "./pending-focus";
 import { NoBreakHyphens } from "./runner-notice";
 import { RunnerStatusLine } from "./runner-status";
+import { SetupSection } from "./setup-section";
 
 type RunnerPageState = {
   runner: RunnerDetail;
@@ -33,7 +44,22 @@ type RunnerPageState = {
   checkAgain(): void;
   /** Why the last Check again didn't start, until the next one. */
   checkFailed: string | undefined;
+  /** Setup stays up from the first Connect until one succeeds, even when the runner's status moves on (a failed connect). */
+  setupLatched: boolean;
+  latchSetup(latched: boolean): void;
+  /** The heading focus is waiting to move to: Setup after Add or a new key, Checks after the first connect. */
+  focusRequest: "setup" | "checks" | undefined;
+  requestFocus(target: "setup" | "checks"): void;
+  clearFocus(): void;
 };
+
+/** Whether the runner has never connected, or was given a new key and hasn't since (the server's "Not connected"). */
+export const isNotConnected = (r: Pick<RunnerDetail, "status" | "reason">) =>
+  r.status === "unavailable" && r.reason === NOT_CONNECTED;
+
+/** Whether an SSH runner's connection is up now (its Connection check passed); a new key drops it. */
+export const isConnected = (r: Pick<RunnerDetail, "status" | "checks">) =>
+  r.status === "ready" || r.checks.some((c) => c.id === "connection" && c.status === "ok");
 
 /** A check that didn't start: the server's refusal in its words, else that it couldn't be reached. */
 const checkFailureText = (e: unknown) => (e instanceof ApiError ? e.message : FORM_MSG.unreachable);
@@ -61,8 +87,20 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
     },
     onSettled: () => qc.invalidateQueries({ queryKey: key, exact: true }),
   });
+  const [setupLatched, latchSetup] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<RunnerPageState["focusRequest"]>();
+  // Add SSH runner left a note to land on Setup.
+  const addedName = runner.name;
+  useEffect(() => {
+    if (takeSetupFocus(addedName)) setFocusRequest("setup");
+  }, [addedName]);
   const state: RunnerPageState = {
     runner,
+    setupLatched,
+    latchSetup,
+    focusRequest,
+    requestFocus: setFocusRequest,
+    clearFocus: () => setFocusRequest(undefined),
     checkAgain: () => {
       if (!runner.checking) check.mutate();
     },
@@ -71,12 +109,39 @@ function RunnerPageProvider({ runner, children }: { runner: RunnerDetail; childr
   return <RunnerPageContext value={state}>{children}</RunnerPageContext>;
 }
 
+/**
+ * Focuses `ref` when the page asks for `target` (after Add, a new key or the first connect), once the heading is
+ * there: the request waits until the section mounts.
+ */
+function useHeadingFocus(target: "setup" | "checks", ref: { current: HTMLElement | null }) {
+  const { focusRequest, clearFocus } = useRunnerPage();
+  useEffect(() => {
+    if (focusRequest !== target || !ref.current) return;
+    ref.current.focus();
+    clearFocus();
+  }, [focusRequest, target, ref, clearFocus]);
+}
+
 /** One section of the page: a heading, then its content. */
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+  title,
+  children,
+  headingRef,
+}: {
+  title: string;
+  children: ReactNode;
+  /** A heading focus moves to (the section's own `tabIndex`). */
+  headingRef?: Ref<HTMLHeadingElement>;
+}) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="grid min-w-0 gap-2">
-      <h3 id={id} className="text-[0.8125rem] font-medium">
+      <h3
+        id={id}
+        ref={headingRef}
+        tabIndex={headingRef ? -1 : undefined}
+        className="text-[0.8125rem] font-medium outline-none" // ui-contract:allow programmatic focus target, not interactive
+      >
         {title}
       </h3>
       {children}
@@ -126,6 +191,7 @@ function StatusSection() {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <RunnerStatusLine
           status={runner.status}
+          reason={runner.reason}
           failed={runner.failed}
           warnings={runner.warnings}
         />
@@ -145,7 +211,7 @@ function StatusSection() {
           {COPY.checkAgain}
         </Button>
       </div>
-      {runner.reason && (
+      {runner.reason && !isNotConnected(runner) && (
         <p className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
           {runner.reason.split("`").map((part, i) =>
             i % 2 === 1 ? (
@@ -169,8 +235,14 @@ function ChecksSection() {
   const { runner } = useRunnerPage();
   // Never checked: no rows to show, and the design has no words for it; Check again stays in Status.
   if (runner.checks.length === 0 && !runner.checking) return null;
+  return <ChecksBody runner={runner} />;
+}
+
+function ChecksBody({ runner }: { runner: RunnerDetail }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useHeadingFocus("checks", heading);
   return (
-    <Section title={COPY.checks}>
+    <Section title={COPY.checks} headingRef={heading}>
       <CheckList
         checks={runner.checks}
         checking={runner.checking}
@@ -183,39 +255,47 @@ function ChecksSection() {
   );
 }
 
-/** A key as selectable text on a code plate, with a named Copy button (design C1, J). */
-function KeyBlock({ value, copyLabel }: { value: string; copyLabel: string }) {
-  const { state, instant, copy } = useCopy();
+/**
+ * Setup (design C1), until the first connect succeeds: while the runner has never connected (or has a new key and
+ * hasn't since), and from the first Connect until one succeeds. When it does, Setup gives way to Checks.
+ */
+function SetupPageSection() {
+  const { runner, setupLatched, latchSetup, requestFocus } = useRunnerPage();
+  const qc = useQueryClient();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useHeadingFocus("setup", heading);
+  if (!isNotConnected(runner) && !setupLatched) return null;
+
+  async function done(connected: boolean) {
+    const key = runnerQueryKey(runner.name);
+    await qc.invalidateQueries({ queryKey: key, exact: true });
+    if (!connected) return;
+    // The connect starts the checks; when none is running or has run, start them here.
+    const fresh = qc.getQueryData<RunnerDetail>(key);
+    if (fresh && !fresh.checking && fresh.checks.length === 0) {
+      await startRunnerCheck(runner.name).catch(() => {});
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+    }
+    latchSetup(false);
+    requestFocus("checks");
+  }
+
   return (
-    <div className="grid min-w-0 gap-1">
-      <pre className="rounded-md border border-code-border bg-code px-2.5 py-1.5 font-mono text-[0.8125rem] whitespace-pre-wrap select-text [overflow-wrap:anywhere]">
-        {value}
-      </pre>
-      <span className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="w-fit pointer-coarse:min-h-10"
-          // A keyboard-triggered click (Enter/Space) has detail 0: its feedback is instant.
-          onClick={(e) => void copy(value, e.detail === 0)}
-        >
-          <CopyIcon
-            state={state}
-            instant={instant}
-            idle={<Copy aria-hidden="true" className="size-3.5" />}
-          />
-          {copyLabel}
-        </Button>
-        {state === "failed" && <CopyFailed />}
-      </span>
-    </div>
+    <SetupSection
+      runner={runner}
+      headingRef={heading}
+      onAttempt={() => latchSetup(true)}
+      onDone={done}
+    />
   );
 }
 
 /** Connection (SSH runners): Host, Port and User, the fixed Isolation, the public key and the pinned host key (design B4). */
 function ConnectionSection() {
-  const { runner } = useRunnerPage();
+  const { runner, setupLatched, latchSetup, requestFocus } = useRunnerPage();
   const c = runner.connection;
+  // Setup shows the key itself.
+  const setupShown = isNotConnected(runner) || setupLatched;
   const noteId = useId();
   return (
     <Section title={COPY.connection}>
@@ -230,7 +310,7 @@ function ConnectionSection() {
           {COPY.isolationNote}
         </p>
       </div>
-      {c.publicKey && (
+      {c.publicKey && !setupShown && (
         <div className="grid gap-1">
           <h4 className={`${smallClass} text-muted-foreground`}>{COPY.publicKey}</h4>
           <KeyBlock value={c.publicKey} copyLabel={COPY.copyPublicKey} />
@@ -241,6 +321,16 @@ function ConnectionSection() {
           <h4 className={`${smallClass} text-muted-foreground`}>{COPY.hostKey}</h4>
           <p className={`${monoClass} select-text [overflow-wrap:anywhere]`}>{c.hostKey}</p>
         </div>
+      )}
+      {c.kind === "ssh" && (
+        <NewKey
+          runner={runner}
+          connected={isConnected(runner)}
+          onRekeyed={() => {
+            latchSetup(false);
+            requestFocus("setup");
+          }}
+        />
       )}
     </Section>
   );
@@ -333,6 +423,7 @@ function DeleteSection() {
 export const RunnerPage = {
   Provider: RunnerPageProvider,
   HostKeyChange: HostKeyChangeSection,
+  Setup: SetupPageSection,
   Status: StatusSection,
   Checks: ChecksSection,
   Connection: ConnectionSection,
@@ -357,6 +448,7 @@ function SshRunnerPage({ runner }: { runner: RunnerDetail }) {
   return (
     <RunnerPage.Provider runner={runner}>
       <RunnerPage.HostKeyChange />
+      <RunnerPage.Setup />
       <RunnerPage.Status />
       <RunnerPage.Checks />
       <RunnerPage.Connection />

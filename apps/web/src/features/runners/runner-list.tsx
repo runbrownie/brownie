@@ -41,7 +41,12 @@ export function RunnerList({ runners }: { runners: readonly RunnerListItem[] }) 
                   <NoBreakHyphens>{r.label}</NoBreakHyphens>
                 </span>
                 <span className="shrink-0">
-                  <RunnerStatusLine status={r.status} failed={r.failed} warnings={r.warnings} />
+                  <RunnerStatusLine
+                    status={r.status}
+                    reason={r.reason}
+                    failed={r.failed}
+                    warnings={r.warnings}
+                  />
                 </span>
               </span>
               <span

@@ -71,3 +71,11 @@ test("a failed count and the warnings follow the status", async () => {
   expect(within(down).getByText("2 warnings")).toBeInTheDocument();
   expect(up).not.toHaveTextContent("failed");
 });
+
+test("a runner that was never connected reads Not connected, not Unavailable", async () => {
+  renderInRouter(
+    <RunnerList runners={[ssh("new-box", { status: "unavailable", reason: "Not connected" })]} />,
+  );
+  expect(await screen.findByText("Not connected")).toBeInTheDocument();
+  expect(screen.queryByText("Unavailable")).not.toBeInTheDocument();
+});

@@ -5,6 +5,7 @@ import { kitsQueryOptions } from "@/features/kits/api";
 import { pushDevicesQueryOptions } from "@/features/notifications/api";
 import { principalsQueryOptions } from "@/features/principals/api";
 import { profileQueryOptions, profilesQueryOptions } from "@/features/profiles/api";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { scheduleDetailOptions } from "@/features/schedules/api";
 import { agentsListQueryOptions } from "@/features/session/api";
 import { NEW_SESSION } from "@/features/sessions/copy";
@@ -167,6 +168,14 @@ export const sheetBodies: { [K in SheetKind]?: Entry } = {
       warm(qc, hostQueryOptions);
     },
     title: "Add skills",
+  },
+  "add-runner": {
+    load: () => import("@/features/runners/add-runner-sheet"),
+    // The list tells whether Host runners are off on this server.
+    prefetch(qc) {
+      warm(qc, runnersQueryOptions);
+    },
+    title: "Add SSH runner",
   },
   notifications: {
     load: () => import("@/features/notifications/notifications-sheet"),

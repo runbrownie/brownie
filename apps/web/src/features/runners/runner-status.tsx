@@ -1,6 +1,6 @@
 import type { RunnerStatus } from "@brownie/shared";
 import { CircleAlert, TriangleAlert } from "lucide-react";
-import { failedCount, RUNNER_COPY, warningCount } from "./messages";
+import { failedCount, NOT_CONNECTED, RUNNER_COPY, warningCount } from "./messages";
 
 /**
  * A runner's status as the list and the runner page show it (design B3): always the word, with its glyph for Ready (a
@@ -8,10 +8,13 @@ import { failedCount, RUNNER_COPY, warningCount } from "./messages";
  */
 export function RunnerStatusLine({
   status,
+  reason,
   failed = 0,
   warnings = 0,
 }: {
   status: RunnerStatus;
+  /** An unavailable runner whose reason is "Not connected" reads that, muted with a dashed ring (design B3). */
+  reason?: string | undefined;
   failed?: number;
   warnings?: number;
 }) {
@@ -37,7 +40,16 @@ export function RunnerStatusLine({
           <span>{RUNNER_COPY.unreachable}</span>
         </>
       )}
-      {status === "unavailable" && (
+      {status === "unavailable" && reason === NOT_CONNECTED && (
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <span
+            aria-hidden="true"
+            className="size-2 shrink-0 rounded-full border border-dashed border-muted-foreground"
+          />
+          {NOT_CONNECTED}
+        </span>
+      )}
+      {status === "unavailable" && reason !== NOT_CONNECTED && (
         <span className="text-muted-foreground">{RUNNER_COPY.unavailable}</span>
       )}
       {/* Each count is "· glyph N word": the separator comes before the glyph. */}

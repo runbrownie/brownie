@@ -7,6 +7,7 @@ type Row = "field" | "line";
 const LAYOUT: Partial<Record<SheetKind, Row[]>> = {
   "new-agent": ["field", "field", "line", "field", "line"],
   "new-session": ["field", "line", "field", "line"],
+  "add-runner": ["field", "field", "line", "field", "line"],
 };
 const ROWS: Partial<Record<SheetKind, number>> = {
   "new-task": 3,
