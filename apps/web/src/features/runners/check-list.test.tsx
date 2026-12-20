@@ -111,7 +111,7 @@ test("a row's commandNote follows its command block and its link opens the docs"
     id: "shared_root",
     name: "Shared mounts",
     status: "failed",
-    title: "/ on gpu-box isn't a shared mount, so agents can't see the drive.",
+    title: "The root folder (/) on gpu-box isn't a shared mount, so agents can't see the drive.",
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",

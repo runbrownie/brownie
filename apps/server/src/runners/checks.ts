@@ -168,7 +168,7 @@ export async function sharedRootCheck(
     id,
     name: "Shared mounts",
     status: "failed",
-    title: `/ on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
+    title: `The root folder (/) on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",

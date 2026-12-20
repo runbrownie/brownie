@@ -418,7 +418,8 @@ test("the shared-root row names the machine and says the fix must be repeated af
     id: "shared_root",
     name: "Shared mounts",
     status: "failed",
-    title: "/ on this machine isn't a shared mount, so agents can't see the drive.",
+    title:
+      "The root folder (/) on this machine isn't a shared mount, so agents can't see the drive.",
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",
