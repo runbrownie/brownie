@@ -485,6 +485,7 @@ test("Go to includes Skills, Usage and each Settings page", async () => {
       "Inbox",
       "Agents",
       "Tasks",
+      "Team files",
       "Profiles",
       "Kits",
       "Skills",

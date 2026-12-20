@@ -60,7 +60,8 @@ function Harness({ root, children }: { root: FileRoot; children(path: string): R
 export function renderBrowser(
   root: FileRoot,
   at: string,
-  props: Omit<Parameters<typeof FileBrowser>[0], "path" | "header"> = {},
+  props: Omit<Parameters<typeof FileBrowser>[0], "path" | "header"> &
+    Partial<Pick<Parameters<typeof FileBrowser>[0], "header">> = {},
 ) {
   const qc = createQueryClient({ queries: { retry: false } });
   const rootRoute = createRootRoute({

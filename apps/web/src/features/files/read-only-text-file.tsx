@@ -38,6 +38,7 @@ export function ReadOnlyTextFile({
   const strip = (actions: ReactNode) => (
     <FileStrip
       name={name}
+      path={path}
       nameId={nameId}
       size={file.size}
       modifiedAt={file.modifiedAt}

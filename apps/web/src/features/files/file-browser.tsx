@@ -1,13 +1,16 @@
 import { ApiError, type OpenFile as Opened } from "@brownie/shared";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, use, useContext, useEffect, useRef, useState } from "react";
 import type { Diag } from "@/components/code-editor/code-editor-setup";
 import { visibleControls } from "@/components/untrusted-text";
 import { folderQuery, openFileQuery } from "@/features/files/api";
 import { BrokenLink } from "@/features/files/broken-link";
+import { ChangesProvider, useChanges } from "@/features/files/changes";
+import { DropZone } from "@/features/files/drop-zone";
 import { EditableTextFile, type TextView } from "@/features/files/editable-text-file";
 import { FileTree } from "@/features/files/file-tree";
 import { FolderListing } from "@/features/files/folder-listing";
+import { NewFolderRow } from "@/features/files/new-folder-row";
 import { OpenFile } from "@/features/files/open-file";
 import {
   CREDENTIAL_NEVER_SHOWN,
@@ -21,6 +24,7 @@ import {
 import { Pane, PaneScroll } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
 import { nameOf, parentOf } from "@/features/files/paths";
+import { PendingRows } from "@/features/files/pending-rows";
 import { ReadOnlyTextFile } from "@/features/files/read-only-text-file";
 import { RefreshButton } from "@/features/files/refresh-button";
 import { type EditableRoot, useFileRoot } from "@/features/files/root";
@@ -44,6 +48,9 @@ type Gone = {
 /** The editable pane tells the browser whether it holds edits (or an Undo): a gone root doesn't replace those. */
 const HeldDraftContext = createContext<(held: boolean) => void>(() => {});
 
+/** What the root's folder shows while it holds nothing: set by the page, read by the folder pane. */
+const EmptyRootContext = createContext<ReactNode>(null);
+
 /** A root's browser: the tree and the pane for the open path, its header and lead supplied by the page.
  *  Text is editable when the root can save, read-only otherwise. */
 export function FileBrowser({
@@ -52,6 +59,7 @@ export function FileBrowser({
   lead,
   overview,
   treeFooter,
+  emptyRoot,
   gone,
   forceSource,
 }: {
@@ -64,6 +72,8 @@ export function FileBrowser({
   overview?: ReactNode;
   /** A muted note ending the tree. */
   treeFooter?: ReactNode;
+  /** Shown in place of the root folder's listing while it holds nothing (Team files' invitation to upload). */
+  emptyRoot?: ReactNode;
   /** Replaces the body when the root itself is gone (WorkspaceDeleted, SkillGone). */
   gone?: Gone;
   /** Read-only roots: a path shown as Source only, with diagnostics. */
@@ -79,56 +89,61 @@ export function FileBrowser({
   const [treeSeen, setTreeSeen] = useState(false);
   if (!treeSeen && !file.isPending) setTreeSeen(true);
   const isGone = file.isError && gone?.when(file.error) === true && !held;
+  const folder = file.data?.view.kind === "folder" ? path : parentOf(path);
   return (
-    // As the Inbox: the page is one screen tall, so the tree and the pane each scroll inside it and the header stays put.
-    <div className="flex h-svh min-h-0 flex-col">
-      {header(isGone || root.pinned ? null : <RefreshButton />)}
-      <div
-        ref={body}
-        className="@container flex min-h-0 flex-1 flex-col gap-3 px-4 pt-6 pb-[calc(1rem+var(--safe-bottom))] md:px-6"
-      >
-        {isGone && gone?.hideLead ? null : lead}
-        {isGone ? (
-          gone?.render
-        ) : (
-          <div className="flex min-h-0 flex-1 gap-4">
-            {!drill &&
-              (!treeSeen ? (
-                <TreeSkeleton />
-              ) : (
-                <FileTree
-                  openPath={path}
-                  leadsWithRoot={overview !== undefined}
-                  footer={treeFooter}
-                />
-              ))}
-            <HeldDraftContext value={setHeld}>
-              {root.save ? (
-                <EditablePane
-                  root={root as EditableRoot}
-                  path={path}
-                  file={file}
-                  drill={drill}
-                  overview={overview}
-                  footer={treeFooter}
-                  gone={gone}
-                />
-              ) : (
-                <ViewerPane
-                  path={path}
-                  file={file}
-                  drill={drill}
-                  overview={overview}
-                  footer={treeFooter}
-                  gone={gone}
-                  forceSource={forceSource}
-                />
-              )}
-            </HeldDraftContext>
+    <ChangesProvider folder={folder} openPath={path}>
+      <EmptyRootContext value={emptyRoot}>
+        {/* As the Inbox: the page is one screen tall, so the tree and the pane each scroll inside it and the header stays put. */}
+        <div className="flex h-svh min-h-0 flex-col">
+          {header(isGone || root.pinned ? null : <RefreshButton />)}
+          <div
+            ref={body}
+            className="@container flex min-h-0 flex-1 flex-col gap-3 px-4 pt-6 pb-[calc(1rem+var(--safe-bottom))] md:px-6"
+          >
+            {isGone && gone?.hideLead ? null : lead}
+            {isGone ? (
+              gone?.render
+            ) : (
+              <div className="flex min-h-0 flex-1 gap-4">
+                {!drill &&
+                  (!treeSeen ? (
+                    <TreeSkeleton />
+                  ) : (
+                    <FileTree
+                      openPath={path}
+                      leadsWithRoot={overview !== undefined}
+                      footer={treeFooter}
+                    />
+                  ))}
+                <HeldDraftContext value={setHeld}>
+                  {root.save ? (
+                    <EditablePane
+                      root={root as EditableRoot}
+                      path={path}
+                      file={file}
+                      drill={drill}
+                      overview={overview}
+                      footer={treeFooter}
+                      gone={gone}
+                    />
+                  ) : (
+                    <ViewerPane
+                      path={path}
+                      file={file}
+                      drill={drill}
+                      overview={overview}
+                      footer={treeFooter}
+                      gone={gone}
+                      forceSource={forceSource}
+                    />
+                  )}
+                </HeldDraftContext>
+              </div>
+            )}
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      </EmptyRootContext>
+    </ChangesProvider>
   );
 }
 
@@ -321,33 +336,42 @@ function RootListing({ footer }: { footer: ReactNode }) {
 function FolderPane({ path, drill }: { path: string; drill: boolean }) {
   const root = useFileRoot();
   const list = useQuery(folderQuery(root, path));
+  const emptyRoot = use(EmptyRootContext);
+  const uploading = (useChanges()?.state.pending.length ?? 0) > 0;
+  const bare = path === "" && emptyRoot && list.data?.total === 0 && !uploading;
   return (
-    <Pane>
-      <PathStrip path={path} linkTarget={list.data?.linkTarget} drill={drill} />
-      {path !== "" && (
-        // The folder's name, as the file strip names a file: where focus lands when a folder opens in the drill layout.
-        <div className="flex min-h-10 shrink-0 items-center py-1">
-          <h2
-            tabIndex={-1}
-            className="min-w-0 break-words font-heading text-base leading-5 font-semibold tracking-[-0.01em]"
-          >
-            {visibleControls(nameOf(path))}
-          </h2>
-        </div>
-      )}
-      <PaneScroll>
-        {list.isPending ? (
-          <PaneSkeleton />
-        ) : list.isError ? (
-          <OpenError
-            name={nameOf(path)}
-            message={list.error.message}
-            onRetry={() => void list.refetch()}
-          />
-        ) : (
-          <FolderListing listing={list.data} now={new Date(list.dataUpdatedAt)} />
+    <DropZone>
+      <Pane>
+        <PathStrip path={path} linkTarget={list.data?.linkTarget} drill={drill} />
+        {path !== "" && (
+          // The folder's name, as the file strip names a file: where focus lands when a folder opens in the drill layout.
+          <div className="flex min-h-10 shrink-0 items-center py-1">
+            <h2
+              tabIndex={-1}
+              className="min-w-0 break-words font-heading text-base leading-5 font-semibold tracking-[-0.01em]"
+            >
+              {visibleControls(nameOf(path))}
+            </h2>
+          </div>
         )}
-      </PaneScroll>
-    </Pane>
+        <PaneScroll>
+          <NewFolderRow />
+          <PendingRows folder={path} />
+          {list.isPending ? (
+            <PaneSkeleton />
+          ) : list.isError ? (
+            <OpenError
+              name={nameOf(path)}
+              message={list.error.message}
+              onRetry={() => void list.refetch()}
+            />
+          ) : bare ? (
+            emptyRoot
+          ) : (
+            <FolderListing listing={list.data} now={new Date(list.dataUpdatedAt)} />
+          )}
+        </PaneScroll>
+      </Pane>
+    </DropZone>
   );
 }

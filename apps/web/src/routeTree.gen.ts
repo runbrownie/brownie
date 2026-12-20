@@ -21,6 +21,8 @@ import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as SignUpAppRouteImport } from './routes/sign-up_.app'
 import { Route as AppAgentsIndexRouteImport } from './routes/_app/agents.index'
 import { Route as AppAgentsRefRouteImport } from './routes/_app/agents.$ref'
+import { Route as AppFilesIndexRouteImport } from './routes/_app/files.index'
+import { Route as AppFilesSplatRouteImport } from './routes/_app/files.$'
 import { Route as AppKitsIndexRouteImport } from './routes/_app/kits.index'
 import { Route as AppKitsNameRouteImport } from './routes/_app/kits.$name'
 import { Route as AppProfilesIndexRouteImport } from './routes/_app/profiles.index'
@@ -104,6 +106,16 @@ const AppAgentsIndexRoute = AppAgentsIndexRouteImport.update({
 const AppAgentsRefRoute = AppAgentsRefRouteImport.update({
   id: '/agents/$ref',
   path: '/agents/$ref',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFilesIndexRoute = AppFilesIndexRouteImport.update({
+  id: '/files/',
+  path: '/files/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFilesSplatRoute = AppFilesSplatRouteImport.update({
+  id: '/files/$',
+  path: '/files/$',
   getParentRoute: () => AppRoute,
 } as any)
 const AppKitsIndexRoute = AppKitsIndexRouteImport.update({
@@ -243,6 +255,7 @@ export interface FileRoutesByFullPath {
   '/usage': typeof AppUsageRoute
   '/sign-up/app': typeof SignUpAppRoute
   '/agents/$ref': typeof AppAgentsRefRouteWithChildren
+  '/files/$': typeof AppFilesSplatRoute
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -252,6 +265,7 @@ export interface FileRoutesByFullPath {
   '/settings/users': typeof AppSettingsUsersRoute
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents/': typeof AppAgentsIndexRoute
+  '/files/': typeof AppFilesIndexRoute
   '/kits/': typeof AppKitsIndexRoute
   '/profiles/': typeof AppProfilesIndexRoute
   '/schedules/': typeof AppSchedulesIndexRoute
@@ -278,6 +292,7 @@ export interface FileRoutesByTo {
   '/usage': typeof AppUsageRoute
   '/sign-up/app': typeof SignUpAppRoute
   '/': typeof AppIndexRoute
+  '/files/$': typeof AppFilesSplatRoute
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -286,6 +301,7 @@ export interface FileRoutesByTo {
   '/settings/users': typeof AppSettingsUsersRoute
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents': typeof AppAgentsIndexRoute
+  '/files': typeof AppFilesIndexRoute
   '/kits': typeof AppKitsIndexRoute
   '/profiles': typeof AppProfilesIndexRoute
   '/schedules': typeof AppSchedulesIndexRoute
@@ -317,6 +333,7 @@ export interface FileRoutesById {
   '/sign-up_/app': typeof SignUpAppRoute
   '/_app/': typeof AppIndexRoute
   '/_app/agents/$ref': typeof AppAgentsRefRouteWithChildren
+  '/_app/files/$': typeof AppFilesSplatRoute
   '/_app/kits/$name': typeof AppKitsNameRoute
   '/_app/profiles/$name': typeof AppProfilesNameRoute
   '/_app/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -326,6 +343,7 @@ export interface FileRoutesById {
   '/_app/settings/users': typeof AppSettingsUsersRoute
   '/_app/tasks/$key': typeof AppTasksKeyRoute
   '/_app/agents/': typeof AppAgentsIndexRoute
+  '/_app/files/': typeof AppFilesIndexRoute
   '/_app/kits/': typeof AppKitsIndexRoute
   '/_app/profiles/': typeof AppProfilesIndexRoute
   '/_app/schedules/': typeof AppSchedulesIndexRoute
@@ -357,6 +375,7 @@ export interface FileRouteTypes {
     | '/usage'
     | '/sign-up/app'
     | '/agents/$ref'
+    | '/files/$'
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
@@ -366,6 +385,7 @@ export interface FileRouteTypes {
     | '/settings/users'
     | '/tasks/$key'
     | '/agents/'
+    | '/files/'
     | '/kits/'
     | '/profiles/'
     | '/schedules/'
@@ -392,6 +412,7 @@ export interface FileRouteTypes {
     | '/usage'
     | '/sign-up/app'
     | '/'
+    | '/files/$'
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
@@ -400,6 +421,7 @@ export interface FileRouteTypes {
     | '/settings/users'
     | '/tasks/$key'
     | '/agents'
+    | '/files'
     | '/kits'
     | '/profiles'
     | '/schedules'
@@ -430,6 +452,7 @@ export interface FileRouteTypes {
     | '/sign-up_/app'
     | '/_app/'
     | '/_app/agents/$ref'
+    | '/_app/files/$'
     | '/_app/kits/$name'
     | '/_app/profiles/$name'
     | '/_app/settings/credentials'
@@ -439,6 +462,7 @@ export interface FileRouteTypes {
     | '/_app/settings/users'
     | '/_app/tasks/$key'
     | '/_app/agents/'
+    | '/_app/files/'
     | '/_app/kits/'
     | '/_app/profiles/'
     | '/_app/schedules/'
@@ -550,6 +574,20 @@ declare module '@tanstack/react-router' {
       path: '/agents/$ref'
       fullPath: '/agents/$ref'
       preLoaderRoute: typeof AppAgentsRefRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/files/': {
+      id: '/_app/files/'
+      path: '/files'
+      fullPath: '/files/'
+      preLoaderRoute: typeof AppFilesIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/files/$': {
+      id: '/_app/files/$'
+      path: '/files/$'
+      fullPath: '/files/$'
+      preLoaderRoute: typeof AppFilesSplatRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/kits/': {
@@ -804,10 +842,12 @@ interface AppRouteChildren {
   AppUsageRoute: typeof AppUsageRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAgentsRefRoute: typeof AppAgentsRefRouteWithChildren
+  AppFilesSplatRoute: typeof AppFilesSplatRoute
   AppKitsNameRoute: typeof AppKitsNameRoute
   AppProfilesNameRoute: typeof AppProfilesNameRoute
   AppTasksKeyRoute: typeof AppTasksKeyRoute
   AppAgentsIndexRoute: typeof AppAgentsIndexRoute
+  AppFilesIndexRoute: typeof AppFilesIndexRoute
   AppKitsIndexRoute: typeof AppKitsIndexRoute
   AppProfilesIndexRoute: typeof AppProfilesIndexRoute
   AppSchedulesIndexRoute: typeof AppSchedulesIndexRoute
@@ -825,10 +865,12 @@ const AppRouteChildren: AppRouteChildren = {
   AppUsageRoute: AppUsageRoute,
   AppIndexRoute: AppIndexRoute,
   AppAgentsRefRoute: AppAgentsRefRouteWithChildren,
+  AppFilesSplatRoute: AppFilesSplatRoute,
   AppKitsNameRoute: AppKitsNameRoute,
   AppProfilesNameRoute: AppProfilesNameRoute,
   AppTasksKeyRoute: AppTasksKeyRoute,
   AppAgentsIndexRoute: AppAgentsIndexRoute,
+  AppFilesIndexRoute: AppFilesIndexRoute,
   AppKitsIndexRoute: AppKitsIndexRoute,
   AppProfilesIndexRoute: AppProfilesIndexRoute,
   AppSchedulesIndexRoute: AppSchedulesIndexRoute,

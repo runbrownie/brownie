@@ -14,6 +14,7 @@ const GROUPS: { title: string; rows: { label: string; keys: string[] }[] }[] = [
       { label: "Go to Chief of Staff", keys: ["g", "c"] },
       { label: "Go to Inbox", keys: ["g", "i"] },
       { label: "Go to Tasks", keys: ["g", "t"] },
+      { label: "Go to Team files", keys: ["g", "f"] },
       { label: "Go to Profiles", keys: ["g", "p"] },
       { label: "Go to Kits", keys: ["g", "x"] },
       { label: "Go to Skills", keys: ["g", "k"] },

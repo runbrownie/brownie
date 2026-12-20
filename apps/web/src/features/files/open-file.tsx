@@ -19,6 +19,7 @@ export function OpenFile({
   const name = nameOf(path);
   const facts = {
     name,
+    path,
     size: file.size,
     modifiedAt: file.modifiedAt,
     runsCode: file.executable === true,
