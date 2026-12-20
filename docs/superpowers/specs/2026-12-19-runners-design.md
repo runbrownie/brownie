@@ -585,9 +585,12 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
 
   Files on the drive must be in the home to be uploaded; the instructions say so.
 - **The forwarder port** isn't published. The server reaches it through `connection.connectTcp(<browser container IP>, 9410)`: a loopback connect on this machine, `forwardOut` over SSH. On macOS a container's IP isn't reachable from the host, so there the browser publishes 9410 on `127.0.0.1` with a random host port, and the server connects to that (TL).
+- **The network's lifetime** (TL): the agent's network and its /28 (§9.4) are held while the agent's container **or** its browser runs, and freed when the last of them stops. A browser kept awake while its agent hibernates (a takeover, an open handoff request) keeps the network. A browser woken for a stopped agent makes the network first, under the same lock. Reconcile frees a network that neither runs on.
+- **The agent shares a network with its browser**, so it can open the forwarder port directly. The forwarder refuses any connection without its token, and Chrome's own DevTools port listens only inside the browser container. The browser's traffic leaves through the agent's `brn` bridge, so the §9.4 egress rules cover it too.
 - **Agents:** `AGENT_BROWSER_CDP` keeps pointing at the server's `/browser` relay (`ws://brownie:7000/browser` through the relay), so the gates stay in one place: setting off, cut, takeover, lazy start (TL). The cost is that frames cross the SSH connection twice on SSH runners; that's acceptable for v1.
 - **Humans watch and take over** through the server as today. The CDP stream is carried over the runner connection (**Or**).
 - **`browserSupport`** moves into the Isolation: `capabilities.browser`, plus a check. The "remote `DOCKER_HOST`" refusal goes.
+- **Each runner's own Docker:** the browser container and its volumes live on the agent's runner's daemon, not the server's. The profile volume goes with the home: on terminate and on move (`isolation.remove`).
 - **This machine, Host:** keeps today's browser container (**Or**). It mounts the agent's drive folder read-only at the same path, with downloads to `<drive folder>/downloads`. agent-browser must be on the host, checked with a notice as today.
 - **SSH Host:** has no browser (**Or**).
 
