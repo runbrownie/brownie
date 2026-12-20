@@ -358,15 +358,13 @@ test("a Codex profile on a Host runner: the persistent badge on its option and t
   expect(screen.queryByText(/Its limits are its container/)).toBeNull();
 });
 
-test("when the option is refused too, the refusal comes before the consent note in the footer", async () => {
+test("when the option is refused too, the refusal is on the option only and the footer carries just the consent note", async () => {
   world([HP("designer-codex", { harness: "codex", secretEnvNames: ["FIGMA_TOKEN"] })]);
   showRouted({ runner: "this-machine-docker", harness: "claude" });
   const list = await openPicker();
   await userEvent.click(within(list).getByRole("option", { name: /designer-codex/ }));
   const footer = (await screen.findByText(/Spawned agents get/)).parentElement as HTMLElement;
-  const text = footer.textContent ?? "";
-  expect(text.indexOf("has no credential yet")).toBeGreaterThanOrEqual(0);
-  expect(text.indexOf("has no credential yet")).toBeLessThan(text.indexOf("Spawned agents get"));
+  expect(footer).not.toHaveTextContent("has no credential yet");
 });
 
 test("a profile whose named credential no longer exists reads as missing, never spawnable", async () => {
