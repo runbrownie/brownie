@@ -7,6 +7,7 @@ import {
   DOCKER_TURNED_ON,
   type DockerInsideState,
   type RunnerView,
+  runnerChangeOf,
   summarizeChanges,
   type UserAdminItem,
 } from "@brownie/shared";
@@ -51,7 +52,8 @@ import { useShortcut } from "@/lib/shortcuts";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
 import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
-import { RUNNER_COPY, whatsKept } from "../runners/messages";
+import { runnersQueryOptions } from "../runners/api";
+import { MOVE_COPY, RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
@@ -718,8 +720,25 @@ function DockerInsideRow({
   );
 }
 
+/**
+ * The runner a pending move leaves and the one it goes to (design E3): the summary names agent.yaml's runner, the
+ * target, while the process still runs on the one the restart's runner line comes from. Labels are the runner list's.
+ */
+function usePendingMove(agent: AgentSummary): { from: string; to: string } | undefined {
+  const change = agent.restartPending ? runnerChangeOf(agent.restartChanges) : undefined;
+  const list = useQuery({ ...runnersQueryOptions, enabled: change !== undefined }).data;
+  if (!change) return undefined;
+  // A side that names no runner ("default") runs on the team's default.
+  const label = (name: string) => {
+    const resolved = name === "default" ? (list?.defaultRunner ?? name) : name;
+    return list?.runners.find((r) => r.name === resolved)?.label ?? resolved;
+  };
+  return { from: label(change.from), to: agent.runner?.label ?? label(change.to) };
+}
+
 function Runner({ agent }: { agent: AgentSummary }) {
   const parentHandle = useHandle(agent.session?.parentRef ?? "");
+  const move = usePendingMove(agent);
   const riskLabel = useFullAccessLabel(agent.harness, agent.runner);
   // The restart that is pending applies these lines ("model: sonnet → opus"); a row says so only for its own.
   const pendingFor = (field: "model" | "effort") =>
@@ -741,7 +760,16 @@ function Runner({ agent }: { agent: AgentSummary }) {
           <>
             <dt className="text-muted-foreground">{RUNNER_COPY.label}</dt>
             <dd className="grid min-w-0 gap-0.5">
-              <span className="[overflow-wrap:anywhere]">{runnerItemLabel(agent.runner)}</span>
+              {move ? (
+                <>
+                  <span className="[overflow-wrap:anywhere]">{move.from}</span>
+                  <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                    {MOVE_COPY.afterTurn(move.to)}
+                  </span>
+                </>
+              ) : (
+                <span className="[overflow-wrap:anywhere]">{runnerItemLabel(agent.runner)}</span>
+              )}
               {agent.runner.status !== "ready" && agent.runner.reason && (
                 <span className="text-muted-foreground">{agent.runner.reason}</span>
               )}

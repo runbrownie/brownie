@@ -141,6 +141,19 @@ export const DOCKER_TURNED_OFF = "docker inside: on → off";
 /** The line of the Docker inside setting turned on. */
 export const DOCKER_TURNED_ON = "docker inside: off → on";
 
+const RUNNER_LINE = /^runner: (.+) → (.+)$/;
+/**
+ * The runner names of a change list's runner line ("runner: this-machine-docker → gpu-box", the `runner` scalar's):
+ * the move a pending restart applies (runners spec §6.6). "default" stands for a side that names none.
+ */
+export function runnerChangeOf(lines: readonly string[]): { from: string; to: string } | undefined {
+  for (const line of lines) {
+    const m = RUNNER_LINE.exec(line);
+    if (m?.[1] && m[2]) return { from: m[1], to: m[2] };
+  }
+  return undefined;
+}
+
 /** A proxy line (added, removed, changed): the config restart that applies it sleeps the browser (spec §9). */
 export const isBrowserProxyChange = (line: string): boolean => line.startsWith("browser proxy ");
 

@@ -52,6 +52,50 @@ export function terminateDeletes(runner: RunnerHome, browserOn = false): string 
     : DRIVE_LATER;
 }
 
+/** The runner an agent leaves on a move: its label, whether it is reachable and whose home it uses. */
+type MoveFrom = {
+  label: string;
+  status: "ready" | "unreachable" | "unavailable";
+  capabilities: { home: "owned" | "user" };
+};
+
+/** The move confirm and its consequences (runners spec §6.6, design E1-E3; CPO clarifications 11, 21, 29, 37, 38). */
+export const MOVE_COPY = {
+  title: (handle: string, to: string) => `Move @${handle} to ${to}?`,
+  confirm: (handle: string) => `Move @${handle}`,
+  // TODO-COPY: the pending label isn't in the spec; "Moving…" follows the dialogs' "Restarting…", "Deleting…".
+  pending: "Moving…",
+  /**
+   * What the move deletes: the home on the runner it leaves, with the browser's sign-ins when its browser is on; a
+   * runner with no home of its own (This machine (Host)) only signs the browser out. An unreachable runner's home goes
+   * when it's back.
+   */
+  body: (from: MoveFrom, browserOn: boolean): string => {
+    if (from.capabilities.home === "user") return "Its browser is signed out of every site.";
+    const home = `Files in its home on ${from.label} are deleted${browserOn ? ", and its browser is signed out of every site" : ""}. Push code first.`;
+    return from.status === "unreachable"
+      ? `${home} ${from.label} is unreachable; its home is deleted when it's back.`
+      : home;
+  },
+  /** The muted line: what moves with it, and its live spawned agents with their count. */
+  kept: (spawned: number): string => {
+    const kept = "Its drive folder, settings and sessions move with it";
+    if (spawned === 0) return `${kept}.`;
+    // TODO-COPY: CPO clarifications 21 and 29 give the plural ("2 spawned agents"); the singular here is a placeholder.
+    if (spawned === 1)
+      return `${kept}, and so does its 1 spawned agent. If it's running, it's stopped, and its home is deleted too.`;
+    return `${kept}, and so do its ${spawned} spawned agents. Running ones are stopped, and their homes are deleted too.`;
+  },
+  /** The save bar's consequence while the draft changes the runner (design E1). */
+  whenIdle: (handle: string, to: string) => `Moves @${handle} to ${to} when idle.`,
+  /** Agent details' Runner row while the move waits for the turn (design E3). */
+  afterTurn: (to: string) => `${to} · moves after this turn`,
+} as const;
+
+/** Whether a move asks first: it deletes a home, or the browser's profile (This machine (Host) has only that to lose). */
+export const moveConfirms = (from: MoveFrom, browserOn: boolean): boolean =>
+  from.capabilities.home === "owned" || browserOn;
+
 /** The "What's kept?" popover (CPO clarification 31). */
 export function whatsKept(runner: RunnerHome): string {
   const drive =

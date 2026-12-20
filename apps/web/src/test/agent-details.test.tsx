@@ -19,6 +19,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { AgentDetails } from "@/features/session/agent-details";
 import { type StopCrons, useStopCrons } from "@/features/session/stop-crons";
 import { harnessesQueryOptions } from "@/features/settings/api";
@@ -27,7 +28,13 @@ import { sessionQueryOptions } from "@/lib/session";
 import { harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { json, mockApi, validQuery } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
+import {
+  agentSummary,
+  dockerRunner,
+  hostRunner,
+  runnerRow,
+  runnersBody,
+} from "@/test/session-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -602,6 +609,30 @@ test("Runner: the runner row names the agent's runner, with its status and reaso
   expect(off.getByText("Runner", { selector: "dt" }).nextElementSibling).toHaveTextContent(
     "This machine (Host) · UnavailableHost runners are turned off on this server.",
   );
+});
+
+test("Runner: a pending move keeps the current runner, with 'moves after this turn' naming the new one", async () => {
+  const gpuBox = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+  const moving = {
+    // The summary names agent.yaml's runner: the one it moves to.
+    runner: gpuBox,
+    restartChanges: ["model: sonnet → opus", "runner: this-machine-docker → gpu-box"],
+  };
+  const first = setup({
+    agent: agentSummary({ ...moving, restartPending: true }),
+    seed: (qc) =>
+      qc.setQueryData(runnersQueryOptions.queryKey, {
+        ...runnersBody(),
+        runners: [...runnersBody().runners, runnerRow(gpuBox, { kind: "ssh" })],
+      }),
+  });
+  expect(rowValue(await section("Runner"), "Runner")).toBe(
+    "This machine (Docker)gpu-box · moves after this turn",
+  );
+  first.unmount();
+  // Once the restart has run, the runner is the new one, with no hint.
+  setup({ agent: agentSummary({ ...moving, restartPending: false }) });
+  expect(rowValue(await section("Runner"), "Runner")).toBe("gpu-box");
 });
 
 test("Runner: a spawned agent's runner says it runs on its spawner's", async () => {

@@ -296,13 +296,19 @@ test("the page is the noun: h1 and document title read Configuration · @ana (Ta
   await waitFor(() => expect(document.title).toBe("Configuration · @ana · Brownie"));
 });
 
-test("a human changes the runner (Task 27): the footer says it restarts when idle, and Save sends agent.yaml with the new runner", async () => {
+test("a human changes the runner (Task 27): the footer says it moves when idle, and the move confirm's Move sends agent.yaml with the new runner", async () => {
   agent = { ...agent, status: "idle" };
   await open();
   await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
   await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
-  expect(within(footer()).getByText("Restarts @ana when idle.")).toBeInTheDocument();
+  expect(
+    within(footer()).getByText("Moves @ana to This machine (Host) when idle."),
+  ).toBeInTheDocument();
   await userEvent.click(save());
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Move @ana to This machine (Host)?",
+  });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Move @ana" }));
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
     files: {
@@ -813,6 +819,11 @@ test("Docker to a Host runner on a Codex agent: Save without the box is refused 
   expect(puts()).toHaveLength(0);
   await userEvent.click(screen.getByRole("checkbox", { name: CODEX_ACK }));
   await userEvent.click(save());
+  // Leaving This machine (Docker) deletes its home: the move confirm comes after the box (design E1).
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Move @ana to This machine (Host)?",
+  });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Move @ana" }));
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(bodyOf(puts()[0]).acknowledgedRisk).toBe("codex-local");
   expect(Object.keys(bodyOf(puts()[0]).files as object)).toEqual(["agent.yaml"]);
