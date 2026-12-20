@@ -197,6 +197,8 @@ export function LiveLine({
   if (fact.kind === "tasks") return <span role="status" className="sr-only" />;
   const giveWay = threeViews ? "@max-[60rem]:hidden" : "@max-[48rem]:hidden";
   const runnerLine = fact.runner !== undefined;
+  // The text is content-sized (one left-aligned run with its units) for a runner's reason and for a pending move.
+  const sized = runnerLine || fact.kind === "move";
   return (
     // One run: the text and its " · " units sit adjacent, left-aligned; the wrapper takes the free header room (never
     // the text), so "Open session" never floats away from the line. An errored runner line stays on a phone, for its link.
@@ -213,7 +215,7 @@ export function LiveLine({
           // The text is sized to its content and truncates only when nothing else on the line can give way first
           // ("Open session" hides below its own breakpoint); any other fact fills the line.
           "hidden min-w-0 truncate text-[0.8125rem] whitespace-normal text-muted-foreground sm:block",
-          runnerLine ? "shrink grow-0 basis-auto" : "grow basis-0",
+          sized ? "shrink grow-0 basis-auto" : "grow basis-0",
           // The pending restart is also in the details and the timeline, an error in the details' Now: below this
           // header width the line would be cut to a letter or two beside the status badge, so it gives way entirely.
           (fact.kind === "restart" || fact.kind === "errored" || fact.kind === "move") && giveWay,
@@ -243,9 +245,9 @@ export function LiveLine({
             "hidden shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground sm:block",
             // An errored agent's line gives way as one unit with its text (#351): below this header width it would
             // sit beside the view switch's Session, which leads to the same place (so does Agent details' Now).
-            fact.kind === "errored" && giveWay,
+            (fact.kind === "errored" || fact.kind === "move") && giveWay,
             // Beside a runner's reason it is the first unit to give way, so the reason keeps its full text.
-            runnerLine && "@max-[72rem]:hidden",
+            runnerLine && "@max-[56rem]:hidden",
           )}
         >
           {" · "}
