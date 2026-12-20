@@ -591,6 +591,7 @@ async function connectedRunner(
     user: "ubuntu",
     name,
     isolation,
+    ...(isolation === "host" ? { acknowledgedRisk: true } : {}),
   });
   expect(added.statusCode).toBe(201);
   s.authorize(added.json().publicKey);
@@ -709,7 +710,9 @@ test("a runner's sealed key opens only under its own row id", async () => {
   await removeRunnerRow(name);
 });
 
-test("a Host runner can't be added while Host runners are off", async () => {
+const hostBox = { host: "host-box.lan", user: "ubuntu", isolation: "host" } as const;
+
+test("an SSH Host runner can't be added while Host runners are off, even acknowledged", async () => {
   const off = await makeTestApp({ env: { BROWNIE_ALLOW_HOST_RUNNERS: "false" } });
   try {
     const { cookie } = await off.signUpUser();
@@ -717,17 +720,29 @@ test("a Host runner can't be added while Host runners are off", async () => {
       method: "POST",
       url: "/api/runners",
       headers: { cookie },
-      payload: { host: "host-box.lan", user: "ubuntu", isolation: "host" },
+      payload: { ...hostBox, acknowledgedRisk: true },
     });
-    expect(res.statusCode).toBe(409);
+    expect(res.statusCode).toBe(400);
     expect(res.json().error).toMatchObject({ code: "host_runners_off", message: HOST_RUNNERS_OFF });
     expect(await off.sql`select 1 from runners where name = 'host-box'`).toHaveLength(0);
   } finally {
     await off.close();
   }
-  // With them on, the same Host runner is added.
+});
+
+test("adding an SSH Host runner without the acknowledgement is refused", async () => {
   const { cookie } = await t.signUpUser();
-  const on = await addRunner(cookie, { host: "host-box.lan", user: "ubuntu", isolation: "host" });
+  for (const ack of [{}, { acknowledgedRisk: false }]) {
+    const res = await addRunner(cookie, { ...hostBox, ...ack });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatchObject({
+      code: "risk_not_acknowledged",
+      message: "Confirm you understand the risk first.",
+    });
+    expect(await t.sql`select 1 from runners where name = 'host-box'`).toHaveLength(0);
+  }
+  // Acknowledged, the same Host runner is added.
+  const on = await addRunner(cookie, { ...hostBox, acknowledgedRisk: true });
   expect(on.statusCode).toBe(201);
   expect((await detailOf(cookie, "host-box")).connection.isolation).toBe("host");
   await removeRunnerRow("host-box");
@@ -785,6 +800,7 @@ test("a runner's isolation can't be changed after add", async () => {
     host: "fixed-box.lan",
     user: "ubuntu",
     isolation: "host",
+    acknowledgedRisk: true,
   });
   expect(again.statusCode).toBe(409);
 

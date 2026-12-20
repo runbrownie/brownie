@@ -10,6 +10,9 @@ export const THIS_MACHINE_HOST = "this-machine-host";
  */
 export const HOST_RUNNERS_OFF = "Host runners are turned off on this server.";
 
+/** Adding a Host runner without its risk box ticked (`acknowledgedRisk: true`): the server's refusal. */
+export const HOST_RUNNER_RISK_UNACKNOWLEDGED = "Confirm you understand the risk first.";
+
 /** An SSH runner added but never connected (no host key trusted yet): its status reason (CPO clarification 49). */
 export const RUNNER_NOT_CONNECTED = "Not connected";
 
@@ -188,7 +191,8 @@ const SSH_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
 /**
  * `POST /api/runners` (runners spec §13.1): host, user and isolation, with the port (22) and the server address (the
  * tunnel when absent; else a host and port, or a URL) under More options. The name is derived from the host unless
- * given; it and the isolation can't change later.
+ * given; it and the isolation can't change later. Host isolation needs `acknowledgedRisk: true` (the Add sheet's risk
+ * box, ticked).
  */
 export const addRunnerSchema = z.object({
   host: z.string().trim().max(253).regex(SSH_HOST),
@@ -197,6 +201,7 @@ export const addRunnerSchema = z.object({
   name: z.string().regex(RUNNER_NAME).optional(),
   isolation: z.enum(["host", "docker"]).default("docker"),
   serverAddress: z.string().trim().min(1).max(2048).optional(),
+  acknowledgedRisk: z.boolean().optional(),
 });
 export type AddRunnerInput = z.input<typeof addRunnerSchema>;
 

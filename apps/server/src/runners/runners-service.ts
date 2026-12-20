@@ -3,6 +3,7 @@ import { type Db, schema } from "@brownie/db";
 import {
   type AddedRunner,
   type addRunnerSchema,
+  HOST_RUNNER_RISK_UNACKNOWLEDGED,
   HOST_RUNNERS_OFF,
   isReservedRunnerName,
   RUNNER_AGENTS_PAGE,
@@ -588,7 +589,10 @@ export class SshRunners {
 
   async add(i: AddInput): Promise<AddedRunner> {
     if (i.isolation === "host" && !this.d.allowHostRunners())
-      throw new ApiError(409, "host_runners_off", HOST_RUNNERS_OFF);
+      throw new ApiError(400, "host_runners_off", HOST_RUNNERS_OFF);
+    // Agents there run as the SSH user with no sandbox: the person adding it says they understand (runners spec §13.1).
+    if (i.isolation === "host" && i.acknowledgedRisk !== true)
+      throw new ApiError(400, "risk_not_acknowledged", HOST_RUNNER_RISK_UNACKNOWLEDGED);
     const name = i.name ?? runnerNameFromHost(i.host);
     if (!RUNNER_NAME.test(name)) throw new ApiError(400, "invalid_name", RUNNER_NAME_FROM_HOST);
     if (isReservedRunnerName(name)) throw new ApiError(400, "reserved_name", RUNNER_NAME_RESERVED);

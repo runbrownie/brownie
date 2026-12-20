@@ -297,10 +297,10 @@ test("adding a Host runner without ticking the risk says so and adds nothing", a
   ).toHaveFocus();
 });
 
-test("a Host runner is added once the risk is ticked", async () => {
+test("a Host runner is added once the risk is ticked, with the acknowledgement", async () => {
   const user = userEvent.setup();
   const add = vi.fn(() => json({ name: "gpu-box", publicKey: "k" }));
-  mockApi({
+  const api = mockApi({
     "GET /api/runners": () => json(runnersBody({ docker: dockerRunner })),
     "POST /api/runners": add,
     "GET /api/runners/gpu-box": () => json(notConnected()),
@@ -312,4 +312,12 @@ test("a Host runner is added once the risk is ticked", async () => {
   await user.click(screen.getByRole("checkbox", { name: /I understand agents on this runner/ }));
   await user.click(screen.getByRole("button", { name: "Add gpu-box" }));
   await waitFor(() => expect(add).toHaveBeenCalled());
+  expect(api.calls.find((c) => c.method === "POST" && c.url === "/api/runners")?.body).toEqual({
+    host: "gpu-box.lan",
+    port: 22,
+    user: "ubuntu",
+    name: "gpu-box",
+    isolation: "host",
+    acknowledgedRisk: true,
+  });
 });

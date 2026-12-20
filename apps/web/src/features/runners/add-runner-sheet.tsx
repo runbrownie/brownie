@@ -114,6 +114,8 @@ export default function AddRunnerSheet({
           user: user.trim(),
           name,
           isolation,
+          // Checked above: Host can't be submitted unticked. The server asks for it too.
+          ...(isolation === "host" && acknowledged ? { acknowledgedRisk: true } : {}),
           ...(address.mode === "address" ? { serverAddress: address.address.trim() } : {}),
         });
         await qc.invalidateQueries({ queryKey: runnersQueryOptions.queryKey, exact: true });
