@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Copy } from "lucide-react";
 import { createContext, type ReactNode, use, useId, useState } from "react";
-import { CodeText } from "@/components/code-text";
+import { CodeText, codeTextClass } from "@/components/code-text";
 import { CopyFailed, CopyIcon, useCopy } from "@/components/copy-feedback";
 import { ErrorLine } from "@/components/error-line";
 import { InlineOutcome } from "@/components/inline-outcome";
@@ -17,6 +17,7 @@ import { fetchRunnerAgents, runnerQueryKey, runnerQueryOptions, startRunnerCheck
 import { CheckList } from "./check-list";
 import { DeleteRunner } from "./delete-runner";
 import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
+import { NoBreakHyphens } from "./runner-notice";
 import { RunnerStatusLine } from "./runner-status";
 
 type RunnerPageState = {
@@ -105,7 +106,17 @@ function StatusSection() {
       </div>
       {runner.reason && (
         <p className={`${smallClass} text-muted-foreground [overflow-wrap:anywhere]`}>
-          <CodeText text={runner.reason} />
+          {runner.reason.split("`").map((part, i) =>
+            i % 2 === 1 ? (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+              <code key={i} className={codeTextClass}>
+                {part}
+              </code>
+            ) : (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a static split of one string
+              <NoBreakHyphens key={i}>{part}</NoBreakHyphens>
+            ),
+          )}
         </p>
       )}
       <InlineOutcome tone={checkFailed ? "error" : undefined}>{checkFailed}</InlineOutcome>
@@ -338,7 +349,7 @@ export function RunnerPageView({ name }: { name: string }) {
           {COPY.back}
         </Link>
         <h2 className="font-heading text-base leading-5 font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">
-          {runner?.label ?? name}
+          <NoBreakHyphens>{runner?.label ?? name}</NoBreakHyphens>
         </h2>
       </div>
       {!runner && query.isError && (

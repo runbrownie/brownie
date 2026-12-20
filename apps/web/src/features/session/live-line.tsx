@@ -196,34 +196,42 @@ export function LiveLine({
   // Beside the button, never around it. Count changes don't announce (spec §5.4).
   if (fact.kind === "tasks") return <span role="status" className="sr-only" />;
   const giveWay = threeViews ? "@max-[60rem]:hidden" : "@max-[48rem]:hidden";
+  const runnerLine = fact.runner !== undefined;
   return (
-    <>
+    // One run: the text and its " · " units sit adjacent, left-aligned; the wrapper takes the free header room (never
+    // the text), so "Open session" never floats away from the line. An errored runner line stays on a phone, for its link.
+    <span
+      className={cn(
+        "min-w-0 grow basis-0 items-baseline whitespace-pre",
+        runnerLine ? "flex" : "hidden sm:flex",
+      )}
+    >
       <span
         role="status"
         title={fact.title}
         className={cn(
-          // With "Open runner" after it the text is its own width (the link sits right after it) and shrinks only
-          // when the header is full; any other fact takes the free room.
-          "hidden min-w-0 truncate text-[0.8125rem] text-muted-foreground sm:block",
-          fact.runner === undefined ? "grow basis-0" : "shrink grow-0 basis-auto",
+          // The text is sized to its content and truncates only when nothing else on the line can give way first
+          // ("Open session" hides below its own breakpoint); any other fact fills the line.
+          "hidden min-w-0 truncate text-[0.8125rem] whitespace-normal text-muted-foreground sm:block",
+          runnerLine ? "shrink grow-0 basis-auto" : "grow basis-0",
           // The pending restart is also in the details and the timeline, an error in the details' Now: below this
           // header width the line would be cut to a letter or two beside the status badge, so it gives way entirely.
           (fact.kind === "restart" || fact.kind === "errored" || fact.kind === "move") && giveWay,
         )}
       >
-        {fact.kind === "move" || (fact.kind === "errored" && fact.runner !== undefined) ? (
+        {fact.kind === "move" || (fact.kind === "errored" && runnerLine) ? (
           <NoBreakHyphens>{fact.text}</NoBreakHyphens>
         ) : (
           fact.text
         )}
       </span>
-      {fact.runner !== undefined && (
+      {runnerLine && (
         // The one part of an errored runner line that stays below the give-way width, on a phone too: the way to
         // the runner's page, with no reason or separator beside it.
         <span className="shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground">
           <span className={cn("hidden sm:inline", giveWay)}>{" · "}</span>
           <OpenRunnerLink
-            name={fact.runner}
+            name={fact.runner as string}
             className="underline-offset-2 hover:text-foreground hover:underline"
           />
         </span>
@@ -236,6 +244,8 @@ export function LiveLine({
             // An errored agent's line gives way as one unit with its text (#351): below this header width it would
             // sit beside the view switch's Session, which leads to the same place (so does Agent details' Now).
             fact.kind === "errored" && giveWay,
+            // Beside a runner's reason it is the first unit to give way, so the reason keeps its full text.
+            runnerLine && "@max-[72rem]:hidden",
           )}
         >
           {" · "}
@@ -248,7 +258,7 @@ export function LiveLine({
           </Link>
         </span>
       )}
-    </>
+    </span>
   );
 }
 
