@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import Docker from "dockerode";
 import { afterAll, describe, expect, test } from "vitest";
+import { runThrowaway } from "../../harnesses/throwaway.ts";
 import { dockerodeClient } from "./client.ts";
 
 /**
  * `runAttached` against a real daemon: stdin in, stdout and stderr apart, the exit code, a file read while it runs,
- * and an abort that kills it. Gated: `BROWNIE_DOCKER_TESTS=1`. The image is `BROWNIE_TEST_SMALL_IMAGE` (default the
+ * and an abort that kills it; and a throwaway of the base image (`BROWNIE_TEST_BASE_IMAGE`, default `brownie-base:test`)
+ * handing back a file after its exit and after a timeout. Gated: `BROWNIE_DOCKER_TESTS=1`. The image is `BROWNIE_TEST_SMALL_IMAGE` (default the
  * official busybox), present already (never pulled here). Its containers are named `<BROWNIE_CONTAINER_PREFIX>-attach-…`
  * (default prefix `bwn-int`) and removed by exact name in `afterAll`.
  */
@@ -14,6 +16,7 @@ const enabled = process.env.BROWNIE_DOCKER_TESTS === "1";
 const IMAGE =
   process.env.BROWNIE_TEST_SMALL_IMAGE ?? "public.ecr.aws/docker/library/busybox:latest";
 const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
+const BASE_IMAGE = process.env.BROWNIE_TEST_BASE_IMAGE ?? "brownie-base:test";
 const names: string[] = [];
 const docker = dockerodeClient(new Docker());
 
@@ -85,5 +88,43 @@ describe.skipIf(!enabled)("runAttached (real Docker)", () => {
     ac.abort();
     expect(await run.exit).toBe(137);
     await docker.remove(run.id, { force: true });
+  }, 60_000);
+
+  const named = () => {
+    const name = `${PREFIX}-attach-${randomBytes(4).toString("hex")}`;
+    names.push(name);
+    return name;
+  };
+
+  test("a throwaway of the base image hands back a file it wrote, after its exit", async () => {
+    const r = await runThrowaway(docker, {
+      name: named(),
+      image: BASE_IMAGE,
+      serverId: "00000000-0000-4000-8000-000000000000",
+      cmd: ["/bin/sh", "-c", '/usr/bin/cat > "$HOME/auth.json"; echo out'],
+      stdin: "refreshed\n",
+      timeoutMs: 30_000,
+      network: "none",
+      files: ["/run/throwaway/auth.json"],
+    });
+    expect(r.result).toEqual({ code: 0, stdout: "out\n" });
+    expect(r.files.get("/run/throwaway/auth.json")?.toString()).toBe("refreshed\n");
+    expect(await docker.findContainer(names.at(-1) ?? "")).toBeUndefined();
+  }, 60_000);
+
+  test("a throwaway of the base image that times out still hands back the file", async () => {
+    const r = await runThrowaway(docker, {
+      name: named(),
+      image: BASE_IMAGE,
+      serverId: "00000000-0000-4000-8000-000000000000",
+      cmd: ["/bin/sh", "-c", '/usr/bin/cat > "$HOME/auth.json"; exec /usr/bin/sleep 600'],
+      stdin: "refreshed\n",
+      timeoutMs: 3_000,
+      network: "none",
+      files: ["/run/throwaway/auth.json"],
+    });
+    expect(r.result).toBe("timeout");
+    expect(r.files.get("/run/throwaway/auth.json")?.toString()).toBe("refreshed\n");
+    expect(await docker.findContainer(names.at(-1) ?? "")).toBeUndefined();
   }, 60_000);
 });

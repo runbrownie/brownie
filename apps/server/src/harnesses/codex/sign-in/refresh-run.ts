@@ -110,13 +110,15 @@ function judge(status: unknown, copy: Buffer | undefined): RefreshRun {
   return { kind: "refreshed", auth: copy };
 }
 
-const MARK = "--brownie-auth-json--";
+/** Where the throwaway's copy of the account file lives: `runThrowaway` hands it back, on a timeout too. */
+const COPY = `${THROWAWAY_HOME}/auth.json`;
 
 /**
  * The throwaway's script (`/bin/sh -c SCRIPT sh <codex>`): the first stdin line is the account file, written into the
  * tmpfs `CODEX_HOME`; the rest is fed to `codex app-server`, whose stdin stays open until its answer to request 2 is out
- * or `BROWNIE_CALL_TICKS` tenths of a second have passed. It prints that answer, a mark, and the copy as Codex left it,
- * so a copy Codex refreshed comes out even when the request had no answer in time.
+ * or `BROWNIE_CALL_TICKS` tenths of a second have passed. It prints that answer; the copy as Codex left it is read out
+ * of the container after (`runThrowaway`'s `files`), so a copy Codex refreshed comes back even when the request had no
+ * answer in time, or the throwaway hit its limit.
  */
 export const CODEX_CALL_SCRIPT = [
   "set -eu",
@@ -130,8 +132,6 @@ export const CODEX_CALL_SCRIPT = [
     "do /usr/bin/sleep 0.1; i=$((i+1)); done; } " +
     `| "$1" ${ARGS.join(" ")} > "$CODEX_HOME/rpc.out" 2>/dev/null || true`,
   `/usr/bin/grep '"id":2' "$CODEX_HOME/rpc.out" || true`,
-  `printf '%s\\n' '${MARK}'`,
-  '/usr/bin/cat "$CODEX_HOME/auth.json"',
 ].join("\n");
 
 /** What the throwaway gets on stdin: the account file on one line, then `initialize`, `initialized` and request 2. */
@@ -167,13 +167,10 @@ export type CodexCaller = (
 /** A copy worth handing back: one with bytes. */
 const withCopy = (copy: Buffer | undefined) => (copy?.length ? { copy } : {});
 
-/** Splits the throwaway's stdout into request 2's answer and the copy; a failed answer keeps the copy. */
-function readOutput(stdout: string): CodexCall {
-  const at = stdout.indexOf(`${MARK}\n`);
-  if (at < 0) return { kind: "failed", reason: "no_output" };
-  const copy = Buffer.from(stdout.slice(at + MARK.length + 1), "utf8");
+/** Request 2's answer from the throwaway's stdout, with the copy it handed back; a failed answer keeps the copy. */
+function readOutput(stdout: string, copy: Buffer | undefined): CodexCall {
   let answer: Record<string, unknown> | undefined;
-  for (const line of stdout.slice(0, at).split("\n")) {
+  for (const line of stdout.split("\n")) {
     try {
       const m = JSON.parse(line) as Record<string, unknown>;
       if (m.id === 2) answer = m;
@@ -202,9 +199,9 @@ export type ContainerCodex = {
 
 /**
  * Codex in a throwaway container of the base image (runners spec §12.3), when This machine (Docker) is ready. The
- * account file goes in on stdin and comes back on stdout; it is never in env, on a disk or on the drive there. The
- * script stops waiting for the answer before the throwaway's own limit, so the copy comes back even without an answer;
- * only a throwaway that hits its limit (`timeout`) returns no copy, and a refresh Codex made in it is then lost.
+ * account file goes in on stdin and comes back read out of the container's tmpfs (`runThrowaway`'s `files`), after the
+ * call as after a timeout; it is never in env, on a disk or on the drive there. So a refresh Codex made comes back even
+ * when the throwaway hits its limit, and the caller writes it back (`ChatgptRefresh`).
  */
 export function containerCodexCaller(o: ContainerCodex): CodexCaller {
   return async (auth, method, params, call) => {
@@ -215,7 +212,7 @@ export function containerCodexCaller(o: ContainerCodex): CodexCaller {
     } catch {
       return { kind: "failed", reason: "unusable_file" };
     }
-    const r = await runThrowaway(o.docker, {
+    const { result: r, files } = await runThrowaway(o.docker, {
       image: o.image,
       serverId: await o.serverId(),
       cmd: ["/bin/sh", "-c", CODEX_CALL_SCRIPT, "sh", o.bin],
@@ -226,10 +223,12 @@ export function containerCodexCaller(o: ContainerCodex): CodexCaller {
       ],
       stdin: input,
       timeoutMs: o.timeoutMs ?? requestMs + THROWAWAY_MARGIN_MS,
+      files: [COPY],
       ...(o.log ? { log: o.log } : {}),
     });
-    if (r === "timeout") return { kind: "failed", reason: "timeout" };
-    return readOutput(r.stdout);
+    const copy = files.get(COPY);
+    if (r === "timeout") return { kind: "failed", reason: "timeout", ...withCopy(copy) };
+    return readOutput(r.stdout, copy);
   };
 }
 

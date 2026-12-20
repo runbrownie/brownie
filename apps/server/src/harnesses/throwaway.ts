@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { AsyncQueue, ProcessNotRunningError, type Transport } from "@brownie/harness";
@@ -63,24 +64,93 @@ export function throwawayOptions(i: ThrowawayInput): ContainerCreateOptions {
   };
 }
 
+type ThrowawayRun = ThrowawayInput & {
+  stdin?: string;
+  timeoutMs: number;
+  log?: { warn(o: object, msg: string): void };
+};
+export type ThrowawayResult = { code: number | null; stdout: string } | "timeout";
+
+/**
+ * The script a throwaway that hands back files runs as its own process (`/bin/sh -c SCRIPT sh <mark> <cmd…>`): the
+ * command, then the mark and its exit code on a line of their own on stdout, then a sleep that keeps the container, and
+ * its tmpfs, until the server has read the files out and removed it.
+ */
+export const THROWAWAY_KEEP_SCRIPT =
+  'm=$1; shift; c=0; "$@" || c=$?; printf \'\\n%s %s\\n\' "$m" "$c"; exec /usr/bin/sleep 3600';
+
 /**
  * One short harness call on this machine, in a throwaway container of the base image (`throwawayOptions`). Its input
  * comes on stdin, never in env (an inspect shows env), and its result on stdout, read from the attach stream. The
  * container is removed after it exits or times out (`"timeout"`); one a crash left is removed at the next boot
  * (`sweepThrowaways`).
+ *
+ * With `files`, the container is kept past the command (`THROWAWAY_KEEP_SCRIPT`), and the files named (absolute paths
+ * in its tmpfs, Codex's `auth.json`) are read out of it before it is removed, on a timeout as after the command's exit:
+ * a file the command changed comes back either way. A file that can't be read is missing from `files`.
  */
+export function runThrowaway(docker: DockerClient, i: ThrowawayRun): Promise<ThrowawayResult>;
+export function runThrowaway(
+  docker: DockerClient,
+  i: ThrowawayRun & { files: string[] },
+): Promise<{ result: ThrowawayResult; files: Map<string, Buffer> }>;
 export async function runThrowaway(
   docker: DockerClient,
-  i: ThrowawayInput & {
-    stdin?: string;
-    timeoutMs: number;
-    log?: { warn(o: object, msg: string): void };
-  },
-): Promise<{ code: number | null; stdout: string } | "timeout"> {
+  i: ThrowawayRun & { files?: string[] },
+): Promise<ThrowawayResult | { result: ThrowawayResult; files: Map<string, Buffer> }> {
+  if (i.files) return runKeepingFiles(docker, { ...i, files: i.files });
   return docker.runToExit(throwawayOptions(i), i.timeoutMs, {
     ...(i.stdin !== undefined ? { stdin: i.stdin } : {}),
     onRemoveError: (err) => i.log?.warn({ err }, "removing a throwaway container failed"),
   });
+}
+
+async function runKeepingFiles(
+  docker: DockerClient,
+  i: ThrowawayRun & { files: string[] },
+): Promise<{ result: ThrowawayResult; files: Map<string, Buffer> }> {
+  // A fresh mark per run, so nothing the command prints can pass for it.
+  const mark = `--brownie-done-${randomBytes(8).toString("hex")}--`;
+  const run = await startThrowaway(docker, {
+    ...i,
+    cmd: ["/bin/sh", "-c", THROWAWAY_KEEP_SCRIPT, "sh", mark, ...i.cmd],
+  });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const out: Buffer[] = [];
+    const done = new Promise<{ code: number | null; stdout: string }>((resolve) => {
+      const at = new RegExp(`\\n${mark} (\\d+)\\n`);
+      run.stdout.on("data", (c: Buffer) => {
+        out.push(Buffer.from(c));
+        const text = Buffer.concat(out).toString("utf8");
+        const m = at.exec(text);
+        if (m) resolve({ code: Number(m[1]), stdout: text.slice(0, m.index) });
+      });
+      // The keeper itself gone (killed, or no shell): what came out is all there is.
+      void run.exit.then((code) => resolve({ code, stdout: Buffer.concat(out).toString("utf8") }));
+    });
+    run.stderr.resume();
+    if (i.stdin !== undefined) run.stdin.write(i.stdin);
+    run.closeStdin();
+    const result = await Promise.race([
+      done,
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), i.timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    const files = new Map<string, Buffer>();
+    for (const f of i.files) {
+      const bytes = await readThrowawayFile(docker, run.id, f);
+      if (bytes) files.set(f, bytes);
+    }
+    return { result, files };
+  } finally {
+    clearTimeout(timer);
+    await docker
+      .remove(run.id, { force: true })
+      .catch((err: unknown) => i.log?.warn({ err }, "removing a throwaway container failed"));
+  }
 }
 
 /**

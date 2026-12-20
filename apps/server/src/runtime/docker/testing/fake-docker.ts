@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
+import { THROWAWAY_HOME, THROWAWAY_KEEP_SCRIPT } from "../../../harnesses/throwaway.ts";
 import {
   DOCKER_FAILED_MARKER,
   DOCKER_INSIDE_ANSWER_CHECK,
@@ -297,8 +298,10 @@ export class FakeDockerClient implements DockerClient {
       this.pidFiles.delete(`${id}\0${o.cmd[3]}`);
       return { code: 0, stdout: "" };
     }
+    // A file the container's process wrote; one missing in a throwaway's tmpfs fails the cat.
     const written = bin === "/bin/cat" && arg ? this.files.get(id)?.get(arg) : undefined;
     if (written !== undefined) return { code: 0, stdout: written };
+    if (bin === "/bin/cat" && arg?.startsWith(`${THROWAWAY_HOME}/`)) return { code: 1, stdout: "" };
     if (bin === "/bin/cat" && arg?.startsWith("/proc/")) {
       const pid = Number(arg.split("/")[2]);
       return { code: 0, stdout: this.live(id).some((p) => p.pid === pid) ? "claude\n" : "sh\n" };
@@ -418,7 +421,10 @@ export class FakeDockerClient implements DockerClient {
         timer = setTimeout(() => {
           if (over) return;
           stdout.write(run.stdout ?? "");
-          finish(run.code ?? 0);
+          // A throwaway kept for its files (`THROWAWAY_KEEP_SCRIPT`): the mark and the code, then it runs on.
+          const [, , script, , mark] = opts.Cmd ?? [];
+          if (script === THROWAWAY_KEEP_SCRIPT) stdout.write(`\n${mark} ${run.code ?? 0}\n`);
+          else finish(run.code ?? 0);
         }, run.delayMs ?? 0);
       })();
     });

@@ -190,7 +190,11 @@ test("a sign-in the server's refresh marked dead raises the same item", async ()
       result: { authMethod: "chatgpt", authToken: null, requiresOpenaiAuth: true },
     };
     const copy = (stdin ?? "").split("\n")[0] ?? "{}";
-    return { code: 0, stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${copy}\n` };
+    return {
+      code: 0,
+      stdout: `${JSON.stringify(answer)}\n`,
+      files: { "/run/throwaway/auth.json": `${copy}\n` },
+    };
   };
   const carriers: AccountCarrier[] = [{ accountKey: s.accountKey, credential: s.name, agents: [] }];
   const quiet = () => {};
@@ -255,7 +259,8 @@ function accountWorld(
           };
     return {
       code: 0,
-      stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(next)}\n`,
+      stdout: `${JSON.stringify(answer)}\n`,
+      files: { "/run/throwaway/auth.json": `${JSON.stringify(next)}\n` },
     };
   };
   const logs: string[] = [];
