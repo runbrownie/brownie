@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
@@ -11,6 +11,9 @@ beforeAll(async () => {
   t = await makeTestApp({ docker });
 });
 afterAll(() => t.close());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 test("the runner list needs a signed-in user", async () => {
   expect((await t.app.inject({ method: "GET", url: "/api/runners" })).statusCode).toBe(401);
@@ -63,6 +66,17 @@ async function addSshRunner(name: string) {
 }
 const yamlOf = (runner: string) =>
   `display_name: X\ndescription: x\nharness: claude\nrunner: ${runner}\n`;
+/** Points the agent's agent.yaml at `runner`. */
+const nameRunner = (agentId: string, runner: string) =>
+  t.sql`update config_documents set content = ${yamlOf(runner)} where owner_kind = 'agent' and owner_id = ${agentId} and name = 'agent.yaml'`;
+const clearTeamDefault = async () => {
+  const { user } = await t.signUpUser();
+  await t.app.teamSettings.update({ defaultRunner: undefined }, user.id, {
+    kind: "human",
+    ref: user.ref,
+    handle: user.handle,
+  });
+};
 
 test("the runner list says how each runner is reached", async () => {
   const { cookie } = await t.signUpUser({ handle: "lister" });
@@ -81,7 +95,13 @@ test("the runner list says how each runner is reached", async () => {
         n === "list-box" ? { state: "ready" } : status.call(t.app.runners, n),
       ),
   ];
-  const res = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
+  let res: Awaited<ReturnType<typeof t.app.inject>>;
+  try {
+    res = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
+  } finally {
+    await t.sql`delete from runners where name = 'list-box'`;
+    for (const spy of spies) spy.mockRestore();
+  }
   const rows = res.json().runners as {
     name: string;
     kind: string;
@@ -100,8 +120,6 @@ test("the runner list says how each runner is reached", async () => {
     host: "list-box.lan",
     user: "ubuntu",
   });
-  await t.sql`delete from runners where name = 'list-box'`;
-  for (const spy of spies) spy.mockRestore();
 });
 
 test("deleting a runner named by an agent, a profile or a kit is refused with each listed", async () => {
@@ -151,7 +169,9 @@ test("this-machine runners can't be deleted", async () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe("this_machine_runner");
-    expect(res.json().error.message).toBe("This machine's runners are built in, so they can't be deleted.");
+    expect(res.json().error.message).toBe(
+      "This machine's runners are built in, so they can't be deleted.",
+    );
   }
   expect(await t.sql`select 1 from runners where connection = 'this_machine'`).toHaveLength(2);
 });
@@ -171,11 +191,15 @@ test("the default runner can only name an existing runner", async () => {
   expect(bad.json().error.code).toBe("invalid_settings");
   expect(bad.json().error.fields.defaultRunner).toBeTruthy();
 
-  const ok = await patch("this-machine-host");
-  expect(ok.statusCode).toBe(200);
-  expect(ok.json().defaultRunner).toBe("this-machine-host");
-  const list = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
-  expect(list.json().defaultRunner).toBe("this-machine-host");
+  try {
+    const ok = await patch("this-machine-host");
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().defaultRunner).toBe("this-machine-host");
+    const list = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
+    expect(list.json().defaultRunner).toBe("this-machine-host");
+  } finally {
+    await clearTeamDefault();
+  }
 });
 
 test("a check run keeps rows in the spec's order", async () => {
@@ -219,4 +243,133 @@ test("a check run keeps rows in the spec's order", async () => {
   const hostRow = list.runners.find((r: { name: string }) => r.name === "this-machine-host");
   expect(hostRow.warnings).toBe(1);
   expect(hostRow.lastCheckedAt).toBe(detail.lastCheckedAt);
+});
+
+test.each([
+  ["GET", "/api/runners/nowhere"],
+  ["POST", "/api/runners/nowhere/check"],
+  ["DELETE", "/api/runners/nowhere"],
+] as const)("%s %s of an unknown runner is a 404", async (method, url) => {
+  const { cookie } = await t.signUpUser();
+  const res = await t.app.inject({ method, url, headers: { cookie } });
+  expect(res.statusCode).toBe(404);
+  expect(res.json().error.code).toBe("not_found");
+});
+
+test("a runner's agents are paged five at a time, by handle", async () => {
+  const { cookie } = await t.signUpUser();
+  await addSshRunner("paged-box");
+  const handles = ["pg-f", "pg-e", "pg-d", "pg-c", "pg-b", "pg-a"];
+  for (const handle of handles) await nameRunner((await t.seedAgent({ handle })).id, "paged-box");
+  const page = async (offset: number) =>
+    (
+      await t.app.inject({
+        method: "GET",
+        url: `/api/runners/paged-box?agentsOffset=${offset}`,
+        headers: { cookie },
+      })
+    ).json().agents as { total: number; offset: number; items: { handle: string }[] };
+
+  const first = await page(0);
+  expect(first.total).toBe(6);
+  expect(first.items.map((a) => a.handle)).toEqual(["pg-a", "pg-b", "pg-c", "pg-d", "pg-e"]);
+  const second = await page(5);
+  expect(second).toMatchObject({ total: 6, offset: 5 });
+  expect(second.items.map((a) => a.handle)).toEqual(["pg-f"]);
+});
+
+test("another person's Chief of Staff on a runner shows only as its owner's label, on the page and in the refusal", async () => {
+  const owner = await t.signUpUser({ name: "Zelda Quill" });
+  const other = await t.signUpUser();
+  await addSshRunner("cos-box");
+  const chief = await t.seedAgent({ handle: "zq-chief-of-staff", reportsTo: owner.user.id });
+  await t.sql`update agents set chief_of_staff = true, display_name = 'Zeldas Private Aide' where id = ${chief.id}`;
+  await nameRunner(chief.id, "cos-box");
+  const url = "/api/runners/cos-box";
+
+  const seen = await t.app.inject({ method: "GET", url, headers: { cookie: other.cookie } });
+  expect(seen.statusCode).toBe(200);
+  expect(seen.json().agents).toEqual({ total: 0, offset: 0, items: [] });
+  expect(seen.json().chiefsOfStaff).toEqual(["Zelda's Chief of Staff"]);
+  expect(seen.body).not.toContain("zq-chief-of-staff");
+  expect(seen.body).not.toContain("Zeldas Private Aide");
+  expect(seen.body).not.toContain(chief.ref);
+
+  const refused = await t.app.inject({ method: "DELETE", url, headers: { cookie: other.cookie } });
+  expect(refused.statusCode).toBe(409);
+  expect(refused.json().error).toMatchObject({
+    code: "runner_in_use",
+    agents: [],
+    chiefsOfStaff: ["Zelda's Chief of Staff"],
+  });
+  expect(refused.body).not.toContain("zq-chief-of-staff");
+  expect(refused.body).not.toContain("Zeldas Private Aide");
+  expect(refused.body).not.toContain(chief.ref);
+
+  // Its owner sees it by name.
+  const mine = await t.app.inject({ method: "GET", url, headers: { cookie: owner.cookie } });
+  expect(mine.json().agents.items).toEqual([
+    { ref: chief.ref, handle: "zq-chief-of-staff", displayName: "Zeldas Private Aide" },
+  ]);
+  expect(mine.json()).not.toHaveProperty("chiefsOfStaff");
+});
+
+test.each([
+  [
+    "a terminated agent's workload",
+    async (id: string) => {
+      await t.sql`update agents set kind = 'ephemeral', terminated_at = now() where id = ${id}`;
+    },
+  ],
+  // Its agent.yaml names another runner, but the move hasn't happened yet.
+  ["a not-yet-moved agent's workload", (id: string) => nameRunner(id, "this-machine-host")],
+])("deleting a runner %s still sits on is refused with the agent listed", async (_, setUp) => {
+  const { cookie } = await t.signUpUser();
+  const name = `resident-${Math.random().toString(36).slice(2, 8)}`;
+  await addSshRunner(name);
+  const handle = `res-${name.slice(-6)}`;
+  const agent = await t.seedAgent({ handle });
+  await t.sql`update agents set workload_runner_id = (select id from runners where name = ${name}) where id = ${agent.id}`;
+  await setUp(agent.id);
+
+  const res = await t.app.inject({
+    method: "DELETE",
+    url: `/api/runners/${name}`,
+    headers: { cookie },
+  });
+
+  expect(res.statusCode).toBe(409);
+  expect(res.json().error.code).toBe("runner_in_use");
+  expect(res.json().error.agents).toEqual([
+    { ref: agent.ref, handle, displayName: expect.any(String) },
+  ]);
+  expect(await t.sql`select 1 from runners where name = ${name}`).toHaveLength(1);
+});
+
+test("deleting the team's default runner puts new agents back on This machine (Docker)", async () => {
+  const { cookie, user } = await t.signUpUser();
+  await addSshRunner("default-box");
+  await t.app.teamSettings.update({ defaultRunner: "default-box" }, user.id, {
+    kind: "human",
+    ref: user.ref,
+    handle: user.handle,
+  });
+  try {
+    const res = await t.app.inject({
+      method: "DELETE",
+      url: "/api/runners/default-box",
+      headers: { cookie },
+    });
+    expect(res.statusCode).toBe(204);
+    const settings = await t.app.inject({
+      method: "GET",
+      url: "/api/settings/team",
+      headers: { cookie },
+    });
+    expect(settings.json()).not.toHaveProperty("defaultRunner");
+    const list = await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } });
+    expect(list.json().defaultRunner).toBe("this-machine-docker");
+  } finally {
+    await clearTeamDefault();
+  }
 });

@@ -50,9 +50,10 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import type { AgentFacing } from "../../principals/principal-text.ts";
 import type { Viewer } from "../../principals/viewer.ts";
 import type { ProfileIndex } from "../../profiles/profile-index.ts";
+import type { RunnerRegistry } from "../../runners/registry.ts";
 import type { SecretService } from "../../secrets/secret-service.ts";
 import type { TeamSettings } from "../../settings/team-settings.ts";
-import { parseTeamSettingsPatch } from "../../settings/team-settings.ts";
+import { assertKnownDefaultRunner, parseTeamSettingsPatch } from "../../settings/team-settings.ts";
 import {
   callerOf,
   type McpServer,
@@ -79,6 +80,8 @@ export type OrgToolDeps = {
   credentials: CredentialService;
   secrets: SecretService;
   settings: Pick<TeamSettings, "get" | "update">;
+  /** `update_team_settings` refuses a default runner this server doesn't have. */
+  runners: Pick<RunnerRegistry, "get">;
   /** `update_team_settings` tells the browsers here. */
   bus: Pick<EventBus, "publishAll">;
   /** A refused write is recorded here (spec §6.2); the services record their own successes. */
@@ -769,6 +772,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
       async ({ patch }, actor) => {
         const values = parseTeamSettingsPatch(patch);
         if (Object.keys(values).length === 0) return settingsOf(d.settings.get());
+        assertKnownDefaultRunner(values, d.runners);
         const { after } = await d.settings.update(values, actor.id, actor);
         d.bus.publishAll({ type: "settings_changed" });
         return settingsOf({ ...d.settings.get(), ...after });

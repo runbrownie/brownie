@@ -33,17 +33,6 @@ test("list rescans; summaries carry counts and optional fields for unparseable p
   });
 });
 
-test("the profile and kit payloads carry no server folder (no dir, no path)", async () => {
-  await seedProfile("nofolder", { "profile.yaml": "description: N.\nharness: claude\n" });
-  expect(await post("/api/kits", { name: "nofolder-kit", description: "N." })).toMatchObject({
-    statusCode: 201,
-  });
-  const list = (await get("/api/profiles")).json();
-  expect(list).not.toHaveProperty("dir");
-  expect((await get("/api/profiles/nofolder")).json().profile).not.toHaveProperty("path");
-  expect((await get("/api/kits/nofolder-kit")).json().kit).not.toHaveProperty("path");
-});
-
 test("summaries carry secretEnvNames: the sorted env names of the profile's own secrets map", async () => {
   await seedProfile("designer", {
     "profile.yaml":

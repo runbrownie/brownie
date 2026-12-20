@@ -120,6 +120,15 @@ describe("team settings", () => {
     expect((await as("owner", "GET", "/api/settings/team")).json().warmWindowMinutes).toBe(91);
   });
 
+  test("a default runner this server doesn't have is refused with the REST sentence and changes nothing", async () => {
+    const rest = await as("owner", "PATCH", "/api/settings/team", { defaultRunner: "nowhere" });
+    expect(rest.statusCode).toBe(400);
+    const r = await tool("update_team_settings", { patch: { defaultRunner: "nowhere" } });
+    expect(r.err).toBe(true);
+    expect(r.text).toBe(rest.json().error.message);
+    expect((await as("owner", "GET", "/api/settings/team")).json().defaultRunner).toBeUndefined();
+  });
+
   test("an unknown key (allowLocalRuntime included) is refused with the REST sentence", async () => {
     const rest = await as("owner", "PATCH", "/api/settings/team", { allowLocalRuntime: true });
     expect(rest.statusCode).toBe(400);

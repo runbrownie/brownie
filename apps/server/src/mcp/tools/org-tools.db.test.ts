@@ -191,6 +191,7 @@ test("a handler reached with a revoked caller row refuses with the sentence", as
     credentials: t.app.credentials,
     secrets: t.app.secrets,
     settings: t.app.teamSettings,
+    runners: t.app.runners,
     bus: t.app.bus,
   });
   let handler:

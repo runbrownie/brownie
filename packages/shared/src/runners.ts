@@ -42,8 +42,8 @@ export const runnerViewSchema = z.object({
 export type RunnerView = z.infer<typeof runnerViewSchema>;
 
 /**
- * A row of `GET /api/runners`: the runner, how many agents name it, how many of its last check's rows warn or failed,
- * and when that check ran (null before the first one).
+ * A row of `GET /api/runners`: the runner, how many agents name it, how many of its last check's rows warn (a failed
+ * row is the runner's status, not a warning), and when that check ran (null before the first one).
  */
 export const runnerSummarySchema = runnerViewSchema.extend({
   agents: z.number().int().nonnegative(),
@@ -118,7 +118,8 @@ export const RUNNER_AGENTS_PAGE = 5;
 
 /**
  * `GET /api/runners/:name` (`?agentsOffset=` pages the agents by 5): the runner, its last check's rows (in the spec's
- * order; empty before the first), whether a check is running, and what names it.
+ * order; empty before the first), whether a check is running, and what names it. An agent the viewer can't see
+ * (another person's Chief of Staff) is not among the agents: its owner's label is in `chiefsOfStaff` (vis §8).
  */
 export const runnerDetailSchema = runnerSummarySchema.omit({ agents: true }).extend({
   checks: z.array(runnerCheckSchema),
@@ -129,6 +130,8 @@ export const runnerDetailSchema = runnerSummarySchema.omit({ agents: true }).ext
     offset: z.number().int().nonnegative(),
     items: z.array(runnerAgentSchema),
   }),
+  /** Owner labels ("Or's Chief of Staff") of the agents the viewer can't see; absent when there are none. */
+  chiefsOfStaff: z.array(z.string()).optional(),
   profiles: z.array(z.string()),
   kits: z.array(z.string()),
 });

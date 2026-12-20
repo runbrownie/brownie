@@ -9,6 +9,7 @@ import {
 import { and, eq, isNull, ne, or } from "drizzle-orm";
 import { storedRunner } from "../agents/config-store.ts";
 import { HOST_RUNNERS_OFF } from "../config.ts";
+import { withTimeout } from "../with-timeout.ts";
 import {
   NO_DOCKER_ENGINE,
   type RegisteredRunner,
@@ -198,16 +199,26 @@ export type CheckState = {
   checking: boolean;
 };
 
+/** A check that hasn't ended after this long is given up (its connection may hang); the previous rows stay. */
+export const RUNNER_CHECK_TIMEOUT_MS = 5 * 60_000;
+
 /**
  * Each runner's last check result, kept in memory (runners spec §13.3): rows in the spec's order and when they were
- * taken. A check runs in the background; a second request while one runs joins it. A check that throws leaves the
- * previous rows and their time as they were.
+ * taken. A check runs in the background; a second request while one runs joins it. A check that throws, or outlasts
+ * `timeoutMs`, leaves the previous rows and their time as they were. A check still running when its runner is
+ * forgotten (deleted) writes nothing when it ends.
  */
 export class RunnerChecks {
   private readonly last = new Map<string, { checks: RunnerCheckDto[]; at: Date }>();
-  private readonly running = new Map<string, Promise<void>>();
+  private readonly running = new Map<string, { run: Promise<void>; forgotten: boolean }>();
 
-  constructor(private readonly d: { now?: () => Date; onError?: (err: unknown) => void } = {}) {}
+  constructor(
+    private readonly d: {
+      now?: () => Date;
+      onError?: (err: unknown) => void;
+      timeoutMs?: number;
+    } = {},
+  ) {}
 
   get(name: string): CheckState {
     const l = this.last.get(name);
@@ -226,31 +237,46 @@ export class RunnerChecks {
   /** Starts the runner's check in the background; resolves when it ends (the route doesn't wait). */
   start(runner: Pick<Runner, "name" | "isolation">): Promise<void> {
     const running = this.running.get(runner.name);
-    if (running) return running;
-    const run = (async () => {
+    if (running) return running.run;
+    const entry = { run: Promise.resolve(), forgotten: false };
+    entry.run = (async () => {
       try {
-        const rows = await runner.isolation.check();
-        this.last.set(runner.name, {
-          checks: inSpecOrder(rows),
-          at: this.d.now?.() ?? new Date(),
-        });
+        const rows = await withTimeout(
+          Promise.resolve().then(() => runner.isolation.check()),
+          this.d.timeoutMs ?? RUNNER_CHECK_TIMEOUT_MS,
+          `The check of ${runner.name} didn't end in time.`,
+        );
+        if (!entry.forgotten)
+          this.last.set(runner.name, {
+            checks: inSpecOrder(rows),
+            at: this.d.now?.() ?? new Date(),
+          });
       } catch (err) {
         this.d.onError?.(err);
       } finally {
-        this.running.delete(runner.name);
+        if (this.running.get(runner.name) === entry) this.running.delete(runner.name);
       }
     })();
-    this.running.set(runner.name, run);
-    return run;
+    this.running.set(runner.name, entry);
+    return entry.run;
   }
 
+  /** Drops the runner's rows; a check of it still running ends without writing any. */
   forget(name: string): void {
     this.last.delete(name);
+    const running = this.running.get(name);
+    if (running) {
+      running.forgotten = true;
+      this.running.delete(name);
+    }
   }
 }
 
+/** An agent that names a runner, with its id (for the viewer's filter; never sent). */
+export type RunnerAgentRow = RunnerAgent & { id: string };
+
 /** What names a runner (runners spec §14): agents, profiles and kits, each by its `runner:` read leniently. */
-export type RunnerNames = { agents: RunnerAgent[]; profiles: string[]; kits: string[] };
+export type RunnerNames = { agents: RunnerAgentRow[]; profiles: string[]; kits: string[] };
 
 export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
   const out = new Map<string, RunnerNames>();
@@ -262,6 +288,7 @@ export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
   const agentRows = await db
     .select({
       content: schema.configDocuments.content,
+      id: schema.agents.id,
       ref: schema.principals.ref,
       handle: schema.principals.handle,
       displayName: schema.agents.displayName,
@@ -312,6 +339,34 @@ export async function namedRunners(db: Db): Promise<Map<string, RunnerNames>> {
   return out;
 }
 
+/**
+ * What keeps a runner from being deleted: what names it, and every agent whose workload still lives on it
+ * (`workload_runner_id`: a terminated agent's, or one whose move hasn't happened yet), which the row can't outlive.
+ */
+export async function runnerUsers(
+  db: Db,
+  runner: { id: string; name: string },
+): Promise<RunnerNames> {
+  const named = (await namedRunners(db)).get(runner.name) ?? { agents: [], profiles: [], kits: [] };
+  const seen = new Set(named.agents.map((a) => a.id));
+  const resident = await db
+    .select({
+      id: schema.agents.id,
+      ref: schema.principals.ref,
+      handle: schema.principals.handle,
+      displayName: schema.agents.displayName,
+    })
+    .from(schema.agents)
+    .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
+    .where(eq(schema.agents.workloadRunnerId, runner.id));
+  const agents = [...named.agents, ...resident.filter((a) => !seen.has(a.id))].sort((a, b) =>
+    a.handle.localeCompare(b.handle),
+  );
+  return { ...named, agents };
+}
+
 /** One page of the runner's agents, five at a time. */
-export const agentsPage = (agents: RunnerAgent[], offset: number) =>
-  agents.slice(offset, offset + RUNNER_AGENTS_PAGE);
+export const agentsPage = (agents: RunnerAgent[], offset: number): RunnerAgent[] =>
+  agents
+    .slice(offset, offset + RUNNER_AGENTS_PAGE)
+    .map(({ ref, handle, displayName }) => ({ ref, handle, displayName }));

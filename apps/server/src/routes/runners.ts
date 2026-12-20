@@ -8,13 +8,18 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { signedInActor, signedInUser } from "../auth/scope.ts";
 import { ApiError } from "../errors.ts";
+import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
+import type { Viewer } from "../principals/viewer.ts";
 import { resolveRunnerAtCreate, UNKNOWN_RUNNER } from "../runners/registry.ts";
 import {
   agentsPage,
   agentsPerRunner,
   namedRunners,
+  type RunnerAgentRow,
   RunnerChecks,
+  runnerUsers,
 } from "../runners/runners-service.ts";
 import { runnerView } from "../runners/view.ts";
 
@@ -30,9 +35,22 @@ const nameParams = z.object({ name: z.string() });
  * runner a new agent gets when nothing names one.
  * `GET /api/runners/:name`: the same runner with its checks, agents (five a page, `?agentsOffset=`), profiles, kits
  * and connection details. `POST /api/runners/:name/check` runs its checks in the background (202).
- * `DELETE /api/runners/:name`: 204; 409 `{ agents, profiles, kits }` while anything names it.
+ * `DELETE /api/runners/:name`: 204; 409 `{ agents, profiles, kits }` while anything names it or an agent's workload
+ * still lives on it. A deleted runner that was the team's default is no longer it (new agents get This machine (Docker)).
+ * An agent the viewer can't see (another person's Chief of Staff) is never listed: its owner's label is, in
+ * `chiefsOfStaff` (vis §8).
  */
 export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
+  /** The agents `viewer` may see, and the owner labels of those it can't (vis §8). */
+  const shownTo = async (viewer: Viewer, all: RunnerAgentRow[]) => {
+    const hidden = await hiddenOwnerLabels(
+      app.db,
+      viewer,
+      all.map((a) => a.id),
+    );
+    return { agents: all.filter((a) => !hidden.has(a.id)), chiefsOfStaff: labelsOf(hidden) };
+  };
+
   const checks = new RunnerChecks({
     onError: (err) => app.log.warn({ err }, "a runner check failed"),
   });
@@ -89,6 +107,7 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
       if (!row) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
       await app.runners.recheck(name);
       const names = (await namedRunners(app.db)).get(name);
+      const { agents, chiefsOfStaff } = await shownTo(req.viewer, names?.agents ?? []);
       const state = checks.get(name);
       const offset = req.query.agentsOffset;
       return {
@@ -108,10 +127,11 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
           ...(row.serverAddress ? { serverAddress: row.serverAddress } : {}),
         },
         agents: {
-          total: names?.agents.length ?? 0,
+          total: agents.length,
           offset,
-          items: agentsPage(names?.agents ?? [], offset),
+          items: agentsPage(agents, offset),
         },
+        ...(chiefsOfStaff.length ? { chiefsOfStaff } : {}),
         profiles: names?.profiles ?? [],
         kits: names?.kits ?? [],
       };
@@ -131,18 +151,38 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
     const [row] = await app.db.select().from(schema.runners).where(eq(schema.runners.name, name));
     if (!row) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
     if (row.connection === "this_machine")
-      throw new ApiError(400, "this_machine_runner", "This machine's runners are built in, so they can't be deleted.");
-    const names = (await namedRunners(app.db)).get(name);
-    if (names && (names.agents.length || names.profiles.length || names.kits.length)) {
-      throw new ApiError(409, "runner_in_use", "This runner is still used by agents, profiles or kits.", {
-        agents: names.agents,
-        profiles: names.profiles,
-        kits: names.kits,
-      });
+      throw new ApiError(
+        400,
+        "this_machine_runner",
+        "This machine's runners are built in, so they can't be deleted.",
+      );
+    const users = await runnerUsers(app.db, row);
+    if (users.agents.length || users.profiles.length || users.kits.length) {
+      const { agents, chiefsOfStaff } = await shownTo(req.viewer, users.agents);
+      throw new ApiError(
+        409,
+        "runner_in_use",
+        "This runner is still used by agents, profiles or kits.",
+        {
+          agents: agents.map(({ ref, handle, displayName }) => ({ ref, handle, displayName })),
+          ...(chiefsOfStaff.length ? { chiefsOfStaff } : {}),
+          profiles: users.profiles,
+          kits: users.kits,
+        },
+      );
     }
     await app.db.delete(schema.runners).where(eq(schema.runners.id, row.id));
     checks.forget(name);
     await app.runners.reload();
+    // New agents start on This machine (Docker) again, as when the team never picked one.
+    if (app.teamSettings.get().defaultRunner === name) {
+      await app.teamSettings.update(
+        { defaultRunner: undefined },
+        signedInUser(req).id,
+        signedInActor(req),
+      );
+      app.bus.publishAll({ type: "settings_changed" });
+    }
     return reply.code(204).send();
   });
 };
