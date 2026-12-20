@@ -131,6 +131,15 @@ export async function startStandIn(o: {
       "sh",
       `${env.prefix}-${sid6}-`,
     ]);
+    // sshd leaves a forwarded socket behind when the forward ends; every run has its own server id, so its folder goes.
+    if (/^[0-9a-f]{6}$/.test(sid6))
+      execFileSync("docker", [
+        "exec",
+        env.container,
+        "/bin/rm",
+        "-rf",
+        `/home/ubuntu/.brownie/run/${sid6}`,
+      ]);
     await listener?.close();
     await driveSocket?.close();
     for (const owner of o.owners)
