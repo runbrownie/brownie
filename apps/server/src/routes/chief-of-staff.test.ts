@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
 import { createFakeCodex } from "@brownie/harness/testing";
-import { refOf } from "@brownie/shared";
+import { HOST_RUNNERS_OFF, refOf } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { parse } from "yaml";
 import { agentDoc, docAt } from "../agents/testing/config-agents.ts";
 import { chiefHandle, chiefOfStaffId } from "../chief-of-staff/chief-of-staff-service.ts";
 import { welcomeText } from "../chief-of-staff/welcome.ts";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp } from "../test/helpers.ts";

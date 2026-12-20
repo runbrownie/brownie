@@ -1,14 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { HOST_RUNNERS_OFF, RUNNER_NOT_CONNECTED } from "@brownie/shared";
 import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { VaultError } from "../crypto/vault.ts";
 import { SSH_NEEDS_LINUX } from "../runners/checks.ts";
 import { CANT_REACH, HOST_KEY_CHANGED } from "../runners/connection/ssh.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
-import { NOT_CONNECTED } from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import {
   type FakeSshServer,
@@ -1045,7 +1044,7 @@ test("rekey drops the live connection and the runner reads Not connected", async
   await expect(live.run(["/bin/echo", "hi"])).rejects.toThrow();
   expect(await listed(cookie, "drop-box")).toMatchObject({
     status: "unavailable",
-    reason: NOT_CONNECTED,
+    reason: RUNNER_NOT_CONNECTED,
   });
   expect((await detailOf(cookie, "drop-box")).checks).toEqual([]);
   // The host isn't contacted again until Connect: the old key isn't tried with the new row.
@@ -1081,7 +1080,7 @@ test("connect with a pinned host key connects without a fingerprint step and a r
 
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual({ state: "ready" });
-  expect((await listed(cookie, "pin-box")).reason).not.toBe(NOT_CONNECTED);
+  expect((await listed(cookie, "pin-box")).reason).not.toBe(RUNNER_NOT_CONNECTED);
   // A pinned runner whose host refuses the key reports why, as trust does.
   s.authorize(ssh2.utils.generateKeyPairSync("ed25519").public);
   await post(cookie, "/api/runners/pin-box/rekey");
@@ -1159,9 +1158,9 @@ test("an SSH runner isn't offered in the runner field until it can run agents (S
   const item = (n: string) => list.runners.find((r: { name: string }) => r.name === n);
   // The field offers no unavailable runner: one never connected reads "Not connected"; a connected, checked one is
   // still unavailable until its isolation can run agents.
-  expect(item("new-box")).toMatchObject({ status: "unavailable", reason: NOT_CONNECTED });
+  expect(item("new-box")).toMatchObject({ status: "unavailable", reason: RUNNER_NOT_CONNECTED });
   expect(item("linux-box")).toMatchObject({ status: "unavailable" });
-  expect(item("linux-box").reason).not.toBe(NOT_CONNECTED);
+  expect(item("linux-box").reason).not.toBe(RUNNER_NOT_CONNECTED);
   await removeRunnerRow("new-box");
   await removeRunnerRow("linux-box");
 });

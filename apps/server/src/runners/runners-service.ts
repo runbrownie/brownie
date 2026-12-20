@@ -3,9 +3,11 @@ import { type Db, schema } from "@brownie/db";
 import {
   type AddedRunner,
   type addRunnerSchema,
+  HOST_RUNNERS_OFF,
   isReservedRunnerName,
   RUNNER_AGENTS_PAGE,
   RUNNER_NAME,
+  RUNNER_NOT_CONNECTED,
   type RunnerAgent,
   type RunnerCheckDto,
   runnerNameFromHost,
@@ -16,7 +18,6 @@ import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import ssh2 from "ssh2";
 import type { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import type { Vault } from "../crypto/vault.ts";
 import { ApiError } from "../errors.ts";
 import { withTimeout } from "../with-timeout.ts";
@@ -153,14 +154,11 @@ function buildSshRunner(
       connection,
       isolation: new SshPendingIsolation(row.isolation, connection),
     },
-    unavailable: () => (pinned && !waiting() ? undefined : NOT_CONNECTED),
+    unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
     held: SSH_WORKLOADS_NOT_YET,
     stale: (next) => next.sshHostKey !== pinned || next.sshKeyEnc !== sealed,
   };
 }
-
-/** An SSH runner added but never connected (no host key trusted yet): its status reason (CPO clarification 49). */
-export const NOT_CONNECTED = "Not connected";
 
 /**
  * The agent's runner of record (`agents.workload_runner_id`, the runner its workload lives on) becomes this runner,

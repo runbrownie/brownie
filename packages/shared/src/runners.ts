@@ -4,6 +4,15 @@ import { z } from "zod";
 export const THIS_MACHINE_DOCKER = "this-machine-docker";
 export const THIS_MACHINE_HOST = "this-machine-host";
 
+/**
+ * This machine (Host)'s reason while `BROWNIE_ALLOW_HOST_RUNNERS` is off (runners spec §6.2): its unavailable status,
+ * a start's failure, the validator's warning and Restart's 409.
+ */
+export const HOST_RUNNERS_OFF = "Host runners are turned off on this server.";
+
+/** An SSH runner added but never connected (no host key trusted yet): its status reason (CPO clarification 49). */
+export const RUNNER_NOT_CONNECTED = "Not connected";
+
 /** What a runner's Isolation can do (runners spec §5.2), read by callers instead of kind checks. */
 export const isolationCapabilitiesSchema = z.object({
   /** False for Host: the operator opt-in, the risk note, no bypass on this runner, spawn rules. */

@@ -2,9 +2,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex, type FakeCodexLogEntry } from "@brownie/harness/testing";
-import type { Actor } from "@brownie/shared";
+import { type Actor, HOST_RUNNERS_OFF } from "@brownie/shared";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { renderRules } from "../harnesses/codex/rules.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { hostBwnDir } from "../runners/isolation/host-bin.ts";

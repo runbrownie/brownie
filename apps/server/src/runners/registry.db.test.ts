@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { HOST_RUNNERS_OFF } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";

@@ -3,10 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { type Actor, type AgentConfigFile, HARNESS_FIXED, RUNNER_FIXED } from "@brownie/shared";
+import {
+  type Actor,
+  type AgentConfigFile,
+  HARNESS_FIXED,
+  HOST_RUNNERS_OFF,
+  RUNNER_FIXED,
+} from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { ApiError } from "../errors.ts";

@@ -1,5 +1,5 @@
+import { HOST_RUNNERS_OFF } from "@brownie/shared";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { AgentArchivedError, AgentTerminatedError, RecoveryRefusedError } from "./errors.ts";
 import type { EventStore } from "./event-store.ts";

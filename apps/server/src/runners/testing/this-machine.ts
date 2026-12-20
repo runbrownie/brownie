@@ -1,6 +1,5 @@
 import path from "node:path";
-import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
-import { HOST_RUNNERS_OFF } from "../../config.ts";
+import { HOST_RUNNERS_OFF, THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";

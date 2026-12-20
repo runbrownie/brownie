@@ -4,13 +4,13 @@ import {
   type Actor,
   type AgentConfigFile,
   HARNESSES,
+  HOST_RUNNERS_OFF,
   identityChangesSchema,
   refOf,
 } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
