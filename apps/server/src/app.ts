@@ -560,6 +560,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
+  const awaitingConnect = new Set<string>();
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
@@ -605,6 +606,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     allowHostRunners: () => config.allowHostRunners,
     vault,
     log: app.log,
+    awaitingConnect,
   });
   app.decorate("runners", runners);
   const runnerChecks = new RunnerChecks({
@@ -619,6 +621,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       vault,
       runners,
       allowHostRunners: () => config.allowHostRunners,
+      awaitingConnect,
     }),
   );
   const policy = new PolicyInputs({ runners });

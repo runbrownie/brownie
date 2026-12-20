@@ -32,7 +32,7 @@ describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
     });
     const offered = await fetchHostKey({ host, port, timeoutMs: 15_000 });
     conn = new SshConnection({
-      runner: { id: randomUUID(), host, port, user: "ubuntu" },
+      runner: { id: randomUUID(), name: "stand-in", host, port, user: "ubuntu" },
       privateKey: () => key.private,
       hostKey: formatHostKey(offered),
     });

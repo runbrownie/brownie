@@ -193,6 +193,10 @@ export type AddRunnerInput = z.input<typeof addRunnerSchema>;
 export const addedRunnerSchema = z.object({ name: z.string(), publicKey: z.string() });
 export type AddedRunner = z.infer<typeof addedRunnerSchema>;
 
+/** `POST /api/runners/:name/rekey`: the runner's new public key to authorize (the private key never leaves the vault). */
+export const rekeyedRunnerSchema = z.object({ publicKey: z.string() });
+export type RekeyedRunner = z.infer<typeof rekeyedRunnerSchema>;
+
 /** The host key a runner's host offers now (`POST /api/runners/:name/host-key`): its type and SHA256, as `ssh-keygen -lf` prints. */
 export const offeredHostKeySchema = z.object({ type: z.string(), sha256: z.string() });
 export type OfferedHostKey = z.infer<typeof offeredHostKeySchema>;

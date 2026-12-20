@@ -1,4 +1,12 @@
-import { runnerConnectResultSchema, runnerDetailSchema, runnerListSchema } from "@brownie/shared";
+import {
+  type AddRunnerInput,
+  addedRunnerSchema,
+  offeredHostKeySchema,
+  rekeyedRunnerSchema,
+  runnerConnectResultSchema,
+  runnerDetailSchema,
+  runnerListSchema,
+} from "@brownie/shared";
 import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 import { apiFetch } from "@/lib/api-fetch";
@@ -55,3 +63,29 @@ export const repinHostKey = (name: string, sha256: string) =>
 /** `DELETE /api/runners/:name`: 409 `runner_in_use` while an agent, a profile or a kit names it. */
 export const deleteRunner = (name: string) =>
   apiFetch(`/api/runners/${encodeURIComponent(name)}`, { method: "DELETE", schema: z.undefined() });
+
+const runnerPath = (name: string) => `/api/runners/${encodeURIComponent(name)}`;
+
+/** `POST /api/runners`: adds an SSH runner (201 with its name and the public key to authorize). */
+export const addRunner = (input: AddRunnerInput) =>
+  apiFetch("/api/runners", { method: "POST", body: input, schema: addedRunnerSchema });
+
+/** `POST /api/runners/:name/host-key`: the key the host offers now (502 `runner_unreachable` in the connect failures' words). */
+export const fetchHostKey = (name: string) =>
+  apiFetch(`${runnerPath(name)}/host-key`, { method: "POST", schema: offeredHostKeySchema });
+
+/** `POST /api/runners/:name/trust`: pins the key with this SHA256 (the one shown) and connects. */
+export const trustHostKey = (name: string, sha256: string) =>
+  apiFetch(`${runnerPath(name)}/trust`, {
+    method: "POST",
+    body: { sha256 },
+    schema: runnerConnectResultSchema,
+  });
+
+/** `POST /api/runners/:name/connect`: connects with the host key already pinned (409 when none is). */
+export const connectRunner = (name: string) =>
+  apiFetch(`${runnerPath(name)}/connect`, { method: "POST", schema: runnerConnectResultSchema });
+
+/** `POST /api/runners/:name/rekey`: a fresh key replaces the old one; the runner reads Not connected. */
+export const rekeyRunner = (name: string) =>
+  apiFetch(`${runnerPath(name)}/rekey`, { method: "POST", schema: rekeyedRunnerSchema });

@@ -14,10 +14,13 @@ import {
 } from "../testing/fake-ssh-server.ts";
 import {
   CANT_REACH,
+  CONNECTING,
   fetchHostKey,
   formatHostKey,
   HOST_KEY_CHANGED,
+  HOST_KEY_NOT_TRUSTED,
   KEY_REFUSED,
+  KEY_UNREADABLE,
   parseHostKey,
   SshConnection,
   type SshLog,
@@ -107,7 +110,7 @@ function connection(
   } = {},
 ) {
   const c = new SshConnection({
-    runner: { id: "r1", host: HOST, port, user: USER },
+    runner: { id: "r1", name: "gpu-box", host: HOST, port, user: USER },
     privateKey: () => o.privateKey ?? clientKey.private,
     hostKey: "hostKey" in o ? o.hostKey : opensshFingerprint(hostKey),
     timers: o.timers ?? fakeTimers(),
@@ -147,10 +150,44 @@ test("with no host key trusted yet, nothing connects", async () => {
   const s = await server();
   const c = connection(s.port, { hostKey: undefined });
 
-  const state = await c.connect();
-  expect(state.state).toBe("unreachable");
+  expect(c.state).toEqual({ state: "unreachable", reason: "Connecting to gpu-box…" });
+  expect(await c.connect()).toEqual({
+    state: "unreachable",
+    reason: "gpu-box's host key isn't trusted yet. Open the runner to trust it.",
+  });
   expect(s.connections).toBe(0);
   await expect(c.run(["true"])).rejects.toThrow();
+});
+
+test("a key that can't be opened or parsed reads as unreadable, naming the runner", async () => {
+  const s = await server();
+  const unopenable = new SshConnection({
+    runner: { id: "r1", name: "gpu-box", host: HOST, port: s.port, user: USER },
+    // The vault refuses (garbage, or the wrong AAD).
+    privateKey: () => {
+      throw new Error("could not open");
+    },
+    hostKey: opensshFingerprint(hostKey),
+    timers: fakeTimers(),
+  });
+  connections.push(unopenable);
+  const unparsable = connection(s.port, { privateKey: "not a private key" });
+
+  const expected = {
+    state: "unreachable",
+    reason: "Brownie can't read gpu-box's SSH key. Open the runner to make a new one.",
+  };
+  expect(await unopenable.connect()).toEqual(expected);
+  expect(await unparsable.connect()).toEqual(expected);
+  expect(s.connections).toBe(0);
+});
+
+test("the state reasons name the runner", () => {
+  expect([CONNECTING("a"), HOST_KEY_NOT_TRUSTED("a"), KEY_UNREADABLE("a")]).toEqual([
+    "Connecting to a…",
+    "a's host key isn't trusted yet. Open the runner to trust it.",
+    "Brownie can't read a's SSH key. Open the runner to make a new one.",
+  ]);
 });
 
 test("a refused key gets the authorized_keys message naming the user", async () => {

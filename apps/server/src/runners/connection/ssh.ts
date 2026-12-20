@@ -24,10 +24,12 @@ export const KEY_REFUSED = (host: string, user: string) =>
 export const CANT_REACH = (host: string, port: number) =>
   `Can't reach ${host}:${port}. Check the host, the port and any firewall in between.`;
 export const TIMED_OUT = (host: string) => `${host} didn't answer within 15 s.`;
-// Unruled copy: reasons the runner page may show, waiting for the CPO.
-export const CONNECTING = "TODO-COPY: connecting to the runner";
-export const HOST_KEY_NOT_TRUSTED = "TODO-COPY: the runner's host key isn't trusted yet";
-export const KEY_UNREADABLE = "TODO-COPY: the runner's SSH key can't be read";
+// The runner's own states (CPO clarification 50); `name` is the runner's name, the label people read.
+export const CONNECTING = (name: string) => `Connecting to ${name}…`;
+export const HOST_KEY_NOT_TRUSTED = (name: string) =>
+  `${name}'s host key isn't trusted yet. Open the runner to trust it.`;
+export const KEY_UNREADABLE = (name: string) =>
+  `Brownie can't read ${name}'s SSH key. Open the runner to make a new one.`;
 
 /** The connect, handshake and authentication bound (the TIMED_OUT copy names it). */
 const READY_TIMEOUT_MS = 15_000;
@@ -209,7 +211,7 @@ export type BackoffTimers = {
   clearTimeout(handle: unknown): void;
 };
 
-export type SshTarget = { id: string; host: string; port: number; user: string };
+export type SshTarget = { id: string; name: string; host: string; port: number; user: string };
 
 /**
  * An SSH runner's machine (runners spec §13): one multiplexed `ssh2` client, kept connected while the server runs.
@@ -221,7 +223,7 @@ export class SshConnection implements RunnerConnection {
   readonly kind = "ssh" as const;
   /** The key the host offered when it wasn't the pinned one (state `HOST_KEY_CHANGED`); undefined otherwise. */
   offeredHostKey: HostKey | undefined;
-  private current: ConnectionState = { state: "unreachable", reason: CONNECTING };
+  private current: ConnectionState;
   private readonly listeners = new Set<(s: ConnectionState) => void>();
   private readonly pin: HostKey | undefined;
   /** The ready client; undefined while unreachable. */
@@ -249,6 +251,7 @@ export class SshConnection implements RunnerConnection {
       readyTimeoutMs?: number;
     },
   ) {
+    this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
     this.pin = d.hostKey === undefined ? undefined : parseHostKey(d.hostKey);
     this.timers = d.timers ?? {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -294,7 +297,7 @@ export class SshConnection implements RunnerConnection {
       if (this.closed) return resolve(this.current);
       if (!this.pin) {
         // Nothing to check the host against: never connect (a trust rebuilds the connection with its pin).
-        this.unreachable(HOST_KEY_NOT_TRUSTED);
+        this.unreachable(HOST_KEY_NOT_TRUSTED(this.d.runner.name));
         return resolve(this.current);
       }
       const pin = this.pin;
@@ -335,7 +338,7 @@ export class SshConnection implements RunnerConnection {
         privateKey = this.d.privateKey();
       } catch {
         this.attempt = undefined;
-        this.unreachable(KEY_UNREADABLE);
+        this.unreachable(KEY_UNREADABLE(this.d.runner.name));
         return resolve(this.current);
       }
       try {
@@ -359,7 +362,7 @@ export class SshConnection implements RunnerConnection {
       } catch {
         // ssh2 throws before any I/O for a key it can't parse; its message is never passed on (it may quote the key).
         this.attempt = undefined;
-        this.unreachable(KEY_UNREADABLE);
+        this.unreachable(KEY_UNREADABLE(this.d.runner.name));
         resolve(this.current);
       }
     });
@@ -385,7 +388,10 @@ export class SshConnection implements RunnerConnection {
   /** The ready client, or throws with the reason the runner is unreachable. */
   private ready(): Client {
     if (this.closed) throw new Error("The SSH connection was closed.");
-    if (!this.client) throw new Error("reason" in this.current ? this.current.reason : CONNECTING);
+    if (!this.client)
+      throw new Error(
+        "reason" in this.current ? this.current.reason : CONNECTING(this.d.runner.name),
+      );
     return this.client;
   }
 

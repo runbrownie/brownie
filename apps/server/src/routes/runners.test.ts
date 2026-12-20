@@ -617,6 +617,8 @@ test.each([
   ["POST", "/api/runners/this-machine-docker/host-key"],
   ["POST", "/api/runners/this-machine-docker/trust"],
   ["POST", "/api/runners/this-machine-docker/repin"],
+  ["POST", "/api/runners/this-machine-docker/rekey"],
+  ["POST", "/api/runners/this-machine-docker/connect"],
 ] as const)("%s %s needs a signed-in user", async (method, url) => {
   const res = await t.app.inject({
     method,
@@ -961,6 +963,163 @@ test("removing a runner closes its connection and destroys its key", async () =>
   expect(await t.sql`select 1 from runners where name = ${name}`).toHaveLength(0);
   expect(t.app.runners.get(name)).toBeUndefined();
   await expect(live.run(["/bin/echo", "hi"])).rejects.toThrow();
+});
+
+const post = (cookie: string, url: string, payload?: object) =>
+  t.app.inject({ method: "POST", url, headers: { cookie }, ...(payload ? { payload } : {}) });
+
+const listed = async (cookie: string, name: string) =>
+  (await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } }))
+    .json()
+    .runners.find((r: { name: string }) => r.name === name);
+
+test("rekey replaces the sealed key, destroys the old one and keeps the runner, its agents and the pinned host key", async () => {
+  const { cookie } = await t.signUpUser();
+  const s = await sshHost();
+  const before = await connectedRunner(cookie, "rekey-box", s);
+  const old = await keyRow("rekey-box");
+  if (!old?.ssh_key_enc) throw new Error("no sealed key");
+  const oldBlob = Buffer.from(old.ssh_key_enc);
+  const oldPrivate = t.app.vault.open(oldBlob, old.id);
+  const agent = await t.seedAgent({ handle: "on-rekey" });
+  await t.sql`update config_documents set content = ${yamlOf("rekey-box")} where owner_kind = 'agent' and owner_id = ${agent.id} and name = 'agent.yaml'`;
+
+  const res = await post(cookie, "/api/runners/rekey-box/rekey");
+
+  expect(res.statusCode).toBe(200);
+  const { publicKey } = res.json();
+  expect(Object.keys(res.json())).toEqual(["publicKey"]);
+  expect(publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/=]+ brownie-rekey-box$/);
+  expect(publicKey).not.toBe(before.publicKey);
+  const row = await keyRow("rekey-box");
+  if (!row?.ssh_key_enc) throw new Error("no sealed key");
+  // Same row, same pin; the old blob is gone and the new one opens only under the row id, as the new public key.
+  expect(row.id).toBe(old.id);
+  expect(row.ssh_host_key).toBe(old.ssh_host_key);
+  expect(row.ssh_key_enc.equals(oldBlob)).toBe(false);
+  const fresh = t.app.vault.open(row.ssh_key_enc, row.id);
+  expect(fresh).not.toBe(oldPrivate);
+  expect(() =>
+    t.app.vault.open(row.ssh_key_enc as Buffer, "00000000-0000-4000-8000-000000000000"),
+  ).toThrow(VaultError);
+  const parsed = ssh2.utils.parseKey(fresh);
+  if (parsed instanceof Error) throw parsed;
+  expect(`${parsed.type} ${parsed.getPublicSSH().toString("base64")}`).toBe(
+    publicKey.split(" ").slice(0, 2).join(" "),
+  );
+  expect((await detailOf(cookie, "rekey-box")).connection.publicKey).toBe(publicKey);
+  // The agent still names the runner, which is still there.
+  expect(
+    await t.sql`select 1 from config_documents where owner_id = ${agent.id} and content like '%rekey-box%'`,
+  ).toHaveLength(1);
+  expect(await t.sql`select 1 from runners where name = 'rekey-box'`).toHaveLength(1);
+  // The response and the runner's pages never carry a private key.
+  for (const line of fresh
+    .split("\n")
+    .filter((l) => l && !l.startsWith("-----"))
+    .slice(1))
+    expect(res.body).not.toContain(line);
+
+  // The new key is the one the host must authorize; connecting with it then works with no fingerprint step.
+  s.authorize(publicKey);
+  expect(
+    ((await post(cookie, "/api/runners/rekey-box/connect")).json() as { state: string }).state,
+  ).toBe("ready");
+  await removeRunnerRow("rekey-box");
+});
+
+test("rekey drops the live connection and the runner reads Not connected", async () => {
+  const { cookie } = await t.signUpUser();
+  const s = await sshHost();
+  await connectedRunner(cookie, "drop-box", s);
+  const live = t.app.runners.get("drop-box")?.connection;
+  if (!live) throw new Error("no live runner");
+  const proc = live.spawn(["/bin/sleep", "60"], { env: {}, cwd: "/" });
+  expect((await live.run(["/bin/echo", "hi"])).stdout).toBe("hi\n");
+  await checkedDetail(cookie, "drop-box");
+
+  expect((await post(cookie, "/api/runners/drop-box/rekey")).statusCode).toBe(200);
+
+  // Every process on the old connection ended and it can run nothing more.
+  expect((await proc.exit).code).not.toBe(0);
+  await expect(live.run(["/bin/echo", "hi"])).rejects.toThrow();
+  expect(await listed(cookie, "drop-box")).toMatchObject({
+    status: "unavailable",
+    reason: NOT_CONNECTED,
+  });
+  expect((await detailOf(cookie, "drop-box")).checks).toEqual([]);
+  // The host isn't contacted again until Connect: the old key isn't tried with the new row.
+  const seen = s.connections;
+  await t.app.runners.reload();
+  expect(s.connections).toBe(seen);
+  await removeRunnerRow("drop-box");
+});
+
+test("connect with a pinned host key connects without a fingerprint step and a runner with no pin is refused", async () => {
+  const { cookie } = await t.signUpUser();
+  const s = await sshHost();
+  const added = await addRunner(cookie, {
+    host: "127.0.0.1",
+    port: s.port,
+    user: "ubuntu",
+    name: "pin-box",
+  });
+  s.authorize(added.json().publicKey);
+
+  // Never trusted: nothing to connect with, and the host was not contacted.
+  const refused = await post(cookie, "/api/runners/pin-box/connect");
+  expect(refused.statusCode).toBe(409);
+  expect(refused.json().error.code).toBe("no_host_key");
+  expect(s.connections).toBe(0);
+
+  const offered = (await post(cookie, "/api/runners/pin-box/host-key")).json();
+  await post(cookie, "/api/runners/pin-box/trust", { sha256: offered.sha256 });
+  const { publicKey } = (await post(cookie, "/api/runners/pin-box/rekey")).json();
+  s.authorize(publicKey);
+
+  const res = await post(cookie, "/api/runners/pin-box/connect");
+
+  expect(res.statusCode).toBe(200);
+  expect(res.json()).toEqual({ state: "ready" });
+  expect((await listed(cookie, "pin-box")).reason).not.toBe(NOT_CONNECTED);
+  // A pinned runner whose host refuses the key reports why, as trust does.
+  s.authorize(ssh2.utils.generateKeyPairSync("ed25519").public);
+  await post(cookie, "/api/runners/pin-box/rekey");
+  const refusedKey = await post(cookie, "/api/runners/pin-box/connect");
+  expect(refusedKey.json()).toEqual({
+    state: "unreachable",
+    reason: expect.stringContaining("refused the key"),
+  });
+  await removeRunnerRow("pin-box");
+});
+
+test("rekey of a this-machine runner is 400 and of an unknown runner 404", async () => {
+  const { cookie } = await t.signUpUser();
+
+  expect((await post(cookie, "/api/runners/this-machine-docker/rekey")).statusCode).toBe(400);
+  expect((await post(cookie, "/api/runners/no-such-box/rekey")).statusCode).toBe(404);
+  expect((await post(cookie, "/api/runners/this-machine-docker/connect")).statusCode).toBe(400);
+  expect((await post(cookie, "/api/runners/no-such-box/connect")).statusCode).toBe(404);
+});
+
+test("a runner whose sealed key can't be opened shows the unreadable-key reason", async () => {
+  const { cookie } = await t.signUpUser();
+  const s = await sshHost();
+  await connectedRunner(cookie, "broken-box", s);
+  const row = await keyRow("broken-box");
+  // A key sealed under another row's id: the vault refuses it here.
+  const foreign = t.app.vault.seal("not a key", "00000000-0000-4000-8000-000000000000");
+  await t.sql`update runners set ssh_key_enc = ${foreign} where name = 'broken-box'`;
+  await t.app.runners.reload();
+
+  const state = t.app.runners.get("broken-box")?.connection.state;
+
+  expect(row).toBeDefined();
+  expect(state).toEqual({
+    state: "unreachable",
+    reason: "Brownie can't read broken-box's SSH key. Open the runner to make a new one.",
+  });
+  await removeRunnerRow("broken-box");
 });
 
 test("a machine whose uname -s isn't Linux fails the linux row, and the runner can't be used", async () => {

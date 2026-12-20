@@ -3,6 +3,7 @@ import {
   addedRunnerSchema,
   addRunnerSchema,
   offeredHostKeySchema,
+  rekeyedRunnerSchema,
   repinHostKeySchema,
   runnerConnectResultSchema,
   runnerDetailSchema,
@@ -187,6 +188,23 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (req) => app.sshRunners.repin(req.params.name, req.body.sha256),
+  );
+
+  app.post(
+    "/api/runners/:name/rekey",
+    { schema: { params: nameParams, response: { 200: rekeyedRunnerSchema } } },
+    async (req) => {
+      const result = await app.sshRunners.rekey(req.params.name);
+      // The runner was rebuilt and isn't connected: what it was checked as is no longer known.
+      checks.forget(req.params.name);
+      return result;
+    },
+  );
+
+  app.post(
+    "/api/runners/:name/connect",
+    { schema: { params: nameParams, response: { 200: runnerConnectResultSchema } } },
+    async (req) => app.sshRunners.connect(req.params.name),
   );
 
   app.post("/api/runners/:name/check", { schema: { params: nameParams } }, async (req, reply) => {
