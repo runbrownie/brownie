@@ -62,11 +62,13 @@ export class RunnerRegistry {
   private readonly listeners = new Set<() => void>();
   private stateUnsubs = new Map<string, () => void>();
   private checks?: Pick<RunnerChecks, "firstFailed" | "onResult" | "start">;
+  /** The reload running or last run: reloads run one after another, so none builds a Connection another one drops. */
+  private reloading: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly d: {
       load: () => Promise<RunnerRow[]>;
-      /** The live runner for a row; undefined for a row this server can't run yet (an SSH runner before Stack 2). */
+      /** The live runner for a row; undefined for a row it can't make one from (an SSH row with no host or user). */
       build: (row: RunnerRow) => RegisteredRunner | undefined;
     },
   ) {}
@@ -141,9 +143,16 @@ export class RunnerRegistry {
 
   /**
    * Re-reads the rows: a new row gets its runner, a removed one's Connection is closed, a kept one stays open unless
-   * its row changed under it (`stale`): that one is closed and built again.
+   * its row changed under it (`stale`): that one is closed and built again. A reload asked for while one runs starts
+   * after it, reading the rows then.
    */
-  async reload(): Promise<void> {
+  reload(): Promise<void> {
+    const run = this.reloading.then(() => this.reloadOnce());
+    this.reloading = run.catch(() => {});
+    return run;
+  }
+
+  private async reloadOnce(): Promise<void> {
     const rows = await this.d.load();
     const kept = new Map([...this.entries.values()].map((e) => [e.runner.id, e]));
     const next: RegisteredRunner[] = [];

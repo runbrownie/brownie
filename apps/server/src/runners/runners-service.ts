@@ -156,9 +156,13 @@ function buildSshRunner(
     },
     unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
     held: SSH_WORKLOADS_NOT_YET,
-    stale: (next) => next.sshHostKey !== pinned || next.sshKeyEnc !== sealed,
+    stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
   };
 }
+
+/** Two `bytea` values hold the same bytes (each load reads a new Buffer). */
+const sameBytes = (a: Buffer | null, b: Buffer | null) =>
+  a === null || b === null ? a === b : a.equals(b);
 
 /**
  * The agent's runner of record (`agents.workload_runner_id`, the runner its workload lives on) becomes this runner,
@@ -671,9 +675,12 @@ export class SshRunners {
 
   private async offered(row: RunnerRow): Promise<HostKey> {
     try {
+      // The pinned type first, as the connection asks: a host with several keys shows the one that was trusted.
+      const type = row.sshHostKey ? parseHostKey(row.sshHostKey)?.type : undefined;
       return await (this.d.fetchHostKey ?? fetchHostKey)({
         host: row.sshHost ?? "",
         port: row.sshPort ?? 22,
+        ...(type ? { type } : {}),
       });
     } catch (err) {
       // The handshake's failure, in the connect failures' copy (CPO clarification 49).

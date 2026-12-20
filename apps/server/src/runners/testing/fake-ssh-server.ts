@@ -6,13 +6,22 @@ import ssh2 from "ssh2";
 
 const { Server, utils } = ssh2;
 
-export type FakeHostKeyType = "ed25519" | "ecdsa";
+/** `ecdsa` is P-256; `ecdsa-p384` a type Brownie doesn't ask for. */
+export type FakeHostKeyType = "ed25519" | "ecdsa" | "ecdsa-p384";
 
 /** A fresh, clearly fake host key pair of that type (OpenSSH private key text), made at test time. */
 export function makeHostKey(type: FakeHostKeyType): string {
-  return type === "ed25519"
-    ? utils.generateKeyPairSync("ed25519").private
-    : utils.generateKeyPairSync("ecdsa", { bits: 256 }).private;
+  if (type === "ed25519") return utils.generateKeyPairSync("ed25519").private;
+  return utils.generateKeyPairSync("ecdsa", { bits: type === "ecdsa" ? 256 : 384 }).private;
+}
+
+/**
+ * The `/bin/sh` script an exec command line carries (SshConnection sends it base64-encoded, see `remoteCommand`); the
+ * line itself when it carries none.
+ */
+export function scriptOf(command: string): string {
+  const m = /printf %s ([A-Za-z0-9+/=]+) \| /.exec(command);
+  return m?.[1] ? Buffer.from(m[1], "base64").toString("utf8") : command;
 }
 
 /** What `ssh-keygen -lf` prints for a key's public half, as `<type> SHA256:<base64>` (no padding). */
@@ -24,7 +33,8 @@ export function opensshFingerprint(privateKey: string): string {
   return `${parsed.type} SHA256:${sha}`;
 }
 
-export type FakeExec = (command: string, channel: ssh2.ServerChannel) => void;
+/** Answers an exec request: its command line as received, its channel, and the script the line carries (`scriptOf`). */
+export type FakeExec = (command: string, channel: ssh2.ServerChannel, script: string) => void;
 
 export interface FakeSshServer {
   /** Where clients connect: a TCP front that can drop every connection and stop listening, as a network would. */
@@ -33,8 +43,10 @@ export interface FakeSshServer {
   readonly authAttempts: string[];
   /** TCP connections made to the front, in order: each reconnect attempt is one. */
   readonly connections: number;
-  /** The commands the exec handler received. */
+  /** The exec command lines received, as they came (what the host's `ps` would show). */
   readonly commands: string[];
+  /** The script each of `commands` carries, decoded (`scriptOf`). */
+  readonly scripts: string[];
   /** Streamlocal and TCP forwards asked for, as "unix:<path>" or "tcp:<host>:<port>". */
   readonly forwards: string[];
   /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
@@ -84,6 +96,8 @@ function realShell(home: string, children: Set<ChildProcess>): FakeExec {
  */
 export async function startFakeSshServer(o: {
   hostKey: string;
+  /** More host keys the host offers besides `hostKey` (a host with several key types). */
+  moreHostKeys?: string[];
   user: string;
   authorizedKey: string;
   home: string;
@@ -101,10 +115,11 @@ export async function startFakeSshServer(o: {
   const children = new Set<ChildProcess>();
   const authAttempts: string[] = [];
   const commands: string[] = [];
+  const scripts: string[] = [];
   const forwards: string[] = [];
   const state = { exec: realShell(o.home, children) };
 
-  const ssh = new Server({ hostKeys: [o.hostKey] }, (client) => {
+  const ssh = new Server({ hostKeys: [o.hostKey, ...(o.moreHostKeys ?? [])] }, (client) => {
     client.on("error", () => {});
     client.on("authentication", (ctx) => {
       authAttempts.push(ctx.method);
@@ -125,7 +140,8 @@ export async function startFakeSshServer(o: {
         const session = accept();
         session.on("exec", (acceptExec, _reject, info) => {
           commands.push(info.command);
-          state.exec(info.command, acceptExec());
+          scripts.push(scriptOf(info.command));
+          state.exec(info.command, acceptExec(), scriptOf(info.command));
         });
       });
       client.on("openssh.streamlocal", (accept, reject, info) => {
@@ -186,6 +202,7 @@ export async function startFakeSshServer(o: {
       return connections;
     },
     commands,
+    scripts,
     forwards,
     authorize(publicKey) {
       authorized = parse(publicKey);

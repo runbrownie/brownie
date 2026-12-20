@@ -24,6 +24,9 @@ export const KEY_REFUSED = (host: string, user: string) =>
 export const CANT_REACH = (host: string, port: number) =>
   `Can't reach ${host}:${port}. Check the host, the port and any firewall in between.`;
 export const TIMED_OUT = (host: string) => `${host} didn't answer within 15 s.`;
+/** The host offers no host key type Brownie can check (Ed25519, ECDSA P-256, RSA). */
+export const HOST_KEY_TYPE_UNSUPPORTED = (host: string) =>
+  `TODO-COPY: ${host} offers no host key type Brownie supports (Ed25519, ECDSA P-256 or RSA)`;
 // The runner's own states (CPO clarification 50); `name` is the runner's name, the label people read.
 export const CONNECTING = (name: string) => `Connecting to ${name}…`;
 export const HOST_KEY_NOT_TRUSTED = (name: string) =>
@@ -42,6 +45,8 @@ const BACKOFF_MAX_MS = 60_000;
 const RUN_TIMEOUT_MS = 30_000;
 const DOCKER_SOCKET = "/var/run/docker.sock";
 const READY: ConnectionState = { state: "ready" };
+/** How long a closing connection waits for the host to see it off before cutting the socket. */
+const CLOSE_GRACE_MS = 2_000;
 
 /**
  * The host-key algorithms asked for, in order of preference. The pinned key's own type goes first (`pinnedOrder`), so
@@ -79,21 +84,23 @@ export function parseHostKey(s: string): HostKey | undefined {
 
 const sameKey = (a: HostKey, b: HostKey) => a.type === b.type && a.sha256 === b.sha256;
 
-function pinnedOrder(pin: HostKey | undefined): HostKeyAlgorithm[] {
-  const first = pin && ALGORITHM_OF_TYPE[pin.type];
+function pinnedOrder(type: string | undefined): HostKeyAlgorithm[] {
+  const first = type === undefined ? undefined : ALGORITHM_OF_TYPE[type];
   return first
     ? [first, ...HOST_KEY_ALGORITHMS.filter((a) => a !== first)]
     : [...HOST_KEY_ALGORITHMS];
 }
 
+type SshError = Error & { level?: string; code?: string };
+
+/** The handshake found no host key algorithm both sides know (ssh2's negotiation error). */
+const noCommonHostKeyType = (err: SshError) =>
+  err.level === "handshake" && /no matching host key/i.test(err.message);
+
 /** The reason a connect failed, as the runner shows it. A changed host key is decided by the caller. */
-function classify(
-  err: Error & { level?: string; code?: string },
-  host: string,
-  port: number,
-  user: string,
-) {
+function classify(err: SshError, host: string, port: number, user: string) {
   if (err.level === "client-authentication") return KEY_REFUSED(host, user);
+  if (noCommonHostKeyType(err)) return HOST_KEY_TYPE_UNSUPPORTED(host);
   // A handshake that didn't finish in time; a keepalive timeout is a drop and reads as one.
   if (err.level === "client-timeout" && !/keepalive/i.test(err.message)) return TIMED_OUT(host);
   if (err.code === "ETIMEDOUT") return TIMED_OUT(host);
@@ -101,52 +108,74 @@ function classify(
   return CANT_REACH(host, port);
 }
 
-/** Quotes one word for a POSIX shell (and fish): single quotes, each `'` as `'\''`. */
+/** Quotes one word for a POSIX shell (`/bin/sh`, never the login shell): single quotes, each `'` as `'\''`. */
 export const shq = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLAIN_REF = /^[A-Za-z0-9_-]+$/;
-/** The pid file's folder, under the connection user's home. */
+/** The pid and env files' folder, under the connection user's home. */
 const RUN_DIR = '"$HOME/.brownie/run"';
 /**
- * The process's own wrapper: it leads a new session (so its group is the pid it writes) and writes that pid before it
- * becomes the command. Arguments are argv entries (`$1` the pid file, then the command), never interpolated.
+ * The process's own wrapper, started with an empty environment: it leads a new session (so its group is the pid it
+ * writes), exports the env file's assignments (`$1`) and removes the file, writes its pid (`$2`), then becomes the
+ * command. Arguments are argv entries, never interpolated.
  */
-const IN_SESSION = 'echo $$ > "$1"; shift; exec "$@"';
+const IN_SESSION =
+  'set -a; . "$1" || exit 127; set +a; /bin/rm -f "$1"; shift; echo $$ > "$1"; shift; exec "$@"';
 /** Signals a spawned process's group by its pid file (`$1` the signal, `$2` the ref); fails closed on a bad pid. */
 const SIGNAL_GROUP = `p=$(cat ${RUN_DIR}/"$2".pid 2>/dev/null) || exit 1; case $p in ''|*[!0-9]*|0|1) exit 1;; esac; kill -s "$1" -- "-$p"`;
 
 /**
- * The remote command line for a spawned process: from `cwd`, with exactly `env` (assignments on `env -i`'s command
- * line: sshd refuses most `env` requests), in its own session with its pid in `~/.brownie/run/<ref>.pid`, removed when
- * it ends. The whole script runs under `/bin/sh`, whatever the user's login shell.
+ * The exec request's command line for a `/bin/sh` script, whatever the user's login shell (sshd runs the line with
+ * it): the script travels base64-encoded, which has no quote, backslash or `$` any shell would read, and `/bin/sh`
+ * decodes and runs it. No argument or value appears as plain text on the line.
  */
-function spawnCommand(
-  cmd: string[],
-  o: { env: Record<string, string>; cwd: string },
-  ref: string,
-): string {
-  for (const k of Object.keys(o.env))
+export function remoteCommand(script: string): string {
+  const b64 = Buffer.from(script, "utf8").toString("base64");
+  return `/bin/sh -c 'eval "$(printf %s ${b64} | /usr/bin/base64 -d)"'`;
+}
+
+/**
+ * The env file a spawned process starts with (`~/.brownie/run/<ref>.env`): one `NAME='value'` line each, read by
+ * `/bin/sh`. It reaches the host on a run's stdin, never on a command line (a process's argv is world-readable).
+ */
+function envFile(env: Record<string, string>): string {
+  for (const k of Object.keys(env))
     if (!ENV_NAME.test(k)) throw new Error(`Not an environment variable name: ${k}`);
-  const env = Object.entries(o.env).map(([k, v]) => shq(`${k}=${v}`));
+  return Object.entries(env)
+    .map(([k, v]) => `${k}=${shq(v)}\n`)
+    .join("");
+}
+
+/** Writes the env file (stdin) owner-only: the folder and the file are made under umask 077. */
+const writeEnvFile = (ref: string) => [
+  "/bin/sh",
+  "-c",
+  `umask 077 && /bin/mkdir -p ${RUN_DIR} && /bin/cat > ${RUN_DIR}/${ref}.env`,
+];
+
+/**
+ * The script of a spawned process: from `cwd`, with exactly the env file's environment (`env -i`, then the file), in
+ * its own session with its pid in `~/.brownie/run/<ref>.pid`. The env file is gone once the process starts, the pid
+ * file once it ends; both go if it can't start.
+ */
+function spawnScript(cmd: string[], cwd: string, ref: string): string {
   const pidFile = `${RUN_DIR}/${ref}.pid`;
-  const script = [
-    `/bin/mkdir -p ${RUN_DIR} || exit 127`,
-    `cd ${shq(o.cwd)} || exit 127`,
+  const envPath = `${RUN_DIR}/${ref}.env`;
+  return [
+    `cd ${shq(cwd)} || { /bin/rm -f ${envPath}; exit 127; }`,
     [
-      "/usr/bin/env -i",
-      ...env,
-      "/usr/bin/setsid /bin/sh -c",
+      "/usr/bin/env -i /usr/bin/setsid /bin/sh -c",
       shq(IN_SESSION),
       "sh",
+      envPath,
       pidFile,
       ...cmd.map(shq),
     ].join(" "),
     "c=$?",
-    `/bin/rm -f ${pidFile}`,
+    `/bin/rm -f ${pidFile} ${envPath}`,
     'exit "$c"',
   ].join("\n");
-  return `/bin/sh -c ${shq(script)}`;
 }
 
 const lines = (input: Readable, queue: AsyncQueue<string>) =>
@@ -217,7 +246,8 @@ export type SshTarget = { id: string; name: string; host: string; port: number; 
  * An SSH runner's machine (runners spec §13): one multiplexed `ssh2` client, kept connected while the server runs.
  * The private key is read from `privateKey` (the vault, opened in memory) at each connect and never stored or logged.
  * The host key must match the pin; with no pin nothing connects (`fetchHostKey` learns the key first). A failed or
- * dropped connection is retried after 1, 2, 4 … 60 s; a drop ends every process and run it carried.
+ * dropped connection is retried after 1, 2, 4 … 60 s, except a refused key or a changed host key, which wait for
+ * `connect`; a drop ends every process and run it carried.
  */
 export class SshConnection implements RunnerConnection {
   readonly kind = "ssh" as const;
@@ -230,7 +260,8 @@ export class SshConnection implements RunnerConnection {
   private client: Client | undefined;
   /** A connect in flight. */
   private attempt: Client | undefined;
-  private started: Promise<ConnectionState> | undefined;
+  /** The attempt in flight (a connect joins it); undefined between attempts. */
+  private inFlight: Promise<ConnectionState> | undefined;
   private closed = false;
   private delay = BACKOFF_FIRST_MS;
   private retry: unknown;
@@ -268,10 +299,19 @@ export class SshConnection implements RunnerConnection {
     return () => this.listeners.delete(fn);
   }
 
-  /** Starts connecting (once); resolves with the state the first attempt ends in. */
+  /**
+   * Connects now unless it is ready: joins the attempt in flight, else cancels a pending retry, starts the backoff
+   * again from 1 s and makes a fresh attempt (a person's Connect after authorizing the key). Resolves with the state
+   * that attempt ends in.
+   */
   connect(): Promise<ConnectionState> {
-    this.started ??= this.attemptOnce();
-    return this.started;
+    if (this.closed || (this.client && this.current.state === "ready"))
+      return Promise.resolve(this.current);
+    if (this.inFlight) return this.inFlight;
+    if (this.retry !== undefined) this.timers.clearTimeout(this.retry);
+    this.retry = undefined;
+    this.delay = BACKOFF_FIRST_MS;
+    return this.attemptOnce();
   }
 
   private setState(s: ConnectionState): void {
@@ -293,6 +333,20 @@ export class SshConnection implements RunnerConnection {
   }
 
   private attemptOnce(): Promise<ConnectionState> {
+    const attempt = this.attemptPromise();
+    this.inFlight = attempt;
+    void attempt.then(() => {
+      if (this.inFlight === attempt) this.inFlight = undefined;
+    });
+    return attempt;
+  }
+
+  /**
+   * One connect. A failure on the way (refused, reset, timed out) or a later drop retries on the backoff; a refused
+   * key or a changed host key doesn't (retrying a refused key looks like an attack to fail2ban): those wait for the
+   * person's Connect, trust, re-pin or re-key.
+   */
+  private attemptPromise(): Promise<ConnectionState> {
     return new Promise((resolve) => {
       if (this.closed) return resolve(this.current);
       if (!this.pin) {
@@ -306,15 +360,21 @@ export class SshConnection implements RunnerConnection {
       this.attempt = client;
       let mismatch: HostKey | undefined;
       let failure: string | undefined;
+      let refused = false;
       client.on("ready", () => {
         this.attempt = undefined;
+        if (this.closed) {
+          client.end();
+          return resolve(this.current);
+        }
         this.client = client;
         this.delay = BACKOFF_FIRST_MS;
         this.offeredHostKey = undefined;
         this.setState(READY);
         resolve(this.current);
       });
-      client.on("error", (err: Error & { level?: string; code?: string }) => {
+      client.on("error", (err: SshError) => {
+        if (err.level === "client-authentication") refused = true;
         failure ??= mismatch ? HOST_KEY_CHANGED(host) : classify(err, host, port, user);
       });
       // The host's end of the socket closed: so is the connection (ssh2 may keep a half-open socket until then).
@@ -331,7 +391,8 @@ export class SshConnection implements RunnerConnection {
           this.unreachable(reason);
         }
         resolve(this.current);
-        this.scheduleRetry();
+        // Only a failure on the way or a drop retries (a refused or changed key is never set on a ready client).
+        if (!refused && !mismatch) this.scheduleRetry();
       });
       let privateKey: string;
       try {
@@ -351,7 +412,7 @@ export class SshConnection implements RunnerConnection {
           readyTimeout: this.d.readyTimeoutMs ?? READY_TIMEOUT_MS,
           keepaliveInterval: KEEPALIVE_INTERVAL_MS,
           keepaliveCountMax: KEEPALIVE_COUNT_MAX,
-          algorithms: { serverHostKey: pinnedOrder(pin) },
+          algorithms: { serverHostKey: pinnedOrder(pin.type) },
           hostVerifier: (key: Buffer) => {
             const offered = hostKeyFingerprint(key);
             if (sameKey(offered, pin)) return true;
@@ -407,7 +468,8 @@ export class SshConnection implements RunnerConnection {
     if (cmd.length === 0) throw new Error("spawn needs a command.");
     const ref = o.ref ?? randomUUID();
     if (!PLAIN_REF.test(ref)) throw new Error("Not a plain ref for a pid file.");
-    const command = spawnCommand(cmd, o, ref);
+    const env = envFile(o.env);
+    const command = remoteCommand(spawnScript(cmd, o.cwd, ref));
 
     const stdout = new AsyncQueue<string>();
     const stderr = new AsyncQueue<string>();
@@ -435,27 +497,41 @@ export class SshConnection implements RunnerConnection {
         spawnError: { code: "UNREACHABLE", message: (err as Error).message },
       });
     }
-    const opened = new Promise<ClientChannel | undefined>((resolve) => {
-      if (!client) return resolve(undefined);
-      client.exec(command, (err, ch) => {
-        if (err) {
-          settle({ code: null, signal: null, spawnError: { message: err.message } });
-          return resolve(undefined);
-        }
-        let code: number | null = null;
-        let signal: string | null = null;
-        ch.on("exit", (c: number | null, s?: string) => {
-          code = typeof c === "number" ? c : null;
-          signal = s ? `SIG${s}` : null;
+    const exec = (on: Client) =>
+      new Promise<ClientChannel | undefined>((resolve) => {
+        on.exec(command, (err, ch) => {
+          if (err) {
+            settle({ code: null, signal: null, spawnError: { message: err.message } });
+            return resolve(undefined);
+          }
+          let code: number | null = null;
+          let signal: string | null = null;
+          ch.on("exit", (c: number | null, s?: string) => {
+            code = typeof c === "number" ? c : null;
+            signal = s ? `SIG${s}` : null;
+          });
+          // A drop closes the channel too (ssh2 closes every channel of a lost connection): the process has ended.
+          const drained = Promise.all([lines(ch, stdout), lines(ch.stderr, stderr)]);
+          ch.on("close", () => {
+            void drained.then(() => settle({ code, signal }));
+          });
+          resolve(ch);
         });
-        // A drop closes the channel too (ssh2 closes every channel of a lost connection): the process has ended.
-        const drained = Promise.all([lines(ch, stdout), lines(ch.stderr, stderr)]);
-        ch.on("close", () => {
-          void drained.then(() => settle({ code, signal }));
-        });
-        resolve(ch);
       });
-    });
+    // The env file first (on a run's stdin), then the process that reads and removes it.
+    const ready = client;
+    const opened = (async () => {
+      if (!ready) return undefined;
+      try {
+        const r = await this.run(writeEnvFile(ref), { stdin: env, timeoutMs: 10_000 });
+        if (r.code !== 0)
+          throw new Error(r.stderr.trim() || `The env file wasn't written (${r.code}).`);
+      } catch (err) {
+        settle({ code: null, signal: null, spawnError: { message: (err as Error).message } });
+        return undefined;
+      }
+      return exec(ready);
+    })();
     const signalGroup = async (sig: "TERM" | "KILL") => {
       try {
         const r = await this.run(["/bin/sh", "-c", SIGNAL_GROUP, "sh", sig, ref], {
@@ -503,7 +579,8 @@ export class SshConnection implements RunnerConnection {
     } catch (err) {
       return Promise.reject(err);
     }
-    const command = cmd.map(shq).join(" ");
+    // `exec`: the command is the session's process, as a signal or a timeout's kill expects.
+    const command = remoteCommand(`exec ${cmd.map(shq).join(" ")}`);
     return new Promise((resolve, reject) => {
       const out: Buffer[] = [];
       const err: Buffer[] = [];
@@ -589,16 +666,19 @@ export class SshConnection implements RunnerConnection {
     this.closed = true;
     if (this.retry !== undefined) this.timers.clearTimeout(this.retry);
     this.retry = undefined;
-    const ending = [this.client, this.attempt].filter((c): c is Client => c !== undefined);
-    await Promise.all(
-      ending.map(
-        (c) =>
-          new Promise<void>((resolve) => {
-            c.once("close", () => resolve());
-            c.end();
-          }),
-      ),
-    );
+    // An attempt still connecting goes at once (it could wait out its 15 s); a ready client says goodbye, and is cut if
+    // the host doesn't answer it soon.
+    this.attempt?.destroy();
+    const ready = this.client;
+    if (ready)
+      await new Promise<void>((resolve) => {
+        const cut = setTimeout(() => ready.destroy(), CLOSE_GRACE_MS);
+        ready.once("close", () => {
+          clearTimeout(cut);
+          resolve();
+        });
+        ready.end();
+      });
     this.client = undefined;
     this.attempt = undefined;
     this.dockerClient = undefined;
@@ -607,18 +687,21 @@ export class SshConnection implements RunnerConnection {
 
 /**
  * Learns the host key a host offers, without authenticating: the handshake stops at the key check, before any
- * credential is sent. Asks for the same algorithms, in the same order, as a connection with no pin.
+ * credential is sent. Asks for the same algorithms, in the same order, as a connection pinned to `type` (none: the
+ * default order), so a host with several keys shows the pinned type's.
  */
 export function fetchHostKey(o: {
   host: string;
   port: number;
   timeoutMs?: number;
+  /** The pinned key's type (`ssh-ed25519`, `ecdsa-sha2-nistp256`, `ssh-rsa`): asked for first. */
+  type?: string;
 }): Promise<HostKey> {
   return new Promise((resolve, reject) => {
     const client = new Client();
     let offered: HostKey | undefined;
     let failure: Error | undefined;
-    client.on("error", (err: Error & { level?: string; code?: string }) => {
+    client.on("error", (err: SshError) => {
       if (!offered) failure ??= new Error(classify(err, o.host, o.port, ""));
     });
     client.on("close", () => {
@@ -632,7 +715,7 @@ export function fetchHostKey(o: {
       // Never used: the handshake ends at the host key.
       username: "brownie",
       readyTimeout: o.timeoutMs ?? READY_TIMEOUT_MS,
-      algorithms: { serverHostKey: pinnedOrder(undefined) },
+      algorithms: { serverHostKey: pinnedOrder(o.type) },
       hostVerifier: (key: Buffer) => {
         offered = hostKeyFingerprint(key);
         return false;

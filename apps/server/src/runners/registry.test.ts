@@ -1,6 +1,6 @@
 import type { RunnerCheckDto } from "@brownie/shared";
 import { expect, test } from "vitest";
-import { RunnerRegistry } from "./registry.ts";
+import { RunnerRegistry, type RunnerRow } from "./registry.ts";
 import { RunnerChecks } from "./runners-service.ts";
 import { createFakeRunner } from "./testing/fake-runner.ts";
 
@@ -61,4 +61,48 @@ test("a failed check makes the runner not Ready, with that row as the reason", a
     state: "unreachable",
     reason: "Can't connect to gpu-box.",
   });
+});
+
+test("a reload asked for while another reads builds from the newer rows, and leaves no other Connection open", async () => {
+  // The row as the database holds it: a trust changes its pin between the two reloads.
+  let current = { id: "r1", name: "gpu-box", sshHostKey: null } as RunnerRow;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let reads = 0;
+  const built: { pin: string | null; connection: { close(): Promise<void> }; closed: boolean }[] =
+    [];
+  const registry = new RunnerRegistry({
+    // The first read is slow: it answers with the rows as they were when it read them, after the second read.
+    load: async () => {
+      const rows = [current];
+      if (++reads === 1) await gate;
+      return rows;
+    },
+    build: (r) => {
+      const runner = createFakeRunner({
+        isolation: "docker",
+        id: r.id,
+        name: r.name,
+        connection: { kind: "ssh" },
+      });
+      const b = { pin: r.sshHostKey, connection: runner.connection, closed: false };
+      runner.connection.close = async () => {
+        b.closed = true;
+      };
+      built.push(b);
+      return { runner, stale: (next) => next.sshHostKey !== b.pin };
+    },
+  });
+
+  const first = registry.reload();
+  current = { ...current, sshHostKey: "ssh-ed25519 SHA256:new" };
+  const second = registry.reload();
+  release();
+  await Promise.all([first, second]);
+
+  const live = built.find((b) => b.connection === registry.get("gpu-box")?.connection);
+  expect(live?.pin).toBe("ssh-ed25519 SHA256:new");
+  expect(built.filter((b) => !b.closed)).toEqual([live]);
 });

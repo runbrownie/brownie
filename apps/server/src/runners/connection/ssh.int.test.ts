@@ -125,6 +125,29 @@ describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
     expect((await conn.run(["test", "-e", "/home/ubuntu/.brownie/run/int-1.pid"])).code).toBe(1);
   });
 
+  test("a spawned process gets a 0 and a quote- and backslash-heavy argument verbatim, and its env is on no command line", async () => {
+    const tricky = `it's "q" \\ \\\\n \`id\` $HOME ; '\\'' end`;
+    const secret = `int-secret-${randomUUID()}`;
+    const proc = conn.spawn(
+      ["/bin/sh", "-c", 'printf "%s\\n" "$1" "$2" "$X"; exec cat', "sh", "0", tricky],
+      { env: { PATH: "/usr/bin:/bin", X: secret }, cwd: "/home/ubuntu", ref: "int-2" },
+    );
+    const out = proc.stdout[Symbol.asyncIterator]();
+    expect([(await out.next()).value, (await out.next()).value, (await out.next()).value]).toEqual([
+      "0",
+      tricky,
+      secret,
+    ]);
+    // While it runs, no process on the host shows the env value, and the env file is gone.
+    const ps = execFileSync("docker", ["exec", container, "ps", "-eo", "args"], {
+      encoding: "utf8",
+    });
+    expect(ps).not.toContain(secret);
+    expect((await conn.run(["test", "-e", "/home/ubuntu/.brownie/run/int-2.env"])).code).toBe(1);
+    proc.endInput();
+    expect((await proc.exit).code).toBe(0);
+  });
+
   test("a run past its timeout ends with timedOut, and its process is killed", async () => {
     const marker = `int-sleep-${randomUUID().slice(0, 8)}`;
     expect(
