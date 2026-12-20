@@ -92,8 +92,15 @@ export class FakeDockerClient implements DockerClient {
   volumes = new Map<string, Record<string, string>>();
   /** What `volumeSizes` reports, by volume name. */
   volumeBytes = new Map<string, number>();
-  /** Each container's `uid_map` and `gid_map` (`inspectContainer`); the identity map by default. */
+  /**
+   * Each container's `uid_map` and `gid_map` as the machine reads them at `/proc/<pid>` (`hostFile`); the identity map
+   * by default.
+   */
   idMap: (c: FakeContainer) => string = () => "0 0 4294967295";
+  /** What a root `/bin/cat` inside the container prints for its maps (`idMapsInContainer`); default `idMap`. */
+  idMapInContainer?: (c: FakeContainer) => string;
+  /** Each container's main pid, by id, given at its first `containerPid`. */
+  private readonly pids = new Map<string, number>();
   /** The tokens written into each container's mount token file since its last start, by container id. */
   readonly tokens = new Map<string, string[]>();
   /**
@@ -518,10 +525,25 @@ export class FakeDockerClient implements DockerClient {
     this.rec("hostPort", containerId, containerPort);
     return this.byId(containerId).ports?.[containerPort];
   }
-  async inspectContainer(id: string) {
-    this.rec("inspectContainer", id);
+  async containerPid(id: string) {
+    this.rec("containerPid", id);
+    if (!this.byId(id).running) return 0;
+    const pid = this.pids.get(id) ?? 4242 + this.pids.size;
+    this.pids.set(id, pid);
+    return pid;
+  }
+  async idMapsInContainer(id: string) {
+    this.rec("idMapsInContainer", id);
     const c = this.byId(id);
-    return { uidMap: this.idMap(c), gidMap: this.idMap(c), pid: 4242 };
+    const map = (this.idMapInContainer ?? this.idMap)(c);
+    return { uidMap: map, gidMap: map };
+  }
+  /** A file of the daemon's machine this fake knows: a container's `/proc/<pid>/uid_map` or `gid_map`. */
+  hostFile(path: string): string | undefined {
+    const m = path.match(/^\/proc\/(\d+)\/(uid|gid)_map$/);
+    const id = [...this.pids].find(([, pid]) => String(pid) === m?.[1])?.[0];
+    const c = id ? [...this.containers.values()].find((x) => x.id === id) : undefined;
+    return c ? this.idMap(c) : undefined;
   }
   async volumeCreate(name: string, labels: Record<string, string>) {
     this.rec("volumeCreate", name, labels);

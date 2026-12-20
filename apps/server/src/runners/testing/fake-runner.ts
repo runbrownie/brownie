@@ -56,7 +56,10 @@ export class FakeConnection implements RunnerConnection {
   constructor(
     private readonly o: {
       onRun?: (cmd: string[]) => RunResult;
-      /** The machine's files (`readFile`); a path it doesn't answer, or no script, can't be read. */
+      /**
+       * The machine's files (`readFile`); a path it doesn't answer can't be read. Without it, a fake Docker's
+       * `hostFile` answers.
+       */
       onReadFile?: (path: string) => string | undefined;
       docker?: DockerClient;
       endpoint?: ServerEndpoint;
@@ -88,7 +91,9 @@ export class FakeConnection implements RunnerConnection {
   }
   async readFile(path: string) {
     this.reads.push(path);
-    const text = this.o.onReadFile?.(path);
+    // Unscripted, a fake Docker's machine answers for its containers' `/proc/<pid>` maps.
+    const docker = this.o.docker as { hostFile?: (path: string) => string | undefined } | undefined;
+    const text = this.o.onReadFile ? this.o.onReadFile(path) : docker?.hostFile?.(path);
     if (text === undefined)
       throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
     return text;

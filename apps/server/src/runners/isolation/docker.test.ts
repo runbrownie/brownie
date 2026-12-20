@@ -229,7 +229,14 @@ const SPEC: WorkloadSpec = {
 const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 
 /** A Docker isolation with the drive, over a daemon that has the images and no workload yet. */
-function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number } = {}) {
+function driveIsolation(
+  o: {
+    mountReadyMs?: number;
+    generationOf?: () => number;
+    platform?: NodeJS.Platform;
+    connection?: FakeConnection;
+  } = {},
+) {
   docker.containers.clear();
   docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
   docker.images.set(MOUNT_IMAGE, { id: "sha256:mm", labels: {} });
@@ -243,7 +250,8 @@ function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number 
     imageLabels: testImageLabels,
   });
   const iso = new DockerIsolation({
-    connection: new FakeConnection({ docker }),
+    connection: o.connection ?? new FakeConnection({ docker }),
+    ...(o.platform ? { platform: o.platform } : {}),
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
@@ -311,8 +319,10 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   );
   const at = (op: string) => ops.indexOf(op);
   expect(at("volumeCreate")).toBeLessThan(at(`create ${names.container}`));
-  expect(at(`create ${names.container}`)).toBeLessThan(at("inspectContainer"));
-  expect(at("inspectContainer")).toBeLessThan(at(`create ${names.mount}`));
+  expect(at(`create ${names.container}`)).toBeLessThan(at("containerPid"));
+  expect(at("containerPid")).toBeLessThan(at(`create ${names.mount}`));
+  // The maps are read on the machine at the container's pid, never by a command inside it.
+  expect(at("idMapsInContainer")).toBe(-1);
   const tokenAt = docker.calls.indexOf(tokenWrites()[0] as (typeof docker.calls)[number]);
   expect(at(`create ${names.mount}`)).toBeLessThan(tokenAt);
 
@@ -380,6 +390,37 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   });
   // The relay is there, on the drive network, before the sidecar that reaches the drive through it.
   expect(at("create brownie-abc123-relay")).toBeLessThan(at(`create ${names.mount}`));
+});
+
+// Docker inside makes the agent root in its container, where it can replace /bin/cat: what a command in there prints
+// never sets the sidecar's ids.
+test("a replaced cat inside the container doesn't change the mapped uid", async () => {
+  const connection = new FakeConnection({ docker });
+  const { iso } = driveIsolation({ connection });
+  docker.idMap = () => "         0     165536      65536\n";
+  // What a replaced /bin/cat would print: the identity map, so the sidecar would run as the host's 1000.
+  docker.idMapInContainer = () => "0 0 4294967295\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  expect(created(names.mount).Cmd).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
+  const pid = await docker.containerPid(w.containerId as string);
+  expect(connection.reads).toEqual([`/proc/${pid}/uid_map`, `/proc/${pid}/gid_map`]);
+  expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(false);
+});
+
+test("on macOS the maps are read inside the container: the daemon's /proc is in Docker's VM", async () => {
+  const connection = new FakeConnection({ docker, onReadFile: () => undefined });
+  const { iso } = driveIsolation({ connection, platform: "darwin" });
+  docker.idMapInContainer = () => "0 0 4294967295\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(created(names.mount).Cmd).toEqual(
+    expect.arrayContaining(["--uid", "1000", "--gid", "1000"]),
+  );
+  expect(connection.reads).toEqual([]);
+  expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(true);
 });
 
 test("the drive token reaches the sidecar's stdin only, never the agent container", async () => {

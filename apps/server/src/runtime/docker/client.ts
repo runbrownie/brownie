@@ -89,12 +89,15 @@ export interface DockerClient {
    * and its storage root (`DockerRootDir`, "" when it gives none).
    */
   info(): Promise<{ rootless: boolean; runtimes: string[]; rootDir: string }>;
+  /** A container's main pid on the daemon's machine (inspect `State.Pid`); 0 when it isn't running. */
+  containerPid(id: string): Promise<number>;
   /**
-   * A container's main pid (as the daemon reports it) and its user namespace maps (`uid_map`, `gid_map`), read with a
-   * root exec inside it: the maps of its pid 1 as its own namespace shows them, which is relative to the host's ids.
-   * The identity map (`0 0 4294967295`) for a container with no user namespace of its own.
+   * A container's user namespace maps (`uid_map`, `gid_map`) read with a root exec inside it, relative to the daemon's
+   * ids; the identity map (`0 0 4294967295`) for a container with no user namespace of its own. Only where the
+   * daemon's `/proc` can't be read from the machine (Docker's VM on macOS, which has no Docker inside): anywhere else a
+   * root inside the container could answer for it, and the maps are read from the machine at `/proc/<pid>`.
    */
-  inspectContainer(id: string): Promise<{ uidMap: string; gidMap: string; pid: number }>;
+  idMapsInContainer(id: string): Promise<{ uidMap: string; gidMap: string }>;
   /** Creates a volume with these labels; an existing volume of that name is left as it is. */
   volumeCreate(name: string, labels: Record<string, string>): Promise<void>;
   /** Removes a volume; a missing one is fine. */
@@ -584,8 +587,12 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       }
     },
 
-    async inspectContainer(id) {
+    async containerPid(id) {
       const info = await docker.getContainer(id).inspect();
+      return info.State?.Pid ?? 0;
+    },
+
+    async idMapsInContainer(id) {
       const read = async (file: string) => {
         const r = await this.execRun(id, {
           cmd: ["/bin/cat", file],
@@ -598,7 +605,6 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       return {
         uidMap: await read("/proc/1/uid_map"),
         gidMap: await read("/proc/1/gid_map"),
-        pid: info.State?.Pid ?? 0,
       };
     },
 

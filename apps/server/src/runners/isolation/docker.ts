@@ -254,7 +254,7 @@ export class DockerIsolation implements RunnerIsolation {
     const { serverId } = await this.d.containers.identity();
     if (!this.d.relay) throw new Error("a Docker workload mounts the drive without the relay");
     // The agent's 1000 as the host sees it: the same under runc, shifted under Sysbox's user namespace (check 3.4).
-    const maps = await docker.inspectContainer(containerId);
+    const maps = await this.idMaps(docker, containerId);
     const uid = mapThrough(maps.uidMap, AGENT_UID);
     const gid = mapThrough(maps.gidMap, AGENT_GID);
     await this.d.containers.ensureImage(drive.mountImage, signal);
@@ -284,6 +284,27 @@ export class DockerIsolation implements RunnerIsolation {
     });
     if (link.code !== 0)
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
+  }
+
+  /**
+   * The agent container's user namespace maps, read on the machine at `/proc/<pid>/uid_map` and `gid_map` (this
+   * machine directly, SSH with `/bin/cat`): never by a command inside the container, where the agent may be root (Docker
+   * inside) and could change what it prints. On macOS the daemon's `/proc` is in Docker's VM and there is no Docker
+   * inside, so the maps are read in the container there.
+   */
+  private async idMaps(
+    docker: DockerClient,
+    containerId: string,
+  ): Promise<{ uidMap: string; gidMap: string }> {
+    if ((this.d.platform ?? process.platform) === "darwin")
+      return docker.idMapsInContainer(containerId);
+    const pid = await docker.containerPid(containerId);
+    if (pid <= 0) throw new Error(`The container ${containerId} isn't running.`);
+    const { connection } = this.d;
+    return {
+      uidMap: await connection.readFile(`/proc/${pid}/uid_map`),
+      gidMap: await connection.readFile(`/proc/${pid}/gid_map`),
+    };
   }
 
   /** What the relay is made and run with (spec §9.2), for the network it joins. */
