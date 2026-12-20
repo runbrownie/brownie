@@ -1470,7 +1470,8 @@ test("a hijacked exec's channel closes when the exec ends", async () => {
   await vi.waitFor(() => expect(c.channelStats().open).toBeLessThanOrEqual(2));
   await vi.waitFor(() => expect(open).toBeLessThanOrEqual(2));
   await vi.waitFor(() => expect(s.openChannels).toBeLessThanOrEqual(2));
-});
+  // Twenty execs through the fake host's proxied channels take about 6 s.
+}, 15_000);
 
 test("a hijacked exec's channel closes when the exec is aborted", async () => {
   const dockerSock = path.join(scratch, "docker.sock");
@@ -1667,4 +1668,23 @@ test("a dropped extra connection ends its own sessions only, and isn't retried",
   expect(s.connections).toBe(2);
   first.p.endInput();
   await first.p.exit;
+});
+
+test("a dropped first connection ends the sessions on the extra connections too", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+  expect(c.channelStats().connections).toBe(2);
+
+  s.dropConnection(1);
+
+  // Both sessions end as a drop ends them, the extra connection's with the first's.
+  expect(await first.p.exit).toEqual({ code: null, signal: null });
+  expect(await second.p.exit).toEqual({ code: null, signal: null });
+  await vi.waitFor(() => expect(s.openConnections).toBe(0));
+  expect(c.channelStats().connections).toBe(1);
+  expect(c.state.state).toBe("unreachable");
 });

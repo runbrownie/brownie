@@ -483,8 +483,9 @@ export type SshTarget = { id: string; name: string; host: string; port: number; 
  * that limit, a long session opens one more connection to the same host (the same user, key and pin; a host key that
  * doesn't match fails that open and changes nothing else) with its own gate, up to `MAX_EXTRA_CONNECTIONS`, and stays
  * on it. An extra connection with no session left closes after `EXTRA_IDLE_MS`; one that drops ends its own sessions
- * only, and is never retried (the next long session opens a new one). Short runs, the Docker API, forwards and the
- * tunnel stay on the first connection.
+ * only, and is never retried (the next long session opens a new one). A drop of the first connection ends the extra
+ * ones too, with their sessions (their terminate and signal paths run on the first). Short runs, the Docker API,
+ * forwards and the tunnel stay on the first connection.
  */
 export class SshConnection implements RunnerConnection {
   readonly kind = "ssh" as const;
@@ -825,6 +826,7 @@ export class SshConnection implements RunnerConnection {
           this.client = undefined;
           this.dockerClient = undefined;
           this.tunnel = undefined;
+          this.dropExtras();
           this.dropped(reason);
         } else if (!this.closed) {
           if (mismatch) this.offeredHostKey = mismatch;
@@ -976,6 +978,18 @@ export class SshConnection implements RunnerConnection {
     this.pendingRuns.clear();
   }
 
+  /**
+   * The first connection dropped: every extra connection goes with it (and one being opened), so their sessions end as
+   * the first's do. Each one's own close handler then fails its waiters.
+   */
+  private dropExtras(): void {
+    this.extraAttempt?.destroy();
+    for (const x of this.extras) {
+      this.keepExtra(x);
+      x.client.destroy();
+    }
+  }
+
   private scheduleRetry(): void {
     if (this.closed || this.retry !== undefined) return;
     const ms = this.delay;
@@ -1059,9 +1073,12 @@ export class SshConnection implements RunnerConnection {
       let failure: string | undefined;
       client.on("ready", () => {
         if (this.extraAttempt === client) this.extraAttempt = undefined;
-        if (this.closed) {
+        // Closed, or the first connection dropped while this one was on its way: it goes too.
+        try {
+          this.ready();
+        } catch (err) {
           client.end();
-          return reject(new Error(CLOSED));
+          return reject(err);
         }
         extra = { client, gate: new ChannelGate(this.gate.cap), idle: undefined };
         this.extras.add(extra);
