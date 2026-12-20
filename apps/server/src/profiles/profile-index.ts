@@ -624,7 +624,6 @@ export class ProfileIndex {
     const dir = this.folder(name);
     return {
       name,
-      path: dir,
       ...(row.config ? { config: configOnly(row.config) } : {}),
       files: PROFILE_FILES.map((file) => {
         const d = docs.get(file);

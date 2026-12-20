@@ -19,7 +19,6 @@ const YAML = "display_name: Designer\ndescription: Reviews designs.\n";
 const detail = () => ({
   profile: {
     name: "designer",
-    path: "/h/of/profiles/designer",
     issues: [],
     spawnableBy: [],
     avatar: { version: null, tooLarge: false },

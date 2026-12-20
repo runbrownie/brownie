@@ -70,7 +70,6 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
       return [...names].sort();
     };
     return {
-      dir: app.profiles.dir,
       profiles: rows.map((r) => ({
         name: r.name,
         // An unparseable profile.yaml still lists, under its folder name.

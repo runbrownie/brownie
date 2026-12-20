@@ -55,7 +55,6 @@ export function KitDeleteDialog({
   open,
   onOpenChange,
   name,
-  path,
   files,
   carriers,
   onDelete,
@@ -63,7 +62,6 @@ export function KitDeleteDialog({
   open: boolean;
   onOpenChange(open: boolean): void;
   name: string;
-  path: string;
   /** The kit's files on disk (and `skills/` when it bundles any), named in the confirm. */
   files: readonly string[];
   /** The carriers the page knew when Delete was pressed. */
@@ -88,7 +86,8 @@ export function KitDeleteDialog({
       title={DELETE_KIT_COPY.title(name)}
       body={
         <>
-          This deletes the folder <span className="font-mono [overflow-wrap:anywhere]">{path}</span>
+          This deletes the folder{" "}
+          <span className="font-mono [overflow-wrap:anywhere]">{`/kits/${name}`}</span>
           {files.length > 0 ? (
             <>
               {" "}

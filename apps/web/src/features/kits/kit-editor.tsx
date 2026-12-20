@@ -7,7 +7,6 @@ import { memo, useCallback, useId, useMemo, useRef, useState } from "react";
 import type { CodeEditorHandle } from "@/components/code-editor/code-editor";
 import { focusTextareaLine } from "@/components/code-editor/code-surface";
 import { IssueIcon } from "@/components/code-editor/issue-list";
-import { MiddleTruncate } from "@/components/middle-truncate";
 import { HeaderName, PageBody, PageHeader } from "@/components/page-header";
 import { SaveBar } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
@@ -345,7 +344,6 @@ export function KitEditor({ kit: initial, target }: { kit: KitDetail; target: Ro
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
           name={name}
-          path={kit.path}
           files={[
             ...kit.files.flatMap((f) => (f.content === null ? [] : [f.file])),
             ...(kit.bundledSkills.length > 0 ? ["skills/"] : []),
@@ -381,35 +379,24 @@ const KitHeader = memo(function KitHeader({
   onDelete: (open: boolean) => void;
 }) {
   return (
-    <>
-      <PageHeader
-        title={kit.displayName}
-        titleFromData
-        meta={<HeaderName value={kit.name} />}
-        actions={
-          kit.name === DEFAULT_KIT ? undefined : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="ghost" onClick={() => onDelete(true)}>
-                  <Trash2
-                    aria-hidden="true"
-                    data-icon="inline-start"
-                    className="text-destructive"
-                  />
-                  <span className="max-md:sr-only">{KIT_EDITOR_COPY.delete}</span>
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{KIT_EDITOR_COPY.deleteTooltip}</TooltipContent>
-            </Tooltip>
-          )
-        }
-      />
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2 border-b px-4 py-1 text-[0.8125rem] text-muted-foreground md:px-6">
-        <span className="flex min-w-0 max-w-full font-mono">
-          <MiddleTruncate text={kit.path} />
-        </span>
-      </div>
-    </>
+    <PageHeader
+      title={kit.displayName}
+      titleFromData
+      meta={<HeaderName value={kit.name} />}
+      actions={
+        kit.name === DEFAULT_KIT ? undefined : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" onClick={() => onDelete(true)}>
+                <Trash2 aria-hidden="true" data-icon="inline-start" className="text-destructive" />
+                <span className="max-md:sr-only">{KIT_EDITOR_COPY.delete}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{KIT_EDITOR_COPY.deleteTooltip}</TooltipContent>
+          </Tooltip>
+        )
+      }
+    />
   );
 });
 

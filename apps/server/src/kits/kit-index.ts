@@ -459,7 +459,6 @@ export class KitIndex {
       displayName: row.config?.display_name ?? name,
       description: row.config?.description ?? "",
       valid: row.valid,
-      path: this.folder(name),
       files: KIT_FILES.map((file) => {
         const d = docs.get(file);
         return { file, content: d?.content ?? null, hash: d?.hash ?? null };

@@ -69,7 +69,6 @@ const file = (
 const detail = (issues: unknown[] = []) => ({
   profile: {
     name: "lead",
-    path: "/h/of/profiles/lead",
     issues,
     avatar: { version: null, tooLarge: false },
     spawnableBy: [],

@@ -26,7 +26,6 @@ const agent = (n: number, archived = false): Agent => ({
 const detail = (spawnableBy: Agent[] = []) => ({
   profile: {
     name: "designer",
-    path: "/h/of/profiles/designer",
     issues: [],
     spawnableBy,
     avatar: { version: null, tooLarge: false },
@@ -89,7 +88,7 @@ test("a permitted delete is a destructive confirm naming the files; agents made 
   const api = setup({ "DELETE /api/profiles/designer": () => json(null, 204) });
   const { router } = await pressDelete();
   const dialog = screen.getByRole("alertdialog", { name: "Delete profile designer?" });
-  expect(dialog).toHaveTextContent("/h/of/profiles/designer");
+  expect(dialog).toHaveTextContent("/profiles/designer");
   expect(dialog).toHaveTextContent("profile.yaml, AGENTS.md and settings.json");
   expect(dialog).toHaveTextContent("Agents already created from it are unaffected.");
   expect(deletes(api)).toHaveLength(0);

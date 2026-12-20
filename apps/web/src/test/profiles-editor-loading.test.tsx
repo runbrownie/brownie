@@ -31,7 +31,6 @@ const yaml = "name: lead\ndisplay_name: Lead\n";
 const detail = (issues: unknown[] = []) => ({
   profile: {
     name: "lead",
-    path: "/h/of/profiles/lead",
     issues,
     spawnableBy: [],
     avatar: { version: null, tooLarge: false },

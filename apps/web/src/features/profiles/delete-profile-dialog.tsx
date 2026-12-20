@@ -73,7 +73,6 @@ export function DeleteProfileDialog({
   open,
   onOpenChange,
   name,
-  path,
   files,
   blockers,
   onDelete,
@@ -81,7 +80,6 @@ export function DeleteProfileDialog({
   open: boolean;
   onOpenChange(open: boolean): void;
   name: string;
-  path: string;
   /** The profile's files on disk, named in the confirm. */
   files: readonly string[];
   /** The agents known to may-spawn it when Delete was pressed. */
@@ -104,7 +102,8 @@ export function DeleteProfileDialog({
       title={DELETE_PROFILE_COPY.title(name)}
       body={
         <>
-          This deletes the folder <span className="font-mono [overflow-wrap:anywhere]">{path}</span>
+          This deletes the folder{" "}
+          <span className="font-mono [overflow-wrap:anywhere]">{`/profiles/${name}`}</span>
           {files.length > 0 ? (
             <>
               {" "}
