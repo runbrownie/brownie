@@ -599,8 +599,8 @@ test("an SSH Docker runner's check rows run in the spec's order", async () => {
   )?.args[0] as ContainerCreateOptions & { User: string };
   expect(relay.User).toBe("1001:1002");
   expect(relay.HostConfig?.Mounts?.map((m) => m.Source)).toEqual([
-    "/home/ubuntu/.brownie/run/drive.sock",
-    "/home/ubuntu/.brownie/run/agent.sock",
+    "/home/ubuntu/.brownie/run/abc123/drive.sock",
+    "/home/ubuntu/.brownie/run/abc123/agent.sock",
   ]);
 
   // Every row that can fail or warn does, and they name the runner, in the same order.

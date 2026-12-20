@@ -28,7 +28,7 @@ const SPEC: WorkloadSpec = {
 };
 const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 const RELAY = "brownie-abc123-relay";
-const RUN = "/home/ubuntu/.brownie/run";
+const RUN = "/home/ubuntu/.brownie/run/abc123";
 
 let docker: FakeDockerClient;
 let hosts: WorkspaceHosts;
@@ -171,7 +171,9 @@ test("a typed address sends the agent half there, and the drive still through th
   expect(relayCreates()[0]?.HostConfig?.Mounts?.map((m) => m.Source)).toEqual([
     `${RUN}/drive.sock`,
   ]);
-  expect(listeners()[0]?.[2]).toBe("OPENSSL:brownie.example.com:443,verify=1");
+  expect(listeners()[0]?.[2]).toBe(
+    "OPENSSL:brownie.example.com:443,verify=1,cafile=/etc/ssl/certs/ca-certificates.crt",
+  );
 });
 
 test("a start on a runner whose tunnel was refused fails, and nothing of the agent is made", async () => {

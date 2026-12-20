@@ -153,6 +153,7 @@ function connection(
     serverAddress?: SshServerAddress;
     maxChannels?: number;
     retryWait?: (ms: number) => Promise<void>;
+    serverSid6?: string;
   } = {},
 ) {
   const c = new SshConnection({
@@ -166,6 +167,7 @@ function connection(
     serverAddress: o.serverAddress,
     maxChannels: o.maxChannels,
     retryWait: o.retryWait,
+    serverSid6: o.serverSid6 ?? SID6,
   });
   connections.push(c);
   return c;
@@ -737,8 +739,10 @@ test("close ends the connection and stops reconnecting", async () => {
   expect(c.docker()).toBeUndefined();
 });
 
-/** A remote path under the connection user's run folder (the fake host's home is the scratch folder). */
-const remoteRun = (name: string) => path.join(scratch, ".brownie", "run", name);
+/** The server's sid6: its tunnel sockets are in its own folder of the user's run folder. */
+const SID6 = "abc123";
+/** A remote path under this server's run folder (the fake host's home is the scratch folder). */
+const remoteRun = (name: string, sid6 = SID6) => path.join(scratch, ".brownie", "run", sid6, name);
 
 const listenOn = (srv: net.Server, socketPath: string) =>
   new Promise<void>((r) => srv.listen(socketPath, () => r()));
@@ -863,7 +867,8 @@ test("a server that refuses streamlocal forwarding leaves the connection ready a
 
 test("the remote sockets are 0600 and are replaced, never followed, when a stale file is there", async () => {
   const run = path.join(scratch, ".brownie", "run");
-  fs.mkdirSync(run, { recursive: true, mode: 0o755 });
+  fs.mkdirSync(path.join(run, SID6), { recursive: true, mode: 0o755 });
+  fs.chmodSync(path.join(run, SID6), 0o755);
   // A stale regular file where agent.sock goes, and a link where drive.sock goes to a file outside the folder.
   writeFileSync(remoteRun("agent.sock"), "stale");
   const outside = path.join(scratch, "outside.txt");
@@ -885,6 +890,7 @@ test("the remote sockets are 0600 and are replaced, never followed, when a stale
     expect(st.uid).toBe(process.getuid?.());
   }
   expect(fs.statSync(run).mode & 0o777).toBe(0o700);
+  expect(fs.statSync(path.join(run, SID6)).mode & 0o777).toBe(0o700);
   // The link was removed, not followed: the file it pointed at is as it was.
   expect(fs.readFileSync(outside, "utf8")).toBe("keep");
   expect(fs.lstatSync(outside).isFile()).toBe(true);
@@ -905,6 +911,41 @@ test("a run folder that is a link is never used for the tunnel", async () => {
   expect(c.tunnelState().ok).toBe(false);
   expect(s.reverseForwards).toEqual([]);
   expect(fs.readdirSync(elsewhere)).toEqual([]);
+});
+
+test("a server's folder that is a link is never used for the tunnel", async () => {
+  const elsewhere = path.join(scratch, "elsewhere");
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(path.join(scratch, ".brownie", "run"), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(scratch, ".brownie", "run", SID6));
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect(s.reverseForwards).toEqual([]);
+  expect(fs.readdirSync(elsewhere)).toEqual([]);
+});
+
+test("two servers on one SSH account keep each other's sockets", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const one = connection(s.port, { tunnel });
+  const other = connection(s.port, { tunnel, serverSid6: "def456" });
+
+  expect(await one.connect()).toEqual({ state: "ready" });
+  expect(await other.connect()).toEqual({ state: "ready" });
+
+  expect(one.serverEndpoint()).toEqual({ kind: "unix", path: remoteRun("agent.sock") });
+  expect(other.serverEndpoint()).toEqual({
+    kind: "unix",
+    path: remoteRun("agent.sock", "def456"),
+  });
+  // The second server's connect left the first one's sockets as they were.
+  expect(await get(remoteRun("agent.sock"), "/one")).toBe("agent:/one");
+  expect(await echo(remoteRun("drive.sock"), "one")).toBe("one");
 });
 
 test("a dropped tunnel is re-made on reconnect and the relay's sockets answer again", async () => {
@@ -1081,6 +1122,50 @@ test("a channel refused twice fails with the host's refusal", async () => {
   expect(c.channelStats()).toMatchObject({ open: 0, queued: 0 });
   // The slot went back: the next run goes through.
   expect((await c.run(["echo", "again"])).stdout).toBe("again\n");
+});
+
+test("a run's bound starts when it gets its channel: time waiting for one doesn't count", async () => {
+  const s = await server();
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxChannels: 3 });
+  await c.connect();
+  const running = [1, 2, 3].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+
+  const marker = path.join(scratch, "ran");
+  const waiting = c.run(["/usr/bin/touch", marker], { timeoutMs: 300 });
+  // It waits well past its bound for a slot.
+  await new Promise((r) => setTimeout(r, 600));
+  expect(c.channelStats().queued).toBe(1);
+  hold.releaseOne();
+
+  expect(await waiting).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(fs.existsSync(marker)).toBe(true);
+  for (let i = 0; i < 2; i++) hold.releaseOne();
+  await Promise.all(running);
+});
+
+test("a run that timed out before its channel opened never runs its command", async () => {
+  const s = await server();
+  // The host refuses the first open; the retry waits until the run has timed out.
+  let retry!: () => void;
+  const retried = new Promise<void>((r) => {
+    retry = r;
+  });
+  const c = connection(s.port, { retryWait: () => retried });
+  await c.connect();
+  s.refuseOpens(1);
+
+  const marker = path.join(scratch, "ran");
+  const r = await c.run(["/usr/bin/touch", marker], { timeoutMs: 200 });
+  expect(r).toMatchObject({ code: null, timedOut: true });
+  retry();
+
+  // The slot went back and nothing was run: the next run goes through, after any late exec would have.
+  expect((await c.run(["echo", "after"])).stdout).toBe("after\n");
+  expect(s.scripts.filter((x) => x.includes("touch"))).toEqual([]);
+  expect(fs.existsSync(marker)).toBe(false);
+  expect(c.channelStats()).toMatchObject({ open: 0, queued: 0 });
 });
 
 test("a channel the host refuses for another reason isn't retried", async () => {

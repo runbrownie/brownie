@@ -199,6 +199,11 @@ export interface RunnerIsolation {
    */
   forget?(owner: WorkloadRef): void;
   /**
+   * The registry dropped or rebuilt the runner, or the server shuts down: whatever the isolation keeps running in this
+   * process (Docker: its token writes and mount checks, its Connection listener) stops. Absent where nothing runs.
+   */
+  dispose?(): void;
+  /**
    * A workload the reconcile lists as not running, stopped by something else than Brownie (a crash, a daemon restart, a
    * reboot), gives back what it holds only while it runs (Docker: its network and /28, spec §9.4). Absent where it holds
    * nothing such.

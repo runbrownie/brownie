@@ -83,6 +83,10 @@ export class FakeConnection implements RunnerConnection {
     this.current = s;
     for (const fn of this.listeners) fn(s);
   }
+  /** How many state listeners are subscribed. */
+  get stateListeners() {
+    return this.listeners.size;
+  }
   onState(fn: (s: ConnectionState) => void) {
     this.listeners.add(fn);
     return () => {
@@ -122,16 +126,16 @@ export class FakeConnection implements RunnerConnection {
 
 /**
  * An SSH runner's Connection for the Docker isolation's tests: a `FakeConnection` with the reverse tunnel's ends as
- * `SshConnection` gives them (the user's ids read at connect, `drive.sock` and `agent.sock` in its run folder, a tunnel
- * id per connect). `tunnel` says whether this connect's tunnel was made; `dockerNow` is the client of this connect
- * (a reconnect replaces it), undefined while it has none.
+ * `SshConnection` gives them (the user's ids read at connect, `drive.sock` and `agent.sock` in the server's run folder,
+ * a tunnel id per connect). `tunnel` says whether this connect's tunnel was made; `dockerNow` is the client of this
+ * connect (a reconnect replaces it), undefined while it has none.
  */
 export class FakeSshConnection extends FakeConnection {
   tunnel: { ok: true } | { ok: false; reason: string } = { ok: true };
   ids = { uid: 1001, gid: 1002 };
   id = "tunnel-1";
   dockerNow: DockerClient | undefined;
-  readonly runFolder = "/home/ubuntu/.brownie/run";
+  readonly runFolder = "/home/ubuntu/.brownie/run/abc123";
 
   constructor(o: ConstructorParameters<typeof FakeConnection>[0] = {}) {
     super({ ...o, kind: "ssh" });
@@ -162,6 +166,8 @@ export class FakeSshConnection extends FakeConnection {
 /** An Isolation that records `ensure`/`stop`/`remove` and hands each harness start a FakeTransport. */
 export class FakeIsolation implements RunnerIsolation {
   readonly capabilities: IsolationCapabilities;
+  /** How many times the registry disposed of it. */
+  disposed = 0;
   readonly ensureCalls: WorkloadSpec[] = [];
   /** Every `stop`, with the process that left (`agentId`) when one did. */
   readonly stopCalls: (WorkloadRef & { agentId?: string })[] = [];
@@ -275,6 +281,9 @@ export class FakeIsolation implements RunnerIsolation {
   }
   forget(owner: WorkloadRef): void {
     this.forgetCalls.push(owner);
+  }
+  dispose(): void {
+    this.disposed++;
   }
   async list(): Promise<WorkloadInfo[]> {
     return [...this.workloads.values()].map(({ workload, running }) => ({

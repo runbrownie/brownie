@@ -148,6 +148,8 @@ type Awake = {
 export class DockerIsolation implements RunnerIsolation {
   readonly kind = "docker" as const;
   private readonly awake = new Map<string, Awake>();
+  /** Unsubscribes the Connection's state listener (`dispose`). */
+  private readonly unwatchConnection: () => void;
   /**
    * The tail of each kind of probe: the server-address and LAN probes share one probe network ("network"), and the
    * storage probe's container has one name ("storage"), so each kind runs one at a time.
@@ -217,7 +219,7 @@ export class DockerIsolation implements RunnerIsolation {
     });
     // A Connection that becomes ready again (an SSH runner's reconnect) has new tunnel sockets: the relay follows.
     let ready = d.connection.state.state === "ready";
-    d.connection.onState((s) => {
+    this.unwatchConnection = d.connection.onState((s) => {
       const was = ready;
       ready = s.state === "ready";
       if (ready && !was) void this.reconnected();
@@ -495,11 +497,15 @@ export class DockerIsolation implements RunnerIsolation {
 
   /** What the relay is made and run with (spec §9.2), for the network it joins. */
   private async relayInputs(relay: DockerRelay): Promise<RelayInputs> {
-    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    const [{ serverId, sid6, prefix }, chainKey] = await Promise.all([
+      this.d.containers.identity(),
+      this.d.runnerId(),
+    ]);
     return {
       sid6,
       prefix,
       serverId,
+      chainKey,
       image: relay.image,
       drivePort: relay.drivePort,
       ...relay.ends(),
@@ -560,6 +566,15 @@ export class DockerIsolation implements RunnerIsolation {
    */
   forget(owner: WorkloadRef): void {
     this.sleep(owner.ownerRef);
+  }
+
+  /**
+   * The registry dropped or rebuilt this runner: no workload gets token writes or mount checks any more, and a
+   * reconnect of its Connection is no longer followed.
+   */
+  dispose(): void {
+    this.unwatchConnection();
+    for (const ownerRef of [...this.awake.keys()]) this.sleep(ownerRef);
   }
 
   /** The workload went to sleep: no more token writes or checks. */
@@ -643,9 +658,12 @@ export class DockerIsolation implements RunnerIsolation {
    */
   private async removeNetwork(owner: WorkloadRef, names: WorkloadNames): Promise<void> {
     const docker = this.docker();
-    const relayOf = await this.d.containers.identity();
+    const [relayOf, chainKey] = await Promise.all([
+      this.d.containers.identity(),
+      this.d.runnerId(),
+    ]);
     await withTimeout(
-      leaveRelay(docker, { ...relayOf, network: names.network }),
+      leaveRelay(docker, { ...relayOf, chainKey, network: names.network }),
       REMOVE_BOUND_MS,
       `The relay didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
     );

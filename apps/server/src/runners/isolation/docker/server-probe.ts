@@ -101,6 +101,7 @@ export async function probeServerThroughRelay(
       prefix: i.prefix,
       serverId: i.serverId,
       network: name,
+      ...(i.relay.chainKey !== undefined ? { chainKey: i.relay.chainKey } : {}),
     }).catch((err: unknown) => i.log?.warn({ err }, "the relay leaving the probe network failed"));
     await removeWorkloadNetwork(docker, i.subnets, { ownerId: PROBE_OWNER, name }).catch(
       (err: unknown) => i.log?.warn({ err }, "removing the probe network failed"),

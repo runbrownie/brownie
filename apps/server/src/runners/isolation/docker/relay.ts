@@ -21,6 +21,8 @@ const SOCKET_TARGET = "/run/brownie/drive.sock";
 const AGENT_SOCKET_TARGET = "/run/brownie/agent.sock";
 const SOCAT = "/usr/bin/socat";
 const PKILL = "/usr/bin/pkill";
+/** The relay image's CA bundle (Alpine's base has `ca-certificates-bundle`): a typed https address is checked with it. */
+const CA_FILE = "/etc/ssl/certs/ca-certificates.crt";
 
 // `prefix` is `brownie` in production; a test passes its own.
 export const relayName = (sid6: string, prefix = "brownie") => `${prefix}-${sid6}-relay`;
@@ -62,6 +64,11 @@ export interface RelayInputs {
   image: string;
   /** The name prefix, `brownie` by default. */
   prefix?: string;
+  /**
+   * The runner's id: the relay's name is the same on every runner of this server, so its operations run one at a time
+   * per runner's daemon, and a slow runner holds up no other.
+   */
+  chainKey?: string;
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
@@ -78,7 +85,7 @@ async function localSocketIdentity(file: string): Promise<string> {
   }
 }
 
-/** The tail of each relay's ensures (`ensureRelay`); dropped once it settles with nothing after it. */
+/** The tail of each relay's ensures (`ensureRelay`), per runner; dropped once it settles with nothing after it. */
 const relayChains = new Map<string, Promise<void>>();
 
 const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
@@ -99,7 +106,7 @@ const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.stat
  * container id.
  */
 export function ensureRelay(docker: DockerClient, i: RelayInputs): Promise<string> {
-  return inChain(relayName(i.sid6, i.prefix), () => ensureRelayNow(docker, i));
+  return inChain(chainOf(i), () => ensureRelayNow(docker, i));
 }
 
 /**
@@ -113,7 +120,7 @@ export function joinRelay(
   docker: DockerClient,
   i: RelayInputs & { network: string },
 ): Promise<string> {
-  return inChain(relayName(i.sid6, i.prefix), async () => {
+  return inChain(chainOf(i), async () => {
     const id = await ensureRelayNow(docker, i, i.network);
     return listenOn(docker, id, i, i.network);
   });
@@ -125,10 +132,10 @@ export function joinRelay(
  */
 export function leaveRelay(
   docker: DockerClient,
-  i: { sid6: string; prefix?: string; serverId: string; network: string },
+  i: { sid6: string; prefix?: string; serverId: string; network: string; chainKey?: string },
 ): Promise<void> {
   const name = relayName(i.sid6, i.prefix);
-  return inChain(name, async () => {
+  return inChain(chainOf(i), async () => {
     const relay = await docker.findContainer(name);
     if (!relay || relay.labels[LABEL_RELAY_SERVER] !== i.serverId) return;
     const address = (await docker.containerNetworks(relay.id))[i.network];
@@ -162,7 +169,7 @@ function agentTarget(t: { darwin: boolean; agentPort: number; upstream?: RelayUp
   if (t.upstream) {
     const host = t.upstream.host.includes(":") ? `[${t.upstream.host}]` : t.upstream.host;
     return t.upstream.tls
-      ? `OPENSSL:${host}:${t.upstream.port},verify=1`
+      ? `OPENSSL:${host}:${t.upstream.port},verify=1,cafile=${CA_FILE}`
       : `TCP:${host}:${t.upstream.port}`;
   }
   return t.darwin
@@ -209,9 +216,13 @@ async function listenOn(
   return address;
 }
 
+/** A relay's chain: its runner's (`chainKey`) and its name. */
+const chainOf = (i: { sid6: string; prefix?: string; chainKey?: string }) =>
+  `${i.chainKey ?? ""}:${relayName(i.sid6, i.prefix)}`;
+
 /** Runs `fn` after every earlier operation on this relay in this process. */
 function inChain<T>(name: string, fn: () => Promise<T>): Promise<T> {
-  // One at a time per relay in this process: two workloads ensured at once would both recreate a changed relay.
+  // One at a time per relay (per runner) in this process: two workloads ensured at once would both recreate a changed relay.
   const run = (relayChains.get(name) ?? Promise.resolve()).then(fn);
   const tail = run.then(
     () => undefined,

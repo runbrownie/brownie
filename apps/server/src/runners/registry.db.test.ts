@@ -21,6 +21,7 @@ afterAll(() => db.close());
 
 /** No SSH row is booted here: its parts are never used. */
 const ssh = {
+  serverSid6: "abc123",
   tunnel: {
     agent: () => ({ kind: "unix" as const, path: "/nonexistent/agent.sock" }),
     drive: () => ({ kind: "unix" as const, path: "/nonexistent/drive.sock" }),

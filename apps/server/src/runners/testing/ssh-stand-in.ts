@@ -205,6 +205,7 @@ export async function startStandIn(o: {
         drive: () => ({ kind: "unix", path: drivePath }),
       },
       serverAddress: runner.serverAddress,
+      serverSid6: sid6,
       ...(o.maxChannels !== undefined ? { maxChannels: o.maxChannels } : {}),
     });
     const state = await conn.connect();

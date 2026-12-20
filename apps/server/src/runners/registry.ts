@@ -142,8 +142,8 @@ export class RunnerRegistry {
   }
 
   /**
-   * Re-reads the rows: a new row gets its runner, a removed one's Connection is closed, a kept one stays open unless
-   * its row changed under it (`stale`): that one is closed and built again. A reload asked for while one runs starts
+   * Re-reads the rows: a new row gets its runner, a removed one's isolation is disposed of and its Connection closed, a
+   * kept one stays open unless its row changed under it (`stale`): that one is disposed of, closed and built again. A reload asked for while one runs starts
    * after it, reading the rows then.
    */
   reload(): Promise<void> {
@@ -167,14 +167,18 @@ export class RunnerRegistry {
     closing.push(...kept.values());
     // Unsubscribed first, so a closing Connection's last state change isn't taken for a reconnect.
     this.replace(next);
-    for (const gone of closing) await gone.runner.connection.close();
+    for (const gone of closing) {
+      gone.runner.isolation.dispose?.();
+      await gone.runner.connection.close();
+    }
     this.emit();
   }
 
-  /** Closes every runner's Connection (the server's shutdown). */
+  /** Disposes of every runner's isolation and closes its Connection (the server's shutdown). */
   async close(): Promise<void> {
     for (const unsub of this.stateUnsubs.values()) unsub();
     this.stateUnsubs = new Map();
+    for (const e of this.entries.values()) e.runner.isolation.dispose?.();
     const connections = new Set([...this.entries.values()].map((e) => e.runner.connection));
     for (const c of connections) await c.close();
   }

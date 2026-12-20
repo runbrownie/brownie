@@ -623,6 +623,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // reads.
     ssh: {
       maxChannels: config.sshMaxChannels,
+      serverSid6,
       tunnel: {
         agent: () => ({ kind: "unix", path: config.agentSocket }),
         drive: () => ({ kind: "unix", path: config.driveSocket }),

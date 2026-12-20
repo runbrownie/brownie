@@ -1,5 +1,6 @@
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
+import type { ForwarderAddress } from "../runners/types.ts";
 import type { ForwarderPin } from "./forwarder-secrets.ts";
 
 /** The name the server asks the forwarder for (SNI); the certificate is checked by its pin, never by a name. */
@@ -49,3 +50,10 @@ export async function pinnedTls(raw: Duplex, pin: ForwarderPin): Promise<Duplex>
     });
   });
 }
+
+/** The forwarder's address, each new stream to it TLS that accepts only the certificate pinned at the start. */
+export const pinnedForwarder = (f: ForwarderAddress, pin: ForwarderPin): ForwarderAddress => ({
+  host: f.host,
+  port: f.port,
+  connect: async (): Promise<Duplex> => pinnedTls(await f.connect(), pin),
+});

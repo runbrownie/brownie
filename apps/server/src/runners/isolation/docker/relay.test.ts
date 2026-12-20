@@ -423,6 +423,24 @@ describe("the agent half", () => {
   });
 });
 
+describe("relays of different runners", () => {
+  test("a slow runner's relay doesn't hold up another runner's", async () => {
+    // The relay's name is the same on every runner of this server; only its daemon differs.
+    const slow = new FakeDockerClient();
+    slow.images.set(IMAGE, { id: "sha256:relay1", labels: {} });
+    slow.findContainer = () => new Promise(() => undefined); // never answers
+    void ensureRelay(slow, { ...base(), chainKey: "runner-slow" });
+
+    const other = ensureRelay(docker, { ...base(), chainKey: "runner-other" });
+    const settled = await Promise.race([
+      other.then(() => "done"),
+      new Promise((r) => setTimeout(() => r("waiting"), 1000)),
+    ]);
+
+    expect(settled).toBe("done");
+  });
+});
+
 describe("on an SSH runner", () => {
   const RELAY = "brownie-abc123-relay";
   // The tunnel's sockets on the runner's host: not on this machine, so their identity is read there.
@@ -430,8 +448,8 @@ describe("on an SSH runner", () => {
     ...base(),
     serverUid: 1001,
     serverGid: 1002,
-    driveSocket: "/home/ubuntu/.brownie/run/drive.sock",
-    agentSocket: "/home/ubuntu/.brownie/run/agent.sock",
+    driveSocket: "/home/ubuntu/.brownie/run/abc123/drive.sock",
+    agentSocket: "/home/ubuntu/.brownie/run/abc123/agent.sock",
     socketIdentity: async (p: string) => identities[p] ?? "",
   });
   const typed = (tls: boolean) => ({
@@ -454,11 +472,11 @@ describe("on an SSH runner", () => {
     expect(o.User).toBe("1001:1002");
     expect(o.HostConfig.Mounts).toEqual([
       expect.objectContaining({
-        Source: "/home/ubuntu/.brownie/run/drive.sock",
+        Source: "/home/ubuntu/.brownie/run/abc123/drive.sock",
         Target: "/run/brownie/drive.sock",
       }),
       expect.objectContaining({
-        Source: "/home/ubuntu/.brownie/run/agent.sock",
+        Source: "/home/ubuntu/.brownie/run/abc123/agent.sock",
         Target: "/run/brownie/agent.sock",
       }),
     ]);
@@ -472,8 +490,8 @@ describe("on an SSH runner", () => {
 
   test("the relay's spec hash changes when a remote socket's identity changes", async () => {
     const ids = {
-      "/home/ubuntu/.brownie/run/drive.sock": "tunnel-1",
-      "/home/ubuntu/.brownie/run/agent.sock": "tunnel-1",
+      "/home/ubuntu/.brownie/run/abc123/drive.sock": "tunnel-1",
+      "/home/ubuntu/.brownie/run/abc123/agent.sock": "tunnel-1",
     };
     await ensureRelay(docker, remote(ids));
     await ensureRelay(docker, remote(ids));
@@ -482,7 +500,7 @@ describe("on an SSH runner", () => {
     // A reconnect made the tunnel's sockets again: the relay's binds of the old ones are stale.
     await ensureRelay(
       docker,
-      remote({ ...ids, "/home/ubuntu/.brownie/run/agent.sock": "tunnel-2" }),
+      remote({ ...ids, "/home/ubuntu/.brownie/run/abc123/agent.sock": "tunnel-2" }),
     );
     expect(creates()).toHaveLength(2);
   });
@@ -509,13 +527,13 @@ describe("on an SSH runner", () => {
       [
         "/usr/bin/socat",
         `TCP-LISTEN:7000,fork,reuseaddr,bind=${address},range=10.213.0.0/28`,
-        "OPENSSL:brownie.example.com:443,verify=1",
+        "OPENSSL:brownie.example.com:443,verify=1,cafile=/etc/ssl/certs/ca-certificates.crt",
       ],
     ]);
     const o = creates()[0] as unknown as { Cmd: string[]; HostConfig: { Mounts?: unknown[] } };
     expect(o.HostConfig.Mounts).toEqual([
       expect.objectContaining({
-        Source: "/home/ubuntu/.brownie/run/drive.sock",
+        Source: "/home/ubuntu/.brownie/run/abc123/drive.sock",
         Target: "/run/brownie/drive.sock",
       }),
     ]);
@@ -542,6 +560,8 @@ describe("on an SSH runner", () => {
     await ensureRelay(docker, { ...remote({}), agentUpstream: typed(true) });
 
     expect(creates()).toHaveLength(1);
-    expect(detached().map((d) => d.cmd[2])).toEqual(["OPENSSL:brownie.example.com:443,verify=1"]);
+    expect(detached().map((d) => d.cmd[2])).toEqual([
+      "OPENSSL:brownie.example.com:443,verify=1,cafile=/etc/ssl/certs/ca-certificates.crt",
+    ]);
   });
 });

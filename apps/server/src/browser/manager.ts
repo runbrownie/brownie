@@ -1,5 +1,4 @@
 import { mkdir } from "node:fs/promises";
-import type { Duplex } from "node:stream";
 import { type BrowserConfig, runnerLabel } from "@brownie/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.ts";
@@ -16,13 +15,8 @@ import type { SessionClock } from "../viewports/sessions.ts";
 import { withTimeout } from "../with-timeout.ts";
 import { fetchJsonVersion } from "./cdp-client.ts";
 import { BrowserController } from "./controller.ts";
-import {
-  type ForwarderPin,
-  newForwarderToken,
-  provisionForwarder,
-  readForwarder,
-} from "./forwarder-secrets.ts";
-import { pinnedTls } from "./forwarder-tls.ts";
+import { newForwarderToken, provisionForwarder, readForwarder } from "./forwarder-secrets.ts";
+import { pinnedForwarder } from "./forwarder-tls.ts";
 import { proxyPasswordProblem, renderProxyConf } from "./proxy-conf.ts";
 import {
   type BrowserStorage,
@@ -987,13 +981,6 @@ export class BrowserManager {
 }
 
 const aborted = () => new BrowserStartError("start_failed", "start aborted");
-
-/** The forwarder's address, each new stream to it TLS that accepts only the certificate pinned at the start. */
-const pinnedForwarder = (f: ForwarderAddress, pin: ForwarderPin): ForwarderAddress => ({
-  host: f.host,
-  port: f.port,
-  connect: async (): Promise<Duplex> => pinnedTls(await f.connect(), pin),
-});
 
 /** `attachIfRunning` found no running container: not a failure, the browser is just asleep. */
 class NotRunning extends Error {}

@@ -342,25 +342,34 @@ export type SshServerAddress = { mode: "tunnel" } | { mode: "typed"; url: string
 /** Whether the reverse tunnel was made at the last connect; `reason` is the raw error, not copy. */
 export type TunnelState = { ok: true } | { ok: false; reason: string };
 
-/** The tunnel's socket files, in the connection user's run folder. */
+/** The tunnel's socket files, in this server's folder (`<sid6>`) of the connection user's run folder. */
 const AGENT_SOCK = "agent.sock";
 const DRIVE_SOCK = "drive.sock";
+/** A channel's caller no longer wants it (its run is done): nothing was opened. */
+const CHANNEL_NOT_WANTED = "The channel is no longer wanted.";
 /** A tunnel step's bound. */
 const TUNNEL_RUN_TIMEOUT_MS = 10_000;
 
+/** A server's sid6: the first 6 hex of its id. */
+const SID6 = /^[0-9a-f]{6}$/;
+
 /**
- * Makes the run folder ready for the tunnel's sockets, in `/bin/sh`: `~/.brownie` and `~/.brownie/run` must be real
- * folders (never links) the user owns, the run folder 0700, and each socket path (`$@`, plain names) is removed
- * (`rm` removes a link or a stale file, never what it points at) so the daemon binds a fresh socket there. Prints the
- * user's uid, gid and home, one per line.
+ * Makes this server's run folder ready for the tunnel's sockets, in `/bin/sh`: `~/.brownie`, `~/.brownie/run` and
+ * `~/.brownie/run/<sid6>` (`$1`; each server on one SSH account has its own) must be real folders (never links) the
+ * user owns, the run folders 0700, and each socket path (the rest of `$@`, plain names) is removed (`rm` removes a link
+ * or a stale file, never what it points at) so the daemon binds a fresh socket there. Prints the user's uid, gid and
+ * home, one per line.
  */
 const TUNNEL_PREPARE = [
   "umask 077",
-  'b="$HOME/.brownie"; d="$b/run"',
-  '/bin/mkdir -p "$d" || exit 1',
-  'for p in "$b" "$d"; do',
+  'b="$HOME/.brownie"; r="$b/run"; d="$r/$1"; shift',
+  '/bin/mkdir -p "$r" || exit 1',
+  'for p in "$b" "$r"; do',
   '  if [ -L "$p" ] || [ ! -d "$p" ] || [ ! -O "$p" ]; then echo "$p is not a folder of the user" >&2; exit 1; fi',
   "done",
+  '/bin/chmod 700 "$r" || exit 1',
+  '/bin/mkdir -p "$d" || exit 1',
+  'if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then echo "$d is not a folder of the user" >&2; exit 1; fi',
   '/bin/chmod 700 "$d" || exit 1',
   'for f in "$@"; do /bin/rm -f "$d/$f" || exit 1; done',
   '/usr/bin/id -u && /usr/bin/id -g && printf "%s\n" "$HOME"',
@@ -462,6 +471,11 @@ export class SshConnection implements RunnerConnection {
       maxChannels?: number;
       /** The wait before a refused channel is opened again (a test passes its own). */
       retryWait?: (ms: number) => Promise<void>;
+      /**
+       * This server's sid6 (the first 6 hex of its id): the tunnel's sockets are in its own folder of the run folder, so
+       * two servers on one SSH account keep each other's. Needed with a tunnel.
+       */
+      serverSid6?: string;
     },
   ) {
     this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
@@ -489,17 +503,20 @@ export class SshConnection implements RunnerConnection {
    * counted), then opens it (`open`, ssh2's call), once more
    * after a short wait when the host refuses it. The slot is held until the channel closes, or given back when the open
    * fails. `wire` runs in ssh2's callback, before any of the channel's events (an exec's `exit` may come in the same
-   * packet as its open).
+   * packet as its open). `admit`, asked before each open, says whether the caller still wants the channel: when it no
+   * longer does (a run that timed out or was dropped), the slot is given back and nothing is opened.
    */
   private async channel(
     kind: ChannelKind,
     capped: boolean,
     open: (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
     wire?: (ch: ClientChannel) => void,
+    admit?: () => boolean,
   ): Promise<ClientChannel> {
     const slot = await this.gate.acquire(kind, { capped });
     const once = () =>
       new Promise<ClientChannel>((resolve, reject) => {
+        if (admit && !admit()) return reject(new Error(CHANNEL_NOT_WANTED));
         try {
           open((err, ch) => {
             if (err) return reject(err);
@@ -714,8 +731,8 @@ export class SshConnection implements RunnerConnection {
 
   /**
    * The reverse tunnel (runners spec §13.4) on a client that just authenticated: reads the user's home and ids, readies
-   * the run folder, asks the host to bind the sockets (`agent.sock` in tunnel mode, `drive.sock` always) and checks
-   * them. A host that refuses leaves the connection usable, with the failure in the tunnel's state.
+   * this server's run folder, asks the host to bind the sockets (`agent.sock` in tunnel mode, `drive.sock` always) and
+   * checks them. A host that refuses leaves the connection usable, with the failure in the tunnel's state.
    */
   private async makeTunnel(
     client: Client,
@@ -736,16 +753,22 @@ export class SshConnection implements RunnerConnection {
       state: { ok: true },
     };
     try {
-      const prep = await this.runOn(client, ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", ...names], {
-        timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
-      });
+      const sid6 = this.d.serverSid6;
+      if (!sid6 || !SID6.test(sid6)) throw new Error("The tunnel has no server sid6.");
+      const prep = await this.runOn(
+        client,
+        ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", sid6, ...names],
+        {
+          timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+        },
+      );
       const [uid, gid, home] = prep.stdout.split("\n");
       if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
         throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
       tunnel.home = home;
       tunnel.uid = Number(uid);
       tunnel.gid = Number(gid);
-      const run = `${home}/.brownie/run`;
+      const run = `${home}/.brownie/run/${sid6}`;
       tunnel.agentSocket = `${run}/${AGENT_SOCK}`;
       tunnel.driveSocket = `${run}/${DRIVE_SOCK}`;
       const wanted: [string, () => LocalTarget][] = [
@@ -953,6 +976,7 @@ export class SshConnection implements RunnerConnection {
       });
       let channel: ClientChannel | undefined;
       let done = false;
+      let timer: NodeJS.Timeout | undefined;
       const finish = (fn: () => void) => {
         if (done) return;
         done = true;
@@ -962,19 +986,25 @@ export class SshConnection implements RunnerConnection {
       };
       const onDrop = (e: Error) => finish(() => reject(e));
       this.pendingRuns.add(onDrop);
-      const timer = setTimeout(
-        () =>
-          finish(() => {
-            try {
-              if (channel) killChannel(channel);
-              channel?.close();
-            } catch {
-              // The channel is already gone.
-            }
-            resolve({ code: null, ...text(), timedOut: true });
-          }),
-        o.timeoutMs ?? RUN_TIMEOUT_MS,
-      );
+      // The bound starts once the gate lets the run in: time waiting for a slot doesn't count against it. A run done
+      // by then (dropped, or timed out before a retried open) opens nothing, so its command never runs.
+      const admit = () => {
+        if (done) return false;
+        timer ??= setTimeout(
+          () =>
+            finish(() => {
+              try {
+                if (channel) killChannel(channel);
+                channel?.close();
+              } catch {
+                // The channel is already gone.
+              }
+              resolve({ code: null, ...text(), timedOut: true });
+            }),
+          o.timeoutMs ?? RUN_TIMEOUT_MS,
+        );
+        return true;
+      };
       const opened = (ch: ClientChannel) => {
         if (done) return void ch.close();
         channel = ch;
@@ -987,8 +1017,8 @@ export class SshConnection implements RunnerConnection {
         ch.on("close", () => finish(() => resolve({ code, ...text() })));
         ch.end(o.stdin);
       };
-      this.channel("short", true, (cb) => client.exec(command, cb), opened).catch((e: Error) =>
-        finish(() => reject(e)),
+      this.channel("short", true, (cb) => client.exec(command, cb), opened, admit).catch(
+        (e: Error) => finish(() => reject(e)),
       );
     });
   }

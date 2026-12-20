@@ -815,6 +815,27 @@ test("a workload moved away gets no more tokens, with no call to its runner", as
   expect(docker.calls).toEqual([]);
 });
 
+test("a disposed isolation writes no more tokens and no longer follows its Connection", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const connection = new FakeConnection({ docker });
+  const { iso } = driveIsolation({ connection });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.calls = [];
+  expect(connection.stateListeners).toBe(1);
+
+  iso.dispose();
+
+  expect(connection.stateListeners).toBe(0);
+  // No token write or mount check, and a reconnect joins the relay again nowhere.
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  connection.setState({ state: "unreachable", reason: "dropped" });
+  connection.setState({ state: "ready" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(docker.calls).toEqual([]);
+});
+
 test("removing a workload that never ran on this runner runs no share cleanup", async () => {
   const { iso } = driveIsolation();
   docker.images.delete(MOUNT_IMAGE);

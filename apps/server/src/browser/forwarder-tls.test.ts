@@ -3,8 +3,9 @@ import type net from "node:net";
 import type { AddressInfo } from "node:net";
 import tls from "node:tls";
 import { afterEach, expect, test } from "vitest";
+import { fetchJsonVersion } from "./cdp-client.ts";
 import { pinOf } from "./forwarder-secrets.ts";
-import { pinnedTls } from "./forwarder-tls.ts";
+import { pinnedForwarder, pinnedTls } from "./forwarder-tls.ts";
 import { loopback } from "./testing/fake-cdp.ts";
 import { makeTestCert, testForwarderCert } from "./testing/forwarder-cert.ts";
 
@@ -13,11 +14,16 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await new Promise<void>((r) => s.close(() => r()));
 });
 
-/** A forwarder serving TLS with `cert`, answering every request with "ok"; returns its port and what it received. */
+/**
+ * A forwarder serving TLS with `cert`, answering every request with "ok"; returns its port, what it received and how
+ * many bytes it read in all (`bytes`: the TLS records it decrypted).
+ */
 async function tlsForwarder(cert: { key: string; cert: string }) {
   const got: string[] = [];
+  const read = { bytes: 0 };
   const s = tls.createServer({ key: cert.key, cert: cert.cert }, (socket) => {
-    socket.on("data", (d) => {
+    socket.on("data", (d: Buffer) => {
+      read.bytes += d.length;
       got.push(String(d));
       socket.end("ok");
     });
@@ -26,7 +32,7 @@ async function tlsForwarder(cert: { key: string; cert: string }) {
   s.on("tlsClientError", () => {});
   servers.push(s);
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-  return { port: (s.address() as AddressInfo).port, got };
+  return { port: (s.address() as AddressInfo).port, got, read };
 }
 
 const readAll = (s: NodeJS.ReadableStream) =>
@@ -57,9 +63,23 @@ test("the server refuses a forwarder whose certificate isn't the pinned one", as
   await expect(pinnedTls(raw, pinOf(testForwarderCert().cert))).rejects.toThrow(
     "the forwarder's certificate isn't the pinned one",
   );
-  // Nothing was sent: the token never left the server.
-  expect(f.got).toEqual([]);
   expect(raw.destroyed).toBe(true);
+});
+
+test("the token never reaches a forwarder whose certificate isn't the pinned one", async () => {
+  const f = await tlsForwarder(makeTestCert());
+  const pinned = pinnedForwarder(
+    { host: "127.0.0.1", port: f.port, connect: () => loopback(f.port) },
+    pinOf(testForwarderCert().cert),
+  );
+
+  // The real path a start takes: `/json/version` with the token, over a pinned stream.
+  await expect(
+    fetchJsonVersion({ ...pinned, token: "the-forwarder-token" }, 5_000),
+  ).rejects.toThrow("the forwarder's certificate isn't the pinned one");
+  // Give a request written anyway the time to arrive.
+  await new Promise((r) => setTimeout(r, 200));
+  expect(f.read.bytes).toBe(0);
 });
 
 test("a forwarder that doesn't speak TLS is refused", async () => {
