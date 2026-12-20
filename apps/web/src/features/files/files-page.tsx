@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
 import { BackToAgent } from "@/features/agents/back-to-agent";
 import { FileBrowser } from "@/features/files/file-browser";
+import { HomeNote } from "@/features/files/home-note";
 import { nameOf } from "@/features/files/paths";
 import { FileRootProvider } from "@/features/files/root";
 import { workspaceRoot } from "@/features/files/workspace-root";
@@ -28,6 +29,7 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
             actions={refresh ?? undefined}
           />
         )}
+        treeFooter={<HomeNote />}
         lead={<BackToAgent agentRef={agentRef} handle={agent?.handle} />}
         gone={{
           when: isWorkspaceDeleted,

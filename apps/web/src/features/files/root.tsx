@@ -20,6 +20,8 @@ export interface FileRoot {
   pinned: boolean;
   /** Text above this many bytes isn't shown (the download card's copy). */
   textCap: number;
+  /** Where the agent's Configure page is: the note on a file Brownie writes links to it. Absent: no such files. */
+  configure?: LinkOptions;
   /** Present: text is editable (SaveBar, DiskNote, leave guard). Absent: a viewer. */
   save?(path: string, content: string, baseHash: string | null): Promise<SavedFile>;
 }

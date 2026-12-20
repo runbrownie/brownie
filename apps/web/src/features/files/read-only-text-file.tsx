@@ -5,6 +5,7 @@ import type { Diag } from "@/components/code-editor/code-editor-setup";
 import { CodeSurface } from "@/components/code-editor/code-surface";
 import type { TextView } from "@/features/files/editable-text-file";
 import { FileStrip } from "@/features/files/file-strip";
+import { GeneratedNote } from "@/features/files/generated-note";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -67,6 +68,7 @@ export function ReadOnlyTextFile({
   return (
     <Pane>
       <PathStrip path={path} linkTarget={file.linkTarget} drill={drill} />
+      {file.readOnly === "generated" && <GeneratedNote />}
       {md ? (
         <MarkdownFile
           path={path}

@@ -5,6 +5,7 @@ import { visibleControls } from "@/components/untrusted-text";
 import { formatCount, formatModified, formatSize } from "@/features/files/format";
 import { joinPath, nameOf, segmentsOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
+import { sortEntries } from "@/features/files/sort-entries";
 
 const kindLabel = (e: FileEntry): string => {
   if (e.kind === "broken") return "link, target missing";
@@ -58,7 +59,7 @@ export function FolderListing({ listing, now }: { listing: Listing; now: Date })
         <span>Modified</span>
       </div>
       <ul aria-label={label} className="grid">
-        {listing.entries.map((e) => (
+        {sortEntries(listing.entries).map((e) => (
           <li key={e.name} className="border-b last:border-b-0">
             <Link
               {...root.href(joinPath([...segmentsOf(listing.path), e.name]))}

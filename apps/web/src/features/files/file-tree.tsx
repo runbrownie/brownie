@@ -11,6 +11,7 @@ import { folderQuery } from "@/features/files/api";
 import { formatCount } from "@/features/files/format";
 import { ancestorsOf, joinPath, segmentsOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
+import { sortEntries } from "@/features/files/sort-entries";
 import { useTreeKeys, type VisibleRow } from "@/features/files/use-tree-keys";
 
 type Result = UseQueryResult<FolderListing>;
@@ -37,7 +38,7 @@ function visibleRows(
   results: ReadonlyMap<string, Result>,
   out: VisibleRow[] = [],
 ): VisibleRow[] {
-  for (const e of results.get(folder)?.data?.entries ?? []) {
+  for (const e of sortEntries(results.get(folder)?.data?.entries ?? [])) {
     const path = childPath(folder, e.name);
     const isFolder = e.kind === "folder";
     const isOpen = isFolder && expanded.has(path);
@@ -176,7 +177,7 @@ function TreeGroup({
     if (total === 0) return <NoteRow pad={pad}>Empty</NoteRow>;
     return (
       <>
-        {entries.map((e, i) => (
+        {sortEntries(entries).map((e, i) => (
           <TreeEntry
             key={e.name}
             entry={e}

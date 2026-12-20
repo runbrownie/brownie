@@ -10,8 +10,10 @@ import { FileTree } from "@/features/files/file-tree";
 import { FolderListing } from "@/features/files/folder-listing";
 import { OpenFile } from "@/features/files/open-file";
 import {
+  CREDENTIAL_NEVER_SHOWN,
   CredentialProtected,
   NothingHere,
+  OnlyTheAgent,
   OpenError,
   PaneSkeleton,
   TreeSkeleton,
@@ -151,7 +153,7 @@ function ViewerPane({
   forceSource,
 }: PaneProps & { forceSource: ForceSource | undefined }) {
   const view = file.data?.view;
-  if (file.data && view?.kind === "text") {
+  if (file.data && view?.kind === "text" && file.data.readOnly !== "credential") {
     return (
       <ReadOnlyTextFile
         path={path}
@@ -192,7 +194,8 @@ function EditablePane({
   }
   // The freshest text of this path: a draft seeded on a return to a path never starts from an older answer.
   const fresh = file.data && view?.kind === "text" ? { path, file: file.data, view } : undefined;
-  const text = fresh ?? (shown?.path === path ? shown : undefined);
+  const protectedFile = file.data?.readOnly === "credential";
+  const text = protectedFile ? undefined : (fresh ?? (shown?.path === path ? shown : undefined));
   const d = useFileDraft(root, path, text?.view);
   const held = d.dirty || d.hasUndo;
   // Mirrored up by effect, not derived in FileBrowser: the draft hook needs root.save, so only this pane can call it.
@@ -211,6 +214,10 @@ function EditablePane({
       gone={gone}
     />
   );
+  // Brownie rewrites a generated file: it is shown, never edited, and holds no draft.
+  if (file.data?.readOnly === "generated" && view?.kind === "text") {
+    return <ReadOnlyTextFile path={path} file={file.data} view={view} drill={drill} />;
+  }
   return text ? (
     <EditableTextFile path={path} text={text} query={file} d={d} drill={drill} fallback={rest} />
   ) : (
@@ -231,6 +238,8 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
           gone.render
         ) : errorCode(file.error) === "path_not_found" ? (
           <Missing path={path} />
+        ) : errorCode(file.error) === "link_outside" ? (
+          <OnlyTheAgent name={nameOf(path)} />
         ) : errorCode(file.error) === "credential_protected" ? (
           <CredentialProtected name={nameOf(path)} message={file.error.message} />
         ) : (
@@ -244,6 +253,14 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
     );
   }
   const { view } = file.data;
+  if (file.data.readOnly === "credential") {
+    return (
+      <Pane>
+        <PathStrip path={path} drill={drill} />
+        <CredentialProtected name={nameOf(path)} message={CREDENTIAL_NEVER_SHOWN} />
+      </Pane>
+    );
+  }
   if (view.kind === "folder") {
     if (path === "" && overview !== undefined) {
       return (
