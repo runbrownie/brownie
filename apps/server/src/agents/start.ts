@@ -1,6 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import type { AgentRuntimeSpec } from "@brownie/harness";
-import type { SysboxSupport } from "@brownie/shared";
+import { namesServerId, type SysboxSupport } from "@brownie/shared";
 import { type MentionPrincipal, mentionOf, renderMentions } from "@brownie/shared/mentions";
 import { eq } from "drizzle-orm";
 import {
@@ -165,8 +165,9 @@ const EXIT_WRONG_SERVER = 2;
 
 /**
  * Runs `bwn status --server-id` as the agent in its ready workload, through the runner's isolation, before the
- * harness (runners spec §9.3). A start whose runner reaches another server fails with `WRONG_SERVER`, and one that
- * gets no answer (or whose check couldn't run) with `NO_SERVER`.
+ * harness (runners spec §9.3). It passes only on exit 0 with stdout naming this server (`namesServerId`), so a `bwn`
+ * that doesn't know the flag never passes. A start whose runner reaches another server fails with `WRONG_SERVER`, and
+ * one that gets no answer (or whose check couldn't run) with `NO_SERVER`.
  */
 export async function checkServerAddress(
   runner: Runner,
@@ -174,6 +175,7 @@ export async function checkServerAddress(
   i: { serverId: string; url: string },
 ): Promise<void> {
   let code: number | null;
+  let stdout = "";
   try {
     const r = await runner.isolation.runAsAgent(
       workload,
@@ -181,10 +183,11 @@ export async function checkServerAddress(
       { env: { BROWNIE_URL: i.url }, timeoutMs: SERVER_CHECK_MS },
     );
     code = r.timedOut ? null : r.code;
+    stdout = r.stdout;
   } catch {
     code = null;
   }
-  if (code === 0) return;
+  if (code === 0 && namesServerId(stdout, i.serverId)) return;
   throw new AgentStartError(code === EXIT_WRONG_SERVER ? WRONG_SERVER : NO_SERVER, "runner");
 }
 

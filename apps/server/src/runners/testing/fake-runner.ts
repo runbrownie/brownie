@@ -119,8 +119,8 @@ export class FakeIsolation implements RunnerIsolation {
   checks: RunnerCheck[] = [];
   /** Every `runAsAgent`, with its command and env. */
   readonly agentRuns: { workload: Workload; cmd: string[]; env: Record<string, string> }[] = [];
-  /** What `runAsAgent` answers (exit 0 by default: the runner reaches this server). */
-  agentRun: RunResult = { code: 0, stdout: "", stderr: "" };
+  /** What `runAsAgent` answers; undefined: exit 0 naming the server it was asked about, as `bwn` does for this server. */
+  agentRun: RunResult | undefined;
   /** What `probeServer` answers, or throws (a probe that couldn't run). */
   serverProbe: ServerProbe | Error = "match";
   /** The next transport's options (exit on stdin EOF, a scripted peer); applied to each `transport` call. */
@@ -200,7 +200,7 @@ export class FakeIsolation implements RunnerIsolation {
   }
   async runAsAgent(workload: Workload, cmd: string[], o: { env: Record<string, string> }) {
     this.agentRuns.push({ workload, cmd, env: o.env });
-    return this.agentRun;
+    return this.agentRun ?? { code: 0, stdout: `ok ${cmd.at(-1) ?? ""}\n`, stderr: "" };
   }
   async probeServer(): Promise<ServerProbe> {
     if (this.serverProbe instanceof Error) throw this.serverProbe;

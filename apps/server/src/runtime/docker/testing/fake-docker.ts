@@ -271,6 +271,8 @@ export class FakeDockerClient implements DockerClient {
   }
   /** What `bwn status --server-id` exits with in any container: 0 (this server), 2 (another) or 1 (no answer). */
   serverCheckCode = 0;
+  /** What it prints; undefined: what `bwn` prints (`ok <id>` on exit 0, else nothing). */
+  serverCheckStdout: string | undefined;
   async execRun(id: string, o: { cmd: string[]; user: string; env?: string[]; stdin?: string }) {
     this.rec("execRun", id, o);
     const c = this.byId(id);
@@ -284,7 +286,10 @@ export class FakeDockerClient implements DockerClient {
       return { code: this.mountReady(c) ? 0 : 1, stdout: "" };
     // `bwn status --server-id <id>` as the agent (the start's server-address check): exit 0, 2 or 1.
     if (arg === "status" && arg2 === "--server-id")
-      return { code: this.serverCheckCode, stdout: "" };
+      return {
+        code: this.serverCheckCode,
+        stdout: this.serverCheckStdout ?? bwnStatusStdout(this.serverCheckCode, o.cmd),
+      };
     if (bin === "/usr/bin/test" && arg === "-f" && arg2 === DOCKER_FAILED_MARKER)
       return { code: this.dockerFailed(c) ? 0 : 1, stdout: "" };
     if (bin === "/bin/sh" && arg === "-c" && arg2 === DOCKER_INSIDE_ANSWER_CHECK.cmd[2])
@@ -625,8 +630,15 @@ export class FakeDockerClient implements DockerClient {
     const delayMs = run.delayMs ?? 0;
     await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, timeoutMs)));
     if (delayMs > timeoutMs) return "timeout" as const;
-    return { code: run.code ?? 0, stdout: run.stdout ?? "" };
+    const code = run.code ?? 0;
+    return { code, stdout: run.stdout ?? bwnStatusStdout(code, opts.Cmd ?? []) };
   }
+}
+
+/** What `bwn status --server-id <id>` prints for its exit code: `ok <id>` on 0, else nothing (any other command: nothing). */
+function bwnStatusStdout(code: number, cmd: string[]): string {
+  const [, arg, arg2, id] = cmd;
+  return code === 0 && arg === "status" && arg2 === "--server-id" && id ? `ok ${id}\n` : "";
 }
 
 /** The server id a test's `ContainerManager` names and labels its workloads with (sid6 `abc123`). */

@@ -1,3 +1,4 @@
+import { namesServerId } from "@brownie/shared";
 import { runThrowaway } from "../../../harnesses/throwaway.ts";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
 import type { ServerProbe } from "../../types.ts";
@@ -32,7 +33,8 @@ export const probeNetworkName = (sid6: string, prefix = "brownie") => `${prefix}
  * Whether the server with `serverId` answers on the relay (runners spec §9.3), asked the way an agent would: a
  * throwaway container (the §8.2 hardening, `runThrowaway`) runs the image's `bwn status --server-id` on a probe
  * network of its own, which has its own /28 and the relay joined like an agent's network. The network is removed after,
- * its /28 freed. 0 is the right server, 2 another one, anything else (or a timeout) no answer. Throws when the probe
+ * its /28 freed. 0 with stdout naming this server (`namesServerId`) is the right server, 2 another one, anything else
+ * (or a timeout) no answer. Throws when the probe
  * couldn't run (no relay, no image, Docker's error); the caller's check says it couldn't reach Brownie then.
  */
 export async function probeServerThroughRelay(
@@ -73,7 +75,7 @@ export async function probeServerThroughRelay(
       ...(i.log ? { log: i.log } : {}),
     });
     if (r === "timeout") return "unreachable";
-    if (r.code === 0) return "match";
+    if (r.code === 0 && namesServerId(r.stdout, i.serverId)) return "match";
     return r.code === EXIT_DIFFERENT ? "different" : "unreachable";
   } finally {
     await leaveRelay(docker, {

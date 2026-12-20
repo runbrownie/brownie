@@ -29,3 +29,13 @@ export type Me = z.infer<typeof meSchema>;
 
 export const statusSchema = z.object({ version: z.string(), db: z.enum(["ok", "error"]) });
 export type Status = z.infer<typeof statusSchema>;
+
+/** The line `bwn status --server-id <id>` prints when the server answering is that one (runners spec §9.3). */
+export const serverIdMatchLine = (serverId: string) => `ok ${serverId}`;
+
+/**
+ * Whether `bwn status --server-id <id>`'s stdout names that server: the server counts an exit 0 only with this line, so
+ * a `bwn` that doesn't know the flag (and prints the plain status, exit 0) never passes the check.
+ */
+export const namesServerId = (stdout: string, serverId: string) =>
+  stdout.split("\n").some((line) => line.trim() === serverIdMatchLine(serverId));

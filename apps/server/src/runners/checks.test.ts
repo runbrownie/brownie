@@ -143,6 +143,9 @@ test("a probe with no answer, or one that couldn't run, fails the row with the c
     status: "failed",
     title: `${NO_SERVER}.`,
   });
+  // A bwn that doesn't know `--server-id` exits 0 with the plain status, naming no server: no answer either.
+  docker.helperRun = () => ({ code: 0, stdout: "Server: http://brownie:7000\n" });
+  expect(await serverAddressCheck(runner, d)).toMatchObject({ title: `${NO_SERVER}.` });
   // Docker failed the probe container: the probe couldn't run, which reads as no answer.
   docker.helperRun = () => {
     throw new Error("the daemon hung up");

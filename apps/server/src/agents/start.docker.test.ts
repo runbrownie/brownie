@@ -598,6 +598,16 @@ test("a start whose runner reaches another server fails with the different-serve
   await until(() => expect(container(w)).toMatchObject({ running: false }));
 });
 
+test("a start whose bwn exits 0 without naming this server fails as no answer", async () => {
+  // A bwn that doesn't know `--server-id` prints the plain status and exits 0.
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckStdout = "Server: http://brownie:7000\nServer version: 1.0.0\n";
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: NO_SERVER });
+  expect(w.docker.ops()).not.toContain("execStream");
+});
+
 test("a start that can't reach Brownie fails with that message", async () => {
   const w = await setup("reply", undefined, {}, { serverCheck: true });
   w.docker.serverCheckCode = 1;
