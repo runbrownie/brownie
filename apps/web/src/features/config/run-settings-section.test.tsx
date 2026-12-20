@@ -601,13 +601,14 @@ test("a Codex agent saved on a Host runner shows the Host · full access badge a
   expect(block()).toBeNull();
 });
 
-test("a Codex agent saved on an SSH Host runner shows no 'runs on this machine' line", async () => {
+test("a Codex agent saved on an SSH Host runner says it runs on that machine as its user", async () => {
   withSshRunner();
   show({ harness: "codex", yaml: { harness: "codex", runner: "gpu-box" } });
   await screen.findByRole("heading", { level: 2, name: "Run settings" });
   const runner = (await screen.findByText("Runner · gpu-box")).closest(
     "[data-run-setting]",
   ) as HTMLElement;
+  expect(runner).toHaveTextContent("Runs directly on gpu-box as ubuntu.");
   expect(runner).not.toHaveTextContent("Runs directly on this machine.");
 });
 

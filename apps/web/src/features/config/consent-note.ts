@@ -22,7 +22,6 @@ function permissionSentence(p: ProfileSummary, spawner: HarnessId | undefined): 
     const label = HARNESSES.codex.label;
     // Kept in sync with the Codex Permissions note (spec §17.2).
     const runner = p.runner;
-    // TODO-COPY: CPO ruling pending (the SSH Host sentence is proposed).
     if (runner?.capabilities.sandboxed === false && runner.sshUser)
       return `They run on ${label} on ${runner.label} as ${runner.sshUser}, with full access and no approval prompts.`;
     return runner?.capabilities.sandboxed === false

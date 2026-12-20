@@ -692,7 +692,7 @@ function RunnerRow({
           help={
             standing
               ? runner?.sshUser
-                ? undefined
+                ? RUN_SETTINGS_COPY.runsOn(runner.label, runner.sshUser)
                 : RUN_SETTINGS_COPY.runsLocally
               : unset
                 ? RUNNER_COPY.specNote
