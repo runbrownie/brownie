@@ -1066,6 +1066,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     "codexSignIn",
     new CodexDeviceLogin({
       bin: config.harnessBins.codex.host,
+      container: () =>
+        dockerReady()
+          ? {
+              docker,
+              image: config.defaultImage,
+              serverId: () => settings.serverId(),
+              bin: config.harnessBins.codex.docker,
+              log: app.log,
+            }
+          : undefined,
       loginDir: await realpath(await runtimeDir("codex-login")),
       readAuthFile: deps.codexReadAuth ?? readAuthFile,
       store: async (r) => {

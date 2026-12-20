@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type AgentRuntimeSpec, localTransport, RpcClient, type Transport } from "@brownie/harness";
@@ -10,14 +10,23 @@ import {
   MSG,
 } from "@brownie/shared";
 import { ApiError } from "../../../errors.ts";
+import type { DockerClient } from "../../../runtime/docker/client.ts";
 import { findExecutable } from "../../../runtime/find-executable.ts";
 import { ensurePrivateDir } from "../../../runtime-dir.ts";
+import { sid6 } from "../../../settings/team-settings.ts";
+import {
+  readThrowawayFile,
+  startThrowaway,
+  THROWAWAY_HOME,
+  throwawayTransport,
+} from "../../throwaway.ts";
+import { checkAuthBytes } from "./read-auth.ts";
 
 // Spec §14. Nothing here logs or returns the user code or any auth content (the code goes only to the owner's view):
 // log lines are `{ userId, attemptId, reason }` with a fixed reason, and every refusal is a fixed constant.
 
 export const CODEX_LOGIN_TTL_MS = 5 * 60_000;
-/** The refusal when this machine has no Codex binary: the device-code sign-in runs it here (runners spec §12.3). */
+/** The refusal when This machine (Docker) isn't ready and this machine has no Codex binary to run (runners spec §12.3). */
 export const CODEX_SIGN_IN_NEEDS_HOST =
   "Codex isn't installed on the Brownie server, so ChatGPT sign-in isn't available yet. Ask whoever runs the server to install it.";
 /** Older than any attempt can live (its TTL, then the keep): a home this old is a crash's leftover. */
@@ -48,6 +57,37 @@ const isTerminal = (s: CodexSignInState) => s === "settled" || s === "expired" |
 export type AuthRead = { ok: true; accountId: string; bytes: Buffer } | { ok: false };
 export type StoreResult = { outcome: "added" | "updated"; name: string };
 
+/** Where an attempt's app-server runs when This machine (Docker) is ready: a throwaway container of the base image. */
+export type ContainerLogin = {
+  docker: DockerClient;
+  image: string;
+  /** The server's id: the throwaway's label and name. */
+  serverId: () => Promise<string>;
+  /** The Codex binary in the image. */
+  bin: string;
+  log?: { warn(o: object, msg: string): void };
+};
+
+/** One attempt's app-server, wherever it runs (runners spec §12.3). */
+interface LoginProcess {
+  readonly transport: Transport;
+  /** The auth.json Codex wrote once the login completed, checked; `{ ok: false }` on anything else. */
+  readAuth(): Promise<AuthRead>;
+  /** Removes what it left (its container, or its home). Runs once the process is stopped. */
+  dispose(): Promise<void>;
+}
+
+/**
+ * The throwaway's script (`/bin/sh -c SCRIPT sh <codex>`): Codex's config into the tmpfs `CODEX_HOME`, then app-server
+ * in the shell's place, its stdin and stdout the attach stream's.
+ */
+export const CODEX_LOGIN_SCRIPT = [
+  "set -eu",
+  "umask 077",
+  `printf '%s' '${CONFIG_TOML}' > "$CODEX_HOME/config.toml"`,
+  `exec "$1" ${ARGS.join(" ")}`,
+].join("\n");
+
 interface Attempt {
   attemptId: string;
   userId: string;
@@ -55,13 +95,15 @@ interface Attempt {
   purpose: "create" | "replace";
   name?: string;
   want: { name?: string; replace?: string };
+  /** The host app-server's home (only when it runs on the host). */
   home: string;
+  /** Its app-server, once started. */
+  proc?: LoginProcess;
   url?: string;
   code?: string;
   loginId?: string;
   outcome?: "added" | "updated";
   failure?: "name_taken" | "account_mismatch";
-  transport?: Transport;
   rpc?: RpcClient;
   ttl?: ReturnType<typeof setTimeout>;
   drop?: ReturnType<typeof setTimeout>;
@@ -70,7 +112,7 @@ interface Attempt {
   waiters: Set<() => void>;
   /** Set when the attempt is ended from outside (cancel, replace, close): waiters stop waiting. */
   ended?: boolean;
-  /** The home's creation, so teardown never removes it before it exists. */
+  /** The app-server's start (its home's creation, or its container's), so teardown never removes it before it exists. */
   setup?: Promise<void>;
   /** Rejects when the attempt is ended from outside, so a pending start step never outlives it. */
   halted: Promise<never>;
@@ -97,10 +139,15 @@ export class CodexDeviceLogin {
     private readonly d: {
       /** `config.harnessBins.codex.host`. */
       bin: string;
+      /**
+       * Looked up at each start: where app-server runs when This machine (Docker) is ready (a throwaway container,
+       * runners spec §12.3). Undefined: the host binary.
+       */
+      container?(): ContainerLogin | undefined;
       /** `codex-login` in the server's private runtime folder, realpath-resolved: each attempt gets a 0700 home under it.
        *  Other servers of the same user share it, so the boot sweep takes only what no live attempt can still use. */
       loginDir: string;
-      /** Task 2: reads and checks the file Codex wrote. */
+      /** Reads and checks the file the host app-server wrote. */
       readAuthFile(file: string, owner: { uid: number }): Promise<AuthRead>;
       /** Task 3: keeps the login (adds or updates the credential row and the account file). */
       store(r: {
@@ -189,30 +236,30 @@ export class CodexDeviceLogin {
     this.attempts.set(userId, a);
     this.log(a, "sign-in started", "started");
 
-    // Looked up at each start, before the home is made: no binary is a clear refusal, never a spawn error.
-    let bin: string | undefined;
+    // Looked up at each start, before anything is made: no binary is a clear refusal, never a spawn error.
+    const container = this.d.container?.();
+    let noBinary = false;
     a.setup = (async () => {
-      bin = await (this.d.findBin ?? (() => findExecutable(this.d.bin)))();
-      if (bin === undefined) return;
-      // Made again if a temp cleaner removed it, and checked (never a link, never another user's).
-      await ensurePrivateDir(this.d.loginDir);
-      // Never an existing folder: a home is this attempt's own.
-      await mkdir(a.home, { mode: 0o700 });
-      await chmod(a.home, 0o700);
-      await writeFile(path.join(a.home, "config.toml"), CONFIG_TOML, { mode: 0o600 });
+      if (container) {
+        a.proc = await this.containerProcess(container);
+        return;
+      }
+      const bin = await (this.d.findBin ?? (() => findExecutable(this.d.bin)))();
+      if (bin === undefined) {
+        noBinary = true;
+        return;
+      }
+      a.proc = await this.hostProcess(a, bin);
     })();
     a.setup.catch(() => {});
     try {
       await a.setup;
       if (a.cleanup) throw err.notFound();
-      if (bin === undefined) {
+      if (noBinary || !a.proc) {
         await this.end(a, "no_codex_binary");
         throw err.needsCodex();
       }
-      const codex = bin;
-      const env = { PATH: process.env.PATH ?? "", HOME: a.home, CODEX_HOME: a.home };
-      const transport = (this.d.transport ?? this.spawn(codex))(ARGS, { cwd: a.home, env });
-      a.transport = transport;
+      const transport = a.proc.transport;
       const rpc = new RpcClient(transport);
       a.rpc = rpc;
       void transport.exit.then(() => {
@@ -285,9 +332,60 @@ export class CodexDeviceLogin {
 
   // --- internals ---
 
-  private readonly spawn =
-    (bin: string) => (args: string[], o: { cwd: string; env: Record<string, string> }) =>
-      localTransport({ bin, cwd: o.cwd, env: o.env } as AgentRuntimeSpec, args);
+  /**
+   * app-server on the host binary, in a 0700 home of its own under the login dir (made again if a temp cleaner removed
+   * it, and checked: never a link, never another user's); the home is deleted after the attempt.
+   */
+  private async hostProcess(a: Attempt, bin: string): Promise<LoginProcess> {
+    await ensurePrivateDir(this.d.loginDir);
+    // Never an existing folder: a home is this attempt's own.
+    await mkdir(a.home, { mode: 0o700 });
+    try {
+      await chmod(a.home, 0o700);
+      await writeFile(path.join(a.home, "config.toml"), CONFIG_TOML, { mode: 0o600 });
+    } catch (e) {
+      await rm(a.home, { recursive: true, force: true });
+      throw e;
+    }
+    const env = { PATH: process.env.PATH ?? "", HOME: a.home, CODEX_HOME: a.home };
+    const spawn =
+      this.d.transport ??
+      ((args: string[], o: { cwd: string; env: Record<string, string> }) =>
+        localTransport({ bin, cwd: o.cwd, env: o.env } as AgentRuntimeSpec, args));
+    return {
+      transport: spawn(ARGS, { cwd: a.home, env }),
+      readAuth: () =>
+        this.d.readAuthFile(path.join(a.home, "auth.json"), { uid: process.getuid?.() ?? -1 }),
+      dispose: () => rm(a.home, { recursive: true, force: true }),
+    };
+  }
+
+  /**
+   * app-server in a throwaway container of the base image (runners spec §12.3, `startThrowaway`): the §8.2 hardening,
+   * a tmpfs `CODEX_HOME`, Docker's default bridge only, no drive, named with the server's prefix. The auth.json it
+   * writes is read out of the running container, and the container is removed after the attempt.
+   */
+  private async containerProcess(c: ContainerLogin): Promise<LoginProcess> {
+    const serverId = await c.serverId();
+    const run = await startThrowaway(c.docker, {
+      name: `brownie-${sid6(serverId)}-throwaway-${randomBytes(4).toString("hex")}`,
+      image: c.image,
+      serverId,
+      cmd: ["/bin/sh", "-c", CODEX_LOGIN_SCRIPT, "sh", c.bin],
+      env: [`CODEX_HOME=${THROWAWAY_HOME}`, `TMPDIR=${THROWAWAY_HOME}`],
+    });
+    return {
+      transport: throwawayTransport(run),
+      readAuth: async () => {
+        const bytes = await readThrowawayFile(c.docker, run.id, `${THROWAWAY_HOME}/auth.json`);
+        return bytes ? checkAuthBytes(bytes) : { ok: false };
+      },
+      dispose: () =>
+        c.docker
+          .remove(run.id, { force: true })
+          .catch((e: unknown) => c.log?.warn({ err: e }, "removing a throwaway container failed")),
+    };
+  }
 
   private endedErr(a: Attempt) {
     const cur = this.attempts.get(a.userId);
@@ -343,9 +441,7 @@ export class CodexDeviceLogin {
 
   private async store(a: Attempt) {
     try {
-      const read = await this.d.readAuthFile(path.join(a.home, "auth.json"), {
-        uid: process.getuid?.() ?? -1,
-      });
+      const read = (await a.proc?.readAuth()) ?? { ok: false as const };
       if (!read.ok) return void (await this.fail(a, "unusable_login"));
       const saved = await this.d.store({
         userId: a.userId,
@@ -414,10 +510,13 @@ export class CodexDeviceLogin {
     return this.teardown(a, true);
   }
 
-  /** Cancels the login (best effort), kills app-server, and deletes the throwaway home. Runs once. */
+  /** Cancels the login (best effort), stops app-server, and removes what it left (its container or home). Runs once. */
   private teardown(a: Attempt, cancelLogin: boolean): Promise<void> {
     a.cleanup ??= (async () => {
-      const { rpc, transport, loginId } = a;
+      // The start finishes first: an app-server it started is stopped like any other.
+      await a.setup?.catch(() => {});
+      const { rpc, loginId } = a;
+      const transport = a.proc?.transport;
       if (cancelLogin && rpc && loginId)
         await rpc.request("account/login/cancel", { loginId }, CANCEL_MS).catch(() => {});
       if (transport) {
@@ -442,8 +541,7 @@ export class CodexDeviceLogin {
           if (bound) clearTimeout(bound);
         }
       }
-      await a.setup?.catch(() => {});
-      await rm(a.home, { recursive: true, force: true });
+      await a.proc?.dispose();
     })();
     return a.cleanup;
   }
