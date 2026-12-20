@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Agent, type ClientRequestArgs } from "node:http";
+import { Agent, type ClientRequest, type ClientRequestArgs } from "node:http";
 import net from "node:net";
 import { createInterface } from "node:readline";
 import type { Duplex, Readable } from "node:stream";
@@ -12,6 +12,12 @@ import {
 import ssh2 from "ssh2";
 import { type DockerClient, dockerOverAgent } from "../../runtime/docker/client.ts";
 import type { ConnectionState, RunnerConnection, RunResult, ServerEndpoint } from "../types.ts";
+import {
+  ChannelGate,
+  type ChannelKind,
+  type ChannelStats,
+  DEFAULT_SSH_MAX_CHANNELS,
+} from "./channel-gate.ts";
 
 const { Client } = ssh2;
 type Client = ssh2.Client;
@@ -42,12 +48,21 @@ const KEEPALIVE_INTERVAL_MS = 15_000;
 const KEEPALIVE_COUNT_MAX = 3;
 const BACKOFF_FIRST_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
+/** What an operation on a closed connection fails with. */
+const CLOSED = "The SSH connection was closed.";
 /** A short command's bound when the caller names none (as on this machine). */
 const RUN_TIMEOUT_MS = 30_000;
 const DOCKER_SOCKET = "/var/run/docker.sock";
 const READY: ConnectionState = { state: "ready" };
 /** How long a closing connection waits for the host to see it off before cutting the socket. */
 const CLOSE_GRACE_MS = 2_000;
+/** A channel the host refused ("open failed") is opened once more after this wait. */
+const OPEN_RETRY_MS = 250;
+/** The Docker API's channels: its calls share at most this many, and keep at most `DOCKER_POOL_IDLE` open idle. */
+export const DOCKER_POOL = 4;
+const DOCKER_POOL_IDLE = 2;
+/** SSH_OPEN_ADMINISTRATIVELY_PROHIBITED and SSH_OPEN_RESOURCE_SHORTAGE (RFC 4254 §5.1). */
+const REFUSALS = new Set([1, 4]);
 
 /**
  * The host-key algorithms asked for, in order of preference. The pinned key's own type goes first (`pinnedOrder`), so
@@ -209,24 +224,101 @@ function asSocket(ch: ClientChannel): Duplex {
   return ch;
 }
 
-/** An `http.Agent` whose every connection is a new streamlocal forward to `path` on the SSH host. */
-class StreamLocalAgent extends Agent {
-  constructor(
-    private readonly client: Client,
-    private readonly path: string,
-  ) {
-    super({ keepAlive: false });
+/**
+ * A channel open the host refused as OpenSSH refuses one past `MaxSessions` ("open failed", administratively
+ * prohibited) or for want of resources: worth one more try a moment later, when another channel may have closed.
+ */
+function refused(err: unknown): boolean {
+  const e = err as { message?: string; reason?: unknown };
+  if (typeof e?.message !== "string" || !e.message.startsWith("(SSH) Channel open failure"))
+    return false;
+  return /: open failed$/.test(e.message) || REFUSALS.has(e.reason as number);
+}
+
+/**
+ * A Docker API request that holds its connection for as long as something lives, or whose response its caller may never
+ * read (which pins a pooled connection: Node frees one only once its response is read): an upgrade (a hijacked exec or
+ * attach), an exec's start (a detached one's empty response is never read), a container wait, an image pull.
+ */
+function longLived(req: ClientRequest): boolean {
+  if (req.getHeader("upgrade") !== undefined) return true;
+  const p = req.path.split("?")[0] ?? "";
+  return /\/exec\/[^/]+\/start$|\/containers\/[^/]+\/wait$|\/images\/create$/.test(p);
+}
+
+type AddRequest = (req: ClientRequest, options: ClientRequestArgs) => void;
+
+/** Opens one channel of `kind` to the host's `docker.sock`; `wire` runs as soon as it is open. */
+type DockerOpener = (
+  kind: ChannelKind,
+  wire?: (ch: ClientChannel) => void,
+) => Promise<ClientChannel>;
+
+/**
+ * The `http.Agent` the Docker API goes through: each connection a streamlocal forward to the host's `docker.sock`
+ * (`open`), kept alive in a small pool so the calls share at most `DOCKER_POOL` channels and keep at most
+ * `DOCKER_POOL_IDLE` open idle. The limit is the pool's own (`permits`): Node's `maxSockets` counts a connection only
+ * once it is made, and a channel is made asynchronously, so it would let every call open its own. A channel freed
+ * while a call waits for a permit is closed, not kept, so the call gets its permit.
+ *
+ * A long-lived request (an upgrade, a wait) gets a channel of its own outside the pool, closed when its response ends
+ * without an upgrade, so it never holds a pooled one (a kill or a remove that would end it never waits behind it).
+ */
+class DockerSocketPool extends Agent {
+  /** A plain FIFO semaphore of `DOCKER_POOL` (every permit `short` and capped). */
+  private readonly permits = new ChannelGate(DOCKER_POOL);
+
+  constructor(private readonly open: DockerOpener) {
+    super({ keepAlive: true, maxFreeSockets: DOCKER_POOL_IDLE });
   }
 
   override createConnection(
     _options: ClientRequestArgs,
     callback?: (err: Error | null, stream: Duplex) => void,
   ): Duplex | null | undefined {
-    this.client.openssh_forwardOutStreamLocal(this.path, (err, ch) => {
-      if (err) callback?.(err, undefined as unknown as Duplex);
-      else callback?.(null, asSocket(ch));
-    });
+    const fail = (err: Error) => callback?.(err, undefined as unknown as Duplex);
+    this.permits.acquire("short", { capped: true }).then((permit) => {
+      this.open("short", (ch) => ch.once("close", () => permit.release())).then(
+        (ch) => callback?.(null, asSocket(ch)),
+        (err: Error) => {
+          permit.release();
+          fail(err);
+        },
+      );
+    }, fail);
     return undefined;
+  }
+
+  // Node keeps a freed socket only when this returns true: nothing returned closes it.
+  override keepSocketAlive(socket: Parameters<Agent["keepSocketAlive"]>[0]): void {
+    if (this.permits.stats().queued > 0) return;
+    // biome-ignore lint/correctness/noVoidTypeReturn: Node reads the result, which its types call void.
+    return super.keepSocketAlive(socket);
+  }
+
+  // `addRequest` is the Agent's own (Node's), not in its types: a long-lived request skips the pool there.
+  addRequest(req: ClientRequest, options: ClientRequestArgs): void {
+    const pooled = (Agent.prototype as unknown as { addRequest: AddRequest }).addRequest;
+    if (!longLived(req)) {
+      pooled.call(this, req, options);
+      return;
+    }
+    const onSocket = req.onSocket.bind(req) as (socket: unknown, err?: Error) => void;
+    // Docker closes the connection once the response is out (no upgrade): the channel goes with it.
+    if (req.getHeader("upgrade") === undefined && !req.headersSent)
+      req.setHeader("connection", "close");
+    this.open("long").then(
+      (ch) => {
+        const socket = asSocket(ch);
+        // A response that ended without an upgrade frees its socket for reuse: this one isn't the pool's.
+        socket.once("free", () => socket.destroy());
+        // Docker is done with the stream (a hijacked exec's process ended, a response is out): this end closes too, or
+        // the channel would stay open half-closed, holding its slot.
+        socket.once("end", () => socket.end());
+        onSocket(socket);
+      },
+      (err: Error) => onSocket(undefined, err),
+    );
   }
 }
 
@@ -347,6 +439,9 @@ export class SshConnection implements RunnerConnection {
   private readonly timers: BackoffTimers;
   /** The ready client's tunnel; undefined while unreachable, and when the connection has no tunnel. */
   private tunnel: Tunnel | undefined;
+  /** Every channel this connection opens goes through it (see `ChannelGate`). */
+  private readonly gate: ChannelGate;
+  private readonly retryWait: (ms: number) => Promise<void>;
 
   constructor(
     private readonly d: {
@@ -363,6 +458,10 @@ export class SshConnection implements RunnerConnection {
       tunnel?: SshTunnelTargets;
       /** How the runner's agents reach Brownie; the tunnel by default. */
       serverAddress?: SshServerAddress;
+      /** The exec sessions run at once (`BROWNIE_SSH_MAX_CHANNELS`, 3 or more); `DEFAULT_SSH_MAX_CHANNELS` by default. */
+      maxChannels?: number;
+      /** The wait before a refused channel is opened again (a test passes its own). */
+      retryWait?: (ms: number) => Promise<void>;
     },
   ) {
     this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
@@ -371,6 +470,63 @@ export class SshConnection implements RunnerConnection {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
     };
+    this.gate = new ChannelGate(d.maxChannels ?? DEFAULT_SSH_MAX_CHANNELS);
+    this.retryWait = d.retryWait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  /** The channels open and waiting now, and their peaks (the measurement in `ssh-channels.int.test.ts` reads them). */
+  channelStats(): ChannelStats {
+    return this.gate.stats();
+  }
+
+  /** The peaks start again from what is open now. */
+  resetChannelPeak(): void {
+    this.gate.resetPeak();
+  }
+
+  /**
+   * Opens one channel through the gate (an exec session `capped`: it may wait for a slot of `kind`; a forward is only
+   * counted), then opens it (`open`, ssh2's call), once more
+   * after a short wait when the host refuses it. The slot is held until the channel closes, or given back when the open
+   * fails. `wire` runs in ssh2's callback, before any of the channel's events (an exec's `exit` may come in the same
+   * packet as its open).
+   */
+  private async channel(
+    kind: ChannelKind,
+    capped: boolean,
+    open: (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
+    wire?: (ch: ClientChannel) => void,
+  ): Promise<ClientChannel> {
+    const slot = await this.gate.acquire(kind, { capped });
+    const once = () =>
+      new Promise<ClientChannel>((resolve, reject) => {
+        try {
+          open((err, ch) => {
+            if (err) return reject(err);
+            ch.once("close", () => slot.release());
+            wire?.(ch);
+            resolve(ch);
+          });
+        } catch (err) {
+          // ssh2 throws for a client whose socket is gone.
+          reject(err);
+        }
+      });
+    try {
+      return await once();
+    } catch (err) {
+      if (!refused(err)) {
+        slot.release();
+        throw err;
+      }
+    }
+    try {
+      await this.retryWait(OPEN_RETRY_MS);
+      return await once();
+    } catch (err) {
+      slot.release();
+      throw err;
+    }
   }
 
   get state(): ConnectionState {
@@ -461,7 +617,9 @@ export class SshConnection implements RunnerConnection {
         const ch = accept();
         piped.add(ch);
         piped.add(local);
+        const uncount = this.gate.tunnelStream();
         const end = () => {
+          uncount();
           ch.destroy();
           local.destroy();
           piped.delete(ch);
@@ -504,6 +662,8 @@ export class SshConnection implements RunnerConnection {
         piped.clear();
         if (this.attempt === client) this.attempt = undefined;
         const reason = failure ?? CANT_REACH(host, port);
+        // The client's channels are gone with it, and an open waiting for one of its slots fails as its runs do.
+        this.gate.reset(new Error(this.closed ? CLOSED : reason));
         if (this.client === client) {
           this.client = undefined;
           this.dockerClient = undefined;
@@ -620,7 +780,7 @@ export class SshConnection implements RunnerConnection {
 
   private dropped(reason: string): void {
     if (!this.closed) this.unreachable(reason);
-    const err = new Error(this.closed ? "The SSH connection was closed." : reason);
+    const err = new Error(this.closed ? CLOSED : reason);
     for (const reject of [...this.pendingRuns]) reject(err);
     this.pendingRuns.clear();
   }
@@ -637,7 +797,7 @@ export class SshConnection implements RunnerConnection {
 
   /** The ready client, or throws with the reason the runner is unreachable. */
   private ready(): Client {
-    if (this.closed) throw new Error("The SSH connection was closed.");
+    if (this.closed) throw new Error(CLOSED);
     if (!this.client)
       throw new Error(
         "reason" in this.current ? this.current.reason : CONNECTING(this.d.runner.name),
@@ -686,13 +846,13 @@ export class SshConnection implements RunnerConnection {
         spawnError: { code: "UNREACHABLE", message: (err as Error).message },
       });
     }
+    // The process's channel is held for its whole life: a long one.
     const exec = (on: Client) =>
-      new Promise<ClientChannel | undefined>((resolve) => {
-        on.exec(command, (err, ch) => {
-          if (err) {
-            settle({ code: null, signal: null, spawnError: { message: err.message } });
-            return resolve(undefined);
-          }
+      this.channel(
+        "long",
+        true,
+        (cb) => on.exec(command, cb),
+        (ch) => {
           let code: number | null = null;
           let signal: string | null = null;
           ch.on("exit", (c: number | null, s?: string) => {
@@ -704,9 +864,14 @@ export class SshConnection implements RunnerConnection {
           ch.on("close", () => {
             void drained.then(() => settle({ code, signal }));
           });
-          resolve(ch);
-        });
-      });
+        },
+      ).then(
+        (ch) => ch as ClientChannel | undefined,
+        (err: Error) => {
+          settle({ code: null, signal: null, spawnError: { message: err.message } });
+          return undefined;
+        },
+      );
     // The env file first (on a run's stdin), then the process that reads and removes it.
     const ready = client;
     const opened = (async () => {
@@ -810,8 +975,7 @@ export class SshConnection implements RunnerConnection {
           }),
         o.timeoutMs ?? RUN_TIMEOUT_MS,
       );
-      const opened = (e: Error | undefined, ch: ClientChannel) => {
-        if (e) return finish(() => reject(e));
+      const opened = (ch: ClientChannel) => {
         if (done) return void ch.close();
         channel = ch;
         let code: number | null = null;
@@ -823,12 +987,9 @@ export class SshConnection implements RunnerConnection {
         ch.on("close", () => finish(() => resolve({ code, ...text() })));
         ch.end(o.stdin);
       };
-      try {
-        client.exec(command, opened);
-      } catch (e) {
-        // ssh2 throws for a client whose socket is gone.
-        finish(() => reject(e));
-      }
+      this.channel("short", true, (cb) => client.exec(command, cb), opened).catch((e: Error) =>
+        finish(() => reject(e)),
+      );
     });
   }
 
@@ -841,11 +1002,18 @@ export class SshConnection implements RunnerConnection {
   docker(): DockerClient | undefined {
     const client = this.client;
     if (!client || this.closed) return undefined;
-    if (this.dockerClient?.client !== client)
-      this.dockerClient = {
-        client,
-        docker: dockerOverAgent(new StreamLocalAgent(client, DOCKER_SOCKET)),
-      };
+    if (this.dockerClient?.client !== client) {
+      // Forwards, never capped: the pool bounds the API calls' channels itself.
+      const pool = new DockerSocketPool((kind, wire) =>
+        this.channel(
+          kind,
+          false,
+          (cb) => client.openssh_forwardOutStreamLocal(DOCKER_SOCKET, cb),
+          wire,
+        ),
+      );
+      this.dockerClient = { client, docker: dockerOverAgent(pool) };
+    }
     return this.dockerClient.docker;
   }
 
@@ -856,9 +1024,8 @@ export class SshConnection implements RunnerConnection {
     } catch (err) {
       return Promise.reject(err);
     }
-    return new Promise((resolve, reject) => {
-      client.forwardOut("127.0.0.1", 0, host, port, (err, ch) => (err ? reject(err) : resolve(ch)));
-    });
+    // A forward: counted, never capped (sshd's `MaxSessions` doesn't count it).
+    return this.channel("long", false, (cb) => client.forwardOut("127.0.0.1", 0, host, port, cb));
   }
 
   /**
@@ -923,6 +1090,7 @@ export class SshConnection implements RunnerConnection {
     this.closed = true;
     if (this.retry !== undefined) this.timers.clearTimeout(this.retry);
     this.retry = undefined;
+    this.gate.reset(new Error(CLOSED));
     // An attempt still connecting goes at once (it could wait out its 15 s); a ready client says goodbye, and is cut if
     // the host doesn't answer it soon.
     this.attempt?.destroy();

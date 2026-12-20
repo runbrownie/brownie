@@ -49,6 +49,8 @@ import type { ConnectionState, Runner, RunnerConnection, RunnerIsolation } from 
  */
 export type SshRunnerParts = {
   tunnel: SshTunnelTargets;
+  /** `BROWNIE_SSH_MAX_CHANNELS`: each connection's channel cap; the connection's default when absent. */
+  maxChannels?: number;
   docker: (runner: SshDockerRunner) => RunnerIsolation;
 };
 
@@ -165,6 +167,7 @@ function buildSshRunner(
     },
     hostKey: row.sshHostKey ?? undefined,
     ...(d.log ? { log: d.log } : {}),
+    ...(d.ssh.maxChannels !== undefined ? { maxChannels: d.ssh.maxChannels } : {}),
     // Docker's relay binds the tunnel's sockets; SSH Host (S3) reaches Brownie another way.
     ...(docker ? { tunnel: d.ssh.tunnel, serverAddress } : {}),
   });

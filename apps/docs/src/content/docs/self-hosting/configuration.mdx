@@ -29,6 +29,7 @@ Environment variables (`npm start` loads `.env` if present):
 | `BROWNIE_AGENT_PORT` | no | `PORT + 1` | port of the agent listener, the separate surface agents call (see "Agent listener") |
 | `BROWNIE_AGENT_HOST` | no | `127.0.0.1` | comma-separated IP addresses the agent listener binds; replaces the default list. The only way to bind `0.0.0.0` or `::` |
 | `BROWNIE_AGENT_SOCKET` | no | `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock` | the unix socket the agent listener also answers on (0600), for the Docker relay. Docker agents reach the listener at `http://brownie:7000` through the relay, Host agents at `http://127.0.0.1:${BROWNIE_AGENT_PORT}`: that is `BROWNIE_URL`, which `bwn run` uses to fetch the agent's secrets |
+| `BROWNIE_SSH_MAX_CHANNELS` | no | `8` | the most commands (SSH sessions) Brownie runs at once on each SSH runner's connection (3 or more); more wait their turn. Keep it under the runner's sshd `MaxSessions` (10 by default) |
 
 </div>
 
