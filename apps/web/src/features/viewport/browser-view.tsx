@@ -17,6 +17,9 @@ import { useViewport } from "./viewport-context";
  * request still shows: it alone brings the Browser view).
  */
 export function BrowserView({ agentRef }: { agentRef: string }) {
+  const { state } = useViewport();
+  // A setup that can't run the browser has nothing to trust or to navigate: the frame says why, alone.
+  const unsupported = state.browser.state === "unsupported" && !state.gaveUp;
   const agent = useAgentSummary(agentRef, { refetchOnMount: false });
   if (!agent) return null;
   if (!agent.browser)
@@ -30,12 +33,14 @@ export function BrowserView({ agentRef }: { agentRef: string }) {
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pt-2 pb-4 md:px-6">
       <RequestLine />
       <Strip />
-      <HelpPlacement />
+      {unsupported ? null : <HelpPlacement />}
       <Plate>
-        <ChromeBar>
-          <Tabs />
-          <Address />
-        </ChromeBar>
+        {unsupported ? null : (
+          <ChromeBar>
+            <Tabs />
+            <Address />
+          </ChromeBar>
+        )}
         <PlateFrame>
           <Frame />
         </PlateFrame>
