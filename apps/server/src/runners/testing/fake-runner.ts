@@ -46,7 +46,7 @@ const CAPABILITIES: Record<"host" | "docker", IsolationCapabilities> = {
 
 /** A Connection that reaches nothing: `run` answers from a script, `spawn` hands out fake transports. */
 export class FakeConnection implements RunnerConnection {
-  readonly kind = "this_machine" as const;
+  readonly kind: "this_machine" | "ssh";
   readonly runs: string[][] = [];
   /** Every path `readFile` was asked for, in order. */
   readonly reads: string[] = [];
@@ -68,8 +68,12 @@ export class FakeConnection implements RunnerConnection {
       endpoint?: ServerEndpoint;
       /** What a `connectTcp` reaches (a fake forwarder); by default a stream to nothing. */
       connectTcp?: (host: string, port: number) => Promise<Duplex>;
+      /** How the runner is reached; This machine by default. */
+      kind?: "this_machine" | "ssh";
     } = {},
-  ) {}
+  ) {
+    this.kind = o.kind ?? "this_machine";
+  }
 
   get state() {
     return this.current;

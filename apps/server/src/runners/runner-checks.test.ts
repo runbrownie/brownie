@@ -27,7 +27,7 @@ test("a check that ends after its runner is forgotten writes nothing", async () 
   await run;
 
   expect(checks.get("gone-box")).toEqual({ checks: [], lastCheckedAt: null, checking: false });
-  expect(checks.warnings("gone-box")).toBe(0);
+  expect(checks.counts("gone-box")).toEqual({ warnings: 0, failed: 0 });
 });
 
 test("a check that never ends is given up after the timeout and keeps the previous rows", async () => {

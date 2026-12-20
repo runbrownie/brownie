@@ -211,6 +211,7 @@ export const RUNNER_CHECK_TIMEOUT_MS = 5 * 60_000;
 export class RunnerChecks {
   private readonly last = new Map<string, { checks: RunnerCheckDto[]; at: Date }>();
   private readonly running = new Map<string, { run: Promise<void>; forgotten: boolean }>();
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     private readonly d: {
@@ -229,9 +230,26 @@ export class RunnerChecks {
     };
   }
 
-  /** The rows that warn in the last check (a failed row is the runner's status, not a warning). */
-  warnings(name: string): number {
-    return (this.last.get(name)?.checks ?? []).filter((c) => c.status === "warning").length;
+  /** How many rows of the last check warn and how many failed (a failed row also makes the runner's status). */
+  counts(name: string): { warnings: number; failed: number } {
+    const rows = this.last.get(name)?.checks ?? [];
+    return {
+      warnings: rows.filter((c) => c.status === "warning").length,
+      failed: rows.filter((c) => c.status === "failed").length,
+    };
+  }
+
+  /** The last check's first failed row, in the spec's order (runners spec §6.4: the runner isn't ready). */
+  firstFailed(name: string): RunnerCheckDto | undefined {
+    return this.last.get(name)?.checks.find((c) => c.status === "failed");
+  }
+
+  /** Called each time a runner's rows change (a check ended, or the runner was forgotten); returns the unsubscribe. */
+  onResult(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
   }
 
   /** Starts the runner's check in the background; resolves when it ends (the route doesn't wait). */
@@ -246,11 +264,13 @@ export class RunnerChecks {
           this.d.timeoutMs ?? RUNNER_CHECK_TIMEOUT_MS,
           `The check of ${runner.name} didn't end in time.`,
         );
-        if (!entry.forgotten)
+        if (!entry.forgotten) {
           this.last.set(runner.name, {
             checks: inSpecOrder(rows),
             at: this.d.now?.() ?? new Date(),
           });
+          this.changed();
+        }
       } catch (err) {
         this.d.onError?.(err);
       } finally {
@@ -263,12 +283,16 @@ export class RunnerChecks {
 
   /** Drops the runner's rows; a check of it still running ends without writing any. */
   forget(name: string): void {
-    this.last.delete(name);
+    if (this.last.delete(name)) this.changed();
     const running = this.running.get(name);
     if (running) {
       running.forgotten = true;
       this.running.delete(name);
     }
+  }
+
+  private changed(): void {
+    for (const fn of this.listeners) fn();
   }
 }
 

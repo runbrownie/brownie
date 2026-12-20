@@ -18,7 +18,6 @@ import {
   agentsPerRunner,
   namedRunners,
   type RunnerAgentRow,
-  RunnerChecks,
   runnerUsers,
   terminatedResidents,
 } from "../runners/runners-service.ts";
@@ -32,7 +31,7 @@ const nameParams = z.object({ name: z.string() });
  * The runners API (runners spec §14), for any signed-in user.
  *
  * `GET /api/runners`: every runner with its status, the reason when it isn't ready, its capabilities, how many agents
- * name it, its warning count and when it was last checked; this machine's two first, then the rest by name; and the
+ * name it, its last check's warning and failed counts and when it ran (a failed row also makes its status); this machine's two first, then the rest by name; and the
  * runner a new agent gets when nothing names one.
  * `GET /api/runners/:name`: the same runner with its checks, agents (five a page, `?agentsOffset=`), profiles, kits
  * and connection details. `POST /api/runners/:name/check` runs its checks in the background (202).
@@ -53,9 +52,8 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
     return { agents: all.filter((a) => !hidden.has(a.id)), chiefsOfStaff: labelsOf(hidden) };
   };
 
-  const checks = new RunnerChecks({
-    onError: (err) => app.log.warn({ err }, "a runner check failed"),
-  });
+  // The registry's own: its status reads the same last result the list and the page count (runners spec §6.4).
+  const checks = app.runnerChecks;
 
   app.get("/api/runners", { schema: { response: { 200: runnerListSchema } } }, async () => {
     const all = app.runners.all();
@@ -83,7 +81,7 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
             ...(row?.sshUser ? { user: row.sshUser } : {}),
             ...(row?.sshPort ? { port: row.sshPort } : {}),
             agents: counts.get(r.name) ?? 0,
-            warnings: checks.warnings(r.name),
+            ...checks.counts(r.name),
             lastCheckedAt: checks.get(r.name).lastCheckedAt?.toISOString() ?? null,
           };
         }),
@@ -114,7 +112,7 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
       const offset = req.query.agentsOffset;
       return {
         ...runnerView(app.runners, name),
-        warnings: checks.warnings(name),
+        ...checks.counts(name),
         lastCheckedAt: state.lastCheckedAt?.toISOString() ?? null,
         checks: state.checks,
         checking: state.checking,

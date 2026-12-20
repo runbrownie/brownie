@@ -161,7 +161,7 @@ import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
-import { bootRunners } from "./runners/runners-service.ts";
+import { bootRunners, RunnerChecks } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -264,6 +264,8 @@ declare module "fastify" {
     teamSettings: TeamSettings;
     /** The live runners (runners spec §5.2): this machine's two, built at boot from the `runners` rows. */
     runners: RunnerRegistry;
+    /** Each runner's last check result (runners spec §13.3); a failed row makes the runner's status (§6.4). */
+    runnerChecks: RunnerChecks;
     reaper: Reaper;
     schedules: ScheduleService;
     scheduler: Scheduler;
@@ -595,6 +597,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     allowHostRunners: () => config.allowHostRunners,
   });
   app.decorate("runners", runners);
+  const runnerChecks = new RunnerChecks({
+    onError: (err) => app.log.warn({ err }, "a runner check failed"),
+  });
+  runners.useChecks(runnerChecks);
+  app.decorate("runnerChecks", runnerChecks);
   const policy = new PolicyInputs({ runners });
   // Spec §5.1: `default` exists from the first boot; a missing one is re-created, an invalid one left as is.
   const kits = new KitIndex({

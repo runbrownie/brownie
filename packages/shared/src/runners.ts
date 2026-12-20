@@ -42,12 +42,14 @@ export const runnerViewSchema = z.object({
 export type RunnerView = z.infer<typeof runnerViewSchema>;
 
 /**
- * A row of `GET /api/runners`: the runner, how many agents name it, how many of its last check's rows warn (a failed
- * row is the runner's status, not a warning), and when that check ran (null before the first one).
+ * A row of `GET /api/runners`: the runner, how many agents name it, how many of its last check's rows warn and how
+ * many failed (a failed row also makes the runner's status, its first one the reason), and when that check ran (null
+ * before the first one). The counts and the page's rows are the same check's.
  */
 export const runnerSummarySchema = runnerViewSchema.extend({
   agents: z.number().int().nonnegative(),
   warnings: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
   lastCheckedAt: z.string().nullable(),
 });
 export type RunnerSummary = z.infer<typeof runnerSummarySchema>;

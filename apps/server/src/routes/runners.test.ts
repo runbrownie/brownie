@@ -245,6 +245,61 @@ test("a check run keeps rows in the spec's order", async () => {
   expect(hostRow.lastCheckedAt).toBe(detail.lastCheckedAt);
 });
 
+test("the list, the page and a start read status and counts from the same last check", async () => {
+  const { cookie } = await t.signUpUser({ handle: "counter" });
+  const host = t.app.runners.get("this-machine-host");
+  if (!host) throw new Error("no host runner");
+  const url = "/api/runners/this-machine-host";
+  const checkWith = async (
+    rows: { id: string; status: "ok" | "warning" | "failed"; title: string }[],
+  ) => {
+    vi.spyOn(host.isolation, "check").mockResolvedValue(rows);
+    await t.app.inject({ method: "POST", url: `${url}/check`, headers: { cookie } });
+    await vi.waitFor(async () => {
+      expect(
+        (await t.app.inject({ method: "GET", url, headers: { cookie } })).json().checking,
+      ).toBe(false);
+    });
+  };
+  const read = async () => {
+    const detail = (await t.app.inject({ method: "GET", url, headers: { cookie } })).json();
+    const list = (
+      await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } })
+    ).json();
+    const item = list.runners.find((r: { name: string }) => r.name === "this-machine-host");
+    const pick = (r: Record<string, unknown>) => ({
+      status: r.status,
+      reason: r.reason,
+      failed: r.failed,
+      warnings: r.warnings,
+    });
+    return { page: pick(detail), list: pick(item), rows: detail.checks.length };
+  };
+
+  try {
+    await checkWith([
+      { id: "harness", status: "warning", title: "Codex isn't installed for or." },
+      { id: "mindmount", status: "failed", title: "mindmount 0.0.1-rc.1 isn't installed." },
+      { id: "fusermount", status: "failed", title: "FUSE line." },
+    ]);
+    const failing = {
+      status: "unavailable",
+      reason: "FUSE line.",
+      failed: 2,
+      warnings: 1,
+    };
+    expect(await read()).toEqual({ page: failing, list: failing, rows: 3 });
+    expect(t.app.runners.status("this-machine-host")).toEqual({
+      state: "unavailable",
+      reason: "FUSE line.",
+    });
+  } finally {
+    await checkWith([{ id: "harness", status: "warning", title: "Codex isn't installed for or." }]);
+  }
+  const ready = { status: "ready", reason: undefined, failed: 0, warnings: 1 };
+  expect(await read()).toEqual({ page: ready, list: ready, rows: 1 });
+});
+
 test.each([
   ["GET", "/api/runners/nowhere"],
   ["POST", "/api/runners/nowhere/check"],
