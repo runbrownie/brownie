@@ -111,6 +111,8 @@ function StatusSection() {
 
 function ChecksSection() {
   const { runner } = useRunnerPage();
+  // Never checked: no rows to show, and the design has no words for it; Check again stays in Status.
+  if (runner.checks.length === 0 && !runner.checking) return null;
   return (
     <Section title={COPY.checks}>
       <CheckList

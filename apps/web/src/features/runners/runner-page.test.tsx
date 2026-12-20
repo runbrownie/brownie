@@ -21,8 +21,9 @@ test("this-machine runners have no Delete and no Connection section", async () =
     "GET /api/runners/gpu-box?": () => json(runnerDetail()),
   });
   const { unmount } = renderInRouter(<RunnerPageView name="this-machine-docker" />);
-  expect(await screen.findByRole("heading", { name: "Checks" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
+  // Never checked: no empty Checks heading.
+  expect(screen.queryByRole("heading", { name: "Checks" })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Connection" })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Server address" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();

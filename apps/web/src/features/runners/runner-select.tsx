@@ -88,7 +88,10 @@ export function RunnerSelect({
           }
           aria-invalid={invalid || undefined}
         >
-          <SelectValue />
+          <span className="flex min-w-0 items-center gap-x-2">
+            <SelectValue />
+            {chosen && !chosen.capabilities.sandboxed ? <FullAccessBadge /> : null}
+          </span>
         </SelectTrigger>
         <SelectContent>
           {teamDefault ? (

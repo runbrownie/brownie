@@ -26,26 +26,26 @@ export function RunnerKindLine({ runner }: { runner: RunnerListItem }) {
  */
 export function RunnerList({ runners }: { runners: readonly RunnerListItem[] }) {
   return (
-    <div className="@container">
+    <div>
       <SettingsList>
         {runners.map((r) => (
           <li key={r.name} data-name={r.name}>
             <Link
               to="/settings/runners/$name"
               params={{ name: r.name }}
-              className="grid min-h-10 grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 px-2 py-1.5 hover:bg-accent @min-[40rem]:grid-cols-[minmax(0,1fr)_auto]"
+              className="grid min-h-10 grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-0.5 px-2 py-1.5 hover:bg-accent min-[40rem]:grid-cols-[minmax(0,1fr)_auto]"
             >
               <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
                 <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{r.label}</span>
                 <RunnerStatusLine status={r.status} warnings={r.warnings} />
               </span>
               <span
-                className={`${smallClass} min-w-0 text-muted-foreground @min-[40rem]:col-start-1 @min-[40rem]:row-start-2`}
+                className={`${smallClass} min-w-0 text-muted-foreground min-[40rem]:col-start-1 min-[40rem]:row-start-2`}
               >
                 <RunnerKindLine runner={r} />
               </span>
               <span
-                className={`${smallClass} tabular-nums text-muted-foreground @min-[40rem]:col-start-2 @min-[40rem]:row-span-2 @min-[40rem]:row-start-1 @min-[40rem]:self-center`}
+                className={`${smallClass} tabular-nums text-muted-foreground min-[40rem]:col-start-2 min-[40rem]:row-span-2 min-[40rem]:row-start-1 min-[40rem]:self-center`}
               >
                 {agentCount(r.agents)}
               </span>

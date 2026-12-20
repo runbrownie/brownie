@@ -93,3 +93,13 @@ test("a profile's field leads with Team default, naming the default runner", asy
   await userEvent.click(await screen.findByRole("option", { name: /Team default/ }));
   expect(select).toHaveBeenCalledOnce();
 });
+
+test("a chosen Host runner shows the Host · full access badge in the closed field", () => {
+  const { rerender } = render(
+    <RunnerSelect options={[docker, host]} value={host.name} onChange={() => {}} />,
+  );
+  const trigger = screen.getByRole("combobox", { name: "Runner" });
+  expect(within(trigger).getByText("Host · full access")).toBeInTheDocument();
+  rerender(<RunnerSelect options={[docker, host]} value={docker.name} onChange={() => {}} />);
+  expect(within(trigger).queryByText("Host · full access")).toBeNull();
+});
