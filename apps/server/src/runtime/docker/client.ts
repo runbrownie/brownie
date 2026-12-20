@@ -22,6 +22,18 @@ export interface ExecStream {
   readonly exit: Promise<number | null>;
 }
 
+/**
+ * A container's own process with its stdio attached as streams (a throwaway that talks while it runs): `exit` resolves
+ * with the container's exit code (null when Docker can't tell, or it was killed before it answered) once the process
+ * is gone and the last of stdout and stderr is out (bounded).
+ */
+export interface AttachedRun extends ExecStream {
+  /** The container's id: a short exec in it while it runs (a file it wrote), then its removal. */
+  readonly id: string;
+  /** SIGKILLs the container's process; `exit` then resolves. One already stopped or gone is fine. */
+  kill(): Promise<void>;
+}
+
 export interface DockerClient {
   /** The local image id, undefined when the image isn't present. */
   imageId(ref: string): Promise<string | undefined>;
@@ -47,6 +59,14 @@ export interface DockerClient {
     id: string,
     o: { cmd: string[]; user: string; workdir: string; env: string[] },
   ): Promise<ExecStream>;
+  /**
+   * Creates a container and runs its own process with stdin, stdout and stderr attached as streams (stdout and stderr
+   * demultiplexed), attached before the start so nothing is lost, and never read from its logs. Closing stdin is the
+   * process's EOF. `signal` aborting kills it (before the start: rejects with its reason, and nothing is left). The
+   * container is never removed here: the caller reads what it needs from it while it runs, then removes it
+   * (`remove(id, { force: true })`). A failed attach or start removes it and rejects.
+   */
+  runAttached(opts: ContainerCreateOptions, o?: { signal?: AbortSignal }): Promise<AttachedRun>;
   /** An exec started and left running in the container (nothing attached, never waited for): the relay's listeners. */
   execDetached(id: string, o: { cmd: string[]; user: string; env?: string[] }): Promise<void>;
   logsTail(id: string, n: number): Promise<string>;
@@ -148,6 +168,24 @@ export function demuxBuffer(buf: Buffer): { stdout: string; stderr: string; all:
   }
   const text = (b: Buffer[]) => Buffer.concat(b).toString("utf8");
   return { stdout: text(out), stderr: text(err), all: text(all) };
+}
+
+/**
+ * Docker's multiplexed framing split as it streams in (a frame may arrive in pieces): stream 2 goes to `stderr`, any
+ * other to `stdout`.
+ */
+export function demuxInto(src: NodeJS.ReadableStream, stdout: Writable, stderr: Writable): void {
+  let buf = Buffer.alloc(0);
+  src.on("data", (chunk: Buffer | string) => {
+    const c = Buffer.from(chunk);
+    buf = buf.length ? Buffer.concat([buf, c]) : c;
+    while (buf.length >= 8) {
+      const size = buf.readUInt32BE(4);
+      if (buf.length < 8 + size) break;
+      (buf[0] === 2 ? stderr : stdout).write(buf.subarray(8, 8 + size));
+      buf = buf.subarray(8 + size);
+    }
+  });
 }
 
 const toInfo = (c: Docker.ContainerInfo): ContainerInfo => ({
@@ -310,6 +348,96 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
         stream.on("error", finish);
       });
       return { stdin: stream, stdout, stderr, closeStdin: () => stream.end(), exit };
+    },
+
+    async runAttached(opts, o) {
+      const signal = o?.signal;
+      signal?.throwIfAborted();
+      const container = await docker.createContainer({
+        ...opts,
+        AttachStdin: true,
+        AttachStdout: true,
+        AttachStderr: true,
+        OpenStdin: true,
+        StdinOnce: true,
+        Tty: false,
+      });
+      let stream: NodeJS.ReadWriteStream | undefined;
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let ended!: Promise<void>;
+      try {
+        stream = (await container.attach({
+          stream: true,
+          hijack: true,
+          stdin: true,
+          stdout: true,
+          stderr: true,
+        })) as NodeJS.ReadWriteStream;
+        const s = stream;
+        demuxInto(s, stdout, stderr);
+        ended = new Promise<void>((resolve) => {
+          s.once("end", resolve);
+          s.once("close", resolve);
+          s.once("error", () => resolve());
+        }).then(() => {
+          stdout.end();
+          stderr.end();
+        });
+        signal?.throwIfAborted();
+        await container.start();
+      } catch (err) {
+        (stream as { destroy?: () => void } | undefined)?.destroy?.();
+        stdout.end();
+        stderr.end();
+        await container.remove({ force: true }).catch(() => {});
+        throw err;
+      }
+      const input = stream;
+      // A write after the process is gone must not crash the server: the caller sees `exit`.
+      input.on("error", () => {});
+      const kill = async () => {
+        try {
+          await container.kill({ signal: "SIGKILL" });
+        } catch (err) {
+          const code = statusOf(err);
+          if (code !== 304 && code !== 404 && code !== 409) throw err; // not running / gone
+        }
+      };
+      const onAbort = () => void kill().catch(() => {});
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      const exit = container
+        .wait()
+        .then(
+          (r: { StatusCode?: number }) => (typeof r.StatusCode === "number" ? r.StatusCode : null),
+          () => null,
+        )
+        .then(async (code: number | null) => {
+          signal?.removeEventListener("abort", onAbort);
+          // The stream ends once the last output is out; bounded all the same.
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            ended,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, ATTACH_DRAIN_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          (input as { destroy?: () => void }).destroy?.();
+          stdout.end();
+          stderr.end();
+          return code;
+        });
+      return {
+        id: container.id,
+        stdin: input as unknown as Writable,
+        stdout,
+        stderr,
+        closeStdin: () => input.end(),
+        exit,
+        kill,
+      };
     },
 
     async execDetached(id, o) {

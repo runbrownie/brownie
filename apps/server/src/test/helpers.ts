@@ -86,6 +86,7 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   networkCreate: false,
   networkRemove: false,
   runToExit: false,
+  runAttached: false,
 };
 
 /** A test app's Docker unless the test passes its own: no call reaches a daemon, so no test starts a real container. */

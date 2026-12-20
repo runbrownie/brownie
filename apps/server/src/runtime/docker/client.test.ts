@@ -110,3 +110,129 @@ test("runToExit treats a helper already gone (404) as removed", async () => {
   expect(r).toEqual({ code: 0, stdout: "" });
   expect(errors).toEqual([]);
 });
+
+/** A dockerode stand-in for `runAttached`: the hijacked stream, and the container's calls recorded. */
+function attachStub(o: { startError?: Error } = {}) {
+  const frame = (type: 1 | 2, s: string) => {
+    const body = Buffer.from(s);
+    const head = Buffer.alloc(8);
+    head[0] = type;
+    head.writeUInt32BE(body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const calls: string[] = [];
+  const stdin: string[] = [];
+  const stream = new PassThrough();
+  let exited!: (code: number) => void;
+  const waited = new Promise<{ StatusCode: number }>((resolve) => {
+    exited = (code) => resolve({ StatusCode: code });
+  });
+  stream.write = ((chunk: string | Buffer) => {
+    stdin.push(chunk.toString());
+    return true;
+  }) as typeof stream.write;
+  stream.end = (() => {
+    calls.push("stdin-end");
+    return stream;
+  }) as typeof stream.end;
+  const container = {
+    id: "ctr-1",
+    attach: async () => {
+      calls.push("attach");
+      return stream;
+    },
+    start: async () => {
+      calls.push("start");
+      if (o.startError) throw o.startError;
+    },
+    wait: () => waited,
+    kill: async () => {
+      calls.push("kill");
+      stream.push(null);
+      exited(137);
+    },
+    remove: async (r: unknown) => {
+      calls.push(`remove ${JSON.stringify(r)}`);
+    },
+  };
+  let created: unknown;
+  const docker = {
+    createContainer: async (opts: unknown) => {
+      created = opts;
+      calls.push("create");
+      return container;
+    },
+  } as unknown as Docker;
+  /** The process writes (split mid-frame, to check the demux) and exits. */
+  const emit = (type: 1 | 2, s: string) => {
+    const f = frame(type, s);
+    stream.push(f.subarray(0, 5));
+    stream.push(f.subarray(5));
+  };
+  const end = (code: number) => {
+    stream.push(null);
+    exited(code);
+  };
+  return { docker, calls, stdin, emit, end, created: () => created };
+}
+
+const text = async (r: AsyncIterable<Buffer | string>) => {
+  let s = "";
+  for await (const c of r) s += c.toString();
+  return s;
+};
+
+test("runAttached attaches before the start and streams stdin, stdout and stderr apart", async () => {
+  const h = attachStub();
+  const run = await dockerodeClient(h.docker).runAttached({ Image: "i", Cmd: ["/bin/cat"] });
+  expect(h.calls.slice(0, 3)).toEqual(["create", "attach", "start"]);
+  expect(h.created()).toMatchObject({
+    OpenStdin: true,
+    StdinOnce: true,
+    AttachStdin: true,
+    Tty: false,
+  });
+  expect(run.id).toBe("ctr-1");
+  run.stdin.write("line\n");
+  run.closeStdin();
+  expect(h.stdin).toEqual(["line\n"]);
+  expect(h.calls).toContain("stdin-end");
+  const out = text(run.stdout);
+  const err = text(run.stderr);
+  h.emit(1, "out-1\n");
+  h.emit(2, "err-1\n");
+  h.emit(1, "out-2\n");
+  h.end(3);
+  expect(await run.exit).toBe(3);
+  expect(await out).toBe("out-1\nout-2\n");
+  expect(await err).toBe("err-1\n");
+  // The container is the caller's to remove (it reads files from it first).
+  expect(h.calls.some((c) => c.startsWith("remove"))).toBe(false);
+});
+
+test("runAttached kills the container when its signal aborts, and exit resolves", async () => {
+  const h = attachStub();
+  const ac = new AbortController();
+  const run = await dockerodeClient(h.docker).runAttached({ Image: "i" }, { signal: ac.signal });
+  ac.abort();
+  expect(await run.exit).toBe(137);
+  expect(h.calls).toContain("kill");
+});
+
+test("runAttached with an aborted signal creates nothing", async () => {
+  const h = attachStub();
+  const ac = new AbortController();
+  ac.abort(new Error("gone"));
+  await expect(
+    dockerodeClient(h.docker).runAttached({ Image: "i" }, { signal: ac.signal }),
+  ).rejects.toThrow("gone");
+  expect(h.calls).toEqual([]);
+});
+
+test("runAttached removes a container whose start fails", async () => {
+  const h = attachStub({ startError: new Error("no such image") });
+  await expect(dockerodeClient(h.docker).runAttached({ Image: "i" })).rejects.toThrow(
+    "no such image",
+  );
+  expect(h.calls).toContain('remove {"force":true}');
+});

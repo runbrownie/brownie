@@ -1,12 +1,19 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
 import {
   DOCKER_FAILED_MARKER,
   DOCKER_INSIDE_ANSWER_CHECK,
 } from "../../../runners/isolation/docker/agent-container.ts";
 import { MOUNT_STATUS_FILE, MOUNT_TOKEN_FILE } from "../../../runners/isolation/docker/sidecar.ts";
-import type { ContainerCreateOptions, ContainerInfo, DockerClient, ExecStream } from "../client.ts";
+import type {
+  AttachedRun,
+  ContainerCreateOptions,
+  ContainerInfo,
+  DockerClient,
+  ExecStream,
+} from "../client.ts";
 
 export type Call = { op: string; args: unknown[] };
 
@@ -14,6 +21,8 @@ export interface HelperRun {
   delayMs?: number;
   code?: number;
   stdout?: string;
+  /** Files it wrote at once, by path (an attached container's: read with `/bin/cat` while it runs). */
+  files?: Record<string, string>;
 }
 
 export interface FakeContainer {
@@ -97,6 +106,16 @@ export class FakeDockerClient implements DockerClient {
   portFor: ((c: FakeContainer) => number | undefined) | undefined;
   private waiters = new Map<string, Set<() => void>>();
   private nextPort = 40000;
+  /**
+   * The process `runAttached` runs for a container, by its create options: a local child standing in for it (a fake
+   * Codex app-server), dying with the container. Unset or undefined: the container is a `helperRun`, its stdin read to
+   * the end first.
+   */
+  attachedProcess: ((opts: ContainerCreateOptions) => ChildProcess | undefined) | undefined;
+  /** Files a container's process wrote, by container id and path: what `/bin/cat <path>` reads while it runs. */
+  readonly files = new Map<string, Map<string, string>>();
+  /** Ends each attached `helperRun` still running, by container id (its container stopped or removed). */
+  private readonly helperKills = new Map<string, () => void>();
   /** Processes running "in" each container, by container id. */
   readonly procs = new Map<string, Set<ChildProcess>>();
   /** The process group of each process (by child), as `setsid` would have made it: a harness leads its own. */
@@ -235,6 +254,7 @@ export class FakeDockerClient implements DockerClient {
   exit(id: string) {
     this.byId(id).running = false;
     for (const c of this.procs.get(id) ?? []) c.kill("SIGKILL");
+    this.helperKills.get(id)?.();
     for (const w of this.waiters.get(id) ?? []) w();
   }
   async remove(id: string, opts?: { force?: boolean }) {
@@ -244,6 +264,8 @@ export class FakeDockerClient implements DockerClient {
     if (c.running && !opts?.force)
       throw Object.assign(new Error("container is running"), { statusCode: 409 });
     for (const p of this.procs.get(id) ?? []) p.kill("SIGKILL");
+    this.helperKills.get(id)?.();
+    this.files.delete(id);
     this.containers.delete(c.name);
   }
   /** What `bwn status --server-id` exits with in any container: 0 (this server), 2 (another) or 1 (no answer). */
@@ -275,6 +297,8 @@ export class FakeDockerClient implements DockerClient {
       this.pidFiles.delete(`${id}\0${o.cmd[3]}`);
       return { code: 0, stdout: "" };
     }
+    const written = bin === "/bin/cat" && arg ? this.files.get(id)?.get(arg) : undefined;
+    if (written !== undefined) return { code: 0, stdout: written };
     if (bin === "/bin/cat" && arg?.startsWith("/proc/")) {
       const pid = Number(arg.split("/")[2]);
       return { code: 0, stdout: this.live(id).some((p) => p.pid === pid) ? "claude\n" : "sh\n" };
@@ -315,6 +339,101 @@ export class FakeDockerClient implements DockerClient {
       child.on("error", () => resolve(null));
     });
     return { stdin, stdout, stderr, closeStdin: () => stdin.end(), exit };
+  }
+  async runAttached(
+    opts: ContainerCreateOptions,
+    o?: { signal?: AbortSignal },
+  ): Promise<AttachedRun> {
+    this.rec("runAttached", opts);
+    o?.signal?.throwIfAborted();
+    const id = await this.create(opts);
+    await this.start(id);
+    const child = this.attachedProcess?.(opts);
+    let run: AttachedRun;
+    if (child) {
+      this.track(id, child);
+      const { stdin, stdout, stderr } = child;
+      if (!stdin || !stdout || !stderr) throw new Error("no stdio");
+      stdin.on("error", () => {});
+      const exit = new Promise<number | null>((resolve) => {
+        child.on("close", (code) => resolve(code));
+        child.on("error", () => resolve(null));
+      }).then((code) => {
+        const c = this.containers.get(opts.name ?? id);
+        if (c?.id === id) c.running = false;
+        return code;
+      });
+      run = {
+        id,
+        stdin,
+        stdout,
+        stderr,
+        closeStdin: () => stdin.end(),
+        exit,
+        kill: async () => {
+          this.rec("kill", id);
+          child.kill("SIGKILL");
+        },
+      };
+    } else run = this.helperAttached(id, opts);
+    const signal = o?.signal;
+    if (signal) {
+      const onAbort = () => void run.kill();
+      signal.addEventListener("abort", onAbort, { once: true });
+      void run.exit.then(() => signal.removeEventListener("abort", onAbort));
+    }
+    return run;
+  }
+
+  /** A `helperRun` behind an attached container: its stdin read to the end, then its output, then its exit. */
+  private helperAttached(id: string, opts: ContainerCreateOptions): AttachedRun {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const input: Buffer[] = [];
+    stdin.on("data", (c: Buffer) => input.push(c));
+    let done!: (code: number | null) => void;
+    const exit = new Promise<number | null>((resolve) => {
+      done = resolve;
+    });
+    let over = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (code: number | null) => {
+      if (over) return;
+      over = true;
+      this.helperKills.delete(id);
+      clearTimeout(timer);
+      stdout.end();
+      stderr.end();
+      const c = [...this.containers.values()].find((x) => x.id === id);
+      if (c) c.running = false;
+      done(code);
+    };
+    this.helperKills.set(id, () => finish(null));
+    stdin.on("finish", () => {
+      void (async () => {
+        const run = (await this.helperRun?.(opts, Buffer.concat(input).toString("utf8"))) ?? {};
+        if (over) return;
+        if (run.files) this.files.set(id, new Map(Object.entries(run.files)));
+        timer = setTimeout(() => {
+          if (over) return;
+          stdout.write(run.stdout ?? "");
+          finish(run.code ?? 0);
+        }, run.delayMs ?? 0);
+      })();
+    });
+    return {
+      id,
+      stdin,
+      stdout,
+      stderr,
+      closeStdin: () => stdin.end(),
+      exit,
+      kill: async () => {
+        this.rec("kill", id);
+        finish(null);
+      },
+    };
   }
   async logsTail(id: string, n: number) {
     this.rec("logsTail", id, n);
