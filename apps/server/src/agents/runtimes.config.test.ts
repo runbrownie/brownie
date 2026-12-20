@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { RunnerRegistry } from "../runners/registry.ts";
+import { createFakeRunner, type FakeRunner } from "../runners/testing/fake-runner.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
 import { testRef } from "../test/principals.ts";
@@ -35,19 +37,30 @@ afterEach(async () => {
 let n = 0;
 /** The agents whose agent.yaml names `runner: this-machine-docker` (the runner of record); every other is on Host. */
 const dockerIds = new Set<string>();
+/** The agents whose agent.yaml names `runner: gpu-box` (an SSH Docker runner's stand-in). */
+const gpuIds = new Set<string>();
 /** The agents whose runner of record is unknown at load (agent.yaml broken then). */
 const unknownIds = new Set<string>();
 const runnerOfId = (id: string) =>
-  dockerIds.has(id) ? "this-machine-docker" : "this-machine-host";
+  gpuIds.has(id) ? "gpu-box" : dockerIds.has(id) ? "this-machine-docker" : "this-machine-host";
 /** The agents whose agent.yaml has `docker.enabled: true` (the Docker inside setting). */
 const dockerOnIds = new Set<string>();
-async function agent(o: { docker?: boolean } = {}) {
+async function agent(o: { docker?: boolean; gpu?: boolean } = {}) {
   n += 1;
   const id = `rc${n}`;
   await insertAgent(h.t.sql, { id, handle: `rc-${n}` });
-  if (o.docker) dockerIds.add(id);
+  if (o.docker || o.gpu) dockerIds.add(id);
+  if (o.gpu) gpuIds.add(id);
   return id;
 }
+
+/** A Docker runner's image pull, recorded in `into` (the fakes leave `ensureImage` absent). */
+const pullsInto = (runner: FakeRunner, into: string[]) =>
+  Object.assign(runner.isolation, {
+    ensureImage: async (ref: string) => {
+      into.push(ref);
+    },
+  });
 
 /** A world: runtimes over a fake driver; every start's `extra` is recorded, and each agent starts with its own config. */
 function world(
@@ -56,12 +69,22 @@ function world(
     imageAtLoad?: (agentId: string) => string;
     /** The host's Sysbox port, as the runtimes get it (T-11 ruling §3). */
     sysbox?: SysboxPort;
+    /** This machine's Docker runner has no `ensureImage` (it can't pull). */
+    noPull?: true;
   } = {},
 ) {
   const driver = new FakeDriver();
   const effectives = new Map<string, Effective>();
   const pulled: string[] = [];
-  const runners = thisMachineTestRunners();
+  const gpuPulled: string[] = [];
+  const thisMachine = thisMachineTestRunners();
+  const gpu = createFakeRunner({ isolation: "docker", name: "gpu-box" });
+  if (!o.noPull) pullsInto(thisMachine.fakes.docker, pulled);
+  pullsInto(gpu, gpuPulled);
+  const runners = Object.assign(
+    RunnerRegistry.fixed([...thisMachine.all().map((runner) => ({ runner })), { runner: gpu }]),
+    { fakes: thisMachine.fakes },
+  );
   const prepareStart: PrepareStart = async (a) => {
     if (dockerIds.has(a.id)) {
       let image = "img:default";
@@ -73,9 +96,10 @@ function world(
           "config",
         );
       }
-      const effective = testEffective({ runner: "this-machine-docker", image });
+      const effective = testEffective({ runner: runnerOfId(a.id), image });
       effectives.set(a.id, effective);
-      return { ...dockerSpec(a, image), runner: runners.fakes.docker, effective };
+      const runner = gpuIds.has(a.id) ? gpu : runners.fakes.docker;
+      return { ...dockerSpec(a, image), runner, effective };
     }
     const spec = { ...hostRun(a), ...okSpec(a, { model: `model-of-${a.id}` }) };
     effectives.set(a.id, spec.effective);
@@ -93,7 +117,7 @@ function world(
     configs: {
       runnerOf: async (ref) => {
         for (const id of unknownIds) if (testRef(id) === ref) return undefined;
-        for (const id of dockerIds) if (testRef(id) === ref) return "this-machine-docker";
+        for (const id of [...gpuIds, ...dockerIds]) if (testRef(id) === ref) return runnerOfId(id);
         return "this-machine-host";
       },
       dockerOf: async (ref) => ({
@@ -102,11 +126,6 @@ function world(
     },
     ...(o.sysbox ? { sysbox: o.sysbox } : {}),
     images: {
-      containers: {
-        ensureImage: async (ref: string) => {
-          pulled.push(ref);
-        },
-      },
       resolver: {
         effective: async (a) => {
           if (!o.imageAtLoad) return testEffective({ runner: runnerOfId(a.id) });
@@ -133,7 +152,7 @@ function world(
     });
     return runtimes.deliver(row, "human");
   };
-  return { driver, runtimes, effectives, pulled, send };
+  return { driver, runtimes, effectives, pulled, gpuPulled, send };
 }
 
 const configRows = (agentId: string) =>
@@ -277,7 +296,7 @@ test("refOf reads nextImage: set at load, refreshed by setNextImage, undefined f
   broken = await agent({ docker: true });
   const local = await agent();
   // Never loaded: nothing to keep.
-  w.runtimes.setNextImage(good, "img:ignored");
+  w.runtimes.setNextImage(good, "img:ignored", "this-machine-docker");
   const rtGood = await w.runtimes.load(good);
   const rtBroken = await w.runtimes.load(broken);
   const rtLocal = await w.runtimes.load(local);
@@ -289,7 +308,7 @@ test("refOf reads nextImage: set at load, refreshed by setNextImage, undefined f
   await vi.waitFor(() => expect(w.driver.starts).toHaveLength(1));
   expect(w.pulled).toEqual([`img:${good}`]);
   // A config change refreshes it for the next start.
-  w.runtimes.setNextImage(good, "img:next");
+  w.runtimes.setNextImage(good, "img:next", "this-machine-docker");
   expect(rtGood?.nextImage).toBe("img:next");
   expect(w.runtimes.imageRef({ runner: "this-machine-docker", image: "img:x" })).toBe("img:x");
   expect(w.runtimes.imageRef({ runner: "this-machine-host", image: "img:x" })).toBeUndefined();
@@ -306,10 +325,32 @@ test("refOf follows a runner that was unknown at load once a Docker config sets 
   const rt = await w.runtimes.load(id);
   expect(rt?.capabilities()).toBeUndefined();
   expect(rt?.nextImage).toBeUndefined();
-  w.runtimes.setNextImage(id, "img:fixed");
+  w.runtimes.setNextImage(id, "img:fixed", "this-machine-docker");
   // The Supervisor's check-and-pull must see it, or ensureContainer fails with ImageMissingError on every wake.
   await w.send(id, "hi");
   await vi.waitFor(() => expect(w.pulled).toEqual(["img:fixed"]));
+});
+
+test("an agent's image is pulled on its own runner, not on this machine's Docker", async () => {
+  const w = world({ imageAtLoad: () => "img:gpu" });
+  const id = await agent({ gpu: true });
+  const rt = await w.runtimes.load(id);
+  await w.send(id, "hi");
+  await vi.waitFor(() => expect(w.driver.starts).toHaveLength(1));
+  expect(w.gpuPulled).toEqual(["img:gpu"]);
+  expect(w.pulled).toEqual([]);
+  // A config change that moves it to this machine pulls there for the next start.
+  w.runtimes.setNextImage(id, "img:here", "this-machine-docker");
+  expect([rt?.nextImage, rt?.nextImageRunner]).toEqual(["img:here", "this-machine-docker"]);
+});
+
+test("a runner with no image pull lets the start go ahead without one", async () => {
+  const w = world({ noPull: true });
+  const id = await agent({ docker: true });
+  await w.runtimes.load(id);
+  await w.send(id, "hi");
+  await vi.waitFor(() => expect(w.driver.starts).toHaveLength(1));
+  expect(w.pulled).toEqual([]);
 });
 
 test("a stale owner-disabled hook never overrides the owner's real state (enable and disable racing)", async () => {

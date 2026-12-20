@@ -18,7 +18,7 @@ import {
 } from "../agents/testing/runtime-harness.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { principalSql, testRef } from "../test/principals.ts";
-import { Supervisor } from "./supervisor.ts";
+import { type ImageOnRunner, Supervisor, type SupervisorDeps } from "./supervisor.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let store: EventStore;
@@ -41,9 +41,10 @@ class World {
   /** Agents moved to another credential (several agents sharing one). */
   readonly credentials = new Map<string, string>();
   readonly sup: Supervisor;
-  constructor() {
+  constructor(images?: SupervisorDeps["images"]) {
     this.bus.subscribeAll((m) => this.frames.push(m));
     this.sup = new Supervisor({
+      ...(images ? { images } : {}),
       runtimes: { get: (id) => this.loaded.get(id), all: () => this.loaded.values() },
       bus: this.bus,
       log: silentLog,
@@ -436,4 +437,65 @@ test("a taken-over agent's wake keeps its place and starts after takeoverEnded",
       .sent.flat()
       .map((m) => m.body),
   ).toEqual([expect.stringMatching(/^Or finished at your browser\. You were paused from /), "a1"]);
+});
+
+/** An image port whose pulls are held until the test settles them; `on` names each agent's runner and image. */
+function heldPulls(on: Map<string, ImageOnRunner>) {
+  const pulls: { image: ImageOnRunner; resolve: () => void; reject: (e: Error) => void }[] = [];
+  const images: NonNullable<SupervisorDeps["images"]> = {
+    refOf: (id) => on.get(id),
+    ensure: (image) =>
+      new Promise<void>((resolve, reject) => {
+        pulls.push({ image, resolve, reject });
+      }),
+  };
+  return { images, pulls };
+}
+
+test("the same image on two runners is two pulls, one on each", async () => {
+  const on = new Map<string, ImageOnRunner>();
+  const { images, pulls } = heldPulls(on);
+  w = new World(images);
+  const a = await w.agent();
+  const b = await w.agent();
+  const c = await w.agent();
+  on.set(a.agent.id, { runner: "gpu-box", ref: "img:1" });
+  on.set(b.agent.id, { runner: "this-machine", ref: "img:1" });
+  on.set(c.agent.id, { runner: "gpu-box", ref: "img:1" });
+  await send(a, "a1");
+  await send(b, "b1");
+  await send(c, "c1");
+  // c joins a's pull on gpu-box; b's runner gets its own.
+  expect(pulls.map((p) => p.image)).toEqual([
+    { runner: "gpu-box", ref: "img:1" },
+    { runner: "this-machine", ref: "img:1" },
+  ]);
+  pulls[0]?.resolve();
+  await w.settleAll();
+  expect([started(a), started(b), started(c)]).toEqual([true, false, true]);
+  expect(w.sup.isPulling(b.agent.id)).toBe(true);
+  pulls[1]?.resolve();
+  await w.settleAll();
+  expect(started(b)).toBe(true);
+});
+
+test("a failed pull on one runner fails only that runner's waiting starts", async () => {
+  const on = new Map<string, ImageOnRunner>();
+  const { images, pulls } = heldPulls(on);
+  w = new World(images);
+  const a = await w.agent();
+  const b = await w.agent();
+  on.set(a.agent.id, { runner: "gpu-box", ref: "img:1" });
+  on.set(b.agent.id, { runner: "this-machine", ref: "img:1" });
+  await send(a, "a1");
+  await send(b, "b1");
+  pulls[0]?.reject(new Error("Image `img:1` isn't available locally and couldn't be pulled."));
+  await w.settleAll();
+  expect(w.sup.isQueued(a.agent.id)).toBe(false);
+  expect(status(a)).toBe("errored");
+  expect(a.live().lastError).toBe("Image `img:1` isn't available locally and couldn't be pulled.");
+  expect(w.sup.isPulling(b.agent.id)).toBe(true);
+  pulls[1]?.resolve();
+  await w.settleAll();
+  expect([started(a), started(b)]).toEqual([false, true]);
 });

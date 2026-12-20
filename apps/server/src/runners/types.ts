@@ -4,6 +4,7 @@ import type { HarnessId, IsolationCapabilities } from "@brownie/shared";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import type { EnsureResult } from "./isolation/docker/agent-container.ts";
 import type { DockerInsideMode } from "./isolation/docker/container-spec.ts";
+import type { VolumeUsage } from "./isolation/docker/volumes.ts";
 
 export type ConnectionState =
   | { state: "ready" }
@@ -152,6 +153,16 @@ export interface RunnerIsolation {
    * `bwn` its processes run (spec §12.4: the image's, or the host's launcher).
    */
   paths(ownerRef: string): WorkloadPaths;
+  /**
+   * The check-and-pull before a start (spec §11.2): pulls the image on this runner's own Docker only when it is missing
+   * there. Absent where the runner takes no image to pull.
+   */
+  ensureImage?(ref: string, signal: AbortSignal): Promise<void>;
+  /**
+   * The bytes the owner's workload volume holds on this runner's own Docker (spec §8.1); null when it has none. Absent
+   * where the workload has no volume.
+   */
+  volumeUsage?(ownerRef: string): Promise<VolumeUsage>;
   /** Home, network, drive mount and container (or folder and mount process); idempotent; ready to exec. */
   ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload>;
   /** The harness process in a ready workload (Docker: hijacked exec; Host: a spawned process). */

@@ -4,9 +4,15 @@ import type { EventBus } from "../agents/event-bus.ts";
 import type { EventStore } from "../agents/event-store.ts";
 import type { CredentialPause, SlotPort, WakeReason } from "./slots.ts";
 
+/** An image on the runner that pulls it: a pull on one runner never stands for another's. */
+export type ImageOnRunner = { runner: string; ref: string };
+
+/** The key of an image on a runner (`presentImages`, `pulls`, an entry's `pulling`). */
+const imageKey = (i: ImageOnRunner) => `${i.runner}\u0000${i.ref}`;
+
 /**
  * A wake waiting to start (spec §5.2): for its image to be pulled or its credential's pause to end. At most one per agent; `requestedAt` is its FIFO place. `pulling` names the
- * image a Docker agent's wake waits for (spec §11.2): the entry keeps its place but isn't eligible until it resolves.
+ * image (its `imageKey`) a Docker agent's wake waits for (spec §11.2): the entry keeps its place but isn't eligible until it resolves.
  */
 type Entry = { agentId: string; reason: WakeReason; requestedAt: number; pulling?: string };
 
@@ -31,12 +37,13 @@ export interface SupervisorDeps {
   /** Loads an agent's runtime (an owed agent may be hibernated and not loaded). */
   load(agentId: string): Promise<AgentRuntime | undefined>;
   /**
-   * Docker images (spec §11.2): `refOf` is the image a Docker agent starts from (undefined for a local agent);
-   * `ensure` pulls it only when it is missing locally, and rejects with the start error a failed pull is.
+   * Docker images (spec §11.2): `refOf` is the image a Docker agent starts from and the runner it starts on
+   * (undefined for an agent whose runner takes no image); `ensure` pulls it on that runner only when it is missing
+   * there, and rejects with the start error a failed pull is.
    */
   images?: {
-    refOf(agentId: string): string | undefined;
-    ensure(ref: string, signal: AbortSignal): Promise<void>;
+    refOf(agentId: string): ImageOnRunner | undefined;
+    ensure(image: ImageOnRunner, signal: AbortSignal): Promise<void>;
   };
 }
 
@@ -57,9 +64,9 @@ export class Supervisor implements SlotPort {
   private readonly pauses = new Map<string, Pause>();
   private closed = false;
   private seq = 0;
-  /** Image references found present (or pulled) by this server: their wakes skip the check. */
+  /** Images found present (or pulled) by this server, per runner (`imageKey`): their wakes skip the check. */
   private readonly presentImages = new Set<string>();
-  /** One background check-and-pull per image reference; every waiting entry joins it. */
+  /** One background check-and-pull per image on a runner (`imageKey`); every waiting entry joins it. */
   private readonly pulls = new Map<string, Promise<void>>();
   /** The closing latch aborts in-flight pulls (spec §5.6). */
   private readonly closingSignal = new AbortController();
@@ -78,12 +85,13 @@ export class Supervisor implements SlotPort {
       return "dropped";
     const at = this.queue.findIndex((e) => e.agentId === agentId);
     // Spec §11.2: a Docker agent's image must be present before the grant. Until this server has seen it, the wake
-    // waits in the queue as `pulling` (FIFO place kept) while one background check-and-pull runs per reference.
+    // waits in the queue as `pulling` (FIFO place kept) while one background check-and-pull runs per image and runner.
     const image = this.d.images?.refOf(agentId);
-    if (image !== undefined && !this.presentImages.has(image)) {
+    if (image !== undefined && !this.presentImages.has(imageKey(image))) {
+      const key = imageKey(image);
       const queued = this.queue[at];
-      if (!queued) this.queue.push({ ...this.entry(agentId, reason), pulling: image });
-      else queued.pulling = image; // its place is kept; it waits for the check like a new entry
+      if (!queued) this.queue.push({ ...this.entry(agentId, reason), pulling: key });
+      else queued.pulling = key; // its place is kept; it waits for the check like a new entry
       rt.publishStatus();
       this.pull(image);
       return "queued";
@@ -168,9 +176,9 @@ export class Supervisor implements SlotPort {
     return this.queue.find((e) => e.agentId === agentId)?.pulling !== undefined;
   }
 
-  /** `ensure` found the image gone (removed after it was seen): the next wake checks and pulls again. */
-  forgetImage(ref: string): void {
-    this.presentImages.delete(ref);
+  /** `ensure` found the image gone from the runner (removed after it was seen): the next wake there checks and pulls again. */
+  forgetImage(image: ImageOnRunner): void {
+    this.presentImages.delete(imageKey(image));
   }
 
   /** Whether the credential is rate-limit paused (spec §7.2). */
@@ -300,18 +308,19 @@ export class Supervisor implements SlotPort {
   }
 
   /**
-   * Starts (or joins) the check-and-pull of `ref` (spec §11.2). Success makes its entries eligible; a failure drops
-   * them, and each agent records the failed start (errored `start`, the registry's error verbatim).
+   * Starts (or joins) the check-and-pull of `image` on its runner (spec §11.2). Success makes its entries eligible; a
+   * failure drops them, and each agent records the failed start (errored `start`, the registry's error verbatim).
    */
-  private pull(ref: string) {
-    if (this.pulls.has(ref)) return;
+  private pull(image: ImageOnRunner) {
+    const key = imageKey(image);
+    if (this.pulls.has(key)) return;
     const images = this.d.images;
     if (!images) return;
     const done = (failure?: { message: string; fix?: StartFix }) => {
-      this.pulls.delete(ref);
+      this.pulls.delete(key);
       if (this.closed) return; // aborted by the closing latch: the entries are already dropped
-      if (failure === undefined) this.presentImages.add(ref);
-      for (const e of this.queue.filter((q) => q.pulling === ref)) {
+      if (failure === undefined) this.presentImages.add(key);
+      for (const e of this.queue.filter((q) => q.pulling === key)) {
         const rt = this.d.runtimes.get(e.agentId);
         if (failure === undefined) e.pulling = undefined;
         else {
@@ -326,18 +335,19 @@ export class Supervisor implements SlotPort {
       }
       this.pump();
     };
-    this.d.log.info({ image: ref }, "checking the image before the start");
-    const p = images.ensure(ref, this.closingSignal.signal).then(
+    const at = { image: image.ref, runner: image.runner };
+    this.d.log.info(at, "checking the image before the start");
+    const p = images.ensure(image, this.closingSignal.signal).then(
       () => done(),
       (err: unknown) => {
-        if (!this.closed) this.d.log.warn({ err, image: ref }, "image pull failed");
+        if (!this.closed) this.d.log.warn({ err, ...at }, "image pull failed");
         done({
           message: err instanceof Error ? err.message : String(err),
           ...(err instanceof AgentStartError && err.fix ? { fix: err.fix } : {}),
         });
       },
     );
-    this.pulls.set(ref, p);
+    this.pulls.set(key, p);
   }
 
   private entry(agentId: string, reason: WakeReason): Entry {

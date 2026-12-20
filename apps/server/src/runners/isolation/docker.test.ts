@@ -1335,3 +1335,19 @@ test("a browser sleep racing an agent start never removes the network under the 
     await f.close();
   }
 });
+
+test("ensureImage pulls on the runner's own Docker, only when the image is missing there", async () => {
+  await isolation.ensureImage("public.ecr.aws/acme/dev:1", new AbortController().signal);
+  expect(docker.ops().filter((op) => op === "pull")).toHaveLength(1);
+  expect(docker.images.has("public.ecr.aws/acme/dev:1")).toBe(true);
+  await isolation.ensureImage("public.ecr.aws/acme/dev:1", new AbortController().signal);
+  expect(docker.ops().filter((op) => op === "pull")).toHaveLength(1);
+});
+
+test("volumeUsage measures the owner's volume on the runner's own Docker", async () => {
+  const volume = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef }).docker;
+  expect(await isolation.volumeUsage(OWNER.ownerRef)).toBeNull();
+  docker.volumes.set(volume, {});
+  docker.volumeBytes.set(volume, 4096);
+  expect(await isolation.volumeUsage(OWNER.ownerRef)).toEqual({ bytes: 4096 });
+});

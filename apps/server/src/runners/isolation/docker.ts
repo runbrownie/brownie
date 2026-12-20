@@ -74,7 +74,9 @@ import {
   REMOVE_BOUND_MS,
   removeBrowsers,
   removeVolumes,
+  type VolumeUsage,
   volumesOf,
+  volumeUsage,
 } from "./docker/volumes.ts";
 
 /** The token is rewritten this often while the workload is awake, well inside its hour (spec §7.2). */
@@ -305,6 +307,19 @@ export class DockerIsolation implements RunnerIsolation {
     const docker = this.d.connection.docker();
     if (!docker) throw new Error(NO_DOCKER_CLIENT);
     return docker;
+  }
+
+  /** The check-and-pull before a start (spec §11.2), on this runner's own Docker. */
+  ensureImage(ref: string, signal: AbortSignal): Promise<void> {
+    return this.d.containers.ensureImage(ref, signal);
+  }
+
+  /** The owner's workload volume on this runner's own Docker (spec §8.1); unmeasured when the runner has no Docker. */
+  async volumeUsage(ownerRef: string): Promise<VolumeUsage> {
+    const docker = this.d.connection.docker();
+    if (!docker) return { bytes: null };
+    const { docker: volume } = await this.d.containers.names(ownerRef);
+    return volumeUsage(docker, volume, this.d.log ?? { warn: () => {} });
   }
 
   /** Every agent works in its home, `/home/agent`, sees the drive at `/home/agent/brownie` (spec §7.3) and runs the

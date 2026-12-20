@@ -703,7 +703,7 @@ export class ConfigChanges {
         runtimes.recordReportNotice(agent.reportsTo, agent.id, actorMention(actor), changes),
       );
     // An image only where the runner takes one (`imageRef` is undefined elsewhere).
-    runtimes.setNextImage(agent.id, runtimes.imageRef(after.config));
+    runtimes.setNextImage(agent.id, runtimes.imageRef(after.config), after.config.runner);
     // Decided inside the runtime's job, against a fresh `started` and the config re-read there: `after` was computed
     // from rows read earlier, so a request built on it could cancel a restart a newer change needs (I2 §7.2).
     const restartChecked = Boolean(rt?.hasProcess());

@@ -5,7 +5,7 @@ import path from "node:path";
 import { schema } from "@brownie/db";
 import { createClaudeDriver } from "@brownie/harness";
 import { createFakeClaude, type FakeScenario } from "@brownie/harness/testing";
-import type { AnyEvent } from "@brownie/shared";
+import { type AnyEvent, THIS_MACHINE_DOCKER } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { loadConfig } from "../config.ts";
@@ -270,7 +270,7 @@ async function setup(
     log: silentLog,
     runners,
     hosts,
-    images: { containers, resolver },
+    images: { resolver },
     ...(o.serverCheck ? { serverId: testServerId } : {}),
   });
   const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
@@ -303,7 +303,7 @@ const handEditRunner = async (w: World, runner: string) => {
     docAt(t.db, w.ref, "agent.yaml"),
     `harness: claude\nrunner: ${runner}\ncredential: work\n`,
   );
-  w.runtimes.setNextImage(w.agent.id, w.runtimes.imageRef({ runner, image: IMAGE }));
+  w.runtimes.setNextImage(w.agent.id, w.runtimes.imageRef({ runner, image: IMAGE }), runner);
 };
 const send = (w: World, body = "hi") =>
   sendAs(store, w.rt, { fromUserId: "u1", fromHandle: "or", body, urgent: false });
@@ -916,7 +916,7 @@ test("image.next follows an image change before the restart; image.running keeps
   const w = await setup();
   expect(w.rt.live().image).toEqual({ running: null, next: IMAGE });
   await idleAgent(w);
-  w.runtimes.setNextImage(w.agent.id, "ghcr.io/acme/dev:2");
+  w.runtimes.setNextImage(w.agent.id, "ghcr.io/acme/dev:2", THIS_MACHINE_DOCKER);
   expect(w.rt.live().image).toEqual({ running: IMAGE, next: "ghcr.io/acme/dev:2" });
   expect(await w.rt.hibernate("warm_window")).toBe(true);
   await until(() => expect(w.rt.live().status).toBe("hibernated"));

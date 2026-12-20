@@ -580,7 +580,6 @@ async function world() {
     runners: RunnerRegistry.fixed([{ runner: hostRunner }, { runner: dockerRunner }]),
     hosts,
     images: {
-      containers,
       resolver: {
         effective: async () => testEffective({ runner: dockerRunner.name, image: IMAGE }),
       },

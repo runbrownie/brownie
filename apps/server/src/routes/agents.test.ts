@@ -1634,8 +1634,12 @@ describe("GET /api/agents/:ref/docker-usage (T-11 spec §6.6)", () => {
     expect(res.json()).toEqual({ folder: false });
   });
 
-  test("an agent with a Docker volume gets the bytes Docker reports for it", async () => {
+  test("an agent with a Docker volume gets the bytes its runner's Docker reports for it", async () => {
     const ref = d.seededRef("dev");
+    // Measured on its runner of record (agent.yaml's `runner`, seeded as JSON, which is YAML).
+    const file = docAt(d.db, ref, "agent.yaml");
+    const yaml = JSON.parse(await agentDoc(file)) as Record<string, unknown>;
+    await setAgentDoc(file, JSON.stringify({ ...yaml, runner: "this-machine-docker" }));
     const { docker } = await d.app.containers.names(ref);
     dockerClient.volumes.set(docker, {});
     dockerClient.volumeBytes.set(docker, 4096);

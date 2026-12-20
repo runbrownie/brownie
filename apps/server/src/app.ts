@@ -156,7 +156,7 @@ import { signUpStateRoutes, usersRoutes } from "./routes/users.ts";
 import { ThisMachineConnection } from "./runners/connection/this-machine.ts";
 import { ContainerManager } from "./runners/isolation/docker/agent-container.ts";
 import { dbWorkloadSubnets } from "./runners/isolation/docker/networks.ts";
-import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
+import type { VolumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
@@ -498,10 +498,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // B1 (ADR 0049): the live processes of each workspace, one handle for the starts, the runtimes and the exec transport.
   // In memory only: boot's reconcile stops every leftover container before any start, so the counts start empty.
   const hosts = new WorkspaceHosts();
-  // Spec §8.1: an agent's volumes are measured through the Docker API.
+  // Spec §8.1: an agent's volumes are measured through the Docker API of its runner of record (the runtimes are built
+  // below); a runner with no volumes has none.
   const dockerVolumes = {
-    usage: async (ref: string) =>
-      volumeUsage(docker, (await containers.names(ref)).docker, app.log),
+    usage: async (ref: string): Promise<VolumeUsage> =>
+      (await runtimes.recordedRunner(ref))?.isolation.volumeUsage?.(ref) ?? null,
   };
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
@@ -921,7 +922,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Every start, stop and cleanup goes through the agent's runner (runners spec §5.3).
     runners,
     hosts,
-    images: { containers, resolver },
+    images: { resolver },
     harnesses,
   });
   // Browser spec §4.1: `live.browser` follows the manager's state on the agent's status frame.

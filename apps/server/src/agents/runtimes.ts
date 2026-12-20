@@ -13,14 +13,13 @@ import type { AgentTokens } from "../mcp/tokens.ts";
 import type { Forward } from "../messaging/forwarder.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import type { Viewer } from "../principals/viewer.ts";
-import type { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { Runner } from "../runners/types.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { WakeReason } from "../supervisor/slots.ts";
-import { Supervisor } from "../supervisor/supervisor.ts";
+import { type ImageOnRunner, Supervisor } from "../supervisor/supervisor.ts";
 import type { HandoffPort } from "../viewports/handoffs.ts";
 import {
   AgentRuntime,
@@ -91,11 +90,11 @@ export interface RuntimesDeps {
    */
   hosts?: WorkspaceHosts;
   /**
-   * Docker images (spec §11.2): the check-and-pull before a start's grant, and the image a loaded agent's next start
-   * is expected to use (I2 §6.2: its `nextImage`, from its effective config at load).
+   * Docker images (spec §11.2): the check-and-pull before a start's grant, on the agent's runner (its isolation's
+   * `ensureImage`), and the image a loaded agent's next start is expected to use (I2 §6.2: its `nextImage`, from its
+   * effective config at load).
    */
   images?: {
-    containers: Pick<ContainerManager, "ensureImage">;
     resolver: Pick<ConfigResolver, "effective">;
   };
 }
@@ -149,21 +148,30 @@ export class AgentRuntimes {
       credentialOf: (id) => this.loaded.get(id)?.agent.startedCredentialId ?? "",
       rateLimits: d.store,
       load: (id) => this.load(id),
-      ...(d.images ? { images: this.images(d.images) } : {}),
+      ...(d.images ? { images: this.images() } : {}),
     });
   }
 
   /**
    * The Supervisor's image port (spec §11.2): the image a loaded agent's next start on an image runner is expected to use (I2 §6.2:
-   * its `nextImage`, undefined when its config was invalid at load, so that start fails closed), and a check-and-pull.
+   * its `nextImage`, undefined when its config was invalid at load, so that start fails closed) with the runner it
+   * starts on, and a check-and-pull on that runner. A runner that isn't live or can't pull is no pull: the start then
+   * fails, or goes ahead, on its own.
    */
-  private images(docker: NonNullable<RuntimesDeps["images"]>) {
+  private images() {
     return {
       // Only a runner that takes an image ever sets nextImage (at load and through `imageRef`), so it alone is read.
-      refOf: (id: string) => this.loaded.get(id)?.nextImage,
-      ensure: async (ref: string, signal: AbortSignal) => {
+      refOf: (id: string): ImageOnRunner | undefined => {
+        const rt = this.loaded.get(id);
+        return rt?.nextImage === undefined || rt.nextImageRunner === undefined
+          ? undefined
+          : { runner: rt.nextImageRunner, ref: rt.nextImage };
+      },
+      ensure: async ({ runner, ref }: ImageOnRunner, signal: AbortSignal) => {
+        const isolation = this.d.runners?.get(runner)?.isolation;
+        if (!isolation?.ensureImage) return;
         try {
-          await docker.containers.ensureImage(ref, signal);
+          await isolation.ensureImage(ref, signal);
         } catch (err) {
           // The registry's own error goes to the log (the Supervisor warns with it); the start fails with the same
           // words whatever the cause. Only an unreachable daemon is named as such.
@@ -344,11 +352,13 @@ export class AgentRuntimes {
       slots: this.supervisor,
       ...(this.d.runners ? { runners: this.d.runners } : {}),
       hosts: this.hosts,
-      onImageMissing: (ref: string) => this.supervisor.forgetImage(ref),
+      onImageMissing: (image) => this.supervisor.forgetImage(image),
     });
     await runtime.init();
-    if (this.d.images && this.capabilitiesOf(runner)?.image)
+    if (this.d.images && this.capabilitiesOf(runner)?.image) {
       runtime.nextImage = await this.imageAtLoad(row, this.d.images);
+      runtime.nextImageRunner = runner;
+    }
     return runtime;
   }
 
@@ -378,10 +388,15 @@ export class AgentRuntimes {
     return config.image;
   }
 
-  /** I2 §6.2: a loaded runtime's next image (`ConfigChanges` refreshes it on every change); a no-op when not loaded. */
-  setNextImage(agentId: string, ref: string | undefined): void {
+  /**
+   * I2 §6.2: a loaded runtime's next image and the runner it is pulled on, the config's `runner` (`ConfigChanges`
+   * refreshes them on every change); a no-op when not loaded.
+   */
+  setNextImage(agentId: string, ref: string | undefined, runner: string | undefined): void {
     const rt = this.loaded.get(agentId);
-    if (!rt || rt.nextImage === ref) return;
+    if (!rt || (rt.nextImage === ref && rt.nextImageRunner === runner)) return;
+    rt.nextImageRunner = runner;
+    if (rt.nextImage === ref) return;
     rt.nextImage = ref;
     rt.publishStatus(); // the Image row shows it before any restart
   }
