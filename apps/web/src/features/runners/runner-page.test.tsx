@@ -71,16 +71,15 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
       onTrust={onTrust}
     />,
   );
-  expect(screen.getByText("The host key changed.")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "gpu-box's host key has changed since you trusted it. If no one reinstalled or rekeyed gpu-box, don't trust the new key.",
+    ),
+  ).toBeInTheDocument();
   expect(screen.getByText("Old")).toBeInTheDocument();
   expect(screen.getByText("New")).toBeInTheDocument();
   expect(screen.getByText("SHA256:oldOldOld")).toBeInTheDocument();
   expect(screen.getByText("SHA256:newNewNew")).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      "If you didn't reinstall gpu-box or change its SSH host keys, someone may be intercepting the connection.",
-    ),
-  ).toBeInTheDocument();
   const trust = screen.getByRole("button", { name: "Trust the new host key" });
 
   await user.click(trust);
@@ -92,6 +91,83 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
   );
   await user.click(trust);
   expect(onTrust).toHaveBeenCalledOnce();
+});
+
+test("a runner whose host key changed shows both keys, and Trust the new host key re-pins the offered one", async () => {
+  const user = userEvent.setup();
+  const pinned = "ssh-ed25519 SHA256:oldOldOld";
+  const offered = "ecdsa-sha2-nistp256 SHA256:newNewNew";
+  let repinned = false;
+  const api = mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        repinned
+          ? runnerDetail({ connection: { ...runnerDetail().connection, hostKey: offered } })
+          : runnerDetail({
+              status: "unreachable",
+              reason: "gpu-box.lan's host key has changed since you trusted it.",
+              connection: {
+                ...runnerDetail().connection,
+                hostKey: pinned,
+                hostKeyChange: { pinned, offered },
+              },
+            }),
+      ),
+    "POST /api/runners/gpu-box/repin": () => {
+      repinned = true;
+      return json({ state: "ready" });
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  // Old, then New.
+  expect(screen.getAllByRole("definition").map((d) => d.textContent)).toEqual([pinned, offered]);
+
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(api.calls.find((c) => c.url.endsWith("/repin"))?.body).toEqual({
+    sha256: "SHA256:newNewNew",
+    acknowledged: true,
+  });
+  // The runner is read again: the block is gone, and the new key is the pinned one.
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Trust the new host key" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText(offered)).toBeInTheDocument();
+});
+
+test("a re-pin the server refuses says why and keeps the block", async () => {
+  const user = userEvent.setup();
+  const change = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: change.pinned,
+            hostKeyChange: change,
+          },
+        }),
+      ),
+    "POST /api/runners/gpu-box/repin": () =>
+      json({ error: { code: "host_key_mismatch", message: "The host offers another key." } }, 409),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(await screen.findByText("The host offers another key.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Trust the new host key" })).toBeInTheDocument();
 });
 
 test("a runner page that fails to load says so and retries", async () => {

@@ -108,6 +108,11 @@ export const runnerConnectionSchema = z.object({
   publicKey: z.string().optional(),
   /** The pinned host key; absent until the first connect. */
   hostKey: z.string().optional(),
+  /**
+   * The host offered another key than the pinned one (the connection is blocked): both as `<type> SHA256:<base64>`,
+   * for the page's re-pin (design B6).
+   */
+  hostKeyChange: z.object({ pinned: z.string(), offered: z.string() }).optional(),
   serverAddress: z
     .union([
       z.object({ mode: z.literal("tunnel") }),
@@ -140,6 +145,72 @@ export const runnerDetailSchema = runnerSummarySchema.omit({ agents: true }).ext
   kits: z.array(z.string()),
 });
 export type RunnerDetail = z.infer<typeof runnerDetailSchema>;
+
+/**
+ * A runner's name (runners spec §6.1): lowercase letters, digits and hyphens, starting and ending with a letter or a
+ * digit, at most 63. Fixed once the runner is added. This machine's names are reserved.
+ */
+export const RUNNER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+export const isReservedRunnerName = (name: string): boolean => name.startsWith("this-machine");
+
+/**
+ * The name Add SSH runner derives from the host (design C1): its first DNS label ("gpu-box.lan" is "gpu-box"), or a
+ * whole IP address with hyphens ("10.0.0.5" is "10-0-0-5"), lowercased, anything else than a letter or a digit a
+ * hyphen. Empty when nothing of the host is left.
+ */
+export function runnerNameFromHost(host: string): string {
+  const h = host.trim().toLowerCase();
+  const ip = /^[0-9.]+$/.test(h) || h.includes(":");
+  const base = ip ? h : (h.split(".")[0] ?? "");
+  return base
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+/, "")
+    .slice(0, 63)
+    .replace(/-+$/, "");
+}
+
+/** An SSH host as typed: a DNS name or an IP address (no brackets, no spaces, never an option). */
+const SSH_HOST = /^[A-Za-z0-9][A-Za-z0-9.:-]*$/;
+/** A login name on the runner's machine (POSIX-portable). */
+const SSH_USER = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/;
+
+/**
+ * `POST /api/runners` (runners spec §13.1): host, user and isolation, with the port (22) and the server address (the
+ * tunnel when absent; else a host and port, or a URL) under More options. The name is derived from the host unless
+ * given; it and the isolation can't change later.
+ */
+export const addRunnerSchema = z.object({
+  host: z.string().trim().max(253).regex(SSH_HOST),
+  port: z.number().int().min(1).max(65535).default(22),
+  user: z.string().trim().regex(SSH_USER),
+  name: z.string().regex(RUNNER_NAME).optional(),
+  isolation: z.enum(["host", "docker"]).default("docker"),
+  serverAddress: z.string().trim().min(1).max(2048).optional(),
+});
+export type AddRunnerInput = z.input<typeof addRunnerSchema>;
+
+/** What adding a runner returns: its name and the public key to authorize (the private key never leaves the vault). */
+export const addedRunnerSchema = z.object({ name: z.string(), publicKey: z.string() });
+export type AddedRunner = z.infer<typeof addedRunnerSchema>;
+
+/** The host key a runner's host offers now (`POST /api/runners/:name/host-key`): its type and SHA256, as `ssh-keygen -lf` prints. */
+export const offeredHostKeySchema = z.object({ type: z.string(), sha256: z.string() });
+export type OfferedHostKey = z.infer<typeof offeredHostKeySchema>;
+
+/** `POST /api/runners/:name/trust`: the fingerprint the person was shown. */
+export const trustHostKeySchema = z.object({ sha256: z.string().min(1) });
+/** `POST /api/runners/:name/repin`: the changed key's fingerprint the person was shown, and their acknowledgement. */
+export const repinHostKeySchema = z.object({
+  sha256: z.string().min(1),
+  acknowledged: z.literal(true),
+});
+
+/** What the first connect after a trust or a re-pin ended in: connected, or why not (the connect failure's copy). */
+export const runnerConnectResultSchema = z.object({
+  state: z.enum(["ready", "unreachable", "unavailable"]),
+  reason: z.string().optional(),
+});
+export type RunnerConnectResult = z.infer<typeof runnerConnectResultSchema>;
 
 const THIS_MACHINE_LABELS: Record<string, string> = {
   [THIS_MACHINE_DOCKER]: "This machine (Docker)",

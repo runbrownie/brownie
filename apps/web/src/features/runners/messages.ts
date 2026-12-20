@@ -178,10 +178,9 @@ export const RUNNER_PAGE_COPY = {
     `Its SSH key is deleted. Remove the key from \`~/.ssh/authorized_keys\` on ${label}.`,
   deleteConfirm: (label: string) => `Delete ${label}`,
   deleting: "Deleting…",
-  /** The host-key change (design B6, CPO clarification 8). */
-  hostKeyChanged: "The host key changed.",
-  hostKeyWarning: (label: string) =>
-    `If you didn't reinstall ${label} or change its SSH host keys, someone may be intercepting the connection.`,
+  /** The host-key change (design B6, CPO clarifications 8 and 49): the sentence, Old and New, then the risk box. */
+  hostKeyChanged: (label: string) =>
+    `${label}'s host key has changed since you trusted it. If no one reinstalled or rekeyed ${label}, don't trust the new key.`,
   hostKeyCheckbox: (label: string) => `I checked the new fingerprint on ${label}.`,
   hostKeyTrust: "Trust the new host key",
   hostKeyOld: "Old",

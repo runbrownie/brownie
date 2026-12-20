@@ -47,7 +47,7 @@ export function HostKeyChange({
     <div className="grid min-w-0 gap-2 border-l border-border pl-3">
       <p className="flex items-center gap-1.5 text-sm font-medium text-destructive">
         <CircleAlert aria-hidden="true" className="size-3.5 shrink-0" />
-        {COPY.hostKeyChanged}
+        {COPY.hostKeyChanged(runnerLabel)}
       </p>
       <dl className={`${smallClass} grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1`}>
         <dt className="text-muted-foreground">{COPY.hostKeyOld}</dt>
@@ -55,7 +55,6 @@ export function HostKeyChange({
         <dt className="text-muted-foreground">{COPY.hostKeyNew}</dt>
         <dd className={`${monoClass} select-text [overflow-wrap:anywhere]`}>{newFingerprint}</dd>
       </dl>
-      <p className={`${smallClass} [overflow-wrap:anywhere]`}>{COPY.hostKeyWarning(runnerLabel)}</p>
       <div className="flex min-h-7 items-start gap-2 pointer-coarse:min-h-10 pointer-coarse:items-center">
         <Checkbox
           id={`${id}-ack`}

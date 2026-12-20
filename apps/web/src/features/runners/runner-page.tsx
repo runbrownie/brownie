@@ -13,9 +13,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { formatClockTime } from "@/features/session/format";
 import { linkClass, monoClass, smallClass } from "@/features/settings/shared";
 import { FORM_MSG } from "@/lib/form-messages";
-import { fetchRunnerAgents, runnerQueryKey, runnerQueryOptions, startRunnerCheck } from "./api";
+import {
+  fetchRunnerAgents,
+  repinHostKey,
+  runnerQueryKey,
+  runnerQueryOptions,
+  startRunnerCheck,
+} from "./api";
 import { CheckList } from "./check-list";
 import { DeleteRunner } from "./delete-runner";
+import { HostKeyChange } from "./host-key-change";
 import { agentCount, RUNNER_PAGE_COPY as COPY } from "./messages";
 import { NoBreakHyphens } from "./runner-notice";
 import { RunnerStatusLine } from "./runner-status";
@@ -74,6 +81,40 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       </h3>
       {children}
     </section>
+  );
+}
+
+/**
+ * The host-key change (design B6), at the top of the page while the connection is blocked on it: the pinned and offered
+ * keys, and Trust the new host key re-pins the offered one (the server refuses if the host offers another by then).
+ */
+function HostKeyChangeSection() {
+  const { runner } = useRunnerPage();
+  const qc = useQueryClient();
+  const [failed, setFailed] = useState<string>();
+  const change = runner.connection.hostKeyChange;
+  if (!change) return null;
+  // The offered key as "<type> SHA256:<base64>": the server matches the SHA256 part.
+  const sha256 = change.offered.split(" ").at(-1) ?? "";
+  const trust = async () => {
+    setFailed(undefined);
+    try {
+      await repinHostKey(runner.name, sha256);
+    } catch (e) {
+      setFailed(checkFailureText(e));
+    }
+    await qc.invalidateQueries({ queryKey: runnerQueryKey(runner.name), exact: true });
+  };
+  return (
+    <div className="grid gap-1">
+      <HostKeyChange
+        runnerLabel={runner.label}
+        oldFingerprint={change.pinned}
+        newFingerprint={change.offered}
+        onTrust={trust}
+      />
+      <InlineOutcome tone={failed ? "error" : undefined}>{failed}</InlineOutcome>
+    </div>
   );
 }
 
@@ -291,6 +332,7 @@ function DeleteSection() {
 /** The runner page's sections; a variant composes the ones its runner has (design B4). */
 export const RunnerPage = {
   Provider: RunnerPageProvider,
+  HostKeyChange: HostKeyChangeSection,
   Status: StatusSection,
   Checks: ChecksSection,
   Connection: ConnectionSection,
@@ -314,6 +356,7 @@ function ThisMachineRunnerPage({ runner }: { runner: RunnerDetail }) {
 function SshRunnerPage({ runner }: { runner: RunnerDetail }) {
   return (
     <RunnerPage.Provider runner={runner}>
+      <RunnerPage.HostKeyChange />
       <RunnerPage.Status />
       <RunnerPage.Checks />
       <RunnerPage.Connection />

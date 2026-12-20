@@ -37,6 +37,8 @@ export interface FakeSshServer {
   readonly commands: string[];
   /** Streamlocal and TCP forwards asked for, as "unix:<path>" or "tcp:<host>:<port>". */
   readonly forwards: string[];
+  /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
+  authorize(publicKey: string): void;
   /** How each exec request is answered; the default runs the command with `/bin/sh -c` (see `realShell`). */
   exec: FakeExec;
   /** Cuts every client connection at the TCP level (no SSH disconnect), as a dropped network does. */
@@ -85,11 +87,17 @@ export async function startFakeSshServer(o: {
   user: string;
   authorizedKey: string;
   home: string;
+  /** The TCP front's port: a host that came back with another host key listens where the old one did. */
+  port?: number;
   streamlocal?: (path: string) => Duplex | undefined;
   tcp?: (host: string, port: number) => Duplex | undefined;
 }): Promise<FakeSshServer> {
-  const authorized = utils.parseKey(o.authorizedKey);
-  if (authorized instanceof Error) throw authorized;
+  const parse = (k: string) => {
+    const parsed = utils.parseKey(k);
+    if (parsed instanceof Error) throw parsed;
+    return parsed;
+  };
+  let authorized = parse(o.authorizedKey);
   const children = new Set<ChildProcess>();
   const authAttempts: string[] = [];
   const commands: string[] = [];
@@ -161,7 +169,7 @@ export async function startFakeSshServer(o: {
     up.on("error", done).on("close", done);
     sock.pipe(up).pipe(sock);
   });
-  await new Promise<void>((r) => front.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => front.listen(o.port ?? 0, "127.0.0.1", () => r()));
   const port = (front.address() as net.AddressInfo).port;
   let listening = true;
   // New connections are refused at once; the ones open stay until `drop` (as when a host's sshd stops).
@@ -179,6 +187,9 @@ export async function startFakeSshServer(o: {
     },
     commands,
     forwards,
+    authorize(publicKey) {
+      authorized = parse(publicKey);
+    },
     get exec() {
       return state.exec;
     },

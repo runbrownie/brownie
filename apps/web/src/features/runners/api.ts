@@ -1,4 +1,4 @@
-import { runnerDetailSchema, runnerListSchema } from "@brownie/shared";
+import { runnerConnectResultSchema, runnerDetailSchema, runnerListSchema } from "@brownie/shared";
 import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 import { apiFetch } from "@/lib/api-fetch";
@@ -39,6 +39,17 @@ export const startRunnerCheck = (name: string) =>
   apiFetch(`/api/runners/${encodeURIComponent(name)}/check`, {
     method: "POST",
     schema: z.object({ checking: z.boolean() }),
+  });
+
+/**
+ * `POST /api/runners/:name/repin`: trusts the host's changed key, the one with this SHA256 (409 when the host now offers
+ * another), with the person's acknowledgement; answers how the connect ended.
+ */
+export const repinHostKey = (name: string, sha256: string) =>
+  apiFetch(`/api/runners/${encodeURIComponent(name)}/repin`, {
+    method: "POST",
+    body: { sha256, acknowledged: true },
+    schema: runnerConnectResultSchema,
   });
 
 /** `DELETE /api/runners/:name`: 409 `runner_in_use` while an agent, a profile or a kit names it. */
