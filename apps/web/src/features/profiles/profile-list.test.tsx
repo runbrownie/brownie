@@ -66,7 +66,7 @@ test("a profile row's menu offers Export and Delete beside Create agent from thi
   expect(api.calls.filter((c) => c.url === "/api/profiles/writer/export")).toHaveLength(1);
 
   await userEvent.click(screen.getByRole("button", { name: "Actions for Writer" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog");
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete profile writer" }));
   await waitFor(() => expect(screen.queryByText("Writer")).not.toBeInTheDocument());
@@ -91,7 +91,7 @@ test("deleting a profile that an agent may spawn names the agent and deletes not
   renderApp("/profiles", alice);
   await screen.findByText("Writer");
   await userEvent.click(screen.getByRole("button", { name: "Actions for Writer" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   await userEvent.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "Delete profile writer",

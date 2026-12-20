@@ -62,7 +62,7 @@ test("a kit row's menu offers Export and Delete; the default kit's row has no me
   expect(api.calls.filter((c) => c.url === "/api/kits/tools/export")).toHaveLength(1);
 
   await userEvent.click(screen.getByRole("button", { name: "Actions for Tools" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   const dialog = await screen.findByRole("alertdialog");
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete kit tools" }));
   await waitFor(() => expect(screen.queryByText("Tools")).not.toBeInTheDocument());

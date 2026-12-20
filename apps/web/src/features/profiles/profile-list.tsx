@@ -170,7 +170,7 @@ function ProfileMenu({ profile: p }: { profile: Summary }) {
               handoff.current = "delete";
             }}
           >
-            Delete
+            Delete…
           </AdaptiveMenuItem>
         </AdaptiveMenuContent>
       </AdaptiveMenu>

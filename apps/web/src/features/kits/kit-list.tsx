@@ -146,7 +146,7 @@ function KitMenu({ kit: k }: { kit: KitSummary }) {
               handoff.current = true;
             }}
           >
-            Delete
+            Delete…
           </AdaptiveMenuItem>
         </AdaptiveMenuContent>
       </AdaptiveMenu>
