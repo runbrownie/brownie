@@ -11,6 +11,7 @@ import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { startAgentListener } from "../mcp/listener.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
+import { ThisMachineConnection } from "../runners/connection/this-machine.ts";
 import { dockerodeClient } from "../runtime/docker/client.ts";
 import { CdpClient } from "./cdp-client.ts";
 import { type BrowserController, FETCH_PATTERNS } from "./controller.ts";
@@ -18,7 +19,8 @@ import { keyEvents } from "./input.ts";
 import { type BrowserEndpoint, BrowserManager } from "./manager.ts";
 import { PageRead } from "./page-read.ts";
 import { BrowserRelay } from "./relay.ts";
-import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
+import { hostRunnerBrowser } from "./runner-browser.ts";
+import { LABEL_BROWSER_OF } from "./spec.ts";
 import { folderStorage } from "./testing/storage.ts";
 import {
   DOWNLOAD_BODY,
@@ -32,7 +34,8 @@ import { BrowserViews } from "./view.ts";
  * The real-browser smoke tests (spec §16 items 1, 2, 3 and 5, and §5.1's measurements): the real browser image, the real BrowserManager on the
  * local Docker, the real relay on an agent listener, and stock agent-browser (on PATH, or AGENT_BROWSER_BIN) driving
  * it through AGENT_BROWSER_CDP and AGENT_BROWSER_CDP_HEADERS as an agent does. Each test has its own agent, so its
- * own container (`brownie-browser-<prefix>-*`, the name the manager derives from the agent's ref), profile and workspace. No boot reconcile runs here: the
+ * own container (`<prefix>-*-profile`, named for its profile volume as the manager names it), profile and drive folder,
+ * as this machine's Host runs it (today's container: its port published on 127.0.0.1). No boot reconcile runs here: the
  * Docker host may carry another server's containers, and every lookup and removal is scoped to this file's agents.
  * Gated: `BROWNIE_BROWSER_TESTS=1`, with `BROWNIE_BROWSER_IMAGE` naming a built browser image. Every agent ref, volume, proxy
  * container and network it creates starts with `<BROWNIE_CONTAINER_PREFIX>-` (default `bwn-int`), and `afterAll` removes
@@ -51,6 +54,10 @@ const TEST_MS = 180_000;
 
 const dk = new Docker();
 const docker = dockerodeClient();
+/** This machine's Host browsers' network, named for the test. */
+const BROWSERS_NET = `${PREFIX}-host-browsers`;
+/** An agent's browser container, named for its profile volume. */
+const containerName = (ref: string) => `${ref}-profile`;
 const log = Fastify({ logger: { level: process.env.BROWSER_TEST_LOG ?? "silent" } }).log;
 
 type Agent = {
@@ -93,11 +100,11 @@ let socksImageBuilt = false;
 
 /** The browser network's gateway: the host address a page in the browser container reaches. */
 async function browserGateway(): Promise<string> {
-  const net = await dk.getNetwork(BROWSER_NETWORK).inspect();
+  const net = await dk.getNetwork(BROWSERS_NET).inspect();
   const gateway = (net.IPAM?.Config ?? [])
     .map((c: { Gateway?: string }) => c.Gateway)
     .find(Boolean);
-  if (!gateway) throw new Error(`${BROWSER_NETWORK} has no gateway`);
+  if (!gateway) throw new Error(`${BROWSERS_NET} has no gateway`);
   return gateway;
 }
 
@@ -112,15 +119,18 @@ async function containersOf(agentId: string) {
 suite("the built-in browser with a real Chromium and stock agent-browser", () => {
   beforeAll(async () => {
     home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-int-run-")));
-    networkCreated = !(await dk.listNetworks({ filters: { name: [BROWSER_NETWORK] } })).some(
-      (n) => n.Name === BROWSER_NETWORK,
+    networkCreated = !(await dk.listNetworks({ filters: { name: [BROWSERS_NET] } })).some(
+      (n) => n.Name === BROWSERS_NET,
     );
-    await docker.ensureNetwork(BROWSER_NETWORK, { iccOff: true });
+    await docker.ensureNetwork(BROWSERS_NET, { iccOff: true });
     pages = await startTestPages(await browserGateway());
 
     tokens = new AgentTokens();
+    const runner = hostRunnerBrowser({
+      connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
+      network: async () => BROWSERS_NET,
+    });
     manager = new BrowserManager({
-      docker,
       runRoot: home,
       config: { browserImage: IMAGE, teamTimezone: "UTC" },
       uid: process.getuid?.() ?? 1000,
@@ -132,8 +142,9 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         return (
           a && {
             ref: a.ref,
-            storage: folderStorage(a.workdir, `${a.ref}-profile`),
+            storage: folderStorage(a.workdir, containerName(a.ref)),
             browser: { enabled: true, ...(a.proxy ? { proxy: a.proxy } : {}) },
+            runner,
           }
         );
       },
@@ -173,7 +184,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
     await pages?.close();
     await sweepByPrefix();
     if (networkCreated) {
-      const net = dk.getNetwork(BROWSER_NETWORK);
+      const net = dk.getNetwork(BROWSERS_NET);
       const attached = Object.keys((await net.inspect()).Containers ?? {});
       if (attached.length === 0) await net.remove();
     }
@@ -183,7 +194,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
 
   /** Whatever a failed test left, by the test prefix: browsers, proxies, their networks and the profile volumes. */
   async function sweepByPrefix() {
-    const containerPrefixes = [`brownie-browser-${PREFIX}-`, `${PREFIX}-`];
+    const containerPrefixes = [`${PREFIX}-`];
     for (const c of await dk.listContainers({ all: true })) {
       const names = c.Names.map((n) => n.replace(/^\//, ""));
       if (names.some((n) => containerPrefixes.some((p) => n.startsWith(p))))
@@ -312,7 +323,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
   }
 
   async function running(a: Agent): Promise<boolean> {
-    const c = await dk.getContainer(browserContainerName(a.ref)).inspect();
+    const c = await dk.getContainer(containerName(a.ref)).inspect();
     return c.State.Running;
   }
 
@@ -337,7 +348,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       " uwsgi_temp_path /tmp/pn-uwsgi; scgi_temp_path /tmp/pn-scgi;",
       ` server { listen 127.0.0.1:${SECURE_PORT}; location / { proxy_pass ${pages.base}; proxy_http_version 1.1; } } }`,
     ].join("\n");
-    const exec = await dk.getContainer(browserContainerName(a.ref)).exec({
+    const exec = await dk.getContainer(containerName(a.ref)).exec({
       Cmd: [
         "sh",
         "-c",
@@ -578,7 +589,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       await ok(a, "tab", "new", `${pages.base}/page/second`);
 
       // A forced stop (SIGTERM), not Browser.close: the case the graceful close exists to avoid.
-      const container = dk.getContainer(browserContainerName(a.ref));
+      const container = dk.getContainer(containerName(a.ref));
       await container.stop({ t: 10 });
       const exitCode = (await container.inspect()).State.ExitCode;
       // The controller's connection drops with the browser, and the container has exited: sleeping (spec §4.1).
@@ -710,7 +721,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
   }
 
   async function execIn(a: Agent, script: string): Promise<string> {
-    const exec = await dk.getContainer(browserContainerName(a.ref)).exec({
+    const exec = await dk.getContainer(containerName(a.ref)).exec({
       Cmd: ["sh", "-c", script],
       AttachStdout: true,
       AttachStderr: true,
@@ -760,8 +771,8 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         });
 
         await ok(plain, "open", `${pages.base}/page/direct`);
-        const plainIp = (await dk.getContainer(browserContainerName(plain.ref)).inspect())
-          .NetworkSettings.Networks[BROWSER_NETWORK]?.IPAddress;
+        const plainIp = (await dk.getContainer(containerName(plain.ref)).inspect()).NetworkSettings
+          .Networks[BROWSERS_NET]?.IPAddress;
         expect((await seenFor("/page/direct"))?.remote).toBe(plainIp);
         await ok(plain, "open", `${pages.base}/webrtc?from=plain`);
         const plainCandidates = await candidatesOf("plain");
@@ -769,8 +780,8 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         // Public IP: the page sees the proxy container's address, never the browser container's.
         await ok(a, "open", `${pages.base}/page/via-proxy`);
         expect(await ok(a, "get", "title")).toBe("via-proxy");
-        const proxiedIp = (await dk.getContainer(browserContainerName(a.ref)).inspect())
-          .NetworkSettings.Networks[BROWSER_NETWORK]?.IPAddress;
+        const proxiedIp = (await dk.getContainer(containerName(a.ref)).inspect()).NetworkSettings
+          .Networks[BROWSERS_NET]?.IPAddress;
         const via = await seenFor("/page/via-proxy");
         expect(via?.remote).toBe(socks.ip);
         expect(via?.remote).not.toBe(proxiedIp);
@@ -790,7 +801,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         expect((proxiedCandidates ?? []).filter((c) => / typ host( |$)/.test(c))).toEqual([]);
 
         // The password: not in `docker top`, any process's cmdline or environ, the container's env or Cmd, or its log.
-        const container = dk.getContainer(browserContainerName(a.ref));
+        const container = dk.getContainer(containerName(a.ref));
         const top = await container.top({ ps_args: "-eo pid,args" });
         expect(JSON.stringify(top)).not.toContain(PASSWORD);
         const procs = await execIn(

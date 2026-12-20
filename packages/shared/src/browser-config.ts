@@ -20,7 +20,6 @@ export const BROWSER_PROXY_MSG = {
 /** Why this setup can't run the browser (spec §4.5), as the Browser setting's note words it (spec §8.7). */
 const UNSUPPORTED_WHY = {
   rootless: "Docker is rootless",
-  remote: "Docker is remote",
   root: "it runs as root",
 } as const;
 

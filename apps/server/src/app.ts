@@ -34,6 +34,7 @@ import { authScope } from "./auth/scope.ts";
 import { BrowserManager } from "./browser/manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./browser/reconcile.ts";
 import { BrowserRelay } from "./browser/relay.ts";
+import { hostBrowsersNetwork, hostRunnerBrowser } from "./browser/runner-browser.ts";
 import { browserSupport } from "./browser/support.ts";
 import { ChiefOfStaffService } from "./chief-of-staff/chief-of-staff-service.ts";
 import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions.ts";
@@ -521,6 +522,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     serverId: () => settings.serverId(),
+    // Runners spec §11: this machine's Host keeps today's browser container, on this machine's Docker.
+    browser: hostRunnerBrowser({
+      connection: thisMachine,
+      network: async () => hostBrowsersNetwork(await containers.identity()),
+    }),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
@@ -674,8 +680,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     hosts,
     neighborhood,
-    browserSupported: () =>
-      browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+    browserSupported: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
     // T-11 §6.7: the agent's Docker inside setting as its agent.yaml has it, and Sysbox read fresh at each start.
     dockerSetting: async (ref) => (await configStore.dockerOf(ref)).enabled,
     sysbox: (o) => sysboxSupport({ docker }, o),
@@ -719,8 +724,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           ? started.browser?.enabled === true
           : started.docker?.enabled === true;
       },
-      browserSupport: () =>
-        browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+      browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
       sysbox: () => sysboxSupport({ docker }),
       sandboxedOf: async (ref) => {
         const name = await configStore.runnerOf(ref);
@@ -732,7 +736,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Browser spec §4.1: one manager for every agent's browser container. Its holds read the runtimes live (built below;
   // an unloaded runtime holds nothing: no process, no takeover, no open request it knows of).
   const browsers = new BrowserManager({
-    docker,
     config,
     uid: process.getuid?.() ?? -1,
     gid: process.getgid?.() ?? -1,
@@ -755,9 +758,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       const ownerNames = await containers.names(owner);
       return {
         ref: a.ref,
+        // Its runner's own Docker and Connection (runners spec §11); none on a runner without the browser.
+        runner: runner.isolation.browser,
         storage: {
           serverId: await settings.serverId(),
           ownerId: workspaceOwner(a),
+          ownerRef: owner,
           profile: names.browser,
           files:
             runner.isolation.kind === "docker"
@@ -1003,8 +1009,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     harnesses,
     secretValue: (key) => secretValue(deps.db, vault, key),
-    browserSupport: () =>
-      browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+    browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
     sysbox: () => sysboxSupport({ docker }),
     defaultImage: config.defaultImage,
   });

@@ -17,7 +17,9 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
 import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
+import { thisMachineBrowser } from "../../browser/testing/storage.ts";
 import { FUSE_ALLOW_OTHER, hostMountPoint, MOUNT_FAILED } from "../../drive/mount-config.ts";
+import { FakeDockerClient } from "../../runtime/docker/testing/fake-docker.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
@@ -101,6 +103,23 @@ test("a Host stop reaps the journaled processes whose start time still matches",
   // An empty journal reaps nothing.
   await store.setRuntimeJournal("agent-host", null);
   expect(await host.stop({ ownerId: "agent-host", ownerRef: ref }, "agent-host")).toBeUndefined();
+});
+
+test.each([
+  ["This machine's Host has today's browser", "this_machine", true],
+  ["an SSH Host has no browser", "ssh", false],
+] as const)("%s", (_, kind, has) => {
+  const connection = Object.assign(new FakeConnection(), { kind });
+  const browser = thisMachineBrowser(new FakeDockerClient());
+  const host = new HostIsolation({
+    connection,
+    store: { agentByIdSystem: async () => undefined, listAgents: async () => [] },
+    bwnDir: "/nonexistent/bin",
+    drive: NO_MOUNT,
+    browser,
+  });
+  expect(host.capabilities.browser).toBe(has);
+  expect(host.browser).toBe(has ? browser : undefined);
 });
 
 test("a Host stop names the database when the journal can't be read, and signals nothing", async () => {

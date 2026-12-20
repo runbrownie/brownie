@@ -8,9 +8,9 @@ import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { type BrowserHolds, BrowserManager } from "./manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
 import { browserRunDir } from "./run-dir.ts";
-import { browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
+import { LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
-import { folderStorage, profileOf } from "./testing/storage.ts";
+import { folderStorage, profileOf, thisMachineBrowser } from "./testing/storage.ts";
 
 /** Spec §4.6: boot reconcile and the clean shutdown, over the real manager, a fake Docker and fake browsers. */
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
@@ -40,7 +40,6 @@ const holds: BrowserHolds = {
 
 function manager() {
   return new BrowserManager({
-    docker,
     runRoot,
     config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
@@ -53,12 +52,12 @@ function manager() {
             ref: a.ref,
             storage: folderStorage(workdir, profileOf(a.ref)),
             browser: { enabled: a.browserOn },
+            runner: thisMachineBrowser(docker),
           }
         : undefined;
     },
     secrets: { valueOf: async () => undefined },
     log,
-    env: {},
   });
 }
 
@@ -89,7 +88,7 @@ async function seed(
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
   docker.volumes.set(profileOf(ref), { [LABEL_BROWSER_OF]: id });
-  const name = browserContainerName(ref);
+  const name = profileOf(ref);
   docker.containers.set(name, {
     id: `c-${id}`,
     name,
@@ -112,7 +111,7 @@ async function seed(
   return a;
 }
 
-const containerOf = (a: Agent) => docker.containers.get(browserContainerName(a.ref));
+const containerOf = (a: Agent) => docker.containers.get(profileOf(a.ref));
 const closed = (a: Agent) => a.cdp.calls.some((c) => c.method === "Browser.close");
 const opsOn = (op: string, a: Agent) =>
   docker.calls.filter((c) => c.op === op && c.args[0] === `c-${a.id}`).length;
@@ -182,7 +181,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
     const gone = await seed("gone", { running: false, state: "terminated" });
     const archived = await seed("archived", { running: false, state: "archived" });
     const other = await seed("other", { running: false, state: "unknown" });
-    for (const a of [gone, archived, other]) docker.containers.delete(browserContainerName(a.ref));
+    for (const a of [gone, archived, other]) docker.containers.delete(profileOf(a.ref));
 
     await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
 

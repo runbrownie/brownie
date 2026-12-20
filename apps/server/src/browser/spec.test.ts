@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { BROWSER_NETWORK, browserContainerName, browserCreateOptions } from "./spec.ts";
+import { browserCreateOptions } from "./spec.ts";
 
 const base = {
-  ref: "abc123",
   agentId: "agent-1",
+  network: "brownie-abc123-net-ref1",
+  publish: false,
   imageId: "sha256:aaa",
   storage: {
     profile: "brownie-abc123-browser-ref1",
@@ -72,22 +73,26 @@ describe("browserCreateOptions", () => {
     expect(options.User).toBe("1000:1001");
     expect(options.Image).toBe("sha256:aaa");
     expect(h?.CapDrop).toEqual(["ALL"]);
-    expect(h?.NetworkMode).toBe(BROWSER_NETWORK);
     expect(h?.ShmSize).toBe(1024 ** 3);
     expect(h?.SecurityOpt).toContain("no-new-privileges");
     const sec = h?.SecurityOpt?.find((s: string) => s.startsWith("seccomp="));
     const profile = JSON.parse((sec as string).slice("seccomp=".length));
     const names = profile.syscalls.flatMap((s: { names: string[] }) => s.names);
     expect(names).toEqual(expect.arrayContaining(["unshare", "setns", "clone3"]));
-    expect(options.name).toBe(browserContainerName("abc123"));
     expect(options.Env).toEqual(
       expect.arrayContaining(["TZ=Europe/Berlin", "LANG=en_US.UTF-8", "HOME=/tmp/home"]),
     );
   });
 
-  test("it publishes 9410 on 127.0.0.1 only", () => {
+  test("an agent's browser sits on the agent's own network with no published port, named for its profile", () => {
     const { options } = browserCreateOptions(base);
-    expect(options.ExposedPorts).toEqual({ "9410/tcp": {} });
+    expect(options.name).toBe("brownie-abc123-browser-ref1");
+    expect(options.HostConfig?.NetworkMode).toBe("brownie-abc123-net-ref1");
+    expect(options.HostConfig?.PortBindings).toBeUndefined();
+  });
+
+  test("where it must be published, 9410 is published on 127.0.0.1 only, at a random host port", () => {
+    const { options } = browserCreateOptions({ ...base, publish: true });
     expect(options.HostConfig?.PortBindings).toEqual({
       "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }],
     });

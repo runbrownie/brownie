@@ -2,7 +2,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CAPTURE, Capture } from "./capture.ts";
 import { CdpClient } from "./cdp-client.ts";
-import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
 import { fakeClock } from "./testing/fake-clock.ts";
 
 type Frame = { seq: number; jpeg: string; width: number; height: number };
@@ -52,11 +52,9 @@ const log = {
 
 beforeEach(async () => {
   cdp = await createFakeCdpBrowser();
-  client = await CdpClient.connect({
-    port: cdp.port,
-    token: cdp.token,
-    wsPath: `/devtools/browser/${cdp.browserId}`,
-  });
+  client = await CdpClient.connect(
+    loopbackEndpoint(cdp.port, cdp.token, `/devtools/browser/${cdp.browserId}`),
+  );
   clock = fakeClock();
   capture = new Capture({ cdp: client, clock, log });
   frameSeq = 0;

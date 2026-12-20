@@ -178,7 +178,7 @@ export class ConfigService {
 
   /**
    * Browser spec §8.7: a warning on `browser.enabled` while the setting is on and this setup can't run the browser
-   * (rootless or remote Docker, or a server running as root). Saving it on stays allowed; a failed check is no issue.
+   * (rootless Docker, or a server running as root). Saving it on stays allowed; a failed check is no issue.
    */
   private async browserSupportIssue(doc: ConfigDoc): Promise<ProfileIssue | null> {
     const b = doc.yaml.browser;

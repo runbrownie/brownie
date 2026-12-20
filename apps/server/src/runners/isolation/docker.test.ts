@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Fastify from "fastify";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
+import { BrowserManager } from "../../browser/manager.ts";
+import { createFakeCdpBrowser, loopback } from "../../browser/testing/fake-cdp.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { ContainerCreateOptions } from "../../runtime/docker/client.ts";
 import {
@@ -854,5 +857,92 @@ test("a server restart recreates the relay and leaves the agent container alone"
     expect(touched).toEqual([]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- The browser on the runner (runners spec §11) ----------
+
+const BROWSER_IMAGE = "browser:test";
+
+/** A browser manager whose every agent is this file's owner, on `iso`'s runner, with the owner's home volumes. */
+function browserOn(iso: DockerIsolation, runRoot: string) {
+  return new BrowserManager({
+    runRoot,
+    config: { browserImage: BROWSER_IMAGE, teamTimezone: "UTC" },
+    uid: 1000,
+    gid: 1000,
+    holds: { agentAwake: () => true, takenOver: () => false, requestOpen: () => false },
+    agentOf: async (id) =>
+      id === OWNER.ownerId
+        ? {
+            ref: OWNER.ownerRef,
+            storage: {
+              serverId: TEST_SERVER_ID,
+              ownerId: OWNER.ownerId,
+              ownerRef: OWNER.ownerRef,
+              profile: names.browser,
+              files: { kind: "volumes", home: names.home, downloads: names.downloads },
+            },
+            browser: { enabled: true },
+            runner: iso.browser,
+          }
+        : undefined,
+    secrets: { valueOf: async () => undefined },
+    log: Fastify({ logger: { level: process.env.TL_DEBUG ? "trace" : "silent" } }).log,
+  });
+}
+
+/** A fake forwarder, the token the browser started with, and a run folder for its state; closed after the test. */
+async function forwarder() {
+  const cdp = await createFakeCdpBrowser();
+  const runRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "docker-browser-run-")));
+  docker.images.set(BROWSER_IMAGE, { id: "sha256:browser", labels: {} });
+  // The container's start reads its token; its published port (if any) stays Docker's random one.
+  docker.portFor = (c) => {
+    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
+    if (run) cdp.token = fs.readFileSync(path.join(run, "token"), "utf8");
+    return undefined;
+  };
+  // Chromium is the container's main process: Browser.close makes the container exit.
+  cdp.onBrowserClose(() => {
+    const c = docker.containers.get(names.browser);
+    if (c?.running) docker.exit(c.id);
+  });
+  const close = async () => {
+    docker.portFor = undefined;
+    await cdp.close();
+    fs.rmSync(runRoot, { recursive: true, force: true });
+  };
+  return { cdp, runRoot, close };
+}
+
+test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and the server connects there", async () => {
+  const f = await forwarder();
+  try {
+    const connection = new FakeConnection({
+      docker,
+      connectTcp: async () => loopback(f.cdp.port),
+    });
+    const { iso } = driveIsolation({ platform: "darwin", connection });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    const m = browserOn(iso, f.runRoot);
+
+    const ep = await m.ensureAwake(OWNER.ownerId, "agent");
+
+    const c = docker.containers.get(names.browser);
+    expect(c?.opts.HostConfig?.NetworkMode).toBe(names.network);
+    expect(c?.opts.HostConfig?.PortBindings).toEqual({
+      "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }],
+    });
+    const published = c?.ports?.["9410/tcp"];
+    expect(published).toBeGreaterThan(0);
+    expect(ep).toMatchObject({ host: "127.0.0.1", port: published });
+    expect(new Set(connection.tcp.map((t) => `${t.host}:${t.port}`))).toEqual(
+      new Set([`127.0.0.1:${published}`]),
+    );
+    await m.remove(OWNER.ownerId, "ended");
+  } finally {
+    await f.close();
   }
 });

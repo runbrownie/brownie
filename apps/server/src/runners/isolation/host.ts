@@ -28,6 +28,7 @@ import type {
   IsolationCapabilities,
   ProbeResult,
   ProcessTree,
+  RunnerBrowser,
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
@@ -80,15 +81,10 @@ const hasProcess = (j: AgentRecord["runtimeJournal"] | undefined) =>
  */
 export class HostIsolation implements RunnerIsolation {
   readonly kind = "host" as const;
-  /** This machine's Host: the host user's own home, its own zone, the browser on the host. */
-  readonly capabilities: IsolationCapabilities = {
-    sandboxed: false,
-    image: false,
-    dockerInside: false,
-    browser: true,
-    clock: "host",
-    home: "user",
-  };
+  /** This machine's Host: the host user's own home, its own zone, the browser on the host. An SSH Host has none. */
+  readonly capabilities: IsolationCapabilities;
+  /** This machine's Host keeps today's browser container (runners spec §11); an SSH Host has no browser. */
+  readonly browser?: RunnerBrowser;
   private readonly journal: Pick<ProcessJournal, "reap" | "snapshot">;
   private readonly mounts = new Map<string, HostMount>();
   private readonly starting = new Map<string, Promise<void>>();
@@ -139,8 +135,19 @@ export class HostIsolation implements RunnerIsolation {
       log?: { warn: (o: object, msg: string) => void };
       /** This server's id, for the server-address row; absent (a test), the row isn't run. */
       serverId?: () => Promise<string>;
+      /** The browser on this machine's Docker (`hostRunnerBrowser`); only ever used on this machine. */
+      browser?: RunnerBrowser;
     },
   ) {
+    if (d.browser && d.connection.kind === "this_machine") this.browser = d.browser;
+    this.capabilities = {
+      sandboxed: false,
+      image: false,
+      dockerInside: false,
+      browser: this.browser !== undefined,
+      clock: "host",
+      home: "user",
+    };
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
     this.journal = journal;
     if (d.trackProcesses ?? true) this.snapshot = (pid) => journal.snapshot(pid);

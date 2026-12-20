@@ -9,8 +9,8 @@ import { brandHeader, chromeMetadata } from "./brands.ts";
 import { CdpClient, FORBIDDEN_METHODS } from "./cdp-client.ts";
 import { BrowserController, FETCH_PATTERNS } from "./controller.ts";
 import { type BrowserEndpoint, BrowserManager, type BrowserState } from "./manager.ts";
-import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
-import { folderStorage } from "./testing/storage.ts";
+import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
+import { folderStorage, thisMachineBrowser } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -22,11 +22,8 @@ let cdp: FakeCdpBrowser;
 let logCalls: { level: string; args: unknown[] }[];
 let log: FastifyBaseLogger;
 
-const endpoint = (): BrowserEndpoint => ({
-  port: cdp.port,
-  token: cdp.token,
-  wsPath: `/devtools/browser/${cdp.browserId}`,
-});
+const endpoint = (): BrowserEndpoint =>
+  loopbackEndpoint(cdp.port, cdp.token, `/devtools/browser/${cdp.browserId}`);
 
 beforeEach(async () => {
   home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-ctl-run-")));
@@ -647,7 +644,6 @@ describe("BrowserManager with the controller", () => {
       return cdp.port;
     };
     const m = new BrowserManager({
-      docker,
       runRoot: home,
       config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
       uid: 1000,
@@ -655,11 +651,15 @@ describe("BrowserManager with the controller", () => {
       holds: { agentAwake: () => true, takenOver: () => false, requestOpen: () => false },
       agentOf: async (id) =>
         id === AGENT
-          ? { ref: REF, storage: folderStorage(workdir), browser: { enabled: true } }
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir),
+              browser: { enabled: true },
+              runner: thisMachineBrowser(docker),
+            }
           : undefined,
       secrets: { valueOf: async () => undefined },
       log,
-      env: {},
     });
     // The relay (Task 2.7) closes the agent's sockets when told; here a stand-in socket set.
     const relaySockets = new Set(["socket-1", "socket-2"]);

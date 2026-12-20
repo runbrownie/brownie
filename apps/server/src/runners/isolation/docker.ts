@@ -1,6 +1,7 @@
 import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { AgentStartError } from "../../agents/errors.ts";
+import { DockerRunnerBrowser } from "../../browser/runner-browser.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { DriveTokens } from "../../drive/tokens.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
@@ -19,6 +20,7 @@ import {
 import type {
   IsolationCapabilities,
   ProbeResult,
+  RunnerBrowser,
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
@@ -120,6 +122,11 @@ export class DockerIsolation implements RunnerIsolation {
    * storage probe's container has one name ("storage"), so each kind runs one at a time.
    */
   private readonly probes = new Map<"network" | "storage", Promise<unknown>>();
+  /**
+   * The agents' browser on this runner's own Docker (spec §11): a sibling container on the agent's own network, its
+   * forwarder reached through the Connection at the container's address (on macOS, at its port published on 127.0.0.1).
+   */
+  readonly browser: RunnerBrowser;
 
   constructor(
     private readonly d: {
@@ -159,7 +166,21 @@ export class DockerIsolation implements RunnerIsolation {
       /** The server's platform: on macOS Docker runs in a VM (spec §9.4); default `process.platform`. */
       platform?: NodeJS.Platform;
     },
-  ) {}
+  ) {
+    this.browser = new DockerRunnerBrowser({
+      connection: d.connection,
+      publish: (d.platform ?? process.platform) === "darwin",
+      network: (owner) => this.browserNetwork(owner),
+    });
+  }
+
+  /**
+   * The network an owner's browser joins: the workload's own (spec §9.4, §11), which the agent's start makes. A browser
+   * started while the agent is stopped finds no network, and its start fails.
+   */
+  private async browserNetwork(owner: WorkloadRef): Promise<string> {
+    return (await this.d.containers.names(owner.ownerRef)).network;
+  }
 
   /** Docker inside follows the Connection's Sysbox reading (peeked: never a daemon call). */
   get capabilities(): IsolationCapabilities {

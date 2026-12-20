@@ -57,7 +57,7 @@ const requestRestart = vi.fn(async () => {});
 /** The vault's secret values by key, as ConfigService reads them for the proxy password (browser spec §9). */
 const secretValues = new Map<string, string>();
 /** Whether this server can run the browser (browser spec §4.5), as ConfigService asks it. */
-let support: { ok: true } | { ok: false; reason: "rootless" | "remote" | "root" } = { ok: true };
+let support: { ok: true } | { ok: false; reason: "rootless" | "root" } = { ok: true };
 let sysbox: "present" | "absent" | "unknown" = "present";
 let sysboxReads = 0;
 
@@ -972,7 +972,7 @@ describe("the Browser setting on a setup that can't run it (browser spec §8.7)"
   });
 
   test("with the setting off, or on a setup that can run it, there is no issue", async () => {
-    support = { ok: false, reason: "remote" };
+    support = { ok: false, reason: "root" };
     expect((await cfg.getConfig(ref, SYSTEM)).issues).toEqual([]);
     support = { ok: true };
     await saveYaml(`${YAML}browser:\n  enabled: true\n`, human);

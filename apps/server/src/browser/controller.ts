@@ -244,7 +244,7 @@ export class BrowserController {
 async function readVersion(
   e: BrowserEndpoint,
 ): Promise<{ fullVersion: string; userAgent: string }> {
-  const v = await fetchJsonVersion(e.port, e.token, SETUP_TIMEOUT_MS);
+  const v = await fetchJsonVersion(e, SETUP_TIMEOUT_MS);
   const fullVersion = typeof v.Browser === "string" ? v.Browser.split("/")[1] : undefined;
   const userAgent = v["User-Agent"];
   if (!fullVersion || !/^\d+\./.test(fullVersion) || typeof userAgent !== "string")

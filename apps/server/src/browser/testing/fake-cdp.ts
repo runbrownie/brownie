@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import { type WebSocket, WebSocketServer } from "ws";
 
 export type CdpCall = { method: string; params: Record<string, unknown>; sessionId?: string };
@@ -65,6 +66,26 @@ export type FakeCdpBrowser = {
 };
 
 const VERSION = "158.0.7000.0";
+
+/** A loopback stream to a port on this machine, as This machine's Connection opens one. */
+export const loopback = (port: number): Promise<Duplex> =>
+  new Promise((resolve, reject) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.off("error", reject);
+      resolve(socket);
+    });
+    socket.once("error", reject);
+  });
+
+/** An endpoint at a port on this machine (a fake forwarder's), reached over loopback. */
+export const loopbackEndpoint = (port: number, token: string, wsPath: string) => ({
+  host: "127.0.0.1",
+  port,
+  token,
+  wsPath,
+  connect: () => loopback(port),
+});
 
 /**
  * A browser behind the forwarder, in memory: `/json/version` with the token check, and the browser WebSocket speaking

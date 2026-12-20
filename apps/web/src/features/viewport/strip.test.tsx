@@ -564,15 +564,6 @@ test.each([
     description: "Can't start the browser on this setup",
   },
   {
-    state: "unsupported (remote Docker)",
-    to: () => browser("unsupported", { reason: "remote" }),
-    word: "Unavailable",
-    muted: true,
-    lines: ["This server can't run the browser", "Docker runs on another computer."],
-    takeOver: "held",
-    description: "Can't start the browser on this setup",
-  },
-  {
     state: "unsupported (Brownie runs as root)",
     to: () => browser("unsupported", { reason: "root" }),
     word: "Unavailable",
@@ -863,7 +854,7 @@ test.each([
   ["sleeping", () => browser("sleeping")],
   ["starting", () => browser("starting", { pulling: true })],
   ["unreachable", () => browser("unreachable")],
-  ["unsupported", () => browser("unsupported", { reason: "remote" })],
+  ["unsupported", () => browser("unsupported", { reason: "rootless" })],
   ["reconnecting", () => act(() => lastWs().drop())],
 ])(
   "the plate keeps its chrome bar height with the browser %s, above the frame",

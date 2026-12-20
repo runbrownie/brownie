@@ -35,12 +35,11 @@ export const ACCESS_BLOCKERS = [
 export type AccessBlocker = (typeof ACCESS_BLOCKERS)[number];
 
 /** Why a browser can't run here (mirrors the server's `Unsupported`). */
-export const UNSUPPORTED_REASONS = ["rootless", "remote", "root"] as const;
+export const UNSUPPORTED_REASONS = ["rootless", "root"] as const;
 export type UnsupportedReason = (typeof UNSUPPORTED_REASONS)[number];
 
 const UNSUPPORTED_BECAUSE = {
   rootless: "its Docker runs rootless",
-  remote: "its Docker is remote",
   root: "it runs as root",
 } as const satisfies Record<UnsupportedReason, string>;
 
