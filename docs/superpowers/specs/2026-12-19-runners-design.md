@@ -252,11 +252,11 @@ A runner change is a restart at the next safe moment, like any config change (**
 
 **The confirm** (**Or**; wording CPO clarification 11). It is shown on Save, not when the runner is chosen. While the page has an unsaved runner change, the save bar reads "Moves @dev to gpu-box when idle.":
 - title "Move @dev to gpu-box?";
-- body "Files in its home on <old runner> are deleted. Push code first.", where <old runner> is the runner it leaves;
+- body "Files in its home on <old runner> are deleted, and its browser is signed out of every site. Push code first.", where <old runner> is the runner it leaves (CPO clarification 37). The browser clause shows only when the agent has a browser profile, or, where that is awkward to know, whenever its browser is on;
 - the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Running ones are stopped, and their homes are deleted too.", with the real count (CPO clarifications 21 and 29);
 - button "Move @dev".
 - **Old runner unreachable:** add "<old runner> is unreachable; its home is deleted when it's back.".
-- **Old runner's home is `"user"`** (This machine (Host)): no confirm.
+- **Old runner's home is `"user"`** (This machine (Host)): no confirm, unless the agent has a browser profile, which the move deletes (§11). Then the confirm has the same title and button, the body "Its browser is signed out of every site." and the muted line "Its drive folder, settings and sessions move with it." (CPO clarification 38).
 
 After Save, Agent details' Runner row keeps the current runner with the hint "gpu-box · moves after this turn".
 
@@ -436,8 +436,9 @@ Each generated file gets a read-only file carrier, so an agent can't loosen its 
 - **Contents:** clones, builds, caches and mise tools all live there (`MISE_DATA_DIR` etc. under `~/.local`). The tools folder `/opt/brownie/tools` goes.
 - **Lifetime:** kept across hibernate; deleted on terminate and on move (`isolation.remove`).
 - **What termination deletes, as people read it** (CPO clarification 31, D55): the home goes at termination, and the drive folder 3 days later unless pinned (the reaper). People see "drive folder", never "workspace", in the dialogs, the pin lines and the docs. `<runner>` is the runner's display name:
-  - terminate dialog, a runner with an owned home (Docker, SSH Docker, SSH Host): "Its home on <runner> is deleted now, with any code it hasn't pushed. Its drive folder is deleted 3 days later unless you pin it.";
-  - terminate dialog, This machine (Host): "Its drive folder is deleted 3 days later unless you pin it.";
+  - terminate dialog, a runner with an owned home (Docker, SSH Docker, SSH Host): "Its home on <runner> is deleted now, with any code it hasn't pushed and its browser's sign-ins. Its drive folder is deleted 3 days later unless you pin it." (CPO clarification 37);
+  - terminate dialog, This machine (Host): "Its drive folder is deleted 3 days later unless you pin it.", or with a browser profile (a Host agent's profile is deleted at termination too) "Its browser is signed out of every site. Its drive folder is deleted 3 days later unless you pin it.";
+  - the browser parts show only when the agent has a browser profile, or, where that is awkward to know, whenever its browser is on; the what's-kept line is unchanged (CPO clarification 37);
   - what's kept, with a home: "The session history stays here for good. Its home on <runner> was deleted when it was terminated. Its drive folder (its files and settings) is deleted 3 days after that, unless you pin it."; on This machine (Host), the same without the middle sentence.
 - **Docker-inside data** is its own volume, `brownie-<sid6>-docker-<ref>`, at `/var/lib/docker` (**Or**).
 - **Downloads:** a volume `brownie-<sid6>-downloads-<ref>`, mounted at `/home/agent/downloads` in both the agent and its browser (§11).
@@ -529,7 +530,9 @@ A mismatch or a failure fails the start with "This runner reaches a different Br
   - `DOCKER-USER`, in this order:
     1. `-i brn+ -d <BROWNIE_AGENT_SUBNETS> -j RETURN`. Traffic inside an agent's own bridge (to the relay and its browser) passes; Docker's own isolation chains still drop traffic between agent bridges.
     2. `-i brn+ -d 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10 -j DROP`, and the same for IPv6 ULA and link-local.
-  - `INPUT`: `-i brn+ -j DROP`.
+  - `INPUT`, in this order:
+    1. `-i brn+ -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`. Replies to the server's own connections pass: on Linux the server reaches a browser's forwarder at its container IP, and the reply comes in on the `brn` bridge;
+    2. `-i brn+ -j DROP`.
 
   These rules need root, so they are **untested in the checks** (TL). The hardening PR tests them on a host where the operator can add them, and the docs give the exact commands.
 - **On macOS** there are no rules to add: they would have to live in Docker's VM. The LAN check isn't run there; the row is always the warning "LAN not blocked" with the fix line "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that." (CPO clarification 14). The `shared_root`, `storage_private` and `/dev/fuse` rows aren't run either: they describe Docker's VM, which the Mac's users can't reach, and the drive mount's health check at each start covers propagation and a VM without FUSE (TL, 3).
@@ -590,7 +593,8 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
 - **Agents:** `AGENT_BROWSER_CDP` keeps pointing at the server's `/browser` relay (`ws://brownie:7000/browser` through the relay), so the gates stay in one place: setting off, cut, takeover, lazy start (TL). The cost is that frames cross the SSH connection twice on SSH runners; that's acceptable for v1.
 - **Humans watch and take over** through the server as today. The CDP stream is carried over the runner connection (**Or**).
 - **`browserSupport`** moves into the Isolation: `capabilities.browser`, plus a check. The "remote `DOCKER_HOST`" refusal goes.
-- **Each runner's own Docker:** the browser container and its volumes live on the agent's runner's daemon, not the server's. The profile volume goes with the home: on terminate and on move (`isolation.remove`).
+- **Each runner's own Docker:** the browser container and its volumes live on the agent's runner's daemon, not the server's. The profile volume goes with the home: on terminate and on move (`isolation.remove`). A This machine (Host) agent's profile is deleted on a move too, so no volume is ever shared between the server's uid and the agent's 1000. Browser containers and profile volumes carry `io.brownie.server` and `io.brownie.runner`, and every remove and reconcile filters on both.
+- **A Docker-inside agent and its browser** (TL): the agent is root in its own network namespace on the shared bridge, so it could take its browser's forwarder token off the wire and get past the server's gates on its own browser. It gains nothing on other agents or the host. This is accepted for Stack 1 and documented in the browser docs. Stack 2 moves the forwarder to TLS with a per-start certificate the server pins.
 - **This machine, Host:** keeps today's browser container (**Or**). It mounts the agent's drive folder read-only at the same path, with downloads to `<drive folder>/downloads`. agent-browser must be on the host, checked with a notice as today.
 - **SSH Host:** has no browser (**Or**).
 
