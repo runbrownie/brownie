@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
-import { ApiError, apiFetch } from "./api-fetch.ts";
+import { ApiError, apiDownload, apiFetch } from "./api-fetch.ts";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -69,4 +69,32 @@ test("text sends the raw string as text/plain", async () => {
   expect(init.body).toBe("a\nb");
   const headers = new Headers(init.headers);
   expect(headers.get("content-type")).toBe("text/plain; charset=utf-8");
+});
+
+test("zip sends the file's bytes as application/zip", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => json(201, { ok: true }));
+  const zip = new Blob([new Uint8Array([0x50, 0x4b])]);
+  await apiFetch("/api/x/import", {
+    method: "POST",
+    zip,
+    schema: z.object({ ok: z.boolean() }),
+    fetchImpl,
+  });
+  const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+  expect(init.body).toBe(zip);
+  expect(new Headers(init.headers).get("content-type")).toBe("application/zip");
+});
+
+test("apiDownload resolves to the file's bytes, and a refusal is the ApiError", async () => {
+  const ok = vi.fn<typeof fetch>(async () => new Response(new Uint8Array([0x50, 0x4b])));
+  const blob = await apiDownload("/api/x/export", { fetchImpl: ok });
+  expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([0x50, 0x4b]);
+  const refused = vi.fn<typeof fetch>(async () =>
+    json(413, { error: { code: "export_too_large", message: "Too large." } }),
+  );
+  await expect(apiDownload("/api/x/export", { fetchImpl: refused })).rejects.toMatchObject({
+    status: 413,
+    code: "export_too_large",
+    message: "Too large.",
+  });
 });

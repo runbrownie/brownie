@@ -70,8 +70,9 @@ export { carriesAny, DEFAULT_KIT };
 const notFound = (name: string) => new ApiError(404, "kit_not_found", `Kit ${name} not found.`);
 const invalidConfig = (issues: ProfileIssue[]) =>
   new ApiError(400, "invalid_config", "The configuration has errors.", { issues });
+/** An import never merges or overwrites: a taken name is refused (CPO clarification 15). */
 const importExists = (name: string) =>
-  new FieldError("name", EXPORT_MSG.exists("kit", name), "folder_exists");
+  new ApiError(409, "name_taken", EXPORT_MSG.exists("kit", name));
 const exists = () => new FieldError("name", KIT_MSG.kitExists, "folder_exists");
 const linkInCopy = (rel: string) =>
   new ApiError(400, "invalid_kit", `${rel} must be a file or folder, not a link.`);

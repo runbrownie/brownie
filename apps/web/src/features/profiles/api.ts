@@ -11,7 +11,7 @@ import {
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { type z, z as zod } from "zod";
 import { profileConfigQueryOptions } from "@/features/config/api";
-import { apiFetch } from "@/lib/api-fetch";
+import { apiDownload, apiFetch } from "@/lib/api-fetch";
 
 const path = (name: string) => `/api/profiles/${encodeURIComponent(name)}`;
 
@@ -68,6 +68,27 @@ export const deleteProfile = (name: string) =>
 function cacheCreated(qc: QueryClient, profile: ProfileDetail) {
   qc.setQueryData(profileQueryOptions(profile.name).queryKey, profile);
   void qc.invalidateQueries({ queryKey: profilesQueryOptions.queryKey, exact: true });
+}
+
+/** The profile as an export zip (`<name>.brownie-profile.zip`): the only way to move it to another server. */
+export const exportProfile = (name: string) => apiDownload(`${path(name)}/export`);
+
+/** 201 with the new profile. A taken name is a 409 `name_taken`, another kind of export a 422 `bad_export`, and what
+ *  this server lacks a 400 `invalid_config` whose one message names every missing item. Nothing is written then. */
+export const importProfile = (file: Blob) =>
+  apiFetch("/api/profiles/import", {
+    method: "POST",
+    zip: file,
+    schema: profileDetailResponseSchema,
+  }).then((r) => r.profile);
+
+/** Import: the new profile is cached and the list refetches, so its row appears. */
+export function useImportProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: importProfile,
+    onSuccess: (profile) => cacheCreated(qc, profile),
+  });
 }
 
 /** Save as profile (spec §8.2): `POST /api/profiles` with `fromAgent`. The server copies the agent's saved files. */

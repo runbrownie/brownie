@@ -7,7 +7,7 @@ import {
 } from "@brownie/shared";
 import { type QueryClient, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { apiFetch } from "@/lib/api-fetch";
+import { apiDownload, apiFetch } from "@/lib/api-fetch";
 
 const path = (name: string) => `/api/kits/${encodeURIComponent(name)}`;
 
@@ -32,6 +32,28 @@ export const createKit = (body: CreateKitBody) =>
   apiFetch("/api/kits", { method: "POST", body, schema: kitDetailResponseSchema }).then(
     (r) => r.kit,
   );
+
+/** The kit as an export zip (`<name>.brownie-kit.zip`): the only way to move it to another server. */
+export const exportKit = (name: string) => apiDownload(`${path(name)}/export`);
+
+/** 201 with the new kit. A taken name is a 409 `name_taken`, another kind of export a 422 `bad_export`, and what this
+ *  server lacks a 400 `invalid_config` whose one message names every missing item. Nothing is written then. */
+export const importKit = (file: Blob) =>
+  apiFetch("/api/kits/import", { method: "POST", zip: file, schema: kitDetailResponseSchema }).then(
+    (r) => r.kit,
+  );
+
+/** Import: the new kit is cached and the list refetches, so its row appears. */
+export function useImportKit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: importKit,
+    onSuccess: (kit) => {
+      qc.setQueryData(kitQueryOptions(kit.name).queryKey, kit);
+      void qc.invalidateQueries({ queryKey: kitsQueryOptions.queryKey, exact: true });
+    },
+  });
+}
 
 /** The changed files, all or none, each with the hash it was read at. A stale one is a 409 `config_stale`; an invalid
  *  kit a 400 `invalid_config` with `issues`. Resolves to the saved detail. */

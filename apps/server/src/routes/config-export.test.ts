@@ -60,6 +60,7 @@ test("importing a profile over an existing name is 409 and leaves it as it was",
   const before = await stored("profile", "writer");
   const r = await importZip("/api/profiles/import", out.rawPayload);
   expect(r.statusCode).toBe(409);
+  expect(r.json().error.code).toBe("name_taken");
   expect(r.json().error.message).toBe(
     "A profile named writer already exists. Rename or delete it first.",
   );
@@ -81,13 +82,16 @@ test("a kit exported, deleted and imported comes back with the same documents", 
   expect(await stored("kit", "tools")).toEqual(before);
 });
 
-test("importing a kit over an existing name is 409", async () => {
+test("importing a kit over an existing name is 409 and leaves it as it was", async () => {
   const out = await json("GET", "/api/kits/tools/export");
+  const before = await stored("kit", "tools");
   const r = await importZip("/api/kits/import", out.rawPayload);
   expect(r.statusCode).toBe(409);
+  expect(r.json().error.code).toBe("name_taken");
   expect(r.json().error.message).toBe(
     "A kit named tools already exists. Rename or delete it first.",
   );
+  expect(await stored("kit", "tools")).toEqual(before);
 });
 
 test.each(["/api/profiles/nope/export", "/api/kits/nope/export"])(
@@ -105,6 +109,7 @@ test("a kit export posted to the profile import, and the reverse, is 422 and wri
   expect(a.json().error.code).toBe("bad_export");
   const b = await importZip("/api/kits/import", profileZip);
   expect(b.statusCode).toBe(422);
+  expect(b.json().error.code).toBe("bad_export");
   expect(await stored("profile", "tools")).toEqual({});
   expect(await stored("kit", "writer")).toEqual({});
 });

@@ -7,6 +7,7 @@ import { memo, useCallback, useId, useMemo, useRef, useState } from "react";
 import type { CodeEditorHandle } from "@/components/code-editor/code-editor";
 import { focusTextareaLine } from "@/components/code-editor/code-surface";
 import { IssueIcon } from "@/components/code-editor/issue-list";
+import { ExportButton } from "@/components/export-import";
 import { HeaderName, PageBody, PageHeader } from "@/components/page-header";
 import { SaveBar } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,14 @@ import {
 } from "@/features/config/page-outcome";
 import { issueLine, RawFileTab } from "@/features/config/raw-file-tab";
 import type { RawTarget } from "@/features/config/scope";
-import { deletedKitState, forgetKit, type KitCarriers, kitQueryOptions, useDeleteKit } from "./api";
+import {
+  deletedKitState,
+  exportKit,
+  forgetKit,
+  type KitCarriers,
+  kitQueryOptions,
+  useDeleteKit,
+} from "./api";
 import { KitCapabilities } from "./kit-capabilities";
 import { KitDeleteDialog } from "./kit-delete-dialog";
 import { type KitDraft, SLOT_OF, useKitDraft } from "./use-kit-draft";
@@ -384,16 +392,24 @@ const KitHeader = memo(function KitHeader({
       titleFromData
       meta={<HeaderName value={kit.name} />}
       actions={
+        // `default` is on every server, so it has neither Export nor Delete.
         kit.name === DEFAULT_KIT ? undefined : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" onClick={() => onDelete(true)}>
-                <Trash2 aria-hidden="true" data-icon="inline-start" className="text-destructive" />
-                <span className="max-md:sr-only">{KIT_EDITOR_COPY.delete}</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{KIT_EDITOR_COPY.deleteTooltip}</TooltipContent>
-          </Tooltip>
+          <>
+            <ExportButton kind="kit" name={kit.name} download={exportKit} />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" onClick={() => onDelete(true)}>
+                  <Trash2
+                    aria-hidden="true"
+                    data-icon="inline-start"
+                    className="text-destructive"
+                  />
+                  <span className="max-md:sr-only">{KIT_EDITOR_COPY.delete}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{KIT_EDITOR_COPY.deleteTooltip}</TooltipContent>
+            </Tooltip>
+          </>
         )
       }
     />

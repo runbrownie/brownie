@@ -30,6 +30,7 @@ import {
   isEditorSettled,
 } from "@/components/code-editor/code-surface";
 import { IssueIcon, IssueList, sortIssues } from "@/components/code-editor/issue-list";
+import { ExportButton } from "@/components/export-import";
 import { ConflictBlock } from "@/components/forms/conflict-block";
 import { MarkdownEditor } from "@/components/markdown/markdown-editor";
 import { HeaderName, PageBody, PageHeader } from "@/components/page-header";
@@ -51,6 +52,7 @@ import { sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
 import {
   deletedState,
+  exportProfile,
   forgetProfile,
   profileQueryOptions,
   useDeleteProfile,
@@ -829,6 +831,7 @@ const ProfileHeader = memo(function ProfileHeader({
                 <TooltipContent>Create agent</TooltipContent>
               </Tooltip>
             )}
+            <ExportButton kind="profile" name={name} download={exportProfile} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" onClick={() => onDelete(true)}>

@@ -129,8 +129,9 @@ function checkNew(b: { name: string; description: string }) {
   return d.data;
 }
 
+/** An import never merges or overwrites: a taken name is refused (CPO clarification 15). */
 const importExists = (name: string) =>
-  new FieldError("name", EXPORT_MSG.exists("profile", name), "folder_exists");
+  new ApiError(409, "name_taken", EXPORT_MSG.exists("profile", name));
 const exists = () => new FieldError("name", FIELD_MSG.profileExists, "folder_exists");
 
 /** A base hash that misses: the configuration changed since the editor read it. */
