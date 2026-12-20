@@ -25,6 +25,8 @@ import {
   parseHostKey,
   SshConnection,
   type SshLog,
+  type SshServerAddress,
+  type SshTunnelTargets,
   TIMED_OUT,
 } from "./ssh.ts";
 
@@ -147,6 +149,8 @@ function connection(
     timers?: ReturnType<typeof fakeTimers>;
     log?: SshLog;
     readyTimeoutMs?: number;
+    tunnel?: SshTunnelTargets;
+    serverAddress?: SshServerAddress;
   } = {},
 ) {
   const c = new SshConnection({
@@ -156,6 +160,8 @@ function connection(
     timers: o.timers ?? fakeTimers(),
     log: o.log,
     readyTimeoutMs: o.readyTimeoutMs,
+    tunnel: o.tunnel,
+    serverAddress: o.serverAddress,
   });
   connections.push(c);
   return c;
@@ -725,4 +731,229 @@ test("close ends the connection and stops reconnecting", async () => {
   await expect(c.run(["true"])).rejects.toThrow();
   expect(timers.pending).toBeUndefined();
   expect(c.docker()).toBeUndefined();
+});
+
+/** A remote path under the connection user's run folder (the fake host's home is the scratch folder). */
+const remoteRun = (name: string) => path.join(scratch, ".brownie", "run", name);
+
+const listenOn = (srv: net.Server, socketPath: string) =>
+  new Promise<void>((r) => srv.listen(socketPath, () => r()));
+
+/**
+ * The server's own ends of the tunnel, on this machine: an HTTP agent listener and a drive that echoes, each on a unix
+ * socket. `driveConnections` is every connection the drive has open.
+ */
+async function localEnds() {
+  const agentPath = path.join(scratch, "local-agent.sock");
+  const drivePath = path.join(scratch, "local-drive.sock");
+  const agent = http.createServer((req, res) => res.end(`agent:${req.url}`));
+  const driveConnections = new Set<net.Socket>();
+  const drive = net.createServer((sock) => {
+    driveConnections.add(sock);
+    sock.on("close", () => driveConnections.delete(sock));
+    sock.pipe(sock);
+  });
+  await listenOn(agent, agentPath);
+  await listenOn(drive, drivePath);
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        agent.closeAllConnections();
+        agent.close(() => r());
+      }),
+    () =>
+      new Promise<void>((r) => {
+        for (const sock of driveConnections) sock.destroy();
+        drive.close(() => r());
+      }),
+  );
+  const tunnel: SshTunnelTargets = {
+    agent: () => ({ kind: "unix", path: agentPath }),
+    drive: () => ({ kind: "unix", path: drivePath }),
+  };
+  return { tunnel, driveConnections };
+}
+
+/** A GET through a unix socket, as an agent's request through the relay would arrive. */
+const get = (socketPath: string, p: string) =>
+  new Promise<string>((resolve, reject) => {
+    http
+      .get({ socketPath, path: p, agent: false }, (res) => {
+        let body = "";
+        res.on("data", (d: Buffer) => {
+          body += d.toString();
+        });
+        res.on("end", () => resolve(body));
+      })
+      .on("error", reject);
+  });
+
+/** One line sent through a unix socket and what comes back. */
+const echo = (socketPath: string, msg: string) =>
+  new Promise<string>((resolve, reject) => {
+    const sock = net.connect(socketPath);
+    sock.on("error", reject);
+    sock.once("data", (d: Buffer) => {
+      resolve(d.toString());
+      sock.destroy();
+    });
+    sock.write(msg);
+  });
+
+test("a connection over the reverse socket reaches the agent listener", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(() => c.serverEndpoint()).toThrow();
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.serverEndpoint()).toEqual({ kind: "unix", path: remoteRun("agent.sock") });
+  expect(c.driveSocketPath()).toBe(remoteRun("drive.sock"));
+  expect(c.homeDir()).toBe(scratch);
+  expect(c.remoteIds()).toEqual({ uid: process.getuid?.(), gid: process.getgid?.() });
+  expect(c.tunnelState()).toEqual({ ok: true });
+  expect(s.reverseForwards).toEqual([remoteRun("agent.sock"), remoteRun("drive.sock")]);
+  // What the relay does on the host: it opens the socket, and the server's listener answers.
+  expect(await get(remoteRun("agent.sock"), "/api/status")).toBe("agent:/api/status");
+  expect(await echo(remoteRun("drive.sock"), "ping")).toBe("ping");
+});
+
+test("a typed address forwards the drive alone, and is the server endpoint", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, {
+    tunnel,
+    serverAddress: { mode: "typed", url: "https://brownie.example.com" },
+  });
+  const plain = connection(s.port, {
+    tunnel,
+    serverAddress: { mode: "typed", url: "http://10.0.0.9:8080/" },
+  });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+  expect(await plain.connect()).toEqual({ state: "ready" });
+
+  expect(c.serverEndpoint()).toEqual({ kind: "tcp", host: "brownie.example.com", port: 443 });
+  expect(plain.serverEndpoint()).toEqual({ kind: "tcp", host: "10.0.0.9", port: 8080 });
+  // The drive has no public address: it goes through the tunnel whatever the server address.
+  expect(s.reverseForwards).toEqual([remoteRun("drive.sock"), remoteRun("drive.sock")]);
+  expect(c.tunnelState()).toEqual({ ok: true });
+  expect(await echo(remoteRun("drive.sock"), "ping")).toBe("ping");
+});
+
+test("a server that refuses streamlocal forwarding leaves the connection ready and reports the tunnel failure", async () => {
+  const s = await server({ streamLocalForwarding: "refuse" });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const state = c.tunnelState();
+  expect(state.ok).toBe(false);
+  expect(state.ok ? "" : state.reason).toContain(remoteRun("agent.sock"));
+  // Docker over direct-streamlocal may still work: the connection serves its runs.
+  expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
+  expect(() => c.serverEndpoint()).toThrow();
+});
+
+test("the remote sockets are 0600 and are replaced, never followed, when a stale file is there", async () => {
+  const run = path.join(scratch, ".brownie", "run");
+  fs.mkdirSync(run, { recursive: true, mode: 0o755 });
+  // A stale regular file where agent.sock goes, and a link where drive.sock goes to a file outside the folder.
+  writeFileSync(remoteRun("agent.sock"), "stale");
+  const outside = path.join(scratch, "outside.txt");
+  writeFileSync(outside, "keep");
+  fs.chmodSync(outside, 0o644);
+  fs.symlinkSync(outside, remoteRun("drive.sock"));
+  // A daemon that binds its sockets looser than sshd's default mask.
+  const s = await server({ socketMode: 0o666 });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState()).toEqual({ ok: true });
+  for (const name of ["agent.sock", "drive.sock"]) {
+    const st = fs.lstatSync(remoteRun(name));
+    expect(st.isSocket()).toBe(true);
+    expect(st.mode & 0o777).toBe(0o600);
+    expect(st.uid).toBe(process.getuid?.());
+  }
+  expect(fs.statSync(run).mode & 0o777).toBe(0o700);
+  // The link was removed, not followed: the file it pointed at is as it was.
+  expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+  expect(fs.lstatSync(outside).isFile()).toBe(true);
+  expect(fs.statSync(outside).mode & 0o777).toBe(0o644);
+});
+
+test("a run folder that is a link is never used for the tunnel", async () => {
+  const elsewhere = path.join(scratch, "elsewhere");
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(path.join(scratch, ".brownie"));
+  fs.symlinkSync(elsewhere, path.join(scratch, ".brownie", "run"));
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect(s.reverseForwards).toEqual([]);
+  expect(fs.readdirSync(elsewhere)).toEqual([]);
+});
+
+test("a dropped tunnel is re-made on reconnect and the relay's sockets answer again", async () => {
+  const s = await server();
+  const timers = fakeTimers();
+  const { tunnel, driveConnections } = await localEnds();
+  const c = connection(s.port, { tunnel, timers });
+  expect(await c.connect()).toEqual({ state: "ready" });
+  const first = c.tunnelId();
+
+  // A stream through the drive socket is open when the network goes.
+  const held = net.connect(remoteRun("drive.sock"));
+  held.on("error", () => {});
+  const answered = new Promise<string>((r) => held.once("data", (d: Buffer) => r(d.toString())));
+  held.write("held");
+  expect(await answered).toBe("held");
+  expect(driveConnections.size).toBe(1);
+
+  await s.stopListening();
+  s.drop();
+  await vi.waitFor(() => expect(c.state.state).toBe("unreachable"));
+  // The server's end of every piped stream is closed with it.
+  await vi.waitFor(() => expect(driveConnections.size).toBe(0));
+  expect(() => c.serverEndpoint()).toThrow();
+
+  await s.listenAgain();
+  timers.fire();
+  await vi.waitFor(() => expect(c.state).toEqual({ state: "ready" }));
+
+  expect(s.reverseForwards).toEqual([
+    remoteRun("agent.sock"),
+    remoteRun("drive.sock"),
+    remoteRun("agent.sock"),
+    remoteRun("drive.sock"),
+  ]);
+  // A new tunnel, so a relay bound to the old socket files is made again.
+  expect(c.tunnelId()).not.toBe(first);
+  expect(await get(remoteRun("agent.sock"), "/again")).toBe("agent:/again");
+  expect(await echo(remoteRun("drive.sock"), "again")).toBe("again");
+});
+
+test("close ends the tunnel's streams", async () => {
+  const s = await server();
+  const { tunnel, driveConnections } = await localEnds();
+  const c = connection(s.port, { tunnel });
+  await c.connect();
+  const held = net.connect(remoteRun("drive.sock"));
+  held.on("error", () => {});
+  const answered = new Promise<string>((r) => held.once("data", (d: Buffer) => r(d.toString())));
+  held.write("held");
+  expect(await answered).toBe("held");
+
+  await c.close();
+
+  await vi.waitFor(() => expect(driveConnections.size).toBe(0));
 });

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Agent, type ClientRequestArgs } from "node:http";
+import net from "node:net";
 import { createInterface } from "node:readline";
 import type { Duplex, Readable } from "node:stream";
 import {
@@ -229,6 +230,81 @@ class StreamLocalAgent extends Agent {
   }
 }
 
+/** Where a tunnel's stream goes on this machine: the server's agent listener or its drive. */
+export type LocalTarget =
+  | { kind: "unix"; path: string }
+  | { kind: "tcp"; host: string; port: number };
+
+/**
+ * The server's ends of the reverse tunnel (runners spec §13.4), read at each stream: the agent listener's port is known
+ * only once it is bound.
+ */
+export type SshTunnelTargets = { agent: () => LocalTarget; drive: () => LocalTarget };
+
+/**
+ * How the runner's agents reach Brownie: through the reverse tunnel (the default), or a typed address the relay
+ * forwards to. The drive goes through the tunnel either way: it has no public address.
+ */
+export type SshServerAddress = { mode: "tunnel" } | { mode: "typed"; url: string };
+
+/** Whether the reverse tunnel was made at the last connect; `reason` is the raw error, not copy. */
+export type TunnelState = { ok: true } | { ok: false; reason: string };
+
+/** The tunnel's socket files, in the connection user's run folder. */
+const AGENT_SOCK = "agent.sock";
+const DRIVE_SOCK = "drive.sock";
+/** A tunnel step's bound. */
+const TUNNEL_RUN_TIMEOUT_MS = 10_000;
+
+/**
+ * Makes the run folder ready for the tunnel's sockets, in `/bin/sh`: `~/.brownie` and `~/.brownie/run` must be real
+ * folders (never links) the user owns, the run folder 0700, and each socket path (`$@`, plain names) is removed
+ * (`rm` removes a link or a stale file, never what it points at) so the daemon binds a fresh socket there. Prints the
+ * user's uid, gid and home, one per line.
+ */
+const TUNNEL_PREPARE = [
+  "umask 077",
+  'b="$HOME/.brownie"; d="$b/run"',
+  '/bin/mkdir -p "$d" || exit 1',
+  'for p in "$b" "$d"; do',
+  '  if [ -L "$p" ] || [ ! -d "$p" ] || [ ! -O "$p" ]; then echo "$p is not a folder of the user" >&2; exit 1; fi',
+  "done",
+  '/bin/chmod 700 "$d" || exit 1',
+  'for f in "$@"; do /bin/rm -f "$d/$f" || exit 1; done',
+  '/usr/bin/id -u && /usr/bin/id -g && printf "%s\n" "$HOME"',
+].join("\n");
+
+/**
+ * Checks each bound socket (`$@`, full paths): a socket, not a link, owned by the user, and makes it 0600 (a daemon
+ * may bind looser than sshd's default mask; the folder is 0700, so no one else reaches it meanwhile).
+ */
+const TUNNEL_VERIFY = [
+  'for p in "$@"; do',
+  '  if [ -L "$p" ] || [ ! -S "$p" ] || [ ! -O "$p" ]; then echo "$p is not a socket of the user" >&2; exit 1; fi',
+  '  /bin/chmod 600 "$p" || exit 1',
+  "done",
+].join("\n");
+
+/** A typed address as the relay reaches it: its host and port (https 443, http 80 unless the URL names one). */
+function typedEndpoint(url: string): { host: string; port: number } {
+  const u = new URL(url);
+  const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
+  // An IPv6 literal without its brackets.
+  return { host: u.hostname.replace(/^\[(.*)\]$/, "$1"), port };
+}
+
+/** The tunnel as made at one connect. */
+type Tunnel = {
+  /** A fresh id per connect: the socket files are new, so a relay bound to the old ones is made again. */
+  id: string;
+  home: string;
+  uid: number;
+  gid: number;
+  agentSocket: string;
+  driveSocket: string;
+  state: TunnelState;
+};
+
 /** A log the connection writes state changes to. The key is never passed to it. */
 export type SshLog = {
   info(obj: object, msg: string): void;
@@ -269,6 +345,8 @@ export class SshConnection implements RunnerConnection {
   private readonly pendingRuns = new Set<(err: Error) => void>();
   private dockerClient: { client: Client; docker: DockerClient } | undefined;
   private readonly timers: BackoffTimers;
+  /** The ready client's tunnel; undefined while unreachable, and when the connection has no tunnel. */
+  private tunnel: Tunnel | undefined;
 
   constructor(
     private readonly d: {
@@ -281,6 +359,10 @@ export class SshConnection implements RunnerConnection {
       timers?: BackoffTimers;
       /** The connect bound; 15 s (the copy says so) unless a test shortens it. */
       readyTimeoutMs?: number;
+      /** The server's ends of the reverse tunnel; none, no tunnel is made. */
+      tunnel?: SshTunnelTargets;
+      /** How the runner's agents reach Brownie; the tunnel by default. */
+      serverAddress?: SshServerAddress;
     },
   ) {
     this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
@@ -362,17 +444,53 @@ export class SshConnection implements RunnerConnection {
       let mismatch: HostKey | undefined;
       let failure: string | undefined;
       let refused = false;
+      let gone = false;
+      // The tunnel's streams, piped both ways: each ends with the connection.
+      const piped = new Set<Duplex>();
+      const targets = new Map<string, () => LocalTarget>();
+      client.on("unix connection", (info, accept, reject) => {
+        const target = targets.get(info.socketPath);
+        let local: net.Socket;
+        try {
+          if (!target || gone) throw new Error("no tunnel there");
+          const t = target();
+          local = t.kind === "unix" ? net.connect(t.path) : net.connect(t.port, t.host);
+        } catch {
+          return reject();
+        }
+        const ch = accept();
+        piped.add(ch);
+        piped.add(local);
+        const end = () => {
+          ch.destroy();
+          local.destroy();
+          piped.delete(ch);
+          piped.delete(local);
+        };
+        ch.on("error", end).on("close", end);
+        local.on("error", end).on("close", end);
+        ch.pipe(local).pipe(ch);
+      });
       client.on("ready", () => {
-        this.attempt = undefined;
         if (this.closed) {
+          this.attempt = undefined;
           client.end();
           return resolve(this.current);
         }
-        this.client = client;
-        this.delay = BACKOFF_FIRST_MS;
-        this.offeredHostKey = undefined;
-        this.setState(READY);
-        resolve(this.current);
+        // The tunnel is made before the runner reads as ready (and again at every connect, a drop's included).
+        void this.makeTunnel(client, targets).then((tunnel) => {
+          if (gone || this.closed) {
+            client.end();
+            return resolve(this.current);
+          }
+          this.attempt = undefined;
+          this.client = client;
+          this.tunnel = tunnel;
+          this.delay = BACKOFF_FIRST_MS;
+          this.offeredHostKey = undefined;
+          this.setState(READY);
+          resolve(this.current);
+        });
       });
       client.on("error", (err: SshError) => {
         if (err.level === "client-authentication") refused = true;
@@ -381,11 +499,15 @@ export class SshConnection implements RunnerConnection {
       // The host's end of the socket closed: so is the connection (ssh2 may keep a half-open socket until then).
       client.on("end", () => client.destroy());
       client.on("close", () => {
+        gone = true;
+        for (const stream of piped) stream.destroy();
+        piped.clear();
         if (this.attempt === client) this.attempt = undefined;
         const reason = failure ?? CANT_REACH(host, port);
         if (this.client === client) {
           this.client = undefined;
           this.dockerClient = undefined;
+          this.tunnel = undefined;
           this.dropped(reason);
         } else if (!this.closed) {
           if (mismatch) this.offeredHostKey = mismatch;
@@ -428,6 +550,72 @@ export class SshConnection implements RunnerConnection {
         resolve(this.current);
       }
     });
+  }
+
+  /**
+   * The reverse tunnel (runners spec §13.4) on a client that just authenticated: reads the user's home and ids, readies
+   * the run folder, asks the host to bind the sockets (`agent.sock` in tunnel mode, `drive.sock` always) and checks
+   * them. A host that refuses leaves the connection usable, with the failure in the tunnel's state.
+   */
+  private async makeTunnel(
+    client: Client,
+    targets: Map<string, () => LocalTarget>,
+  ): Promise<Tunnel | undefined> {
+    targets.clear();
+    const t = this.d.tunnel;
+    if (!t) return undefined;
+    const viaTunnel = (this.d.serverAddress ?? { mode: "tunnel" }).mode === "tunnel";
+    const names = viaTunnel ? [AGENT_SOCK, DRIVE_SOCK] : [DRIVE_SOCK];
+    const tunnel: Tunnel = {
+      id: randomUUID(),
+      home: "",
+      uid: -1,
+      gid: -1,
+      agentSocket: "",
+      driveSocket: "",
+      state: { ok: true },
+    };
+    try {
+      const prep = await this.runOn(client, ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", ...names], {
+        timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+      });
+      const [uid, gid, home] = prep.stdout.split("\n");
+      if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
+        throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
+      tunnel.home = home;
+      tunnel.uid = Number(uid);
+      tunnel.gid = Number(gid);
+      const run = `${home}/.brownie/run`;
+      tunnel.agentSocket = `${run}/${AGENT_SOCK}`;
+      tunnel.driveSocket = `${run}/${DRIVE_SOCK}`;
+      const wanted: [string, () => LocalTarget][] = [
+        ...(viaTunnel ? [[tunnel.agentSocket, t.agent] as [string, () => LocalTarget]] : []),
+        [tunnel.driveSocket, t.drive],
+      ];
+      for (const [remote, target] of wanted) {
+        targets.set(remote, target);
+        await new Promise<void>((resolve, reject) =>
+          client.openssh_forwardInStreamLocal(remote, (err) => (err ? reject(err) : resolve())),
+        );
+      }
+      const verify = await this.runOn(
+        client,
+        ["/bin/sh", "-c", TUNNEL_VERIFY, "sh", ...wanted.map(([remote]) => remote)],
+        { timeoutMs: TUNNEL_RUN_TIMEOUT_MS },
+      );
+      if (verify.code !== 0)
+        throw new Error(
+          verify.stderr.trim() || `The tunnel's sockets weren't checked (${verify.code}).`,
+        );
+    } catch (err) {
+      tunnel.state = { ok: false, reason: (err as Error).message };
+      const { id, host } = this.d.runner;
+      this.d.log?.warn(
+        { runner: id, host, reason: tunnel.state.reason },
+        "ssh runner tunnel failed",
+      );
+    }
+    return tunnel;
   }
 
   private dropped(reason: string): void {
@@ -580,6 +768,15 @@ export class SshConnection implements RunnerConnection {
     } catch (err) {
       return Promise.reject(err);
     }
+    return this.runOn(client, cmd, o);
+  }
+
+  /** `run` on a given client (the tunnel's steps run on a client not ready yet). */
+  private runOn(
+    client: Client,
+    cmd: string[],
+    o: { stdin?: string; timeoutMs?: number },
+  ): Promise<RunResult> {
     // `exec`: the command is the session's process, as a signal or a timeout's kill expects.
     const command = remoteCommand(`exec ${cmd.map(shq).join(" ")}`);
     return new Promise((resolve, reject) => {
@@ -613,7 +810,7 @@ export class SshConnection implements RunnerConnection {
           }),
         o.timeoutMs ?? RUN_TIMEOUT_MS,
       );
-      client.exec(command, (e, ch) => {
+      const opened = (e: Error | undefined, ch: ClientChannel) => {
         if (e) return finish(() => reject(e));
         if (done) return void ch.close();
         channel = ch;
@@ -625,7 +822,13 @@ export class SshConnection implements RunnerConnection {
         });
         ch.on("close", () => finish(() => resolve({ code, ...text() })));
         ch.end(o.stdin);
-      });
+      };
+      try {
+        client.exec(command, opened);
+      } catch (e) {
+        // ssh2 throws for a client whose socket is gone.
+        finish(() => reject(e));
+      }
     });
   }
 
@@ -658,8 +861,61 @@ export class SshConnection implements RunnerConnection {
     });
   }
 
+  /**
+   * Where the runner's agents reach Brownie: the tunnel's `agent.sock` on the host (the relay binds it), or the typed
+   * address. Throws while the tunnel isn't made (not connected, or the host refused it).
+   */
   serverEndpoint(): ServerEndpoint {
-    throw new Error("An SSH runner's server endpoint (the reverse tunnel) isn't available yet.");
+    const address = this.d.serverAddress ?? { mode: "tunnel" };
+    if (address.mode === "typed") return { kind: "tcp", ...typedEndpoint(address.url) };
+    const tunnel = this.madeTunnel();
+    if (!tunnel.state.ok) throw new Error(`The reverse tunnel failed: ${tunnel.state.reason}`);
+    return { kind: "unix", path: tunnel.agentSocket };
+  }
+
+  /** The tunnel's `drive.sock` on the host, which the relay binds for the drive. */
+  driveSocketPath(): string {
+    const tunnel = this.madeTunnel();
+    if (!tunnel.state.ok) throw new Error(`The reverse tunnel failed: ${tunnel.state.reason}`);
+    return tunnel.driveSocket;
+  }
+
+  /** The connection user's home on the host, read at this connect. */
+  homeDir(): string {
+    return this.madeTunnel().home;
+  }
+
+  /** The connection user's uid and gid on the host, read at this connect: the relay runs as them. */
+  remoteIds(): { uid: number; gid: number } {
+    const { uid, gid } = this.madeTunnel();
+    return { uid, gid };
+  }
+
+  /** This connect's tunnel id: new at each connect, as the socket files are (a relay's spec hash includes it). */
+  tunnelId(): string {
+    return this.madeTunnel().id;
+  }
+
+  /** Whether the tunnel was made at this connect (the SSH forwarding check reads it). */
+  tunnelState(): TunnelState {
+    if (!this.client || !this.tunnel)
+      return {
+        ok: false,
+        reason: "reason" in this.current ? this.current.reason : "The connection has no tunnel.",
+      };
+    return this.tunnel.state;
+  }
+
+  /** The ready connection's tunnel, or throws (not connected, or no tunnel asked for). */
+  private madeTunnel(): Tunnel {
+    this.ready();
+    if (!this.tunnel || this.tunnel.home === "")
+      throw new Error(
+        this.tunnel?.state.ok === false
+          ? `The reverse tunnel failed: ${this.tunnel.state.reason}`
+          : "The connection has no tunnel.",
+      );
+    return this.tunnel;
   }
 
   async close(): Promise<void> {
@@ -683,6 +939,7 @@ export class SshConnection implements RunnerConnection {
     this.client = undefined;
     this.attempt = undefined;
     this.dockerClient = undefined;
+    this.tunnel = undefined;
   }
 }
 

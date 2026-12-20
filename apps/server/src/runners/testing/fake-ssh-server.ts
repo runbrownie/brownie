@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
@@ -49,6 +50,8 @@ export interface FakeSshServer {
   readonly scripts: string[];
   /** Streamlocal and TCP forwards asked for, as "unix:<path>" or "tcp:<host>:<port>". */
   readonly forwards: string[];
+  /** The reverse streamlocal forwards asked for (`streamlocal-forward@openssh.com`), by remote path, in order. */
+  readonly reverseForwards: string[];
   /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
   authorize(publicKey: string): void;
   /** How each exec request is answered; the default runs the command with `/bin/sh -c` (see `realShell`). */
@@ -105,6 +108,17 @@ export async function startFakeSshServer(o: {
   port?: number;
   streamlocal?: (path: string) => Duplex | undefined;
   tcp?: (host: string, port: number) => Duplex | undefined;
+  /**
+   * How a reverse streamlocal forward is answered: `allow` (the default, as sshd's `AllowStreamLocalForwarding yes`)
+   * binds the path as the host's sshd does, and each connection to it comes back as a `forwarded-streamlocal` channel;
+   * `refuse` says no, as a daemon with streamlocal forwarding off does.
+   */
+  streamLocalForwarding?: "allow" | "refuse";
+  /**
+   * The mode a bound reverse socket gets: sshd's `StreamLocalBindMask` 0177 makes it 0600, the default here; a test
+   * passes a looser one. A path already there is refused, as sshd without `StreamLocalBindUnlink` does.
+   */
+  socketMode?: number;
 }): Promise<FakeSshServer> {
   const parse = (k: string) => {
     const parsed = utils.parseKey(k);
@@ -117,6 +131,7 @@ export async function startFakeSshServer(o: {
   const commands: string[] = [];
   const scripts: string[] = [];
   const forwards: string[] = [];
+  const reverseForwards: string[] = [];
   const state = { exec: realShell(o.home, children) };
 
   const ssh = new Server({ hostKeys: [o.hostKey, ...(o.moreHostKeys ?? [])] }, (client) => {
@@ -162,6 +177,45 @@ export async function startFakeSshServer(o: {
         target.on("error", () => ch.destroy());
         ch.on("close", () => target.destroy());
       });
+      // The reverse forwards: each bound path is a listener on this machine (the host), gone with the connection.
+      const bound = new Map<string, net.Server>();
+      const accepted = new Set<net.Socket>();
+      client.on("request", (accept, reject, requestName, info) => {
+        // ssh2's types name the TCP requests alone; it passes the streamlocal ones too.
+        const name: string = requestName;
+        const socketPath = (info as { socketPath?: string }).socketPath;
+        if (name === "cancel-streamlocal-forward@openssh.com" && socketPath) {
+          bound.get(socketPath)?.close();
+          bound.delete(socketPath);
+          return accept?.();
+        }
+        if (name !== "streamlocal-forward@openssh.com" || !socketPath) return reject?.();
+        reverseForwards.push(socketPath);
+        if (o.streamLocalForwarding === "refuse") return reject?.();
+        const listener = net.createServer((sock) => {
+          accepted.add(sock);
+          sock.on("error", () => {});
+          sock.on("close", () => accepted.delete(sock));
+          client.openssh_forwardOutStreamLocal(socketPath, (err, ch) => {
+            if (err) return sock.destroy();
+            sock.pipe(ch).pipe(sock);
+            ch.on("error", () => sock.destroy());
+            ch.on("close", () => sock.destroy());
+            sock.on("close", () => ch.destroy());
+          });
+        });
+        listener.once("error", () => reject?.());
+        listener.listen(socketPath, () => {
+          fs.chmodSync(socketPath, o.socketMode ?? 0o600);
+          bound.set(socketPath, listener);
+          accept?.();
+        });
+      });
+      client.on("close", () => {
+        for (const l of bound.values()) l.close();
+        bound.clear();
+        for (const sock of accepted) sock.destroy();
+      });
     });
   });
   await new Promise<void>((r) => ssh.listen(0, "127.0.0.1", () => r()));
@@ -204,6 +258,7 @@ export async function startFakeSshServer(o: {
     commands,
     scripts,
     forwards,
+    reverseForwards,
     authorize(publicKey) {
       authorized = parse(publicKey);
     },
