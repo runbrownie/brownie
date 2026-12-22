@@ -1,9 +1,10 @@
 import type { DriveClient } from "../../drive/client.ts";
 import { removeEntry } from "../../drive/folders.ts";
 import { accountFile } from "../../drive/layout.ts";
-import { WorkspaceError } from "../../workspace/errors.ts";
+import { AccountLostError, WorkspaceError } from "../../workspace/errors.ts";
 import type { CredentialDelivery } from "../types.ts";
 import { ACCOUNT_FILE_MISSING } from "./sign-in/accounts.ts";
+import { parseAuth } from "./sign-in/refresh-run.ts";
 
 /** Where Codex reads its sign-in in its `CODEX_HOME`. */
 export const AUTH_FILE = "auth.json";
@@ -23,6 +24,18 @@ export function deliverCodexKey(key: string): CredentialDelivery {
  */
 export function deliverCodexAccount(): CredentialDelivery {
   return { env: {}, unset: ["OPENAI_API_KEY"] };
+}
+
+/**
+ * A start's check of the account file (runners spec §10.3), read with the admin token: one that is missing, won't parse
+ * or has no `tokens.refresh_token` is a lost sign-in, and the start fails with the fixed, id-free message
+ * (`AccountLostError`). Returns the file's etag, which the process is weighed by when it later reports a failed refresh.
+ */
+export async function checkAccountFile(drive: DriveClient, accountKey: string): Promise<string> {
+  const file = await drive.read(accountFile(accountKey));
+  if (!file || !parseAuth(file.body))
+    throw new AccountLostError(ACCOUNT_FILE_MISSING, accountKey, file?.etag);
+  return file.etag;
 }
 
 /**

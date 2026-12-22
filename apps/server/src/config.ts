@@ -110,8 +110,9 @@ const envSchema = z.object({
   BROWNIE_DEFAULT_IMAGE: z.string().min(1).optional(),
   BROWNIE_BROWSER_IMAGE: z.string().min(1).optional(),
   BROWNIE_RELAY_IMAGE: z.string().min(1).optional(),
-  BROWNIE_DOCKER_CLAUDE_BIN: z.string().min(1).default("claude"),
-  BROWNIE_DOCKER_CODEX_BIN: z.string().min(1).default("codex"),
+  // The base image's paths (images/base/README.md): programs in a container run by absolute path.
+  BROWNIE_DOCKER_CLAUDE_BIN: z.string().min(1).default("/usr/local/bin/claude"),
+  BROWNIE_DOCKER_CODEX_BIN: z.string().min(1).default("/usr/local/bin/codex"),
   BROWNIE_CLI_BUNDLE: z.string().min(1).default(DEFAULT_CLI_BUNDLE),
   BROWNIE_AGENT_URL: httpUrl.optional(),
   BROWNIE_DRIVE_URL: httpUrl.default("http://127.0.0.1:7070"),

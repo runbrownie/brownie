@@ -203,9 +203,9 @@ describe("the Ended view (S7 UI design §3)", () => {
     for (const l of links)
       expect(l.querySelector("[data-depth]")).toHaveAttribute("data-depth", "0");
     const [a, b, c, d] = links as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
-    expect(note(a)).toBe("Terminated 19 Nov · workspace kept until 22 Nov");
-    expect(note(b)).toBe("Terminated 19 Nov · workspace pinned");
-    expect(note(c)).toBe("Terminated 19 Nov · workspace deleted");
+    expect(note(a)).toBe("Terminated 19 Nov · drive folder kept until 22 Nov");
+    expect(note(b)).toBe("Terminated 19 Nov · drive folder pinned");
+    expect(note(c)).toBe("Terminated 19 Nov · drive folder deleted");
     expect(note(d)).toBe("Archived 19 Nov");
     // The status slot: a label with no dot for both end states.
     expect(within(a).getByText("Terminated")).toBeInTheDocument();
@@ -226,7 +226,7 @@ describe("the Ended view (S7 UI design §3)", () => {
     ]);
     renderApp("/agents?ended=only", alice);
     const [a] = (await rows()) as [HTMLElement];
-    expect(note(a)).toBe("Terminated 16 Nov · workspace due for deletion");
+    expect(note(a)).toBe("Terminated 16 Nov · drive folder due for deletion");
   });
 
   test("empty: 'No ended agents.'", async () => {

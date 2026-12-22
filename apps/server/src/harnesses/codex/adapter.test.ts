@@ -77,6 +77,80 @@ describe("codex credential hooks (spec §8)", () => {
     });
   });
 
+  const chatgpt = (o: { marked?: boolean } = {}) => ({
+    handle: "dev",
+    credential: {
+      kind: "chatgpt",
+      name: "team-chatgpt",
+      account: { key: "acct-1", marked: false, ...o },
+    },
+  });
+  const signInAgain = "Codex credential team-chatgpt needs you to sign in again.";
+  const retry = { message: signInAgain, rejected: true, retryOnce: true };
+  /** An `unauthorized` error (the mapper's `auth`) with Codex's words. */
+  const said = (message: string) => ({ ...(e("auth", "credentials") as object), message }) as never;
+
+  it("a ChatGPT 401 on a sign-in the server already marked lost is a lost sign-in, never retried", () => {
+    expect(
+      classifyCodexCredentialError(e("auth", "credentials"), chatgpt({ marked: true })),
+    ).toEqual({ message: signInAgain, rejected: true, lostSignIn: "acct-1" });
+  });
+
+  // Codex 0.172.0's fixed messages (login/src/auth/manager.rs:235-239), verbatim.
+  it.each([
+    [
+      "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+      "expired",
+    ],
+    [
+      "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+      "reused",
+    ],
+    [
+      "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+      "revoked",
+    ],
+    ["Your access token could not be refreshed. Please log out and sign in again.", "other"],
+  ])(
+    "Codex's refresh failure %j is weighed by the server as %s, never marked from the stream",
+    (message, reason) => {
+      expect(classifyCodexCredentialError(said(message), chatgpt())).toEqual({
+        ...retry,
+        refreshFailed: { account: "acct-1", reason },
+      });
+    },
+  );
+
+  it("Codex's words behind a prefix still match", () => {
+    const message =
+      "unexpected status 401: Your access token could not be refreshed because your refresh token has expired.";
+    expect(classifyCodexCredentialError(said(message), chatgpt())).toEqual({
+      ...retry,
+      refreshFailed: { account: "acct-1", reason: "expired" },
+    });
+  });
+
+  it("another account in the file is logged and restarts once, never a lost sign-in", () => {
+    const message =
+      "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";
+    expect(classifyCodexCredentialError(said(message), chatgpt())).toEqual({
+      ...retry,
+      unmatched: "chatgpt.account_mismatch",
+    });
+  });
+
+  it("any other ChatGPT 401 is logged as unmatched and restarts once before asking to sign in again", () => {
+    expect(classifyCodexCredentialError(e("auth", "credentials"), chatgpt())).toEqual({
+      ...retry,
+      unmatched: "chatgpt.auth_unmatched",
+    });
+    // The old guess at Codex's words is not a match.
+    expect(classifyCodexCredentialError(said("refresh_token_reused"), chatgpt())).toEqual({
+      ...retry,
+      unmatched: "chatgpt.auth_unmatched",
+    });
+  });
+
   it("a rate limit, an unknown code and an error without fix:credentials are ordinary errors", () => {
     expect(classifyCodexCredentialError(e("rateLimitExceeded"), { handle: "dev" })).toBeUndefined();
     expect(classifyCodexCredentialError(e("auth"), { handle: "dev" })).toBeUndefined();
@@ -89,6 +163,14 @@ describe("codex credential hooks (spec §8)", () => {
     const hooks = codexCredentialHooks({});
     expect(() => hooks.deliverCredential({ kind: "oauth_token", value: "x" })).toThrow(
       "Codex has no oauth_token credentials.",
+    );
+  });
+});
+
+describe("Codex instruction notes", () => {
+  it("tell the agent never to run codex logout", () => {
+    expect(codexInstructionNotes).toContain(
+      "- Never run `codex logout`: it signs out every agent on the account.",
     );
   });
 });

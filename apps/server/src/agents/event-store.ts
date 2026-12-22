@@ -56,6 +56,7 @@ import {
   renderConfigNotice,
   SESSION_PROOF_NOTICES,
 } from "./notices.ts";
+import { type UnreadableLog, UnreadableRows } from "./unreadable-rows.ts";
 
 /**
  * Only an instant `inboxPage` minted (UTC ISO, microseconds kept) is accepted, so nothing malformed reaches Postgres;
@@ -158,7 +159,14 @@ export interface TurnClose {
 }
 
 export class EventStore {
-  constructor(private readonly db: Db) {}
+  private readonly unreadable: UnreadableRows;
+
+  constructor(
+    private readonly db: Db,
+    log?: UnreadableLog,
+  ) {
+    this.unreadable = new UnreadableRows(log);
+  }
 
   /** For a tool result shown to `viewer`: mentions for these handles and a renderer for stored text (spec §4.4). */
   facing(
@@ -336,10 +344,14 @@ export class EventStore {
       .set({ rejectedAt: new Date(), lastError: message, updatedAt: sql`${credentials.updatedAt}` })
       .where(eq(credentials.id, credentialId));
   }
-  /** The kind and name of a credential, for the harness to word its failure. */
+  /** The kind and name of a credential (and a ChatGPT sign-in's account), for the harness to word its failure. */
   async credentialIdentity(credentialId: string) {
     const [r] = await this.db
-      .select({ kind: credentials.kind, name: credentials.name })
+      .select({
+        kind: credentials.kind,
+        name: credentials.name,
+        accountKey: credentials.accountKey,
+      })
       .from(credentials)
       .where(eq(credentials.id, credentialId));
     return r;
@@ -1010,12 +1022,18 @@ export class EventStore {
         if (!messages.length) return [];
         rest.messages = messages;
       }
+      // A row that no longer parses (a removed value, as `fix: "projects"`) is left out and logged once.
+      const parsed = anyEventSchema.safeParse({ type: r.type, ...rest });
+      if (!parsed.success) {
+        this.unreadable.note("session_events", `${agentId}:${r.seq}`, parsed.error);
+        return [];
+      }
       return {
         seq: r.seq,
         agentRef,
         turnId: r.turnId,
         at: r.at.toISOString(),
-        event: anyEventSchema.parse({ type: r.type, ...rest }),
+        event: parsed.data,
         ...(truncated ? { truncated } : {}),
       };
     });
@@ -1066,8 +1084,10 @@ export class EventStore {
       .orderBy(asc(sessionEvents.seq))
       .limit(q.limit);
     const events = await this.rowsToDto(agentId, rows);
-    const first = events[0]?.seq ?? from;
-    const lastShown = events.at(-1)?.seq ?? 0;
+    // The edges come from the rows read, not the events kept: a row left out (unreadable) is still behind the window,
+    // so newest rows that no longer parse don't leave `hasMore.after` true for good.
+    const first = rows[0]?.seq ?? from;
+    const lastShown = rows.at(-1)?.seq ?? 0;
     return { events, from, hasMore: { before: first > floor, after: lastShown < last } };
   }
 

@@ -13,12 +13,18 @@ import { ACCOUNT_FILE_MISSING } from "./sign-in/accounts.ts";
 const KEY = "sk-test-FAKE-env-only-0123456789";
 const ACCOUNT = "/accounts/chatgpt/acct-1/auth.json";
 const HOME = "/agents/dev/.codex-home";
+/** A usable sign-in for `acct-1`, as Codex writes it. */
+const SIGNED_IN = Buffer.from(
+  JSON.stringify({ tokens: { account_id: "acct-1", access_token: "at", refresh_token: "rt" } }),
+);
 
 let drive: ReturnType<typeof createFakeDrive>;
 let logged: { o: object; msg: string }[];
+let lost: [string, string | undefined][];
 beforeEach(() => {
   drive = createFakeDrive();
   logged = [];
+  lost = [];
 });
 
 const codex = createCodexAdapter({ bins: { host: "codex", docker: "codex" } });
@@ -37,6 +43,7 @@ const prepare = () =>
     harnesses,
     generatedAcl: async () => [],
     log: { info: (o, msg) => void logged.push({ o, msg }) },
+    onSignInLost: async (accountKey, etag) => void lost.push([accountKey, etag]),
   });
 
 /** A Codex start of `dev` on a Docker runner, on `credential`. */
@@ -111,7 +118,7 @@ test("an API-key agent's config.toml names the env-key provider; a ChatGPT agent
     },
   });
 
-  await drive.write(ACCOUNT, Buffer.from("{}"));
+  await drive.write(ACCOUNT, SIGNED_IN);
   await prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" }));
   const signedIn = await config();
   expect(signedIn.model_provider).toBeUndefined();
@@ -119,10 +126,13 @@ test("an API-key agent's config.toml names the env-key provider; a ChatGPT agent
 });
 
 test("an agent on a ChatGPT account has auth.json as a link to the account file", async () => {
-  await drive.write(ACCOUNT, Buffer.from('{"tokens":{}}'));
+  await drive.write(ACCOUNT, SIGNED_IN);
   // A file in its place (Codex or the agent wrote one) goes: the account file is the only sign-in.
   await drive.write(`${HOME}/auth.json`, Buffer.from('{"tokens":"own"}'));
-  await prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" }));
+  const prepared = await prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" }));
+  // The process is weighed later by the account file it started on.
+  expect(prepared.accountEtag).toBe((await drive.stat(ACCOUNT))?.etag);
+  expect(lost).toEqual([]);
   const link = await drive.stat(`${HOME}/auth.json`);
   expect(link).toMatchObject({ kind: "link", linkTarget: ACCOUNT });
   // The delivery hides an API key from Codex, whatever the yaml env calls it.
@@ -139,9 +149,32 @@ test("an agent on a ChatGPT account has auth.json as a link to the account file"
   expect(env.OPENAI_API_KEY).toBeUndefined();
 });
 
-test("a ChatGPT agent whose account file is missing fails the start with the fixed message", async () => {
-  await expect(
-    prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" })),
-  ).rejects.toMatchObject({ message: ACCOUNT_FILE_MISSING, fix: "credentials" });
-  expect(await drive.stat(`${HOME}/config.toml`)).toBeUndefined();
+test.each([
+  ["is missing", undefined],
+  ["doesn't parse", Buffer.from("{not json")],
+  ["is empty", Buffer.alloc(0)],
+  ["has no refresh token", Buffer.from('{"tokens":{"account_id":"acct-1","access_token":"at"}}')],
+])(
+  "a ChatGPT agent whose account file %s fails the start with the fixed message, and the sign-in is lost",
+  async (_why, body) => {
+    if (body) await drive.write(ACCOUNT, body);
+    await expect(
+      prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" })),
+    ).rejects.toMatchObject({ message: ACCOUNT_FILE_MISSING, fix: "credentials" });
+    expect(await drive.stat(`${HOME}/config.toml`)).toBeUndefined();
+    // The file the start read: the lost mark is made only while it is still there.
+    expect(lost).toEqual([["acct-1", (await drive.stat(ACCOUNT))?.etag]]);
+  },
+);
+
+test("the agent's own auth.json link missing alone is not a lost sign-in: the start puts it back", async () => {
+  await drive.write(ACCOUNT, SIGNED_IN);
+  await prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" }));
+  await drive.unlink(`${HOME}/auth.json`);
+  await prepare().prepare(input({ kind: "chatgpt", accountKey: "acct-1" }));
+  expect(await drive.stat(`${HOME}/auth.json`)).toMatchObject({
+    kind: "link",
+    linkTarget: ACCOUNT,
+  });
+  expect(lost).toEqual([]);
 });

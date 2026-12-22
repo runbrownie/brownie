@@ -13,6 +13,22 @@ export class WorkspaceError extends Error {
   }
 }
 
+/**
+ * A start that found its ChatGPT account file missing, unreadable, or without a refresh token (runners spec §10.3): the
+ * sign-in is lost. The start fails with the fixed message, and `DrivePrepare` tells `SignInLost` about the account.
+ */
+export class AccountLostError extends WorkspaceError {
+  constructor(
+    message: string,
+    readonly accountKey: string,
+    /** The etag of the unusable file the start read; undefined when there was none. */
+    readonly etag?: string,
+  ) {
+    super(message, "credentials");
+    this.name = "AccountLostError";
+  }
+}
+
 /** A component Brownie expects to be a real folder or file is a link (spec §11.4 part 3). */
 export class UnsafePathError extends WorkspaceError {
   constructor(readonly unsafePath: string) {

@@ -3,6 +3,7 @@ import {
   type ActionSubjectKind,
   type ChatAction,
   type ChatEntry,
+  chatActionSchema,
   parseKey,
   parseTaskKey,
 } from "@brownie/shared";
@@ -33,6 +34,7 @@ import {
 } from "./chat-placement.ts";
 import { InvalidCursorError } from "./errors.ts";
 import { isCursorInstant } from "./event-store.ts";
+import { type UnreadableLog, UnreadableRows } from "./unreadable-rows.ts";
 
 const { messages, formRequests } = schema;
 
@@ -102,7 +104,14 @@ const toAgent = (t: ChatThread, alias: string) =>
 
 /** I1 §6.3: one human's thread with one agent, read from `messages` and `turns`. */
 export class ChatStore {
-  constructor(private readonly db: Db) {}
+  private readonly unreadable: UnreadableRows;
+
+  constructor(
+    private readonly db: Db,
+    log?: UnreadableLog,
+  ) {
+    this.unreadable = new UnreadableRows(log);
+  }
 
   /** Both directions, cancelled rows left out (the client's cancel overlay covers them). */
   private threadWhere(t: ChatThread): SQL {
@@ -282,9 +291,9 @@ export class ChatStore {
       : [];
     // The ISO stamps are fixed-width UTC, so they compare as strings.
     const [from] = [page.start ?? "", ...spanning.map((s) => s.started)].sort();
-    const rows = await this.db.execute<{
+    const stored = await this.db.execute<{
       id: string;
-      action: ChatAction;
+      action: unknown;
       at: string;
       turn_id: string | null;
       started: string | null;
@@ -312,6 +321,21 @@ export class ChatStore {
             : sql``
         }
       order by m.created_at, m.id`);
+    // A row that no longer parses (a removed subject kind or verb) is left out and logged once.
+    const rows = stored.flatMap((r) => {
+      // A row stored before the snapshots has no handle, change, object, target or count: those read as null.
+      const parsed = chatActionSchema.safeParse({
+        handle: null,
+        change: null,
+        object: null,
+        target: null,
+        count: null,
+        ...(r.action as object),
+      });
+      if (parsed.success) return [{ ...r, action: parsed.data as ChatAction }];
+      this.unreadable.note("messages", r.id, parsed.error);
+      return [];
+    });
     if (!rows.length) return [];
     const turns = new Map<string, TurnSpan>();
     for (const r of rows)

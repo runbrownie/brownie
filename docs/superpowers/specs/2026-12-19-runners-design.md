@@ -435,6 +435,10 @@ Each generated file gets a read-only file carrier, so an agent can't loosen its 
 - **First start:** it is created empty, and Docker copies the image's `/home/agent` into it.
 - **Contents:** clones, builds, caches and mise tools all live there (`MISE_DATA_DIR` etc. under `~/.local`). The tools folder `/opt/brownie/tools` goes.
 - **Lifetime:** kept across hibernate; deleted on terminate and on move (`isolation.remove`).
+- **What termination deletes, as people read it** (CPO clarification 31, D55): the home goes at termination, and the drive folder 3 days later unless pinned (the reaper). People see "drive folder", never "workspace", in the dialogs, the pin lines and the docs. `<runner>` is the runner's display name:
+  - terminate dialog, a runner with an owned home (Docker, SSH Docker, SSH Host): "Its home on <runner> is deleted now, with any code it hasn't pushed. Its drive folder is deleted 3 days later unless you pin it.";
+  - terminate dialog, This machine (Host): "Its drive folder is deleted 3 days later unless you pin it.";
+  - what's kept, with a home: "The session history stays here for good. Its home on <runner> was deleted when it was terminated. Its drive folder (its files and settings) is deleted 3 days after that, unless you pin it."; on This machine (Host), the same without the middle sentence.
 - **Docker-inside data** is its own volume, `brownie-<sid6>-docker-<ref>`, at `/var/lib/docker` (**Or**).
 - **Downloads:** a volume `brownie-<sid6>-downloads-<ref>`, mounted at `/home/agent/downloads` in both the agent and its browser (§11).
 - **Measuring and deleting** use the Docker API (volume inspect and remove); the helper containers in `docker-data.ts` go.

@@ -625,7 +625,7 @@ test("?unread=true&notify=true returns the chats and only mention, agent_errored
   expect(page.items.map((i: { notice?: string }) => i.notice)).toEqual([
     "loop_held",
     "agent_errored",
-    undefined,
+    "credential_expiring",
     undefined,
   ]);
 

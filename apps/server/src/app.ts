@@ -44,8 +44,9 @@ import { ChatgptRefresh } from "./credentials/chatgpt-refresh.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
-import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
+import { probePython, startSetupTokenPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
+import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
@@ -58,12 +59,14 @@ import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
+import { chatgptModels } from "./harnesses/codex/models.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
 import { readAuthFile } from "./harnesses/codex/sign-in/read-auth.ts";
 import {
-  containerRefreshRunner,
-  hostRefreshRunner,
+  containerCodexCaller,
+  hostCodexCaller,
+  refreshRunnerOf,
 } from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
 import { sweepThrowaways } from "./harnesses/throwaway.ts";
@@ -227,6 +230,8 @@ declare module "fastify" {
     /** The agents' config folders on disk (`agents/<ref>/config/`). */
     configStore: AgentConfigStore;
     credentials: CredentialService;
+    /** Runners spec §10.3: a lost ChatGPT sign-in's Inbox item. */
+    signInLost: SignInLost;
     /** I3 §5.4: the in-memory "Sign in with Claude" attempts, one per user. */
     signIn: SignInAttempts;
     /** I3 §5.5: whether a working python3 (with `pty`) is on the host; probed once, then cached. */
@@ -291,6 +296,13 @@ export interface AppDeps {
   signInSpawn?: typeof spawn;
   /** Tests only: stands in for reading the auth file Codex wrote (the fake Codex writes none). */
   codexReadAuth?: typeof readAuthFile;
+  /** The server's own calls to Anthropic and OpenAI (an API key's check, its model list); the real `fetch` unless a test fakes it. */
+  fetch?: typeof fetch;
+  /**
+   * Tests: the server's own harness calls (a token's check, `setup-token`, a ChatGPT model list, a refresh) use the host
+   * binary even when This machine (Docker) is ready, so no test starts a throwaway container on the real daemon.
+   */
+  harnessCallsOnHost?: boolean;
   /** better-auth's scrypt when absent; tests inject a cheap one. */
   passwordHasher?: PasswordHasher;
   /** Delivers Web Push messages; the real `web-push` sender unless a test injects a fake. */
@@ -408,7 +420,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     : undefined;
   await ensureHostBwn?.();
 
-  const store = new EventStore(deps.db);
+  const store = new EventStore(deps.db, app.log);
   const bus = new EventBus();
   const orgActions = new OrgActions({
     db: deps.db,
@@ -419,6 +431,19 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("orgActions", orgActions);
   // C1: every Inbox write tells its people once it has committed.
   const inbox = new InboxStore({ db: deps.db, store, bus, log: app.log });
+  // Runners spec §10.3: a lost ChatGPT sign-in's one Inbox item per account.
+  const signInLost = new SignInLost({
+    db: deps.db,
+    drive,
+    inbox,
+    carriers: async () => (accounts ? accounts() : []),
+    // The clock is set further down; read when the item is written.
+    now: () => clock(),
+    // Built further down; read when an agent reports a refresh failure.
+    refresh: () => chatgptRefresh,
+    log: app.log,
+  });
+  app.decorate("signInLost", signInLost);
   const vault = new Vault(config.secretKey);
   // I5 §5.3: the Library validates profiles and resolves every start's skills. It reads the profile side through a
   // lazy port, because `ProfileIndex` is built with the Library.
@@ -539,11 +564,44 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     actions: orgActions,
   });
   await kits.ensureDefault();
+  // Runners spec §12.3: a harness call of the server's own (a check, a sign-in, a model list) runs on this machine, in a
+  // throwaway container when This machine (Docker) is ready, else with the host binary.
+  const dockerReady = () =>
+    !deps.harnessCallsOnHost && runners.status(THIS_MACHINE_DOCKER).state === "ready";
+  const codexOnThisMachine = () =>
+    dockerReady()
+      ? containerCodexCaller({
+          docker,
+          image: config.defaultImage,
+          serverId: () => settings.serverId(),
+          bin: config.harnessBins.codex.docker,
+          log: app.log,
+        })
+      : hostCodexCaller({ bin: config.harnessBins.codex.host });
   const harnesses = buildHarnessRegistry({
     bins: config.harnessBins,
     image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
     log: app.log,
     ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    claudeVerifyWhere: () =>
+      dockerReady()
+        ? {
+            kind: "docker",
+            docker,
+            image: config.defaultImage,
+            serverId: () => settings.serverId(),
+            bin: config.harnessBins.claude.docker,
+          }
+        : config.allowHostRunners
+          ? { kind: "host" }
+          : { kind: "none" },
+    codexModels: {
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+      credential: (name) => credentials.codexListCredential(name),
+      chatgpt: (accountKey) =>
+        chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
+    },
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
@@ -579,6 +637,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
     log: app.log,
+    onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
   });
   const prepareStart = createPrepareStart({
     db: deps.db,
@@ -724,6 +783,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       browsers,
       log: app.log,
     }),
+    signInLost,
     tokens,
     log: app.log,
     // S10 §8.2: read live; `settingsChanged()` below re-arms the runtimes' timers on a change.
@@ -946,11 +1006,24 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate(
     "signIn",
     new SignInAttempts({
+      // Runners spec §12.3: `docker run -it` of the base image when This machine (Docker) is ready, else the host PTY.
+      // A machine with no Docker CLI falls back to the host PTY.
       startPty: () =>
-        startHostPty({
-          bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
-          spawnFn: signInSpawn,
-          parent: signInDirs,
+        startSetupTokenPty({
+          dockerReady,
+          docker: async () => ({
+            image: config.defaultImage,
+            bin: harnesses.get(SIGN_IN_HARNESS).binary.docker,
+            serverId: await settings.serverId(),
+            docker,
+            spawnFn: signInSpawn,
+            parent: signInDirs,
+          }),
+          host: () => ({
+            bin: harnesses.get(SIGN_IN_HARNESS).binary.host,
+            spawnFn: signInSpawn,
+            parent: signInDirs,
+          }),
         }),
       run: (pty) => runSetupToken(pty),
       verify: (value) => harnesses.get(SIGN_IN_HARNESS).verifyCredential("oauth_token", value),
@@ -1033,7 +1106,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("containers", containers);
   app.decorate("store", store);
   app.decorate("inbox", inbox);
-  app.decorate("chat", new ChatStore(deps.db));
+  app.decorate("chat", new ChatStore(deps.db, app.log));
   app.decorate("bus", bus);
   const presence = new Presence(() => Date.now());
   app.decorate("presence", presence);
@@ -1148,19 +1221,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     drive,
     carriers: async () => (accounts ? accounts() : []),
-    runner: () =>
-      runners.status(THIS_MACHINE_DOCKER).state === "ready"
-        ? containerRefreshRunner({
-            docker,
-            image: config.defaultImage,
-            serverId: () => settings.serverId(),
-            bin: config.harnessBins.codex.docker,
-            log: app.log,
-          })
-        : hostRefreshRunner({ bin: config.harnessBins.codex.host }),
+    runner: () => refreshRunnerOf(codexOnThisMachine()),
     lock,
     now: clock,
     log: app.log,
+    onLost: (accountKey) => signInLost.raise(accountKey),
   });
   const expiryCheck = new ExpiryCheck({
     db: deps.db,

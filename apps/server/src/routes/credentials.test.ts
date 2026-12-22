@@ -11,7 +11,7 @@ const driver = new FakeDriver();
 const TOKEN = "sk-ant-oat01-ROUTE-SECRET";
 const REPLACED = "sk-ant-oat01-REPLACED-SECRET";
 
-/** Answers each verification process as it starts. */
+/** Answers each verification process as it starts, and each API-key check. */
 let answer: "ok" | "401" = "ok";
 const watcher = setInterval(() => {
   for (const p of driver.starts) {
@@ -26,7 +26,12 @@ const watcher = setInterval(() => {
 }, 5);
 
 beforeAll(async () => {
-  t = await makeTestApp({ harnesses: { claude: { driver } } });
+  t = await makeTestApp({
+    harnesses: { claude: { driver } },
+    // An API key is checked over HTTP (runners spec §12.3): Anthropic's answer, faked.
+    fetch: (async () =>
+      new Response("{}", { status: answer === "ok" ? 200 : 401 })) as unknown as typeof fetch,
+  });
   const or = await t.signUpUser({ handle: "or" });
   cookie = or.cookie;
   userId = or.user.id;

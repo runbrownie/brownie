@@ -1,5 +1,6 @@
 import {
   ApiError,
+  CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
   HARNESS_NOT_INSTALLED_NOTE,
   HARNESSES,
@@ -204,7 +205,7 @@ function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean 
     return (
       <span className={`flex items-start gap-1.5 ${smallClass} text-destructive`}>
         <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-        <span>Rejected · sign in again</span>
+        <span>{c.lastError === CHATGPT_SIGN_IN_LOST ? "Expired" : "Rejected"} · sign in again</span>
       </span>
     );
   }
@@ -633,7 +634,7 @@ export function CredentialsSection(p: { arriveAt?: string }) {
     <SettingsSection
       id="credentials"
       title="Credentials"
-      description="Logins and API keys agents run with. Each agent picks one."
+      description="Sign-ins and API keys agents run with. Each agent picks one."
     >
       {!data && query.isError && (
         <ErrorLine text="Couldn't load credentials." onRetry={() => void query.refetch()} />

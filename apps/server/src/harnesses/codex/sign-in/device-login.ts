@@ -10,12 +10,16 @@ import {
   MSG,
 } from "@brownie/shared";
 import { ApiError } from "../../../errors.ts";
+import { findExecutable } from "../../../runtime/find-executable.ts";
 import { ensurePrivateDir } from "../../../runtime-dir.ts";
 
 // Spec §14. Nothing here logs or returns the user code or any auth content (the code goes only to the owner's view):
 // log lines are `{ userId, attemptId, reason }` with a fixed reason, and every refusal is a fixed constant.
 
 export const CODEX_LOGIN_TTL_MS = 5 * 60_000;
+/** The refusal when this machine has no Codex binary: the device-code sign-in runs it here (runners spec §12.3). */
+export const CODEX_SIGN_IN_NEEDS_HOST =
+  "Codex isn't installed on the Brownie server, so ChatGPT sign-in isn't available yet. Ask whoever runs the server to install it.";
 /** Older than any attempt can live (its TTL, then the keep): a home this old is a crash's leftover. */
 const STALE_MS = 15 * 60_000;
 const CAP = 3;
@@ -79,6 +83,7 @@ const err = {
   replaced: () => new ApiError(409, "sign_in_replaced", MSG.signInReplaced),
   busy: () => new ApiError(429, "sign_in_busy", MSG.signInBusy),
   startFailed: () => new ApiError(502, "sign_in_start_failed", MSG.signInStartFailed),
+  needsCodex: () => new ApiError(503, "sign_in_needs_codex", CODEX_SIGN_IN_NEEDS_HOST),
 };
 
 export class CodexDeviceLogin {
@@ -106,6 +111,8 @@ export class CodexDeviceLogin {
         replace?: string;
       }): Promise<StoreResult>;
       transport?(args: string[], opts: { cwd: string; env: Record<string, string> }): Transport;
+      /** The Codex binary's absolute path, looked up at each start; undefined: this machine has none. */
+      findBin?(): Promise<string | undefined>;
       setTimer?: typeof setTimeout;
       clearTimer?: typeof clearTimeout;
       ttlMs?: number;
@@ -182,7 +189,11 @@ export class CodexDeviceLogin {
     this.attempts.set(userId, a);
     this.log(a, "sign-in started", "started");
 
+    // Looked up at each start, before the home is made: no binary is a clear refusal, never a spawn error.
+    let bin: string | undefined;
     a.setup = (async () => {
+      bin = await (this.d.findBin ?? (() => findExecutable(this.d.bin)))();
+      if (bin === undefined) return;
       // Made again if a temp cleaner removed it, and checked (never a link, never another user's).
       await ensurePrivateDir(this.d.loginDir);
       // Never an existing folder: a home is this attempt's own.
@@ -194,8 +205,13 @@ export class CodexDeviceLogin {
     try {
       await a.setup;
       if (a.cleanup) throw err.notFound();
+      if (bin === undefined) {
+        await this.end(a, "no_codex_binary");
+        throw err.needsCodex();
+      }
+      const codex = bin;
       const env = { PATH: process.env.PATH ?? "", HOME: a.home, CODEX_HOME: a.home };
-      const transport = (this.d.transport ?? this.spawn)(ARGS, { cwd: a.home, env });
+      const transport = (this.d.transport ?? this.spawn(codex))(ARGS, { cwd: a.home, env });
       a.transport = transport;
       const rpc = new RpcClient(transport);
       a.rpc = rpc;
@@ -221,7 +237,8 @@ export class CodexDeviceLogin {
         a.halted,
       ]);
       return this.presented(a, res);
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "sign_in_needs_codex") throw e;
       if (a.cleanup) throw err.notFound();
       await this.end(a, "start_failed");
       throw err.startFailed();
@@ -268,8 +285,9 @@ export class CodexDeviceLogin {
 
   // --- internals ---
 
-  private readonly spawn = (args: string[], o: { cwd: string; env: Record<string, string> }) =>
-    localTransport({ bin: this.d.bin, cwd: o.cwd, env: o.env } as AgentRuntimeSpec, args);
+  private readonly spawn =
+    (bin: string) => (args: string[], o: { cwd: string; env: Record<string, string> }) =>
+      localTransport({ bin, cwd: o.cwd, env: o.env } as AgentRuntimeSpec, args);
 
   private endedErr(a: Attempt) {
     const cur = this.attempts.get(a.userId);

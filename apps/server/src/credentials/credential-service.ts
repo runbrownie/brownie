@@ -15,12 +15,15 @@ import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
+import type { CodexListCredential } from "../harnesses/codex/models.ts";
 import type { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
+import { lockAccount } from "./chatgpt-refresh.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
+import { clearSignInLost } from "./sign-in-lost.ts";
 
 const aad = (id: string) => `credentials:${id}`;
 
@@ -105,6 +108,29 @@ export class CredentialService {
       createdAt: row.createdAt.toISOString(),
       ...toRateLimitState(row, this.d.now()),
     };
+  }
+
+  /**
+   * The Codex credential a model list runs with (runners spec §12.3): the one named, else the team's first one by name
+   * that isn't rejected. Undefined: none (or the named one isn't Codex's).
+   */
+  async codexListCredential(name?: string): Promise<CodexListCredential | undefined> {
+    const rows = await this.d.db
+      .select()
+      .from(schema.credentials)
+      .where(
+        name === undefined
+          ? eq(schema.credentials.harness, "codex")
+          : and(eq(schema.credentials.harness, "codex"), eq(schema.credentials.name, name)),
+      );
+    const row = rows
+      .filter((r) => name !== undefined || !r.rejectedAt)
+      .sort((a, b) => a.name.localeCompare(b.name))[0];
+    if (row?.kind === "chatgpt" && row.accountKey)
+      return { kind: "chatgpt", accountKey: row.accountKey };
+    if (row?.kind === "api_key" && row.valueEnc)
+      return { kind: "api_key", value: this.d.vault.open(row.valueEnc, aad(row.id)) };
+    return undefined;
   }
 
   private async rowByName(name: string) {
@@ -295,6 +321,8 @@ export class CredentialService {
   /**
    * Marks the credential fresh and good, then restarts its users so they pick the change up. `newValue` is a
    * replaced value: its paused agents resume at once. A refreshed sign-in of the same account keeps its pause.
+   * `account`: a ChatGPT sign-in again; its file is saved and the lost mark cleared under the account's lock
+   * (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
    */
   private async writeFresh(
     id: string,
@@ -304,10 +332,14 @@ export class CredentialService {
         | ReturnType<typeof sql>;
     },
     viewer: Viewer,
-    opts: { newValue?: boolean } = {},
+    opts: { newValue?: boolean; account?: { key: string; save: () => Promise<void> } } = {},
   ): Promise<CredentialSummary> {
     // Lock the row so the prior expiry_notified_at the Inbox is told about is the one this write cleared.
     const updated = await this.d.db.transaction(async (tx) => {
+      if (opts.account) {
+        await lockAccount(tx, opts.account.key);
+        await opts.account.save();
+      }
       const [before] = await tx
         .select({ expiryNotifiedAt: schema.credentials.expiryNotifiedAt })
         .from(schema.credentials)
@@ -326,6 +358,8 @@ export class CredentialService {
         .returning();
       // Its expiry notice is no longer current.
       if (before?.expiryNotifiedAt != null) this.d.inbox.changed(tx, "all");
+      // A lost ChatGPT sign-in signed in again: its Inbox item goes (runners spec §10.3).
+      await clearSignInLost(tx, id, this.d.inbox);
       return row;
     });
     if (!updated) throw this.notFoundById();
@@ -370,8 +404,9 @@ export class CredentialService {
       return r;
     };
     const update = async (id: string) => {
-      await this.d.accounts.save(b.accountId, b.bytes);
-      const credential = await this.writeFresh(id, { expiresAt: null }, viewer);
+      const credential = await this.writeFresh(id, { expiresAt: null }, viewer, {
+        account: { key: b.accountId, save: () => this.d.accounts.save(b.accountId, b.bytes) },
+      });
       return { outcome: "updated" as const, credential };
     };
     const own = await byAccount();
@@ -476,8 +511,8 @@ export class CredentialService {
     if (busy) throw busy;
     await this.d.db.transaction(async (tx) => {
       await tx.delete(schema.credentials).where(eq(schema.credentials.id, row.id));
-      // Its expiry notice and their inbox items cascade away with it.
-      if (row.expiryNotifiedAt) this.d.inbox.changed(tx, "all");
+      // Its expiry notice, a lost sign-in's item and their inbox items cascade away with it.
+      if (row.expiryNotifiedAt || row.rejectedAt) this.d.inbox.changed(tx, "all");
     });
     await this.d.actions?.emit(actor, {
       verb: "credential_removed",

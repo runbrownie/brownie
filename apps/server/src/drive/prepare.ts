@@ -1,7 +1,12 @@
 import { type Effective, KIT_INVALID_START } from "../agents/config-resolver.ts";
-import type { HarnessRegistry, LinkedSkill } from "../harnesses/types.ts";
+import type {
+  HarnessAdapter,
+  HarnessRegistry,
+  LinkedSkill,
+  WorkspaceContext,
+} from "../harnesses/types.ts";
 import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
-import { WorkspaceError } from "../workspace/errors.ts";
+import { AccountLostError, WorkspaceError } from "../workspace/errors.ts";
 import {
   buildInstructions,
   type ManagerRef,
@@ -68,6 +73,8 @@ export type Prepared = {
   configDir: string;
   /** The MCP servers the harness's config left out for a secret reference (spec §5.5). */
   mcpLeftOut: { server: string; message: string }[];
+  /** A ChatGPT agent's account file's etag as this start read it (runners spec §10.3). */
+  accountEtag?: string;
 };
 
 /**
@@ -113,6 +120,12 @@ export class DrivePrepare {
       generatedAcl: (ownerId: string) => Promise<AclEntry[]>;
       /** What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`). */
       log?: { info(o: object, msg: string): void };
+      /**
+       * A start found its ChatGPT account file missing, unreadable or without a refresh token (runners spec §10.3):
+       * `SignInLost.raise` marks the sign-in lost while the file is still the one read (`etag`, undefined when missing)
+       * and tells people. The start fails either way.
+       */
+      onSignInLost?: (accountKey: string, etag: string | undefined) => Promise<void>;
     },
   ) {}
 
@@ -145,7 +158,7 @@ export class DrivePrepare {
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));
     };
-    const prepared = await adapter.prepareWorkspace({
+    const prepared = await this.workspace(adapter, {
       drive,
       agentFolder: folder,
       configFolder,
@@ -202,6 +215,19 @@ export class DrivePrepare {
       ),
     );
     return prepared;
+  }
+
+  /** The harness's part of the start; a lost ChatGPT sign-in found there is told before the start fails. */
+  private async workspace(adapter: HarnessAdapter, ctx: WorkspaceContext) {
+    try {
+      return await adapter.prepareWorkspace(ctx);
+    } catch (err) {
+      if (err instanceof AccountLostError)
+        await this.d.onSignInLost?.(err.accountKey, err.etag).catch((e: unknown) => {
+          this.d.log?.info({ err: e, account: err.accountKey }, "chatgpt.lost_notice_failed");
+        });
+      throw err;
+    }
   }
 
   /**

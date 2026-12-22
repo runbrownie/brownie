@@ -4,6 +4,7 @@ import { testRef } from "../test/principals.ts";
 import { secretsLine } from "../test/secrets-line.ts";
 import {
   buildInstructions,
+  CODEX_LOGOUT_NOTE,
   type InstructionsInput,
   type Mentioned,
   quoteDescription,
@@ -751,4 +752,13 @@ test("main's instructions describe start_session with from main and empty", () =
   expect(build(input, { ...harness, caps: { ...caps, sessions: false } })).not.toContain(
     "## Sessions",
   );
+});
+
+test("the Codex logout note is the exact line, and lands in the workspace notes", () => {
+  expect(CODEX_LOGOUT_NOTE).toBe(
+    "- Never run `codex logout`: it signs out every agent on the account.",
+  );
+  const md = build(input, { ...harness, notes: [CODEX_LOGOUT_NOTE] });
+  expect(md.split("\n")).toContain(CODEX_LOGOUT_NOTE);
+  expect(build(input).split("\n")).not.toContain(CODEX_LOGOUT_NOTE);
 });

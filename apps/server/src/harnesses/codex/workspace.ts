@@ -5,13 +5,21 @@ import { mirrorCodexPrefixes } from "../../workspace/bwn-rules.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { renderConfigToml } from "./config-toml.ts";
-import { syncAccountLink } from "./credential.ts";
+import { checkAccountFile, syncAccountLink } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
 import { renderRules } from "./rules.ts";
 
 /** Codex's own bundled skills in `CODEX_HOME/skills`, kept by the scrub. */
 const CODEX_SYSTEM_SKILLS = ".system";
 const RULES = "brownie.rules";
+/**
+ * Always forbidden, whatever the settings say: a logout by one agent signs out every agent on the account. By name, and
+ * by each absolute path the Codex binary is configured at (`bins`, the image's `/usr/local/bin/codex` by default).
+ */
+const alwaysForbidden = (bins: readonly string[]) => [
+  ["codex", "logout"],
+  ...[...new Set(bins.filter((b) => path.isAbsolute(b)))].map((b) => [b, "logout"]),
+];
 
 /** `<CODEX_HOME>/AGENTS.md`: Codex's global instruction file, the analogue of Claude's `CLAUDE.md` in its config dir. */
 export const codexContextFile = (processDir: string) => path.join(processDir, "AGENTS.md");
@@ -23,9 +31,12 @@ export const codexContextFile = (processDir: string) => path.join(processDir, "A
  * Brownie's: `rules/` holds only Brownie's file and `hooks.json` goes. The instruction file (`AGENTS.md`) is written
  * by `DrivePrepare`. `auth.json` is the credential's (spec §10.3): a ChatGPT agent's is a server link to its account's
  * file, re-created when a refresh Codex made on its own deleted it (logged as `chatgpt.link_restored`), and any other
- * agent has none.
+ * agent has none. An account file that is missing or isn't a usable sign-in fails the start as a lost sign-in.
  */
-export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<PreparedWorkspace> {
+export async function prepareCodexWorkspace(
+  ctx: WorkspaceContext,
+  o: { bins?: readonly string[] } = {},
+): Promise<PreparedWorkspace> {
   const { drive, configFolder } = ctx;
   const home = onRunner(ctx.driveRoot, configFolder);
   const { doc, capabilities } = ctx.effective;
@@ -51,6 +62,7 @@ export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<Prep
   // An earlier start wrote config.toml here: a link missing now was deleted by an agent's own refresh (check 4).
   const started = (await drive.stat(`${configFolder}/config.toml`)) !== undefined;
   const account = ctx.credential.kind === "chatgpt" ? ctx.credential.accountKey : undefined;
+  const accountEtag = account === undefined ? undefined : await checkAccountFile(drive, account);
   const link = await syncAccountLink(drive, configFolder, account, { started });
   if (link === "restored") ctx.log.info({ agent: ctx.handle, account }, "chatgpt.link_restored");
   await ctx.writeGenerated(
@@ -65,12 +77,15 @@ export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<Prep
   // Spec §5.5a: a forbidden prefix also holds under `bwn run`; the twins exist only in the generated rules.
   await ctx.writeGenerated(
     `${configFolder}/rules/${RULES}`,
-    renderRules(mirrorCodexPrefixes(perms.forbidden, ctx.bwnPath)),
+    renderRules(
+      mirrorCodexPrefixes([...perms.forbidden, ...alwaysForbidden(o.bins ?? [])], ctx.bwnPath),
+    ),
   );
   return {
     env: { CODEX_HOME: home },
     skillsDir: `${home}/skills`,
     configDir: home,
     mcpLeftOut: mcp.leftOut,
+    ...(accountEtag !== undefined ? { accountEtag } : {}),
   };
 }

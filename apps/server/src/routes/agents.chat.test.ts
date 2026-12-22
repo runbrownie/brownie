@@ -523,6 +523,16 @@ describe("I1 §6.3: the chat thread", () => {
         e.kind === "action" ? `act:${names[e.id ?? ""] ?? e.id}` : (e.body ?? e.outcome),
       );
 
+    test("a chat_action row that no longer parses is skipped and the page still answers", async () => {
+      const t1 = await turn(1, 10);
+      await msg("user", "make a project", 0, { turnId: t1 });
+      await action(2, t1, { verb: "project_created", subjectKind: "project", subject: "old" });
+      const kept = await action(3, t1);
+      await msg("agent", "Done", 4);
+      const p = await page();
+      expect(shape(p, { [kept]: "kept" })).toEqual(["make a project", "Done", "act:kept"]);
+    });
+
     test("a turn that creates two agents and then says 'Done' pages as 'Done' followed by the two action entries", async () => {
       const t1 = await turn(1, 10);
       await msg("user", "make two agents", 0, { turnId: t1 });

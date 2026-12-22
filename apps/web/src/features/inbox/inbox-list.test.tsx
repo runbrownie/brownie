@@ -534,6 +534,31 @@ test("credential row below 1024px links to /settings/credentials?credential=work
   expect(link).toHaveAttribute("href", "/settings/credentials?credential=work");
 });
 
+test("a lost ChatGPT sign-in's row says which sign-in expired and links to Settings → Credentials", async () => {
+  mockApi({
+    "GET /api/inbox?": () =>
+      json({
+        chats: [],
+        items: [
+          credItem(
+            { name: "work", expiresAt: null, current: true },
+            {
+              notice: "chatgpt_sign_in_lost",
+              preview: "3 agents can't run Codex until you sign in again.",
+            },
+          ),
+        ],
+        nextCursor: null,
+      }),
+  });
+  renderApp("/inbox", alice);
+  const link = await screen.findByRole("link", {
+    name: "Unread, Brownie, ChatGPT sign-in for work expired, 14:32",
+  });
+  expect(link).toHaveTextContent("ChatGPT sign-in for work expired");
+  expect(link).toHaveAttribute("href", "/settings/credentials?credential=work");
+});
+
 test("a credential that was signed in again reads 'Signed in again'; never a session link", async () => {
   const expiresAt = new Date(2026, 10, 12).toISOString();
   mockApi({

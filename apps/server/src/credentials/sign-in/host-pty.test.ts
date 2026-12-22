@@ -22,7 +22,9 @@ import {
   bridgeSpawnArgs,
   PtyUnavailable,
   probePython,
+  startDockerPty,
   startHostPty,
+  startSetupTokenPty,
   sweepStaleDirs,
 } from "./host-pty.ts";
 import { PTY_BRIDGE } from "./pty-bridge.ts";
@@ -255,6 +257,116 @@ describe("startHostPty with a spawn spy", () => {
     const exit = await run.exit;
     expect(got.join("")).toBe("screen");
     expect(JSON.stringify(exit)).not.toContain(MARK);
+  });
+});
+
+describe("startDockerPty", () => {
+  it("runs setup-token by docker run -it of the base image, hardened, with no drive, and removes it after", async () => {
+    const calls: unknown[][] = [];
+    const removed: string[] = [];
+    const spawnFn = ((...a: unknown[]) => {
+      calls.push(a);
+      return fakeChild();
+    }) as never;
+    const run = await startDockerPty({
+      dockerBin: "/usr/bin/docker",
+      image: "brownie-base:test",
+      bin: "/usr/local/bin/claude",
+      serverId: "abc12300-0000-4000-8000-000000000001",
+      docker: {
+        remove: async (name) => {
+          removed.push(name);
+        },
+      },
+      parent,
+      serverEnv: {
+        PATH: "/usr/bin",
+        DOCKER_HOST: "tcp://docker.test:2376",
+        DOCKER_CERT_PATH: "/etc/docker-certs",
+        DOCKER_TLS_VERIFY: "1",
+        DOCKER_CONTEXT: "other",
+        GH_TOKEN: "g",
+      },
+      spawnFn,
+    });
+    const [cmd, args, opts] = calls[0] as [string, string[], { env: Record<string, string> }];
+    expect(cmd).toBe("python3");
+    expect(args.slice(0, 4)).toEqual(["-I", "-S", "-c", PTY_BRIDGE]);
+    const argv = args.slice(4);
+    expect(argv.slice(0, 4)).toEqual(["/usr/bin/docker", "run", "-it", "--rm"]);
+    expect(argv.slice(-3)).toEqual(["brownie-base:test", "/usr/local/bin/claude", "setup-token"]);
+    const name = argv[argv.indexOf("--name") + 1] ?? "";
+    expect(name).toMatch(/^brownie-abc123-throwaway-[0-9a-f]{8}$/);
+    // The §8.2 hardening, a tmpfs HOME, the throwaway labels, and no drive: no volume, no bind.
+    for (const flag of [
+      "--user=1000:1000",
+      "--cap-drop=ALL",
+      "--security-opt=no-new-privileges:true",
+      "--read-only",
+      "--network=bridge",
+      "--log-driver=none",
+      "--label=io.brownie.throwaway=1",
+      "--label=io.brownie.server=abc12300-0000-4000-8000-000000000001",
+      "--env=HOME=/run/throwaway",
+    ])
+      expect(argv).toContain(flag);
+    expect(argv.some((a) => a.startsWith("--tmpfs=/run/throwaway:"))).toBe(true);
+    expect(argv.some((a) => /^(-v|--volume|--mount)/.test(a))).toBe(false);
+    // The Docker CLI gets where Docker is, and nothing else of the server's env.
+    expect(opts.env.DOCKER_HOST).toBe("tcp://docker.test:2376");
+    expect(opts.env.DOCKER_CERT_PATH).toBe("/etc/docker-certs");
+    expect(opts.env.DOCKER_TLS_VERIFY).toBe("1");
+    expect(opts.env.DOCKER_CONTEXT).toBeUndefined();
+    expect(opts.env.GH_TOKEN).toBeUndefined();
+    run.kill();
+    await run.exit;
+    expect(removed).toEqual([name]);
+  });
+});
+
+describe("startSetupTokenPty", () => {
+  const choose = async (o: { ready: boolean; cli: string | undefined }) => {
+    const calls: unknown[][] = [];
+    const spawnFn = ((...a: unknown[]) => {
+      calls.push(a);
+      return fakeChild();
+    }) as never;
+    const run = await startSetupTokenPty({
+      dockerReady: () => o.ready,
+      findDockerCli: async () => o.cli,
+      docker: async () => ({
+        image: "brownie-base:test",
+        bin: "/usr/local/bin/claude",
+        serverId: "abc12300-0000-4000-8000-000000000001",
+        docker: { remove: async () => {} },
+        parent,
+        serverEnv: { PATH: "/usr/bin" },
+        spawnFn,
+      }),
+      host: () => ({ bin: "/opt/claude", parent, serverEnv: { PATH: "/usr/bin" }, spawnFn }),
+    });
+    run.kill();
+    await run.exit;
+    const [, args] = calls[0] as [string, string[]];
+    return args.slice(4);
+  };
+
+  it("runs the Docker CLI by its absolute path when Docker is ready and the CLI is found", async () => {
+    expect((await choose({ ready: true, cli: "/usr/local/bin/docker" })).slice(0, 2)).toEqual([
+      "/usr/local/bin/docker",
+      "run",
+    ]);
+  });
+
+  it("falls back to the host PTY when this machine has no Docker CLI", async () => {
+    expect(await choose({ ready: true, cli: undefined })).toEqual(["/opt/claude", "setup-token"]);
+  });
+
+  it("uses the host PTY when Docker isn't ready", async () => {
+    expect(await choose({ ready: false, cli: "/usr/bin/docker" })).toEqual([
+      "/opt/claude",
+      "setup-token",
+    ]);
   });
 });
 

@@ -855,7 +855,8 @@ export class KitIndex {
         };
       } catch (e) {
         await removeWritten(this.drive, this.folder(name), written);
-        if (e instanceof ApiError && e.code === "config_stale") throw importExists(name);
+        // `config_stale` here means the name appeared, or its documents changed, under the import (another process,
+        // between the read and the write); it passes through as the stale-config error.
         if ((e as { code?: unknown }).code === "stale") throw importExists(name);
         throw e;
       }

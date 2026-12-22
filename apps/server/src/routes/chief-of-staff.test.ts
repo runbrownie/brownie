@@ -202,7 +202,8 @@ describe("a credential and harness that disagree", () => {
   });
 
   const mismatch = async (codexBin: string) => {
-    t = await makeTestApp({ env: { BROWNIE_CODEX_BIN: codexBin } });
+    // The default runner, This machine (Docker), is ready on a Docker that answers.
+    t = await makeTestApp({ docker: new FakeDockerClient(), env: { BROWNIE_CODEX_BIN: codexBin } });
     await addCredential(t, "work", "claude");
     const { cookie, user } = await t.signUpUser({ handle: "or" });
     const res = await start(t, cookie, { harness: "codex" });

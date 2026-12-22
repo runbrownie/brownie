@@ -77,9 +77,13 @@ const HARNESS_MODELS: Record<HarnessId, { unset: string; unsetEffort: string }> 
  * The model and effort rows' labels and options for a harness. A slow or failed list reads as no list: the harness's
  * default label, no spinner, nothing shifts when it lands.
  */
-export function useModelRows(harness: HarnessId | null, model: string | undefined) {
+export function useModelRows(
+  harness: HarnessId | null,
+  model: string | undefined,
+  credential?: string,
+) {
   const query = useQuery({
-    ...harnessModelsQueryOptions(harness ?? "claude"),
+    ...harnessModelsQueryOptions(harness ?? "claude", credential),
     enabled: Boolean(harness),
   });
   if (!harness)
@@ -172,6 +176,9 @@ function RunSettings({
   const modelRows = useModelRows(
     harness,
     readable && typeof yaml.model === "string" ? yaml.model : undefined,
+    readable && typeof yaml.credential === "string" && yaml.credential
+      ? yaml.credential
+      : undefined,
   );
 
   // The team's warm window follows the draft; `effective` stands in while the settings haven't loaded.

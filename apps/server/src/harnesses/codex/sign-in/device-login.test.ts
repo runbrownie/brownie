@@ -303,9 +303,33 @@ describe("CodexDeviceLogin", () => {
     expect(await w2).toMatchObject({ code: "sign_in_not_found" });
   });
 
+  it("no Codex binary on this machine is a clear refusal, with no home and no spawn", async () => {
+    const none = new CodexDeviceLogin({
+      bin: "/nonexistent/codex-bin",
+      loginDir,
+      readAuthFile: async () => ({ ok: false }),
+      store: async () => ({ outcome: "added", name: "x" }),
+      transport: () => {
+        throw new Error("not reached");
+      },
+      newId: () => "att-none",
+      log: { info: () => {} },
+    });
+    logins.push(none);
+    await expect(none.start("u1", {})).rejects.toMatchObject({
+      code: "sign_in_needs_codex",
+      message:
+        "Codex isn't installed on the Brownie server, so ChatGPT sign-in isn't available yet. Ask whoever runs the server to install it.",
+    });
+    expect(existsSync(path.join(loginDir, "att-none"))).toBe(false);
+    expect(none.view("u1")).toBeNull();
+  });
+
   it("a failed spawn removes the home", async () => {
     const bad = new CodexDeviceLogin({
       bin: "/nonexistent/codex-bin",
+      // Found, but it can't be started.
+      findBin: async () => "/nonexistent/codex-bin",
       loginDir,
       readAuthFile: async () => ({ ok: false }),
       store: async () => ({ outcome: "added", name: "x" }),

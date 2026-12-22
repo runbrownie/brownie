@@ -705,7 +705,7 @@ test("header: a terminated agent's Pin is its own button, outside the live line"
   renderApp(`/agents/${refFor("dev")}/session`, alice);
   await screen.findByText("Two entries.");
   const header = screen.getByRole("banner");
-  const pin = within(header).getByRole("button", { name: /Pin workspace/ });
+  const pin = within(header).getByRole("button", { name: /Pin drive folder/ });
   const line = within(header)
     .getAllByRole("status")
     .find((s) => s.textContent?.startsWith("Terminated by @lead"));

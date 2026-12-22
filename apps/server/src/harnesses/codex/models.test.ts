@@ -2,10 +2,11 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex } from "@brownie/harness/testing";
+import { CODEX } from "@brownie/shared";
 import { expect, onTestFinished, test } from "vitest";
 import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { codexModelHooks } from "./adapter.ts";
-import { codexModels } from "./models.ts";
+import { codexModels, openAiModels } from "./models.ts";
 
 const effort = (reasoningEffort: string) => ({ reasoningEffort, description: reasoningEffort });
 const MODELS = [
@@ -140,4 +141,102 @@ test("the validator's lookup loads the list first, so the check reaches Codex's 
     runners: thisMachineTestRunners(),
   });
   expect(issues.map((i) => i.message)).toEqual(["gpt-6-luna doesn't support effort ultra."]);
+});
+
+test("an API key lists models over HTTP without starting Codex", async () => {
+  const f = fake();
+  const calls: { url: string; auth: string | null }[] = [];
+  const fetchFn = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, auth: new Headers(init?.headers).get("authorization") });
+    return new Response(JSON.stringify({ data: [{ id: "gpt-6-luna" }, { id: "gpt-6.2-sol" }] }), {
+      status: 200,
+    });
+  }) as typeof fetch;
+  const hooks = codexModelHooks({
+    bin: f.bin,
+    source: {
+      fetch: fetchFn,
+      credential: async (name) =>
+        name === "openai-key" ? { kind: "api_key", value: "sk-FAKE" } : undefined,
+      chatgpt: async () => {
+        throw new Error("not a ChatGPT credential");
+      },
+    },
+  });
+  expect(await hooks.models("openai-key")).toEqual([
+    { id: "gpt-6-luna", label: "gpt-6-luna", efforts: [], default: false },
+    { id: "gpt-6.2-sol", label: "gpt-6.2-sol", efforts: [], default: false },
+  ]);
+  expect(calls).toEqual([{ url: "https://api.openai.com/v1/models", auth: "Bearer sk-FAKE" }]);
+  expect(appServerStarts(f)).toBe(0);
+});
+
+test("a key OpenAI refuses, or no answer, lists nothing and never throws", async () => {
+  for (const answer of [
+    async () => new Response("{}", { status: 401 }),
+    async () => {
+      throw new Error("offline sk-FAKE");
+    },
+  ]) {
+    const hooks = codexModelHooks({
+      bin: "/nonexistent/codex",
+      source: {
+        fetch: answer as unknown as typeof fetch,
+        credential: async () => ({ kind: "api_key", value: "sk-FAKE" }),
+        chatgpt: async () => [],
+      },
+    });
+    expect(await hooks.models("openai-key")).toEqual([]);
+  }
+});
+
+test("a ChatGPT credential lists through the account's model list, once per hour", async () => {
+  const runs: string[] = [];
+  let now = 0;
+  const hooks = codexModelHooks({
+    bin: "/nonexistent/codex",
+    now: () => now,
+    source: {
+      credential: async () => ({ kind: "chatgpt", accountKey: "acct-1" }),
+      chatgpt: async (account) => {
+        runs.push(account);
+        return [{ id: "gpt-6-luna", label: "GPT-6 Luna", efforts: ["low"], default: true }];
+      },
+    },
+  });
+  await hooks.models("ChatGPT");
+  await hooks.models("ChatGPT");
+  expect(runs).toEqual(["acct-1"]);
+  expect(hooks.efforts()).toEqual(["low"]);
+  now += 61 * 60_000;
+  await hooks.models("ChatGPT");
+  expect(runs).toEqual(["acct-1", "acct-1"]);
+});
+
+test("an API key's list keeps only the models Codex can run, with the harness's default efforts", async () => {
+  const ids = [
+    "gpt-6-luna",
+    "o4-mini",
+    "codex-mini-latest",
+    "text-embedding-3-large",
+    "gpt-6-embedding",
+    "tts-1",
+    "gpt-4o-mini-tts",
+    "whisper-1",
+    "dall-e-3",
+    "omni-moderation-latest",
+    "gpt-4o-audio-preview",
+    "gpt-4o-realtime-preview",
+    "gpt-4o-transcribe",
+    "gpt-image-1",
+    "davinci-002",
+    "ollama-o1",
+  ];
+  const fetchFn = (async () =>
+    new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), {
+      status: 200,
+    })) as unknown as typeof fetch;
+  const list = await openAiModels("sk-FAKE", fetchFn);
+  expect(list.map((m) => m.id)).toEqual(["gpt-6-luna", "o4-mini", "codex-mini-latest"]);
+  expect(list.every((m) => m.efforts?.join() === CODEX.efforts.join() && !m.default)).toBe(true);
 });

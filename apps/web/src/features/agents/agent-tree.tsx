@@ -67,19 +67,19 @@ function agentNote(a: AgentSummary): string | null {
   return null;
 }
 
-/** An ended agent's note (S7 UI design §3): when it ended and what became of its workspace. */
+/** An ended agent's note (S7 UI design §3): when it ended and what became of its drive folder. */
 function endedNote(a: AgentSummary, now: Date): string | null {
   const day = (iso: string) => formatDay(new Date(iso), now);
   if (a.terminatedAt) {
     const ended = `Terminated ${day(a.terminatedAt)}`;
-    if (a.workspaceDeletedAt) return `${ended} · workspace deleted`;
-    if (a.workspacePinned) return `${ended} · workspace pinned`;
+    if (a.workspaceDeletedAt) return `${ended} · drive folder deleted`;
+    if (a.workspacePinned) return `${ended} · drive folder pinned`;
     // Past the grace the sweep deletes it within minutes (a failing deletion is retried): a day in
     // the past would read as a broken promise.
     if (a.workspaceGraceEndsAt)
       return Date.parse(a.workspaceGraceEndsAt) <= now.getTime()
-        ? `${ended} · workspace due for deletion`
-        : `${ended} · workspace kept until ${day(a.workspaceGraceEndsAt)}`;
+        ? `${ended} · drive folder due for deletion`
+        : `${ended} · drive folder kept until ${day(a.workspaceGraceEndsAt)}`;
     return ended;
   }
   return a.archivedAt ? `Archived ${day(a.archivedAt)}` : null;

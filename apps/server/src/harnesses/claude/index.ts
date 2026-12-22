@@ -5,7 +5,7 @@ import { claudeConfigDirOf } from "../../drive/layout.ts";
 import { FIELD_MSG } from "../../field-messages.ts";
 import type { HarnessAdapter } from "../types.ts";
 import { deliverClaudeCredential } from "./credentials.ts";
-import { verifyCredential } from "./verify.ts";
+import { type ClaudeVerifyPlace, verifyCredential } from "./verify.ts";
 import { prepareClaudeWorkspace } from "./workspace.ts";
 
 /**
@@ -66,6 +66,9 @@ export function createClaudeAdapter(o: {
   verifyDriver: HarnessDriver;
   serverEnv?: NodeJS.ProcessEnv;
   verifyTimeoutMs?: number;
+  /** Where an OAuth token's check runs on this machine (runners spec §12.3); unset: the host binary. */
+  verifyWhere?: () => ClaudeVerifyPlace;
+  fetch?: typeof fetch;
 }): HarnessAdapter {
   const meta = HARNESSES.claude;
   return {
@@ -96,6 +99,8 @@ export function createClaudeAdapter(o: {
           bin: o.bins.host,
           ...(o.serverEnv ? { serverEnv: o.serverEnv } : {}),
           ...(o.verifyTimeoutMs !== undefined ? { timeoutMs: o.verifyTimeoutMs } : {}),
+          ...(o.verifyWhere ? { where: o.verifyWhere } : {}),
+          ...(o.fetch ? { fetch: o.fetch } : {}),
         },
         kind,
         value,

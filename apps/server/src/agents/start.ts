@@ -31,12 +31,12 @@ import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
 import { openGrantedSecrets } from "../secrets/granted.ts";
 import { maySpawn } from "../spawning/may-spawn.ts";
-import { WorkspaceError } from "../workspace/errors.ts";
+import { AccountLostError, WorkspaceError } from "../workspace/errors.ts";
 import type { ManagerRef, Mentioned } from "../workspace/instructions.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
 import { type ConfigResolver, type Effective, spawnerUnreadable } from "./config-resolver.ts";
 import { credentialHarnessIssue } from "./config-validate.ts";
-import { AgentArchivedError, AgentStartError } from "./errors.ts";
+import { AgentArchivedError, AgentStartError, SignInLostStartError } from "./errors.ts";
 import { notices } from "./notices.ts";
 import { buildAgentEnv, buildRuntimeSpec } from "./runtime-spec.ts";
 import { ownerRef, workspaceOwner } from "./workspace-owner.ts";
@@ -71,6 +71,8 @@ export type PreparedSpec = AgentRuntimeSpec & {
   credentialId: string;
   /** The credential's `generation` when its value was read: events from this process are void once a replace bumps it. */
   credentialGeneration: number;
+  /** A ChatGPT sign-in's account file's etag as this start read it (runners spec §10.3). */
+  accountEtag?: string;
   /** The config this start prepared; the runtime keeps it as `started` (spec §6.2). It holds env values: never log it. */
   effective: Effective;
   /** A passive notice for the runtime to queue before the launch (browser spec §4.5, §6.1); never fails the start. */
@@ -448,6 +450,8 @@ export function createPrepareStart(d: {
           mcpUrl: `${listenerUrl}/mcp`,
         });
       } catch (err) {
+        if (err instanceof AccountLostError)
+          throw new SignInLostStartError(err.message, err.diagnosis, cred.name);
         if (err instanceof WorkspaceError)
           throw new AgentStartError(err.message, err.fix, err.diagnosis);
         throw err;
@@ -520,6 +524,7 @@ export function createPrepareStart(d: {
         workload,
         credentialId,
         credentialGeneration: cred.generation,
+        ...(prepared.accountEtag !== undefined ? { accountEtag: prepared.accountEtag } : {}),
         effective,
       };
     };

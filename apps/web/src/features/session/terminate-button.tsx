@@ -10,7 +10,7 @@ import { TerminateDialog } from "./terminate-dialog";
 /**
  * Terminate (S7 UI design §5.2): a ghost button with a crimson icon and an ink label, icon-only
  * below `md`. Mounted while terminated too (without its button), so a confirmed dialog can close
- * after the detail has turned terminated and send focus to Pin workspace (or the read-only line).
+ * after the detail has turned terminated and send focus to Pin drive folder (or the read-only line).
  * A termination by someone else while the dialog is open (not confirming) closes it.
  */
 export function TerminateButton({
@@ -95,6 +95,7 @@ export function TerminateButton({
       )}
       <TerminateDialog
         handle={agent.handle}
+        runner={agent.runner}
         open={open}
         onOpenChange={setOpen}
         onConfirm={confirm}

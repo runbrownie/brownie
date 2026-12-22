@@ -1,7 +1,17 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { LABEL_THROWAWAY, THROWAWAY_HOME, THROWAWAY_PATH } from "../../harnesses/throwaway.ts";
+import {
+  AGENT_USER,
+  LABEL_SERVER,
+  SECURITY_OPT,
+} from "../../runners/isolation/docker/container-spec.ts";
+import type { DockerClient } from "../../runtime/docker/client.ts";
+import { findDockerCli } from "../../runtime/find-executable.ts";
 import { ensurePrivateDir } from "../../runtime-dir.ts";
+import { sid6 } from "../../settings/team-settings.ts";
 import { PTY_BRIDGE } from "./pty-bridge.ts";
 
 // Spec §5.2. Nothing in this file logs: the bridge's output can carry the sign-in URL, code and token.
@@ -23,8 +33,8 @@ const DIR_PREFIX = "bwn-sign-in-";
 const STALE_MS = 15 * 60_000;
 const PROBE_MS = 5_000;
 
-export function bridgeSpawnArgs(bin: string): string[] {
-  return ["-I", "-S", "-c", PTY_BRIDGE, bin, "setup-token"];
+export function bridgeSpawnArgs(bin: string, command: string[] = [bin, "setup-token"]): string[] {
+  return ["-I", "-S", "-c", PTY_BRIDGE, ...command];
 }
 
 /** An allow-list, never the server env: no server secret or Claude credential reaches the CLI. */
@@ -53,6 +63,10 @@ const killGroup = (pid: number | undefined) => {
 
 export async function startHostPty(d: {
   bin: string;
+  /** What the bridge runs; unset: `<bin> setup-token`. */
+  command?: string[];
+  /** Added to the allow-listed env (the Docker CLI's `DOCKER_HOST`). */
+  extraEnv?: Record<string, string>;
   serverEnv?: NodeJS.ProcessEnv;
   spawnFn?: typeof spawn;
   /** Where the attempt's temp dir is made: the server's own folder, never the shared OS temp dir. */
@@ -71,8 +85,8 @@ export async function startHostPty(d: {
   let child: ReturnType<typeof spawn>;
   try {
     // inside the try: spawn throws synchronously on bad arguments (e.g. a NUL in bin)
-    child = (d.spawnFn ?? spawn)("python3", bridgeSpawnArgs(d.bin), {
-      env: bridgeEnv(d.serverEnv ?? process.env, dir),
+    child = (d.spawnFn ?? spawn)("python3", bridgeSpawnArgs(d.bin, d.command), {
+      env: { ...bridgeEnv(d.serverEnv ?? process.env, dir), ...d.extraEnv },
       detached: true,
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
@@ -158,6 +172,104 @@ export async function startHostPty(d: {
       );
     },
   };
+}
+
+/**
+ * `docker run -it` of the base image running `<bin> setup-token` (runners spec §12.3), as a throwaway is run
+ * (`runThrowaway`): the agent user, no capabilities, no new privileges, a read-only root, a tmpfs `HOME`, no logs, only
+ * Docker's default bridge, and no drive (no volume, no bind). Labelled so the boot sweep removes what a crash left.
+ */
+export function dockerSetupTokenArgs(i: {
+  image: string;
+  bin: string;
+  serverId: string;
+  name: string;
+}): string[] {
+  return [
+    "run",
+    "-it",
+    "--rm",
+    "--name",
+    i.name,
+    `--user=${AGENT_USER}`,
+    "--cap-drop=ALL",
+    ...SECURITY_OPT.map((o) => `--security-opt=${o}`),
+    "--read-only",
+    `--tmpfs=${THROWAWAY_HOME}:rw,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000`,
+    `--workdir=${THROWAWAY_HOME}`,
+    "--network=bridge",
+    "--pids-limit=256",
+    "--log-driver=none",
+    `--label=${LABEL_THROWAWAY}=1`,
+    `--label=${LABEL_SERVER}=${i.serverId}`,
+    `--env=${THROWAWAY_PATH}`,
+    `--env=HOME=${THROWAWAY_HOME}`,
+    `--env=CLAUDE_CONFIG_DIR=${THROWAWAY_HOME}`,
+    "--env=TERM=xterm-256color",
+    "--env=BROWSER=true",
+    i.image,
+    i.bin,
+    "setup-token",
+  ];
+}
+
+/** What the Docker CLI is told of where Docker is, from the server's env; nothing else of it. */
+const DOCKER_ENV = ["DOCKER_HOST", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"] as const;
+
+/**
+ * The `setup-token` PTY in a container of the base image, when This machine (Docker) is ready (runners spec §12.3):
+ * the same bridge as the host's, running the Docker CLI by its absolute path. The container is removed once the bridge
+ * has closed, as a killed CLI leaves it running.
+ */
+export async function startDockerPty(d: {
+  /** The Docker CLI's absolute path (`findDockerCli`). */
+  dockerBin: string;
+  image: string;
+  /** The Claude binary in the image. */
+  bin: string;
+  serverId: string;
+  docker: Pick<DockerClient, "remove">;
+  parent: string;
+  serverEnv?: NodeJS.ProcessEnv;
+  spawnFn?: typeof spawn;
+}): Promise<PtyRun> {
+  const name = `brownie-${sid6(d.serverId)}-throwaway-${randomBytes(4).toString("hex")}`;
+  const serverEnv = d.serverEnv ?? process.env;
+  const extraEnv: Record<string, string> = {};
+  for (const k of DOCKER_ENV) {
+    const v = serverEnv[k];
+    if (v) extraEnv[k] = v;
+  }
+  const run = await startHostPty({
+    bin: d.dockerBin,
+    command: [d.dockerBin, ...dockerSetupTokenArgs({ ...d, name })],
+    ...(Object.keys(extraEnv).length ? { extraEnv } : {}),
+    parent: d.parent,
+    ...(d.serverEnv ? { serverEnv: d.serverEnv } : {}),
+    ...(d.spawnFn ? { spawnFn: d.spawnFn } : {}),
+  });
+  const exit = run.exit.then(async (r) => {
+    await d.docker.remove(name, { force: true }).catch(() => {});
+    return r;
+  });
+  return { ...run, exit };
+}
+
+/**
+ * Where `setup-token` runs (runners spec §12.3): in a container of the base image when This machine (Docker) is ready
+ * and this machine has a Docker CLI (looked up at call time: the server talks to Docker over its API and isn't promised
+ * one), else on the host PTY.
+ */
+export async function startSetupTokenPty(d: {
+  dockerReady: () => boolean;
+  docker: () => Promise<Omit<Parameters<typeof startDockerPty>[0], "dockerBin">>;
+  host: () => Parameters<typeof startHostPty>[0];
+  /** Tests: the Docker CLI lookup. */
+  findDockerCli?: () => Promise<string | undefined>;
+}): Promise<PtyRun> {
+  const cli = d.dockerReady() ? await (d.findDockerCli ?? findDockerCli)() : undefined;
+  if (cli) return startDockerPty({ ...(await d.docker()), dockerBin: cli });
+  return startHostPty(d.host());
 }
 
 /** `python3 -I -S -c "import pty"` within 5 s. The caller caches the answer for the process. */

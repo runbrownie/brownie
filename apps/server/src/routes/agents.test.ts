@@ -1931,3 +1931,44 @@ describe("GET /api/agents/:ref/sessions: paging 51", () => {
     expect(new Set(all).size).toBe(51);
   });
 });
+
+test("an event that no longer parses is skipped and the page still answers", async () => {
+  const agent = await t.seedAgent({ handle: "legacy-events" });
+  const ref = await t.refOf("legacy-events");
+  const stored = [
+    { type: "error", source: "spawn", message: "old", fix: "projects" },
+    { type: "error", source: "spawn", message: "new", fix: "runner" },
+  ];
+  for (const [i, p] of stored.entries())
+    await t.sql`insert into session_events (agent_id, seq, type, payload)
+      values (${agent.id}, ${i + 1}, 'error', ${JSON.stringify(p)}::jsonb)`;
+  const res = await req("GET", `/api/agents/${ref}/events`);
+  expect(res.statusCode).toBe(200);
+  expect(res.json().events.map((e: { event: { message: string } }) => e.event.message)).toEqual([
+    "new",
+  ]);
+});
+
+test("the newest events no longer parse: the page ends there and paging terminates", async () => {
+  const agent = await t.seedAgent({ handle: "legacy-tail" });
+  const ref = await t.refOf("legacy-tail");
+  const stored = [
+    { type: "error", source: "spawn", message: "one", fix: "runner" },
+    { type: "error", source: "spawn", message: "two", fix: "runner" },
+    { type: "error", source: "spawn", message: "old", fix: "projects" },
+    { type: "error", source: "spawn", message: "old", fix: "projects" },
+  ];
+  for (const [i, p] of stored.entries())
+    await t.sql`insert into session_events (agent_id, seq, type, payload)
+      values (${agent.id}, ${i + 1}, 'error', ${JSON.stringify(p)}::jsonb)`;
+  const newest = (await req("GET", `/api/agents/${ref}/events`)).json();
+  expect(newest.events.map((e: { seq: number }) => e.seq)).toEqual([1, 2]);
+  expect(newest.hasMore).toEqual({ before: false, after: false });
+  // Forward from the start: the first window has more after, the next (all unreadable) is empty and has none.
+  const start = (await req("GET", `/api/agents/${ref}/events?around=1&limit=2`)).json();
+  expect(start.events.map((e: { seq: number }) => e.seq)).toEqual([1, 2]);
+  expect(start.hasMore.after).toBe(true);
+  const tail = (await req("GET", `/api/agents/${ref}/events?around=3&limit=2`)).json();
+  expect(tail.events).toEqual([]);
+  expect(tail.hasMore).toEqual({ before: true, after: false });
+});

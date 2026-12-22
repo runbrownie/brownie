@@ -47,3 +47,54 @@ test("a store failure's message carries neither the account id nor the path", as
   expect(err).toBeInstanceOf(Error);
   expect((err as Error).message).toBe("Could not store the ChatGPT sign-in.");
 });
+
+test("a sign-in over an existing account file is a PUT with If-Match, never a delete and create", async () => {
+  await accounts.save("acct-1", Buffer.from('{"v":1}'));
+  const before = await drive.stat(FILE);
+  const calls: { op: string; path: string; ifMatch?: string; ifNoneMatch?: string }[] = [];
+  const watched = new ChatgptAccounts({
+    drive: {
+      ...drive,
+      write: async (p, body, o) => {
+        calls.push({ op: "write", path: p, ...o });
+        return drive.write(p, body, o);
+      },
+      remove: async (p) => {
+        calls.push({ op: "remove", path: p });
+        return drive.remove(p);
+      },
+      removeFolder: async (p) => {
+        calls.push({ op: "removeFolder", path: p });
+        return drive.removeFolder(p);
+      },
+    } as DriveClient,
+  });
+  await watched.save("acct-1", Buffer.from('{"v":2}'));
+  expect(calls).toEqual([{ op: "write", path: FILE, ifMatch: before?.etag }]);
+  // A first sign-in creates the file, never over one written meanwhile.
+  calls.length = 0;
+  await watched.save("acct-2", Buffer.from('{"v":1}'));
+  expect(calls).toEqual([
+    { op: "write", path: "/accounts/chatgpt/acct-2/auth.json", ifNoneMatch: "*" },
+  ]);
+});
+
+test("a sign-in that meets a write in between writes again over the newer file", async () => {
+  await accounts.save("acct-1", Buffer.from('{"v":1}'));
+  let first = true;
+  const racing = new ChatgptAccounts({
+    drive: {
+      ...drive,
+      write: async (p, body, o) => {
+        // The server's refresh writes between the sign-in's stat and its write.
+        if (first) {
+          first = false;
+          await drive.write(p, Buffer.from('{"v":"refreshed"}'));
+        }
+        return drive.write(p, body, o);
+      },
+    } as DriveClient,
+  });
+  await racing.save("acct-1", Buffer.from('{"v":"signed-in"}'));
+  expect((await drive.read(FILE))?.body.toString()).toBe('{"v":"signed-in"}');
+});

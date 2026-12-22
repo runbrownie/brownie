@@ -30,6 +30,8 @@ export const harnessRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }
     {
       schema: {
         params: z.object({ id: z.string() }),
+        // The credential the list is for, by name (Codex lists per credential, runners spec §12.3).
+        querystring: z.object({ credential: z.string().optional() }),
         response: {
           200: harnessModelsSchema,
         },
@@ -38,7 +40,7 @@ export const harnessRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }
     async (req) => {
       const id = harnessIdSchema.safeParse(req.params.id);
       if (!id.success) throw new ApiError(404, "harness_not_found", "No such harness");
-      return { models: await harnesses.get(id.data).models() };
+      return { models: await harnesses.get(id.data).models(req.query.credential) };
     },
   );
 };

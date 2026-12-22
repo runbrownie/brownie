@@ -6,10 +6,11 @@ import {
 } from "@brownie/harness";
 import { CODEX } from "@brownie/shared";
 import { codexHomeOf } from "../../drive/layout.ts";
-import type { HarnessAdapter } from "../types.ts";
+import { CODEX_LOGOUT_NOTE } from "../../workspace/instructions.ts";
+import type { HarnessAdapter, RefreshFailure } from "../types.ts";
 import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
-import { codexEffortsOf, codexModels } from "./models.ts";
+import { type CodexModelSource, codexModelLister } from "./models.ts";
 import { verifyCodexKey } from "./verify.ts";
 import { codexContextFile, prepareCodexWorkspace } from "./workspace.ts";
 
@@ -17,6 +18,7 @@ import { codexContextFile, prepareCodexWorkspace } from "./workspace.ts";
 export const codexInstructionNotes: readonly string[] = [
   "- Some commands are blocked by policy; if you need one, ask your manager.",
   "- No one can answer here. Use send_message to ask your manager, or decide yourself.",
+  CODEX_LOGOUT_NOTE,
 ];
 
 const SPEND_LIMITS = new Set([
@@ -31,9 +33,36 @@ export const codexSpendLimitMessage = (handle: string) =>
 export const CODEX_KEY_REJECTED = "OpenAI rejected this key.";
 
 /**
+ * Codex 0.172.0's fixed words for a permanent refresh failure (`login/src/auth/manager.rs:235-239`): an `unauthorized`
+ * error whose message holds this. The reason is told by the phrase after it. Pinned to that version: a Codex bump
+ * re-checks these words, since an unmatched `auth` error is only logged and never marks a sign-in lost.
+ */
+const REFRESH_FAILED = "Your access token could not be refreshed";
+const REFRESH_REASONS: [string, RefreshFailure][] = [
+  ["has expired", "expired"],
+  ["was already used", "reused"],
+  ["was revoked", "revoked"],
+];
+/** The one refresh failure that isn't a lost sign-in: the file now holds another account, or none. */
+const ACCOUNT_MISMATCH = "you have since logged out or signed in to another account";
+
+/** Why Codex couldn't refresh, from its message; `mismatch` for another account; undefined for any other words. */
+function refreshFailureOf(message: string): RefreshFailure | "mismatch" | undefined {
+  // Codex 0.172.0 (login/src/auth/manager.rs:235-239). `includes`, not `startsWith`: a prefix added on the way stays matched.
+  if (!message.includes(REFRESH_FAILED)) return undefined;
+  if (message.includes(ACCOUNT_MISMATCH)) return "mismatch";
+  return REFRESH_REASONS.find(([phrase]) => message.includes(phrase))?.[1] ?? "other";
+}
+
+/**
  * Spec §8.3, API key: a spend limit or an `auth` error (a 401 after retries) with `fix: "credentials"` errors the agent.
  * A rate limit isn't here: the mapper turns it into `rate_limited`, which pauses the credential. The message is the
  * adapter's own copy, never Codex's text (which could echo a key).
+ *
+ * Runners spec §10.3, a ChatGPT sign-in: the 401 is a lost sign-in (`lostSignIn`, no retry) when the server already
+ * marked it lost. When Codex says it couldn't refresh the sign-in (`refreshFailed`), the runtime weighs that against the
+ * account file before anything is marked, and restarts the agent once if it isn't lost. Any other 401 restarts once and
+ * is logged as unmatched (`unmatched`).
  */
 export const classifyCodexCredentialError: NonNullable<
   HarnessAdapter["classifyCredentialError"]
@@ -44,12 +73,17 @@ export const classifyCodexCredentialError: NonNullable<
   if (e.code === "auth") {
     // A ChatGPT login that expired is not a rejected key: Codex may have refreshed the tokens meanwhile, so the first
     // failure restarts the agent and only the second asks the human to sign in again (spec §8.3).
-    if (who.credential?.kind === "chatgpt")
-      return {
-        message: `Codex credential ${who.credential.name} needs you to sign in again.`,
-        rejected: true,
-        retryOnce: true,
-      };
+    if (who.credential?.kind === "chatgpt") {
+      const message = `Codex credential ${who.credential.name} needs you to sign in again.`;
+      const account = who.credential.account;
+      if (account?.marked) return { message, rejected: true, lostSignIn: account.key };
+      const reason = refreshFailureOf(e.message);
+      const retry = { message, rejected: true, retryOnce: true };
+      if (reason === "mismatch") return { ...retry, unmatched: "chatgpt.account_mismatch" };
+      if (reason)
+        return account ? { ...retry, refreshFailed: { account: account.key, reason } } : retry;
+      return { ...retry, unmatched: "chatgpt.auth_unmatched" };
+    }
     return { message: CODEX_KEY_REJECTED, rejected: true };
   }
   return undefined;
@@ -78,12 +112,13 @@ export function codexCredentialHooks(o: {
   };
 }
 
-/** The model half of the Codex adapter: `model/list`, cached per binary version. */
-export function codexModelHooks(o: { bin: string }): Pick<HarnessAdapter, "models" | "efforts"> {
-  return {
-    models: () => codexModels(o.bin),
-    efforts: (model) => codexEffortsOf(o.bin, model),
-  };
+/** The model half of the Codex adapter: a credential's list (runners spec §12.3), else Codex's own (`model/list`). */
+export function codexModelHooks(o: {
+  bin: string;
+  source?: CodexModelSource;
+  now?: () => number;
+}): Pick<HarnessAdapter, "models" | "efforts"> {
+  return codexModelLister(o);
 }
 
 /**
@@ -100,6 +135,8 @@ export function createCodexAdapter(o: {
   bins: { host: string; docker: string };
   log?: DriverLog;
   fetch?: typeof fetch;
+  /** Where a credential's model list comes from (runners spec §12.3); unset: Codex's own list only. */
+  models?: CodexModelSource;
 }): HarnessAdapter {
   return {
     id: "codex",
@@ -114,10 +151,10 @@ export function createCodexAdapter(o: {
     preStartCommands: CODEX_COMMANDS,
     credentialKinds: CODEX.credentialKinds,
     configFiles: CODEX.configFiles,
-    ...codexModelHooks({ bin: o.bins.host }),
+    ...codexModelHooks({ bin: o.bins.host, ...(o.models ? { source: o.models } : {}) }),
     ...codexCredentialHooks(o.fetch ? { fetch: o.fetch } : {}),
     driver: createCodexDriver({ log: o.log ?? quiet }),
-    prepareWorkspace: prepareCodexWorkspace,
+    prepareWorkspace: (ctx) => prepareCodexWorkspace(ctx, { bins: [o.bins.host, o.bins.docker] }),
     // The same refusal the start makes (workspace.ts), shown in Configure (spec §13.4).
     configIssues: (e) => {
       // Only the start refusals: a left-out server is a warning from the config validators (spec §5.5).

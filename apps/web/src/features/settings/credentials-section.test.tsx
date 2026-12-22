@@ -1,4 +1,10 @@
-import { type AttemptView, type CredentialSummary, HARNESSES, MSG } from "@brownie/shared";
+import {
+  type AttemptView,
+  CHATGPT_SIGN_IN_LOST,
+  type CredentialSummary,
+  HARNESSES,
+  MSG,
+} from "@brownie/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -372,7 +378,7 @@ test("a harness that isn't installed gets a muted note under its group header", 
 test("the section intro is harness-neutral", () => {
   renderSection([cred()]);
   expect(
-    screen.getByText("Logins and API keys agents run with. Each agent picks one."),
+    screen.getByText("Sign-ins and API keys agents run with. Each agent picks one."),
   ).toBeInTheDocument();
 });
 
@@ -435,6 +441,20 @@ test("a rejected Codex key says so and offers Replace key, which opens the repla
   expect(signIn()).toBeNull();
   await userEvent.click(button);
   expect(await screen.findByRole("form", { name: "Replace key for oai" })).toBeInTheDocument();
+});
+
+test("a ChatGPT credential whose sign-in is lost says Expired, not Rejected", () => {
+  renderSection([
+    cred({
+      name: "gpt",
+      harness: "codex",
+      kind: "chatgpt",
+      rejected: true,
+      lastError: CHATGPT_SIGN_IN_LOST,
+    }),
+  ]);
+  expect(screen.getByText("Expired · sign in again")).toBeInTheDocument();
+  expect(screen.queryByText(/Rejected/)).toBeNull();
 });
 
 test("a rejected ChatGPT credential offers Sign in again (opening the sheet), not Replace key", async () => {

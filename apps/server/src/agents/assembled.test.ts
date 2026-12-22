@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import WebSocket from "ws";
 import { hostMountPoint } from "../drive/mount-config.ts";
 import { generatedFile } from "../drive/testing/home-drive.ts";
+import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { listenOrClose } from "../shutdown.ts";
 import { agentRefOf, makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
 import { grantedNames } from "../test/secrets-line.ts";
@@ -219,7 +220,9 @@ test("assembled: app.close() with a live agent, reopen(): exactly one claude pro
 test("assembled: a server that died mid-turn: the next boot reaps the leftover claude and resumes once", async () => {
   const f = createFakeClaude({ scenario: "reply" });
   const env = { BROWNIE_CLAUDE_BIN: f.bin };
-  const w = await makeTestApp({ env });
+  // A journal with no runner is reaped through every runner: Docker answers, with no containers.
+  const docker = new FakeDockerClient();
+  const w = await makeTestApp({ env, docker });
   const leftover = spawn(f.bin, ["-p"], { stdio: ["pipe", "ignore", "ignore"] });
   try {
     const agent = await w.seedAgent();
@@ -238,7 +241,7 @@ test("assembled: a server that died mid-turn: the next boot reaps the leftover c
     await w.sql`update agents set runtime_journal = ${JSON.stringify(journal)}::jsonb where id = ${agent.id}`;
     await w.sql`insert into turns (id, agent_id, started_at) values (${randomUUID()}, ${agent.id}, now())`;
 
-    const next = await w.reopen({ env });
+    const next = await w.reopen({ env, docker });
     // Reaped before the server listens; the resume is a new process, the only one.
     expect(alive(pid)).toBe(false);
     await until(async () => (await statusOf(next.app, c)) === "idle");

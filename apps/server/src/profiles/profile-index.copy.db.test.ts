@@ -627,3 +627,20 @@ test("a profile copy onto a file that is already there fails as the name taken a
   });
   expect(await read("dst-over", skill("one"))).toBe("mine");
 });
+
+test("an import that hits config_stale says so, and leaves no files", async () => {
+  const spy = vi
+    .spyOn(idx as unknown as { saveNewRaw: () => Promise<never> }, "saveNewRaw")
+    .mockRejectedValue(new ApiError(409, "config_stale", "stale"));
+  await expect(
+    idx.importDocuments(
+      "imp-stale",
+      { "profile.yaml": SRC_YAML, "AGENTS.md": "# persona\n" },
+      human as Extract<typeof human, { kind: "human" }>,
+      undefined,
+      new Map([[skill("one"), Buffer.from(SKILL)]]),
+    ),
+  ).rejects.toMatchObject({ status: 409, code: "config_stale" });
+  spy.mockRestore();
+  expect(await exists("imp-stale")).toBe(false);
+});

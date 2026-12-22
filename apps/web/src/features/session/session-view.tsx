@@ -100,7 +100,7 @@ export function SessionView({
   // The unmerged rows: a repeated failure folded into one timeline row is still announced (U3 §7.6).
   const announce = useAnnouncer(agent?.displayName ?? handleNow, loaded, s.rawRows, !!loaded);
   // Terminated while viewing (S7 UI design §5.3): by the spawner, another human or the TTL, never
-  // by this human's own confirmed Terminate (that focuses Pin workspace when the dialog closes).
+  // by this human's own confirmed Terminate (that focuses Pin drive folder when the dialog closes).
   // Open popovers and dialogs close as their controls unmount; focus goes to the read-only line.
   const { selfTerminating } = actions;
   // The loaded status only: a stale list summary turning into the real status isn't a transition.
