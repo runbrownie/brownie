@@ -1,7 +1,7 @@
 import type { RunnerCheckDto } from "@brownie/shared";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { json, mockApi } from "@/test/mock-api";
 import { renderInRouter } from "@/test/render-in-router";
 import { runnerDetail } from "@/test/session-fixtures";
@@ -9,6 +9,13 @@ import { CheckList } from "./check-list";
 import { RunnerPageView } from "./runner-page";
 
 const AT = "2026-12-20T14:32:00.000Z"; // the tests run in UTC
+
+/** A time from today shows without its date, so tests that read one pin today to AT's day. */
+const pinToday = () =>
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-20T15:00:00Z") });
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const ok = (id: string, title: string): RunnerCheckDto => ({
   id,
@@ -67,6 +74,7 @@ test("Check again swaps every row to Checking without moving rows", async () => 
 });
 
 test("a run's end is announced once in a polite region", () => {
+  pinToday();
   const view = (o: { checking: boolean; checks: RunnerCheckDto[] }) => (
     <CheckList checks={o.checks} checking={o.checking} lastCheckedAt={AT}>
       <CheckList.Announcer />
@@ -159,6 +167,7 @@ test.each([
   [AT, "All checks passed at 14:32."],
   ["2026-12-02T11:51:00.000Z", "All checks passed at 2 Dec, 11:51."],
 ])("a clean run is announced as such, with the app's time format: %s", (at, line) => {
+  pinToday();
   const view = (checking: boolean) => (
     <CheckList checks={[ok("connection", "Connection")]} checking={checking} lastCheckedAt={at}>
       <CheckList.Announcer />

@@ -351,18 +351,17 @@ test("over real HTTP: a chunked body crossing 72 MiB gets its 413 and the connec
         resolve({ status: res.statusCode ?? 0, connection: res.headers.connection });
       },
     );
-    r.on("error", (e: NodeJS.ErrnoException) => {
-      // The server may close before every chunk was written; the status already arrived.
-      if (e.code !== "EPIPE" && e.code !== "ECONNRESET") reject(e);
-    });
+    r.on("error", reject);
+    // One byte over the cap, and no end: the server answers mid-body. Writing on after that would race its close, and
+    // a failed write can lose the answer.
     const chunk = Buffer.alloc(MiB, 0x61);
     let n = 0;
     const pump = () => {
-      while (n < 75) {
+      while (n < 72) {
         n++;
         if (!r.write(chunk)) return r.once("drain", pump);
       }
-      r.end();
+      r.write("a");
     };
     pump();
   });
