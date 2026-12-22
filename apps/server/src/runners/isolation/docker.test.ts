@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
@@ -12,6 +15,7 @@ import {
 } from "../../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
+import { memoryWorkloadSubnets } from "../testing/memory-subnets.ts";
 import type { WorkloadSpec } from "../types.ts";
 import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
@@ -39,6 +43,7 @@ beforeEach(() => {
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+    subnets: memoryWorkloadSubnets(),
     transport: { commOf: () => "claude", binOf: () => "claude" },
   });
   // The owner's container, running.
@@ -227,7 +232,14 @@ const SPEC: WorkloadSpec = {
 const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 
 /** A Docker isolation with the drive, over a daemon that has the images and no workload yet. */
-function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number } = {}) {
+function driveIsolation(
+  o: {
+    mountReadyMs?: number;
+    generationOf?: () => number;
+    platform?: NodeJS.Platform;
+    connection?: FakeConnection;
+  } = {},
+) {
   docker.containers.clear();
   docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
   docker.images.set(MOUNT_IMAGE, { id: "sha256:mm", labels: {} });
@@ -241,10 +253,12 @@ function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number 
     imageLabels: testImageLabels,
   });
   const iso = new DockerIsolation({
-    connection: new FakeConnection({ docker }),
+    connection: o.connection ?? new FakeConnection({ docker }),
+    ...(o.platform ? { platform: o.platform } : {}),
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+    subnets: memoryWorkloadSubnets(),
     transport: { commOf: () => "claude", binOf: () => "claude" },
     log,
     drive: {
@@ -256,13 +270,15 @@ function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number 
       },
       generationOf: async () => o.generationOf?.() ?? 3,
       mountImage: MOUNT_IMAGE,
-      relay: {
-        image: "relay:test",
-        driveSocket: "/nonexistent/drive.sock",
-        drivePort: 7070,
-        serverUid: 1000,
-        serverGid: 1000,
-      },
+    },
+    relay: {
+      image: "relay:test",
+      driveSocket: "/nonexistent/drive.sock",
+      drivePort: 7070,
+      agentSocket: "/nonexistent/agent.sock",
+      agentPort: () => 3001,
+      serverUid: 1000,
+      serverGid: 1000,
     },
     mountReadyMs: o.mountReadyMs ?? 1_000,
   });
@@ -306,8 +322,10 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   );
   const at = (op: string) => ops.indexOf(op);
   expect(at("volumeCreate")).toBeLessThan(at(`create ${names.container}`));
-  expect(at(`create ${names.container}`)).toBeLessThan(at("inspectContainer"));
-  expect(at("inspectContainer")).toBeLessThan(at(`create ${names.mount}`));
+  expect(at(`create ${names.container}`)).toBeLessThan(at("containerPid"));
+  expect(at("containerPid")).toBeLessThan(at(`create ${names.mount}`));
+  // The maps are read on the machine at the container's pid, never by a command inside it.
+  expect(at("idMapsInContainer")).toBe(-1);
   const tokenAt = docker.calls.indexOf(tokenWrites()[0] as (typeof docker.calls)[number]);
   expect(at(`create ${names.mount}`)).toBeLessThan(tokenAt);
 
@@ -315,7 +333,7 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   expect(sidecar.Cmd).toEqual([
     "/usr/local/bin/mindmount",
     "mount",
-    "/shared/fs",
+    "/mnt/shared/fs",
     "--server",
     "http://drive:7070",
     "--uid",
@@ -332,7 +350,7 @@ test("the sidecar starts after the agent container, with the uid mapped through 
     Devices: [{ PathOnHost: "/dev/fuse", PathInContainer: "/dev/fuse", CgroupPermissions: "rwm" }],
     CapAdd: ["SYS_ADMIN"],
     SecurityOpt: ["apparmor:unconfined"],
-    Binds: [`${names.share}:/shared:rshared`],
+    Binds: [`${names.share}:/mnt/shared:rshared`],
     Tmpfs: { "/run/mm": "rw,nosuid,nodev,noexec,mode=0700" },
     NetworkMode: "brownie-abc123-drive",
     RestartPolicy: { Name: "unless-stopped" },
@@ -377,6 +395,37 @@ test("the sidecar starts after the agent container, with the uid mapped through 
   expect(at("create brownie-abc123-relay")).toBeLessThan(at(`create ${names.mount}`));
 });
 
+// Docker inside makes the agent root in its container, where it can replace /bin/cat: what a command in there prints
+// never sets the sidecar's ids.
+test("a replaced cat inside the container doesn't change the mapped uid", async () => {
+  const connection = new FakeConnection({ docker });
+  const { iso } = driveIsolation({ connection });
+  docker.idMap = () => "         0     165536      65536\n";
+  // What a replaced /bin/cat would print: the identity map, so the sidecar would run as the host's 1000.
+  docker.idMapInContainer = () => "0 0 4294967295\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  expect(created(names.mount).Cmd).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
+  const pid = await docker.containerPid(w.containerId as string);
+  expect(connection.reads).toEqual([`/proc/${pid}/uid_map`, `/proc/${pid}/gid_map`]);
+  expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(false);
+});
+
+test("on macOS the maps are read inside the container: the daemon's /proc is in Docker's VM", async () => {
+  const connection = new FakeConnection({ docker, onReadFile: () => undefined });
+  const { iso } = driveIsolation({ connection, platform: "darwin" });
+  docker.idMapInContainer = () => "0 0 4294967295\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(created(names.mount).Cmd).toEqual(
+    expect.arrayContaining(["--uid", "1000", "--gid", "1000"]),
+  );
+  expect(connection.reads).toEqual([]);
+  expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(true);
+});
+
 test("the drive token reaches the sidecar's stdin only, never the agent container", async () => {
   const { iso } = driveIsolation();
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
@@ -406,6 +455,22 @@ test("a sidecar that never reports ready fails the start with the mount message"
   expect((err as AgentStartError).message).toBe(MOUNT_FAILED);
   expect((err as AgentStartError).detail).toContain("cannot reach");
   // No link was made into a drive that isn't there.
+  expect(
+    docker.calls.some(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/bin/ln",
+    ),
+  ).toBe(false);
+});
+
+test("a sidecar whose token write fails fails the start with the mount message and its logs", async () => {
+  const { iso } = driveIsolation();
+  docker.tokenWriteCode = 137;
+  docker.logs = "mindmount: fuse: device not found\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const err = await iso.ensure(SPEC, new AbortController().signal).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(AgentStartError);
+  expect((err as AgentStartError).message).toBe(MOUNT_FAILED);
+  expect((err as AgentStartError).detail).toContain("fuse: device not found");
   expect(
     docker.calls.some(
       (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/bin/ln",
@@ -484,6 +549,47 @@ test("remove runs the share cleanup, then deletes the volumes", async () => {
     Cmd: [OWNER.ownerRef],
     HostConfig: { Binds: ["/var/lib/brownie-share/abc123:/share:rshared"], NetworkMode: "none" },
   });
+});
+
+test("the relay joins the workload's network before the agent's container, and leaves it before the network goes", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const relay = docker.containers.get("brownie-abc123-relay");
+  if (!relay) throw new Error("no relay");
+  const ops = docker.calls.map((c) =>
+    c.op === "create" ? `create ${(c.args[0] as { name?: string }).name}` : c.op,
+  );
+  const join = docker.calls.findIndex(
+    (c) => c.op === "networkConnect" && c.args[1] === names.network,
+  );
+  expect(docker.calls[join]?.args).toEqual([relay.id, names.network, { aliases: ["brownie"] }]);
+  // The relay listens on the network (7000 to the agent socket) before the agent's container exists.
+  const listen = docker.calls.findIndex((c) => c.op === "execDetached");
+  expect(join).toBeLessThan(listen);
+  expect(listen).toBeLessThan(ops.indexOf(`create ${names.container}`));
+  expect(docker.calls[listen]?.args[1]).toMatchObject({
+    cmd: [
+      "/usr/bin/socat",
+      // From the workload network's own /28 alone.
+      `TCP-LISTEN:7000,fork,reuseaddr,bind=${relay.networks?.[names.network] ?? "none"},range=10.213.0.0/28`,
+      "UNIX-CONNECT:/run/brownie/agent.sock",
+    ],
+  });
+
+  docker.calls = [];
+  await iso.remove(OWNER, { agentId: OWNER.ownerId });
+  const leave = docker.calls.findIndex(
+    (c) => c.op === "networkDisconnect" && c.args[1] === names.network,
+  );
+  const removeNet = docker.calls.findIndex(
+    (c) => c.op === "networkRemove" && c.args[0] === names.network,
+  );
+  expect(leave).toBeGreaterThanOrEqual(0);
+  expect(leave).toBeLessThan(removeNet);
+  expect(docker.networks.has(names.network)).toBe(false);
+  // The relay stays for the runner's other workloads and its drive half.
+  expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
 });
 
 const browserOf = (agentId: string, ref: string) => ({
@@ -640,4 +746,113 @@ test("a sidecar remove that never answers fails the remove within its bound", as
   const failed = expect(removing).rejects.toThrow("Removing the drive's mount");
   await vi.advanceTimersByTimeAsync(60_000);
   await failed;
+});
+
+test("the sidecar's spec change waits while another process of the workspace runs", async () => {
+  const { iso } = driveIsolation();
+  const other = "agent-other";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const first = sidecarId();
+
+  // A new mount image changes the sidecar's spec; another process of the workspace runs.
+  docker.images.set(MOUNT_IMAGE, { id: "sha256:mm2", labels: {} });
+  hosts.acquire(OWNER.ownerId, other);
+  docker.calls = [];
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(sidecarId()).toBe(first);
+  expect(docker.containers.get(names.mount)?.running).toBe(true);
+  expect(
+    docker.calls.filter(
+      (c) =>
+        c.op === "create" && c.args[0] && (c.args[0] as { name?: string }).name === names.mount,
+    ),
+  ).toEqual([]);
+  expect(docker.calls.some((c) => c.op === "stop" && c.args[0] === first)).toBe(false);
+
+  // The first start with no other process recreates it with the new spec.
+  hosts.release(OWNER.ownerId, other);
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(sidecarId()).not.toBe(first);
+  expect(created(names.mount).Image).toBe("sha256:mm2");
+});
+
+// Tech-lead ruling: only the relay's spec hash holds the agent socket's identity, so a server restart (a new socket
+// file) recreates the relay and leaves every agent's container, and what runs in it, alone.
+test("a server restart recreates the relay and leaves the agent container alone", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bwn-restart-"));
+  try {
+    const driveSocket = path.join(dir, "drive.sock");
+    const agentSocket = path.join(dir, "agent.sock");
+    fs.writeFileSync(driveSocket, "");
+    fs.writeFileSync(agentSocket, "");
+    docker.containers.clear();
+    docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
+    docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
+    const subnets = memoryWorkloadSubnets();
+    /** The server as one process starts it: its own isolation, container manager and workspace hosts. */
+    const boot = () => {
+      const bootHosts = new WorkspaceHosts();
+      const iso = new DockerIsolation({
+        connection: new FakeConnection({ docker }),
+        containers: new ContainerManager({
+          docker,
+          log,
+          serverId: testServerId,
+          imageLabels: testImageLabels,
+        }),
+        hosts: bootHosts,
+        refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+        subnets,
+        transport: { commOf: () => "claude", binOf: () => "claude" },
+        log,
+        relay: {
+          image: "relay:test",
+          driveSocket,
+          drivePort: 7070,
+          agentSocket,
+          agentPort: () => 3001,
+          serverUid: 1000,
+          serverGid: 1000,
+        },
+      });
+      bootHosts.acquire(OWNER.ownerId, OWNER.ownerId);
+      return iso;
+    };
+    const relayName = "brownie-abc123-relay";
+
+    const before = await boot().ensure(SPEC, new AbortController().signal);
+    const relayBefore = docker.containers.get(relayName)?.id;
+    const agentBefore = docker.containers.get(names.container);
+    expect(agentBefore?.running).toBe(true);
+    expect(relayBefore).toBeDefined();
+
+    // The restart: the server binds its agent socket again, a new file at the same path.
+    const inode = fs.statSync(agentSocket).ino;
+    fs.writeFileSync(`${agentSocket}.new`, "");
+    fs.renameSync(`${agentSocket}.new`, agentSocket);
+    expect(fs.statSync(agentSocket).ino).not.toBe(inode);
+    docker.calls.length = 0;
+
+    const after = await boot().ensure(SPEC, new AbortController().signal);
+
+    // The relay is a new container, on the agent's network again.
+    const relay = docker.containers.get(relayName);
+    expect(relay?.id).not.toBe(relayBefore);
+    expect(relay?.running).toBe(true);
+    expect(relay?.networks?.[names.network]).toBeDefined();
+    // The agent's container is the same one, still running, never stopped, removed or created again.
+    expect(after.containerId).toBe(before.containerId);
+    const agent = docker.containers.get(names.container);
+    expect(agent?.id).toBe(agentBefore?.id);
+    expect(agent?.running).toBe(true);
+    const touched = docker.calls.filter(
+      (c) =>
+        (["stop", "remove", "start", "kill"].includes(c.op) && c.args[0] === before.containerId) ||
+        (c.op === "create" && (c.args[0] as { name?: string }).name === names.container),
+    );
+    expect(touched).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

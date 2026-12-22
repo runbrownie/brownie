@@ -1,0 +1,162 @@
+import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
+import type { DockerClient } from "../runtime/docker/client.ts";
+import { sysboxSupport } from "../runtime/docker/sysbox.ts";
+import type { LanProbe } from "./isolation/docker/server-probe.ts";
+import type { Runner, RunnerCheck, RunnerConnection } from "./types.ts";
+
+// The rows' copy is docs/designs/runners.md C4 (with the CPO's FUSE fix) and runners spec §9.4; the ids are the plan's.
+
+/** The check row's fix, from the runner page's copy (docs/designs/runners.md C4). */
+const SERVER_ADDRESS_FIX = "Check the server address below.";
+/** Where the firewall rules are (Self-hosting → Hardening) and how to install Sysbox. */
+export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
+export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
+
+export const LAN_NOT_BLOCKED = "LAN not blocked";
+export const LAN_FIX =
+  "Agents here can reach your local network and this machine. Add the firewall rules in Self-hosting → Hardening.";
+/** macOS (CPO clarification 14): the rules would have to live in Docker's VM, so the row is always this warning. */
+export const LAN_FIX_MAC =
+  "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that.";
+export const NO_SYSBOX = "No Sysbox: agents here can't use Docker inside.";
+export const FUSE_FIX = "Install fuse3 and load the module:";
+export const FUSE_COMMAND = "sudo apt install fuse3 && sudo modprobe fuse";
+export const STORAGE_PRIVATE = "Docker storage";
+
+/**
+ * The server-address row (runners spec §9.3, run on add and on each runner check): the runner's isolation asks
+ * whether this server answers where its agents reach it. A different server or no answer fails the row with the same
+ * words as a failed start; a probe that couldn't run counts as no answer.
+ */
+export async function serverAddressCheck(
+  runner: Pick<Runner, "isolation">,
+  d: { serverId: string; image: string },
+): Promise<RunnerCheck> {
+  const id = "server_address";
+  let probe: Awaited<ReturnType<Runner["isolation"]["probeServer"]>>;
+  try {
+    probe = await runner.isolation.probeServer(d);
+  } catch {
+    probe = "unreachable";
+  }
+  if (probe === "match") return { id, status: "ok", title: "Server address" };
+  return {
+    id,
+    status: "failed",
+    title: `${probe === "different" ? WRONG_SERVER : NO_SERVER}.`,
+    fix: SERVER_ADDRESS_FIX,
+  };
+}
+
+/**
+ * The LAN row (runners spec §9.4): every one of the probe's connections (the bridge gateway, the machine's default-route
+ * gateway, the metadata address) timing out means the operator's rules drop agent traffic to the host and the LAN,
+ * and passes. A refused or accepted connection on any of them warns "LAN not blocked", and so does a probe that gave
+ * no reading: nothing showed the rules are in. On macOS the probe isn't run.
+ */
+export async function lanCheck(
+  probe: () => Promise<LanProbe>,
+  o: { darwin: boolean },
+): Promise<RunnerCheck> {
+  const id = "lan";
+  const warning = (fix: string, link?: RunnerCheck["link"]): RunnerCheck => ({
+    id,
+    status: "warning",
+    title: LAN_NOT_BLOCKED,
+    fix,
+    ...(link ? { link } : {}),
+  });
+  if (o.darwin) return warning(LAN_FIX_MAC);
+  const found = await probe().catch((): LanProbe => "unknown");
+  if (found === "timeout") return { id, status: "ok", title: "LAN" };
+  return warning(LAN_FIX, { text: "Self-hosting → Hardening", url: HARDENING_DOCS_URL });
+}
+
+/** The runner's name inside a sentence: This machine's default name reads "this machine" (CPO clarification 35). */
+const inSentence = (machine: string) => (machine === "This machine" ? "this machine" : machine);
+
+/**
+ * "Docker storage" (runners spec §13.3, check 5): a storage root others can traverse warns, naming the
+ * folder. A probe that couldn't run warns too, naming no folder.
+ */
+export async function storagePrivateCheck(
+  probe: () => Promise<string[]>,
+  machine: string,
+): Promise<RunnerCheck> {
+  const id = "storage_private";
+  let open: string[];
+  try {
+    open = await probe();
+  } catch {
+    return {
+      id,
+      status: "warning",
+      title: `Couldn't check who can open Docker's storage on ${inSentence(machine)}.`,
+    };
+  }
+  const [first] = open;
+  if (first === undefined) return { id, status: "ok", title: STORAGE_PRIVATE };
+  return {
+    id,
+    status: "warning",
+    title: `Other users on ${inSentence(machine)} can open Docker's storage: ${open.join(", ")}.`,
+    fix: "Remove their access:",
+    command: `sudo chmod o-rwx ${open.join(" ")}`,
+  };
+}
+
+/** The Sysbox row (a warning only: it affects Docker inside); Docker that can't say counts as no Sysbox. */
+export async function sysboxCheck(docker: Pick<DockerClient, "info">): Promise<RunnerCheck> {
+  const id = "sysbox";
+  if ((await sysboxSupport({ docker }, { fresh: true })) === "present")
+    return { id, status: "ok", title: "Sysbox" };
+  return {
+    id,
+    status: "warning",
+    title: NO_SYSBOX,
+    link: { text: "How to install Sysbox", url: SYSBOX_DOCS_URL },
+  };
+}
+
+/** The FUSE row: the machine has `/dev/fuse` (the drive's mount sidecar needs it). */
+export async function fuseCheck(
+  connection: Pick<RunnerConnection, "run">,
+  machine: string,
+): Promise<RunnerCheck> {
+  const id = "fuse";
+  const r = await connection
+    .run(["/usr/bin/test", "-c", "/dev/fuse"], { timeoutMs: 5_000 })
+    .catch(() => undefined);
+  if (r?.code === 0) return { id, status: "ok", title: "FUSE" };
+  return {
+    id,
+    status: "failed",
+    title: `${machine} has no /dev/fuse.`,
+    fix: FUSE_FIX,
+    command: FUSE_COMMAND,
+  };
+}
+
+/**
+ * The shared-root row: the machine's `/` is a shared mount (`findmnt -no PROPAGATION /` says `shared`), so the drive's
+ * mount propagates from the sidecar into the agent's container.
+ */
+export async function sharedRootCheck(
+  connection: Pick<RunnerConnection, "run">,
+  machine: string,
+): Promise<RunnerCheck> {
+  const id = "shared_root";
+  const r = await connection
+    .run(["/usr/bin/findmnt", "-no", "PROPAGATION", "/"], { timeoutMs: 5_000 })
+    .catch(() => undefined);
+  if (r?.code === 0 && /\bshared\b/.test(r.stdout))
+    return { id, status: "ok", title: "Shared mounts" };
+  return {
+    id,
+    status: "failed",
+    title: `/ on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
+    fix: "Make it shared:",
+    command: "sudo mount --make-rshared /",
+    commandNote: "(again after each reboot)",
+  };
+}

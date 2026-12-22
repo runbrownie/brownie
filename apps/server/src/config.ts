@@ -41,7 +41,6 @@ export interface Config {
   harnessBins: Record<HarnessId, { host: string; docker: string }>;
   /** `BROWNIE_CLI_BUNDLE`: the CLI bundle the Host `bwn` launcher points at (Docker images carry their own). */
   cliBundle: string;
-  agentUrl: string;
   /** `BROWNIE_DRIVE_URL`: the mindmount drive server. */
   driveUrl: string;
   /**
@@ -49,11 +48,19 @@ export interface Config {
    * `$XDG_RUNTIME_DIR/brownie/drive.sock` when that folder is usable, else `<os.tmpdir()>/brownie-<uid>/drive.sock`).
    */
   driveSocket: string;
+  /**
+   * `BROWNIE_AGENT_SOCKET`: the unix socket the agent listener also answers on, for Docker runners' relay (runners spec
+   * §9.2; default `$XDG_RUNTIME_DIR/brownie/agent.sock` when that folder is usable, else
+   * `<os.tmpdir()>/brownie-<uid>/agent.sock`).
+   */
+  agentSocket: string;
   /** `BROWNIE_MINDMOUNT_BIN`: the `mindmount` binary a Host runner's drive mount starts. */
   mindmountBin: string;
   agentPort: number;
   /** `BROWNIE_AGENT_HOST`: replaces the default bind list when set. */
   agentHosts: string[] | undefined;
+  /** `BROWNIE_AGENT_SUBNETS`: the IPv4 range each Docker agent's own network takes a /28 from (runners spec §9.4). */
+  agentSubnets: string;
   /** `BROWNIE_TIMEZONE` (S9): the zone agent-created schedules default to, named in the generated CLAUDE.md. */
   teamTimezone: string;
 }
@@ -71,6 +78,16 @@ export class ConfigError extends Error {
     super(`Invalid configuration:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
     this.name = "ConfigError";
   }
+}
+
+/** An IPv4 CIDR whose prefix is /28 or wider and whose address is the range's own first address. */
+export function isAgentSubnetPool(v: string): boolean {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v);
+  if (!m || isIP(m[1] as string) !== 4) return false;
+  const prefix = Number(m[2]);
+  if (prefix > 28) return false;
+  const addr = (m[1] as string).split(".").reduce((a, o) => a * 256 + Number(o), 0);
+  return prefix === 0 || addr % 2 ** (32 - prefix) === 0;
 }
 
 const httpUrl = z.url({ protocol: /^https?$/, message: "must be an http(s) URL" });
@@ -114,9 +131,9 @@ const envSchema = z.object({
   BROWNIE_DOCKER_CLAUDE_BIN: z.string().min(1).default("/usr/local/bin/claude"),
   BROWNIE_DOCKER_CODEX_BIN: z.string().min(1).default("/usr/local/bin/codex"),
   BROWNIE_CLI_BUNDLE: z.string().min(1).default(DEFAULT_CLI_BUNDLE),
-  BROWNIE_AGENT_URL: httpUrl.optional(),
   BROWNIE_DRIVE_URL: httpUrl.default("http://127.0.0.1:7070"),
   BROWNIE_DRIVE_SOCKET: z.string().min(1).optional(),
+  BROWNIE_AGENT_SOCKET: z.string().min(1).optional(),
   BROWNIE_MINDMOUNT_BIN: z.string().min(1).default("mindmount"),
   BROWNIE_AGENT_PORT: z.coerce
     .number({ message: "must be a port number" })
@@ -125,6 +142,10 @@ const envSchema = z.object({
     .max(65535)
     .optional(),
   BROWNIE_AGENT_HOST: z.string().optional(),
+  BROWNIE_AGENT_SUBNETS: z
+    .string()
+    .default("10.213.0.0/16")
+    .refine(isAgentSubnetPool, "must be an IPv4 CIDR of /28 or wider, like 10.213.0.0/16"),
   BROWNIE_TIMEZONE: zoneSchema.optional(),
   // "none", or a comma list; each entry is checked in loadConfig, which knows NODE_ENV.
   BROWNIE_CLIENT_ORIGINS: z
@@ -261,12 +282,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     driveUrl: e.BROWNIE_DRIVE_URL.replace(/\/$/, ""),
     driveSocket: path.resolve(e.BROWNIE_DRIVE_SOCKET ?? defaultDriveSocket(env)),
     mindmountBin: e.BROWNIE_MINDMOUNT_BIN,
-    agentUrl: (e.BROWNIE_AGENT_URL ?? `http://host.docker.internal:${agentPort}`).replace(
-      /\/$/,
-      "",
+    agentSocket: path.resolve(
+      e.BROWNIE_AGENT_SOCKET ?? path.join(runtimeRootPath(env), "agent.sock"),
     ),
     agentPort,
     agentHosts: agentHosts?.length ? agentHosts : undefined,
+    agentSubnets: e.BROWNIE_AGENT_SUBNETS,
     teamTimezone: e.BROWNIE_TIMEZONE ?? teamZoneDefault(),
   };
 }

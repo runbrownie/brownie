@@ -28,6 +28,18 @@ const authSchema = z
 
 export type AuthReadResult = { ok: true; accountId: string; bytes: Buffer } | { ok: false };
 
+/** Checks the bytes of a Codex `auth.json` (its size and shape). Every failure is `{ ok: false }`, with no detail. */
+export function checkAuthBytes(bytes: Buffer): AuthReadResult {
+  if (bytes.length > MAX_BYTES) return { ok: false };
+  try {
+    const parsed = authSchema.safeParse(JSON.parse(bytes.toString("utf8")));
+    if (!parsed.success) return { ok: false };
+    return { ok: true, accountId: parsed.data.tokens.account_id, bytes };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * Reads a Codex `auth.json` back without following links. Every failure is
  * `{ ok: false }`; no error text or file content ever leaves this function.
@@ -57,10 +69,7 @@ export async function readAuthFile(file: string, owner: { uid: number }): Promis
         len += bytesRead;
       }
       if (len > MAX_BYTES) return { ok: false };
-      const bytes = Buffer.from(buf.subarray(0, len));
-      const parsed = authSchema.safeParse(JSON.parse(bytes.toString("utf8")));
-      if (!parsed.success) return { ok: false };
-      return { ok: true, accountId: parsed.data.tokens.account_id, bytes };
+      return checkAuthBytes(Buffer.from(buf.subarray(0, len)));
     } finally {
       await fh.close().catch(() => undefined);
     }

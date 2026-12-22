@@ -286,3 +286,26 @@ test("the throwaway's script hands Claude exactly its flags, the token in env al
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("VERIFY_ARGS puts the prompt right after -p and a flag right after --tools", () => {
+  const args: readonly string[] = VERIFY_ARGS;
+  // `--tools` takes a list: a prompt placed after it would be eaten, so the empty list is followed by a flag.
+  expect(args.indexOf("-p")).toBe(0);
+  expect(args[1]).toBe("Reply with the single word OK.");
+  expect(args).toEqual([
+    "-p",
+    "Reply with the single word OK.",
+    "--model",
+    "haiku",
+    "--max-turns",
+    "1",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--output-format",
+    "json",
+  ]);
+  const tools = args.indexOf("--tools");
+  expect(args[tools + 1]).toBe("");
+  expect(args[tools + 2]?.startsWith("--")).toBe(true);
+});

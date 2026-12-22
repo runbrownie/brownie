@@ -107,6 +107,8 @@ async function setup(o: {
   sysbox?: "present" | "absent";
   engine?: boolean;
   dockerFailed?: boolean;
+  /** The daemon never answers on its socket (default: it answers). */
+  dockerSilent?: boolean;
   env?: Record<string, string>;
   /** The agent is archived or terminated before its runtime loads. */
   ended?: "archived" | "terminated";
@@ -177,6 +179,7 @@ async function setup(o: {
   const docker = new FakeDockerClient();
   docker.runtimes = o.sysbox === "present" ? ["runc", "sysbox-runc"] : ["runc"];
   docker.dockerFailed = () => o.dockerFailed === true;
+  docker.dockerAnswers = () => o.dockerSilent !== true;
   docker.images.set(IMAGE, {
     id: "sha256:img1",
     labels: {
@@ -190,6 +193,7 @@ async function setup(o: {
     log: silentLog,
     serverId: testServerId,
     imageLabels: testImageLabels,
+    dockerInsideWaitMs: 300,
   });
   const resolver = new ConfigResolver({
     configs,
@@ -418,6 +422,18 @@ test("a dockerd that didn't start reads failed, the container is still ready, an
   expect(container(w)?.running).toBe(true);
   expect((await dockerNotices(w)).map((r) => r.body)).toEqual([
     "Docker inside is on, but its daemon didn't start this time; see /var/log/dockerd.log in the sandbox.",
+  ]);
+});
+
+test("a daemon that neither answers nor fails within the wait reads unknown, never failed, and the start goes on", async () => {
+  const w = await setup({ yaml: DOCKER_ON, sysbox: "present", dockerSilent: true });
+
+  await runTurn(w);
+
+  expect(w.rt.live().dockerInside).toBe("unknown");
+  expect(container(w)?.running).toBe(true);
+  expect((await dockerNotices(w)).map((r) => r.body)).toEqual([
+    notices.dockerInsideUnavailable("unknown"),
   ]);
 });
 

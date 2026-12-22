@@ -4,7 +4,7 @@ import path from "node:path";
 import { type HarnessDriver, localTransport } from "@brownie/harness";
 import { FIELD_MSG } from "../../field-messages.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
-import { runThrowaway, THROWAWAY_HOME } from "../throwaway.ts";
+import { runThrowaway, THROWAWAY_HOME, type ThrowawayResult } from "../throwaway.ts";
 import type { VerifyResult } from "../types.ts";
 
 const PROMPT = "Reply with the single word OK.";
@@ -128,7 +128,7 @@ async function verifyInContainer(
   timeoutMs: number,
 ): Promise<VerifyResult> {
   if (/[\r\n]/.test(token)) return rejected("oauth_token");
-  let r: Awaited<ReturnType<typeof runThrowaway>>;
+  let r: ThrowawayResult;
   try {
     r = await runThrowaway(p.docker, {
       image: p.image,

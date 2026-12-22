@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Docker from "dockerode";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { httpDriveClient } from "../../drive/client.ts";
 import { driveIssuer } from "../../drive/issuer.ts";
 import { MOUNT_IMAGE } from "../../drive/mount-config.ts";
@@ -17,6 +17,7 @@ import {
   ROOT_EXEC_ENV,
 } from "../../runners/isolation/docker/container-spec.ts";
 import { DockerIsolation } from "../../runners/isolation/docker.ts";
+import { memoryWorkloadSubnets } from "../../runners/testing/memory-subnets.ts";
 import type { Workload, WorkloadSpec } from "../../runners/types.ts";
 import { sid6 } from "../../settings/team-settings.ts";
 import { WorkspaceHosts } from "../workspace-host.ts";
@@ -59,6 +60,8 @@ let socketDir = "";
 let isolation: DockerIsolation;
 let drive: ReturnType<typeof httpDriveClient>;
 let workload: Workload;
+/** A test failed: `afterAll` prints every container's logs before it removes them (CI keeps nothing else). */
+let failed = false;
 
 const owner = { ownerId, ownerRef: ref };
 const spec: WorkloadSpec = {
@@ -97,6 +100,11 @@ const mountsUnderShare = () =>
       return target === share || target.startsWith(`${share}/`);
     });
 
+const placeholder = (file: string) => {
+  writeFileSync(file, "");
+  return file;
+};
+
 describe.skipIf(!enabled)("a Docker workload with its home volume and the drive", () => {
   beforeAll(async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
@@ -111,7 +119,7 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       driveUrl: url as string,
     });
     isolation = new DockerIsolation({
-      connection: new ThisMachineConnection({ docker, agentPort: 0 }),
+      connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
       containers: new ContainerManager({
         docker,
         log,
@@ -125,25 +133,40 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       }),
       hosts,
       refOf: async (id) => (id === ownerId ? ref : undefined),
+      subnets: memoryWorkloadSubnets(),
       transport: { commOf: () => "claude", binOf: () => "claude" },
       log,
       drive: {
         tokens,
         generationOf: async () => 0,
         mountImage: MOUNT_IMAGE,
-        relay: {
-          image: RELAY_IMAGE,
-          driveSocket: socket.path,
-          drivePort: Number(new URL(url as string).port) || 80,
-          serverUid: process.getuid?.() ?? 0,
-          serverGid: process.getgid?.() ?? 0,
-        },
+      },
+      relay: {
+        image: RELAY_IMAGE,
+        driveSocket: socket.path,
+        drivePort: Number(new URL(url as string).port) || 80,
+        // No agent listener in this test: the relay binds a placeholder, which nothing answers on.
+        agentSocket: placeholder(path.join(socketDir, "agent.sock")),
+        agentPort: () => 0,
+        serverUid: process.getuid?.() ?? 0,
+        serverGid: process.getgid?.() ?? 0,
       },
     });
   }, 120_000);
 
+  beforeEach(({ onTestFailed }) => {
+    onTestFailed(() => {
+      failed = true;
+    });
+  });
+
   afterAll(async () => {
     const byServer = { label: [`${LABEL_SERVER}=${serverId}`] };
+    if (failed)
+      for (const c of await dk.listContainers({ all: true, filters: byServer })) {
+        const logs = await docker.logsTail(c.Id, 200).catch((e) => `(no logs: ${e})`);
+        console.error(`--- ${c.Names.join(",")} (${c.State}: ${c.Status})\n${logs}`);
+      }
     for (const c of await dk.listContainers({ all: true, filters: byServer }))
       await dk
         .getContainer(c.Id)

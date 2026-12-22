@@ -1,6 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import type { AgentRuntimeSpec } from "@brownie/harness";
-import type { SysboxSupport } from "@brownie/shared";
+import { namesServerId, type SysboxSupport } from "@brownie/shared";
 import { type MentionPrincipal, mentionOf, renderMentions } from "@brownie/shared/mentions";
 import { eq } from "drizzle-orm";
 import {
@@ -24,8 +24,10 @@ import {
 import { mentionLookupFor } from "../principals/principal-text.ts";
 import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
 import type { DockerInsideMode } from "../runners/isolation/docker/container-spec.ts";
+import { AGENT_RELAY_URL } from "../runners/isolation/docker/relay.ts";
 import { RUNNER_UNREACHABLE, type RunnerRegistry, UNKNOWN_RUNNER } from "../runners/registry.ts";
-import type { Runner, WorkloadSpec } from "../runners/types.ts";
+import { listenerUrlOf } from "../runners/server-url.ts";
+import type { Runner, Workload, WorkloadSpec } from "../runners/types.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
@@ -153,6 +155,42 @@ export async function checkSpawner(
   return { spawner };
 }
 
+/** The server-address check's failures (runners spec §9.3): the runner reaches another server, or none. */
+export const WRONG_SERVER = "This runner reaches a different Brownie server";
+export const NO_SERVER = "This runner can't reach Brownie";
+/** How long the check may run: the same bound as a start's mount wait. */
+export const SERVER_CHECK_MS = 15_000;
+/** `bwn status --server-id` exits 2 for another server's id. */
+const EXIT_WRONG_SERVER = 2;
+
+/**
+ * Runs `bwn status --server-id` as the agent in its ready workload, through the runner's isolation, before the
+ * harness (runners spec §9.3). It passes only on exit 0 with stdout naming this server (`namesServerId`), so a `bwn`
+ * that doesn't know the flag never passes. A start whose runner reaches another server fails with `WRONG_SERVER`, and
+ * one that gets no answer (or whose check couldn't run) with `NO_SERVER`.
+ */
+export async function checkServerAddress(
+  runner: Runner,
+  workload: Workload,
+  i: { serverId: string; url: string },
+): Promise<void> {
+  let code: number | null;
+  let stdout = "";
+  try {
+    const r = await runner.isolation.runAsAgent(
+      workload,
+      [runner.isolation.paths(workload.ownerRef).bwn, "status", "--server-id", i.serverId],
+      { env: { BROWNIE_URL: i.url }, timeoutMs: SERVER_CHECK_MS },
+    );
+    code = r.timedOut ? null : r.code;
+    stdout = r.stdout;
+  } catch {
+    code = null;
+  }
+  if (code === 0 && namesServerId(stdout, i.serverId)) return;
+  throw new AgentStartError(code === EXIT_WRONG_SERVER ? WRONG_SERVER : NO_SERVER, "runner");
+}
+
 /**
  * Builds the spec for one process start. Holds the agent's workspace lock (keyed by ref)
  * around the whole thing, since `DrivePrepare` takes no lock itself.
@@ -220,11 +258,11 @@ export function createPrepareStart(d: {
       const config = effective.config;
       const spawned = spawnerRow ? await checkSpawner(d, agent, effective) : null;
       const { capabilities } = runner.isolation;
-      // Where the process reaches the agent listener: a sandboxed workload through the bridge address
-      // (`BROWNIE_AGENT_URL`), one on the host over loopback, until the relay (spec §9).
+      // Where the process reaches the agent listener (spec §9.1): a sandboxed workload through the relay on its own
+      // network, a Host one at the address its Connection gives.
       const listenerUrl = capabilities.sandboxed
-        ? d.config.agentUrl
-        : `http://127.0.0.1:${d.config.agentPort}`;
+        ? AGENT_RELAY_URL
+        : listenerUrlOf(runner.connection.serverEndpoint());
       const browserOn = config.browser?.enabled === true;
       // Browser spec §4.5/§6.1: started here, before the credential work, and awaited after it, so a slow check overlaps
       // that work instead of following it. It never rejects: a failed check only costs a notice.

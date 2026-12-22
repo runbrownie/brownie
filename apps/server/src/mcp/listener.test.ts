@@ -1,9 +1,12 @@
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { request } from "node:http";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
 import { afterEach, expect, test } from "vitest";
 import { SECRETS_UNAUTHORIZED } from "../secrets/agent-fetch.ts";
-import { BRIDGE_WARNING } from "./bind-hosts.ts";
 import { LISTENER_ROUTES, LISTENER_UPGRADES, startAgentListener } from "./listener.ts";
 import { AgentTokens } from "./tokens.ts";
 
@@ -306,29 +309,6 @@ test("hop-by-hop headers of the MCP response are not copied, on JSON and SSE res
   }
 });
 
-// 192.0.2.1 (TEST-NET-1) is on no host interface: binding it fails with EADDRNOTAVAIL, like a rootless/remote gateway.
-test("an optional host that is not a local address warns once; the listener stays up on loopback", async () => {
-  const warns: unknown[][] = [];
-  const capture = { ...(log as object), warn: (...a: unknown[]) => warns.push(a) } as never;
-  const l = await startAgentListener({
-    hosts: ["127.0.0.1", "192.0.2.1"],
-    optionalHosts: ["192.0.2.1"],
-    port: 0,
-    allowedSources: ["127.0.0.0/8"],
-    version: "9.9.9",
-    serverId: async () => "11111111-2222-4333-8444-555555555555",
-    tokens: new AgentTokens(),
-    isEnded: async () => false,
-    mcp: async () => new Response("{}"),
-    secrets: async () => ({ ok: true, secrets: [] }),
-    gitCredential: async () => undefined,
-    log: capture,
-  });
-  closers.push(l.close);
-  expect(l.hosts).toEqual(["127.0.0.1"]);
-  expect(warns).toEqual([[{ host: "192.0.2.1" }, BRIDGE_WARNING]]);
-  expect((await fetch(`http://127.0.0.1:${l.port}/api/status`)).status).toBe(200);
-});
 test("a required host that can't be bound fails the start", async () => {
   await expect(
     startAgentListener({
@@ -346,11 +326,58 @@ test("a required host that can't be bound fails the start", async () => {
     }),
   ).rejects.toThrow(/could not bind 192\.0\.2\.1/);
 });
-test("an optional host failing for another reason (address in use) still fails the start", async () => {
-  const { port } = await startOnPort();
-  await expect(start({ hosts: ["127.0.0.1"], optionalHosts: ["127.0.0.1"], port })).rejects.toThrow(
-    /could not bind 127\.0\.0\.1/,
+/** One request over a unix socket: its status and body. */
+function overSocket(
+  socketPath: string,
+  o: { method: string; path: string; headers?: Record<string, string>; body?: string },
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { socketPath, method: o.method, path: o.path, headers: o.headers },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => {
+          body += c;
+        });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    req.end(o.body);
+  });
+}
+
+test("the agent listener answers on its unix socket", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bwn-agent-sock-"));
+  closers.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const socketPath = path.join(dir, "run", "agent.sock");
+  // No TCP source is allowed at all: the socket has no source check, only its file mode.
+  const { tokens, seen } = await start({ allowedSources: [], socketPath });
+  expect(statSync(socketPath).mode & 0o777).toBe(0o600);
+  expect(statSync(path.dirname(socketPath)).mode & 0o777).toBe(0o700);
+
+  const status = await overSocket(socketPath, { method: "GET", path: "/api/status" });
+  expect(status.status).toBe(200);
+  expect(JSON.parse(status.body)).toEqual({
+    version: "9.9.9",
+    serverId: "11111111-2222-4333-8444-555555555555",
+  });
+  // The token is checked as on TCP.
+  expect((await overSocket(socketPath, { method: "POST", path: "/mcp", body: "{}" })).status).toBe(
+    401,
   );
+  const ok = await overSocket(socketPath, {
+    method: "POST",
+    path: "/mcp",
+    headers: {
+      authorization: `Bearer ${tokens.mint("ag1").token}`,
+      "content-type": "application/json",
+    },
+    body: "{}",
+  });
+  expect(ok.status).toBe(200);
+  expect(seen).toEqual(["ag1"]);
 });
 
 test("C2: every listener route is classified with its auth; a new one fails until it is", async () => {

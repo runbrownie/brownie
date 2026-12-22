@@ -31,6 +31,7 @@ import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { AGENT_HOME, LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
+import { AGENT_RELAY_URL } from "../src/runners/isolation/docker/relay.ts";
 import { dockerodeClient } from "../src/runtime/docker/client.ts";
 import { principalSql, testRef } from "../src/test/principals.ts";
 import { byHandle } from "./by-handle.ts";
@@ -344,7 +345,7 @@ try {
   });
   appBuilt = true;
   await app.listen({ host: config.host, port: config.port });
-  say(`  server: http://${config.host}:${config.port}; agents reach it at ${config.agentUrl}`);
+  say(`  server: http://${config.host}:${config.port}; agents reach it at ${AGENT_RELAY_URL}`);
   await conn.sql.unsafe(principalSql("smoke", "human", "smoke"));
   await conn.sql`insert into users (id, name, email) values ('smoke', 'Smoke', 'smoke@example.invalid')`;
 
@@ -538,7 +539,7 @@ try {
 
   // 6. Brownie is reachable from the container (spec §11.6). Since the messaging work BROWNIE_URL names the
   // agent listener, whose /api/status answers the version only (no database check).
-  const curl = await exec(["curl", "-s", "--max-time", "10", `${config.agentUrl}/api/status`]);
+  const curl = await exec(["curl", "-s", "--max-time", "10", `${AGENT_RELAY_URL}/api/status`]);
   let statusBody: { version?: unknown; db?: unknown } = {};
   try {
     statusBody = JSON.parse(curl.stdout);
@@ -546,7 +547,7 @@ try {
   check(
     "6. curl $BROWNIE_URL/api/status from the container answers",
     curl.code === 0 && statusBody.db === undefined && typeof statusBody.version === "string",
-    `GET ${config.agentUrl}/api/status → exit ${curl.code}: ${brief(curl.stdout)}`,
+    `GET ${AGENT_RELAY_URL}/api/status → exit ${curl.code}: ${brief(curl.stdout)}`,
   );
 
   // 7. No sudo in agent containers (Q11b).

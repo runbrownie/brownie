@@ -61,13 +61,15 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   listByLabel: true,
   listByVolume: true,
   logsTail: true,
-  bridgeNetwork: true,
   hostPort: true,
   info: true,
-  inspectContainer: true,
+  containerPid: true,
+  idMapsInContainer: true,
+  containerNetworks: true,
   volumeInspect: true,
   listVolumesByLabel: true,
   volumeSizes: true,
+  networkInfo: true,
   wait: true,
   pull: false,
   create: false,
@@ -78,11 +80,14 @@ const DOCKER_READS: Record<keyof DockerClient, boolean> = {
   execStream: false,
   ensureNetwork: false,
   networkConnect: false,
+  networkDisconnect: false,
+  execDetached: false,
   volumeCreate: false,
   volumeRemove: false,
   networkCreate: false,
   networkRemove: false,
   runToExit: false,
+  runAttached: false,
 };
 
 /** A test app's Docker unless the test passes its own: no call reaches a daemon, so no test starts a real container. */
@@ -127,6 +132,8 @@ export interface TestAppOptions {
   drive?: AppDeps["drive"];
   /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
   chatgptRefresh?: boolean;
+  /** Runs every start's server-address check (off unless a test turns it on: its Host runner has no `bwn`). */
+  serverAddressCheck?: boolean;
   /** The server's calls to Anthropic and OpenAI; `noNetworkFetch` when absent, never the global `fetch`. */
   fetch?: AppDeps["fetch"];
 }
@@ -167,6 +174,8 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       BROWNIE_ALLOW_HOST_RUNNERS: "true",
       // Every app binds a real agent listener: let the OS pick the port so test files can run in parallel.
       BROWNIE_AGENT_PORT: "0",
+      // Each app's own agent socket, in its own home: never another app's (or a live server's).
+      BROWNIE_AGENT_SOCKET: path.join(home, "run", "agent.sock"),
       BROWNIE_CLAUDE_BIN: versionOnlyClaude(),
       // Never the host's own `codex`: Codex is not installed unless a test points this at a fake.
       BROWNIE_CODEX_BIN: path.join(home, "no-codex", "codex"),
@@ -203,6 +212,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
       chatgptRefresh: o.chatgptRefresh === true,
+      serverAddressCheck: o.serverAddressCheck === true,
       fetch: o.fetch ?? noNetworkFetch,
       // No test starts a throwaway container on the real daemon: the server's own harness calls use the host binary.
       harnessCallsOnHost: true,

@@ -5,11 +5,13 @@ import type { ContainerManager } from "../../runners/isolation/docker/agent-cont
 import type { DockerClient } from "../../runtime/docker/client.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { ThisMachineConnection } from "../connection/this-machine.ts";
+import type { WorkloadSubnets } from "../isolation/docker/networks.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
 import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
 import { fakeFusermount, fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
 import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
+import { memoryWorkloadSubnets } from "./memory-subnets.ts";
 
 /**
  * This machine's two runners as fakes, in a registry with no rows behind it (a test's): This machine (Docker) and This
@@ -17,10 +19,27 @@ import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
  * connection (`connection.setState`) or read what the isolation was asked.
  */
 export function thisMachineTestRunners(
-  o: { allowHostRunners?: () => boolean; dockerAnswers?: () => boolean } = {},
+  o: {
+    allowHostRunners?: () => boolean;
+    dockerAnswers?: () => boolean;
+    /** The agent listener's port the Connection gives Host agents (`serverEndpoint`); 0 by default. */
+    agentPort?: number;
+  } = {},
 ): RunnerRegistry & { fakes: { docker: FakeRunner; host: FakeRunner } } {
-  const docker = createFakeRunner({ isolation: "docker", name: THIS_MACHINE_DOCKER });
-  const host = createFakeRunner({ isolation: "host", name: THIS_MACHINE_HOST });
+  const connection =
+    o.agentPort === undefined
+      ? undefined
+      : { endpoint: { kind: "tcp" as const, host: "127.0.0.1", port: o.agentPort } };
+  const docker = createFakeRunner({
+    isolation: "docker",
+    name: THIS_MACHINE_DOCKER,
+    ...(connection ? { connection } : {}),
+  });
+  const host = createFakeRunner({
+    isolation: "host",
+    name: THIS_MACHINE_HOST,
+    ...(connection ? { connection } : {}),
+  });
   const registry = RunnerRegistry.fixed([
     {
       runner: docker,
@@ -50,8 +69,10 @@ export function thisMachineRealRunners(o: {
   /** The harness binary inside the image. */
   dockerBin: string;
   ownerOf?: (agentId: string) => { id: string; ref: string } | undefined;
+  /** The Docker runner's /28 ledger; an in-memory one of its own by default. */
+  subnets?: WorkloadSubnets;
 }): RunnerRegistry {
-  const connection = new ThisMachineConnection({ docker: o.docker, agentPort: 0 });
+  const connection = new ThisMachineConnection({ docker: o.docker, agentPort: () => 0 });
   const mm = fakeMindmount(path.join(o.home, ".fake-mindmount"));
   return RunnerRegistry.fixed([
     {
@@ -64,6 +85,7 @@ export function thisMachineRealRunners(o: {
           containers: o.containers,
           hosts: o.hosts,
           refOf: o.refOf,
+          subnets: o.subnets ?? memoryWorkloadSubnets(),
           transport: {
             commOf: () => "claude",
             binOf: () => o.dockerBin,

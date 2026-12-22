@@ -63,6 +63,8 @@ let codex: {
   maxLive: number;
   /** How long one run takes (a real one takes seconds). */
   delayMs: number;
+  /** How long it hangs after writing the copy, before it answers. */
+  hangMs?: number;
   during?: () => Promise<void>;
 };
 const writes: { path: string; ifMatch?: string }[] = [];
@@ -89,7 +91,8 @@ beforeEach(() => {
         };
         return {
           code: 0,
-          stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(copy)}\n`,
+          stdout: `${JSON.stringify(answer)}\n`,
+          files: { "/run/throwaway/auth.json": `${JSON.stringify(copy)}\n` },
         };
       }
       const next = {
@@ -107,7 +110,9 @@ beforeEach(() => {
       };
       return {
         code: 0,
-        stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(next)}\n`,
+        stdout: `${JSON.stringify(answer)}\n`,
+        files: { "/run/throwaway/auth.json": `${JSON.stringify(next)}\n` },
+        ...(codex.hangMs ? { delayMs: codex.hangMs } : {}),
       };
     } finally {
       codex.live -= 1;
@@ -127,7 +132,7 @@ const recorded = (): DriveClient => ({
 const log = (level: string) => (o: object, msg: string) =>
   void logs.push({ level, o: o as Record<string, unknown>, msg });
 
-function refresher(carriers: AccountCarrier[] = []) {
+function refresher(carriers: AccountCarrier[] = [], o: { timeoutMs?: number } = {}) {
   return new ChatgptRefresh({
     db: t.db,
     drive: recorded(),
@@ -138,6 +143,7 @@ function refresher(carriers: AccountCarrier[] = []) {
         image: "brownie-base:test",
         serverId: async () => "server-1",
         bin: "/usr/local/bin/codex",
+        ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
       }),
     lock: new KeyedMutex(),
     now: () => NOW,
@@ -206,6 +212,24 @@ test("the refreshed file is written in place with If-Match, so the agents' links
   expect((await tokensOf(a)).refresh_token).toBe("rt-2");
   // Nothing about the tokens is logged.
   expect(JSON.stringify(logs)).not.toMatch(/rt-\d|at-new/);
+});
+
+test("a throwaway that times out still hands back a refreshed auth.json", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const before = await drive.stat(accountFile(a));
+  // Codex refreshed the copy at once, then hung past the throwaway's limit with no answer.
+  codex.hangMs = 60_000;
+  expect(await refresher([], { timeoutMs: 100 }).refresh(a)).toBe("written");
+  expect(codex.runs).toBe(1);
+  expect((await tokensOf(a)).refresh_token).toBe("rt-2");
+  expect(writes).toEqual([{ path: accountFile(a), ifMatch: before?.etag }]);
+  expect(logs).toContainEqual(
+    expect.objectContaining({ msg: "chatgpt.refresh_retry", o: { account: a, reason: "timeout" } }),
+  );
+  // The copy was read out of the running container, then the container was removed.
+  expect(docker.ops().slice(-2)).toEqual(["execRun", "remove"]);
+  expect(docker.containers.size).toBe(0);
 });
 
 test("two refreshes of one account run one at a time", async () => {
@@ -429,7 +453,8 @@ const modelListCodex = (o: { refreshes: boolean; during?: () => Promise<void> })
     };
     return {
       code: 0,
-      stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(out)}\n`,
+      stdout: `${JSON.stringify(answer)}\n`,
+      files: { "/run/throwaway/auth.json": `${JSON.stringify(out)}\n` },
     };
   };
   return seen;

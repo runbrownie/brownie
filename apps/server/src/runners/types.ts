@@ -59,7 +59,13 @@ export type RunnerCheck = {
   title: string;
   fix?: string;
   command?: string;
+  /** Text after the command, on the same line ("(again after each reboot)"). */
+  commandNote?: string;
+  /** A docs link after the fix (the hardening page, how to install Sysbox). */
+  link?: { text: string; url: string };
 };
+/** What reaching Brownie from a runner found (runners spec §9.3): the right server, another one, or none. */
+export type ServerProbe = "match" | "different" | "unreachable";
 export type ProbeResult = { ok: true; version: string } | { ok: false; reason: string };
 
 /** The built-in browser for a runner's agents. A placeholder: PR7 fills it (ensure, stop, remove). */
@@ -76,6 +82,11 @@ export interface RunnerConnection {
   spawn(cmd: string[], o: { env: Record<string, string>; cwd: string }): Transport;
   /** A short command, collected (probes, checks, reap). Bounded by a timeout. */
   run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult>;
+  /**
+   * A file of the machine itself, as text (`/proc/net/route`, a container's `/proc/<pid>/uid_map`): this machine
+   * reads it directly, an SSH machine with `/bin/cat` through `run`. Throws when it can't be read.
+   */
+  readFile(path: string): Promise<string>;
   /** The machine's Docker Engine API (dockerode), or undefined when it has none or the user can't reach it. */
   docker(): DockerClient | undefined;
   /** A TCP stream to an address as the machine sees it (browser CDP). */
@@ -121,6 +132,12 @@ export interface RunnerIsolation {
    */
   forget?(owner: WorkloadRef): void;
   /**
+   * A workload the reconcile lists as not running, stopped by something else than Brownie (a crash, a daemon restart, a
+   * reboot), gives back what it holds only while it runs (Docker: its network and /28, spec §9.4). Absent where it holds
+   * nothing such.
+   */
+  freeStopped?(owner: WorkloadRef): Promise<void>;
+  /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
    * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't
    * Brownie's to track (a test's fake driver).
@@ -131,6 +148,21 @@ export interface RunnerIsolation {
    * removal left part of included. Throws unless the listing is complete.
    */
   list(): Promise<WorkloadInfo[]>;
+  /**
+   * A short command as the agent, in a ready workload, with `env` over the workload's fixed system PATH: the start's
+   * server-address check (`bwn status --server-id`). A command that outlasts `timeoutMs` ends with `timedOut`.
+   */
+  runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult>;
+  /**
+   * Whether the Brownie server with this id answers where this runner's agents reach it (runners spec §9.3), asked
+   * the way an agent would: Docker, from a throwaway container on a probe network through the relay (`image` is
+   * the one it runs); Host, with `curl` through the Connection. Throws when the probe itself couldn't run.
+   */
+  probeServer(o: { serverId: string; image: string }): Promise<ServerProbe>;
   /** The harness binary's version on this runner. */
   probeHarness(h: HarnessId, image?: string): Promise<ProbeResult>;
   /**

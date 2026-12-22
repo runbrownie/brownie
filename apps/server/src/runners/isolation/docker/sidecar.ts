@@ -18,10 +18,17 @@ export const MOUNT_TOKEN_FILE = "/run/mm/token";
 /** Brownie's mount tuning in the sidecar (spec §7.6), written from the container's env before the mount starts. */
 export const MOUNT_CONFIG_FILE = "/etc/brownie-mount.toml";
 /**
+ * The share folder inside the sidecar, and the mount point in it. Under `/mnt` because the AppArmor profile that
+ * Ubuntu 25.04 and later ship for `/usr/bin/fusermount3` lets it mount only under `$HOME`, `/mnt`, `/media`, `/tmp`
+ * and `/run/user/<uid>`, and that profile applies to the helper inside the container too.
+ */
+const SIDECAR_SHARE = "/mnt/shared";
+const SIDECAR_MOUNT_POINT = `${SIDECAR_SHARE}/fs`;
+/**
  * The mount's status file. It is there as soon as the mount is, token or not: the mount answers only when it says
  * `reachable: yes` (with no token, after a restart, it says `reachable: no` and why).
  */
-export const MOUNT_STATUS_FILE = "/shared/fs/.mindmount/status";
+export const MOUNT_STATUS_FILE = `${SIDECAR_MOUNT_POINT}/.mindmount/status`;
 /** The drive as the sidecar reaches it: the relay, on the runner's drive network (spec §7.1). */
 export const DRIVE_ADDRESS = `http://drive:${DRIVE_RELAY_PORT}`;
 /** How long a start waits for the mount's status file (spec §7.5). */
@@ -50,7 +57,7 @@ export interface SidecarInputs {
 
 /**
  * The drive's mount for one workload (spec §7.5): `/dev/fuse`, `SYS_ADMIN` and AppArmor unconfined, the share folder at
- * `/shared` with `rshared` (Binds, so the daemon creates it), restarted unless stopped, on the drive network. The
+ * `/mnt/shared` with `rshared` (Binds, so the daemon creates it), restarted unless stopped, on the drive network. The
  * mount shows every file as the agent's host ids, and reads its token from the tmpfs.
  */
 export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
@@ -61,7 +68,7 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
     Cmd: [
       "/usr/local/bin/mindmount",
       "mount",
-      "/shared/fs",
+      SIDECAR_MOUNT_POINT,
       "--server",
       DRIVE_ADDRESS,
       "--uid",
@@ -80,7 +87,7 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
       ],
       CapAdd: ["SYS_ADMIN"],
       SecurityOpt: ["apparmor:unconfined"],
-      Binds: [`${i.names.share}:/shared:rshared`],
+      Binds: [`${i.names.share}:${SIDECAR_SHARE}:rshared`],
       Tmpfs: { "/run/mm": "rw,nosuid,nodev,noexec,mode=0700" },
       NetworkMode: i.names.driveNetwork,
       RestartPolicy: { Name: "unless-stopped" },
@@ -91,10 +98,17 @@ export function sidecarSpec(i: SidecarInputs): ContainerCreateOptions {
 /**
  * Makes the workload's sidecar exist with this spec and run: a running one of the same spec is kept (its mount is
  * live), a stopped one is started, and one whose spec differs is stopped gracefully and recreated. Returns its id.
+ * While another process of the workspace runs (`othersLive`), a running sidecar whose spec differs is kept as it is,
+ * like the agent container's (Q66): the first start with no other process recreates it.
  */
 export async function ensureSidecar(
   docker: DockerClient,
-  i: SidecarInputs & { serverId: string; ownerId: string },
+  i: SidecarInputs & {
+    serverId: string;
+    ownerId: string;
+    othersLive?: boolean;
+    log?: { info: (o: object, msg: string) => void };
+  },
 ): Promise<string> {
   const spec = sidecarSpec(i);
   const hash = hashOf(spec);
@@ -104,6 +118,13 @@ export async function ensureSidecar(
     throw new AgentStartError(`A container named ${name} exists that Brownie didn't create.`);
   if (existing && existing.labels[LABEL_SPEC_HASH] === hash) {
     if (!existing.running) await docker.start(existing.id);
+    return existing.id;
+  }
+  if (existing?.running && i.othersLive) {
+    i.log?.info(
+      { container: existing.id },
+      "drive mount spec changed; another process of the workspace runs, so the running mount is kept",
+    );
     return existing.id;
   }
   if (existing) {
@@ -173,8 +194,16 @@ export async function waitMounted(
     if (!c?.running || Date.now() >= deadline) break;
     await sleep(POLL_MS);
   }
+  throw await mountFailed(docker, sidecarId);
+}
+
+/** `MOUNT_FAILED` with the sidecar's last log lines as the detail (what its mount said before it stopped). */
+export async function mountFailed(
+  docker: DockerClient,
+  sidecarId: string,
+): Promise<AgentStartError> {
   const logs = await withTimeout(docker.logsTail(sidecarId, LOG_TAIL_LINES), 5_000, "timed out")
     .then((l) => l.trim())
     .catch(() => "");
-  throw new AgentStartError(MOUNT_FAILED, undefined, undefined, logs.slice(-2000) || undefined);
+  return new AgentStartError(MOUNT_FAILED, undefined, undefined, logs.slice(-2000) || undefined);
 }

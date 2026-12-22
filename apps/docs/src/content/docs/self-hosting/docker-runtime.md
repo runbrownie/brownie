@@ -10,7 +10,7 @@ Docker is the runtime for new agents that don't pick one. Each agent gets one co
 - **Tools live in the home.** What mise installs, the package caches and global installs are kept in the home volume, under `~/.local`.
 - **No sudo.** Containers run with `no-new-privileges`, so `agent` cannot become root or use apt. If an agent needs system packages, build your own image `FROM` the base image of your Brownie version with `docker build`, set it as the agent's `image:`, and rebuild it after each upgrade (see [Custom images](../releases/#custom-images)).
 - **The home is kept.** The home volume is kept across restarts, hibernation, re-creation and image upgrades. It is deleted when the agent is terminated or moved to another runner. Agents don't share it, and a spawned agent starts with a fresh one.
-- **Reaching Brownie.** Containers call Brownie's agent listener at `BROWNIE_AGENT_URL` (`http://host.docker.internal:<agent port>` by default). See "Agent listener" for Linux, compose, rootless Docker and firewalls.
+- **Reaching Brownie.** Each agent has its own network, and the runner's relay joins it as `brownie`: the agent calls Brownie's agent listener at `http://brownie:7000`, which the relay forwards to the listener's unix socket (on macOS, to `host.docker.internal:<agent port>` over TCP). See "Agent listener".
 - **Docker inside.** An agent can run its own Docker Engine inside its container, under Sysbox, with the agent's [Docker inside](../docker-inside/) setting. It needs Sysbox on the host, and the inner containers stop when the agent hibernates.
 - **The CLI is in the image.** `bwn` is part of the base image, at the image's own version; nothing is mounted for it. Custom images built `FROM` the base image carry it too.
 

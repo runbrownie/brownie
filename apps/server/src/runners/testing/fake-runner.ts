@@ -15,6 +15,7 @@ import type {
   RunnerIsolation,
   RunResult,
   ServerEndpoint,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -46,6 +47,8 @@ const CAPABILITIES: Record<"host" | "docker", IsolationCapabilities> = {
 export class FakeConnection implements RunnerConnection {
   readonly kind = "this_machine" as const;
   readonly runs: string[][] = [];
+  /** Every path `readFile` was asked for, in order. */
+  readonly reads: string[] = [];
   readonly spawned: { cmd: string[]; transport: FakeTransport }[] = [];
   private current: ConnectionState = { state: "ready" };
   private readonly listeners = new Set<(s: ConnectionState) => void>();
@@ -53,6 +56,11 @@ export class FakeConnection implements RunnerConnection {
   constructor(
     private readonly o: {
       onRun?: (cmd: string[]) => RunResult;
+      /**
+       * The machine's files (`readFile`); a path it doesn't answer can't be read. Without it, a fake Docker's
+       * `hostFile` answers.
+       */
+      onReadFile?: (path: string) => string | undefined;
       docker?: DockerClient;
       endpoint?: ServerEndpoint;
     } = {},
@@ -80,6 +88,15 @@ export class FakeConnection implements RunnerConnection {
   async run(cmd: string[]) {
     this.runs.push(cmd);
     return this.o.onRun?.(cmd) ?? { code: 0, stdout: "", stderr: "" };
+  }
+  async readFile(path: string) {
+    this.reads.push(path);
+    // Unscripted, a fake Docker's machine answers for its containers' `/proc/<pid>` maps.
+    const docker = this.o.docker as { hostFile?: (path: string) => string | undefined } | undefined;
+    const text = this.o.onReadFile ? this.o.onReadFile(path) : docker?.hostFile?.(path);
+    if (text === undefined)
+      throw Object.assign(new Error(`ENOENT: no such file, open '${path}'`), { code: "ENOENT" });
+    return text;
   }
   docker() {
     return this.o.docker;
@@ -116,6 +133,12 @@ export class FakeIsolation implements RunnerIsolation {
   /** What `probeHarness` answers; a version by default. */
   probe: ProbeResult = { ok: true, version: "0.0.0-fake" };
   checks: RunnerCheck[] = [];
+  /** Every `runAsAgent`, with its command and env. */
+  readonly agentRuns: { workload: Workload; cmd: string[]; env: Record<string, string> }[] = [];
+  /** What `runAsAgent` answers; undefined: exit 0 naming the server it was asked about, as `bwn` does for this server. */
+  agentRun: RunResult | undefined;
+  /** What `probeServer` answers, or throws (a probe that couldn't run). */
+  serverProbe: ServerProbe | Error = "match";
   /** The next transport's options (exit on stdin EOF, a scripted peer); applied to each `transport` call. */
   transportOptions: ConstructorParameters<typeof FakeTransport>[0] = {};
   /** When set, the harness runs through it instead of a FakeTransport (a real fake binary over `localTransport`). */
@@ -190,6 +213,14 @@ export class FakeIsolation implements RunnerIsolation {
     if (this.onRemove) return this.onRemove(owner, o);
     const had = this.workloads.delete(owner.ownerId);
     return this.kind === "docker" && had ? { container: "removed" } : undefined;
+  }
+  async runAsAgent(workload: Workload, cmd: string[], o: { env: Record<string, string> }) {
+    this.agentRuns.push({ workload, cmd, env: o.env });
+    return this.agentRun ?? { code: 0, stdout: `ok ${cmd.at(-1) ?? ""}\n`, stderr: "" };
+  }
+  async probeServer(): Promise<ServerProbe> {
+    if (this.serverProbe instanceof Error) throw this.serverProbe;
+    return this.serverProbe;
   }
   forget(owner: WorkloadRef): void {
     this.forgetCalls.push(owner);

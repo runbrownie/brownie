@@ -93,6 +93,7 @@ export default defineConfig({
             "spawning",
             "browser",
             "docker-inside",
+            "hardening",
             "running-on-a-server",
             "releases",
             "cli",

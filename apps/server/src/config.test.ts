@@ -34,10 +34,8 @@ describe("loadConfig", () => {
     expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
     expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "/usr/local/bin/claude" });
     expect(c.harnessBins.codex).toEqual({ host: "codex", docker: "/usr/local/bin/codex" });
-    expect(c.agentUrl).toBe("http://host.docker.internal:3001");
     expect(c.cliBundle).toMatch(/apps\/cli\/dist\/bwn\.js$/);
     expect(path.isAbsolute(c.cliBundle)).toBe(true);
-    expect(loadConfig({ ...ok, PORT: "4000" }).agentUrl).toBe("http://host.docker.internal:4001");
   });
   test("PORT=65535 without BROWNIE_AGENT_PORT, and hostnames in BROWNIE_AGENT_HOST, are config errors", () => {
     expect(() => loadConfig({ ...ok, PORT: "65535" })).toThrow(/BROWNIE_AGENT_PORT/);
@@ -54,11 +52,21 @@ describe("loadConfig", () => {
       ...ok,
       BROWNIE_AGENT_PORT: "0",
       BROWNIE_AGENT_HOST: "127.0.0.1, 10.0.0.5",
-      BROWNIE_AGENT_URL: "http://factory:9000/",
     });
     expect(o.agentPort).toBe(0);
     expect(o.agentHosts).toEqual(["127.0.0.1", "10.0.0.5"]);
-    expect(o.agentUrl).toBe("http://factory:9000");
+    // BROWNIE_AGENT_URL is gone: Docker agents reach Brownie through the relay (runners spec §9.2).
+    expect(o).not.toHaveProperty("agentUrl");
+  });
+  test("BROWNIE_AGENT_SUBNETS defaults to 10.213.0.0/16 and must be an IPv4 CIDR of /28 or wider", () => {
+    expect(loadConfig(ok).agentSubnets).toBe("10.213.0.0/16");
+    expect(loadConfig({ ...ok, BROWNIE_AGENT_SUBNETS: "172.30.0.0/28" }).agentSubnets).toBe(
+      "172.30.0.0/28",
+    );
+    for (const bad of ["10.213.0.0/29", "10.213.0.1/16", "fd00::/48", "10.213.0.0", "x/16"])
+      expect(() => loadConfig({ ...ok, BROWNIE_AGENT_SUBNETS: bad })).toThrow(
+        /BROWNIE_AGENT_SUBNETS/,
+      );
   });
   test("BROWNIE_DRIVE_URL must be an http(s) URL", () => {
     expect(loadConfig(ok).driveUrl).toBe("http://127.0.0.1:7070");
@@ -84,6 +92,18 @@ describe("loadConfig", () => {
     expect(loadConfig(ok).driveSocket).toBe(fallback);
     expect(loadConfig({ ...ok, BROWNIE_DRIVE_SOCKET: "/srv/d.sock" }).driveSocket).toBe(
       "/srv/d.sock",
+    );
+  });
+  test("BROWNIE_AGENT_SOCKET defaults next to the run files and can be set", () => {
+    const xdg = mkdtempSync(path.join(os.tmpdir(), "bwn-xdg-"));
+    expect(loadConfig({ ...ok, XDG_RUNTIME_DIR: xdg }).agentSocket).toBe(
+      path.join(xdg, "brownie", "agent.sock"),
+    );
+    expect(loadConfig(ok).agentSocket).toBe(
+      path.join(os.tmpdir(), `brownie-${process.getuid?.() ?? "user"}`, "agent.sock"),
+    );
+    expect(loadConfig({ ...ok, BROWNIE_AGENT_SOCKET: "/srv/a.sock" }).agentSocket).toBe(
+      "/srv/a.sock",
     );
   });
   test("BROWNIE_AGENT_PORT can't be PORT (unless 0, any free port)", () => {

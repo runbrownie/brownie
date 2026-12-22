@@ -8,12 +8,22 @@ import { dockerTransport } from "../../runtime/docker/exec-transport.ts";
 import { peekSysbox } from "../../runtime/docker/sysbox.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { withTimeout } from "../../with-timeout.ts";
+import {
+  fuseCheck,
+  lanCheck,
+  serverAddressCheck,
+  sharedRootCheck,
+  storagePrivateCheck,
+  sysboxCheck,
+} from "../checks.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
+  RunResult,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -29,21 +39,30 @@ import {
   AGENT_USER,
   DRIVE_ROOT,
   IMAGE_BWN,
+  LABEL_SERVER,
   LABEL_WORKLOAD_OF,
   mapThrough,
   ROOT_EXEC_ENV,
   type WorkloadNames,
 } from "./docker/container-spec.ts";
-import { ensureRelay } from "./docker/relay.ts";
+import {
+  ensureWorkloadNetwork,
+  removeWorkloadNetwork,
+  type WorkloadSubnets,
+} from "./docker/networks.ts";
+import { joinRelay, leaveRelay, type RelayInputs } from "./docker/relay.ts";
+import { defaultGateway, probeLan, probeServerThroughRelay } from "./docker/server-probe.ts";
 import { cleanupShare } from "./docker/share-cleanup.ts";
 import {
   ensureSidecar,
   MOUNT_READY_MS,
   mountAnswers,
+  mountFailed,
   SIDECAR_STOP_SECONDS,
   waitMounted,
   writeMountToken,
 } from "./docker/sidecar.ts";
+import { probeStorage } from "./docker/storage-probe.ts";
 import {
   ensureVolumes,
   listPieceOwners,
@@ -59,6 +78,8 @@ export const TOKEN_ROTATE_MS = 30 * 60_000;
 export const MOUNT_HEALTH_MS = 10_000;
 /** A sidecar stop that hasn't answered within its grace and this much more is reported as failed. */
 const SIDECAR_STOP_BOUND_MS = SIDECAR_STOP_SECONDS * 1000 + 10_000;
+/** The image's coreutils `timeout`, by absolute path: it bounds an exec Docker itself can't kill (`runAsAgent`). */
+const TIMEOUT_BIN = "/usr/bin/timeout";
 /** The link from the home to the drive (spec §7.3), made as the agent: relative, so it resolves in the home. */
 export const DRIVE_LINK_CMD = ["/bin/ln", "-sfn", ".drive/fs", DRIVE_ROOT];
 
@@ -69,14 +90,18 @@ export interface DockerDrive {
   generationOf: (ownerId: string) => Promise<number>;
   /** The mount image (`ghcr.io/mindmount-ai/mindmount:<pinned>`): the sidecar and the cleanup helper. */
   mountImage: string;
-  /** The relay's drive half, as `ensureRelay` takes it. */
-  relay: {
-    image: string;
-    driveSocket: string;
-    drivePort: number;
-    serverUid: number;
-    serverGid: number;
-  };
+}
+
+/** The runner's relay (spec §9.2), as `joinRelay` takes it: how agents reach Brownie, and sidecars the drive. */
+export interface DockerRelay {
+  image: string;
+  driveSocket: string;
+  drivePort: number;
+  agentSocket: string;
+  /** Read at each ensure: the listener's port is known once it is bound. */
+  agentPort: () => number;
+  serverUid: number;
+  serverGid: number;
 }
 
 type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout };
@@ -90,6 +115,11 @@ type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout
 export class DockerIsolation implements RunnerIsolation {
   readonly kind = "docker" as const;
   private readonly awake = new Map<string, Awake>();
+  /**
+   * The tail of each kind of probe: the server-address and LAN probes share one probe network ("network"), and the
+   * storage probe's container has one name ("storage"), so each kind runs one at a time.
+   */
+  private readonly probes = new Map<"network" | "storage", Promise<unknown>>();
 
   constructor(
     private readonly d: {
@@ -97,6 +127,8 @@ export class DockerIsolation implements RunnerIsolation {
       /** The one ContainerManager of the server (never a second one): it names and labels the workloads. */
       containers: ContainerManager;
       hosts: WorkspaceHosts;
+      /** Each workload's /28 for its own network (spec §9.4): the database's ledger in production. */
+      subnets: WorkloadSubnets;
       /** A workspace owner's ref by its id; undefined for an agent this database doesn't know. */
       refOf: (ownerId: string) => Promise<string | undefined>;
       /** `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub, the owner). */
@@ -109,12 +141,23 @@ export class DockerIsolation implements RunnerIsolation {
       };
       /**
        * The drive mount (spec §7.5). Absent (a test whose drive is a fake, with no server to mount), the workload is
-       * its volumes and container alone, with no share folder.
+       * its volumes and container alone, with no share folder. It needs the relay, whose drive half the sidecar reaches.
        */
       drive?: DockerDrive;
-      log?: { warn: (o: object, msg: string) => void };
+      /**
+       * The relay (spec §9.2): each workload's network is joined at its ensure, and left before the network is
+       * removed. Absent (a test with no server to reach), the workload has no way to Brownie.
+       */
+      relay?: DockerRelay;
+      log?: { warn: (o: object, msg: string) => void; info?: (o: object, msg: string) => void };
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /** The image the runner checks' probe containers run (the server's default agent image). */
+      checkImage?: string;
+      /** The machine as the check rows name it; default "This machine". */
+      machine?: string;
+      /** The server's platform: on macOS Docker runs in a VM (spec §9.4); default `process.platform`. */
+      platform?: NodeJS.Platform;
     },
   ) {}
 
@@ -144,9 +187,11 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the agent container
-   * (created or re-created by spec hash, started, answering); then, with the drive, the agent's ids read through the
-   * container's `uid_map`/`gid_map`, the relay and the sidecar with those ids, the token written into the sidecar,
+   * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the workload's own
+   * network on its /28 (spec §9.4; a full pool fails the start with `AGENT_SUBNETS_FULL`); the relay on that network as
+   * `brownie:7000` (spec §9.2); the agent container (created or re-created by spec hash, started, answering); then, with
+   * the drive, the agent's ids read through the container's `uid_map`/`gid_map`, the sidecar with those ids, the token
+   * written into the sidecar,
    * the mount's status waited for (15 s), and the `~/brownie` link made as the agent. While another process of the
    * workspace runs, a spec change keeps the running container (Q66).
    */
@@ -157,7 +202,7 @@ export class DockerIsolation implements RunnerIsolation {
     const { hosts, containers } = this.d;
     const docker = this.docker();
     const names = await containers.names(w.ownerRef);
-    const { serverId } = await containers.identity();
+    const { serverId, sid6 } = await containers.identity();
     const drive = this.d.drive;
     const container = await hosts.containerOp(w.ownerId, async () => {
       await ensureVolumes(docker, {
@@ -166,6 +211,15 @@ export class DockerIsolation implements RunnerIsolation {
         ownerId: w.ownerId,
         dockerInside: w.dockerInside === "on",
       });
+      await ensureWorkloadNetwork(docker, this.d.subnets, {
+        ownerId: w.ownerId,
+        sid6,
+        ref: w.ownerRef,
+        name: names.network,
+        labels: { [LABEL_SERVER]: serverId, [LABEL_WORKLOAD_OF]: w.ownerId },
+      });
+      // The relay answers on the workload's network as `brownie:7000` before the agent's first process runs.
+      if (this.d.relay) await this.joinRelay(this.d.relay, names.network, signal);
       const c = await containers.ensure({
         agentId: w.ownerId,
         ref: w.ownerRef,
@@ -193,15 +247,15 @@ export class DockerIsolation implements RunnerIsolation {
   private async mountDrive(
     docker: DockerClient,
     drive: DockerDrive,
-    w: WorkloadRef,
+    w: WorkloadSpec,
     names: WorkloadNames,
     containerId: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const { serverId, sid6, prefix } = await this.d.containers.identity();
-    await ensureRelay(docker, { sid6, prefix, serverId, ...drive.relay, signal });
+    const { serverId } = await this.d.containers.identity();
+    if (!this.d.relay) throw new Error("a Docker workload mounts the drive without the relay");
     // The agent's 1000 as the host sees it: the same under runc, shifted under Sysbox's user namespace (check 3.4).
-    const maps = await docker.inspectContainer(containerId);
+    const maps = await this.idMaps(docker, containerId);
     const uid = mapThrough(maps.uidMap, AGENT_UID);
     const gid = mapThrough(maps.gidMap, AGENT_GID);
     await this.d.containers.ensureImage(drive.mountImage, signal);
@@ -215,11 +269,20 @@ export class DockerIsolation implements RunnerIsolation {
       configToml: mountConfigToml(),
       serverId,
       ownerId: w.ownerId,
+      othersLive: this.d.hosts.othersLive(w.ownerId, w.agentId),
+      log: { info: (o, msg) => this.d.log?.info?.(o, msg) },
     });
     // The generation is read once: every token this workload gets names the subject it started with, so a move's bump
     // is never minted into a workload left on the old runner (spec §6.6).
     const generation = await drive.generationOf(w.ownerId);
-    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation));
+    // A token write that fails at the start is a sidecar whose mount stopped (it exited, or restarts): the start fails
+    // with what the mount said, as when it never reports ready.
+    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)).catch(
+      async (err: unknown) => {
+        this.d.log?.warn({ err, container: sidecarId }, "writing the drive token failed");
+        throw await mountFailed(docker, sidecarId);
+      },
+    );
     await waitMounted(docker, sidecarId, names.mount, this.d.mountReadyMs ?? MOUNT_READY_MS);
     this.keepAwake(docker, drive, w, sidecarId, generation);
     const link = await docker.execRun(containerId, {
@@ -229,6 +292,46 @@ export class DockerIsolation implements RunnerIsolation {
     });
     if (link.code !== 0)
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
+  }
+
+  /**
+   * The agent container's user namespace maps, read on the machine at `/proc/<pid>/uid_map` and `gid_map` (this
+   * machine directly, SSH with `/bin/cat`): never by a command inside the container, where the agent may be root (Docker
+   * inside) and could change what it prints. On macOS the daemon's `/proc` is in Docker's VM and there is no Docker
+   * inside, so the maps are read in the container there.
+   */
+  private async idMaps(
+    docker: DockerClient,
+    containerId: string,
+  ): Promise<{ uidMap: string; gidMap: string }> {
+    if ((this.d.platform ?? process.platform) === "darwin")
+      return docker.idMapsInContainer(containerId);
+    const pid = await docker.containerPid(containerId);
+    if (pid <= 0) throw new Error(`The container ${containerId} isn't running.`);
+    const { connection } = this.d;
+    return {
+      uidMap: await connection.readFile(`/proc/${pid}/uid_map`),
+      gidMap: await connection.readFile(`/proc/${pid}/gid_map`),
+    };
+  }
+
+  /** What the relay is made and run with (spec §9.2), for the network it joins. */
+  private async relayInputs(relay: DockerRelay): Promise<RelayInputs> {
+    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    const { agentPort, ...rest } = relay;
+    return {
+      sid6,
+      prefix,
+      serverId,
+      ...rest,
+      agentPort: agentPort(),
+      ...(this.d.log ? { log: this.d.log } : {}),
+    };
+  }
+
+  /** The relay joins the workload's network (spec §9.2), the relay itself ensured first. */
+  private async joinRelay(relay: DockerRelay, network: string, signal: AbortSignal): Promise<void> {
+    await joinRelay(this.docker(), { ...(await this.relayInputs(relay)), network, signal });
   }
 
   /**
@@ -293,23 +396,24 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /** The sidecar stops gracefully (SIGTERM, 30 s), so the mount flushes and detaches (spec §7.5). */
-  private async stopSidecar(owner: WorkloadRef): Promise<void> {
+  private async stopSidecar(owner: WorkloadRef): Promise<boolean> {
     this.sleep(owner.ownerRef);
-    if (!this.d.drive) return;
+    if (!this.d.drive) return false;
     const docker = this.docker();
     const c = await this.sidecarOf(docker, owner, await this.d.containers.names(owner.ownerRef));
-    if (!c?.running) return;
+    if (!c?.running) return false;
     await withTimeout(
       docker.stop(c.id, SIDECAR_STOP_SECONDS),
       SIDECAR_STOP_BOUND_MS,
       `Stopping the drive's mount ${c.id} didn't finish within ${SIDECAR_STOP_BOUND_MS / 1000} s.`,
     );
+    return true;
   }
 
   /**
-   * Everything of the workload beside its container (spec §8.1, §7.5): the sidecar (stopped gracefully first, then
-   * removed, bounded), the share folder through the cleanup helper, then the volumes (with any browser container that
-   * holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
+   * Everything of the workload beside its container (spec §8.1, §7.5, §9.4): the sidecar (stopped gracefully first,
+   * then removed, bounded), the share folder through the cleanup helper, the workload's network (its /28 freed), then
+   * the volumes (with any browser container that holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
    * sidecar and no volume, nothing of the workload was ever here: no helper runs (nor its image is pulled).
    */
   private async removeRest(owner: WorkloadRef): Promise<void> {
@@ -344,7 +448,69 @@ export class DockerIsolation implements RunnerIsolation {
         await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
       }
     }
+    await this.removeNetwork(owner, names);
     await removeVolumes(docker, names);
+  }
+
+  /**
+   * The workload's network is removed and its /28 freed (spec §9.4), once nothing of it runs: the relay leaves it first
+   * (Docker refuses to remove a network the relay is still on), each step bounded.
+   */
+  private async removeNetwork(owner: WorkloadRef, names: WorkloadNames): Promise<void> {
+    const docker = this.docker();
+    const relayOf = await this.d.containers.identity();
+    await withTimeout(
+      leaveRelay(docker, { ...relayOf, network: names.network }),
+      REMOVE_BOUND_MS,
+      `The relay didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
+    );
+    await withTimeout(
+      removeWorkloadNetwork(docker, this.d.subnets, {
+        ownerId: owner.ownerId,
+        name: names.network,
+      }),
+      REMOVE_BOUND_MS,
+      `Removing the network ${names.network} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+    );
+  }
+
+  /**
+   * A stopped workload gives its network and /28 back (spec §9.4), so a full pool has room again: its container leaves
+   * the network (the next `ensure` makes the network again, same name, and connects it before the start), then the
+   * network goes as at a removal. A failure is logged, never thrown: the container is stopped all the same, the owner
+   * keeps its /28 until the next stop or reconcile frees it, and its next start uses it.
+   */
+  private async freeNetwork(owner: WorkloadRef): Promise<void> {
+    try {
+      const names = await this.d.containers.names(owner.ownerRef);
+      await withTimeout(
+        this.d.containers.leaveNetwork(
+          owner.ownerId,
+          owner.ownerRef,
+          names.network,
+          owner.listedId,
+        ),
+        REMOVE_BOUND_MS,
+        `The container didn't leave the network ${names.network} within ${REMOVE_BOUND_MS / 1000} s.`,
+      );
+      await this.removeNetwork(owner, names);
+    } catch (err) {
+      this.d.log?.warn({ err, ref: owner.ownerRef }, "freeing a stopped workload's network failed");
+    }
+  }
+
+  /**
+   * Reconcile's part for a workload it lists as not running (spec §9.4): one stopped by something else than Brownie
+   * (out of memory, a daemon restart, a reboot) gives its network and /28 back. In the owner's chain, and only when no
+   * process of the workspace is live and its container still isn't running when it runs: a start in between keeps both.
+   */
+  async freeStopped(owner: WorkloadRef): Promise<void> {
+    const { hosts, containers } = this.d;
+    await hosts.containerOp(owner.ownerId, async () => {
+      if (hosts.live(owner.ownerId).size > 0) return;
+      if (await containers.isRunning(owner.ownerId, owner.ownerRef)) return;
+      await this.freeNetwork(owner);
+    });
   }
 
   /**
@@ -369,7 +535,8 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * Spec §9.2 step 1, §9.6, §11.3: with `agentId`, that process leaves its workspace's count, and the last one out stops
    * the owner's container (bounded `stop({t: 5})`), which kills everything in it, background shells included, then its
-   * sidecar (30 s grace). Volumes are kept. While another process of the workspace runs, nothing is stopped
+   * sidecar (30 s grace), then frees its network and /28 (spec §9.4; the next `ensure` allocates them again under the
+   * same network name). Volumes are kept. A hibernate, an archive, a move and a reconcile's stop all stop here. While another process of the workspace runs, nothing is stopped
    * (undefined); the stop runs in the owner's chain and is skipped if a sibling acquired between the release and the
    * stop (Q72). Without `agentId` (a reconcile's stop, no process leaving) the workload is stopped in the owner's chain
    * only if no process of the workspace is live when it runs. A listed one (`listedId`) is stopped by its id. A Docker
@@ -386,8 +553,11 @@ export class DockerIsolation implements RunnerIsolation {
         await containers.stopListed(listedId);
         stopped = true;
       } else stopped = await containers.stopIfRunning(owner.ownerId, owner.ownerRef);
-      await this.stopSidecar(owner);
-      return stopped;
+      // A leftover sidecar that ran with no agent container counts as the workload stopped.
+      const sidecarStopped = await this.stopSidecar(owner);
+      // Nothing of the workload runs now: its network and /28 go back to the pool (spec §9.4).
+      await this.freeNetwork(owner);
+      return stopped || sidecarStopped;
     };
     let stopped: boolean | undefined;
     if (agentId === undefined)
@@ -443,7 +613,7 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * This server's workloads (label `io.brownie.server`) whose owner this database knows (spec §6.5): each agent
    * container, by its id; and each owner with no agent container left but a sidecar or a volume of its workload (a
-   * removal that failed after the container went), with no `listedId` and not running, so a reconcile or a terminate
+   * removal that failed after the container went), with no `listedId` (running when its sidecar runs), so a reconcile or a terminate
    * sweep removes the rest again (`remove` with `force` finds no container and goes on to the sidecar, the share folder
    * and the volumes). Anything of another server or of a deleted agent is left out, as boot leaves it alone. Throws
    * when any of the listings fails (bounded): a partial listing names nothing.
@@ -459,8 +629,8 @@ export class DockerIsolation implements RunnerIsolation {
     const listed: { ownerId: string; listedId?: string; running: boolean }[] = [
       ...containers.map((c) => ({ ownerId: c.agentId, listedId: c.id, running: c.running })),
       ...pieceOwners
-        .filter((id) => !withContainer.has(id))
-        .map((ownerId) => ({ ownerId, running: false })),
+        .filter((o) => !withContainer.has(o.ownerId))
+        .map((o) => ({ ownerId: o.ownerId, running: o.running })),
     ];
     const known = await Promise.all(
       listed.map(async (w): Promise<WorkloadInfo[]> => {
@@ -469,6 +639,69 @@ export class DockerIsolation implements RunnerIsolation {
       }),
     );
     return known.flat();
+  }
+
+  /**
+   * A short exec as the agent (uid 1000) in the workload's container, with the fixed system PATH and the given env
+   * over it, bounded by `timeoutMs`. Docker can't kill an exec, so the command runs under the image's
+   * `/usr/bin/timeout`, which kills it at the same bound: one that outlasts it never stays running in the container.
+   */
+  async runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult> {
+    if (!w.containerId) throw new Error("a Docker workload ran a command without its container");
+    const exec = this.docker().execRun(w.containerId, {
+      cmd: [TIMEOUT_BIN, "-s", "KILL", `${Math.ceil(o.timeoutMs / 1000)}s`, ...cmd],
+      user: AGENT_USER,
+      env: [
+        ...ROOT_EXEC_ENV,
+        `HOME=${w.home}`,
+        ...Object.entries(o.env).map(([k, v]) => `${k}=${v}`),
+      ],
+    });
+    const timedOut = Symbol("timeout");
+    const r = await Promise.race([
+      exec,
+      new Promise<typeof timedOut>((resolve) =>
+        setTimeout(() => resolve(timedOut), o.timeoutMs).unref(),
+      ),
+    ]);
+    if (r === timedOut) {
+      void exec.catch(() => undefined);
+      return { code: null, stdout: "", stderr: "", timedOut: true };
+    }
+    return { code: r.code, stdout: r.stdout, stderr: "" };
+  }
+
+  /** The server-address probe (spec §9.3): a throwaway container on the probe network, through the relay. */
+  async probeServer(o: { serverId: string; image: string }): Promise<ServerProbe> {
+    const run = async () => {
+      const { sid6, prefix } = await this.d.containers.identity();
+      const relay = this.d.relay;
+      return probeServerThroughRelay(this.docker(), {
+        serverId: o.serverId,
+        sid6,
+        prefix,
+        image: o.image,
+        subnets: this.d.subnets,
+        relay: relay ? await this.relayInputs(relay) : undefined,
+        ensureImage: (image, signal) => this.d.containers.ensureImage(image, signal),
+        ...(this.d.log ? { log: this.d.log } : {}),
+      });
+    };
+    return this.inProbeChain("network", run);
+  }
+
+  /** Runs `run` after every probe of its kind before it (`probes`). */
+  private inProbeChain<T>(kind: "network" | "storage", run: () => Promise<T>): Promise<T> {
+    const result = (this.probes.get(kind) ?? Promise.resolve()).then(run);
+    this.probes.set(
+      kind,
+      result.catch(() => undefined),
+    );
+    return result;
   }
 
   /** None: the image supplies its own PATH and HOME, where the baked `bwn` is already on PATH. */
@@ -481,8 +714,71 @@ export class DockerIsolation implements RunnerIsolation {
     return { ok: false, reason: "The harness isn't probed on this runner yet." };
   }
 
-  /** The runner page's checks are spec §13.3's (S1, S2, PR8): none for This machine yet. */
+  /**
+   * The runner page's rows for This machine (Docker), in spec §13.3's order: FUSE, the shared root, private storage,
+   * Sysbox, the server address and the LAN. On macOS Docker runs in a VM the Mac's users can't reach: the FUSE, shared
+   * root and storage rows describe that VM, so they aren't run, and the LAN row is always the Mac warning (spec §9.4).
+   */
+  /** The machine's default-route gateway, from its `/proc/net/route`; undefined with none, or a table it can't read. */
+  private async hostGateway(): Promise<string | undefined> {
+    try {
+      return defaultGateway(await this.d.connection.readFile("/proc/net/route"));
+    } catch (err) {
+      this.d.log?.warn({ err }, "reading the route table for the LAN probe failed");
+      return undefined;
+    }
+  }
+
   async check(): Promise<RunnerCheck[]> {
-    return [];
+    const docker = this.docker();
+    const { connection } = this.d;
+    const machine = this.d.machine ?? "This machine";
+    const darwin = (this.d.platform ?? process.platform) === "darwin";
+    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    const image = async () => {
+      if (!this.d.checkImage) throw new Error("the runner checks have no probe image");
+      return this.d.checkImage;
+    };
+    const ensureImage = (ref: string, signal: AbortSignal) =>
+      this.d.containers.ensureImage(ref, signal);
+    const log = this.d.log ? { log: this.d.log } : {};
+    const rows = await Promise.all([
+      darwin ? undefined : fuseCheck(connection, machine),
+      darwin ? undefined : sharedRootCheck(connection, machine),
+      darwin
+        ? undefined
+        : storagePrivateCheck(
+            () =>
+              this.inProbeChain("storage", async () =>
+                probeStorage(docker, connection, {
+                  serverId,
+                  sid6,
+                  prefix,
+                  image: await image(),
+                  ensureImage,
+                }),
+              ),
+            machine,
+          ),
+      sysboxCheck(docker),
+      serverAddressCheck({ isolation: this }, { serverId, image: this.d.checkImage ?? "" }),
+      lanCheck(
+        () =>
+          this.inProbeChain("network", async () =>
+            probeLan(docker, {
+              serverId,
+              sid6,
+              prefix,
+              image: await image(),
+              subnets: this.d.subnets,
+              hostGateway: await this.hostGateway(),
+              ensureImage,
+              ...log,
+            }),
+          ),
+        { darwin },
+      ),
+    ]);
+    return rows.filter((r): r is RunnerCheck => r !== undefined);
   }
 }

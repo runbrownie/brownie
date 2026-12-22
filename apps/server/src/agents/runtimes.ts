@@ -43,6 +43,8 @@ export interface RuntimesDeps {
   store: EventStore;
   /** The move every start runs first (runners spec §6.6), passed to every runtime. */
   moveOnStart?: RuntimeDeps["moveOnStart"];
+  /** This server's id, for every start's server-address check (runners spec §9.3), passed to every runtime. */
+  serverId?: RuntimeDeps["serverId"];
   /** A lost ChatGPT sign-in's state and Inbox item (runners spec §10.3), passed to every runtime. */
   signInLost?: RuntimeDeps["signInLost"];
   /** Viewport spec §6 (D38): each runtime reads its open handoff request at load, and resolves it. */
@@ -313,6 +315,7 @@ export class AgentRuntimes {
       harnesses: this.d.harnesses,
       prepareStart: this.d.prepareStart,
       ...(this.d.moveOnStart ? { moveOnStart: this.d.moveOnStart } : {}),
+      ...(this.d.serverId ? { serverId: this.d.serverId } : {}),
       ...(this.d.signInLost ? { signInLost: this.d.signInLost } : {}),
       tokens: this.d.tokens,
       log: this.d.log,

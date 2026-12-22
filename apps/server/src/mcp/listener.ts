@@ -1,21 +1,28 @@
+import fs from "node:fs";
+import path from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { BrowserRelay } from "../browser/relay.ts";
+import { ensurePrivateDir } from "../runtime-dir.ts";
 import { SECRETS_UNAUTHORIZED, type SecretsFetch } from "../secrets/agent-fetch.ts";
 import type { GitCredential, GitCredentialInput } from "../secrets/git-credentials.ts";
-import { BRIDGE_WARNING, inCidr } from "./bind-hosts.ts";
+import { inCidr } from "./bind-hosts.ts";
 import type { AgentTokens } from "./tokens.ts";
 
 export const AGENT_BODY_LIMIT = 512 * 1024;
 
 export interface AgentListenerInput {
   hosts: string[];
-  /** Hosts (a subset of `hosts`) whose bind may fail with EADDRNOTAVAIL: logged once, then skipped. */
-  optionalHosts?: string[];
   port: number;
+  /** The CIDRs a TCP connection's source must be in. The unix socket has no source check. */
   allowedSources: string[];
+  /**
+   * `BROWNIE_AGENT_SOCKET` (runners spec §9.2): the listener also answers on this unix socket, 0600 in a private
+   * folder, which only the Docker relay (the server's own uid) opens.
+   */
+  socketPath?: string;
   version: string;
   /** This server's id, named by `GET /api/status` so a runner can check it reached the right server. */
   serverId: () => Promise<string>;
@@ -220,10 +227,16 @@ export function sourceAllowed(allowedSources: string[], addr: string | undefined
   return addr !== undefined && allowedSources.some((c) => inCidr(addr, c));
 }
 
-/** The agent listener (spec §5.1): one small Fastify instance per bind address, same routes and hooks. */
+/**
+ * The agent listener (spec §5.1): one small Fastify instance per bind address, same routes and hooks, and one on the
+ * agent socket. A TCP connection must come from an allowed source; the socket's own mode (0600, the server's uid) is
+ * its check.
+ */
 export async function startAgentListener(i: AgentListenerInput): Promise<{
   port: number;
   hosts: string[];
+  /** The unix socket it answers on, when `socketPath` was given. */
+  socketPath?: string;
   /** Every Fastify route each bound instance has (they are built alike), for the auth classification test. */
   routes: readonly { method: string; url: string }[];
   close(): Promise<void>;
@@ -238,33 +251,29 @@ export async function startAgentListener(i: AgentListenerInput): Promise<{
   };
   let port = i.port;
   let routes: readonly { method: string; url: string }[] = [];
+  const instance = (check: (addr: string | undefined) => boolean) => {
+    const { app, routes: built } = buildInstance(i, check);
+    routes = built;
+    // Refuse a foreign source before a single byte is parsed.
+    app.server.on("connection", (socket) => {
+      if (!check(socket.remoteAddress)) socket.destroy();
+    });
+    // Every WebSocket upgrade goes to the relay, which answers 404 off `/browser`; the source check holds here too.
+    const relay = i.relay;
+    if (relay)
+      app.server.on("upgrade", (req, socket, head) => {
+        if (!check(req.socket.remoteAddress)) socket.destroy();
+        else relay.handleUpgrade(req, socket, head);
+      });
+    return app;
+  };
   try {
     for (const host of i.hosts) {
-      const { app, routes: built } = buildInstance(i, allowed);
-      routes = built;
-      // Refuse a foreign source before a single byte is parsed.
-      app.server.on("connection", (socket) => {
-        if (!allowed(socket.remoteAddress)) socket.destroy();
-      });
-      // Every WebSocket upgrade goes to the relay, which answers 404 off `/browser`; the source check holds here too.
-      const relay = i.relay;
-      if (relay)
-        app.server.on("upgrade", (req, socket, head) => {
-          if (!allowed(req.socket.remoteAddress)) socket.destroy();
-          else relay.handleUpgrade(req, socket, head);
-        });
+      const app = instance(allowed);
       try {
         await app.listen({ host, port });
       } catch (err) {
         await app.close().catch(() => undefined);
-        // Not a local address (rootless Docker, a remote DOCKER_HOST, Docker Desktop for Linux): spec §5.3's fallback.
-        if (
-          i.optionalHosts?.includes(host) &&
-          (err as { code?: unknown }).code === "EADDRNOTAVAIL"
-        ) {
-          i.log.warn({ host }, BRIDGE_WARNING);
-          continue;
-        }
         throw new Error(
           `agent listener could not bind ${host}:${port}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -274,10 +283,44 @@ export async function startAgentListener(i: AgentListenerInput): Promise<{
       const addr = app.server.address();
       if (port === 0 && addr && typeof addr === "object") port = addr.port;
     }
+    if (i.socketPath) {
+      // A unix socket has no remote address: whoever can open the 0600 file is the server's own uid (the relay).
+      const app = instance(() => true);
+      try {
+        await listenOnSocket(app, i.socketPath);
+      } catch (err) {
+        await app.close().catch(() => undefined);
+        throw new Error(
+          `agent listener could not listen on ${i.socketPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      started.push(app);
+    }
     if (started.length === 0) throw new Error("agent listener bound no address");
   } catch (err) {
     await closeAll();
     throw err;
   }
-  return { port, hosts: bound, routes, close: closeAll };
+  return {
+    port,
+    hosts: bound,
+    ...(i.socketPath ? { socketPath: i.socketPath } : {}),
+    routes,
+    close: closeAll,
+  };
+}
+
+/**
+ * Listens on a unix socket in a private folder (0700, ours: in a shared temp folder another user could otherwise own
+ * it and swap the socket), the file 0600. A socket file a crashed server left is replaced.
+ */
+async function listenOnSocket(app: FastifyInstance, socketPath: string): Promise<void> {
+  await ensurePrivateDir(path.dirname(socketPath));
+  try {
+    if (fs.lstatSync(socketPath).isSocket()) fs.rmSync(socketPath);
+  } catch {
+    // none there
+  }
+  await app.listen({ path: socketPath });
+  fs.chmodSync(socketPath, 0o600);
 }

@@ -1,4 +1,5 @@
 import { type ExecFileException, execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { spawnTransport, type Transport } from "@brownie/harness";
@@ -56,8 +57,8 @@ export class ThisMachineConnection implements RunnerConnection {
     private readonly d: {
       /** The one Docker client of the server (dockerode connects lazily: building it makes no call). */
       docker: DockerClient;
-      /** The agent listener's port (`config.agentPort`). */
-      agentPort: number;
+      /** The agent listener's port (`config.agentPort`), read live: known once the listener is bound. */
+      agentPort: () => number;
     },
   ) {}
 
@@ -71,6 +72,10 @@ export class ThisMachineConnection implements RunnerConnection {
 
   run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult> {
     return thisMachineRun(cmd, o);
+  }
+
+  readFile(path: string): Promise<string> {
+    return readFile(path, "utf8");
   }
 
   docker(): DockerClient | undefined {
@@ -100,7 +105,7 @@ export class ThisMachineConnection implements RunnerConnection {
   }
 
   serverEndpoint(): ServerEndpoint {
-    return { kind: "tcp", host: "127.0.0.1", port: this.d.agentPort };
+    return { kind: "tcp", host: "127.0.0.1", port: this.d.agentPort() };
   }
 
   async close(): Promise<void> {}

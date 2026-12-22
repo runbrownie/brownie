@@ -8,6 +8,7 @@ import { LABEL_AGENT_ID } from "../runners/isolation/docker/container-spec.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
 import { createFakeRunner, FakeConnection, FakeIsolation } from "../runners/testing/fake-runner.ts";
+import { memoryWorkloadSubnets } from "../runners/testing/memory-subnets.ts";
 import type { Runner } from "../runners/types.ts";
 import {
   FakeDockerClient,
@@ -504,6 +505,7 @@ async function world() {
       containers,
       hosts,
       refOf: async (x) => (x === id ? testRef(id) : x === leadId ? testRef(leadId) : undefined),
+      subnets: memoryWorkloadSubnets(),
       transport: { commOf: () => "claude", binOf: () => "claude" },
     }),
   };

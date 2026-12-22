@@ -22,6 +22,8 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
+import { serverAddressCheck } from "../checks.ts";
+import { listenerUrlOf } from "../server-url.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -29,6 +31,8 @@ import type {
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
+  RunResult,
+  ServerProbe,
   StopResult,
   Workload,
   WorkloadInfo,
@@ -133,6 +137,8 @@ export class HostIsolation implements RunnerIsolation {
       hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
       /** The server log: a failed mount's reason (the error's `detail`) is written there. */
       log?: { warn: (o: object, msg: string) => void };
+      /** This server's id, for the server-address row; absent (a test), the row isn't run. */
+      serverId?: () => Promise<string>;
     },
   ) {
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
@@ -506,14 +512,58 @@ export class HostIsolation implements RunnerIsolation {
     return [...owners.values()];
   }
 
+  /**
+   * A short command as the Connection's user (the agent's own user on a Host runner), with the environment a Host agent
+   * gets: the system `env -i` clears the server's own, then sets the base env (the allowlisted names, the `bwn` folder
+   * first on PATH, so the launcher finds its `node` as the agent's does), the workload's HOME and `o.env`.
+   */
+  async runAsAgent(
+    w: Workload,
+    cmd: string[],
+    o: { env: Record<string, string>; timeoutMs: number },
+  ): Promise<RunResult> {
+    const env = Object.entries({ ...this.baseEnv(), HOME: w.home, ...o.env }).map(
+      ([k, v]) => `${k}=${v}`,
+    );
+    return this.d.connection.run(["/usr/bin/env", "-i", ...env, ...cmd], {
+      timeoutMs: o.timeoutMs,
+    });
+  }
+
+  /** The server-address probe (spec §9.3): `curl` through the Connection to the address its agents use. */
+  async probeServer(o: { serverId: string }): Promise<ServerProbe> {
+    const endpoint = this.d.connection.serverEndpoint();
+    const url = `${listenerUrlOf(endpoint)}/api/status`;
+    const r = await this.d.connection.run(["/usr/bin/curl", "-sS", "--max-time", "10", url], {
+      timeoutMs: 15_000,
+    });
+    if (r.code !== 0 || r.timedOut) return "unreachable";
+    try {
+      const body = JSON.parse(r.stdout) as { serverId?: unknown };
+      if (typeof body.serverId !== "string") return "unreachable";
+      return body.serverId === o.serverId ? "match" : "different";
+    } catch {
+      return "unreachable";
+    }
+  }
+
   /** The per-runner harness probe is spec §12.3's (PR5): not answered here yet. */
   async probeHarness(_h: HarnessId, _image?: string): Promise<ProbeResult> {
     return { ok: false, reason: "The harness isn't probed on this runner yet." };
   }
 
-  /** The runner page's checks are spec §13.3's (S1, PR8): none for This machine yet. */
+  /**
+   * The runner page's rows for This machine (Host): the server address (spec §9.3). The install rows of spec §13.3
+   * (FUSE mounts, mindmount, bwn, the harnesses, glibc) are S1's.
+   */
   async check(): Promise<RunnerCheck[]> {
-    return [];
+    if (!this.d.serverId) return [];
+    return [
+      await serverAddressCheck(
+        { isolation: this },
+        { serverId: await this.d.serverId(), image: "" },
+      ),
+    ];
   }
 }
 

@@ -2,9 +2,16 @@ import { createHash } from "node:crypto";
 import type { ContainerCreateOptions } from "../../../runtime/docker/client.ts";
 import { DOCKER_INSIDE_RUNTIME } from "../../../runtime/docker/sysbox.ts";
 
-export const EXTRA_HOSTS = ["host.docker.internal:host-gateway"];
 export const SECURITY_OPT = ["no-new-privileges:true"];
-export const TMPFS: Record<string, string> = { "/run/brownie": "" };
+/**
+ * The agent container's tmpfs (spec §8.2). `/tmp` allows exec (Docker's default is `noexec`, which breaks scripts and
+ * test runners there); `/run/brownie` holds nothing to run and is root's, 0755, in every mode: only Docker inside's root
+ * entrypoint writes there (its markers), and nothing running as the agent does.
+ */
+export const TMPFS: Record<string, string> = {
+  "/tmp": "rw,nosuid,nodev,exec,size=1g",
+  "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",
+};
 
 /** The label on everything Brownie creates on a runner: the server it belongs to (spec §6.5). */
 export const LABEL_SERVER = "io.brownie.server";
@@ -67,6 +74,8 @@ export interface WorkloadNames {
   /** Its parent, `<shareRoot>/<sid6>`: what the cleanup helper binds. */
   shareParent: string;
   driveNetwork: string;
+  /** The workload's own network (runners spec §9.4): the agent, its browser and the relay, on the owner's /28. */
+  network: string;
 }
 
 export function workloadNames(i: {
@@ -87,12 +96,13 @@ export function workloadNames(i: {
     share: `${shareParent}/${i.ref}`,
     shareParent,
     driveNetwork: `${base}-drive`,
+    network: `${base}-net-${i.ref}`,
   };
 }
 
 export interface SpecInputs {
   imageId: string;
-  names: Pick<WorkloadNames, "home" | "downloads" | "docker" | "share">;
+  names: Pick<WorkloadNames, "home" | "downloads" | "docker" | "share" | "network">;
   /** Absent is `off`. */
   dockerInside?: DockerInsideMode;
   /** Whether the share folder is bound (the workload mounts the drive). */
@@ -101,7 +111,11 @@ export interface SpecInputs {
 
 /**
  * Everything in a container's create options that decides what runs and how (spec §8.2, §8.3): the image by id, the
- * user and entrypoint, `Env` and the `HostConfig` with the volumes sorted by target and the share folder's bind.
+ * user and entrypoint, `Env` and the `HostConfig` with the workload's network, the volumes sorted by target, the share
+ * folder's bind and the hardening. A plain agent runs as 1000 from its first process with no capabilities, no new privileges and a read-only
+ * root. Docker inside runs under Sysbox (its root is an unprivileged user on the host) with a root entrypoint that drops
+ * to the agent with `setpriv`: it keeps no-new-privileges, but keeps its namespaced capabilities for dockerd and a
+ * writable root (read-only, Sysbox mounts the cgroup tree read-only and inner containers can't start).
  * `createOptions` adds only the name and the labels (identity, not behaviour), so the spec hash, taken over this
  * object, changes whenever any option a container runs with changes.
  */
@@ -138,12 +152,15 @@ export function containerSpec(i: SpecInputs): ContainerCreateOptions {
     Env: on ? ["BROWNIE_DOCKER_INSIDE=1"] : mode === "off" ? [] : [`BROWNIE_DOCKER_INSIDE=${mode}`],
     HostConfig: {
       ...(on ? { Runtime: DOCKER_INSIDE_RUNTIME } : {}),
+      // The workload's own network, shared with no other agent (spec §9.4).
+      NetworkMode: i.names.network,
       Mounts: mounts,
       // Binds, not Mounts: the daemon creates a missing share folder (root-owned), which the Mounts API refuses.
       ...(i.drive ? { Binds: [`${i.names.share}:${DRIVE_BIND_TARGET}:rslave`] } : {}),
       Tmpfs: { ...TMPFS },
-      ExtraHosts: [...EXTRA_HOSTS],
+      ...(on ? {} : { CapDrop: ["ALL"] }),
       SecurityOpt: [...SECURITY_OPT],
+      ReadonlyRootfs: !on,
     },
   };
 }

@@ -22,6 +22,18 @@ export interface ExecStream {
   readonly exit: Promise<number | null>;
 }
 
+/**
+ * A container's own process with its stdio attached as streams (a throwaway that talks while it runs): `exit` resolves
+ * with the container's exit code (null when Docker can't tell, or it was killed before it answered) once the process
+ * is gone and the last of stdout and stderr is out (bounded).
+ */
+export interface AttachedRun extends ExecStream {
+  /** The container's id: a short exec in it while it runs (a file it wrote), then its removal. */
+  readonly id: string;
+  /** SIGKILLs the container's process; `exit` then resolves. One already stopped or gone is fine. */
+  kill(): Promise<void>;
+}
+
 export interface DockerClient {
   /** The local image id, undefined when the image isn't present. */
   imageId(ref: string): Promise<string | undefined>;
@@ -47,9 +59,17 @@ export interface DockerClient {
     id: string,
     o: { cmd: string[]; user: string; workdir: string; env: string[] },
   ): Promise<ExecStream>;
+  /**
+   * Creates a container and runs its own process with stdin, stdout and stderr attached as streams (stdout and stderr
+   * demultiplexed), attached before the start so nothing is lost, and never read from its logs. Closing stdin is the
+   * process's EOF. `signal` aborting kills it (before the start: rejects with its reason, and nothing is left). The
+   * container is never removed here: the caller reads what it needs from it while it runs, then removes it
+   * (`remove(id, { force: true })`). A failed attach or start removes it and rejects.
+   */
+  runAttached(opts: ContainerCreateOptions, o?: { signal?: AbortSignal }): Promise<AttachedRun>;
+  /** An exec started and left running in the container (nothing attached, never waited for): the relay's listeners. */
+  execDetached(id: string, o: { cmd: string[]; user: string; env?: string[] }): Promise<void>;
   logsTail(id: string, n: number): Promise<string>;
-  /** The default bridge network's first IPAM entry (`GET /networks/bridge`). */
-  bridgeNetwork(): Promise<{ gateway?: string; subnet?: string }>;
   /** Creates the network when missing (inter-container traffic off when `iccOff`); never recreates an existing one. */
   ensureNetwork(name: string, opts: { iccOff: boolean }): Promise<void>;
   /** Joins a container to one more network, with the aliases it answers to there (the relay's second network). */
@@ -58,16 +78,26 @@ export interface DockerClient {
     network: string,
     opts?: { aliases?: string[] },
   ): Promise<void>;
+  /** Takes a container off a network (by force); one that isn't on it, or a missing network, is fine. */
+  networkDisconnect(containerId: string, network: string): Promise<void>;
+  /** The networks a container is on, by name, each with the container's IPv4 address there ("" until it runs). */
+  containerNetworks(id: string): Promise<Record<string, string>>;
   /** The host port published for a container port (from inspect `NetworkSettings.Ports`), read after each start. */
   hostPort(containerId: string, containerPort: "9410/tcp"): Promise<number | undefined>;
-  /** Whether the daemon is rootless (`SecurityOptions` contains `name=rootless`), and the runtimes it lists (`Runtimes`). */
-  info(): Promise<{ rootless: boolean; runtimes: string[] }>;
   /**
-   * A container's main pid (as the daemon reports it) and its user namespace maps (`uid_map`, `gid_map`), read with a
-   * root exec inside it: the maps of its pid 1 as its own namespace shows them, which is relative to the host's ids.
-   * The identity map (`0 0 4294967295`) for a container with no user namespace of its own.
+   * Whether the daemon is rootless (`SecurityOptions` contains `name=rootless`), the runtimes it lists (`Runtimes`),
+   * and its storage root (`DockerRootDir`, "" when it gives none).
    */
-  inspectContainer(id: string): Promise<{ uidMap: string; gidMap: string; pid: number }>;
+  info(): Promise<{ rootless: boolean; runtimes: string[]; rootDir: string }>;
+  /** A container's main pid on the daemon's machine (inspect `State.Pid`); 0 when it isn't running. */
+  containerPid(id: string): Promise<number>;
+  /**
+   * A container's user namespace maps (`uid_map`, `gid_map`) read with a root exec inside it, relative to the daemon's
+   * ids; the identity map (`0 0 4294967295`) for a container with no user namespace of its own. Only where the
+   * daemon's `/proc` can't be read from the machine (Docker's VM on macOS, which has no Docker inside): anywhere else a
+   * root inside the container could answer for it, and the maps are read from the machine at `/proc/<pid>`.
+   */
+  idMapsInContainer(id: string): Promise<{ uidMap: string; gidMap: string }>;
   /** Creates a volume with these labels; an existing volume of that name is left as it is. */
   volumeCreate(name: string, labels: Record<string, string>): Promise<void>;
   /** Removes a volume; a missing one is fine. */
@@ -82,12 +112,26 @@ export interface DockerClient {
   volumeSizes(): Promise<Map<string, number>>;
   /**
    * Creates a bridge network with these labels; an existing one of that name is left as it is. `internal` cuts it off
-   * from everything outside it: its containers reach each other and nothing else.
+   * from everything outside it: its containers reach each other and nothing else. `subnet` is its IPv4 range (else
+   * Docker's default pools pick one), and `options` its driver options (the bridge's name, ICC). A subnet that
+   * overlaps another network's fails with Docker's error (`isSubnetOverlap`).
    */
   networkCreate(
     name: string,
-    opts: { labels: Record<string, string>; internal?: boolean },
+    opts: {
+      labels: Record<string, string>;
+      internal?: boolean;
+      subnet?: string;
+      options?: Record<string, string>;
+    },
   ): Promise<void>;
+  /**
+   * A network's `internal` flag, its IPv4 subnet ("" when it lists none) and the containers (ids) attached to it;
+   * undefined when there is no such network.
+   */
+  networkInfo(
+    name: string,
+  ): Promise<{ internal: boolean; subnet: string; containerIds: string[] } | undefined>;
   /** Removes a network; a missing one is fine. */
   networkRemove(name: string): Promise<void>;
   /** Waits for the container to exit, or gives up after `timeoutMs`. */
@@ -111,6 +155,11 @@ const ATTACH_DRAIN_MS = 5_000;
 
 const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
 
+/** Docker refused a network's subnet because another network (or a host route it knows) already uses part of it. */
+export function isSubnetOverlap(err: unknown): boolean {
+  return /overlaps with other one|pool overlaps/i.test((err as Error | null)?.message ?? "");
+}
+
 /** Splits Docker's multiplexed log/exec framing (8-byte header: stream, 0, 0, 0, size BE). */
 export function demuxBuffer(buf: Buffer): { stdout: string; stderr: string; all: string } {
   const out: Buffer[] = [];
@@ -127,6 +176,24 @@ export function demuxBuffer(buf: Buffer): { stdout: string; stderr: string; all:
   }
   const text = (b: Buffer[]) => Buffer.concat(b).toString("utf8");
   return { stdout: text(out), stderr: text(err), all: text(all) };
+}
+
+/**
+ * Docker's multiplexed framing split as it streams in (a frame may arrive in pieces): stream 2 goes to `stderr`, any
+ * other to `stdout`.
+ */
+export function demuxInto(src: NodeJS.ReadableStream, stdout: Writable, stderr: Writable): void {
+  let buf = Buffer.alloc(0);
+  src.on("data", (chunk: Buffer | string) => {
+    const c = Buffer.from(chunk);
+    buf = buf.length ? Buffer.concat([buf, c]) : c;
+    while (buf.length >= 8) {
+      const size = buf.readUInt32BE(4);
+      if (buf.length < 8 + size) break;
+      (buf[0] === 2 ? stderr : stdout).write(buf.subarray(8, 8 + size));
+      buf = buf.subarray(8 + size);
+    }
+  });
 }
 
 const toInfo = (c: Docker.ContainerInfo): ContainerInfo => ({
@@ -291,19 +358,113 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       return { stdin: stream, stdout, stderr, closeStdin: () => stream.end(), exit };
     },
 
+    async runAttached(opts, o) {
+      const signal = o?.signal;
+      signal?.throwIfAborted();
+      const container = await docker.createContainer({
+        ...opts,
+        AttachStdin: true,
+        AttachStdout: true,
+        AttachStderr: true,
+        OpenStdin: true,
+        StdinOnce: true,
+        Tty: false,
+      });
+      let stream: NodeJS.ReadWriteStream | undefined;
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let ended!: Promise<void>;
+      try {
+        stream = (await container.attach({
+          stream: true,
+          hijack: true,
+          stdin: true,
+          stdout: true,
+          stderr: true,
+        })) as NodeJS.ReadWriteStream;
+        const s = stream;
+        demuxInto(s, stdout, stderr);
+        ended = new Promise<void>((resolve) => {
+          s.once("end", resolve);
+          s.once("close", resolve);
+          s.once("error", () => resolve());
+        }).then(() => {
+          stdout.end();
+          stderr.end();
+        });
+        signal?.throwIfAborted();
+        await container.start();
+      } catch (err) {
+        (stream as { destroy?: () => void } | undefined)?.destroy?.();
+        stdout.end();
+        stderr.end();
+        await container.remove({ force: true }).catch(() => {});
+        throw err;
+      }
+      const input = stream;
+      // A write after the process is gone must not crash the server: the caller sees `exit`.
+      input.on("error", () => {});
+      const kill = async () => {
+        try {
+          await container.kill({ signal: "SIGKILL" });
+        } catch (err) {
+          const code = statusOf(err);
+          if (code !== 304 && code !== 404 && code !== 409) throw err; // not running / gone
+        }
+      };
+      const onAbort = () => void kill().catch(() => {});
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+      const exit = container
+        .wait()
+        .then(
+          (r: { StatusCode?: number }) => (typeof r.StatusCode === "number" ? r.StatusCode : null),
+          () => null,
+        )
+        .then(async (code: number | null) => {
+          signal?.removeEventListener("abort", onAbort);
+          // The stream ends once the last output is out; bounded all the same.
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            ended,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, ATTACH_DRAIN_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          (input as { destroy?: () => void }).destroy?.();
+          stdout.end();
+          stderr.end();
+          return code;
+        });
+      return {
+        id: container.id,
+        stdin: input as unknown as Writable,
+        stdout,
+        stderr,
+        closeStdin: () => input.end(),
+        exit,
+        kill,
+      };
+    },
+
+    async execDetached(id, o) {
+      const exec = await docker.getContainer(id).exec({
+        Cmd: o.cmd,
+        User: o.user,
+        Env: o.env,
+        AttachStdin: false,
+        AttachStdout: false,
+        AttachStderr: false,
+      });
+      await exec.start({ Detach: true });
+    },
+
     async logsTail(id, n) {
       const buf = await docker
         .getContainer(id)
         .logs({ stdout: true, stderr: true, tail: n, follow: false });
       return demuxBuffer(Buffer.from(buf)).all; // stdout and stderr in the order they were written
-    },
-
-    async bridgeNetwork() {
-      const info = (await docker.getNetwork("bridge").inspect()) as {
-        IPAM?: { Config?: { Gateway?: string; Subnet?: string }[] };
-      };
-      const cfg = info.IPAM?.Config?.find((c) => c.Gateway && !c.Gateway.includes(":"));
-      return { gateway: cfg?.Gateway, subnet: cfg?.Subnet };
     },
 
     async ensureNetwork(name, opts) {
@@ -333,6 +494,25 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       });
     },
 
+    async networkDisconnect(containerId, network) {
+      try {
+        await docker.getNetwork(network).disconnect({ Container: containerId, Force: true });
+      } catch (err) {
+        // 404: no such network or container; 403: the container isn't on the network.
+        if (statusOf(err) !== 404 && statusOf(err) !== 403) throw err;
+      }
+    },
+
+    async containerNetworks(id) {
+      const info = await docker.getContainer(id).inspect();
+      return Object.fromEntries(
+        Object.entries(info.NetworkSettings?.Networks ?? {}).map(([name, n]) => [
+          name,
+          n?.IPAddress ?? "",
+        ]),
+      );
+    },
+
     async hostPort(containerId, containerPort) {
       const info = await docker.getContainer(containerId).inspect();
       const bound = info.NetworkSettings?.Ports?.[containerPort]?.[0]?.HostPort;
@@ -344,10 +524,12 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       const info = (await docker.info()) as {
         SecurityOptions?: string[];
         Runtimes?: Record<string, unknown>;
+        DockerRootDir?: string;
       };
       return {
         rootless: (info.SecurityOptions ?? []).includes("name=rootless"),
         runtimes: Object.keys(info.Runtimes ?? {}),
+        rootDir: info.DockerRootDir ?? "",
       };
     },
 
@@ -405,8 +587,12 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       }
     },
 
-    async inspectContainer(id) {
+    async containerPid(id) {
       const info = await docker.getContainer(id).inspect();
+      return info.State?.Pid ?? 0;
+    },
+
+    async idMapsInContainer(id) {
       const read = async (file: string) => {
         const r = await this.execRun(id, {
           cmd: ["/bin/cat", file],
@@ -419,7 +605,6 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       return {
         uidMap: await read("/proc/1/uid_map"),
         gidMap: await read("/proc/1/gid_map"),
-        pid: info.State?.Pid ?? 0,
       };
     },
 
@@ -483,9 +668,29 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
           CheckDuplicate: true,
           Labels: opts.labels,
           ...(opts.internal ? { Internal: true } : {}),
+          ...(opts.subnet
+            ? { IPAM: { Driver: "default", Config: [{ Subnet: opts.subnet }] } }
+            : {}),
+          ...(opts.options ? { Options: opts.options } : {}),
         });
       } catch (err) {
         if (statusOf(err) !== 409) throw err; // created concurrently
+      }
+    },
+
+    async networkInfo(name) {
+      try {
+        const info = await docker.getNetwork(name).inspect();
+        const configs: { Subnet?: string }[] = info.IPAM?.Config ?? [];
+        return {
+          internal: info.Internal === true,
+          subnet:
+            configs.map((c) => c.Subnet ?? "").find((s) => /^\d+\.\d+\.\d+\.\d+\//.test(s)) ?? "",
+          containerIds: Object.keys(info.Containers ?? {}),
+        };
+      } catch (err) {
+        if (statusOf(err) === 404) return undefined;
+        throw err;
       }
     },
 

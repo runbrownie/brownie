@@ -23,7 +23,7 @@ const boot = (o: { dockerDown?: boolean; allowHostRunners: boolean }) => {
   if (o.dockerDown) docker.down = new Error("connect ENOENT /var/run/docker.sock");
   return bootRunners({
     db: db.db,
-    connection: new ThisMachineConnection({ docker, agentPort: 0 }),
+    connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => o.allowHostRunners,
   });
@@ -69,7 +69,7 @@ test("a Docker Engine that comes up after boot is found by the next recheck", as
   docker.down = new Error("connect ENOENT /var/run/docker.sock");
   const registry = await bootRunners({
     db: db.db,
-    connection: new ThisMachineConnection({ docker, agentPort: 0 }),
+    connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => true,
   });

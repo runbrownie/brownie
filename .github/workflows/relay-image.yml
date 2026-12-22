@@ -1,19 +1,19 @@
 name: Relay image
 
-# images/relay: socat on Alpine. One native build per arch. Test mode loads the image locally; push mode pushes by digest
-# (untagged), pulls that digest back for the smoke test, and only then uploads the digest for the merge job. Nothing
-# untested is ever tagged.
+# images/relay: socat on Alpine; the build is relay-image-build.yml, shared with the release.
 on:
   push:
     branches: [main]
     paths:
       - images/relay/**
       - .github/workflows/relay-image.yml
+      - .github/workflows/relay-image-build.yml
       - .github/workflows/base-image-merge.yml
   pull_request:
     paths:
       - images/relay/**
       - .github/workflows/relay-image.yml
+      - .github/workflows/relay-image-build.yml
       - .github/workflows/base-image-merge.yml
   schedule:
     # Weekly no-cache rebuild: new Alpine packages.
@@ -27,119 +27,35 @@ concurrency:
   group: relay-image-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  IMAGE: ghcr.io/usebrownie/brownie/relay
-  # Publish condition: not a pull request, and on main (pushes and the weekly schedule).
-  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-
+# Publish condition: not a pull request, and on main (pushes and the weekly schedule).
 jobs:
-  build:
-    name: build (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+  build-test:
+    if: ${{ !(github.event_name != 'pull_request' && github.ref == 'refs/heads/main') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/relay-image-build.yml
+    with:
+      push: false
+      write_cache: false
+      no_cache: false
+
+  build-publish:
+    name: build-publish
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-
-      - name: Log in to GHCR
-        if: ${{ env.PUBLISH == 'true' }}
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: Build (test mode, load locally)
-        if: ${{ env.PUBLISH != 'true' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: images/relay
-          platforms: ${{ matrix.platform }}
-          load: true
-          tags: brownie-relay:test
-          provenance: false
-          sbom: false
-          cache-from: type=gha,scope=relay-image-${{ matrix.arch }}
-
-      - name: Build and push by digest
-        id: push
-        if: ${{ env.PUBLISH == 'true' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: images/relay
-          platforms: ${{ matrix.platform }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          provenance: false
-          sbom: false
-          no-cache: ${{ github.event_name == 'schedule' }}
-          cache-from: type=gha,scope=relay-image-${{ matrix.arch }}
-          cache-to: type=gha,scope=relay-image-${{ matrix.arch }},mode=max
-
-      # The image forwards a TCP port to a unix socket, as the relay does, as a non-root uid:gid with no capabilities and
-      # a read-only root.
-      - name: Smoke test
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          if [ "$PUBLISH" = true ]; then
-            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest '$DIGEST'"; exit 1; }
-            ref="${IMAGE}@${DIGEST}"
-            docker pull "$ref"
-          else
-            ref=brownie-relay:test
-          fi
-          sock_dir="$(mktemp -d)"
-          chmod 0777 "$sock_dir"
-          docker run -d --name relay-smoke-upstream --user 4242:4242 -v "$sock_dir:/s" --entrypoint /usr/bin/socat "$ref" \
-            UNIX-LISTEN:/s/up.sock,fork,mode=0600 EXEC:/bin/cat
-          for _ in $(seq 1 20); do [ -S "$sock_dir/up.sock" ] && break; sleep 0.5; done
-          docker run -d --name relay-smoke --user 4242:4242 --cap-drop ALL --read-only --security-opt no-new-privileges:true \
-            -v "$sock_dir/up.sock:/run/brownie/drive.sock" "$ref" \
-            TCP-LISTEN:7070,fork,reuseaddr UNIX-CONNECT:/run/brownie/drive.sock
-          sleep 2
-          got="$(docker run --rm --network "container:relay-smoke" --entrypoint /bin/sh "$ref" \
-            -c 'echo ping | /usr/bin/socat -t2 - TCP:127.0.0.1:7070')"
-          docker rm -f relay-smoke relay-smoke-upstream
-          [ "$got" = ping ] || { echo "::error::the relay did not forward, got '$got'"; exit 1; }
-
-      - name: Export digest
-        if: ${{ env.PUBLISH == 'true' }}
-        env:
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
-
-      - name: Upload digest
-        if: ${{ env.PUBLISH == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: digest-relay-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digests/*
-          if-no-files-found: error
-          retention-days: 1
+    uses: ./.github/workflows/relay-image-build.yml
+    with:
+      push: true
+      write_cache: ${{ github.ref == 'refs/heads/main' }}
+      no_cache: ${{ github.event_name == 'schedule' }}
 
   # relay: main only, never latest; releases publish 0.0.N (release.yml). The weekly rebuild publishes the same tag as a
   # push to main.
   merge:
     name: merge
-    needs: [build]
-    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    needs: [build-publish]
     permissions:
       contents: read
       packages: write

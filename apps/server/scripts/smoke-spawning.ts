@@ -6,25 +6,20 @@
 // credential and is never printed: everything this script prints goes through `redact`.
 // Uses a throwaway database and a temp folder; the human server and the agent listener listen on loopback.
 // Model: haiku.
-// git repo `app`). The repo steps (the plan and the developer's commit) need a rewrite for the file model: agents can't
-// reach a host path, so they can't read or write that repo as written.
+// The repo: agents can't reach a host path, so a small `git daemon` container (smoke-repo.ts) serves one repo, joined to
+// each agent's own network as `repo` while it needs it; the agents clone git://repo/test.git (with --local, the daemon is
+// published on 127.0.0.1 and the agents clone that). The container, its volume and its network joins are removed by exact
+// name, the joins before the agent that holds them is.
 // Part 1 (Task 10): one spawn (`helper-one-<random>`), the brief, the child's `send_message` to the spawner, one terminate.
 // Spawned handles end in 5 random characters, so every later brief uses the handle read back from the database.
 // Part 2 (Task 21): spec §17.3 with real models. The lead spawns a proxy-reviewer (suffix r1) and then a tech-lead
-// (suffix t1; its brief names the reviewer by the handle the spawn returned); the tech lead writes plan.md into the repo and asks the reviewer, who replies; the lead hears both
-// by `send_message`, terminates both and spawns a developer (d1) with the plan's path; the developer commits on a
-// branch in its own worktree under `.worktrees/`. Every prompt names the exact tool and text, since models vary.
+// (suffix t1; its brief names the reviewer by the handle the spawn returned); the tech lead clones the repo, writes plan.md
+// in its clone and sends the plan's text to the reviewer, who replies; the lead hears both by `send_message`, terminates
+// both and spawns a developer (d1) with the plan's text; the developer clones the repo and commits on a branch `impl` in
+// its own clone. Every prompt names the exact tool and text, since models vary.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -37,8 +32,23 @@ import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
-import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
+import {
+  AGENT_HOME,
+  AGENT_USER,
+  LABEL_AGENT_ID,
+  workloadNames,
+} from "../src/runners/isolation/docker/container-spec.ts";
+import { dockerodeClient } from "../src/runtime/docker/client.ts";
+import { sid6 } from "../src/settings/team-settings.ts";
 import { byHandle } from "./by-handle.ts";
+import {
+  joinRepo,
+  leaveRepo,
+  REPO_PATH,
+  type RepoServer,
+  removeRepo,
+  startRepo,
+} from "./smoke-repo.ts";
 
 const LOCAL = process.argv.includes("--local");
 const IMAGE = "brownie-base:dev";
@@ -98,10 +108,15 @@ const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-spawn-")));
 const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
-/** A git repo `app` with one commit on main. Agents can't reach a host path in the file model; its steps need a rewrite. */
-const repo = path.join(root, "app");
 const WORD = `SPAWN-${randomBytes(3).toString("hex").toUpperCase()}`;
-const PLAN = path.join(repo, "plan.md");
+/** The repo container and its volume are `<TEST_PREFIX>-repo`; nothing else of this run is named by it. */
+const TEST_PREFIX = `bwn-smoke-${randomBytes(3).toString("hex")}`;
+/** Where an agent's clone goes: its home in a container, this run's temp folder on the host. */
+const cloneDir = (who: string) => path.join(LOCAL ? root : AGENT_HOME, `clone-${who}`);
+const TL_DIR = cloneDir("tl");
+const DEV_DIR = cloneDir("dev");
+const PLAN = path.join(TL_DIR, "plan.md");
+const PLAN_TEXT = `# Plan ${WORD}\n\nAdd hello.txt containing the line hello.\n`;
 
 // ---------- server log capture (pino JSON lines, never printed raw) ----------
 /** Each agent process's system/init tool list, read from the driver's debug log of claude's stdout. */
@@ -145,6 +160,19 @@ let closeDb: (() => Promise<void>) | undefined;
 let sql!: ReturnType<typeof createDb>["sql"];
 let cleaned: Promise<void> | undefined;
 const dk = new Docker();
+const docker = dockerodeClient(dk);
+/** The repo daemon, and the agent networks it is on right now (taken off before the agent is removed). */
+let repoServer: RepoServer | undefined;
+const joined = new Map<string, string>();
+async function dropRepo(): Promise<void> {
+  if (!repoServer) return;
+  for (const [h, net] of joined) {
+    await leaveRepo(docker, repoServer, net).catch(() => undefined);
+    joined.delete(h);
+  }
+  await removeRepo(docker, repoServer);
+  repoServer = undefined;
+}
 const containersOf = (id: string) =>
   dk.listContainers({ all: true, filters: { label: [`${LABEL_AGENT_ID}=${id}`] } });
 
@@ -161,6 +189,8 @@ function cleanup(): Promise<void> {
     } catch (e) {
       console.error(redact(`cleanup: listing this run's agents failed: ${e}`));
     }
+    // Before the agents go: their networks can't be removed while the daemon is on them.
+    await dropRepo().catch((e) => console.error(redact(`cleanup: removing the repo failed: ${e}`)));
     if (appBuilt) {
       let closeErr = "";
       await app.close().catch((e) => {
@@ -343,20 +373,59 @@ async function quiet(handles: string[]) {
   );
 }
 const brownieTools = (tools: string[]) => tools.filter((t) => t.startsWith("mcp__brownie__"));
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=smoke",
-      "-c",
-      "user.email=smoke@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+/** The repo URL an agent clones: the alias on its own network, or the published loopback port for host agents. */
+const repoUrl = () =>
+  LOCAL ? `git://127.0.0.1:${repoServer?.port}/${REPO_PATH}` : `git://repo/${REPO_PATH}`;
+/** The clone, retried (the daemon joins the agent's network as the agent starts), in one command. */
+const cloneCmd = (dir: string) =>
+  `for i in $(seq 1 60); do git clone -q ${repoUrl()} ${dir} && break; sleep 2; done`;
+/** A command in a Docker agent's container as the agent, or on the host with --local; stdout. */
+async function inAgent(handle: string, cmd: string[]): Promise<string> {
+  if (LOCAL) return execFileSync(cmd[0] as string, cmd.slice(1), { encoding: "utf8" });
+  const c = (await containersOf(idOf(handle)))[0];
+  if (!c) throw new Error(`${handle} has no container`);
+  const r = await docker.execRun(c.Id, { cmd, user: AGENT_USER });
+  if (r.code !== 0) throw new Error(`${cmd.join(" ")} exited ${r.code}: ${brief(r.stdout)}`);
+  return r.stdout;
+}
+const gitIn = (handle: string, dir: string, ...args: string[]) =>
+  inAgent(handle, ["/usr/bin/git", "-C", dir, ...args]);
+/**
+ * Joins the repo daemon to the handle's own network as `repo`, as soon as the agent's container exists (its network is
+ * `workloadNames(...).network`, from the container's name), retrying until `timeoutMs`. Docker agents only.
+ */
+async function serveRepo(handle: string, timeoutMs = 180_000): Promise<void> {
+  if (LOCAL || !repoServer) return;
+  const server = repoServer;
+  const sid = sid6(await app.teamSettings.serverId());
+  await until(
+    `the repo to join ${handle}'s network`,
+    async () => {
+      const c = (await containersOf(idOf(handle)))[0];
+      const name = c?.Names[0]?.replace(/^\//, "");
+      const prefix = `brownie-${sid}-`;
+      if (!name?.startsWith(prefix)) return undefined;
+      const net = workloadNames({ sid6: sid, ref: name.slice(prefix.length) }).network;
+      // The network may not exist yet: try again.
+      try {
+        await joinRepo(docker, server, net);
+      } catch (e) {
+        if (!/already exists in network/.test(String(e))) return undefined;
+      }
+      joined.set(handle, net);
+      return net;
+    },
+    timeoutMs,
+    1000,
   );
+}
+/** Takes the repo off the handle's network before the agent is removed. */
+async function unserveRepo(handle: string): Promise<void> {
+  const net = joined.get(handle);
+  if (!net || !repoServer) return;
+  await leaveRepo(docker, repoServer, net);
+  joined.delete(handle);
+}
 /** `to` may come with or without `@`. */
 const sendsTo = (es: SessionEvent[], to: string) =>
   okCalls(es, SEND).filter(
@@ -431,15 +500,12 @@ try {
   );
   await step("0. setup: prerequisites", async () => {
     mkdirSync(hostSkillsDir, { recursive: true });
-    mkdirSync(repo, { recursive: true });
-    git(repo, "init", "-q", "-b", "main");
-    writeFileSync(path.join(repo, "README.md"), "# app\n");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "init");
+    // The repo daemon runs from the base image (it has git), also with --local: the repo is always served from Docker.
+    await dk.getImage(IMAGE).inspect();
+    repoServer = await startRepo(docker, { image: IMAGE, prefix: TEST_PREFIX, publish: LOCAL });
     if (LOCAL) return;
     if (!existsSync(config.cliBundle))
       throw new Error(`no CLI bundle at ${config.cliBundle}: run pnpm build first`);
-    await dk.getImage(IMAGE).inspect();
   });
   const conn = createDb(tdb.url);
   closeDb = conn.close;
@@ -722,15 +788,14 @@ try {
     profile: "tech-lead",
     suffix: "t1",
     description: "Writes the plan",
-    prompt: `You write the plan and get it reviewed by @${RV}. Do these steps now, in order. 1) With the Write tool, create the file ${PLAN} (in the main checkout, not in a worktree) with exactly this content: "# Plan ${WORD}\n\nAdd hello.txt containing the line hello.\n". 2) Call mcp__brownie__send_message with {"to": "${RV}", "body": "Please review the plan at ${PLAN}."}. 3) Reply with the text 'Plan written; review requested.' and stop. When ${RV}'s reply arrives, call no tool: reply with the text 'Plan approved by ${RV}.' and stop.`,
+    prompt: `You write the plan and get it reviewed by @${RV}. Do these steps now, in order. 1) Run this one command with the Bash tool: ${cloneCmd(TL_DIR)} 2) With the Write tool, create the file ${PLAN} (in that clone) with exactly this content: "${PLAN_TEXT}". 3) Call mcp__brownie__send_message with {"to": "${RV}", "body": "Please review this plan: ${PLAN_TEXT.replace(/\n/g, " ").trim()}"}. 4) Reply with the text 'Plan written; review requested.' and stop. When ${RV}'s reply arrives, call no tool: reply with the text 'Plan approved by ${RV}.' and stop.`,
   });
   const devArgs = () => ({
     profile: "developer",
     suffix: "d1",
     description: "Implements the plan",
-    prompt: `Implement the plan at ${PLAN}. Do these steps now, in order. 1) Read ${PLAN} with the Read tool. 2) Run this one command with the Bash tool: git -C ${repo} worktree add ${WT()} -b impl && echo hello > ${WT()}/hello.txt && git -C ${WT()} add hello.txt && git -C ${WT()} commit -q -m 'Implement plan ${WORD}' 3) Reply with the text 'Committed on impl.' and stop.`,
+    prompt: `Implement this plan: ${PLAN_TEXT.replace(/\n/g, " ").trim()} Do these steps now, in order. 1) Run this one command with the Bash tool: ${cloneCmd(DEV_DIR)} 2) Run this one command with the Bash tool: cd ${DEV_DIR} && git checkout -q -b impl && echo hello > hello.txt && git add hello.txt && git -c user.name=smoke -c user.email=smoke@example.invalid commit -q -m 'Implement plan ${WORD}' 3) Reply with the text 'Committed on impl.' and stop.`,
   });
-  const WT = () => path.join(repo, ".worktrees", `${DEV}-impl`);
   type Spawn = {
     args: () => { profile: string; suffix: string };
     set: (h: string) => void;
@@ -802,10 +867,22 @@ try {
   say(`    lead: ${toolTrace(t8)}`);
   for (const s of [RV, TL])
     await step(`8. ${s} is ephemeral, reporting to lead`, () => isEphemeralChild(s));
+  // The tech lead clones the repo as it starts: the daemon joins its network as soon as the container is there.
+  const tlServed = serveRepo(TL);
+  tlServed.catch(() => undefined);
 
-  // 9. They message each other and the plan lands in the repo.
+  // 9. They message each other and the plan lands in the tech lead's clone.
+  await step(`9. the repo is served on ${TL}'s own network as repo`, () => tlServed);
+  const planExists = async () => {
+    try {
+      await inAgent(TL, ["/usr/bin/test", "-f", PLAN]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const exchange = await step(
-    `9. ${TL} and ${RV} message each other (send_message both ways) and ${PLAN.replace(root, "<tmp>")} exists`,
+    `9. ${TL} and ${RV} message each other (send_message both ways) and ${PLAN} exists in ${TL}'s clone`,
     () =>
       until(
         "the pair's exchange and plan.md",
@@ -820,34 +897,40 @@ try {
           const rv = await since(RV);
           const a = sendsTo(tl, RV)[0];
           const b = sendsTo(rv, TL)[0];
-          return a && b && existsSync(PLAN) ? { tl, rv, a, b } : undefined;
+          return a && b && (await planExists()) ? { tl, rv, a, b } : undefined;
         },
         420_000,
         2000,
       ).catch(async (e) => {
         say(`    ${TL}: ${toolTrace(await since(TL)) || "no tools"}`);
         say(`    ${RV}: ${toolTrace(await since(RV)) || "no tools"}`);
-        say(`    plan.md exists: ${existsSync(PLAN)}`);
+        say(`    plan.md exists: ${await planExists()}`);
         throw e;
       }),
   );
   say(`    ${TL}: ${toolTrace(exchange.tl)}`);
   say(`    ${RV}: ${toolTrace(exchange.rv)}`);
-  const planText = readFileSync(PLAN, "utf8");
+  const planText = await inAgent(TL, ["/bin/cat", PLAN]);
   check(
-    `9. plan.md holds the plan (# Plan ${WORD})`,
+    `9. plan.md in ${TL}'s clone holds the plan (# Plan ${WORD})`,
     planText.includes(`# Plan ${WORD}`),
     brief(planText),
   );
+  check(
+    `9. ${TL}'s clone is of the served repo (README.md from its first commit)`,
+    (await gitIn(TL, TL_DIR, "show", "main:README.md")).includes("# app"),
+  );
   const rvIn = envelopes(exchange.rv).flatMap((b) => b.envs);
   check(
-    `9. ${RV} received ${TL}'s message`,
-    rvIn.some((m) => m.kind === "message" && m.from === TL),
+    `9. ${RV} received ${TL}'s message with the plan's text (Plan ${WORD})`,
+    rvIn.some((m) => m.kind === "message" && m.from === TL && envText(m).includes(`Plan ${WORD}`)),
     rvIn.map(envBrief).join(" ; "),
   );
 
   // Let the pair finish their turns before terminating them.
   await step(`10. ${TL}, ${RV} and lead are quiet`, () => quiet([TL, RV, "lead"]));
+  // The repo leaves the tech lead's network before the lead terminates it: the network can't go while it is attached.
+  await step(`10. the repo is taken off ${TL}'s network`, () => unserveRepo(TL));
 
   // 11. The lead terminates both.
   const terminated = async (handles: string[]) => {
@@ -901,51 +984,54 @@ try {
   );
   say(`    lead: ${toolTrace(t12)}`);
   await step(`12. ${DEV} is ephemeral, reporting to lead`, () => isEphemeralChild(DEV));
+  const devServed = serveRepo(DEV);
+  devServed.catch(() => undefined);
+  await step(`12. the repo is served on ${DEV}'s own network as repo`, () => devServed);
   const devFirst = await step(`12. ${DEV}'s first message_in arrived`, () =>
     until(`${DEV}'s first message_in`, async () => envelopes(await since(DEV))[0], 180_000),
   );
   check(
-    `12. ${DEV}'s first message_in is lead's brief naming plan.md`,
-    devFirst.envs.some((m) => m.from === "lead" && envText(m).includes(PLAN)),
+    `12. ${DEV}'s first message_in is lead's brief with the plan's text`,
+    devFirst.envs.some((m) => m.from === "lead" && envText(m).includes(`Plan ${WORD}`)),
     devFirst.envs.map(envBrief).join(" ; "),
   );
 
-  // 13. The developer commits on a branch in a worktree under .worktrees/.
-  const wtRoot = `${path.join(repo, ".worktrees")}${path.sep}`;
-  const committed = await step(
-    `13. a commit exists on a branch checked out under <repo>/.worktrees/`,
-    () =>
-      until(
-        "the developer's commit",
-        async () => {
-          const err = (await since(DEV)).find(
-            (e) => e.event.type === "error" && e.event.source !== "api",
-          );
-          if (err) throw new Error(`${DEV}: ${brief(JSON.stringify(err.event))}`);
-          const list = git(repo, "worktree", "list", "--porcelain");
-          for (const block of list.split("\n\n")) {
-            const wt = /^worktree (.+)$/m.exec(block)?.[1];
-            const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-            if (!wt || !branch || !wt.startsWith(wtRoot)) continue;
-            if (Number(git(repo, "rev-list", "--count", `main..${branch}`).trim()) > 0)
-              return { wt, branch };
-          }
-          return undefined;
-        },
-        300_000,
-        2000,
-      ).catch(async (e) => {
-        say(`    ${DEV}: ${toolTrace(await since(DEV)) || "no tools"}`);
-        throw e;
-      }),
+  // 13. The developer commits on a branch in its clone of the repo.
+  await step(`13. a commit exists on branch impl in ${DEV}'s clone`, () =>
+    until(
+      "the developer's commit",
+      async () => {
+        const err = (await since(DEV)).find(
+          (e) => e.event.type === "error" && e.event.source !== "api",
+        );
+        if (err) throw new Error(`${DEV}: ${brief(JSON.stringify(err.event))}`);
+        try {
+          if (Number((await gitIn(DEV, DEV_DIR, "rev-list", "--count", "main..impl")).trim()) > 0)
+            return true;
+        } catch {}
+        return undefined;
+      },
+      300_000,
+      2000,
+    ).catch(async (e) => {
+      say(`    ${DEV}: ${toolTrace(await since(DEV)) || "no tools"}`);
+      throw e;
+    }),
   );
   say(
-    `    branch ${committed.branch} at ${committed.wt.replace(root, "<tmp>")}: ${git(repo, "log", "-1", "--format=%h author=%an %s", committed.branch).trim()}`,
+    `    branch impl in ${DEV}'s clone: ${(await gitIn(DEV, DEV_DIR, "log", "-1", "--format=%h author=%an %s", "impl")).trim()}`,
   );
   say(`    ${DEV}: ${toolTrace(await since(DEV))}`);
 
   // 15. A human terminates the developer through the UI route; its container goes too.
   await step(`15. ${DEV} is quiet`, () => quiet([DEV]));
+  // The repo leaves the developer's network and is removed, with its volume, before the developer's own removal.
+  await step(`15. the repo is taken off ${DEV}'s network and removed`, () => dropRepo());
+  check(
+    "15. the repo container and its volume are gone",
+    (await docker.findContainer(`${TEST_PREFIX}-repo`)) === undefined &&
+      (await docker.volumeInspect(`${TEST_PREFIX}-repo`)) === undefined,
+  );
   await step(`15. @or terminates ${DEV} through POST /api/agents/${DEV}/terminate`, async () => {
     const res = await app.inject({
       method: "POST",
@@ -963,11 +1049,12 @@ try {
     ).catch(() => false);
     check(`15. no container left for ${DEV} within 30 s`, gone);
   }
-  check(
-    "15. the developer's worktree and branch are kept after termination",
-    existsSync(committed.wt) && git(repo, "branch", "--list", committed.branch).trim() !== "",
-    `${committed.wt.replace(root, "<tmp>")}, ${committed.branch}`,
-  );
+  if (LOCAL)
+    check(
+      "15. the developer's clone and branch are kept after termination",
+      (await gitIn(DEV, DEV_DIR, "branch", "--list", "impl")).trim() !== "",
+      DEV_DIR.replace(root, "<tmp>"),
+    );
 } catch (err) {
   if (!(err instanceof StopRun))
     fail(

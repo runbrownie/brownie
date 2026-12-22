@@ -23,6 +23,7 @@ import {
   type WorkloadNames,
   workloadNames,
 } from "./container-spec.ts";
+import { MOUNT_READY_MS } from "./sidecar.ts";
 
 /** Spec §5/§11 timings. */
 export const STOP_T_SECONDS = 5;
@@ -30,22 +31,34 @@ export const STOP_T_SECONDS = 5;
 export const STOP_BOUND_MS = STOP_T_SECONDS * 1000 + 10_000;
 export const READY_POLL_MS = 200;
 export const READY_TIMEOUT_MS = 30_000;
-/** An `on` container's ready wait (T-11 spec §6.3): dockerd's own wait is 45 s, and a failed dockerd still becomes ready. */
-export const DOCKER_INSIDE_READY_TIMEOUT_MS = 60_000;
-/** Docker inside's entrypoint marks this once dockerd is up or has failed (spec §8.3). */
-export const READY_MARKER = "/run/brownie/ready";
+/**
+ * How long an `on` start waits for its daemon to answer or the failed marker, once the agent answers: the start's
+ * mount wait. Past it, Docker inside reads as unknown (couldn't check), never as failed; the start goes on.
+ */
+export const DOCKER_INSIDE_WAIT_MS = MOUNT_READY_MS;
 /** The image label of an image that carries Docker Engine (T-11 spec §6.7; PR 2 writes it). */
 export const DOCKER_ENGINE_LABEL = "io.brownie.docker-engine";
-/** Written by the entrypoint when dockerd doesn't come up; the container is ready all the same (T-11 proxy C1). */
+/** Written by the entrypoint when dockerd doesn't come up; the container starts all the same (T-11 proxy C1). */
 export const DOCKER_FAILED_MARKER = "/run/brownie/docker-failed";
-/** Docker inside's ready check, as root: the entrypoint's marker. */
-export const READY_CHECK = {
-  cmd: ["/usr/bin/test", "-f", READY_MARKER],
-  user: "root",
+/**
+ * The container has no entrypoint work to wait for (spec §8.2): it is ready once an exec as the agent answers. Every
+ * binary is named by absolute path and the PATH is the system's.
+ */
+export const ANSWER_CHECK = { cmd: ["/usr/bin/true"], user: AGENT_USER, env: ROOT_EXEC_ENV };
+/**
+ * Docker inside's answer, as the agent (spec §8.3): its daemon answers on the socket the entrypoint gave the agent's
+ * group, or the entrypoint marked it failed (`/run/brownie` is a tmpfs, so a marker never outlives a stop; a stale
+ * socket left by an earlier start answers nothing).
+ */
+export const DOCKER_INSIDE_ANSWER_CHECK = {
+  cmd: [
+    "/bin/sh",
+    "-c",
+    `/usr/bin/test -e ${DOCKER_FAILED_MARKER} || /usr/bin/env -u DOCKER_HOST -u DOCKER_CONTEXT /usr/bin/docker -H unix:///var/run/docker.sock version >/dev/null 2>&1`,
+  ],
+  user: AGENT_USER,
   env: ROOT_EXEC_ENV,
 };
-/** A plain container has no entrypoint work (spec §8.2): it is ready once an exec as the agent answers. */
-export const ANSWER_CHECK = { cmd: ["/usr/bin/true"], user: AGENT_USER, env: ROOT_EXEC_ENV };
 const LOG_TAIL_LINES = 50;
 const LOGS_BOUND_MS = 5_000;
 const LIST_BOUND_MS = 10_000;
@@ -61,10 +74,10 @@ export class ImageMissingError extends AgentStartError {
 }
 
 /**
- * Spec §8.2: the agent container. `Init` is unset (the entrypoint is tini), the network and pid namespaces are Docker's
- * defaults, and the only mounts are the workload's volumes and its share folder. `Image` is the image id that was
- * hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from `containerSpec`,
- * which is what the spec hash covers.
+ * Spec §8.2: the agent container. `Init` is unset (the entrypoint is tini), the pid namespace is Docker's default, the
+ * network is the workload's own, and the only mounts are the workload's volumes and its share folder. `Image` is the
+ * image id that was hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from
+ * `containerSpec`, which is what the spec hash covers.
  */
 export function createOptions(
   i: SpecInputs & {
@@ -88,6 +101,12 @@ export function createOptions(
   };
 }
 
+export interface DockerInsideProbe {
+  engine: boolean;
+  failed: boolean;
+  unknown?: true;
+}
+
 export interface EnsureResult {
   containerId: string;
   action: "created" | "recreated" | "started";
@@ -100,9 +119,10 @@ export interface EnsureResult {
   harnessVersions: Partial<Record<HarnessId, string>>;
   /**
    * An `on` start only: whether the image carries the Docker Engine label, and whether dockerd failed to start (the
-   * entrypoint's marker, read once the container is ready).
+   * entrypoint's marker, final once seen). `unknown` when neither the daemon nor the marker answered within the wait:
+   * Docker inside couldn't be checked, which is never a failure.
    */
-  dockerInside?: { engine: boolean; failed: boolean };
+  dockerInside?: DockerInsideProbe;
 }
 
 /**
@@ -116,6 +136,7 @@ export class ContainerManager {
   private readonly serverId: () => Promise<string>;
   private readonly prefix: string | undefined;
   private readonly shareRoot: string | undefined;
+  private readonly dockerInsideWaitMs: number;
 
   constructor(d: {
     docker: DockerClient;
@@ -128,6 +149,8 @@ export class ContainerManager {
     prefix?: string;
     /** The share folders' parent on the runner; `/var/lib/brownie-share` in production. */
     shareRoot?: string;
+    /** How long an `on` start waits for its daemon; `DOCKER_INSIDE_WAIT_MS` (the mount wait) by default. */
+    dockerInsideWaitMs?: number;
   }) {
     this.imageLabels = d.imageLabels;
     this.docker = d.docker;
@@ -135,6 +158,7 @@ export class ContainerManager {
     this.serverId = d.serverId;
     this.prefix = d.prefix;
     this.shareRoot = d.shareRoot;
+    this.dockerInsideWaitMs = d.dockerInsideWaitMs ?? DOCKER_INSIDE_WAIT_MS;
   }
 
   /** Everything this server names for the owner's workload (containers, volumes, share folder, drive network). */
@@ -249,14 +273,13 @@ export class ContainerManager {
       this.log.info({ container: id, ref: i.ref, imageId }, `container ${action}`);
     }
 
-    if (!running) await this.docker.start(id);
-    await this.waitReady(
-      id,
-      name,
-      dockerInside === "on"
-        ? { check: READY_CHECK, timeoutMs: DOCKER_INSIDE_READY_TIMEOUT_MS }
-        : { check: ANSWER_CHECK, timeoutMs: READY_TIMEOUT_MS },
-    );
+    if (!running) {
+      // A stop took the container off its network and removed it (runners spec §9.4); the caller made it again.
+      if (existing && !(i.names.network in (await this.docker.containerNetworks(id))))
+        await this.docker.networkConnect(id, i.names.network);
+      await this.docker.start(id);
+    }
+    await this.waitReady(id, name, { check: ANSWER_CHECK, timeoutMs: READY_TIMEOUT_MS });
 
     const harnessVersions: Partial<Record<HarnessId, string>> = {};
     for (const [harness, label] of Object.entries(this.imageLabels()) as [HarnessId, string][]) {
@@ -277,25 +300,51 @@ export class ContainerManager {
   }
 
   /**
-   * T-11 §6.7: an `on` container's Docker state after it is ready. The engine label says the image can run dockerd; only
-   * then can the entrypoint's failed marker exist (one exec as root, bounded like the ready check).
+   * T-11 §6.7: an `on` container's Docker state once the agent answers. The engine label says the image can run
+   * dockerd; only then is its daemon waited for, as the agent, until it answers on the socket or the entrypoint's failed
+   * marker is there, bounded by `DOCKER_INSIDE_WAIT_MS`. The marker (one exec as root) is final. A wait that runs out,
+   * or a marker check that doesn't answer, is unknown: Docker inside couldn't be checked, and the start goes on.
    */
-  private async dockerInsideProbe(
-    imageId: string,
-    id: string,
-  ): Promise<{ engine: boolean; failed: boolean }> {
+  private async dockerInsideProbe(imageId: string, id: string): Promise<DockerInsideProbe> {
     const engine = Boolean(await this.docker.imageLabel(imageId, DOCKER_ENGINE_LABEL));
     if (!engine) return { engine, failed: false };
-    const r = await withTimeout(
-      this.docker.execRun(id, {
-        cmd: ["/usr/bin/test", "-f", DOCKER_FAILED_MARKER],
-        user: "root",
-        env: ROOT_EXEC_ENV,
-      }),
-      READY_TIMEOUT_MS,
-      "the Docker inside check timed out",
-    );
-    return { engine, failed: r.code === 0 };
+    const unknown = { engine, failed: false, unknown: true } as const;
+    if (!(await this.answers(id, DOCKER_INSIDE_ANSWER_CHECK, this.dockerInsideWaitMs)))
+      return unknown;
+    try {
+      const r = await withTimeout(
+        this.docker.execRun(id, {
+          cmd: ["/usr/bin/test", "-f", DOCKER_FAILED_MARKER],
+          user: "root",
+          env: ROOT_EXEC_ENV,
+        }),
+        READY_TIMEOUT_MS,
+        "the Docker inside check timed out",
+      );
+      return { engine, failed: r.code === 0 };
+    } catch (err) {
+      this.log.warn({ container: id, err }, "the Docker inside check didn't answer");
+      return unknown;
+    }
+  }
+
+  /** Polls `check` until it exits 0 (true) or `timeoutMs` passes (false); each exec is bounded by the time left. */
+  private async answers(
+    id: string,
+    check: { cmd: string[]; user: string; env: string[] },
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const left = Math.max(0, deadline - Date.now());
+      const ok = await withTimeout(this.docker.execRun(id, check), left, "timed out").then(
+        (r) => r.code === 0,
+        () => false,
+      );
+      if (ok) return true;
+      if (Date.now() >= deadline) return false;
+      await sleep(READY_POLL_MS);
+    }
   }
 
   /** Stops (never removes: unarchive must keep working) the agent's container. A missing or stopped one is fine. */
@@ -348,6 +397,15 @@ export class ContainerManager {
     );
   }
 
+  /**
+   * Takes the agent's stopped container off a network (`id`: a listed one's, else found by name): its network is about
+   * to be removed, and `ensure` connects it again before its next start. No container, or one not on it, is fine.
+   */
+  async leaveNetwork(agentId: string, ref: string, network: string, id?: string): Promise<void> {
+    const target = id ?? (await this.ours(agentId, ref))?.id;
+    if (target) await this.docker.networkDisconnect(target, network);
+  }
+
   async isRunning(agentId: string, ref: string): Promise<boolean> {
     return (await this.ours(agentId, ref))?.running ?? false;
   }
@@ -395,7 +453,7 @@ export class ContainerManager {
     );
   }
 
-  /** Polls the ready check (an exec that answers, or Docker inside's marker); fails with the last 50 log lines on timeout or exit. */
+  /** Polls the answer check (an exec as the agent); fails with the last 50 log lines on timeout or exit. */
   private async waitReady(
     id: string,
     name: string,

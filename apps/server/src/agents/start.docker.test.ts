@@ -20,10 +20,12 @@ import type { AgentRecord } from "../principals/principal-store.ts";
 import { principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
+import { memoryWorkloadSubnets } from "../runners/testing/memory-subnets.ts";
 import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { HARNESS_WRAPPER, harnessPidFile } from "../runtime/docker/exec-transport.ts";
 import {
   FakeDockerClient,
+  TEST_SERVER_ID,
   testAgentLabels,
   testContainerName,
   testImageLabels,
@@ -46,7 +48,13 @@ import type { AgentConfigStore } from "./config-store.ts";
 import { EventBus } from "./event-bus.ts";
 import { EventStore } from "./event-store.ts";
 import { AgentRuntimes } from "./runtimes.ts";
-import { createPrepareStart, type PrepareStart } from "./start.ts";
+import {
+  createPrepareStart,
+  NO_SERVER,
+  type PrepareStart,
+  SERVER_CHECK_MS,
+  WRONG_SERVER,
+} from "./start.ts";
 import { docAt, setAgentDoc, testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
@@ -114,6 +122,8 @@ interface World {
   fakeLog: () => { kind: string; code?: number }[];
   ref: string;
   home: string;
+  /** The Docker runner's /28s, by owner. */
+  subnets: ReturnType<typeof memoryWorkloadSubnets>;
 }
 let world: World | undefined;
 const extra: ChildProcess[] = [];
@@ -136,6 +146,7 @@ async function setup(
   scenario: string | FakeScenario = "reply",
   image?: string,
   env: Record<string, string> = {},
+  o: { serverCheck?: boolean } = {},
 ): Promise<World> {
   seq += 1;
   await t.sql`delete from agents`;
@@ -214,7 +225,9 @@ async function setup(
   // One handle for the starts, the runtimes and the transport, as in buildApp.
   const hosts = new WorkspaceHosts();
   const driver = createClaudeDriver();
+  const subnets = memoryWorkloadSubnets();
   const runners = thisMachineRealRunners({
+    subnets,
     docker,
     containers,
     hosts,
@@ -258,6 +271,7 @@ async function setup(
     runners,
     hosts,
     images: { containers, resolver },
+    ...(o.serverCheck ? { serverId: testServerId } : {}),
   });
   const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
   if (!rt) throw new Error("no runtime");
@@ -275,6 +289,7 @@ async function setup(
     fakeLog: () => fake.log(),
     ref,
     home,
+    subnets,
   };
   return world;
 }
@@ -345,7 +360,7 @@ test("a Docker wake stops a running container, prepares, ensures, then execs", a
   const env = Object.fromEntries(o.env.map((kv) => kv.split(/=(.*)/s).slice(0, 2)));
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-1");
   expect(env.CLAUDE_CONFIG_DIR).toBe(`/home/agent/brownie/agents/${w.ref}/.claude-config`);
-  expect(env.BROWNIE_URL).toMatch(/^http:\/\/host\.docker\.internal:/);
+  expect(env.BROWNIE_URL).toBe("http://brownie:7000");
   // HOME is the explicit identity value, never the server's own.
   expect(env.HOME).toBe("/home/agent");
   for (const k of ["PATH", "DATABASE_URL", "BROWNIE_SECRET_KEY"]) expect(env).not.toHaveProperty(k);
@@ -572,6 +587,70 @@ test("an image removed after it was seen fails that start, and the next wake pul
   await send(w, "retry");
   await until(() => expect(w.rt.live().status).toBe("idle"));
   expect(w.docker.ops()).toContain("pull");
+});
+
+const statusRuns = (w: World) => execRuns(w).filter((c) => c.includes("status"));
+
+test("a start whose runner reaches another server fails with the different-server message", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckCode = 2;
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: WRONG_SERVER });
+  // Checked as the agent, with the server's id, and never reached the harness; the workload is stopped.
+  // Under the image's `timeout`, which kills it at the check's bound: Docker can't kill an exec.
+  expect(statusRuns(w)).toEqual([
+    [
+      "/usr/bin/timeout",
+      "-s",
+      "KILL",
+      `${SERVER_CHECK_MS / 1000}s`,
+      "/usr/local/bin/bwn",
+      "status",
+      "--server-id",
+      TEST_SERVER_ID,
+    ],
+  ]);
+  const call = w.docker.calls.find(
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd.includes("status"),
+  );
+  const o = call?.args[1] as { user: string; env: string[] };
+  expect(o.user).toBe("1000:1000");
+  expect(o.env).toContain("PATH=/usr/sbin:/usr/bin:/sbin:/bin");
+  expect(o.env).toContain("BROWNIE_URL=http://brownie:7000");
+  expect(w.docker.ops()).not.toContain("execStream");
+  await until(() => expect(container(w)).toMatchObject({ running: false }));
+});
+
+test("a start whose bwn exits 0 without naming this server fails as no answer", async () => {
+  // A bwn that doesn't know `--server-id` prints the plain status and exits 0.
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckStdout = "Server: http://brownie:7000\nServer version: 1.0.0\n";
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: NO_SERVER });
+  expect(w.docker.ops()).not.toContain("execStream");
+});
+
+test("a start that can't reach Brownie fails with that message", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  w.docker.serverCheckCode = 1;
+  await send(w);
+  await until(() => expect(w.rt.live().status).toBe("errored"));
+  expect(w.rt.live()).toMatchObject({ errorKind: "start", lastError: NO_SERVER });
+  expect(w.docker.ops()).not.toContain("execStream");
+});
+
+test("a start whose runner reaches this server runs the check before the harness", async () => {
+  const w = await setup("reply", undefined, {}, { serverCheck: true });
+  await idleAgent(w);
+  expect(statusRuns(w)).toHaveLength(1);
+  const calls = w.docker.calls;
+  const check = calls.findIndex(
+    (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd.includes("status"),
+  );
+  expect(check).toBeGreaterThan(-1);
+  expect(check).toBeLessThan(calls.findIndex((c) => c.op === "execStream"));
 });
 
 /** Runs `then` right after the real `ensure` started the container, before the launch. */
@@ -1022,3 +1101,52 @@ test("an unverified start stopped while a sibling runs: stop_failed, its count h
   // The stop waits out the real TERMINATE_BOUND_MS (5 s) on the unverified group, among real processes that fake timers
   // would stall: a longer bound for this test alone.
 }, 20_000);
+
+/** The agent's workload network, by the name its container runs on. */
+const networkOf = (w: World) => container(w)?.opts.HostConfig?.NetworkMode ?? "";
+
+test("hibernating an agent's only process stops the container and frees its /28; its wake allocates one again", async () => {
+  const w = await setup();
+  await idleAgent(w);
+  const cid = container(w)?.id;
+  const network = networkOf(w);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+  expect(w.docker.networks.get(network)?.subnet).toBe("10.213.0.0/28");
+
+  expect(await w.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(w.rt.live().status).toBe("hibernated"));
+  await w.rt.settled();
+  expect(container(w)).toMatchObject({ id: cid, running: false, networks: {} });
+  expect(w.docker.networks.has(network)).toBe(false);
+  expect(w.subnets.held.has(w.agent.id)).toBe(false);
+
+  // The wake: a /28 again, the same container connected to the network made again under the same name.
+  await idleAgent(w);
+  expect(container(w)).toMatchObject({ id: cid, running: true });
+  expect(Object.keys(container(w)?.networks ?? {})).toEqual([network]);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+  expect(w.docker.networks.get(network)?.subnet).toBe("10.213.0.0/28");
+});
+
+test("with two processes on one container, the first hibernate keeps the /28 and the last frees it", async () => {
+  const w = await setup();
+  await idleAgent(w);
+  const b = await secondProcess(w);
+  await sendAs(store, b.rt, { fromUserId: "u1", fromHandle: "or", body: "hi", urgent: false });
+  await until(() => expect(b.rt.live().status).toBe("idle"));
+  const network = networkOf(w);
+
+  expect(await b.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(b.rt.live().status).toBe("hibernated"));
+  await b.rt.settled();
+  expect(container(w)?.running).toBe(true);
+  expect(w.docker.networks.has(network)).toBe(true);
+  expect(w.subnets.held.get(w.agent.id)).toBe("10.213.0.0/28");
+
+  expect(await w.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(w.rt.live().status).toBe("hibernated"));
+  await w.rt.settled();
+  expect(container(w)?.running).toBe(false);
+  expect(w.docker.networks.has(network)).toBe(false);
+  expect(w.subnets.held.has(w.agent.id)).toBe(false);
+});

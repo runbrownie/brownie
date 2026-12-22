@@ -108,8 +108,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  linux-reach:
+  # The relay on a real daemon: agents reach Brownie at brownie:7000, sidecars the drive at drive:7070, nothing else.
+  # One agent workload runs from the base image, built here as in drive-int and kept local (nothing is pushed).
+  relay-int:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -118,9 +121,25 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm vitest run apps/server/src/mcp/linux-reach.test.ts
+      - run: pnpm --filter @brownie/cli build
+      # The token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
+      - name: Build the base and relay images
         env:
-          BROWNIE_LINUX_REACH_TEST: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker build -t brownie-relay:test images/relay
+          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+            --secret id=github_token,env=GITHUB_TOKEN \
+            --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
+            --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
+            --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
+            images/base
+      - run: pnpm vitest run apps/server/src/runners/relay.int.test.ts
+        env:
+          BROWNIE_DOCKER_TESTS: "1"
+          BROWNIE_TEST_RELAY_IMAGE: brownie-relay:test
+          BROWNIE_TEST_BASE_IMAGE: brownie-base:test
 
   # The real-browser smoke tests: the browser image built here, stock agent-browser at the pinned version.
   browser-int:
@@ -142,12 +161,15 @@ jobs:
         env:
           BROWNIE_BROWSER_TESTS: "1"
           BROWNIE_BROWSER_IMAGE: brownie-browser:test
+          BROWNIE_CONTAINER_PREFIX: ci-browser
 
   # The drive (mindmount) against its real services from docker-compose.dev.yml: Postgres, rustfs and the server.
   # The CLI smoke runs here too: the server refuses to boot without a drive that trusts its issuer key.
+  # The Docker int test runs here too, since it needs the same mindmount: the base and relay images are built in the
+  # job and stay local (tags `brownie-*:test`; nothing is pushed or logged in to a registry).
   drive-int:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       BROWNIE_SECRET_KEY: drive-int-test-key-0123456789abcdef0123
       BROWNIE_DRIVE_ISSUER_PUB: ${{ github.workspace }}/.drive-issuer.pub
@@ -178,11 +200,56 @@ jobs:
       - run: pnpm vitest run apps/server/src/drive/*.int.test.ts
         env:
           BROWNIE_DRIVE_TESTS: "1"
+      # The Docker workload against the real daemon and this drive. The CLI is already built above; the images are built from this checkout's files; the
+      # token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
+      - name: Build the base and relay images
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker build -t brownie-relay:test images/relay
+          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+            --secret id=github_token,env=GITHUB_TOKEN \
+            --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
+            --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
+            --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
+            images/base
+      # The test's share folder, where the drive's sidecar mounts a folder; the runner user owns it. The sidecar binds
+      # it `rshared`, so the folder's mount must be shared: a bind mount of itself made shared, whatever `/` is.
+      - run: |
+          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /var/lib/brownie-share
+          sudo mount --bind /var/lib/brownie-share /var/lib/brownie-share
+          sudo mount --make-rshared /var/lib/brownie-share
+          findmnt -o TARGET,PROPAGATION --target /var/lib/brownie-share
+      - run: pnpm vitest run apps/server/src/runtime/docker/docker.int.test.ts
+        env:
+          BROWNIE_DOCKER_TESTS: "1"
+          BROWNIE_DRIVE_TESTS: "1"
+          BROWNIE_TEST_BASE_IMAGE: brownie-base:test
+          BROWNIE_TEST_RELAY_IMAGE: brownie-relay:test
       # Boots the built server (BROWNIE_SECRET_KEY above is the key the drive was started with) on a throwaway database.
       - name: CLI smoke
         run: scripts/smoke-cli.sh
       - if: failure()
         run: docker compose -f docker-compose.dev.yml logs --no-color mindmount-migrate mindmount-server rustfs
+      # The Docker int test removes its containers when it ends: what the daemon saw of them (a sidecar whose mount
+      # exited, its exit code), and what this runner offers a FUSE mount.
+      # The sidecars' own logs are printed by the test before it removes them.
+      - if: failure()
+        run: |
+          docker version
+          ls -l /dev/fuse || true
+          findmnt -o TARGET,PROPAGATION,OPTIONS --target / || true
+          findmnt -o TARGET,PROPAGATION,OPTIONS --target /var/lib/brownie-share || true
+          ls -ldn /var/lib/brownie-share || true
+          sudo ls -lRn /var/lib/brownie-share || true
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          ls -l /etc/apparmor.d/ | grep -i fuse || true
+          sudo aa-status 2>/dev/null | grep -iE 'fuse|docker' || true
+          sudo dmesg | grep -iE 'apparmor|fuse' | tail -n 40 || true
+          docker events --since 30m --until "$(date +%s)" --filter type=container \
+            --filter event=start --filter event=die --filter event=restart \
+            --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}} exit={{.Actor.Attributes.exitCode}}'
 
   # The vendored Codex protocol types must match the pinned Codex version.
   codex-protocol:

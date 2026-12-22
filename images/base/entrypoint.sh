@@ -2,7 +2,8 @@
 # brownie base image entrypoint, for Docker inside only (runners spec §8.3). A plain agent container runs as 1000:1000
 # from its first process with no entrypoint work (`/usr/bin/tini -- /usr/bin/sleep infinity`). A Docker-inside
 # container (Sysbox) starts as root with BROWNIE_DOCKER_INSIDE=1: this starts dockerd, gives its socket to the agent's
-# group, writes the ready marker, then drops to the agent (1000:1000) with setpriv and runs the command.
+# group, then drops to the agent (1000:1000) with setpriv and runs the command. The server waits for the daemon to
+# answer on its socket, or for the failed marker.
 set -euo pipefail
 
 # Root looks commands up in system folders only. The image's PATH has folders the agent can write (in its home);
@@ -13,8 +14,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 readonly AGENT_UID=1000
 readonly AGENT_GID=1000
 readonly AGENT_HOME=/home/agent
-readonly READY_DIR=/run/brownie
-readonly READY="$READY_DIR/ready"
+readonly STATE_DIR=/run/brownie
 
 log() { echo "brownie-entrypoint: $*" >&2; }
 
@@ -29,13 +29,10 @@ if [ "$(/usr/bin/id -u)" -ne 0 ] || [ "${BROWNIE_DOCKER_INSIDE:-}" != 1 ]; then
   exec "$@"
 fi
 
-# 2. A partial run must never look complete.
-/usr/bin/mkdir -p "$READY_DIR"
-/usr/bin/rm -f "$READY"
-
-# 3. dockerd. Never fatal: on failure, leave a marker for the docker stand-in and continue, so the agent still starts.
+# 2. dockerd. Never fatal: on failure, leave a marker for the docker stand-in and continue, so the agent still starts.
 # A socket or pid file left by an earlier start (the container filesystem survives a stop) must never pass for a live daemon.
-/usr/bin/rm -f "$READY_DIR/docker-failed" /var/run/docker.sock /var/run/docker.pid
+/usr/bin/mkdir -p "$STATE_DIR"
+/usr/bin/rm -f "$STATE_DIR/docker-failed" /var/run/docker.sock /var/run/docker.pid
 /usr/bin/rm -rf /var/run/docker /run/containerd # stale containerd pid and state from an unclean stop
 /usr/bin/dockerd --group docker >/var/log/dockerd.log 2>&1 &
 dockerd_pid=$!
@@ -56,7 +53,7 @@ if [ "$dockerd_up" -eq 1 ]; then
   # agent's primary group.
   /usr/bin/chgrp "$AGENT_GID" /var/run/docker.sock && /usr/bin/chmod 0660 /var/run/docker.sock
 else
-  /usr/bin/touch "$READY_DIR/docker-failed" || true
+  /usr/bin/touch "$STATE_DIR/docker-failed" || true
   kill -9 "$dockerd_pid" 2>/dev/null || true # a hung dockerd must not come up after we said it failed
   wait "$dockerd_pid" 2>/dev/null || true
   /usr/bin/rm -f /var/run/docker.sock # dockerd may have bound it before it died; the stand-in trusts the socket
@@ -64,8 +61,6 @@ else
   /usr/bin/tail -n 20 /var/log/dockerd.log >&2 || true
 fi
 
-/usr/bin/touch "$READY"
-
-# 4. Drop to the agent with explicit ids. BROWNIE_DOCKER_INSIDE is not cleared: the docker stand-in reads it.
+# 3. Drop to the agent with explicit ids. BROWNIE_DOCKER_INSIDE is not cleared: the docker stand-in reads it.
 exec /usr/bin/setpriv --reuid="$AGENT_UID" --regid="$AGENT_GID" --init-groups \
   /usr/bin/env PATH="$AGENT_PATH" HOME="$AGENT_HOME" USER=agent LOGNAME=agent SHELL=/bin/bash "$@"

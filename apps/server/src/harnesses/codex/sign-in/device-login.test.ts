@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -14,7 +15,10 @@ import { createFakeCodex, type FakeCodex, type FakeCodexScenario } from "@browni
 import { MSG } from "@brownie/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../errors.ts";
-import { CODEX_LOGIN_TTL_MS, CodexDeviceLogin } from "./device-login.ts";
+import type { ContainerCreateOptions } from "../../../runtime/docker/client.ts";
+import { FakeDockerClient } from "../../../runtime/docker/testing/fake-docker.ts";
+import { LABEL_THROWAWAY, THROWAWAY_HOME } from "../../throwaway.ts";
+import { CODEX_LOGIN_SCRIPT, CODEX_LOGIN_TTL_MS, CodexDeviceLogin } from "./device-login.ts";
 
 // Synthetic values only; the fake Codex needs no network and no key.
 const CODE = "ABCD-EFGH5";
@@ -396,5 +400,133 @@ describe("CodexDeviceLogin", () => {
   it("sweep with no login dir is a no-op", async () => {
     const { login } = make("codex-login-silent");
     await expect(login.sweep()).resolves.toBeUndefined();
+  });
+});
+
+type HostConfig = NonNullable<ContainerCreateOptions["HostConfig"]>;
+
+describe("CodexDeviceLogin in a throwaway container (This machine Docker ready)", () => {
+  const SERVER_ID = "abc12300-0000-4000-8000-000000000001";
+  const AUTH = JSON.stringify({ tokens: { account_id: "acct-9", refresh_token: "rt-synthetic" } });
+
+  /** The fake Codex stands in for the container's app-server; `auth` is the file it wrote, if any. */
+  function inDocker(scenario: string, o: { auth?: string } = {}) {
+    const fake = createFakeCodex({ scenario });
+    fakes.push(fake);
+    const docker = new FakeDockerClient();
+    docker.attachedProcess = (opts) => {
+      const c = [...docker.containers.values()].find((x) => x.opts === opts);
+      if (c && o.auth !== undefined)
+        docker.files.set(c.id, new Map([[`${THROWAWAY_HOME}/auth.json`, o.auth]]));
+      // The script's last line, `exec "$1" app-server …`, as the fake runs it: the binary with app-server's argv.
+      return spawn(
+        fake.bin,
+        ["app-server", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"],
+        {
+          stdio: "pipe",
+        },
+      );
+    };
+    const findBin = vi.fn(async () => undefined);
+    const readAuthFile = vi.fn();
+    const save = vi.fn(async (r: { name?: string }) => ({
+      outcome: "added" as const,
+      name: r.name ?? "chatgpt",
+    }));
+    const login = new CodexDeviceLogin({
+      bin: "/nowhere/codex",
+      container: () => ({
+        docker,
+        image: "brownie-base:test",
+        serverId: async () => SERVER_ID,
+        bin: "/usr/local/bin/codex",
+      }),
+      loginDir,
+      findBin,
+      readAuthFile,
+      store: save,
+      log: { info: vi.fn() },
+    });
+    logins.push(login);
+    return { login, docker, fake, save, readAuthFile, findBin };
+  }
+
+  it("runs app-server hardened in a throwaway, never on the host, and stores the auth.json it wrote", async () => {
+    const { login, docker, save, readAuthFile, findBin } = inDocker("codex-login-ok", {
+      auth: AUTH,
+    });
+    const v = await login.start("u1", { name: "Work" });
+    expect(v).toMatchObject({ verificationUrl: URL_, userCode: CODE });
+    const done = await login.wait("u1", v.attemptId);
+    expect(done).toMatchObject({ state: "settled", outcome: "added", name: "Work" });
+    expect(save).toHaveBeenCalledWith({
+      userId: "u1",
+      accountId: "acct-9",
+      bytes: Buffer.from(AUTH),
+      name: "Work",
+    });
+    // Nothing of the host path: no binary lookup, no home, no host file read.
+    expect(findBin).not.toHaveBeenCalled();
+    expect(readAuthFile).not.toHaveBeenCalled();
+    expect(existsSync(path.join(loginDir, v.attemptId))).toBe(false);
+
+    const run = docker.calls.find((c) => c.op === "runAttached");
+    const opts = run?.args[0] as ContainerCreateOptions & { HostConfig: HostConfig };
+    expect(opts.name).toMatch(/^brownie-abc123-throwaway-[0-9a-f]{8}$/);
+    expect(opts).toMatchObject({
+      Image: "brownie-base:test",
+      Cmd: ["/bin/sh", "-c", CODEX_LOGIN_SCRIPT, "sh", "/usr/local/bin/codex"],
+      User: "1000:1000",
+      Labels: { [LABEL_THROWAWAY]: "1", "io.brownie.server": SERVER_ID },
+      HostConfig: {
+        CapDrop: ["ALL"],
+        ReadonlyRootfs: true,
+        NetworkMode: "bridge",
+        LogConfig: { Type: "none", Config: {} },
+      },
+    });
+    expect(opts.HostConfig.SecurityOpt).toContain("no-new-privileges:true");
+    expect(opts.HostConfig.Tmpfs).toEqual({
+      [THROWAWAY_HOME]: "rw,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000",
+    });
+    expect(opts.HostConfig.Binds).toBeUndefined();
+    expect(opts.HostConfig.Mounts).toBeUndefined();
+    expect(opts.Env).toEqual(
+      expect.arrayContaining([`CODEX_HOME=${THROWAWAY_HOME}`, `HOME=${THROWAWAY_HOME}`]),
+    );
+    // The file is read as the agent with an absolute path, then the container is removed.
+    const cat = docker.calls.find(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/bin/cat",
+    );
+    expect(cat?.args[1]).toMatchObject({
+      cmd: ["/bin/cat", `${THROWAWAY_HOME}/auth.json`],
+      user: "1000:1000",
+    });
+    await vi.waitFor(() => expect(docker.containers.size).toBe(0));
+  });
+
+  it("an auth.json that can't be read out of the container fails the attempt and stores nothing", async () => {
+    const { login, docker, save } = inDocker("codex-login-ok");
+    const v = await login.start("u1", {});
+    expect((await login.wait("u1", v.attemptId)).state).toBe("failed");
+    expect(save).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(docker.containers.size).toBe(0));
+  });
+
+  it("cancelling cancels the login, stops app-server and removes the container", async () => {
+    const { login, docker, fake } = inDocker("codex-login-silent");
+    const v = await login.start("u1", {});
+    expect(docker.containers.size).toBe(1);
+    await login.cancel("u1", v.attemptId);
+    expect(sentCancel(fake)).toBe(true);
+    expect(docker.containers.size).toBe(0);
+    expect(docker.ops()).toContain("remove");
+  });
+
+  it("a container that can't start is the generic start failure, with nothing left", async () => {
+    const { login, docker } = inDocker("codex-login-silent");
+    docker.down = new Error("daemon gone");
+    await expect(login.start("u1", {})).rejects.toMatchObject({ code: "sign_in_start_failed" });
+    expect(docker.containers.size).toBe(0);
   });
 });

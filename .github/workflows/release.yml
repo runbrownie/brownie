@@ -1,6 +1,6 @@
 name: Release
 
-# One manual run makes a release: bump the root package.json to 0.0.N, tag v0.0.N, build or retag both images as
+# One manual run makes a release: bump the root package.json to 0.0.N, tag v0.0.N, build or retag the three images as
 # :0.0.N, then create the GitHub Release. Everything happens in this run, because a tag pushed with GITHUB_TOKEN
 # does not start other workflows.
 #
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       force_rebuild:
-        description: Build both images even if nothing in them changed since the last release
+        description: Build all three images even if nothing in them changed since the last release
         type: boolean
         default: false
   pull_request:
@@ -21,6 +21,7 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/base-image*.yml
       - .github/workflows/browser-image*.yml
+      - .github/workflows/relay-image*.yml
       - scripts/release-prepare.sh
       - apps/shell/**
 
@@ -36,6 +37,7 @@ concurrency:
 env:
   BASE_IMAGE: ghcr.io/usebrownie/brownie/base
   BROWSER_IMAGE: ghcr.io/usebrownie/brownie/browser
+  RELAY_IMAGE: ghcr.io/usebrownie/brownie/relay
 
 jobs:
   # Read-only, for releases and dry runs alike: computes the version and what changed on a local release commit.
@@ -47,6 +49,7 @@ jobs:
       prev: ${{ steps.plan.outputs.prev }}
       base_changed: ${{ steps.plan.outputs.base_changed }}
       browser_changed: ${{ steps.plan.outputs.browser_changed }}
+      relay_changed: ${{ steps.plan.outputs.relay_changed }}
     steps:
       - name: Releases run from main only
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
@@ -124,6 +127,7 @@ jobs:
     outputs:
       base: ${{ steps.decide.outputs.base }}
       browser: ${{ steps.decide.outputs.browser }}
+      relay: ${{ steps.decide.outputs.relay }}
     steps:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -139,6 +143,7 @@ jobs:
           PREV: ${{ needs.plan.outputs.prev }}
           BASE_CHANGED: ${{ needs.plan.outputs.base_changed }}
           BROWSER_CHANGED: ${{ needs.plan.outputs.browser_changed }}
+          RELAY_CHANGED: ${{ needs.plan.outputs.relay_changed }}
         run: |
           decide() {
             local name="$1" image="$2" changed="$3"
@@ -156,10 +161,13 @@ jobs:
           base="$(decide base "$BASE_IMAGE" "$BASE_CHANGED")"
           browser="$(decide browser "$BROWSER_IMAGE" "$BROWSER_CHANGED")"
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          relay="$(decide relay "$RELAY_IMAGE" "$RELAY_CHANGED")"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
+          echo "relay=$relay" >> "$GITHUB_OUTPUT"
           {
             echo "- base image: \`$base\`"
             echo "- browser image: \`$browser\`"
+            echo "- relay image: \`$relay\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Dry run: build and test without pushing, from the pull request's own code.
@@ -186,6 +194,18 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/browser-image-build.yml
+    with:
+      push: false
+      write_cache: false
+      no_cache: false
+
+  relay-build-dry:
+    name: build (relay, dry run)
+    needs: [plan, check]
+    if: ${{ github.event_name == 'pull_request' && needs.check.outputs.relay == 'build' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/relay-image-build.yml
     with:
       push: false
       write_cache: false
@@ -247,6 +267,32 @@ jobs:
       image: ghcr.io/usebrownie/brownie/browser
       tags: ${{ needs.plan.outputs.version }}
 
+  relay-build:
+    name: build (relay)
+    needs: [plan, check, tag]
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.check.outputs.relay == 'build' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/relay-image-build.yml
+    with:
+      push: true
+      ref: ${{ needs.plan.outputs.tag }}
+      write_cache: false
+      no_cache: false
+
+  relay-merge:
+    name: merge (relay)
+    needs: [plan, relay-build]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/base-image-merge.yml
+    with:
+      target: relay
+      image: ghcr.io/usebrownie/brownie/relay
+      tags: ${{ needs.plan.outputs.version }}
+
   # Unchanged images: the new version is a second name for the previous release's manifest list.
   retag:
     name: retag (${{ matrix.image }})
@@ -255,7 +301,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [base, browser]
+        image: [base, browser, relay]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -344,10 +390,22 @@ jobs:
           path: brownie-shell-${{ needs.plan.outputs.version }}.tar.gz
           if-no-files-found: error
 
-  # Last, and only when both images are published under the new version.
+  # Last, and only when all three images are published under the new version.
   release:
-    needs: [plan, tag, shell, base-merge, base-build, browser-merge, browser-build, retag]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.tag.result == 'success' && needs.shell.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.base-merge.result == 'success' || needs.retag.result == 'success') && (needs.browser-merge.result == 'success' || needs.retag.result == 'success') }}
+    needs:
+      [
+        plan,
+        tag,
+        shell,
+        base-merge,
+        base-build,
+        browser-merge,
+        browser-build,
+        relay-merge,
+        relay-build,
+        retag,
+      ]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.tag.result == 'success' && needs.shell.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.base-merge.result == 'success' || needs.retag.result == 'success') && (needs.browser-merge.result == 'success' || needs.retag.result == 'success') && (needs.relay-merge.result == 'success' || needs.retag.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
