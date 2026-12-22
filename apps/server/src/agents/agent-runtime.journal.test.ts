@@ -1,15 +1,23 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RuntimeJournal } from "@brownie/db";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { HostIsolation } from "../runners/isolation/host.ts";
+import { createFakeRunner, FakeConnection } from "../runners/testing/fake-runner.ts";
+import type { Runner } from "../runners/types.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
-import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { mergeSnapshot, type ProcessPart } from "./agent-runtime.ts";
-import { dockerCleanup, localCleanup } from "./runtimes.ts";
 import { ev } from "./testing/fake-driver.ts";
 import { RuntimeHarness } from "./testing/runtime-harness.ts";
 
 const h = new RuntimeHarness();
+const home = mkdtempSync(join(tmpdir(), "journal-test-"));
 beforeAll(() => h.setup());
-afterAll(() => h.close());
+afterAll(async () => {
+  await h.close();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -29,8 +37,9 @@ const SNAP: ProcessPart = {
 };
 
 /**
- * A fake process journal over the real `localCleanup` and `ProcessJournal.reap`: `alive` holds the start time of every
- * "running" pid, `kills` every signal sent, `startsAtKill` how many processes had been started at each signal.
+ * A fake process journal under a real This machine (Host) isolation and `ProcessJournal.reap`: `alive` holds the start
+ * time of every "running" pid, `kills` every signal sent, `startsAtKill` how many processes had been started at each
+ * signal.
  */
 function fakeJournal() {
   const alive = new Map<number, string>([[5000, "S"]]); // Claude itself is gone by the time anything reaps
@@ -50,11 +59,24 @@ function fakeJournal() {
   return { alive, kills, startsAtKill, snapshot, reaper };
 }
 
+/** This machine (Host) with the real isolation over the fake journal: its snapshots and its verified reap. */
+function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
+  const connection = new FakeConnection();
+  return {
+    id: "00000000-0000-4000-8000-0000000000a1",
+    name: "this-machine-host",
+    connection,
+    isolation: new HostIsolation({
+      connection,
+      store: h.store,
+      brownieHome: home,
+      journal: { reap: (j) => f.reaper.reap(j), snapshot: f.snapshot },
+    }),
+  };
+}
+
 async function makeRuntime(f = fakeJournal()) {
-  await h.makeRuntime({
-    journal: { snapshot: f.snapshot },
-    cleanup: localCleanup(h.store, f.reaper),
-  });
+  await h.makeRuntime({ runner: hostRunner(f) });
   return f;
 }
 
@@ -65,10 +87,15 @@ async function idle() {
   await h.rt.settled();
 }
 
-test("process_started records the runtime it started with and snapshots Claude's tree into the journal", async () => {
+test("process_started records the runner it started on and snapshots Claude's tree into the journal", async () => {
   await makeRuntime();
   await idle();
-  expect(without(await journalRow())).toEqual({ runtime: "local", ...SNAP, tasks: [], crons: [] });
+  expect(without(await journalRow())).toEqual({
+    runnerId: h.runner.id,
+    ...SNAP,
+    tasks: [],
+    crons: [],
+  });
 });
 
 test("the tasks/crons write merges with the process part, and background_task_started snapshots again", async () => {
@@ -84,7 +111,7 @@ test("the tasks/crons write merges with the process part, and background_task_st
   );
   await h.rt.settled();
   expect(without(await journalRow())).toEqual({
-    runtime: "local",
+    runnerId: h.runner.id,
     proc: SNAP.proc,
     descendants: [...SNAP.descendants, { pid: 5001, start: "T" }],
     tasks: [{ taskId: "t1", description: "pnpm test" }],
@@ -171,31 +198,14 @@ test("a new process's journal doesn't inherit the previous process's descendants
   expect(without(await journalRow())).toMatchObject({ descendants: [] });
 });
 
-test("localCleanup names the DB when the journal read fails", async () => {
-  const cleanup = localCleanup(
-    {
-      agentByIdSystem: async () => {
-        throw new Error("connection refused");
-      },
-    },
-    { reap: async () => 0 },
-  );
-  await h.makeRuntime();
-  const row = await h.store.agentByIdSystem(h.agentId);
-  if (!row) throw new Error("no row");
-  await expect(cleanup({ ...row, runtime: "local" })).rejects.toThrow(
-    "Reading the runtime journal from the database failed",
-  );
-});
-
 test("a failed snapshot is logged and never stops the agent", async () => {
   const f = fakeJournal();
   f.snapshot.mockRejectedValue(new Error("process 4242 is not running"));
   await makeRuntime(f);
   await idle();
   expect(h.rt.live().status).toBe("idle");
-  // No tree, but the runtime the process started with is recorded all the same.
-  expect(without(await journalRow())).toEqual({ runtime: "local", tasks: [], crons: [] });
+  // No tree, but the runner the process started on is recorded all the same.
+  expect(without(await journalRow())).toEqual({ runnerId: h.runner.id, tasks: [], crons: [] });
 });
 
 test("runtime: a mid-turn crash reaps the journal before the recovery start", async () => {
@@ -235,7 +245,7 @@ test("a crash keeps the journal's tasks after the reap but drops its pids", asyn
   await h.rt.settled();
   expect(f.kills).toEqual([[5000, "SIGTERM"]]);
   expect(without(await journalRow())).toEqual({
-    runtime: "local", // the recovery start's
+    runnerId: h.runner.id, // the recovery start's
     tasks: [{ taskId: "t1", description: "pnpm test" }],
     crons: [],
   });
@@ -293,7 +303,7 @@ async function leftoverJournal(f: ReturnType<typeof fakeJournal>) {
   });
 }
 
-test("a local start first reaps what the journal still names, and keeps those pids in the new journal", async () => {
+test("a Host start first reaps what the journal still names, and keeps those pids in the new journal", async () => {
   const f = await makeRuntime();
   await leftoverJournal(f);
   await idle();
@@ -308,7 +318,7 @@ test("a local start first reaps what the journal still names, and keeps those pi
   expect(types.indexOf("cleanup")).toBeLessThan(types.indexOf("process_started"));
   // Seeded, not replaced: the old pids stay journaled beside the new tree (every later signal is start-verified).
   expect(without(await journalRow())).toEqual({
-    runtime: "local",
+    runnerId: h.runner.id,
     proc: SNAP.proc,
     descendants: [...SNAP.descendants, { pid: 7000, start: "O" }, { pid: 7001, start: "P" }],
     tasks: [],
@@ -320,7 +330,7 @@ test("a local start first reaps what the journal still names, and keeps those pi
   expect(await journalRow()).toBeNull();
 });
 
-test("a local start whose pre-start reap fails is stop_failed: no process, the journal kept", async () => {
+test("a Host start whose pre-start reap fails is stop_failed: no process, the journal kept", async () => {
   const f = fakeJournal();
   await h.makeRuntime({
     journal: { snapshot: f.snapshot },
@@ -374,7 +384,7 @@ test("Restart of a stop_failed agent: the retry's SIGKILL exit reaps before the 
   expect(f.kills).toEqual([]);
 
   p.forceKill = kill;
-  await h.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await h.rt.restartNow({ by: "@or", force: false, changes: [] });
   await h.rt.settled();
   expect(f.kills).toEqual([[5000, "SIGTERM"]]);
   expect(f.startsAtKill).toEqual([1]);
@@ -404,7 +414,7 @@ test("a failed cleanup at a Restart's exit is stop_failed with no wake, and keep
   await vi.advanceTimersByTimeAsync(5_000);
   await h.rt.settled();
   p.forceKill = kill;
-  await h.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await h.rt.restartNow({ by: "@or", force: false, changes: [] });
   await h.rt.settled();
   expect(h.rt.live()).toMatchObject({ status: "errored", errorKind: "stop_failed" });
   expect(h.driver.starts).toHaveLength(1);
@@ -413,43 +423,28 @@ test("a failed cleanup at a Restart's exit is stop_failed with no wake, and keep
   expect(row?.runtimeJournal).toMatchObject({ proc: SNAP.proc });
 });
 
-test("localCleanup does nothing for a Docker agent or an empty journal; an unknown runtime reaps", async () => {
-  const reap = vi.fn(async () => 1);
-  const cleanup = localCleanup(h.store, { reap });
-  await h.makeRuntime();
-  const found = await h.store.agentByIdSystem(h.agentId);
-  if (!found) throw new Error("no row");
-  const row = { ...found, runtime: "local" as const };
-  expect(await cleanup(row)).toBeUndefined(); // no journal
-  await h.store.setRuntimeJournal(h.agentId, {
-    ...SNAP,
-    tasks: [],
-    crons: [],
-    takenAt: new Date().toISOString(),
-  });
-  expect(await cleanup({ ...row, runtime: "docker" })).toBeUndefined();
-  expect(reap).not.toHaveBeenCalled();
-  expect(await cleanup(row)).toEqual({ killedProcesses: 1 });
-  expect(await cleanup({ ...row, runtime: "unknown" })).toEqual({ killedProcesses: 1 });
-});
-
-test("dockerCleanup stops the container for a Docker or an unknown runtime, never for a local one", async () => {
-  const stops: string[] = [];
-  const cleanup = dockerCleanup(
-    {
-      stopIfRunning: async (id) => {
-        stops.push(id);
-        return true;
-      },
-    },
-    { refOfAgent: async () => "ref" },
-    new WorkspaceHosts(),
-  );
-  await h.makeRuntime();
-  const row = await h.store.agentByIdSystem(h.agentId);
-  if (!row) throw new Error("no row");
-  expect(await cleanup({ ...row, runtime: "local" })).toBeUndefined();
-  expect(await cleanup({ ...row, runtime: "docker" })).toEqual({ container: "stopped" });
-  expect(await cleanup({ ...row, runtime: "unknown" })).toEqual({ container: "stopped" });
-  expect(stops).toEqual([h.agentId, h.agentId]);
+test("a cleanup with no process goes through the runner the journal recorded, else through every runner", async () => {
+  const docker = createFakeRunner({ isolation: "docker" });
+  const host = createFakeRunner({ isolation: "host" });
+  const seedJournal = (runnerId?: string) => async (id: string) =>
+    h.store.setRuntimeJournal(id, {
+      ...(runnerId ? { runnerId } : {}),
+      tasks: [],
+      crons: [],
+      takenAt: new Date().toISOString(),
+    });
+  // Recorded: only that runner's workload is removed.
+  await h.makeRuntime({ runner: host, otherRunners: [docker], seed: seedJournal(docker.id) });
+  await h.rt.terminateStop("@or");
+  expect(docker.isolation.removeCalls).toEqual([
+    expect.objectContaining({ ownerId: h.agentId, agentId: h.agentId }),
+  ]);
+  expect(host.isolation.removeCalls).toEqual([]);
+  // Nothing recorded: every runner's, each idempotent.
+  const docker2 = createFakeRunner({ isolation: "docker" });
+  const host2 = createFakeRunner({ isolation: "host" });
+  await h.makeRuntime({ runner: host2, otherRunners: [docker2], seed: seedJournal() });
+  await h.rt.terminateStop("@or");
+  expect(host2.isolation.removeCalls).toHaveLength(1);
+  expect(docker2.isolation.removeCalls).toHaveLength(1);
 });

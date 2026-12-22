@@ -150,6 +150,6 @@ export async function prepareCodexWorkspace(ctx: WorkspaceContext): Promise<Prep
     path.join(homeRel, "rules", "brownie.rules"),
     renderRules(mirrorCodexPrefixes(perms.forbidden, ctx.bwnPath)),
   );
-  await placeCredentialFiles(ctx, ctx.effective.config.runtime === "local");
+  await placeCredentialFiles(ctx, !ctx.fromImage);
   return { ...prepared, mcpLeftOut: mcp.leftOut };
 }

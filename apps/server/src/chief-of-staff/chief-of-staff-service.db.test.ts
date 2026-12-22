@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
 import type { AgentSummary, HarnessId } from "@brownie/shared";
 import { afterEach, expect, test } from "vitest";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ChiefOfStaffService } from "./chief-of-staff-service.ts";
@@ -38,8 +39,8 @@ async function harnessCreated(credentials: Record<string, HarnessId>, credential
     lock: new KeyedMutex(),
     // Only Claude is installed.
     harnesses: { installed: (id) => id === "claude", get: () => ({}) as never },
-    dockerAvailable: async () => true,
-    localRuntimeAllowed: () => false,
+    runners: thisMachineTestRunners({ allowHostRunners: () => false }),
+    teamDefaultRunner: () => undefined,
   });
   const { user } = await t.signUpUser({ handle: "or" });
   await service.create(user, { displayName: "Chief of Staff", credential });

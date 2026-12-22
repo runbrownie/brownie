@@ -1,0 +1,140 @@
+import type { Duplex } from "node:stream";
+import type { AgentRuntimeSpec, Mount, Transport } from "@brownie/harness";
+import type { HarnessId, IsolationCapabilities } from "@brownie/shared";
+import type { DockerClient } from "../runtime/docker/client.ts";
+import type { EnsureResult } from "../runtime/docker/containers.ts";
+import type { DockerInsideMode } from "../runtime/docker/spec-hash.ts";
+import type { MountCheckContext } from "../workspace/mounts.ts";
+
+export type ConnectionState =
+  | { state: "ready" }
+  | { state: "unreachable"; reason: string }
+  | { state: "unavailable"; reason: string };
+export type RunResult = { code: number | null; stdout: string; stderr: string; timedOut?: true };
+export type ServerEndpoint =
+  | { kind: "unix"; path: string }
+  | { kind: "tcp"; host: string; port: number };
+export type WorkloadRef = {
+  ownerId: string;
+  ownerRef: string;
+  /**
+   * A workload `list` returned: `stop` and `remove` act on exactly that one, found by its own id (Docker: the container,
+   * whatever its name), as boot's leftover pass does. Absent, the owner's workload is looked up as usual.
+   */
+  listedId?: string;
+};
+export type WorkloadSpec = WorkloadRef & {
+  /** The process starting in the workload (B1: a session runs in its owner's workload). */
+  agentId: string;
+  image?: string;
+  dockerInside: DockerInsideMode;
+  env: Record<string, string>;
+  driveToken: string;
+  /**
+   * Docker, until the file model (PR4): the binds `prepare` returned and the context they were checked with, so the
+   * container's create or start re-checks them.
+   */
+  mounts?: { mounts: Mount[]; check: MountCheckContext };
+};
+export type Workload = WorkloadRef & {
+  cwd: string;
+  driveRoot: string;
+  home: string;
+  containerId?: string;
+  /** Docker: what ensuring the container found (created or kept, its image, harness versions, Docker inside). */
+  container?: EnsureResult;
+};
+/** What a stop or remove did, recorded as the agent's `cleanup` event; undefined when it did nothing. */
+export type StopResult =
+  | { killedProcesses?: number; container?: "stopped" | "removed" }
+  | undefined;
+/** A harness process's tree as the journal keeps it (pids with start times, spec §12): what a later reap may signal. */
+export type ProcessTree = {
+  proc: { pid: number; start: string };
+  descendants: { pid: number; start: string }[];
+};
+export type WorkloadInfo = WorkloadRef & { listedId: string; running: boolean; complete: true };
+export type RunnerCheck = {
+  id: string;
+  status: "ok" | "warning" | "failed";
+  title: string;
+  fix?: string;
+  command?: string;
+};
+export type ProbeResult = { ok: true; version: string } | { ok: false; reason: string };
+
+/** The built-in browser for a runner's agents. A placeholder: PR7 fills it (ensure, stop, remove). */
+// biome-ignore lint/suspicious/noEmptyInterface: PR7 fills this in.
+export interface RunnerBrowser {}
+
+/** How the server reaches a runner's machine. One per runner, kept open while the server runs. */
+export interface RunnerConnection {
+  readonly kind: "this_machine" | "ssh";
+  /** Reachability, published as the runner's status; "unreachable" makes waking fail. */
+  readonly state: ConnectionState;
+  onState(fn: (s: ConnectionState) => void): () => void;
+  /** A process on the machine as the connection's user: a byte pipe (the harness `Transport`). */
+  spawn(cmd: string[], o: { env: Record<string, string>; cwd: string }): Transport;
+  /** A short command, collected (probes, checks, reap). Bounded by a timeout. */
+  run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult>;
+  /** The machine's Docker Engine API (dockerode), or undefined when it has none or the user can't reach it. */
+  docker(): DockerClient | undefined;
+  /** A TCP stream to an address as the machine sees it (browser CDP). */
+  connectTcp(host: string, port: number): Promise<Duplex>;
+  /** Where the runner's agents reach the agent listener: a socket path or address on that machine. */
+  serverEndpoint(): ServerEndpoint;
+  close(): Promise<void>;
+}
+
+/** What the Isolation can do, read by callers instead of kind checks (shared with the web's runner payloads). */
+export type { IsolationCapabilities };
+
+/** How agents are isolated on a Connection. Owns every workload operation. */
+export interface RunnerIsolation {
+  readonly kind: "host" | "docker";
+  readonly capabilities: IsolationCapabilities;
+  /** Home, network, drive mount and container (or folder and mount process); idempotent; ready to exec. */
+  ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload>;
+  /** The harness process in a ready workload (Docker: hijacked exec; Host: a spawned process). */
+  transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport;
+  /**
+   * The workload stops: every process in it ends, the mount detaches. The home is kept. With `agentId`, that process
+   * left: Host reaps its journal; Docker counts it out of the workspace, and only the last one out stops the container.
+   */
+  stop(owner: WorkloadRef, agentId?: string): Promise<StopResult>;
+  /**
+   * Terminate or move: stop, then delete what Brownie made for the workload (an owned home, Docker-inside data,
+   * browser profile, share folder, network); a "user" home is never touched. With `agentId`, that process left, and
+   * only the last one out removes it (B1), as for `stop`. `force` is the last resort after a stop that failed: Docker
+   * force-removes the container, which ends every process in it; an isolation with nothing stronger than its stop
+   * returns undefined (nothing removed).
+   */
+  remove(owner: WorkloadRef, o?: { agentId?: string; force?: true }): Promise<StopResult>;
+  /**
+   * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
+   * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't
+   * Brownie's to track (a test's fake driver).
+   */
+  readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  /** This server's workloads as the runner has them (boot and reconnect reconcile). */
+  list(): Promise<WorkloadInfo[]>;
+  /** The harness binary's version on this runner. */
+  probeHarness(h: HarnessId, image?: string): Promise<ProbeResult>;
+  /**
+   * The env a harness process starts from, before what Brownie sets for the agent (`buildAgentEnv` keeps only the
+   * allowlisted names): Host, the server's own allowlisted names with the `bwn` folder first on PATH; Docker, none
+   * (the image supplies its own).
+   */
+  baseEnv(): Record<string, string>;
+  /** The built-in browser for an agent of this runner; present iff capabilities.browser. */
+  readonly browser?: RunnerBrowser;
+  /** The add/check list for the runner page. */
+  check(): Promise<RunnerCheck[]>;
+}
+
+export interface Runner {
+  readonly id: string;
+  readonly name: string;
+  readonly connection: RunnerConnection;
+  readonly isolation: RunnerIsolation;
+}

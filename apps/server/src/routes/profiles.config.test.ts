@@ -10,7 +10,7 @@ const SECRET = "sk-ant-oat01-SECRETSHAPED0123456789";
 const YAML = `# my profile
 display_name: Dev # shown in the UI
 harness: claude
-runtime: docker
+runner: this-machine-docker
 model: opus
 description: keep me
 `;
@@ -77,7 +77,7 @@ test("GET returns the doc without the derived key, hashes and bundled skills", a
   expect(c.doc?.yaml).toEqual({
     display_name: "Dev",
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     model: "opus",
     description: "keep me",
   });

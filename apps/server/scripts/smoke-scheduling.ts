@@ -8,7 +8,7 @@
 // Needs Postgres (pnpm compose up -d), a real `claude` on the host PATH (credential verification runs there), the OAuth
 // token in ~/.brownie-spike/oauth-token and, for Docker agents (the default), Docker with the local image
 // brownie-base:dev and the CLI bundle (pnpm build). `--local` runs the agents on the host instead
-// (BROWNIE_ALLOW_LOCAL_RUNTIME=true for this run only). The token is read from that file at run time into a Brownie
+// (BROWNIE_ALLOW_HOST_RUNNERS=true for this run only). The token is read from that file at run time into a Brownie
 // credential and is never printed: everything this script prints goes through `redact`.
 // It drives only real REST routes (signed in as @or) and the real MCP endpoint (through the agents): no service calls,
 // no test hooks, no bypass of limits. A throwaway database and a temp BROWNIE_HOME; the profile sets
@@ -411,7 +411,7 @@ function makeConfig(ports: { port: number; agentPort: number }) {
     BROWNIE_HOME: brownieHome,
     BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
-    BROWNIE_ALLOW_LOCAL_RUNTIME: LOCAL ? "true" : "false",
+    BROWNIE_ALLOW_HOST_RUNNERS: LOCAL ? "true" : "false",
     BROWNIE_TIMEZONE: "Europe/Berlin",
     HOST: "127.0.0.1",
     PORT: String(ports.port),
@@ -437,7 +437,7 @@ try {
   await migrate(tdb.url, MIGRATIONS_DIR);
   const config = makeConfig(ports);
   say(
-    `mode: ${LOCAL ? "local agents (BROWNIE_ALLOW_LOCAL_RUNTIME=true)" : `Docker agents on ${IMAGE}`}; model haiku; phases ${[...PHASES].join(",")}`,
+    `mode: ${LOCAL ? "local agents (BROWNIE_ALLOW_HOST_RUNNERS=true)" : `Docker agents on ${IMAGE}`}; model haiku; phases ${[...PHASES].join(",")}`,
   );
   await step("0. setup: prerequisites", async () => {
     mkdirSync(hostSkillsDir, { recursive: true });
@@ -477,7 +477,7 @@ try {
         "profile.yaml": [
           "display_name: Sched",
           "description: Smoke scheduling profile",
-          `runtime: ${LOCAL ? "local" : "docker"}`,
+          `runner: ${LOCAL ? "this-machine-host" : "this-machine-docker"}`,
           "model: haiku",
           "warm_window_minutes: 1",
           "",
@@ -494,7 +494,7 @@ try {
         "profile.yaml": [
           "display_name: Kid",
           "description: Smoke scheduling child",
-          `runtime: ${LOCAL ? "local" : "docker"}`,
+          `runner: ${LOCAL ? "this-machine-host" : "this-machine-docker"}`,
           "model: haiku",
           "",
         ].join("\n"),

@@ -34,13 +34,12 @@ There is no runtime interface today. `"local" | "docker"` is compared in about 4
 
 **Non-goals (Or).** Kubernetes (designed for, not built); resource limits; high availability; failover between runners; backward compatibility or data migration; restoring team-file versions (CPO, clarification 7); running Brownie itself in a container (CPO, clarification 10).
 
-**Docker on macOS (Docker Desktop): Linux-first, not designed out** (CPO provisional ruling (c), pending Or; P, 3). Docker Desktop's VM boundary breaks three parts of this design: FUSE propagation from the sidecar through a host folder, a host unix socket bound into the relay, and connecting to a container's IP. So:
-- T-22 builds Docker runners for Linux.
-- The Docker isolation keeps no Linux assumptions beyond the egress firewall and the share-folder path. On Desktop, mindmount's sidecar doc puts the share under `/var/lib/docker/…` inside the VM.
-- On a non-Linux Docker host, This machine (Docker) is unavailable with "Docker runners need Docker on Linux for now. Use This machine (Host) or an SSH runner."
-- Desktop support follows once a real-Mac check passes.
+**Docker on macOS: in T-22** (**Or**, CPO clarification 14). This machine (Docker) works on a macOS Docker host (Docker Desktop, Colima). There, Docker runs in a VM, and that VM boundary changes three things, all kept inside the Docker isolation:
+1. **No LAN block.** The firewall would live in the VM, so the runner page always shows "LAN not blocked" with the Mac fix line "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that." (§9.4).
+2. **Agents reach Brownie over TCP.** Host unix sockets don't cross into the VM, so the relay forwards to `host.docker.internal:<port>` instead of the server's sockets (§9.2).
+3. **The sidecar's share folder is a path inside the VM** (`/var/lib/brownie-share/<sid6>/<ref>`, which the daemon creates there), as mindmount's sidecar doc describes (§7.5).
 
-This removes something that works today (Docker agents on a Mac), which is why the CPO took it to Or.
+A VM-backed Docker host is detected by the server's own platform (`process.platform === "darwin"` for This machine (Docker)); SSH runners are Linux only (§13.3) (TL). Check 7 passed on a macOS CI runner with Colima (evidence on Colima). `host.docker.internal` reaches the Mac's loopback there. Docker Desktop itself is untested.
 
 **Anti-goals: these make it a failure even if it works.**
 - A sandboxed agent can reach another agent's network, the LAN, or the runner host's services (other than Brownie).
@@ -212,7 +211,7 @@ At boot the server upserts two rows with fixed names, `this-machine-docker` and 
 - Docker: the daemon answers.
 - Host: the operator set `BROWNIE_ALLOW_HOST_RUNNERS=true`.
 
-They can't be deleted. The UI labels them "This machine (Docker)" and "This machine (Host)", capitalised everywhere, running text included, because they are names (CPO clarification 11). **Both rows are always listed** on the Runners page (designer A4). An unavailable one reads "Unavailable" with its reason and fix: "Host runners are turned off on this server." (set `BROWNIE_ALLOW_HOST_RUNNERS=true`) or "This machine has no Docker Engine." (CPO). The runner field leaves an unavailable runner out of its options unless the agent already names it. Agents keep naming an unavailable runner; their start fails with the runner's reason (§6.4). On a non-Linux Docker host the Docker row reads "Docker runners need Docker on Linux for now. Use This machine (Host) or an SSH runner." (§2).
+They can't be deleted. The UI labels them "This machine (Docker)" and "This machine (Host)", capitalised everywhere, running text included, because they are names (CPO clarification 11). **Both rows are always listed** on the Runners page (designer A4). An unavailable one reads "Unavailable" with its reason and fix: "Host runners are turned off on this server." (set `BROWNIE_ALLOW_HOST_RUNNERS=true`) or "This machine has no Docker Engine." (CPO). The runner field leaves an unavailable runner out of its options unless the agent already names it. Agents keep naming an unavailable runner; their start fails with the runner's reason (§6.4). On macOS the Docker row is available, with the differences of §2.
 
 ### 6.3 Which runner an agent uses
 
@@ -245,13 +244,14 @@ A runner change is a restart at the next safe moment, like any config change (**
 3. Removes the old workload (`isolation.remove`). An owned home is deleted. This machine's Host home is the host user's own (`capabilities.home: "user"`), so nothing there is deleted (designer A2).
 4. **Rotates the agent's tokens** (the drive token and the agent listener token), so an old workload that comes back can neither write to the drive nor call the server (**P**, 3). rc.1 can't revoke a token, so drive rotation works by subject: a drive token's `sub` is `<principal id>.g<drive generation>`, the move bumps the agent's `drive_generation` and rewrites its ACL entries under the new subject, and the old token stops matching any entry within ~1 s (TL; proxy, 4). This stands in for revocation, which rc.1 lacks (§18). The listener token is revoked on the move too.
 5. Starts on the new runner, which resumes the session from the drive.
+6. **Moves its live spawned agents too**, each as its own move in the same operation, because a spawned agent runs on its spawner's runner (TL). A spawned agent left on another runner is refused at start (PR3's guard).
 
 **Moving away from an unreachable runner is allowed** (**P**, 4; designer A3). A move is an explicit human action, not failover. Steps 1 and 3 are skipped, step 2 runs (the drive is reachable), and the old workload is removed by the reconcile when that runner reconnects (§6.5). Writes still queued in the old sidecar's memory are lost; that's at most the last seconds of a transcript.
 
 **The confirm** (**Or**; wording CPO clarification 11). It is shown on Save, not when the runner is chosen. While the page has an unsaved runner change, the save bar reads "Moves @dev to gpu-box when idle.":
 - title "Move @dev to gpu-box?";
 - body "Files in its home on <old runner> are deleted. Push code first.", where <old runner> is the runner it leaves;
-- the muted line "Its drive folder, settings and sessions move with it.";
+- the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Their homes are deleted too." (CPO clarification 21);
 - button "Move @dev".
 - **Old runner unreachable:** add "<old runner> is unreachable; its home is deleted when it's back.".
 - **Old runner's home is `"user"`** (This machine (Host)): no confirm.
@@ -336,7 +336,7 @@ Links are relative inside the root mount, so they resolve, and nothing is copied
 Details:
 - The token file is 0600 in `$XDG_RUNTIME_DIR/brownie/` (or `~/.brownie/run/`). Agents on a Host runner share one user, so they can read each other's token files. That's the same trust Host already carries, and it's accepted.
 - **The root step:** rc.1 always mounts with `allow_other`, so a non-root `fusermount3` needs `user_allow_other` in /etc/fuse.conf. The runner check shows "To mount the drive, this machine needs `user_allow_other` in /etc/fuse.conf (one root step)." (CPO, clarification 1). This is a mindmount ask: make `allow_other` optional.
-- **macOS** (this machine Host) uses mindmount's NFS backend: same command, no sudo.
+- **macOS** (This machine (Host) only) uses mindmount's NFS backend: same command, no sudo. SSH runners are Linux only (§13.3).
 
 ### 7.5 Docker mounts: the sidecar (Or)
 
@@ -346,7 +346,7 @@ One mount container per workload, `brownie-<sid6>-mount-<ref>`, from the pinned 
 - `mount /shared/fs --uid <agent uid> --gid <agent gid> --token-file /run/mm/token --config /etc/brownie-mount.toml`, where the ids are the agent's (1000) **as the host sees them**. Under Sysbox the container has its own user namespace (check 3.4: `uid_map 0 165536 65536`, so 1000 is 166536), so the start creates the agent container first, reads its `uid_map`/`gid_map` (the identity for a plain container), then starts the sidecar. The mount arrives in the running container through the parent bind;
 - network `brownie-<sid6>-drive` (§9.4), not the agent's network.
 
-The agent container binds the **share folder itself** (not its `fs`) at `/home/agent/.drive` with `rslave`. It needs no capability, no device and no token. The drive is at `/home/agent/.drive/fs`, and the start makes the link `~/brownie` → `.drive/fs` in the home. Check 3 showed why: a bind of `fs` taken after the sidecar mounted binds the FUSE mount itself, so after a sidecar restart the agent keeps the dead mount ("Transport endpoint is not connected"). With the parent bound, the new mount propagates in, and the agent never restarts. The mount is `nosuid,nodev` (mindmount's own options). This bind is the one host path an agent container sees, and what it shows is a FUSE mount.
+The agent container binds the **share folder itself** (not its `fs`) at `/home/agent/.drive` with `rslave`. It needs no capability, no device and no token. The drive is at `/home/agent/.drive/fs`, and the start makes the link `~/brownie` → `.drive/fs` in the home. Check 3 showed why: a bind of `fs` taken after the sidecar mounted binds the FUSE mount itself, so after a sidecar restart the agent keeps the dead mount ("Transport endpoint is not connected"). With the parent bound, the new mount propagates in, and the agent never restarts. The mount is `nosuid,nodev` (mindmount's own options). This bind is the one host path an agent container sees, and what it shows is a FUSE mount. On a macOS Docker host, the share folder, its propagation and the cleanup helper all live inside Docker's VM; the binds are the same, because the daemon resolves them there (check 7).
 
 **Stopping and cleanup** (check 3):
 - The sidecar is always stopped gracefully (SIGTERM, 30 s grace). A sidecar killed hard leaves a dead FUSE mount on the host, because AutoUnmount doesn't run.
@@ -364,10 +364,11 @@ The agent container binds the **share folder itself** (not its `fs`) at `/home/a
 
 `workspace.prepare` becomes `drive.prepare`, under the workspace lock, through the drive API with the admin token:
 - **Claude:** `CLAUDE_CONFIG_DIR/CLAUDE.md` (the instruction file), `CLAUDE_CONFIG_DIR/settings.json`, and the MCP config as `CLAUDE_CONFIG_DIR/mcp.json`, passed with `--mcp-config … --strict-mcp-config`. The cwd is the home volume, which the server can't write, so today's `<workdir>/.mcp.json` goes.
-- **Project config is never loaded** (**P**, 4). Claude runs with `--setting-sources user`, where "user" means `CLAUDE_CONFIG_DIR/settings.json`, generated and read-only. Codex never marks a project trusted, so a project `.codex/config.toml` isn't loaded. An agent therefore can't loosen its settings through `~/.claude/settings*.json` or `~/.codex/` in its cwd, which the server can't read. Today's start-time checks for those (`checkProjectSettings`, the `.codex/` refusal) are deleted. Check 1 verifies all of it.
+- **Project config is never loaded** (**P**, 4). Claude runs with `--setting-sources user`, where "user" means `CLAUDE_CONFIG_DIR/settings.json`, generated and read-only. Codex loads a project's `.codex/config.toml` unless the project is marked untrusted (check 1), so the generated `config.toml` always carries `[projects."<cwd>"] trust_level = "untrusted"` for the agent's cwd, and a test keeps it there (TL; CPO clarification 23). An agent therefore can't loosen its settings through `~/.claude/settings*.json` or `~/.codex/` in its cwd, which the server can't read. Today's start-time checks for those (`checkProjectSettings`, the `.codex/` refusal) are deleted. Check 1 verifies all of it.
 - **The agent's notes load every session** (CPO clarification 8). The notes are `$BROWNIE_DRIVE/agents/<ref>/AGENTS.md`.
   - **Claude:** the generated `CLAUDE.md` imports them with `@<that absolute path>`.
   - **Codex:** `CODEX_HOME/AGENTS.md` carries the notes inline, read at start, under "Your notes".
+  - **Claude and a repo's instructions:** `--setting-sources user` also leaves out the cwd's `CLAUDE.md` (check 1). So Claude's generated `CLAUDE.md` says "When you work in a repo, read its CLAUDE.md or AGENTS.md first." Project settings stay off (CPO clarification 25).
   - **Host runners:** the cwd is the drive folder, so Codex's native cwd `AGENTS.md` already loads; the adapter leaves out the inline copy there, so nothing loads twice.
   - **The instruction text names the real path:** "Your notes: `<path>`. Keep what you want to carry forward there."
   - Check 1 asserts a note written in session 1 is in context in session 2, on both harnesses, and that it isn't duplicated on Host.
@@ -402,6 +403,8 @@ Each generated file gets a read-only file carrier, so an agent can't loosen its 
 - **File trees go to the drive:** skills, profile `files/` and avatars. Creating an agent from a profile copies `/profiles/<p>/files/*` → `/agents/<ref>/` and `/profiles/<p>/skills/*` → `/agents/<ref>/skills/`, by server-side copy per file. Saving an agent as a profile copies the other way.
 - **Library sources:** a GitHub source is fetched by the server and written to `/library/<source id>/…`. A folder source (a path on the server's machine, including `~/.claude/skills`) is synced to the drive on each scan. The library sweep deletes drive folders, not `state/library`.
 - **Kits and profiles move between servers by export** (**Or**). Export and import are a zip of the documents plus the drive trees; the format is pinned in the plan.
+  - **What an export carries:** a profile carries its `files/`, its own skills and its avatar; a kit carries its own skills. Library skills stay references, and secrets go by name, never by value (CPO clarification 17).
+  - **A missing reference:** an import that names something this server lacks is refused, with one message naming every missing item, grouped as secrets, kits, then Library skills: "This profile needs the secret GITHUB_TOKEN and the kit research, which this server doesn't have. Add them first." Kits use the same wording (CPO clarification 17).
 
 ### 7.9 The data folder and Projects are removed (Or)
 
@@ -496,7 +499,8 @@ One container per Docker runner, `brownie-<sid6>-relay`, from `images/relay`, a 
 - **Where it forwards, and only there:**
   - this machine: the server's agent socket (`BROWNIE_AGENT_SOCKET`, default `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock`), bind-mounted into the relay alone;
   - SSH with the tunnel: the reverse streamlocal socket the server forwards to on the remote (`~/.brownie/run/agent.sock`), bind-mounted into the relay;
-  - SSH with a typed address: that address, over the relay's separate `brownie-<sid6>-relay-out` network.
+  - SSH with a typed address: that address, over the relay's separate `brownie-<sid6>-relay-out` network;
+  - **this machine on macOS:** `host.docker.internal:<agentPort>` for 7000 and `host.docker.internal:<drive port>` for 7070, over TCP, because unix sockets don't cross into Docker's VM (CPO clarification 14). The relay keeps its own `relay-out` network for this. The listener binds 127.0.0.1 there as today, and the source check accepts what Docker's VM forwards from the host's loopback.
 - **It can't bridge agents:** socat forwards to one fixed endpoint and routes nothing. A test asserts that an agent can't reach another agent or the relay's other networks through it (**P**).
 - **Reachability:** the server's listener also listens on that unix socket (new), next to its TCP binds for Host runners. `bind-hosts.ts` loses the Docker bridge gateway, and the source-CIDR check covers TCP binds only (the socket is reachable only by the relay).
 
@@ -520,6 +524,7 @@ A mismatch or a failure fails the start with "This runner reaches a different Br
   - `INPUT`: `-i brn+ -j DROP`.
 
   These rules need root, so they are **untested in the checks** (TL). The hardening PR tests them on a host where the operator can add them, and the docs give the exact commands.
+- **On macOS** there are no rules to add: they would have to live in Docker's VM. The LAN check isn't run there; the row is always the warning "LAN not blocked" with the fix line "Agents here can reach your local network and this Mac. Docker on macOS can't block it; use a Linux machine for that." (CPO clarification 14). The `shared_root` and `storage_private` rows aren't run either: they describe Docker's VM, which the Mac's users can't reach, and the drive mount's health check at each start covers propagation (TL, 3).
 - **Detecting them:** the runner check starts a probe container on a `brn`-named probe network and connects to the bridge gateway on port 1. "Connection refused" means packets reach the host, and the runner page shows "LAN not blocked" (**Or**). A timeout means the rules are in.
 
 ## 10. Credentials (Or)
@@ -530,7 +535,7 @@ Unchanged: an env var (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`).
 
 ### 10.2 Codex API key
 
-Delivered as env, never as a file: no file may hold it now (credentials stay in Postgres). Check 1 confirms `codex app-server` honours `OPENAI_API_KEY`/`CODEX_API_KEY` with `cli_auth_credentials_store=file` and no `auth.json`. If it doesn't, stop and report: the only other place is a file in the home volume, which the brief doesn't allow without a ruling.
+Delivered as env, never as a file: no file may hold it now (credentials stay in Postgres). `codex app-server` ignores `OPENAI_API_KEY` and `CODEX_API_KEY` in env (check 1). So the generated `config.toml` sets `model_provider = "openai-env"` with `[model_providers.openai-env] base_url = "https://api.openai.com/v1", env_key = "OPENAI_API_KEY", wire_api = "responses"`, and the key is in the process env alone. Check 1 ran every Codex turn this way, with no `auth.json` (TL; CPO clarification 23). ChatGPT-account agents keep the default provider and the `auth.json` link (§10.3).
 
 ### 10.3 The ChatGPT sign-in
 
@@ -567,7 +572,7 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
   - the downloads volume read-write at `/home/agent/downloads`.
 
   Files on the drive must be in the home to be uploaded; the instructions say so.
-- **The forwarder port** isn't published. The server reaches it through `connection.connectTcp(<browser container IP>, 9410)`: a loopback connect on this machine, `forwardOut` over SSH.
+- **The forwarder port** isn't published. The server reaches it through `connection.connectTcp(<browser container IP>, 9410)`: a loopback connect on this machine, `forwardOut` over SSH. On macOS a container's IP isn't reachable from the host, so there the browser publishes 9410 on `127.0.0.1` with a random host port, and the server connects to that (TL).
 - **Agents:** `AGENT_BROWSER_CDP` keeps pointing at the server's `/browser` relay (`ws://brownie:7000/browser` through the relay), so the gates stay in one place: setting off, cut, takeover, lazy start (TL). The cost is that frames cross the SSH connection twice on SSH runners; that's acceptable for v1.
 - **Humans watch and take over** through the server as today. The CDP stream is carried over the runner connection (**Or**).
 - **`browserSupport`** moves into the Isolation: `capabilities.browser`, plus a check. The "remote `DOCKER_HOST`" refusal goes.
@@ -633,8 +638,11 @@ The isolation is Docker (the default) or Host, chosen at add time and fixed afte
 
 Each check is a row with ok, warning or failed status and the fix's copy. The rows are written in the plan and checked by the designer.
 
+**SSH runners are Linux only**, in both isolations (**Or**, CPO clarification 18). The first row after the connection reads `uname -s`; anything but `Linux` fails it with "SSH runners need a Linux machine." and the runner can't be used. There's no SSH to a Mac, so SSH Host has no NFS mount and no Mac builds.
+
 **Docker isolation:**
 - the connection and host key;
+- a Linux machine;
 - Docker reachable as this user (the `docker.sock` access);
 - streamlocal forwarding allowed (`AllowStreamLocalForwarding`) (**P**);
 - `/dev/fuse` present;
@@ -647,6 +655,7 @@ Each check is a row with ok, warning or failed status and the fix's copy. The ro
 
 **Host isolation:**
 - the connection and host key;
+- a Linux machine;
 - fusermount3 and `user_allow_other` (CPO clarification 1);
 - `mindmount` at the pinned version;
 - `bwn` at the server's version;
@@ -692,7 +701,7 @@ They run on add, on demand (Check again), on reconnect, and the server-address a
 
 ## 15. Must-pass checks (Or: before feature code)
 
-**Results so far:** checks 2, 3, 5 and 6 pass, with findings folded into this spec. Checks 1 and 4 wait for credentials. See `docs/superpowers/specs/2026-12-19-runners-checks.md`.
+**Results so far:** checks 2, 3, 5 and 6 pass, with findings folded into this spec. Check 1 passes with two Codex changes (§7.6, §10.2). Check 4 waits for a ChatGPT sign-in. Check 7 (macOS Docker) passes, as evidence on Colima. See `docs/superpowers/specs/2026-12-19-runners-checks.md`.
 
 Each check runs only in `tl-runners-*` containers, networks and volumes. They use Postgres on 5537, mindmount and RustFS on 9100-9119, and scratch in `/tmp/tl-runners`. Everything is removed afterwards. Evidence goes to `docs/superpowers/specs/2026-12-19-runners-checks.md`. **Any failure stops the work and goes to the CTO and the CPO.**
 
@@ -761,6 +770,16 @@ Each check runs only in `tl-runners-*` containers, networks and volumes. They us
 
 Check 5: a Docker-inside agent's files stay unreachable from the host (pass).
 
+### Check 7: Docker on macOS (spike, evidence on Colima)
+
+A GitHub Actions workflow on `macos-15-intel` with Colima runs on its own branch, which is never merged. It proves four things:
+- the drive stack, with the sidecar mount and its propagation into a running agent container;
+- the agent container on volumes;
+- the TCP relay to `host.docker.internal`;
+- one agent turn, using a stub model API and no real credentials.
+
+Colima isn't Docker Desktop, so the result is recorded as evidence on Colima. If Docker won't start on the runner, we stop and report.
+
 ### Check 6: the hardened container runs our usual stacks
 
 In §8.2's container (and §8.3's for Docker inside):
@@ -817,6 +836,12 @@ Record what fails and the fix: tmpfs flags, env, paths.
    - Docker inside per check 5 and check 6.
 7. `feat(browser)`: the browser on the runner (sibling, volumes, the stream over the Connection).
 8. `feat(web)`: Settings → Runners and the runner page, the full runner field, the move confirm, the notices, the Team files page, Export and Import (CPO clarification 15), DESIGN.md amendments, screenshots.
+
+**macOS Docker** (CPO clarification 14) spreads across Stack 1:
+- PR3 drops any Linux gate;
+- PR4a has the share folder in the VM and the relay's drive half over TCP;
+- PR6 has the relay's agent half over TCP and the LAN row's Mac line;
+- PR7 has the browser's loopback-published port.
 
 **Stack 2: SSH.**
 1. The SSH connection: `ssh2`, keys, pinning, reconnect, the add flow API and the Add SSH runner screen, the checks.

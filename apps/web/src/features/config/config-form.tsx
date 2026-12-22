@@ -58,7 +58,7 @@ export function AgentConfigForm({
   harness: HarnessId | null;
   /**
    * A Chief of Staff's form (CoS spec §3.4, §8): its identity, model, effort, credential and kits stay editable; every
-   * other section is built in, read-only lines under the page's one note, and Run settings locks its runtime, image and warm window.
+   * other section is built in, read-only lines under the page's one note, and Run settings locks its runner, image and warm window.
    */
   chief?: ChiefLock | null;
 }) {

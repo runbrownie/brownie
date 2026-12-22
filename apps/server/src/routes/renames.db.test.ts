@@ -14,7 +14,8 @@ beforeEach(async () => {
   h = await makeTestApp();
   or = await signUp(h.app, { handle: "or" });
   await writeProfileFiles(h.db, h.brownieHome, "lead", {
-    "profile.yaml": "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
+    "profile.yaml":
+      "display_name: Lead\ndescription: Leads.\nharness: claude\nrunner: this-machine-host\n",
     "AGENTS.md": "# Lead\n",
   });
   const credId = randomUUID();

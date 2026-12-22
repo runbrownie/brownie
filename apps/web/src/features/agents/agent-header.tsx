@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentMenu } from "@/features/agents/agent-menu";
 import { AgentName } from "@/features/agents/agent-tree";
-import { LocalFullAccessBadge, useLocalRiskLabel } from "@/features/agents/local-risk";
+import { FullAccessBadge, useFullAccessLabel } from "@/features/agents/sandbox-risk";
 import {
   AGENT_DETAILS_ID,
   AGENT_DETAILS_TOGGLE_ID,
@@ -228,7 +228,7 @@ export const AgentHeader = memo(function AgentHeader({
               {badges}
             </span>
           )}
-          <LocalRiskSubtitle agent={agent} />
+          <FullAccessSubtitle agent={agent} />
           <HeaderLiveLine
             agentRef={agent.ref}
             view={view}
@@ -356,13 +356,13 @@ function SessionTag({ parentRef }: { parentRef: string }) {
   );
 }
 
-/** "Codex · Local ⚠ full access" for a local run that widens access (spec §17.1a): plain Geist, a standing fact. */
-function LocalRiskSubtitle({ agent }: { agent: AgentSummary }) {
-  const label = useLocalRiskLabel(agent.harness, agent.runtime);
+/** "Codex · Host ⚠ full access" for a run on a runner that isn't sandboxed and widens access (spec §17.1a): plain Geist, a standing fact. */
+function FullAccessSubtitle({ agent }: { agent: AgentSummary }) {
+  const label = useFullAccessLabel(agent.harness, agent.runner);
   if (!label) return null;
   return (
     <span className="min-w-0 truncate text-[0.8125rem] text-muted-foreground">
-      {label} · <LocalFullAccessBadge inline />
+      {label} · <FullAccessBadge inline />
     </span>
   );
 }

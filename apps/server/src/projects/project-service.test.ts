@@ -46,7 +46,7 @@ const dir = (name: string) => {
 async function grant(handle: string, project: string, archived = false) {
   const a = await seedConfigAgent(t.db, home, {
     handle,
-    yaml: `harness: claude\nruntime: local\nprojects: [${project}]\n`,
+    yaml: `harness: claude\nrunner: this-machine-host\nprojects: [${project}]\n`,
     archived,
   });
   return a.id;
@@ -162,7 +162,7 @@ test("a spawned agent follows its spawner's projects: never blocks by its own fi
   await seedConfigAgent(t.db, home, {
     handle: "tl-cd34",
     reportsTo: await grant("boss2", "web2"),
-    yaml: "harness: claude\nruntime: local\nprojects: [kids]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nprojects: [kids]\n",
   });
   await expect(svc.remove("kids", SYSTEM, A_HUMAN)).rejects.toMatchObject({
     status: 409,
@@ -181,7 +181,7 @@ test("a hand-edited agent.yaml naming a project blocks its delete; a terminated 
     handle: "hand-dead",
     terminated: true,
     reportsTo: await grant("hand-lead", "elsewhere"),
-    yaml: "harness: claude\nruntime: local\nprojects: [hand]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nprojects: [hand]\n",
   });
   await svc.remove("hand", SYSTEM, A_HUMAN);
   await svc.create({ name: "hand", hostPath: dir("hand") }, SYSTEM, A_HUMAN);
@@ -255,17 +255,17 @@ test("deleting a project named in a kit.yaml is 409 listing the kit; the kit's c
   });
   const dev = await seedConfigAgent(t.db, home, {
     handle: "acme-dev",
-    yaml: "harness: claude\nruntime: local\nkits: [acme]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nkits: [acme]\n",
   });
   const kid = await seedConfigAgent(t.db, home, { handle: "tl-ac01", reportsTo: dev.id });
   await seedConfigAgent(t.db, home, {
     handle: "acme-old",
-    yaml: "harness: claude\nruntime: local\nkits: [acme]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nkits: [acme]\n",
     archived: true,
   });
   await seedConfigAgent(t.db, home, {
     handle: "acme-no",
-    yaml: "harness: claude\nruntime: local\nkits: [other-kit]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nkits: [other-kit]\n",
   });
   expect((await svc.list(SYSTEM)).find((p) => p.name === "acme-api")).toMatchObject({
     grantedTo: ["acme-dev"],

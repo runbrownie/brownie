@@ -40,7 +40,7 @@ test("list rescans; summaries carry counts and optional fields for unparseable p
 test("summaries carry secretEnvNames: the sorted env names of the profile's own secrets map", async () => {
   await seedProfile("designer", {
     "profile.yaml":
-      "description: Designs.\nharness: claude\nruntime: docker\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n  ABC_KEY: abc-key\n",
+      "description: Designs.\nharness: claude\nrunner: this-machine-docker\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n  ABC_KEY: abc-key\n",
     "AGENTS.md": "# designer\n",
   });
   const rows = (await get("/api/profiles")).json().profiles as {
@@ -70,7 +70,7 @@ test("secretEnvNames adds the env names of the profile's kits; the default kit's
   expect((await get("/api/kits")).statusCode).toBe(200);
   await seedProfile("kitted", {
     "profile.yaml":
-      "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\nsecrets:\n  ABC_KEY: abc-key\n  FIGMA_TOKEN: figma-bot-token\n",
+      "description: Kitted.\nharness: claude\nrunner: this-machine-docker\nkits:\n  - design\nsecrets:\n  ABC_KEY: abc-key\n  FIGMA_TOKEN: figma-bot-token\n",
     "AGENTS.md": "# kitted\n",
   });
   const rows = (await get("/api/profiles")).json().profiles as {
@@ -79,7 +79,8 @@ test("secretEnvNames adds the env names of the profile's kits; the default kit's
   }[];
   expect(rows.find((p) => p.name === "kitted")?.secretEnvNames).toEqual(["ABC_KEY", "FIGMA_TOKEN"]);
   await seedProfile("kitted", {
-    "profile.yaml": "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\n",
+    "profile.yaml":
+      "description: Kitted.\nharness: claude\nrunner: this-machine-docker\nkits:\n  - design\n",
   });
   const again = (await get("/api/profiles")).json().profiles as typeof rows;
   expect(again.find((p) => p.name === "kitted")?.secretEnvNames).toEqual(["FIGMA_TOKEN"]);
@@ -301,8 +302,14 @@ test("the list shows each profile's display name and how many agents may spawn i
     (await post("/api/profiles", { harness: "claude", name: "plain", description: "Plain." }))
       .statusCode,
   ).toBe(201);
-  await h.seedAgent({ handle: "boss", yaml: { runtime: "docker", may_spawn: ["scout"] } });
-  await h.seedAgent({ handle: "boss2", yaml: { runtime: "docker", may_spawn: ["scout"] } });
+  await h.seedAgent({
+    handle: "boss",
+    yaml: { runner: "this-machine-docker", may_spawn: ["scout"] },
+  });
+  await h.seedAgent({
+    handle: "boss2",
+    yaml: { runner: "this-machine-docker", may_spawn: ["scout"] },
+  });
   const list = (await get("/api/profiles")).json().profiles as {
     name: string;
     displayName: string;
@@ -330,7 +337,7 @@ test("DELETE of a profile an agent may spawn is 409 profile_in_use with the agen
   ).toBe(201);
   const lead = await h.seedAgent({
     handle: "holder",
-    yaml: { runtime: "docker", may_spawn: ["held"] },
+    yaml: { runner: "this-machine-docker", may_spawn: ["held"] },
   });
   const r = await del("/api/profiles/held");
   expect(r.statusCode).toBe(409);
@@ -355,7 +362,10 @@ test("POST with from copies a profile; with fromAgent saves an agent as a profil
   expect(copy.statusCode).toBe(201);
   expect(copy.json().profile).toMatchObject({ name: "copy", config: { description: "A copy." } });
 
-  const agent = await h.seedAgent({ handle: "saved", yaml: { runtime: "docker", model: "opus" } });
+  const agent = await h.seedAgent({
+    handle: "saved",
+    yaml: { runner: "this-machine-docker", model: "opus" },
+  });
   const r = await post("/api/profiles", {
     name: "from-saved",
     description: "Saved from an agent.",
@@ -364,7 +374,7 @@ test("POST with from copies a profile; with fromAgent saves an agent as a profil
   expect(r.statusCode).toBe(201);
   expect(r.json().profile).toMatchObject({
     name: "from-saved",
-    config: { description: "Saved from an agent.", model: "opus", runtime: "docker" },
+    config: { description: "Saved from an agent.", model: "opus", runner: "this-machine-docker" },
   });
   const yaml = (await profileDoc(h.app.db, "from-saved", "profile.yaml"))?.content;
   expect(yaml).not.toMatch(/^credential:/m);

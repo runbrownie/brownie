@@ -35,7 +35,6 @@ export const harnessListSchema = z.object({
       installed: z.boolean(),
       harnessCapabilities: harnessCapabilitiesSchema,
       credentialKinds: z.array(credentialKindSchema),
-      runtimes: z.array(z.enum(["docker", "local"])),
       /** Present when Local needs the human's acknowledgement; the id goes back as `acknowledgedRisk`. */
       localRisk: z.string().optional(),
     }),

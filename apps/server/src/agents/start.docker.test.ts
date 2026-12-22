@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { createClaudeDriver, localTransport } from "@brownie/harness";
+import { createClaudeDriver } from "@brownie/harness";
 import { createFakeClaude, type FakeScenario } from "@brownie/harness/testing";
 import type { AnyEvent } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -15,13 +15,11 @@ import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
+import { principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { ContainerManager, containerName, LABEL_AGENT_ID } from "../runtime/docker/containers.ts";
-import {
-  dockerTransport,
-  HARNESS_WRAPPER,
-  harnessPidFile,
-} from "../runtime/docker/exec-transport.ts";
+import { HARNESS_WRAPPER, harnessPidFile } from "../runtime/docker/exec-transport.ts";
 import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { createTestDb } from "../test/helpers.ts";
@@ -175,7 +173,7 @@ async function setup(
   await configs.create(
     { id: agent.id, ref },
     {
-      "agent.yaml": `harness: claude\nruntime: docker\ncredential: work\n${image ? `image: ${image}\n` : ""}`,
+      "agent.yaml": `harness: claude\nrunner: this-machine-docker\ncredential: work\n${image ? `image: ${image}\n` : ""}`,
       "persona.md": "# Dock\n",
     },
   );
@@ -218,19 +216,18 @@ async function setup(
   });
   // One handle for the starts, the runtimes and the transport, as in buildApp.
   const hosts = new WorkspaceHosts();
-  const driver = createClaudeDriver({
-    transports: {
-      local: localTransport,
-      docker: dockerTransport({
-        docker,
-        containers,
-        commOf: () => "claude",
-        ownerOf: (id) => {
-          const o = owners.get(id);
-          return o ? { id: o, ref: ownerRefs.get(o) ?? "" } : undefined;
-        },
-        hosts,
-      }),
+  const driver = createClaudeDriver();
+  const runners = thisMachineRealRunners({
+    docker,
+    containers,
+    hosts,
+    store,
+    brownieHome: home,
+    refOf: async (id) => (await principalById(t.db, id))?.ref,
+    dockerBin: brownieConfig.harnessBins.claude.docker,
+    ownerOf: (id) => {
+      const o = owners.get(id);
+      return o ? { id: o, ref: ownerRefs.get(o) ?? "" } : undefined;
     },
   });
   const harnesses = createHarnessRegistry([
@@ -248,7 +245,7 @@ async function setup(
     workspace,
     resolver,
     lock,
-    containers,
+    runners,
     hosts,
     neighborhood: new Neighborhood(t.db),
   });
@@ -261,11 +258,9 @@ async function setup(
     harnesses,
     prepareStart,
     log: silentLog,
-    docker: {
-      containers,
-      resolver,
-      hosts,
-    },
+    runners,
+    hosts,
+    images: { containers, resolver },
   });
   const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
   if (!rt) throw new Error("no runtime");
@@ -290,15 +285,15 @@ async function setup(
 }
 
 /**
- * Rewrites the agent's runtime in agent.yaml by hand (no API changes it after creation, a file edit can), and refreshes
+ * Rewrites the agent's runner in agent.yaml by hand (no API changes it after creation, a file edit can), and refreshes
  * the next image as `ConfigChanges` does on every change.
  */
-const handEditRuntime = async (w: World, runtime: "docker" | "local") => {
+const handEditRunner = async (w: World, runner: string) => {
   await setAgentDoc(
     docAt(t.db, w.ref, "agent.yaml"),
-    `harness: claude\nruntime: ${runtime}\ncredential: work\n`,
+    `harness: claude\nrunner: ${runner}\ncredential: work\n`,
   );
-  w.runtimes.setNextImage(w.agent.id, w.runtimes.imageRef({ runtime, image: IMAGE }));
+  w.runtimes.setNextImage(w.agent.id, w.runtimes.imageRef({ runner, image: IMAGE }));
 };
 const send = (w: World, body = "hi") =>
   sendAs(store, w.rt, { fromUserId: "u1", fromHandle: "or", body, urgent: false });
@@ -368,12 +363,12 @@ test("a Docker wake stops a running container, prepares, ensures, then execs", a
 });
 
 test("an agent.yaml hand-edited from Docker to local: its next start removes the old container and runs Claude on the host", async () => {
-  const w = await setup("reply", undefined, { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" });
+  const w = await setup("reply", undefined, { BROWNIE_ALLOW_HOST_RUNNERS: "true" });
   await idleAgent(w);
   expect(container(w)).toBeDefined();
   const execsBefore = execs(w).length;
 
-  await handEditRuntime(w, "local");
+  await handEditRunner(w, "this-machine-host");
   await w.runtimes.refresh(w.agent.id);
   await w.runtimes.requestRestart(w.agent.id);
   await send(w, "again");
@@ -387,8 +382,8 @@ test("an agent.yaml hand-edited from Docker to local: its next start removes the
 });
 
 test("a local start with Docker unreachable still starts: nothing can run in a daemon that is down", async () => {
-  const w = await setup("reply", undefined, { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" });
-  await handEditRuntime(w, "local");
+  const w = await setup("reply", undefined, { BROWNIE_ALLOW_HOST_RUNNERS: "true" });
+  await handEditRunner(w, "this-machine-host");
   w.docker.down = Object.assign(new Error("connect ENOENT /var/run/docker.sock"), {
     code: "ENOENT",
     syscall: "connect",
@@ -717,7 +712,7 @@ test("Restart of a stop_failed Docker agent: the stop fails again, so the contai
   const w = await setup();
   await stopFailedWithoutProcess(w);
   const old = container(w)?.id;
-  await w.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await w.rt.restartNow({ by: "@or", force: false, changes: [] });
   await until(() => expect(w.rt.live().status).toBe("idle"));
   w.docker.stopError = undefined;
   expect(removes(w).map((c) => c.args)).toEqual([[old, { force: true }]]);
@@ -734,7 +729,7 @@ test("Restart of a stop_failed Docker agent whose remove fails too: still stop_f
   const w = await setup();
   await stopFailedWithoutProcess(w);
   w.docker.removeError = new Error("daemon error");
-  await w.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await w.rt.restartNow({ by: "@or", force: false, changes: [] });
   await w.rt.settled();
   expect(w.rt.live()).toMatchObject({ status: "errored", errorKind: "stop_failed" });
   expect(execs(w)).toHaveLength(1);
@@ -750,7 +745,7 @@ test("Restart of a stop_failed Docker agent with its process left: the escalatio
   await w.rt.stop({ graceMs: 50, termWaitMs: 200 });
   await until(() => expect(w.rt.live().errorKind).toBe("stop_failed"));
   expect(w.docker.live(container(w)?.id ?? "")).toHaveLength(1); // Claude still runs
-  await w.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await w.rt.restartNow({ by: "@or", force: false, changes: [] });
   await until(async () =>
     expect((await events(w)).filter((e) => e.type === "process_started").at(-1)).toMatchObject({
       reason: "restart",
@@ -789,9 +784,7 @@ test("Docker unreachable: start fails with the DOCKER_HOST message", async () =>
   const message =
     "Can't reach Docker at unix:///tmp/of-test-docker.sock: connect ECONNREFUSED /tmp/of-test-docker.sock.";
   // The prepare path (the image is known): stopIfRunning can't reach the daemon.
-  await expect(
-    w.prepareStart(w.agent, { agentToken: "tok", loaded: () => undefined }),
-  ).rejects.toMatchObject({
+  await expect(w.prepareStart(w.agent, { agentToken: "tok" })).rejects.toMatchObject({
     name: "AgentStartError",
     message,
   });
@@ -805,9 +798,7 @@ test("Docker unreachable: start fails with the DOCKER_HOST message", async () =>
 test("missing CLI bundle: 'Build the CLI first (pnpm build).'", async () => {
   const w = await setup();
   rmSync(w.cliBundle);
-  await expect(
-    w.prepareStart(w.agent, { agentToken: "tok", loaded: () => undefined }),
-  ).rejects.toMatchObject({
+  await expect(w.prepareStart(w.agent, { agentToken: "tok" })).rejects.toMatchObject({
     name: "AgentStartError",
     message: "Build the CLI first (pnpm build).",
   });
@@ -880,7 +871,7 @@ async function secondProcess(w: World): Promise<{ id: string; rt: AgentRuntime }
   await w.configs.create(
     { id, ref },
     {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: work\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: work\n",
       "persona.md": "# Dock B\n",
     },
   );

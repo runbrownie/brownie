@@ -101,7 +101,7 @@ export const REVIEWED: ReadonlySet<SensitiveVerb> = new Set([
 export const REVIEW_SECTION = {
   browser: "browser",
   docker: "docker",
-  runtime: "run-settings",
+  runner: "run-settings",
   secrets: "env",
   credential: "run-settings",
   permissions: "permissions",

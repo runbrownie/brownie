@@ -25,7 +25,7 @@ const SCALARS: readonly (readonly [key: string, label: string, unit?: string])[]
   ["effort", "effort"],
   ["warm_window_minutes", "warm window", " min"],
   ["image", "image"],
-  ["runtime", "runtime"],
+  ["runner", "runner"],
   ["permission_mode", "permission mode"],
   ["credential", "credential"],
 ];

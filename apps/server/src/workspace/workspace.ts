@@ -62,6 +62,11 @@ export interface PrepareInput {
   description: string;
   /** What this start runs with: the agent's files, and its persona (spec §7). */
   effective: Effective;
+  /**
+   * The workload runs from an image (the runner's `capabilities.image`): the process sees the bundle's `bwn`, and the
+   * binds are checked mounts. Else the host's `bwn`, and links.
+   */
+  fromImage: boolean;
   manager: ManagerRef;
   grants: { name: string; hostPath: string }[];
   peers: OrgEntry[];
@@ -82,11 +87,9 @@ export interface PrepareInput {
   descriptionWrittenBy: Writer | null;
   /** The Browser setting is on: the instructions carry the browser lines (browser spec §13). */
   browser?: boolean;
-  /** The agent runs in a Docker container: the instructions carry the tools line (T-12). */
-  dockerRuntime?: boolean;
   /** Set for a Chief of Staff: the human it works for (its built-in instructions, spec §3.4). */
   chiefOfStaff: { ownerName: string } | null;
-  /** What the adapter wrote for the credential (Codex: its key file): mounted into a Docker agent, linked for a local one. */
+  /** What the adapter wrote for the credential (Codex: its key file): mounted into a workload from an image, else linked. */
   credentialFiles?: CredentialFile[];
 }
 
@@ -97,6 +100,7 @@ export type SeedCheck = Omit<
   | "processDir"
   | "credentialFiles"
   | "effective"
+  | "fromImage"
   | "self"
   | "mcpUrl"
   | "peers"
@@ -319,11 +323,9 @@ export class Workspace {
       grants: i.grants,
       mcpUrl: i.mcpUrl,
       // Absolute, so a wrapped MCP server never resolves `bwn` on a PATH (spec §5.5).
-      bwnPath:
-        config.runtime === "docker"
-          ? CLI_BUNDLE_TARGET
-          : path.join(hostBinDir(this.d.brownieHome), "bwn"),
+      bwnPath: i.fromImage ? CLI_BUNDLE_TARGET : path.join(hostBinDir(this.d.brownieHome), "bwn"),
       credentialFiles: i.credentialFiles ?? [],
+      fromImage: i.fromImage,
     });
     await linkProjects(workdir, i.grants);
     const grantedPaths = i.grants.map((g) => g.hostPath);
@@ -348,7 +350,7 @@ export class Workspace {
           scheduling: i.scheduling ?? null,
           descriptionWrittenBy: i.descriptionWrittenBy,
           browser: i.browser === true,
-          dockerRuntime: i.dockerRuntime === true,
+          fromImage: i.fromImage,
           chiefOfStaff: i.chiefOfStaff,
         },
         { label: adapter.label, caps: adapter.harnessCapabilities, ...adapter.instructions },
@@ -374,10 +376,10 @@ export class Workspace {
         readOnly: f.readOnly,
       })),
     ];
-    // Local agents ignore mounts. A Docker start fails closed on any refused mount and gets the
+    // A workload not from an image ignores mounts. One from an image fails closed on any refused mount and gets the
     // checked (realpath) mounts plus the context, so the launcher re-checks right before each
     // container create/start (checkMounts' doc comment).
-    if (config.runtime === "docker") {
+    if (i.fromImage) {
       const home = os.homedir();
       const mountCheck: MountCheckContext = {
         ...mountInputs,

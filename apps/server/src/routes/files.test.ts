@@ -574,9 +574,10 @@ describe("a Docker Codex agent's key and the file browser", () => {
       mcpUrl: "http://host/mcp",
       bwnPath: "/opt/brownie/bin/bwn",
       credentialFiles: delivery.files,
+      fromImage: true,
       effective: {
         doc: { settings: {}, mcp: {} },
-        config: { harness: "codex", runtime: "docker" },
+        config: { harness: "codex" },
         capabilities: { mcpServers: [], env: [] },
       } as unknown as Effective,
     });

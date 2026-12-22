@@ -20,6 +20,7 @@ import {
   type RawTarget,
 } from "@/features/config/config-form";
 import { DockerSection } from "@/features/config/docker-section";
+import { runnerIn } from "@/features/config/docker-section-state";
 import { EnvironmentSection } from "@/features/config/environment-section";
 import type { ConfigField } from "@/features/config/fields";
 import { KitsSection } from "@/features/config/kits-section";
@@ -40,16 +41,17 @@ import {
 import { PermissionsSection } from "@/features/config/permissions-section";
 import { ProfileRunSettingsSection } from "@/features/config/run-settings-section";
 import {
-  RuntimeRiskContext,
-  runtimeNeedsAck,
-  useRuntimeRiskState,
-} from "@/features/config/runtime-risk";
+  runnerNamed,
+  runnerNeedsAck,
+  SandboxRiskContext,
+  useSandboxRiskState,
+} from "@/features/config/sandbox-risk-state";
 import { useFieldNote } from "@/features/config/scope";
 import { Section, WrongType } from "@/features/config/section";
 import { SkillsSection } from "@/features/config/skills-section";
 import { readString } from "@/features/config/tolerant";
 import { useScalar } from "@/features/config/use-scalar";
-import { readYamlRecord } from "@/features/config/yaml-record";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { harnessesQueryOptions } from "@/features/settings/api";
 import { PermanentName } from "./profile-name";
 import type { ProfileConfigDraft } from "./use-profile-config-draft";
@@ -263,8 +265,9 @@ export const ProfileConfigTab = memo(function ProfileConfigTab({
 }) {
   const { state, actions, meta } = draft;
   const { outcome, outcomeKey, setOutcome } = usePageOutcome();
-  // Saving a local Codex profile needs the human's acknowledgement (spec §17.1a, the profile editor's variant).
-  const risk = useRuntimeRiskState();
+  // Saving a Codex profile on a runner that isn't sandboxed needs the human's acknowledgement (spec §17.1a, the
+  // profile editor's variant).
+  const risk = useSandboxRiskState();
   const qc = useQueryClient();
   const harnesses = useQuery(harnessesQueryOptions);
   // Discard and Reload remount the form, so an MCP dialog's kept draft doesn't bring dropped edits back on Apply.
@@ -324,10 +327,22 @@ export const ProfileConfigTab = memo(function ProfileConfigTab({
     const list =
       harnesses.data ?? (await qc.fetchQuery(harnessesQueryOptions).catch(() => undefined));
     const localRisk = list?.find((h) => h.id === (data ? harnessOf(data) : null))?.localRisk;
-    const needsAck = runtimeNeedsAck(
+    const runnerData = await qc.fetchQuery(runnersQueryOptions).catch(() => undefined);
+    const runners = runnerData?.runners;
+    const needsAck = runnerNeedsAck(
       localRisk,
-      readYamlRecord(state.saved?.["agent.yaml"] ?? "")?.runtime,
-      readYamlRecord(state.files["agent.yaml"])?.runtime,
+      runnerNamed(
+        runners,
+        runnerIn(state.saved?.["agent.yaml"]),
+        undefined,
+        runnerData?.defaultRunner,
+      ),
+      runnerNamed(
+        runners,
+        runnerIn(state.files["agent.yaml"]),
+        undefined,
+        runnerData?.defaultRunner,
+      ),
     );
     if (needsAck && !risk.checked) {
       risk.refuse();
@@ -393,7 +408,7 @@ export const ProfileConfigTab = memo(function ProfileConfigTab({
           ) : null}
         </div>
       ) : null}
-      <RuntimeRiskContext value={risk}>
+      <SandboxRiskContext value={risk}>
         <ProfileConfigForm
           key={formEpoch}
           name={name}
@@ -404,7 +419,7 @@ export const ProfileConfigTab = memo(function ProfileConfigTab({
           readOnly={!valid || lockedBy !== undefined}
           onShowRaw={onShowRaw}
         />
-      </RuntimeRiskContext>
+      </SandboxRiskContext>
       <SaveBar
         active={active}
         dirty={dirty}

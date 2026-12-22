@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
 import { HARNESSES, refOf } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { chiefOfStaffId } from "../chief-of-staff/chief-of-staff-service.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp } from "../test/helpers.ts";
@@ -22,7 +22,7 @@ async function setup(o: { docker?: boolean; allowLocal?: boolean; fake?: FakeDoc
   if (o.docker === false) docker.down = new Error("Cannot connect to the Docker daemon");
   t = await makeTestApp({
     docker,
-    env: { BROWNIE_ALLOW_LOCAL_RUNTIME: String(o.allowLocal ?? true) },
+    env: { BROWNIE_ALLOW_HOST_RUNNERS: String(o.allowLocal ?? true) },
   });
   const credId = randomUUID();
   await t.db.insert(schema.credentials).values({
@@ -192,7 +192,7 @@ describe("GET /api/onboarding", () => {
       harnesses: ["claude"],
       models,
       efforts: [...HARNESSES.claude.efforts],
-      runtime: "docker",
+      runner: expect.objectContaining({ name: "this-machine-docker", status: "ready" }),
     });
   });
 
@@ -210,18 +210,33 @@ describe("GET /api/onboarding", () => {
     expect(listed.agents.find((a) => a.ref === ref)).toMatchObject({ model: null, effort: null });
   });
 
-  test("the runtime is local when Docker doesn't answer and local is allowed", async () => {
+  test("the runner is the team's default when it is a Host runner that is on", async () => {
     const app = await setup({ docker: false });
+    const settings = app.app.teamSettings;
+    const read = settings.get.bind(settings);
+    vi.spyOn(settings, "get").mockImplementation(() => ({
+      ...read(),
+      defaultRunner: "this-machine-host",
+    }));
     const { cookie } = await app.signUpUser({ handle: "or" });
-    expect((await onboarding(app, cookie)).json().options.runtime).toBe("local");
+    expect((await onboarding(app, cookie)).json().options.runner).toMatchObject({
+      name: "this-machine-host",
+      label: "This machine (Host)",
+      status: "ready",
+      capabilities: { sandboxed: false },
+    });
   });
 
-  test("with Docker down and local off the preview is 200 'unavailable', and create is still 409 with nothing created", async () => {
-    const app = await setup({ docker: false, allowLocal: false });
+  test("with the default runner not ready the preview is 200 with the runner unavailable, and create is still 409 with nothing created", async () => {
+    const app = await setup({ docker: false });
     const { cookie } = await app.signUpUser({ handle: "or" });
     const res = await onboarding(app, cookie);
     expect(res.statusCode).toBe(200);
-    expect(res.json().options.runtime).toBe("unavailable");
+    expect(res.json().options.runner).toMatchObject({
+      name: "this-machine-docker",
+      status: "unavailable",
+      reason: "This machine has no Docker Engine.",
+    });
     const made = await start(app, cookie);
     expect(made.statusCode).toBe(409);
     expect(made.json().error.code).toBe("docker_unavailable");

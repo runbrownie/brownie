@@ -80,8 +80,10 @@ export type WorkspaceContext = {
       /** The absolute `bwn` path the process sees (Docker: the bundle's mount target; local: `<BROWNIE_HOME>/bin/bwn`):
        *  a wrapped MCP server's command (spec §5.5). */
       bwnPath: string;
-      /** What `deliverCredential` wrote for this start: a Docker start mounts each, a local one links each. */
+      /** What `deliverCredential` wrote for this start: mounted into a workload from an image, else linked. */
       credentialFiles: CredentialFile[];
+      /** The workload runs from an image (the runner's `capabilities.image`): its credential files are mounts. */
+      fromImage: boolean;
     }
 );
 
@@ -118,7 +120,6 @@ export interface HarnessAdapter {
     imageLabel: "io.brownie.claude.version" | "io.brownie.codex.version";
   };
   harnessCapabilities: HarnessCapabilities;
-  runtimes: readonly ("docker" | "local")[];
   credentialKinds: readonly CredentialKind[];
   /** The harness-owned files in `config/`. */
   configFiles: readonly string[];

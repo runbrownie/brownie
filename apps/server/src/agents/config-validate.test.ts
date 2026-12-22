@@ -5,16 +5,25 @@ import {
   HARNESS_FIXED,
   type HarnessId,
   MCP_SECRET_MSG,
+  RUNNER_FIXED,
 } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
+import { HOST_RUNNERS_OFF } from "../config.ts";
 import { FIELD_MSG } from "../field-messages.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { harnessChangeIssue, validateConfigWrite } from "./config-validate.ts";
+
+const runners = {
+  on: thisMachineTestRunners(),
+  off: thisMachineTestRunners({ allowHostRunners: () => false }),
+};
+const runnersWith = (hostOn: boolean) => (hostOn ? runners.on : runners.off);
 
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 const agent: Actor = { kind: "agent", id: "a1", ref: "a1a1a1a1", handle: "hr" };
 
 const doc = (yaml: Record<string, unknown>, over: Partial<ConfigDoc> = {}): ConfigDoc => ({
-  yaml: { harness: "claude", runtime: "docker", ...yaml },
+  yaml: { harness: "claude", runner: "this-machine-docker", ...yaml },
   settings: {},
   mcp: { mcpServers: {} },
   ...over,
@@ -39,10 +48,10 @@ const check = (
   o: {
     actor?: Actor;
     before?: ConfigDoc | null;
-    beforeRuntime?: "docker" | "local" | null;
-    local?: boolean;
+    beforeRunner?: string | null;
     localKits?: string[];
-    localRuntimeAllowed?: boolean;
+    /** Whether This machine (Host) is on (the server's gate); default on. */
+    hostOn?: boolean;
     acknowledgedRisk?: string;
     persistent?: boolean;
     persona?: string;
@@ -57,13 +66,12 @@ const check = (
     before: o.before === undefined ? doc({}) : o.before,
     after: withCred(after),
     ...(o.persona !== undefined ? { afterPersona: o.persona } : {}),
-    ...(o.beforeRuntime !== undefined ? { beforeRuntime: o.beforeRuntime } : {}),
+    ...(o.beforeRunner !== undefined ? { beforeRunner: o.beforeRunner } : {}),
     actor: o.actor ?? human,
     handle: o.handle ?? "dev",
     refs: refs(),
-    local: o.local ?? false,
     localKits: new Set(o.localKits ?? []),
-    localRuntimeAllowed: o.localRuntimeAllowed ?? true,
+    runners: runnersWith(o.hostOn ?? true),
     ...(o.acknowledgedRisk !== undefined ? { acknowledgedRisk: o.acknowledgedRisk } : {}),
   });
 const messages = (...a: Parameters<typeof check>) => check(...a).map((i) => i.message);
@@ -110,7 +118,7 @@ describe("validateConfigWrite", () => {
   describe("the harness", () => {
     test("agent.yaml without harness is refused with the field named", () => {
       const noHarness = {
-        yaml: { runtime: "docker", credential: "work" },
+        yaml: { runner: "this-machine-docker", credential: "work" },
         settings: {},
         mcp: { mcpServers: {} },
       };
@@ -127,7 +135,7 @@ describe("validateConfigWrite", () => {
     test.each(["human", "agent"] as const)("a %s can't change an agent's harness", (who) => {
       const actor = who === "human" ? human : agent;
       const after = (yaml: Record<string, unknown>): ConfigDoc => ({
-        yaml: { runtime: "docker", credential: "work", ...yaml },
+        yaml: { runner: "this-machine-docker", credential: "work", ...yaml },
         settings: {},
         mcp: { mcpServers: {} },
       });
@@ -147,9 +155,8 @@ describe("validateConfigWrite", () => {
           after: { yaml, settings: {}, mcp: { mcpServers: {} } },
           actor: human,
           refs: refs(),
-          local: false,
           localKits: new Set(),
-          localRuntimeAllowed: true,
+          runners: runners.on,
         });
       const was = { harness: "claude", description: "D." };
       expect(write({ description: "D." }, was)).toEqual([
@@ -268,9 +275,8 @@ describe("validateConfigWrite", () => {
             }),
             actor: human,
             refs: refs(),
-            local: false,
             localKits: new Set(),
-            localRuntimeAllowed: true,
+            runners: runners.on,
           });
           expect(issues.map((i) => [i.path, i.message])).toEqual([
             ["secrets", "Use A–Z, 0–9 and _."],
@@ -303,9 +309,8 @@ describe("validateConfigWrite", () => {
         after: doc({ ...(target === "profile" ? { description: "d" } : {}), ...yaml }),
         actor: human,
         refs: refs(),
-        local: false,
         localKits: new Set(),
-        localRuntimeAllowed: true,
+        runners: runners.on,
       });
       expect(issues.length).toBeGreaterThan(0);
       expect(issues.every((i) => i.path === map)).toBe(true);
@@ -416,9 +421,8 @@ describe("validateConfigWrite", () => {
           },
           actor,
           refs: refs(),
-          local: false,
           localKits: new Set(),
-          localRuntimeAllowed: true,
+          runners: runners.on,
         }).map((i) => [i.path, i.message]);
       expect(p({ CLAUDE_CONFIG_DIR: "github-token" })).toEqual([
         ["secrets.CLAUDE_CONFIG_DIR", "Reserved by Brownie."],
@@ -432,101 +436,110 @@ describe("validateConfigWrite", () => {
     });
   });
 
-  test("a human may change the runtime (Task 27), to docker or to local while the server allows it", () => {
-    expect(messages(doc({ runtime: "local" }))).toEqual([]);
-    expect(messages(doc({ runtime: "docker" }), { before: doc({ runtime: "local" }) })).toEqual([]);
+  test("a human may change the runner (Task 27), to Docker or to Host while the server allows it", () => {
+    expect(messages(doc({ runner: "this-machine-host" }))).toEqual([]);
+    expect(
+      messages(doc({ runner: "this-machine-docker" }), {
+        before: doc({ runner: "this-machine-host" }),
+      }),
+    ).toEqual([]);
   });
 
-  test("a human switching to local while the server doesn't allow it is refused; docker and an unchanged local are fine", () => {
-    expect(messages(doc({ runtime: "local" }), { localRuntimeAllowed: false })).toEqual([
-      "Local is off on this server.",
+  test("a human switching to Host while it is turned off gets its reason; Docker and an unchanged Host are fine", () => {
+    expect(messages(doc({ runner: "this-machine-host" }), { hostOn: false })).toEqual([
+      HOST_RUNNERS_OFF,
     ]);
     expect(
-      messages(doc({ runtime: "docker" }), {
-        before: doc({ runtime: "local" }),
-        localRuntimeAllowed: false,
+      messages(doc({ runner: "this-machine-docker" }), {
+        before: doc({ runner: "this-machine-host" }),
+        hostOn: false,
       }),
     ).toEqual([]);
     expect(
-      messages(doc({ runtime: "local", model: "opus" }), {
-        before: doc({ runtime: "local" }),
-        localRuntimeAllowed: false,
-      }),
-    ).toEqual([]);
-  });
-
-  test("bypass mode with the local runtime is refused, whoever writes it", () => {
-    expect(
-      messages(doc({ runtime: "local", permission_mode: "bypass" }), { before: null }),
-    ).toEqual(["Bypass mode needs Docker."]);
-    expect(
-      messages(doc({ runtime: "local", permission_mode: "bypass" }), {
-        before: doc({ runtime: "docker", permission_mode: "bypass" }),
-      }),
-    ).toEqual(["Bypass mode needs Docker."]);
-    expect(
-      messages(doc({ runtime: "docker", permission_mode: "bypass" }), {
-        before: doc({ runtime: "local" }),
+      messages(doc({ runner: "this-machine-host", model: "opus" }), {
+        before: doc({ runner: "this-machine-host" }),
+        hostOn: false,
       }),
     ).toEqual([]);
   });
 
-  test("an agent actor changing the runtime gets: Only a human can change the runtime.", () => {
+  test("bypass is refused on a runner that isn't sandboxed, whoever writes it", () => {
     expect(
-      messages(doc({ runtime: "docker" }), { actor: agent, before: doc({ runtime: "docker" }) }),
+      messages(doc({ runner: "this-machine-host", permission_mode: "bypass" }), { before: null }),
+    ).toEqual([FIELD_MSG.bypassNeedsSandbox]);
+    expect(
+      messages(doc({ runner: "this-machine-host", permission_mode: "bypass" }), {
+        before: doc({ runner: "this-machine-docker", permission_mode: "bypass" }),
+      }),
+    ).toEqual([FIELD_MSG.bypassNeedsSandbox]);
+    expect(
+      messages(doc({ runner: "this-machine-docker", permission_mode: "bypass" }), {
+        before: doc({ runner: "this-machine-host" }),
+      }),
     ).toEqual([]);
-    const after = doc({ runtime: "local" });
+  });
+
+  test("an agent actor changing the runner gets: Only people can change an agent's runner.", () => {
+    expect(
+      messages(doc({ runner: "this-machine-docker" }), {
+        actor: agent,
+        before: doc({ runner: "this-machine-docker" }),
+      }),
+    ).toEqual([]);
+    const after = doc({ runner: "this-machine-host" });
     expect(messages(after, { actor: agent })).toEqual([
-      "Only a human can change the runtime.",
-      "Local-runtime agents and profiles can only be changed by a human.",
+      RUNNER_FIXED,
+      "Only people can change agents and profiles that run on a Host runner.",
     ]);
   });
 
-  test("no before (a create) has no runtime change, and the human gate belongs to the create path", () => {
-    expect(check(doc({ runtime: "local" }), { before: null })).toEqual([]);
-    expect(check(doc({ runtime: "local" }), { before: null, localRuntimeAllowed: false })).toEqual(
+  test("no before (a create) has no runner change, and the gate belongs to the create path", () => {
+    expect(check(doc({ runner: "this-machine-host" }), { before: null })).toEqual([]);
+    expect(check(doc({ runner: "this-machine-host" }), { before: null, hostOn: false })).toEqual(
       [],
     );
   });
 
-  test("the runtime rule reads beforeRuntime when the other files don't parse (before null): agents are refused, a human may change it", () => {
-    const after = doc({ runtime: "local" });
-    expect(messages(after, { before: null, beforeRuntime: "docker" })).toEqual([]);
-    expect(messages(after, { actor: agent, before: null, beforeRuntime: "docker" })).toEqual([
-      "Only a human can change the runtime.",
-      "Local-runtime agents and profiles can only be changed by a human.",
+  test("the runner rule reads beforeRunner when the other files don't parse (before null): agents are refused, a human may change it", () => {
+    const after = doc({ runner: "this-machine-host" });
+    expect(messages(after, { before: null, beforeRunner: "this-machine-docker" })).toEqual([]);
+    expect(
+      messages(after, { actor: agent, before: null, beforeRunner: "this-machine-docker" }),
+    ).toEqual([
+      RUNNER_FIXED,
+      "Only people can change agents and profiles that run on a Host runner.",
     ]);
   });
 
-  // ConfigService reads a stored agent.yaml with no `runtime:` key as docker (storedRuntime); an after doc with no key
-  // reads as the same default, so a save that leaves the runtime alone is no runtime change (the schema's own issue
-  // about the missing key is the only one).
+  // ConfigService reads a stored agent.yaml with no `runner:` key as none (storedRunner); an after doc with no key reads
+  // the same, so a save that leaves the runner alone is no runner change (the schema's own issue about the missing key
+  // is the only one).
   test.each([
     ["regular agent", agent],
     ["Chief of Staff", { ...agent, actsFor: "u-or" } as Actor],
     ["human", human],
   ])(
-    "agent.yaml with no runtime key: a save that leaves it alone is no runtime change, %s",
+    "agent.yaml with no runner key: a save that leaves it alone is no runner change, %s",
     (_n, actor) => {
       const noKey = (yaml: Record<string, unknown> = {}) => {
         const d = doc(yaml);
-        delete d.yaml.runtime;
+        delete d.yaml.runner;
         return d;
       };
       for (const after of [noKey({ model: "opus" }), noKey()]) {
-        const out = messages(after, { actor, before: noKey(), beforeRuntime: "docker" });
-        expect(out).not.toContain("Only a human can change the runtime.");
-        expect(out).toEqual(['runtime: Invalid option: expected one of "docker"|"local"']);
+        const out = messages(after, { actor, before: noKey(), beforeRunner: null });
+        expect(out).not.toContain(RUNNER_FIXED);
+        expect(out).toEqual(["runner: Invalid input: expected string, received undefined"]);
       }
     },
   );
 
-  test("agent.yaml unreadable (beforeRuntime null): a human may set the runtime, an agent is judged as a create", () => {
-    const after = doc({ runtime: "local" });
-    expect(check(after, { before: null, beforeRuntime: null })).toEqual([]);
-    expect(messages(after, { actor: agent, before: null, beforeRuntime: null })).toEqual([
-      "runtime can only be changed by a human.",
-      "Local-runtime agents and profiles can only be changed by a human.",
+  test("agent.yaml unreadable (beforeRunner null): a human may set the runner, an agent is judged as a create", () => {
+    const after = doc({ runner: "this-machine-host" });
+    expect(check(after, { before: null, beforeRunner: null })).toEqual([]);
+    expect(messages(after, { actor: agent, before: null, beforeRunner: null })).toEqual([
+      "runner can only be changed by a human.",
+      "Only people can change agents and profiles that run on a Host runner.",
     ]);
   });
 
@@ -572,19 +585,16 @@ describe("validateConfigWrite", () => {
     ]);
   });
 
-  test("an agent touching a local runtime is refused; a human is not", () => {
-    const before = doc({ runtime: "local" });
-    const after = doc({ runtime: "local", model: "opus" });
+  test("an agent touching an agent on a runner that isn't sandboxed is refused; a human is not", () => {
+    const before = doc({ runner: "this-machine-host" });
+    const after = doc({ runner: "this-machine-host", model: "opus" });
     expect(check(after, { before })).toEqual([]);
     expect(messages(after, { actor: agent, before })).toEqual([
-      "Local-runtime agents and profiles can only be changed by a human.",
-    ]);
-    expect(messages(doc({ may_spawn: ["designer"] }), { actor: agent, local: true })).toEqual([
-      "Local-runtime agents and profiles can only be changed by a human.",
+      "Only people can change agents and profiles that run on a Host runner.",
     ]);
   });
 
-  test("the profile target: profile.yaml's schema, and no runtime lock", () => {
+  test("the profile target: profile.yaml's schema, and no runner lock", () => {
     const profile = (yaml: Record<string, unknown>) =>
       validateConfigWrite({
         target: "profile",
@@ -593,15 +603,42 @@ describe("validateConfigWrite", () => {
         after: doc(yaml),
         actor: human,
         refs: refs(),
-        local: false,
         localKits: new Set(),
-        localRuntimeAllowed: true,
+        runners: runners.on,
       });
-    expect(profile({ description: "D.", runtime: "local" })).toEqual([]);
+    expect(profile({ description: "D.", runner: "this-machine-host" })).toEqual([]);
     expect(profile({ name: "x", description: "D." })).toEqual([
       { severity: "error", file: "profile.yaml", path: "name", message: "Unknown field." },
     ]);
     expect(profile({}).map((i) => i.message)).toEqual(["description: Add a one-line description."]);
+  });
+
+  test("an agent never changes an existing profile's runner: not to another sandboxed one, nor by removing it", () => {
+    // `runner: null` stands for a profile.yaml with no runner key.
+    const yaml = (y: Record<string, unknown>) => {
+      const d = doc({ description: "D.", ...y });
+      if (d.yaml.runner === null) delete d.yaml.runner;
+      return d;
+    };
+    const profile = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+      validateConfigWrite({
+        target: "profile",
+        persistent: false,
+        before: yaml(before),
+        after: yaml(after),
+        actor: agent,
+        refs: refs(),
+        localKits: new Set(),
+        runners: runners.on,
+      });
+    expect(profile({}, { model: "opus" })).toEqual([]);
+    expect(profile({ runner: null }, { runner: null, model: "opus" })).toEqual([]);
+    expect(profile({}, { runner: null })).toEqual([
+      { severity: "error", file: "profile.yaml", message: RUNNER_FIXED },
+    ]);
+    expect(profile({ runner: null }, {}).map((i) => i.message)).toEqual([RUNNER_FIXED]);
+    // Another runner name is a change all the same.
+    expect(profile({}, { runner: "gpu-docker" }).map((i) => i.message)).toContain(RUNNER_FIXED);
   });
 
   test("kits: a missing kit is `No such kit.` at its index; known kits pass", () => {
@@ -615,7 +652,7 @@ describe("validateConfigWrite", () => {
   });
 
   test("an agent actor adding a kit a local-runtime agent carries gets the local copy; a human doesn't", () => {
-    const local = "Kit acme is carried by a local-runtime agent; only a human can change it.";
+    const local = "Only people can change a kit whose profiles run on a Host runner.";
     expect(check(doc({ kits: ["github", "acme"] }), { actor: agent, localKits: ["acme"] })).toEqual(
       [{ severity: "error", file: "agent.yaml", path: "kits.1", message: local }],
     );
@@ -638,14 +675,14 @@ describe("validateConfigWrite", () => {
 });
 
 describe("harnessChangeIssue (raw text)", () => {
-  const was = "harness: claude\nruntime: docker\n";
+  const was = "harness: claude\nrunner: this-machine-docker\n";
   test("a kept, edited or removed harness is judged on the mapping", () => {
     expect(harnessChangeIssue("agent.yaml", was, "harness: claude\nmodel: opus\n")).toBeNull();
     expect(harnessChangeIssue("agent.yaml", was, "harness: codex\n")).toMatchObject({
       path: "harness",
       message: HARNESS_FIXED,
     });
-    expect(harnessChangeIssue("agent.yaml", was, "runtime: docker\n")).toMatchObject({
+    expect(harnessChangeIssue("agent.yaml", was, "runner: this-machine-docker\n")).toMatchObject({
       message: HARNESS_FIXED,
     });
     expect(harnessChangeIssue("agent.yaml", was, "")).toMatchObject({ message: HARNESS_FIXED });
@@ -719,63 +756,79 @@ describe("effort per model (spec §13.6)", () => {
 describe("local Codex (spec §13.1)", () => {
   const codex = (yaml: Record<string, unknown> = {}) =>
     doc({ harness: "codex", credential: "openai-key", ...yaml });
-  const ACK = "Running Codex locally needs your explicit acknowledgement.";
+  const ACK = "Running Codex on a Host runner needs your explicit acknowledgement.";
 
   test("a human's create or change to local needs the acknowledgement", () => {
-    expect(messages(codex({ runtime: "local" }), { before: null })).toEqual([ACK]);
-    expect(messages(codex({ runtime: "local" }), { before: codex() })).toEqual([ACK]);
+    expect(messages(codex({ runner: "this-machine-host" }), { before: null })).toEqual([ACK]);
+    expect(messages(codex({ runner: "this-machine-host" }), { before: codex() })).toEqual([ACK]);
     expect(
-      messages(codex({ runtime: "local" }), { before: codex(), acknowledgedRisk: "claude-local" }),
+      messages(codex({ runner: "this-machine-host" }), {
+        before: codex(),
+        acknowledgedRisk: "claude-local",
+      }),
     ).toEqual([ACK]);
   });
   test("with the acknowledgement it is accepted", () => {
     expect(
-      messages(codex({ runtime: "local" }), { before: null, acknowledgedRisk: "codex-local" }),
+      messages(codex({ runner: "this-machine-host" }), {
+        before: null,
+        acknowledgedRisk: "codex-local",
+      }),
     ).toEqual([]);
     expect(
-      messages(codex({ runtime: "local" }), { before: codex(), acknowledgedRisk: "codex-local" }),
+      messages(codex({ runner: "this-machine-host" }), {
+        before: codex(),
+        acknowledgedRisk: "codex-local",
+      }),
     ).toEqual([]);
   });
   test("later edits that keep local don't ask again; docker never asks", () => {
     expect(
-      messages(codex({ runtime: "local", model: "x" }), { before: codex({ runtime: "local" }) }),
+      messages(codex({ runner: "this-machine-host", model: "x" }), {
+        before: codex({ runner: "this-machine-host" }),
+      }),
     ).toEqual([]);
-    expect(messages(codex({ runtime: "docker" }), { before: codex({ runtime: "local" }) })).toEqual(
-      [],
-    );
+    expect(
+      messages(codex({ runner: "this-machine-docker" }), {
+        before: codex({ runner: "this-machine-host" }),
+      }),
+    ).toEqual([]);
     expect(messages(codex(), { before: null })).toEqual([]);
   });
   test("a stored local file naming no harness fails closed: writing harness codex needs the acknowledgement", () => {
-    const noHarness = { ...doc({}), yaml: { runtime: "local" } };
-    expect(messages(codex({ runtime: "local" }), { before: noHarness })).toContain(ACK);
+    const noHarness = { ...doc({}), yaml: { runner: "this-machine-host" } };
+    expect(messages(codex({ runner: "this-machine-host" }), { before: noHarness })).toContain(ACK);
     expect(
-      messages(codex({ runtime: "local" }), {
+      messages(codex({ runner: "this-machine-host" }), {
         before: noHarness,
         acknowledgedRisk: "codex-local",
       }),
     ).not.toContain(ACK);
   });
   test("Claude Code asks for nothing", () => {
-    expect(messages(doc({ runtime: "local" }), { before: null })).toEqual([]);
+    expect(messages(doc({ runner: "this-machine-host" }), { before: null })).toEqual([]);
   });
   test("an agent actor's local write is a human-only refusal", () => {
     expect(
-      messages(codex({ runtime: "local" }), {
+      messages(codex({ runner: "this-machine-host" }), {
         actor: agent,
-        before: codex({ runtime: "local" }),
-        beforeRuntime: "local",
+        before: codex({ runner: "this-machine-host" }),
+        beforeRunner: "this-machine-host",
       }),
-    ).toContain("Only a human can run Codex locally.");
+    ).toContain("Only a human can run Codex on a Host runner.");
   });
-  test("local turned off on the server is refused as today, with no second sentence", () => {
+  test("Host turned off on the server is refused with its reason, with no second sentence", () => {
     expect(
-      messages(codex({ runtime: "local" }), { before: codex(), localRuntimeAllowed: false }),
-    ).toEqual([FIELD_MSG.localDisabled]);
+      messages(codex({ runner: "this-machine-host" }), {
+        before: codex(),
+        hostOn: false,
+      }),
+    ).toEqual([HOST_RUNNERS_OFF]);
   });
 
-  // A Chief of Staff of an enabled owner carries `actsFor` and changes another agent's runtime as its human, through the
+  // A Chief of Staff of an enabled owner carries `actsFor` and changes another agent's runner as its human, through the
   // human's checks (CoS spec §3.3); one whose owner is disabled arrives without it (`agentActor`), so it is the same
-  // actor as a regular agent: a plain agent never changes a runtime.
+  // actor as a regular agent: a plain agent never changes a runner.
   const cos: Actor = { ...agent, actsFor: "u-or" };
   const bySource = [
     ["regular agent", agent, false],
@@ -784,43 +837,42 @@ describe("local Codex (spec §13.1)", () => {
   ] as const;
   test.each(bySource)("localRisk: a local Codex switch, %s", (_n, actor, asHuman) => {
     const write = (acknowledgedRisk?: string) =>
-      messages(codex({ runtime: "local" }), {
+      messages(codex({ runner: "this-machine-host" }), {
         actor,
         before: codex(),
-        beforeRuntime: "docker",
+        beforeRunner: "this-machine-docker",
         ...(acknowledgedRisk ? { acknowledgedRisk } : {}),
       });
     if (asHuman) {
       expect(write()).toEqual([ACK]);
       expect(write("codex-local")).toEqual([]);
     } else {
-      expect(write("codex-local")).toContain("Only a human can run Codex locally.");
+      expect(write("codex-local")).toContain("Only a human can run Codex on a Host runner.");
       expect(write("codex-local")).not.toContain(ACK);
     }
   });
   test.each(bySource)("a Claude Code switch to local, %s", (_n, actor, asHuman) => {
-    const out = messages(doc({ runtime: "local" }), {
+    const out = messages(doc({ runner: "this-machine-host" }), {
       actor,
-      before: doc({ runtime: "docker" }),
-      beforeRuntime: "docker",
+      before: doc({ runner: "this-machine-docker" }),
+      beforeRunner: "this-machine-docker",
     });
     if (asHuman) expect(out).toEqual([]);
-    else expect(out).toContain("Only a human can change the runtime.");
+    else expect(out).toContain(RUNNER_FIXED);
   });
-  test.each(bySource)("localDisabled: a local switch with local off, %s", (_n, actor, asHuman) => {
-    const out = messages(codex({ runtime: "local" }), {
-      actor,
-      before: codex(),
-      beforeRuntime: "docker",
-      localRuntimeAllowed: false,
-    });
-    if (asHuman) expect(out).toEqual([FIELD_MSG.localDisabled]);
-    else
-      expect(out).toEqual([
-        "Only a human can change the runtime.",
-        "Only a human can run Codex locally.",
-      ]);
-  });
+  test.each(bySource)(
+    "Host off: a switch to Host while it is turned off, %s",
+    (_n, actor, asHuman) => {
+      const out = messages(codex({ runner: "this-machine-host" }), {
+        actor,
+        before: codex(),
+        beforeRunner: "this-machine-docker",
+        hostOn: false,
+      });
+      if (asHuman) expect(out).toEqual([HOST_RUNNERS_OFF]);
+      else expect(out).toEqual([RUNNER_FIXED, "Only a human can run Codex on a Host runner."]);
+    },
+  );
 });
 
 describe("a profile's credential", () => {
@@ -833,9 +885,8 @@ describe("a profile's credential", () => {
       after: doc({ description: "Designs.", harness: "codex", ...yaml }),
       actor,
       refs: refs(),
-      local: false,
       localKits: new Set(),
-      localRuntimeAllowed: true,
+      runners: runners.on,
     });
   test.each([
     ["human", human],

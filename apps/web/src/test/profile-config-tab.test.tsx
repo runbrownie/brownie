@@ -6,6 +6,8 @@ import { CONFIG_PAGE_COPY, CONFIG_PAGE_MSG, PROFILE_TAB_COPY } from "@/features/
 import { harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
+import { pickOption } from "@/test/select-helpers";
+import { runnersBody } from "@/test/session-fixtures";
 
 // The editor's chunk fails, so each file tab is the textarea the editor falls back to.
 vi.mock("@/components/code-editor/code-editor", () =>
@@ -78,6 +80,7 @@ beforeEach(() => {
     "GET /api/library/skills": () => json({ hostDir: "/s", groups: [] }),
     "GET /api/secrets": () => json({ secrets: [] }),
     "GET /api/profiles": () => json({ dir: "/t", profiles: [] }),
+    "GET /api/runners": () => json(runnersBody()),
   });
 });
 
@@ -381,7 +384,7 @@ function codexProfile() {
         displayName: "Dev",
         description: "Builds.",
         harness: "codex",
-        runtime: "docker",
+        runner: "this-machine-docker",
         permissionMode: "auto",
         skills: [],
         kits: [],
@@ -391,7 +394,7 @@ function codexProfile() {
       files: [
         {
           file: "profile.yaml",
-          content: "harness: codex\nruntime: docker\ndescription: Builds.\n",
+          content: "harness: codex\nrunner: this-machine-docker\ndescription: Builds.\n",
           hash: "h-y1",
         },
         { file: "AGENTS.md", content: "# Dev\n", hash: "h-a1" },
@@ -402,7 +405,7 @@ function codexProfile() {
   };
   config = tcfg({
     doc: {
-      yaml: { harness: "codex", runtime: "docker", description: "Builds." },
+      yaml: { harness: "codex", runner: "this-machine-docker", description: "Builds." },
       settings: { web_search: "live" },
       mcp: { mcpServers: {} },
     },
@@ -487,15 +490,13 @@ test("a Codex profile: a dirty codex.toml tab locks the form, and a dirty form l
   expect(await toFile("codex.toml")).toHaveAttribute("readonly");
 });
 
-test("a local Codex profile needs the box before saving: refused in the Runtime note, then sent with acknowledgedRisk", async () => {
+test("a Codex profile on a Host runner needs the box before saving: refused in the Runner note, then sent with acknowledgedRisk", async () => {
   codexProfile();
   await open();
-  await userEvent.click(await screen.findByRole("button", { name: "Change runtime" }));
-  await userEvent.click(screen.getByRole("radio", { name: "Local" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  expect(
-    await screen.findByText("Confirm that you understand before saving a local Codex profile."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Confirm you understand the risk first.")).toBeInTheDocument();
   expect(calls("PUT", "/api/profiles/dev/config")).toHaveLength(0);
   await userEvent.click(screen.getByRole("checkbox", { name: PROFILE_ACK }));
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
@@ -516,13 +517,11 @@ test("Save waits for the harness list before judging the acknowledgement on a pr
     return json(harnessesBothBody);
   });
   await open();
-  await userEvent.click(await screen.findByRole("button", { name: "Change runtime" }));
-  await userEvent.click(screen.getByRole("radio", { name: "Local" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
   expect(calls("PUT", "/api/profiles/dev/config")).toHaveLength(0);
   release();
-  expect(
-    await screen.findByText("Confirm that you understand before saving a local Codex profile."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Confirm you understand the risk first.")).toBeInTheDocument();
   expect(calls("PUT", "/api/profiles/dev/config")).toHaveLength(0);
 });

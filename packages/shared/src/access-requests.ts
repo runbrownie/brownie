@@ -26,7 +26,12 @@ export const requestAccessArgsSchema = z
 export type RequestAccessArgs = z.infer<typeof requestAccessArgsSchema>;
 
 /** Why a human can't approve right now (spec §5.6). `null` on the view when none applies. */
-export const ACCESS_BLOCKERS = ["spawned", "browser_unsupported", "no_sysbox", "local"] as const;
+export const ACCESS_BLOCKERS = [
+  "spawned",
+  "browser_unsupported",
+  "no_sysbox",
+  "unsandboxed",
+] as const;
 export type AccessBlocker = (typeof ACCESS_BLOCKERS)[number];
 
 /** Why a browser can't run here (mirrors the server's `Unsupported`). */
@@ -106,7 +111,7 @@ export function blockerLine(
       return `This server can't run browsers because ${UNSUPPORTED_BECAUSE[unsupported ?? "rootless"]}.`;
     case "no_sysbox":
       return "This host has no Sysbox, so Docker inside can't run.";
-    case "local":
+    case "unsandboxed":
       return `${handle} runs on this machine and already has Docker.`;
   }
 }

@@ -24,7 +24,6 @@ export const CODEX: HarnessMeta = {
     // B0 passed on the real backend (2026-12-10, spike doc "Real backend").
     sessions: true,
   },
-  runtimes: ["docker", "local"],
   localRisk: "codex-local",
   credentialKinds: ["api_key"],
   credentialHints: { api_key: "Recommended for large fleets" },

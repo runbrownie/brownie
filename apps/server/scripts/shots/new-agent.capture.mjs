@@ -8,11 +8,6 @@ const OPEN = [
 const dialog = (page) => page.getByRole("dialog");
 const name = (page, text) => page.locator("#field-displayName").fill(text);
 const radio = (page, label) => page.getByRole("radio", { name: label });
-// The Runtime control is native radios inside a label: click the label's text.
-const runtime = (page, label) =>
-  dialog(page)
-    .locator("label", { hasText: new RegExp(`^${label}$`) })
-    .first();
 const create = (page) => page.getByRole("button", { name: /^Create/ });
 // Two Claude credentials exist, so none is preselected and Create asks for one.
 const credential = (page) => pick(page, "Credential", /claude-main/);
@@ -215,15 +210,15 @@ export default {
       ],
     },
     {
-      name: "local-risk",
+      name: "sandbox-risk",
       route: "/agents",
       waitFor: "main",
       setup: [
         ...OPEN,
         async (page) => {
           await radio(page, "Codex").click();
-          await runtime(page, "Local").click();
-          await dialog(page).locator("[data-local-risk]").waitFor();
+          await pick(page, "Runner", "This machine (Host)");
+          await dialog(page).locator("[data-sandbox-risk]").waitFor();
         },
       ],
     },

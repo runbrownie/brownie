@@ -3,7 +3,7 @@ import { type DockerSectionInput, dockerSectionState } from "./docker-section-st
 import { DOCKER_SETTING_COPY as COPY } from "./messages";
 
 const base: DockerSectionInput = {
-  draftRuntime: "docker",
+  draftSandboxed: true,
   savedOn: false,
   draftOn: false,
   sysbox: "present",
@@ -47,14 +47,14 @@ test.each<[string, Partial<DockerSectionInput>, ReturnType<typeof shown>]>([
     { control: "checkbox", text: COPY.note, tone: "help", link: undefined },
   ],
   [
-    "Local, off: a read-only line with the Local note",
-    { draftRuntime: "local" },
-    { control: "readonly", text: COPY.localOff, tone: "muted", link: undefined },
+    "not sandboxed, off: a read-only line with the unsandboxed note",
+    { draftSandboxed: false },
+    { control: "readonly", text: COPY.unsandboxedOff, tone: "muted", link: undefined },
   ],
   [
-    "Local, on: an enabled checkbox ignored while Local",
-    { draftRuntime: "local", draftOn: true },
-    { control: "checkbox", text: COPY.localOn, tone: "muted", link: undefined },
+    "not sandboxed, on: an enabled checkbox ignored on Host runners",
+    { draftSandboxed: false, draftOn: true },
+    { control: "checkbox", text: COPY.unsandboxedOn, tone: "muted", link: undefined },
   ],
 ])("%s", (_name, input, expected) => {
   expect(shown(input)).toEqual(expected);
@@ -67,8 +67,8 @@ test.each<[string, Partial<DockerSectionInput>, ReturnType<typeof shown>]>([
     { control: "checkbox", text: COPY.turningOff("the agent"), tone: "help", link: undefined },
   ],
   [
-    "saved on and drafted off, Local: an enabled checkbox with the turning-off note, not the read-only line",
-    { savedOn: true, draftRuntime: "local" },
+    "saved on and drafted off, not sandboxed: an enabled checkbox with the turning-off note, not the read-only line",
+    { savedOn: true, draftSandboxed: false },
     { control: "checkbox", text: COPY.turningOff("the agent"), tone: "help", link: undefined },
   ],
   [
@@ -77,9 +77,9 @@ test.each<[string, Partial<DockerSectionInput>, ReturnType<typeof shown>]>([
     { control: "checkbox", text: COPY.noSysbox, tone: "warning", link: undefined },
   ],
   [
-    "saved on and drafted on, Local: the Local note, not the turning-off note",
-    { savedOn: true, draftOn: true, draftRuntime: "local" },
-    { control: "checkbox", text: COPY.localOn, tone: "muted", link: undefined },
+    "saved on and drafted on, not sandboxed: the unsandboxed note, not the turning-off note",
+    { savedOn: true, draftOn: true, draftSandboxed: false },
+    { control: "checkbox", text: COPY.unsandboxedOn, tone: "muted", link: undefined },
   ],
 ])("draft against saved: %s", (_name, input, expected) => {
   expect(shown(input)).toEqual(expected);
@@ -108,9 +108,9 @@ test.each<[string, Partial<DockerSectionInput>, string]>([
     COPY.note,
   ],
   [
-    "the last start's failure is not a warning while Local ignores the setting",
-    { draftRuntime: "local", draftOn: true, issue: "failed" },
-    COPY.localOn,
+    "the last start's failure is not a warning while an unsandboxed runner ignores the setting",
+    { draftSandboxed: false, draftOn: true, issue: "failed" },
+    COPY.unsandboxedOn,
   ],
 ])("a fallback warning: %s", (_name, input, text) => {
   expect(shown(input).text).toBe(text);

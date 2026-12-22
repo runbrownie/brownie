@@ -2,6 +2,7 @@ import { z } from "zod";
 import { chiefDisplayNameSchema } from "./chief-of-staff.ts";
 import { harnessIdSchema, modelInfoSchema } from "./harnesses/index.ts";
 import { nameSchema } from "./names.ts";
+import { runnerViewSchema } from "./runners.ts";
 
 /** The name a Chief of Staff starts with (spec §7.5). */
 export const CHIEF_OF_STAFF_DEFAULT_NAME = "Chief of Staff";
@@ -34,10 +35,10 @@ export const onboardingSchema = z.object({
     /** The harness's own efforts (a model that lists its own, as Codex's do, carries them in `models`). */
     efforts: z.array(z.string()),
     /**
-     * The runtime the Chief of Staff will get: Docker when it answers, else Local when Brownie allows it, else
-     * "unavailable" (create then refuses 409 `docker_unavailable`; the preview itself still answers).
+     * The runner the Chief of Staff will get: the team's default, else This machine (Docker). One that isn't ready
+     * makes create refuse 409 `docker_unavailable` with its reason; the preview itself still answers.
      */
-    runtime: z.enum(["docker", "local", "unavailable"]),
+    runner: runnerViewSchema,
   }),
 });
 export type Onboarding = z.infer<typeof onboardingSchema>;

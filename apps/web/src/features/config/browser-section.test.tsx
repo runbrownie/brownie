@@ -35,7 +35,7 @@ function show(
 ) {
   const { readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} readOnly={readOnly} {...draft}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} readOnly={readOnly} {...draft}>
       <BrowserSection />
     </ScopeHarness>,
   );
@@ -45,7 +45,7 @@ const section = () => screen.findByRole("region", { name: "Browser" });
 const checkbox = () => screen.getByRole("checkbox", { name: "Browser" });
 const serverBox = () => screen.getByRole("textbox", { name: "Server" });
 const usernameBox = () => screen.getByRole("textbox", { name: "Username" });
-const on = { runtime: "docker", browser: { enabled: true } };
+const on = { runner: "this-machine-docker", browser: { enabled: true } };
 
 test("the checkbox is labelled Browser, with its note; checking it turns the setting on", async () => {
   const onYaml = vi.fn();
@@ -56,7 +56,10 @@ test("the checkbox is labelled Browser, with its note; checking it turns the set
     "A browser of its own, for sign-ins and web work. About 600 MB of memory while awake.",
   );
   await userEvent.click(checkbox());
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", browser: { enabled: true } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    browser: { enabled: true },
+  });
 });
 
 test("turning a saved setting off says its browser closes and its sign-ins are kept; the key goes", async () => {
@@ -65,7 +68,7 @@ test("turning a saved setting off says its browser closes and its sign-ins are k
   await section();
   expect(checkbox()).toBeChecked();
   await userEvent.click(checkbox());
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker" });
   expect(checkbox()).toHaveAccessibleDescription(
     "Its browser closes. Its sign-ins are kept for when you turn it back on.",
   );
@@ -111,7 +114,7 @@ test("Add a proxy opens the server, username and password fields behind the left
   );
   await userEvent.type(serverBox(), "socks5://p.example.com:1080");
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     browser: { enabled: true, proxy: { server: "socks5://p.example.com:1080" } },
   });
 });
@@ -120,7 +123,7 @@ test("the proxy is open when one is saved; the setting off hides it and keeps it
   const onYaml = vi.fn();
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       browser: { enabled: true, proxy: { server: "http://p.test:8080" } },
     },
     onYaml,
@@ -131,7 +134,7 @@ test("the proxy is open when one is saved; the setting off hides it and keeps it
   await userEvent.click(checkbox());
   expect(screen.queryByRole("textbox", { name: "Server" })).toBeNull();
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     browser: { proxy: { server: "http://p.test:8080" } },
   });
   await userEvent.click(checkbox());
@@ -180,7 +183,7 @@ test("a username without a password: the server's refusal lands on the Password 
   };
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       browser: { enabled: true, proxy: { server: "socks5://p.test:1080", username: "alice" } },
     },
     issues: [issue],
@@ -199,7 +202,7 @@ test("a proxy error while the setting is off still shows, under the checkbox", a
     message: BROWSER_PROXY_MSG.scheme,
   };
   show({
-    yaml: { runtime: "docker", browser: { proxy: { server: "ftp://p.test:21" } } },
+    yaml: { runner: "this-machine-docker", browser: { proxy: { server: "ftp://p.test:21" } } },
     issues: [issue],
   });
   await section();
@@ -216,7 +219,7 @@ test("a secret with @ shows 'This secret has @, quotes or spaces' on the passwor
   };
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       browser: {
         enabled: true,
         proxy: { server: "socks5://p.test:1080", username: "alice", password: "proxy-pw" },
@@ -251,7 +254,10 @@ test("the profile form's refused save lands on the password too (profile.yaml's 
 test("picking a secret writes its key as the password; New secret is there for a human", async () => {
   const onYaml = vi.fn();
   show({
-    yaml: { runtime: "docker", browser: { enabled: true, proxy: { server: "http://p.test:1" } } },
+    yaml: {
+      runner: "this-machine-docker",
+      browser: { enabled: true, proxy: { server: "http://p.test:1" } },
+    },
     onYaml,
   });
   await section();
@@ -259,7 +265,7 @@ test("picking a secret writes its key as the password; New secret is there for a
   const list = await screen.findByRole("listbox");
   await userEvent.click(await within(list).findByRole("option", { name: /Proxy password/ }));
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     browser: { enabled: true, proxy: { server: "http://p.test:1", password: "proxy-pw" } },
   });
   expect(screen.getByRole("button", { name: "New secret" })).toBeInTheDocument();
@@ -269,7 +275,7 @@ test("Remove proxy drops the whole proxy at once, and Add a proxy takes focus", 
   const onYaml = vi.fn();
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       browser: {
         enabled: true,
         proxy: { server: "http://p.test:1", username: "u", password: "proxy-pw" },
@@ -279,13 +285,19 @@ test("Remove proxy drops the whole proxy at once, and Add a proxy takes focus", 
   });
   await section();
   await userEvent.click(screen.getByRole("button", { name: "Remove proxy" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", browser: { enabled: true } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    browser: { enabled: true },
+  });
   expect(screen.getByRole("button", { name: "Add a proxy" })).toHaveFocus();
 });
 
 test("a read-only page shows the setting as text, with no controls", async () => {
   show({
-    yaml: { runtime: "docker", browser: { enabled: true, proxy: { server: "http://p.test:1" } } },
+    yaml: {
+      runner: "this-machine-docker",
+      browser: { enabled: true, proxy: { server: "http://p.test:1" } },
+    },
     readOnly: true,
   });
   await section();

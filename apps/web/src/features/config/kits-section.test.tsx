@@ -292,7 +292,7 @@ describe("KitsSection", () => {
 
 // ---------- Review Focus 1, on the agent's Configure page: the footer's reorder line ----------
 
-const YAML = "runtime: docker\nkits:\n  - github\n  - acme\n";
+const YAML = "runner: this-machine-docker\nkits:\n  - github\n  - acme\n";
 const file = (content: string | null, hash: string | null) => ({ content, hash });
 const cfg = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },

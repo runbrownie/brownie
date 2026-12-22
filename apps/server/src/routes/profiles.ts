@@ -31,6 +31,7 @@ import { ApiError } from "../errors.ts";
 import type { Viewer } from "../principals/viewer.ts";
 import { readAvatar } from "../profiles/avatar.ts";
 import { profileView } from "../profiles/profile-view.ts";
+import { runnerView } from "../runners/view.ts";
 
 const params = z.object({ name: nameSchema });
 const fileParams = z.object({ name: nameSchema, file: profileFileSchema });
@@ -72,7 +73,7 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
         // An unparseable profile.yaml still lists, under its folder name.
         displayName: r.config?.displayName ?? r.name,
         description: r.config?.description ?? "",
-        ...(r.config?.runtime ? { runtime: r.config.runtime } : {}),
+        ...(r.config?.runner ? { runner: runnerView(app.runners, r.config.runner) } : {}),
         ...(r.config?.harness ? { harness: r.config.harness } : {}),
         ...(r.config?.credential ? { credential: r.config.credential } : {}),
         // Codex has no permission mode.

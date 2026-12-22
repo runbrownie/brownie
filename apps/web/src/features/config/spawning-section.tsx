@@ -15,9 +15,9 @@ import type { z } from "zod";
 import { Button } from "@/components/ui/button";
 import type { ComboOption } from "@/components/ui/combobox";
 import { UntrustedProse } from "@/components/untrusted-text";
-import { LocalFullAccessBadge, useFullAccess } from "@/features/agents/local-risk";
+import { FullAccessBadge, useFullAccess } from "@/features/agents/sandbox-risk";
 import { profilesQueryOptions } from "@/features/profiles/api";
-import { credentialsQueryOptions, teamSettingsQueryOptions } from "@/features/settings/api";
+import { credentialsQueryOptions } from "@/features/settings/api";
 import type { AddSlot } from "./config-list";
 import { consentNote } from "./consent-note";
 import { FIELD_PATHS } from "./fields";
@@ -33,8 +33,11 @@ type ProfileSummary = z.infer<typeof profileSummarySchema>;
 const NONE: readonly string[] = [];
 const NO_PROFILES: readonly ProfileSummary[] = [];
 
-/** The agent that would spawn a profile: what the spawn check reads of it (spec §17.6). */
-export type Spawner = { harness: HarnessId; runtime: "docker" | "local"; allowLocal: boolean };
+/**
+ * The agent that would spawn a profile: what the spawn check reads of it (spec §17.6). Its runner is never a reason: a
+ * spawned agent runs on its spawner's runner (runners spec §5.3).
+ */
+export type Spawner = { harness: HarnessId };
 
 type NamedCredential = { name: string; harness: string };
 
@@ -66,10 +69,8 @@ export const refusalOf = (p: ProfileSummary, spawner: Spawner | undefined): Spaw
         profile: {
           name: p.name,
           harness: p.harness,
-          runtime: p.runtime ?? "docker",
           ...(p.credential ? { credential: p.credential } : {}),
         },
-        localRuntimeAllowed: spawner.allowLocal,
       })
     : null;
 
@@ -144,7 +145,7 @@ function ProfileOptionText({
           {harness}
         </span>
       ) : null}
-      {fullAccess ? <LocalFullAccessBadge /> : null}
+      {fullAccess ? <FullAccessBadge /> : null}
       {refusal ? <RefusalNote refusal={refusal} id={refusalId(p.name)} /> : null}
     </span>
   );
@@ -161,10 +162,9 @@ export function SpawningSection() {
   const profiles = q.data?.profiles ?? NO_PROFILES;
   const credentials = useQuery(credentialsQueryOptions).data;
   const valid = useMemo(() => validOf(profiles, credentials), [profiles, credentials]);
-  const { doc, effective } = useConfigScope().state;
+  const { doc } = useConfigScope().state;
   const own = readList(readAt(doc, FIELD_PATHS.maySpawn));
-  const allowLocal = useQuery(teamSettingsQueryOptions).data?.allowLocalRuntime !== false;
-  const spawner = spawnerOf(doc.yaml, effective?.values.runtime, allowLocal);
+  const spawner = spawnerOf(doc.yaml);
   const fullAccess = useFullAccess();
   const picked = own.ok ? own.items : NONE;
   // Only once a list is in (a failed refetch keeps the last one): a row isn't missing while it loads.
@@ -215,12 +215,10 @@ export function SpawningSection() {
 }
 
 /** The spawner as the agent's own agent.yaml says it; undefined while its harness isn't known (nothing is checked). */
-function spawnerOf(yaml: unknown, inherited: unknown, allowLocal: boolean): Spawner | undefined {
+function spawnerOf(yaml: unknown): Spawner | undefined {
   if (!isRec(yaml)) return undefined;
   const harness = harnessIdSchema.safeParse(yaml.harness);
-  if (!harness.success) return undefined;
-  const runtime = typeof yaml.runtime === "string" ? yaml.runtime : inherited;
-  return { harness: harness.data, runtime: runtime === "local" ? "local" : "docker", allowLocal };
+  return harness.success ? { harness: harness.data } : undefined;
 }
 
 function ProfileRowText({

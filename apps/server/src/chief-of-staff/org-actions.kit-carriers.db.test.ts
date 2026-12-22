@@ -40,7 +40,11 @@ const writeKitYaml = async (name: string, content: string) => {
   expect(r.err, r.text).toBe(false);
 };
 const chiefOf = async (handle: string, owner: string, kits: string[] = []) => {
-  const a = await t.seedAgent({ handle, reportsTo: owner, yaml: { runtime: "docker", kits } });
+  const a = await t.seedAgent({
+    handle,
+    reportsTo: owner,
+    yaml: { runner: "this-machine-docker", kits },
+  });
   await t.db.update(schema.agents).set({ chiefOfStaff: true }).where(eq(schema.agents.id, a.id));
   return a;
 };
@@ -66,7 +70,11 @@ beforeAll(async () => {
   await chiefOf(HIDDEN, danaId, ["solo"]);
   // With Or's Chief of Staff, 12 live agents Or can see.
   for (let i = 1; i <= 11; i++)
-    await t.seedAgent({ handle: `dev-${i}`, reportsTo: ownerId, yaml: { runtime: "docker" } });
+    await t.seedAgent({
+      handle: `dev-${i}`,
+      reportsTo: ownerId,
+      yaml: { runner: "this-machine-docker" },
+    });
 });
 afterAll(async () => t.close());
 
@@ -100,7 +108,7 @@ test("a kit with one visible carrier names it and links it; another human's Chie
   const solo = await t.seedAgent({
     handle: "solo-dev",
     reportsTo: ownerId,
-    yaml: { runtime: "docker", kits: ["solo"] },
+    yaml: { runner: "this-machine-docker", kits: ["solo"] },
   });
   const rows = await added(() =>
     writeKitYaml("solo", "description: Solo\nsecrets:\n  NPM_TOKEN: npm-token\n"),

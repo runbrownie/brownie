@@ -4,13 +4,17 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { testInbox } from "../inbox/testing.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import { Router } from "../messaging/router.ts";
+import { DockerIsolation } from "../runners/isolation/docker.ts";
+import { RunnerRegistry } from "../runners/registry.ts";
+import { createFakeRunner, FakeConnection, FakeIsolation } from "../runners/testing/fake-runner.ts";
+import type { Runner } from "../runners/types.ts";
 import { ContainerManager, LABEL_AGENT_ID } from "../runtime/docker/containers.ts";
 import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
+import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { TerminateService } from "../spawning/terminate-service.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import type { MountCheckContext } from "../workspace/mounts.ts";
-import type { AgentRuntime, DockerDeps, RuntimeDeps } from "./agent-runtime.ts";
-import type { RuntimeOfRecord } from "./config-store.ts";
+import type { AgentRuntime } from "./agent-runtime.ts";
 import { AgentTerminatedError } from "./errors.ts";
 import { EventBus } from "./event-bus.ts";
 import { liveCredentialId } from "./live-credential.ts";
@@ -20,12 +24,14 @@ import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
 import {
+  dockerSpec,
   noopTokens,
   okSpec,
   RuntimeHarness,
   sendAs,
   silentLog,
   testEffective,
+  testWorkload,
 } from "./testing/runtime-harness.ts";
 import { RecordingSlots } from "./testing/slots.ts";
 
@@ -45,60 +51,39 @@ const events = async () => (await h.store.after(h.agentId, 0, 1000)).map((e) => 
 const stateOf = async (id: string) =>
   (await h.t.sql<{ state: string }[]>`select state from messages where id = ${id}`)[0]?.state;
 
-/** A fake ContainerManager port that records what the runtime asked of it. */
-function fakeContainers() {
-  const ops: string[] = [];
-  const f = {
-    ops,
-    removeError: undefined as Error | undefined,
-    port: {
-      ensure: async () => {
-        ops.push("ensure");
-        return {
-          containerId: "c1",
-          action: "created" as const,
-          imageId: "sha256:img",
-          harnessVersions: {},
-        };
-      },
-      stopIfRunning: async () => {
-        ops.push("stop");
-        return true;
-      },
-      forceRemove: async () => {
-        ops.push("forceRemove");
-        return true;
-      },
-      remove: async () => {
-        ops.push("remove");
-        if (f.removeError) throw f.removeError;
-        return true;
-      },
-    } satisfies DockerDeps["containers"],
+/** A fake This machine (Docker) runner that records, in order, what the runtime asked of its isolation. */
+function fakeDocker() {
+  const runner = createFakeRunner({ isolation: "docker" });
+  const f = { runner, ops: [] as string[], removeError: undefined as Error | undefined };
+  const ensure = runner.isolation.ensure.bind(runner.isolation);
+  runner.isolation.ensure = async (w, signal) => {
+    f.ops.push("ensure");
+    return ensure(w, signal);
+  };
+  runner.isolation.onStop = async () => {
+    f.ops.push("stop");
+    return { container: "stopped" };
+  };
+  runner.isolation.onRemove = async (_owner, o) => {
+    f.ops.push(o.force ? "forceRemove" : "remove");
+    if (f.removeError) throw f.removeError;
+    return { container: "removed" };
   };
   return f;
 }
 
 async function dockerRuntime(
   slots = new RecordingSlots(),
-  o: { runtime?: RuntimeOfRecord; cleanup?: RuntimeDeps["cleanup"] } = {},
+  o: { otherRunners?: Runner[]; seed?: (agentId: string) => Promise<void> } = {},
 ) {
-  const c = fakeContainers();
+  const c = fakeDocker();
   await h.makeRuntime({
     slots,
-    runtime: o.runtime ?? "docker",
-    ...(o.cleanup ? { cleanup: o.cleanup } : {}),
-    docker: { containers: c.port },
+    runner: c.runner,
+    ...(o.otherRunners ? { otherRunners: o.otherRunners } : {}),
+    ...(o.seed ? { seed: o.seed } : {}),
     nextImage: "brownie-base:dev",
-    spec: (a) => ({
-      ...okSpec(a),
-      runtime: "docker",
-      launch: {
-        image: "brownie-base:dev",
-        mountCheck: {} as MountCheckContext,
-        toolsDir: `${tmpdir()}/of-t12-tools`,
-      },
-    }),
+    spec: (a) => dockerSpec(a, "brownie-base:dev"),
   });
   return { c, slots };
 }
@@ -156,70 +141,55 @@ test("with no process, terminateStop removes the container and releases the slot
   ]);
 });
 
-/** A cleanup port that records the runtime each call was for, and reaps nothing. */
-function cleanupCalls() {
-  const calls: string[] = [];
-  const cleanup: RuntimeDeps["cleanup"] = async (agent) => {
-    calls.push(agent.runtime);
-    return undefined;
-  };
-  return { calls, cleanup };
-}
-
-test("a running local agent whose agent.yaml was hand-flipped to docker is cleaned up as local", async () => {
-  const k = cleanupCalls();
-  const c = fakeContainers();
-  // The runtime of record says docker (the file was edited); the process started local (the default spec).
-  await h.makeRuntime({
-    runtime: "docker",
-    cleanup: k.cleanup,
-    docker: { containers: c.port },
-  });
+test("a running Host agent whose agent.yaml was hand-flipped to Docker is cleaned up on Host", async () => {
+  const host = createFakeRunner({ isolation: "host" });
+  const c = fakeDocker();
+  // The runner of record is Docker (the file was edited); the process started on Host (the default spec).
+  await h.makeRuntime({ recordedRunner: c.runner.name, runner: host, otherRunners: [c.runner] });
   await idle();
   const j = (await h.store.agentByIdSystem(h.agentId))?.runtimeJournal;
-  expect(j?.runtime).toBe("local"); // recorded at the start
+  expect(j?.runnerId).toBe(host.id); // recorded at the start
   h.rt.markTerminated({ committed: true });
   await h.rt.terminateStop("@or");
   await h.rt.settled();
-  expect(k.calls).toEqual(["local"]);
+  expect(host.isolation.removeCalls).toEqual([
+    expect.objectContaining({ ownerId: h.agentId, agentId: h.agentId }),
+  ]);
   expect(c.ops).toEqual([]); // no container stop or removal
 });
 
-test("with no process in this server, the journal's runtime decides the cleanup, not agent.yaml", async () => {
-  const k = cleanupCalls();
+test("with no process in this server, the journal's runner decides the cleanup, not agent.yaml", async () => {
+  const host = createFakeRunner({ isolation: "host" });
   const { c } = await dockerRuntime(new RecordingSlots(), {
-    runtime: "docker",
-    cleanup: k.cleanup,
+    otherRunners: [host],
+    seed: async (id) => {
+      await h.t
+        .sql`update agents set runtime_journal = ${JSON.stringify({ tasks: [], crons: [], runnerId: host.id })}::jsonb where id = ${id}`;
+    },
   });
-  await h.t
-    .sql`update agents set runtime_journal = ${JSON.stringify({ tasks: [], crons: [], runtime: "local" })}::jsonb where id = ${h.agentId}`;
-  await h.rt.reload();
   h.rt.markTerminated({ committed: true });
   await h.rt.terminateStop("@or");
-  expect(k.calls).toEqual(["local"]);
+  expect(host.isolation.removeCalls).toHaveLength(1);
   expect(c.ops).toEqual([]);
 });
 
-test("an unknown runtime's cleanup tries both: the journal reap and the container removal", async () => {
-  const k = cleanupCalls();
-  const { c, slots } = await dockerRuntime(new RecordingSlots(), {
-    runtime: "unknown",
-    cleanup: k.cleanup,
-  });
+test("with no runner recorded, the cleanup goes through every runner: the journal reap and the container removal", async () => {
+  const host = createFakeRunner({ isolation: "host" });
+  const { c, slots } = await dockerRuntime(new RecordingSlots(), { otherRunners: [host] });
   h.rt.markTerminated({ committed: true });
   await h.rt.terminateStop("@or");
-  expect(k.calls).toEqual(["local"]);
+  expect(host.isolation.removeCalls).toHaveLength(1);
   expect(c.ops).toEqual(["remove"]);
   expect(slots.events).toEqual([["release"]]);
 });
 
-test("an unknown runtime with no Docker runtime configured only reaps: never stop_failed", async () => {
-  const k = cleanupCalls();
+test("with no runner recorded and only Host known, the cleanup only reaps: never stop_failed", async () => {
   const slots = new RecordingSlots();
-  await h.makeRuntime({ slots, runtime: "unknown", cleanup: k.cleanup });
+  await h.makeRuntime({ slots, recordedRunner: "gone" });
   h.rt.markTerminated({ committed: true });
   await h.rt.terminateStop("@or");
-  expect(k.calls).toEqual(["local"]);
+  expect(h.runner.isolation).toBeInstanceOf(FakeIsolation);
+  expect((h.runner.isolation as FakeIsolation).removeCalls).toHaveLength(1);
   expect(slots.events).toEqual([["release"]]);
   const [r] = await h.t.sql`select error_kind from agents where id = ${h.agentId}`;
   expect(r?.error_kind).toBeNull();
@@ -383,9 +353,9 @@ test("compact, interrupt, restart and reset-session are refused once terminated"
   h.rt.markTerminated({ committed: true });
   await expect(h.rt.compact({ by: "<@or>" })).rejects.toBeInstanceOf(AgentTerminatedError);
   await expect(h.rt.interrupt({ by: "<@or>" })).rejects.toBeInstanceOf(AgentTerminatedError);
-  await expect(
-    h.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true }),
-  ).rejects.toBeInstanceOf(AgentTerminatedError);
+  await expect(h.rt.restartNow({ by: "@or", force: false, changes: [] })).rejects.toBeInstanceOf(
+    AgentTerminatedError,
+  );
   await expect(h.rt.startOver({ by: "<@or>", byId: "u1" })).rejects.toBeInstanceOf(
     AgentTerminatedError,
   );
@@ -436,19 +406,23 @@ test("unmarking restores an apply-restart the provisional latch held back", asyn
   expect(proc.stopped).toBe(true); // idle: the restored restart applies at once
 });
 
-test("a Docker agent without the Docker runtime configured: the cleanup fails (stop_failed), the journal stays", async () => {
+test("an agent whose recorded runner isn't configured: the cleanup fails (stop_failed), the journal stays", async () => {
   const slots = new RecordingSlots();
-  await h.makeRuntime({ slots });
-  await h.t
-    .sql`update agents set runtime_journal = ${JSON.stringify({ tasks: [], crons: [], runtime: "docker" })}::jsonb where id = ${h.agentId}`;
-  await h.rt.reload();
+  const gone = { tasks: [], crons: [], runnerId: "00000000-0000-4000-8000-00000000dead" };
+  await h.makeRuntime({
+    slots,
+    seed: async (id) => {
+      await h.t
+        .sql`update agents set runtime_journal = ${JSON.stringify(gone)}::jsonb where id = ${id}`;
+    },
+  });
   h.rt.markTerminated({ committed: true });
   await h.rt.terminateStop("@or");
   expect(slots.events).toEqual([]);
   const [r] = await h.t.sql`select error_kind, runtime_journal from agents where id = ${h.agentId}`;
   expect(r).toEqual({
     error_kind: "stop_failed",
-    runtime_journal: { tasks: [], crons: [], runtime: "docker" },
+    runtime_journal: gone,
   });
   expect(h.forwarded).toEqual([]);
 });
@@ -484,15 +458,21 @@ class Docker extends FakeDockerClient {
     super();
   }
   override async stop(id: string, t: number) {
+    const agentId = this.agentOf(id);
     await super.stop(id, t);
-    this.endExecs(id);
+    this.endExecs(agentId);
   }
   override async remove(id: string, opts?: { force?: boolean }) {
+    const agentId = this.agentOf(id);
     await super.remove(id, opts);
-    this.endExecs(id);
+    this.endExecs(agentId);
   }
-  private endExecs(id: string) {
-    for (const p of this.driver.starts) if (p.spec.docker?.containerId === id) p.exit(137);
+  private agentOf(id: string) {
+    return [...this.containers.values()].find((c) => c.id === id)?.labels[LABEL_AGENT_ID];
+  }
+  /** The fake Claude of the container's owner (each test's child has a container of its own). */
+  private endExecs(agentId: string | undefined) {
+    for (const p of this.driver.starts) if (agentId && p.spec.agentId === agentId) p.exit(137);
   }
   containersOf(agentId: string) {
     return [...this.containers.values()].filter((c) => c.labels[LABEL_AGENT_ID] === agentId);
@@ -523,6 +503,22 @@ async function world() {
     gid: 20,
     imageLabels: testImageLabels,
   });
+  const hosts = new WorkspaceHosts();
+  const hostRunner = createFakeRunner({ isolation: "host", name: "this-machine-host" });
+  const dockerConnection = new FakeConnection({ docker });
+  const dockerRunner: Runner = {
+    id: "00000000-0000-4000-8000-0000000000d1",
+    name: "this-machine-docker",
+    connection: dockerConnection,
+    isolation: new DockerIsolation({
+      connection: dockerConnection,
+      containers,
+      hosts,
+      brownieHome: `${tmpdir()}/of-t12-home`, // the tools dir is made under it
+      refOf: async (x) => (x === id ? testRef(id) : x === leadId ? testRef(leadId) : undefined),
+      transport: { commOf: () => "claude", binOf: () => "claude" },
+    }),
+  };
   const prepareEntered = deferred();
   const gates = {
     prepare: undefined as Deferred | undefined,
@@ -538,10 +534,14 @@ async function world() {
     return a.id === id
       ? {
           ...okSpec(a),
-          runtime: "docker",
-          launch: { image: IMAGE, mountCheck: MOUNT_CHECK, toolsDir: `${tmpdir()}/of-t12-tools` },
+          runner: dockerRunner,
+          workload: {
+            ...testWorkload(a),
+            image: IMAGE,
+            mounts: { mounts: [], check: MOUNT_CHECK },
+          },
         }
-      : okSpec(a);
+      : { ...okSpec(a), runner: hostRunner, workload: testWorkload(a) };
   };
   const bus = new EventBus();
   let router: Router | undefined;
@@ -552,14 +552,18 @@ async function world() {
     prepareStart,
     tokens: noopTokens,
     log: silentLog,
-    // The child runs Docker, its spawner local (agent.yaml's runtime).
+    // The child runs Docker, its spawner on Host (agent.yaml's runner).
     configs: {
-      runtimeOf: async (ref) => (ref === testRef(id) ? "docker" : "local"),
+      runnerOf: async (ref) => (ref === testRef(id) ? dockerRunner.name : hostRunner.name),
     },
     forward: (f) => (router ? router.forward(f) : Promise.resolve()),
-    docker: {
+    runners: RunnerRegistry.fixed([{ runner: hostRunner }, { runner: dockerRunner }]),
+    hosts,
+    images: {
       containers,
-      resolver: { effective: async () => testEffective({ runtime: "docker", image: IMAGE }) },
+      resolver: {
+        effective: async () => testEffective({ runner: dockerRunner.name, image: IMAGE }),
+      },
     },
   });
   router = new Router({

@@ -195,7 +195,7 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     detail: z.string().optional(),
     code: z.string().optional(),
     fix: z
-      .enum(["credentials", "secrets", "projects", "credential", "runtime", "config"])
+      .enum(["credentials", "secrets", "projects", "credential", "runner", "config"])
       .optional(),
   }),
   z.object({

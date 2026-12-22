@@ -70,7 +70,7 @@ async function failedStart(handle: string, secretsYaml: string) {
   const own = JSON.parse(await agentDoc(file)) as { credential: string };
   await setAgentDoc(
     file,
-    `harness: claude\nruntime: local\ncredential: ${own.credential}\n${secretsYaml}`,
+    `harness: claude\nrunner: this-machine-host\ncredential: ${own.credential}\n${secretsYaml}`,
   );
   const res = await t.app.inject({
     method: "POST",

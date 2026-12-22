@@ -13,7 +13,7 @@ const messages = (name: string, y: unknown) => {
   return r.success ? [] : r.error.issues.map((i) => i.message);
 };
 
-test("defaults: display name is the folder name, runtime unset", () => {
+test("defaults: display name is the folder name, runner unset", () => {
   const r = parseProfileYaml("designer", {
     harness: "claude",
     description: "Reviews UI.",
@@ -34,9 +34,9 @@ test("defaults: display name is the folder name, runtime unset", () => {
       harness: "claude",
       description: "d",
       display_name: " Dee ",
-      runtime: "local",
+      runner: "this-machine-host",
     }).data,
-  ).toMatchObject({ displayName: "Dee", runtime: "local" });
+  ).toMatchObject({ displayName: "Dee", runner: "this-machine-host" });
 });
 
 test("description: required, one line, 200 characters at most", () => {

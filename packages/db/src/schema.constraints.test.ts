@@ -108,3 +108,20 @@ test("a chatgpt credential needs an account key and no stored value; others may 
     sql`insert into credentials (id,name,kind,harness,account_key) values ('cg5','cg-dup','chatgpt','codex','acct-1')`,
   ).rejects.toMatchObject({ code: "23505" });
 });
+
+test("a runner's connection says which columns it has: ssh needs a host, this_machine has none", async () => {
+  await sql`insert into runners (name, connection, isolation) values ('this-machine-docker','this_machine','docker')`;
+  await sql`insert into runners (name, connection, isolation, ssh_host, ssh_user) values ('box','ssh','docker','box.example','me')`;
+  await expect(
+    sql`insert into runners (name, connection, isolation) values ('nohost','ssh','docker')`,
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`insert into runners (name, connection, isolation, ssh_host) values ('local-with-host','this_machine','host','box.example')`,
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`insert into runners (name, connection, isolation) values ('weird','telnet','host')`,
+  ).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`insert into runners (name, connection, isolation) values ('box','this_machine','host')`,
+  ).rejects.toMatchObject({ code: "23505" });
+});

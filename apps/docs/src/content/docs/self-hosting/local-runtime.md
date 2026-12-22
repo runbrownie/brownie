@@ -1,8 +1,8 @@
 ---
-title: Local runtime
+title: Host runners
 ---
 
-`runtime: local` runs Claude Code directly on your machine as you, with no sandbox, in auto permission mode. It is an opt-in: set `BROWNIE_ALLOW_LOCAL_RUNTIME=true`. While it is off, local agents show why instead of starting, and the profile validator warns about `runtime: local`. Only the person who runs the server can change it; no API or UI session can.
+`runner: this-machine-host` (This machine (Host)) runs Claude Code directly on your machine as you, with no sandbox, in auto permission mode. It is an opt-in: set `BROWNIE_ALLOW_HOST_RUNNERS=true`. While it is off, This machine (Host) is unavailable ("Host runners are turned off on this server."), its agents show why instead of starting, and the profile validator warns about `runner: this-machine-host`. Only the person who runs the server can change it; no API or UI session can.
 
 - `HOME` is yours, so your host git config and credential helpers apply (only the commit name and email are the agent's).
 - Push over HTTPS with a token: create a secret (for example "GH_TOKEN token") in Settings → Secrets, then assign it in the agent's `secrets:` as `secrets: { GH_TOKEN: <key> }`. `SSH_AUTH_SOCK` is not passed to agents, so SSH remotes won't authenticate.

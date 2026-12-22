@@ -1,7 +1,6 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { localTransport } from "@brownie/harness";
 import { createFakeCodex } from "@brownie/harness/testing";
 import { expect, onTestFinished, test } from "vitest";
 import { FakeDriver } from "../../agents/testing/fake-driver.ts";
@@ -15,7 +14,6 @@ const adapter = () =>
   createCodexAdapter({
     bins: { host: "codex", docker: "/usr/local/bin/codex" },
     stateDir: mkdtempSync(path.join(tmpdir(), "codex-state-")),
-    dockerTransport: localTransport,
   });
 
 test("a resume is unrecoverable only for a -32600 'no rollout found' resume error", () => {
@@ -48,7 +46,6 @@ const registry = (codexHost: string, label: string | undefined) =>
       codex: { host: codexHost, docker: "codex" },
     },
     stateDir: mkdtempSync(path.join(tmpdir(), "codex-state-")),
-    dockerTransport: localTransport,
     image: {
       docker: {
         imageId: async () => "sha256:x",

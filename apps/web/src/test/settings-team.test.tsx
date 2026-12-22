@@ -30,7 +30,6 @@ const settings = (o: Partial<TeamSettingsDto> = {}): TeamSettingsDto => ({
   warmWindowMinutes: 70,
   loopGuardMessages: 10,
   loopGuardWindowMinutes: 10,
-  allowLocalRuntime: false,
   updatedAt: null,
   updatedBy: null,
   ...o,
@@ -114,27 +113,6 @@ test("the loop guard window validates on blur with the shared bounds sentence", 
   expect(window).toHaveAccessibleDescription("Enter a whole number from 1 to 1440.");
   expect(window).toHaveAttribute("aria-invalid", "true");
 });
-
-test.each([
-  [false, "Not allowed"],
-  [true, "Allowed"],
-])(
-  "the local runtime row (allowLocalRuntime %s) reads %s, read-only with how to change it",
-  async (allowed, label) => {
-    world({}, settings({ allowLocalRuntime: allowed }));
-    renderApp("/settings/team", alice);
-    const region = await team();
-    expect(await within(region).findByText(`Local runtime: ${label}`)).toBeInTheDocument();
-    expect(
-      within(region).getByText(
-        (_, el) =>
-          el?.tagName === "P" &&
-          el.textContent ===
-            "Set BROWNIE_ALLOW_LOCAL_RUNTIME on the server and restart to change it.",
-      ),
-    ).toBeInTheDocument();
-  },
-);
 
 test("blur validates the warm window; editing clears the error", async () => {
   world();

@@ -1,15 +1,13 @@
-import { tmpdir } from "node:os";
 // Spec §8.3 and the PR 1 done-when: a config-change restart never interrupts a turn or background work, and the agent
 // resumes its session. Ambient tasks don't keep the agent busy; a crash mid-turn recovers on the same session.
 // Task 15b (CTO spike, 2026-11-29): a resumed session doesn't continue a cut-off turn by itself, so every stop that cut
 // a turn short is followed by one fixed `turn_cut_off` nudge; a restart never leaves the agent believing a watch runs.
 import { type ConfigSnapshot, describeChanges } from "@brownie/shared";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
-import type { MountCheckContext } from "../workspace/mounts.ts";
-import type { DockerDeps } from "./agent-runtime.ts";
+import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { notices, TASKS_STOPPED, TURN_CUT_OFF } from "./notices.ts";
 import { ev, type FakeProcess } from "./testing/fake-driver.ts";
-import { okSpec, RuntimeHarness, testEffective } from "./testing/runtime-harness.ts";
+import { dockerSpec, okSpec, RuntimeHarness, testEffective } from "./testing/runtime-harness.ts";
 
 const h = new RuntimeHarness();
 beforeAll(() => h.setup());
@@ -108,87 +106,62 @@ test("an ambient task doesn't block the restart", async () => {
 // Task 27 (spec §7.1a): a human's runtime change is a change to effective config like any other.
 test("a runtime change (local → docker) waits for idle; the old process is cleaned up as local; the next start is Docker on the same session", async () => {
   let runtime: "local" | "docker" = "local";
-  const ops: string[] = [];
-  const cleaned: string[] = [];
-  const containers: DockerDeps["containers"] = {
-    ensure: async () => {
-      ops.push("ensure");
-      return {
-        containerId: "c1",
-        action: "created" as const,
-        imageId: "sha256:img",
-        harnessVersions: {},
-      };
-    },
-    stopIfRunning: async () => true,
-    forceRemove: async () => true,
-    remove: async () => true,
-  };
+  const host = createFakeRunner({ isolation: "host" });
+  const docker = createFakeRunner({ isolation: "docker" });
   await h.makeRuntime({
     nextImage: "img:1", // what the Supervisor has checked for the Docker start
-    docker: { containers },
-    cleanup: async (target) => {
-      cleaned.push(target.runtime);
-      return { kind: "reaped", pids: [] } as never;
-    },
+    runner: host,
+    otherRunners: [docker],
     spec: (a) =>
       runtime === "docker"
-        ? {
-            ...okSpec(a),
-            runtime: "docker",
-            effective: testEffective({ runtime: "docker", image: "img:1" }),
-            launch: {
-              image: "img:1",
-              mountCheck: {} as MountCheckContext,
-              toolsDir: `${tmpdir()}/of-t12-tools`,
-            },
-          }
+        ? { ...dockerSpec(a, "img:1"), runner: docker }
         : {
             ...okSpec(a),
-            // As a real resolve: the doc carries the file's runtime key.
+            runner: host,
+            // As a real resolve: the doc carries the file's runner key.
             effective: {
-              ...testEffective({ runtime: "local" }),
-              doc: { yaml: { runtime: "local" }, settings: {}, mcp: { mcpServers: {} } },
+              ...testEffective({ runner: "this-machine-host" }),
+              doc: { yaml: { runner: "this-machine-host" }, settings: {}, mcp: { mcpServers: {} } },
             },
           },
   });
   await idle();
-  expect(h.rt.started?.config.runtime).toBe("local");
+  expect(h.rt.started?.config.runner).toBe("this-machine-host");
   await h.send("work");
   h.driver.last.emit(ev.turn()); // the turn holds
   await h.rt.settled();
 
-  // The human saves runtime: docker. The file now says docker; the process still runs as local.
+  // The human saves runner: this-machine-docker. The file now says docker; the process still runs as local.
   runtime = "docker";
   const toDocker: ConfigSnapshot = {
-    doc: { yaml: { runtime: "docker" }, settings: {}, mcp: { mcpServers: {} } },
+    doc: { yaml: { runner: "this-machine-docker" }, settings: {}, mcp: { mcpServers: {} } },
     library: { skills: {} },
     persona: null,
   };
   const started = h.rt.started;
   if (!started) throw new Error("not started");
   const changes = describeChanges(started, toDocker);
-  expect(changes).toContain("runtime: local → docker");
+  expect(changes).toContain("runner: this-machine-host → this-machine-docker");
   await h.rt.recordConfigNotice(changes);
   await h.rt.requestRestart({ current: async () => toDocker });
   await h.rt.settled();
   expect(h.driver.last.stopped).toBe(false);
   expect(h.rt.live().restartPending).toBe(true);
-  expect(ops).toEqual([]);
+  expect(docker.isolation.ensureCalls).toEqual([]);
 
   h.driver.last.emit(ev.usage(), ev.end());
   await h.rt.settled();
   expect(h.driver.starts[0]?.stopped).toBe(true);
   expect((await events()).at(-1)).toMatchObject({ type: "hibernated", reason: "apply_changes" });
-  // The old process is cleaned up as what it started as, never as the file's new value.
-  expect(cleaned).not.toContain("docker");
+  // The old process is cleaned up on the runner it started on, never on the file's new value.
+  expect(docker.isolation.stopCalls).toEqual([]);
 
   await h.send("next");
   expect(h.driver.starts).toHaveLength(2);
   expect(h.driver.last.opts.resumeSessionId).toBe("sess-1");
   expect(batches(h.driver.last)[0]).toEqual([notices.configChanged(changes), "next"]);
-  expect(ops).toEqual(["ensure"]); // the new process is a Docker one
-  expect(h.rt.started?.config.runtime).toBe("docker");
+  expect(docker.isolation.ensureCalls).toHaveLength(1); // the new process is a Docker one
+  expect(h.rt.started?.config.runner).toBe("this-machine-docker");
 });
 
 test("a forced restart mid-turn (a crash) recovers on the same session", async () => {
@@ -209,7 +182,7 @@ test("a forced restart mid-turn (a crash) recovers on the same session", async (
 
 const journal = async () => (await h.store.agentByIdSystem(h.agentId))?.runtimeJournal ?? null;
 const restartNow = (changes: string[] = ["model"]) =>
-  h.rt.restartNow({ by: "<@u1>", force: false, changes, runtimeAllowed: true });
+  h.rt.restartNow({ by: "<@u1>", force: false, changes });
 const allSent = (p: FakeProcess | undefined) => batches(p).flat();
 const count = (xs: string[], x: string) => xs.filter((b) => b === x).length;
 

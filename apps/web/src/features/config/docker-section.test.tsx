@@ -31,13 +31,13 @@ const BLANK_FILES = Object.fromEntries(AGENT_CONFIG_FILES.map((f) => [f, ""])) a
   string
 >;
 
-const DOCKER_ON = { runtime: "docker", docker: { enabled: true } };
-const LOCAL_ON = { runtime: "local", docker: { enabled: true } };
+const DOCKER_ON = { runner: "this-machine-docker", docker: { enabled: true } };
+const LOCAL_ON = { runner: "this-machine-host", docker: { enabled: true } };
 
 function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   const { readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} readOnly={readOnly} {...draft}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} readOnly={readOnly} {...draft}>
       <DockerSection />
     </ScopeHarness>,
   );
@@ -87,10 +87,10 @@ test.each<{ name: string; props: HarnessProps; held: boolean; note: string }>([
     note: "Its own Docker for tests and builds.",
   },
   {
-    name: "Local, on: enabled, ignored while Local",
+    name: "a Host runner, on: enabled, ignored on Host runners",
     props: { yaml: LOCAL_ON },
     held: false,
-    note: "Ignored while Local.",
+    note: "Ignored on Host runners.",
   },
 ])("$name", async ({ props, held, note }) => {
   show(props);
@@ -100,12 +100,12 @@ test.each<{ name: string; props: HarnessProps; held: boolean; note: string }>([
   expect(checkbox()).toHaveAccessibleDescription(described(note));
 });
 
-test("Local with the setting off is a read-only line with no checkbox, its note saying where Docker comes from", async () => {
-  show({ yaml: { runtime: "local" } });
+test("a Host runner with the setting off is a read-only line with no checkbox, its note saying where Docker comes from", async () => {
+  show({ yaml: { runner: "this-machine-host" } });
   const region = await section();
   expect(screen.queryByRole("checkbox")).toBeNull();
   const line = within(region).getByText("Docker inside · Off");
-  expect(line).toHaveAccessibleDescription("Local agents use this machine's Docker.");
+  expect(line).toHaveAccessibleDescription("Agents on Host runners use the machine's own Docker.");
 });
 
 test("a held checkbox ignores click and Space, stays focusable, and is described by its reason and docs link", async () => {
@@ -136,7 +136,7 @@ test("a held checkbox that Sysbox appearing enables is the same element and keep
   box.focus();
   expect(box).toHaveAttribute("aria-disabled", "true");
   view.rerender(
-    <ScopeHarness yaml={{ runtime: "docker" }} sysbox="present">
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} sysbox="present">
       <DockerSection />
     </ScopeHarness>,
   );
@@ -150,19 +150,22 @@ test("checking an enabled Docker box writes docker.enabled, and unchecking remov
   show({ sysbox: "present", onYaml });
   await section();
   await userEvent.click(checkbox());
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", docker: { enabled: true } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    docker: { enabled: true },
+  });
   await userEvent.click(checkbox());
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker" });
 });
 
-test("a saved-on setting under Local stays an enabled checkbox while it is unchecked and re-checked, and focus stays on it", async () => {
+test("a saved-on setting on a Host runner stays an enabled checkbox while it is unchecked and re-checked, and focus stays on it", async () => {
   const onYaml = vi.fn();
   show({ yaml: LOCAL_ON, onYaml });
   await section();
   const box = checkbox();
   box.focus();
   await userEvent.click(box);
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "local" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-host" });
   // The control is the same checkbox: the turning-off note takes the note's slot, and nothing is held or hidden.
   expect(checkbox()).toBe(box);
   expect(checkbox()).toHaveAccessibleDescription(
@@ -172,10 +175,13 @@ test("a saved-on setting under Local stays an enabled checkbox while it is unche
   );
   expect(box).toHaveFocus();
   await userEvent.click(box);
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "local", docker: { enabled: true } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-host",
+    docker: { enabled: true },
+  });
   expect(checkbox()).toBe(box);
   expect(box).toHaveFocus();
-  expect(checkbox()).toHaveAccessibleDescription(described("Ignored while Local."));
+  expect(checkbox()).toHaveAccessibleDescription(described("Ignored on Host runners."));
 });
 
 test("a read-only page shows the setting as text, with no controls", async () => {
@@ -204,7 +210,7 @@ function openAgent(
   search: string,
   {
     sysbox = "present",
-    yaml = "runtime: docker\n",
+    yaml = "runner: this-machine-docker\n",
     dockerInside,
     human = true,
   }: {
@@ -252,7 +258,6 @@ function openAgent(
         warmWindowMinutes: 70,
         loopGuardMessages: 10,
         loopGuardWindowMinutes: 10,
-        allowLocalRuntime: true,
         updatedAt: null,
         updatedBy: null,
       }),
@@ -316,13 +321,21 @@ test("the jump nav lists Docker inside for a human, after Browser", async () => 
 });
 
 test.each([
-  { name: "off, no Sysbox (held)", yaml: "runtime: docker\n", sysbox: "absent" as const },
+  {
+    name: "off, no Sysbox (held)",
+    yaml: "runner: this-machine-docker\n",
+    sysbox: "absent" as const,
+  },
   {
     name: "on, Sysbox present",
-    yaml: "runtime: docker\ndocker:\n  enabled: true\n",
+    yaml: "runner: this-machine-docker\ndocker:\n  enabled: true\n",
     sysbox: "present" as const,
   },
-  { name: "Local, off (read-only)", yaml: "runtime: local\n", sysbox: "present" as const },
+  {
+    name: "Host runner, off (read-only)",
+    yaml: "runner: this-machine-host\n",
+    sysbox: "present" as const,
+  },
 ])("?section=docker arrives at the section in every state: $name", async ({ yaml, sysbox }) => {
   openAgent("?section=docker", { yaml, sysbox });
   await waitFor(() => expect(screen.getByRole("region", { name: "Docker inside" })).toHaveFocus());
@@ -333,7 +346,10 @@ test.each([
 });
 
 test("the no-Docker-Engine warning links Run settings → Image to the run section", async () => {
-  openAgent("", { yaml: "runtime: docker\ndocker:\n  enabled: true\n", dockerInside: "no_engine" });
+  openAgent("", {
+    yaml: "runner: this-machine-docker\ndocker:\n  enabled: true\n",
+    dockerInside: "no_engine",
+  });
   const link = await screen.findByRole("link", { name: "Run settings → Image" });
   expect(link).toHaveAttribute("href", `/agents/${ANA}/config?section=run-settings`);
   expect(link.closest("p")).toHaveTextContent(
@@ -342,7 +358,10 @@ test("the no-Docker-Engine warning links Run settings → Image to the run secti
 });
 
 test("a last start that failed says so under the checkbox, pointing at the session", async () => {
-  openAgent("", { yaml: "runtime: docker\ndocker:\n  enabled: true\n", dockerInside: "failed" });
+  openAgent("", {
+    yaml: "runner: this-machine-docker\ndocker:\n  enabled: true\n",
+    dockerInside: "failed",
+  });
   await screen.findByRole("heading", { level: 2, name: "Identity" });
   const box = await screen.findByRole("checkbox", { name: "Docker inside" });
   await waitFor(() =>
@@ -380,7 +399,7 @@ const agentIdentity: IdentityDraft = {
 /** The section for an agent's own form: the identity is what makes it an agent's, not a profile's. */
 function showAgent(props: HarnessProps = {}) {
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} identity={agentIdentity} {...props}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} identity={agentIdentity} {...props}>
       <DockerSection />
     </ScopeHarness>,
   );
@@ -477,7 +496,7 @@ describe("with fake timers", () => {
 
 test("with the setting off and its data kept, a muted line says how to get the space back", async () => {
   api.on(usageUrl(), () => json({ bytes: Math.round(3.2 * GIB) }));
-  showAgent({ yaml: { runtime: "docker" } });
+  showAgent({ yaml: { runner: "this-machine-docker" } });
   await waitFor(() => expect(dataLine()).toHaveTextContent(/^Docker data · 3\.2 GB$/));
   expect(
     screen.getByText("To free it, turn Docker inside on again and ask @ana to prune."),

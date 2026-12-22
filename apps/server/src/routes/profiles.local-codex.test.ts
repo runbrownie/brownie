@@ -4,11 +4,11 @@ import { fileHash } from "../profiles/profile-index.ts";
 import { profileDoc, writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
-/** Spec §13.1: a Codex profile's `runtime: local` needs the human's acknowledgement, and it is never stored. */
-const ACK = "Running Codex locally needs your explicit acknowledgement.";
-const HUMAN_ONLY = "Only a human can run Codex locally.";
+/** Spec §13.1: a Codex profile's `runner: this-machine-host` needs the human's acknowledgement, and it is never stored. */
+const ACK = "Running Codex on a Host runner needs your explicit acknowledgement.";
+const HUMAN_ONLY = "Only a human can run Codex on a Host runner.";
 const yaml = (runtime: string) =>
-  `display_name: Cx\ndescription: d\nharness: codex\nruntime: ${runtime}\n`;
+  `display_name: Cx\ndescription: d\nharness: codex\nrunner: ${runtime === "local" ? "this-machine-host" : "this-machine-docker"}\n`;
 
 let h: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
@@ -42,7 +42,7 @@ test("a raw edit switching a Codex profile to local needs it; later edits that k
   const refused = await putFile("cx-raw", yaml("local"), await hashOf("cx-raw"));
   expect(refused.statusCode).toBe(400);
   expect(refused.body).toContain(ACK);
-  expect(await stored("cx-raw")).toContain("runtime: docker");
+  expect(await stored("cx-raw")).toContain("runner: this-machine-docker");
 
   const ok = await putFile("cx-raw", yaml("local"), await hashOf("cx-raw"), {
     acknowledgedRisk: "codex-local",
@@ -69,12 +69,12 @@ test("the form save (PUT config) asks the same, and Claude Code profiles ask for
       headers: { cookie },
       payload: { doc, baseHashes: cfg.hashes, ...extra },
     });
-  const local = { ...cfg.doc, yaml: { ...cfg.doc.yaml, runtime: "local" } };
+  const local = { ...cfg.doc, yaml: { ...cfg.doc.yaml, runner: "this-machine-host" } };
   const refused = await put(local);
   expect(refused.statusCode).toBe(400);
   expect(refused.body).toContain(ACK);
   expect((await put(local, { acknowledgedRisk: "codex-local" })).statusCode).toBe(200);
-  expect(await stored("cx-form")).toContain("runtime: local");
+  expect(await stored("cx-form")).toContain("runner: this-machine-host");
   expect(await stored("cx-form")).not.toMatch(/acknowledged|codex-local/);
 
   await write("cl-form", "docker", "claude");
@@ -138,7 +138,7 @@ test("an agent actor's write to a local Codex profile is human-only", async () =
 });
 
 test("a raw edit onto a stored file naming no harness (runtime local) still needs the acknowledgement", async () => {
-  const bare = "display_name: Cx\ndescription: d\nruntime: local\n";
+  const bare = "display_name: Cx\ndescription: d\nrunner: this-machine-host\n";
   await writeProfileFiles(h.app.db, h.brownieHome, "cx-bare", {
     "profile.yaml": bare,
     "AGENTS.md": "# Cx\n",

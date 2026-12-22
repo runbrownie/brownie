@@ -1,13 +1,12 @@
-import { tmpdir } from "node:os";
 import { CREDENTIAL_CHANGED } from "@brownie/shared";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { MountCheckContext } from "../workspace/mounts.ts";
-import type { AgentRuntime, DockerDeps } from "./agent-runtime.ts";
+import { createFakeRunner } from "../runners/testing/fake-runner.ts";
+import type { AgentRuntime } from "./agent-runtime.ts";
 import { AgentStartError } from "./errors.ts";
 import type { EventStore } from "./event-store.ts";
 import { notices, parseConfigNotice } from "./notices.ts";
 import { ev, type FakeDriver, type FakeProcess } from "./testing/fake-driver.ts";
-import { deliverHuman, okSpec, RuntimeHarness, testEffective } from "./testing/runtime-harness.ts";
+import { deliverHuman, dockerSpec, okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
 import { RecordingSlots } from "./testing/slots.ts";
 
 const h = new RuntimeHarness();
@@ -644,44 +643,25 @@ test("started is the effective config of the running process, cleared at its exi
 test("a start that resolves an image other than nextImage updates it and goes back through the pull", async () => {
   const slots = new RecordingSlots();
   let image = "img:v2";
-  const ops: string[] = [];
-  const containers: DockerDeps["containers"] = {
-    ensure: async () => {
-      ops.push("ensure");
-      return {
-        containerId: "c1",
-        action: "created" as const,
-        imageId: "sha256:img",
-        harnessVersions: {},
-      };
-    },
-    stopIfRunning: async () => true,
-    forceRemove: async () => true,
-    remove: async () => true,
-  };
+  const docker = createFakeRunner({ isolation: "docker" });
   await h.makeRuntime({
     slots,
     nextImage: "img:v1",
-    docker: { containers },
-    spec: (a) => ({
-      ...okSpec(a),
-      runtime: "docker",
-      effective: testEffective({ runtime: "docker", image }),
-      launch: { image, mountCheck: {} as MountCheckContext, toolsDir: `${tmpdir()}/of-t12-tools` },
-    }),
+    runner: docker,
+    spec: (a) => dockerSpec(a, image),
   });
   ({ driver, rt, agentId } = h);
   await send("hi");
   expect(rt.nextImage).toBe("img:v2");
   expect(driver.starts).toHaveLength(0);
-  expect(ops).toEqual([]); // no container for an image the Supervisor hasn't checked
+  expect(docker.isolation.ensureCalls).toEqual([]); // no container for an image the Supervisor hasn't checked
   // The wake went back to the Supervisor (which pulls nextImage first); the slot was given back.
   expect(slots.events.filter(([k]) => k === "request")).toHaveLength(2);
   expect(slots.events).toContainEqual(["release"]);
   await rt.grant("message");
   await rt.settled();
   expect(driver.starts).toHaveLength(1);
-  expect(ops).toEqual(["ensure"]);
+  expect(docker.isolation.ensureCalls).toHaveLength(1);
   image = "img:v3"; // edited again before the next start: once more through the pull
   await rt.stop();
   await send("again");

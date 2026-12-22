@@ -625,10 +625,10 @@ test("with the browser off, none of the browser lines appear", () => {
   expect(text).not.toContain("request_handoff");
 });
 
-test("a Docker agent's instructions carry the mise line; a local agent's don't", () => {
+test("an agent on an image carries the mise line; one on Host doesn't", () => {
   const line =
     "- Need a tool or a different version? `mise use <tool>@<version>`; never apt or sudo.";
-  expect(build({ ...input, dockerRuntime: true }).split("\n")).toContain(line);
+  expect(build({ ...input, fromImage: true }).split("\n")).toContain(line);
   expect(build(input)).not.toContain("mise use");
 });
 

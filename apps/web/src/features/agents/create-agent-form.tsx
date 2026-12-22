@@ -1,4 +1,4 @@
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { CircleAlert, X } from "lucide-react";
 import {
   createContext,
@@ -14,7 +14,6 @@ import { FieldShell } from "@/components/field-shell";
 import { FormField } from "@/components/form-field";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import { Button } from "@/components/ui/button";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   Select,
   SelectContent,
@@ -25,8 +24,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddressLine } from "@/features/agents/address-line";
 import { DescriptionField, DisplayNameField, ManagerField } from "@/features/agents/identity";
-import { LocalRiskBlock, useFullAccess } from "@/features/agents/local-risk";
 import { MissingSecretLine, ProfileField, ProfileSummary } from "@/features/agents/profile-field";
+import { SandboxRiskBlock, useFullAccess } from "@/features/agents/sandbox-risk";
 import type { CreateAgentState } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
 import { KitPicker } from "@/features/config/kits-section";
@@ -34,11 +33,9 @@ import { KITS_COPY } from "@/features/config/messages";
 import { RefusalNote, refusalOf, SpawnPicker, validOf } from "@/features/config/spawning-section";
 import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { profilesQueryOptions } from "@/features/profiles/api";
-import {
-  credentialsQueryOptions,
-  harnessesQueryOptions,
-  secretsQueryOptions,
-} from "@/features/settings/api";
+import { RUNNER_COPY } from "@/features/runners/messages";
+import { RunnerField } from "@/features/runners/runner-field";
+import { credentialsQueryOptions, secretsQueryOptions } from "@/features/settings/api";
 import { AddCredentialForm } from "@/features/settings/forms/add-credential-form";
 import { AddSecretForm } from "@/features/settings/forms/add-secret-form";
 import { withItem, withSecret } from "@/features/sheets/add-to-list";
@@ -61,13 +58,8 @@ const credentialLine = (c: {
     .join(" · ");
 /** The zero-credential state: its own action, which opens the inline New credential form. */
 const ZERO_CREDENTIALS = "Add a credential";
-const LOCAL_OFF = "Local is turned off on this server.";
-const RUNTIME_NOTE = "Only people can change this later, in Configure.";
+const RUNNER_NOTE = "Only people can change this later, in Configure.";
 const IMAGE_HELP = "Leave empty to use the default image.";
-const RUNTIMES = [
-  { value: "docker", label: "Docker" },
-  { value: "local", label: "Local" },
-] as const;
 
 const Ctx = createContext<CreateAgentState | null>(null);
 function useCreate(): CreateAgentState {
@@ -79,7 +71,7 @@ const byId = (id: string) => () => document.getElementById(id);
 
 /**
  * The create form as one compound form (composition: explicit parts, no boolean variants): the root owns the <form>
- * and shares the state; `.StartFrom`, `.Harness`, `.ModelEffort`, `.Runtime`, `.Credential`, `.Identity`, `.Manager` and `.More` are the pieces a
+ * and shares the state; `.StartFrom`, `.Harness`, `.ModelEffort`, `.Runner`, `.Credential`, `.Identity`, `.Manager` and `.More` are the pieces a
  * sheet composes, in order.
  */
 function CreateAgentFormRoot({
@@ -178,15 +170,9 @@ function Manager() {
 function StartFrom() {
   const s = useCreate();
   const profiles = useSuspenseQuery(profilesQueryOptions).data.profiles;
-  // A local run on a harness with a `localRisk` (the server's list) is marked on its option (spec §17.1a).
-  const harnessList = useQuery(harnessesQueryOptions).data;
-  const fullAccess = new Set(
-    profiles
-      .filter(
-        (p) => p.runtime === "local" && harnessList?.some((h) => h.id === p.harness && h.localRisk),
-      )
-      .map((p) => p.name),
-  );
+  // A run on a runner that isn't sandboxed, of a harness with a `localRisk`, is marked on its option (spec §17.1a).
+  const isFullAccess = useFullAccess();
+  const fullAccess = new Set(profiles.filter((p) => isFullAccess(p)).map((p) => p.name));
   const secretForm = s.secretAdd.open && (
     <AddSecretForm
       key={s.secretAdd.round}
@@ -307,10 +293,8 @@ function Spawning() {
     [profiles.data, s.credentialsAll],
   );
   const fullAccess = useFullAccess();
-  // The agent being created is the spawner: its harness (once known) and its runtime, docker unless it says local.
-  const spawner = s.harnessId
-    ? { harness: s.harnessId, runtime: s.d.runtime ?? "docker", allowLocal: s.allowLocal }
-    : undefined;
+  // The agent being created is the spawner: its harness, once known.
+  const spawner = s.harnessId ? { harness: s.harnessId } : undefined;
   const picked = s.d.maySpawn;
   const error = s.errors.maySpawn;
   const slot = {
@@ -471,72 +455,61 @@ function ImageField() {
 }
 
 /**
- * Runtime: Docker | Local, with each runtime's own settings under it behind a left rule: the Image for Docker, the risk
- * block of a Local run the harness gates (§17.1a), or the refusal when local is off. A harness that runs nowhere but
- * Docker shows it as a line, with its Image under it.
+ * Runner: a Select of the usable runners (the read-only line "Runner · <label>" when there is one, "Add a runner first"
+ * when there is none), with the chosen runner's own settings under it behind a left rule: the Image when it takes one,
+ * the risk block when it isn't sandboxed and the harness gates that (§17.1a).
  */
-function Runtime() {
+function Runner() {
   const s = useCreate();
   const status = (
-    <span role="status" aria-label="Runtime changes" aria-live="polite" className="sr-only">
-      {s.announced.runtime}
+    <span role="status" aria-label="Runner changes" aria-live="polite" className="sr-only">
+      {s.announced.runner}
     </span>
   );
-  if (s.harness && !s.harness.runtimes.includes("local"))
-    return (
-      <div className="grid gap-1.5">
-        <ReadOnlyLine label="Runtime">Docker</ReadOnlyLine>
-        <div className="border-l pl-3">
-          <ImageField />
-        </div>
-      </div>
-    );
-  const note = s.errors.runtime;
-  const refused = !s.allowLocal;
-  const local = (s.d.runtime ?? "docker") === "local";
+  const note = s.errors.runner;
+  const options = s.runners;
+  // One runner, or none, is a line, not a control: the line names the field itself.
+  const line = options !== undefined && options.length <= 1;
+  // With no runner the field's own line says so (and is the error when Create is refused): no note, no settings under it.
+  const none = options?.length === 0;
   return (
     <>
       <FieldShell
-        name="runtime"
-        label="Runtime"
-        plainLabel
-        help={refused ? `${LOCAL_OFF} ${RUNTIME_NOTE}` : RUNTIME_NOTE}
-        error={note}
+        name="runner"
+        label={RUNNER_COPY.label}
+        plainLabel={options === undefined || line}
+        hideLabel={options?.length === 1}
+        {...(none ? {} : { help: RUNNER_NOTE, ...(note ? { error: note } : {}) })}
       >
         {(a) => (
           <>
-            <SegmentedControl
-              legend="Runtime"
-              wrap
-              id={a.id}
-              invalid={a.invalid}
-              name="runtime"
-              value={s.d.runtime ?? "docker"}
-              describedBy={a.describedBy}
-              options={RUNTIMES.map((o) =>
-                o.value === "local" && refused
-                  ? { ...o, unavailable: true, describedBy: `${a.id}-help` }
-                  : o,
-              )}
-              onChange={(v) => s.set.runtime(v === "local" ? "local" : "docker")}
-            />
-            {local ? (
-              s.riskOpen ? (
-                <div className="border-l pl-3">
-                  <LocalRiskBlock
-                    label={s.harnessLabel ?? ""}
-                    checked={s.d.acknowledged === true}
-                    onChange={s.set.acknowledged}
-                    invalid={Boolean(note)}
-                    describedBy={note ? "field-runtime-error" : undefined}
-                  />
-                </div>
-              ) : null
+            {options === undefined ? (
+              <Skeleton className="h-8 w-full" />
             ) : (
+              <RunnerField
+                options={options}
+                value={s.runner?.name}
+                onChange={s.set.runner}
+                id={line && !none ? undefined : a.id}
+                describedBy={a.describedBy}
+                invalid={a.invalid}
+                refused={none && Boolean(note)}
+              />
+            )}
+            {!none && s.riskOpen ? (
+              <SandboxRiskBlock
+                label={s.harnessLabel ?? ""}
+                checked={s.d.acknowledged === true}
+                onChange={s.set.acknowledged}
+                invalid={Boolean(note)}
+                describedBy={note ? "field-runner-error" : undefined}
+              />
+            ) : null}
+            {!none && s.takesImage ? (
               <div className="border-l pl-3">
                 <ImageField />
               </div>
-            )}
+            ) : null}
           </>
         )}
       </FieldShell>
@@ -645,7 +618,7 @@ export const CreateAgentForm = Object.assign(CreateAgentFormRoot, {
   StartFrom,
   Harness,
   ModelEffort,
-  Runtime,
+  Runner,
   Credential,
   Identity,
   Manager,

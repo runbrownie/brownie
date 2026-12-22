@@ -11,7 +11,7 @@ import {
   type RunBin,
   runBin,
 } from "../browser/agent-browser-check.ts";
-import { type Config, LOCAL_RUNTIME_START_MESSAGE } from "../config.ts";
+import type { Config } from "../config.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { Neighborhood } from "../messaging/neighborhood.ts";
@@ -23,19 +23,19 @@ import {
 } from "../principals/principal-store.ts";
 import { mentionLookupFor } from "../principals/principal-text.ts";
 import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
-import type { ContainerManager } from "../runtime/docker/containers.ts";
+import { RUNNER_UNREACHABLE, type RunnerRegistry, UNKNOWN_RUNNER } from "../runners/registry.ts";
+import type { Runner, WorkloadSpec } from "../runners/types.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { DockerInsideMode } from "../runtime/docker/spec-hash.ts";
 import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
 import { openGrantedSecrets } from "../secrets/granted.ts";
-import { type Inherited, inheritFrom, spawnerHolds } from "../spawning/inherit.ts";
+import { type Inherited, inheritFrom } from "../spawning/inherit.ts";
 import { maySpawn } from "../spawning/may-spawn.ts";
 import type { ManagerRef, Mentioned } from "../workspace/instructions.ts";
 import { WorkspaceError } from "../workspace/links.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import type { MountCheckContext } from "../workspace/mounts.ts";
-import { agentWorkdir, dockerDataDir, hostBinDir, toolsDir } from "../workspace/paths.ts";
+import { agentWorkdir } from "../workspace/paths.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import {
   type ConfigResolver,
@@ -50,23 +50,8 @@ import { buildAgentEnv, buildRuntimeSpec } from "./runtime-spec.ts";
 import { ownerRef, workspaceOwner } from "./workspace-owner.ts";
 
 /**
- * What a Docker start still has to do outside the workspace lock (spec §10 step 4): `ContainerManager.ensure` with the
- * image and the same mount-check context `prepare` checked the mounts with.
- */
-export interface DockerLaunch {
-  image: string;
-  mountCheck: MountCheckContext;
-  /** The agent's tools folder, bound read-write at `/opt/brownie/tools` in every Docker start. */
-  toolsDir: string;
-  /** The Docker inside mode of this start (T-11 §6.7); absent is `off`. */
-  dockerInside?: DockerInsideMode;
-  /** The data folder of an `on` start (`dockerInside` is `on` only). */
-  dockerDataDir?: string;
-}
-
-/**
- * T-11 §6.7 (Q6, Q7): a Docker start's Docker inside mode. The setting is read from agent.yaml and Sysbox fresh, so a
- * start never runs on a stale reading; `unknown` is never taken for present. A local runtime is `off` (the caller).
+ * T-11 §6.7 (Q6, Q7): a sandboxed start's Docker inside mode. The setting is read from agent.yaml and Sysbox fresh, so
+ * a start never runs on a stale reading; `unknown` is never taken for present. Outside a sandbox it is `off` (the caller).
  */
 async function dockerInsideMode(
   d: {
@@ -83,12 +68,15 @@ async function dockerInsideMode(
 }
 
 /**
- * The spec of one start; a Docker start also carries its `launch`. `credentialId` is the credential the process runs
- * on: the effective config's (a spawned agent's is its spawner's current one), which the start also records as the
- * row's `started_credential_id`. Neither is passed to the driver.
+ * The spec of one start, with the runner it runs on and the workload its isolation still has to ensure outside the
+ * workspace lock (spec §10 step 4; Docker: the image and the checked mounts with the very context `prepare` checked
+ * them with). `credentialId` is the credential the process runs on: the effective config's (a spawned agent's is its
+ * spawner's current one), which the start also records as the row's `started_credential_id`. None of these is passed
+ * to the driver.
  */
 export type PreparedSpec = AgentRuntimeSpec & {
-  launch?: DockerLaunch;
+  runner: Runner;
+  workload: WorkloadSpec;
   credentialId: string;
   /** The credential's `generation` when its value was read: events from this process are void once a replace bumps it. */
   credentialGeneration: number;
@@ -100,21 +88,8 @@ export type PreparedSpec = AgentRuntimeSpec & {
   mcpNotice?: { type: "mcp_left_out"; text: string };
 };
 
-/** I2 §6.2: a loaded runtime's `started` config (what its running process started with); undefined when none runs. */
-export type StartedOf = (agentId: string) => Effective | undefined;
-
-/**
- * `extra.agentToken` is this launch's token (spec §5.2): it goes to the process env and nowhere else. `extra.loaded`
- * is `AgentRuntimes.startedOf` (I2 §6.2), which a spawned agent's inheritance reads for its spawner. `AgentRuntimes`
- * adds it to every start, so no caller can leave it out.
- */
+/** `extra.agentToken` is this launch's token (spec §5.2): it goes to the process env and nowhere else. */
 export type PrepareStart = (
-  agent: AgentRecord,
-  extra: { agentToken: string; loaded: StartedOf },
-) => Promise<PreparedSpec>;
-
-/** What a runtime calls: `PrepareStart` with `loaded` already bound by `AgentRuntimes`. */
-export type StartPreparer = (
   agent: AgentRecord,
   extra: { agentToken: string },
 ) => Promise<PreparedSpec>;
@@ -126,8 +101,6 @@ async function assertCliBundle(file: string): Promise<void> {
   const st = await stat(file).catch(() => undefined);
   if (!st?.isFile()) throw new AgentStartError(CLI_BUNDLE_MISSING);
 }
-
-type Granted = Extract<Inherited, { ok: true }>;
 
 /** The projects with these names (an agent's `projects:`), sorted by name; a deleted one is skipped. */
 export async function projectsNamed(db: Pick<Db, "select">, names: string[]) {
@@ -178,24 +151,25 @@ export async function activeSpawnerOf(db: Db, agent: AgentRecord): Promise<Agent
 }
 
 /**
- * S7 §6.3 and I2 §6.2: a spawned agent's inheritance, derived from its spawner at every start (no snapshot). The
- * spawner counts as the stricter runtime of what its running process started with (`loaded`) and its current effective
- * config. Permissions and secrets aren't inherited: a child's are its own config's (the profile's copy, spec §9.3). A
- * spawner with no running process (no `started`) counts as its current config alone.
- * Grants = the spawner's current projects (all of them), and the §6.2 refusals are re-checked. Anything about
- * the spawner that can't be read fails the start closed (the runtime refusals fail closed; permissions are exactly the profile's).
+ * Runners spec §5.3: a spawned agent's runner is fixed at its spawn (its spawner's then), so a start refuses one whose
+ * spawner is on another runner now: the child's home is where it was spawned.
+ */
+export const SPAWNER_MOVED =
+  "This agent's spawner moved to another runner, so it can't start here. Its spawner can spawn it again.";
+
+/**
+ * S7 §6.3: a spawned agent's inheritance, derived from its spawner at every start (no snapshot): the spawner's current
+ * projects, all of them. Permissions and secrets aren't inherited: a child's are its own config's (the profile's copy,
+ * spec §9.3). A spawner whose config can't be read fails the start closed.
  */
 export async function deriveInheritance(
   d: {
     db: Db;
-    config: Config;
     resolver: ConfigResolver;
-    loaded: StartedOf;
   },
   agent: AgentRecord,
   effective: Effective,
-): Promise<{ spawner: AgentRecord; inherited: Granted }> {
-  const child = `@${agent.handle}`;
+): Promise<{ spawner: AgentRecord; inherited: Inherited }> {
   const spawner = await activeSpawnerOf(d.db, agent);
   let current: Effective;
   try {
@@ -204,17 +178,11 @@ export async function deriveInheritance(
     if (err instanceof AgentStartError) throw spawnerUnreadable(spawner, agent);
     throw err;
   }
+  if (current.config.runner !== effective.config.runner) throw new AgentStartError(SPAWNER_MOVED);
   const inherited = inheritFrom(
-    {
-      grants: await projectsNamed(d.db, effectiveProjects(current)),
-      ...spawnerHolds(current, d.loaded(spawner.id)),
-    },
+    { grants: await projectsNamed(d.db, effectiveProjects(current)) },
     effective.config,
-    { localRuntimeAllowed: d.config.allowLocalRuntime },
-    child,
   );
-  // A refusal is the spawn-time sentence; no fix, since configuring a spawned agent can't lift it.
-  if (!inherited.ok) throw new AgentStartError(inherited.refusal);
   return { spawner, inherited };
 }
 
@@ -231,16 +199,18 @@ export function createPrepareStart(d: {
   workspace: Workspace;
   resolver: ConfigResolver;
   lock: KeyedMutex;
-  /** The one ContainerManager (built in buildApp). Docker starts fail without it. */
-  containers?: Pick<ContainerManager, "stopIfRunning" | "remove">;
   /**
-   * The live processes of each workspace (B1), shared with the runtimes and the exec transport. A Docker start takes its
-   * place here, under the workspace lock; the runtime gives it back. Absent: no process is counted (a test).
+   * The live runners: a start runs on the agent's runner, and fails while it isn't ready (runners spec §6.4). Its
+   * leftovers there are stopped, and on every other runner removed, through their isolations before the prepare.
    */
-  hosts?: Pick<WorkspaceHosts, "acquire" | "release" | "othersLive" | "containerStop">;
+  runners: Pick<RunnerRegistry, "get" | "status" | "recheck" | "all">;
+  /**
+   * The live processes of each workspace (B1), shared with the runtimes and the isolations. A start takes its place
+   * here, under the workspace lock; the runtime gives it back. Absent: no process is counted (a test).
+   */
+  hosts?: Pick<WorkspaceHosts, "acquire" | "release">;
   neighborhood: Neighborhood;
-  serverEnv?: NodeJS.ProcessEnv;
-  /** Runs `agent-browser --version` for a local agent's check (a test injects it). */
+  /** Runs `agent-browser --version` for the check outside a sandbox (a test injects it). */
   agentBrowserRun?: RunBin;
   /** The expected agent-browser version (a test injects it). */
   agentBrowserPin?: string;
@@ -251,16 +221,15 @@ export function createPrepareStart(d: {
   /** The host's Sysbox reading (T-11 §4); a start asks with `fresh: true`. Absent: unknown. */
   sysbox?: (o: { fresh: true }) => Promise<SysboxSupport>;
 }): PrepareStart {
-  const serverEnv = d.serverEnv ?? process.env;
-  return async (stale, { agentToken, loaded }) => {
+  return async (stale, { agentToken }) => {
     // The lock is named by the workspace owner's ref, which `principals` holds and a rename never changes: every
     // process of one workspace takes the same lock.
     if (!(await principalById(d.db, stale.id)))
       throw new AgentStartError(`Agent @${stale.handle} no longer exists.`);
     const lockRef = await ownerRef(d.db, stale);
     const owner = workspaceOwner(stale);
-    // Set once this Docker start has taken its place in the workspace's count: a prepare that then fails gives it back
-    // (the container is left as it is, as before B1).
+    // Set once this start has taken its place in the workspace's count: a prepare that then fails gives it back (the
+    // workload is left as it is, as before B1).
     let acquired = false;
     const prepareLocked = async (): Promise<PreparedSpec> => {
       const [agent] = await agentRecords(d.db, SYSTEM, eq(schema.agents.id, stale.id));
@@ -269,15 +238,25 @@ export function createPrepareStart(d: {
       // A spawned agent's credential and projects come from its spawner (spec §9): it must be there and active.
       const spawnerRow =
         agent.kind === "ephemeral" ? await activeSpawnerOf(d.db, agent) : undefined;
-      const effective = await d.resolver.effective(agent, spawnerRow);
+      const resolved = await d.resolver.effective(agent, spawnerRow);
+      // Runners spec §6.4: the agent's runner must exist and be ready, checked before anything is touched (no prepare,
+      // no mounts, no process). Unreachable is "Runner unreachable"; this machine's unavailable runner gives its reason
+      // (the Host gate off, no Docker Engine). There is no failover.
+      const runner = d.runners.get(resolved.config.runner);
+      if (!runner) throw new AgentStartError(UNKNOWN_RUNNER(resolved.config.runner), "runner");
+      let status = d.runners.status(runner.name);
+      if (status.state !== "ready") status = await d.runners.recheck(runner.name);
+      if (status.state === "unreachable") throw new AgentStartError(RUNNER_UNREACHABLE, "runner");
+      if (status.state === "unavailable") throw new AgentStartError(status.reason, "runner");
+      const effective = resolved;
       const config = effective.config;
-      // The local gate fails closed before anything is touched: no prepare, no mounts, no process (spec §13).
-      if (config.runtime === "local" && !d.config.allowLocalRuntime)
-        throw new AgentStartError(LOCAL_RUNTIME_START_MESSAGE, "runtime");
-      const spawned = spawnerRow
-        ? await deriveInheritance({ ...d, loaded }, agent, effective)
-        : null;
-      const docker = config.runtime === "docker";
+      const spawned = spawnerRow ? await deriveInheritance(d, agent, effective) : null;
+      const { capabilities } = runner.isolation;
+      // Where the process reaches the agent listener: a sandboxed workload through the bridge address
+      // (`BROWNIE_AGENT_URL`), one on the host over loopback, until the relay (spec §9).
+      const listenerUrl = capabilities.sandboxed
+        ? d.config.agentUrl
+        : `http://127.0.0.1:${d.config.agentPort}`;
       const browserOn = config.browser?.enabled === true;
       // Browser spec §4.5/§6.1: started here, before the credential work, and awaited after it, so a slow check overlaps
       // that work instead of following it. It never rejects: a failed check only costs a notice.
@@ -286,7 +265,8 @@ export function createPrepareStart(d: {
           const support = await d.browserSupported?.();
           if (support && !support.ok)
             return { type: "browser_unsupported", text: notices.browserUnsupported() };
-          if (docker) return undefined;
+          // A sandboxed workload's image carries agent-browser; elsewhere the agent runs the machine's own.
+          if (capabilities.sandboxed) return undefined;
           const pin = d.agentBrowserPin ?? AGENT_BROWSER_VERSION;
           const r = await checkAgentBrowser(d.agentBrowserRun ?? runBin, pin);
           return r.ok
@@ -299,11 +279,8 @@ export function createPrepareStart(d: {
       const browserCheck: Promise<PreparedSpec["browserNotice"]> = browserOn
         ? checkBrowser()
         : Promise.resolve(undefined);
-      if (docker) {
-        if (!d.containers)
-          throw new AgentStartError("The Docker runtime isn't configured on this server.");
-        await assertCliBundle(d.config.cliBundle);
-      }
+      // A workload from an image gets the CLI bundle mounted in.
+      if (capabilities.image) await assertCliBundle(d.config.cliBundle);
 
       // The effective credential: the agent's own; a spawned agent's is its spawner's (§9).
       const adapter = d.harnesses.get(config.harness);
@@ -442,32 +419,36 @@ export function createPrepareStart(d: {
       const held = spawned ? new Set(spawned.inherited.grants.map((g) => g.name)) : null;
       const grants = held ? ownGrants.filter((g) => held.has(g.name)) : ownGrants;
 
-      // Spec §10 step 2: a container left running (a missed reconciliation, a dropped exec) is stopped before any
-      // host-side write, so nothing inside it races the checks and no leftover Claude runs beside the new one.
-      // A local start removes any container left under the agent's name, so no Claude runs in it beside the local one
-      // and no stale container stays. An unreachable daemon runs nothing. B1: the container is the workspace owner's,
-      // and while another process of the workspace runs in it, it is neither stopped nor removed.
-      if (!d.hosts?.othersLive(owner, agent.id)) {
-        const containers = d.containers;
-        const stop = async () => {
-          if (docker) await containers?.stopIfRunning(owner, workRef);
-          else await containers?.remove(owner, workRef);
-        };
+      // Spec §10 step 2: a sandboxed workload outlives its harness (Docker: the container), so one left running on the
+      // agent's runner (a missed reconciliation, a dropped exec) is stopped before any host-side write, so nothing
+      // inside it races the checks and no leftover Claude runs beside the new one. One left on another sandboxed runner
+      // (agent.yaml's runner hand-edited) is removed, so no Claude runs in it beside this one and no stale container
+      // stays; a runner that can't be reached runs nothing. An unsandboxed workload (Host) is the machine itself: what a
+      // process left there is the journal's, reaped by the runtime before it launches (on the runner it recorded), so
+      // it is not touched here. B1: the workload is the workspace owner's, and while another process of the workspace
+      // runs in it, the isolation neither stops nor removes it (re-checked in the owner's container chain, Q72).
+      const workloadRef = { ownerId: owner, ownerRef: workRef };
+      if (capabilities.sandboxed)
         try {
-          // Q72: in the owner's container chain (it never waits on this lock), re-checked when it runs.
-          await (d.hosts ? d.hosts.containerStop(owner, agent.id, stop) : stop());
+          await runner.isolation.stop(workloadRef, agent.id);
         } catch (err) {
-          if (docker || !dockerUnreachable(err)) throw dockerStartError(err);
+          throw dockerStartError(err);
         }
-      }
+      for (const other of d.runners.all())
+        if (other.id !== runner.id && other.isolation.capabilities.sandboxed)
+          try {
+            await other.isolation.remove(workloadRef, { agentId: agent.id });
+          } catch (err) {
+            if (!dockerUnreachable(err)) throw dockerStartError(err);
+          }
       // Counted from here, under the workspace lock: another process's start then sees this one before its own stop.
-      if (docker && d.hosts) {
+      if (d.hosts) {
         d.hosts.acquire(owner, agent.id);
         acquired = true;
       }
 
-      // The credential's files are written before the workspace is prepared: a Docker start mounts them, a local one
-      // links them (spec §8.1). Env-only adapters (Claude Code) return none.
+      // The credential's files are written before the workspace is prepared: a workload from an image mounts them,
+      // another links them (spec §8.1). Env-only adapters (Claude Code) return none.
       const credential = adapter.deliverCredential(
         { kind: cred.kind, value: credentialValue, accountKey: cred.accountKey ?? undefined },
         { ref, ownerRef: workRef, workdir, processDir },
@@ -482,6 +463,7 @@ export function createPrepareStart(d: {
           displayName: agent.displayName,
           description: show(agent.description),
           effective,
+          fromImage: capabilities.image,
           manager,
           self,
           grants,
@@ -502,13 +484,9 @@ export function createPrepareStart(d: {
           secretNames,
           descriptionWrittenBy: writtenBy(agent) ?? null,
           browser: browserOn,
-          dockerRuntime: config.runtime === "docker",
           chiefOfStaff:
             agent.chiefOfStaff && manager.kind === "human" ? { ownerName: manager.name } : null,
-          mcpUrl:
-            config.runtime === "docker"
-              ? `${d.config.agentUrl}/mcp`
-              : `http://127.0.0.1:${d.config.agentPort}/mcp`,
+          mcpUrl: `${listenerUrl}/mcp`,
         });
       } catch (err) {
         // A start that fails here never runs, so the key it just wrote doesn't wait for a stop to be emptied.
@@ -518,11 +496,14 @@ export function createPrepareStart(d: {
         throw err;
       }
 
-      // Docker: the checked mounts and the very context they were checked with go to ContainerManager.ensure,
-      // which re-checks them right before the container create or start.
-      if (docker && !prepared.mountCheck)
-        throw new Error("prepare returned no mount check context for a Docker agent");
-      const dockerInside: DockerInsideMode = docker ? await dockerInsideMode(d, workRef) : "off";
+      // Docker: the checked mounts and the very context they were checked with go to the isolation's ensure
+      // (`ContainerManager.ensure`), which re-checks them right before the container create or start.
+      if (capabilities.image && !prepared.mountCheck)
+        throw new Error("prepare returned no mount check context for a workload from an image");
+      // Docker inside is a sandboxed workload's; outside a sandbox the agent reaches its machine's own Docker.
+      const dockerInside: DockerInsideMode = capabilities.sandboxed
+        ? await dockerInsideMode(d, workRef)
+        : "off";
 
       // Run state (spec §5): the credential this process starts on, recorded before it is spawned. The rate-limit
       // pause and the TTL sweep read it; what the agent *should* use stays its agent.yaml.
@@ -531,34 +512,28 @@ export function createPrepareStart(d: {
         .set({ startedCredentialId: credentialId })
         .where(eq(schema.agents.id, agent.id));
 
-      // Browser spec §6.1: a local agent's host agent-browser is checked before the launch; a miss only queues a notice (T19).
+      // Browser spec §6.1: an agent outside a sandbox has its machine's agent-browser checked before the launch; a miss
+      // only queues a notice (T19).
       const browserNotice = await browserCheck;
 
       const spec = buildRuntimeSpec({
         agentId: agent.id,
         ref,
         workdir: prepared.workdir,
-        env: buildAgentEnv(
-          serverEnv,
-          {
-            harnessEnv: prepared.env,
-            credential,
-            env: literals,
-            listenerUrl: docker ? d.config.agentUrl : `http://127.0.0.1:${d.config.agentPort}`,
-            ...(docker ? {} : { hostBinDir: hostBinDir(d.config.brownieHome) }),
-            agentToken,
-            ...(browserOn
-              ? {
-                  browser: {
-                    cdpUrl: docker
-                      ? `${d.config.agentUrl.replace(/^http/, "ws")}/browser`
-                      : `ws://127.0.0.1:${d.config.agentPort}/browser`,
-                  },
-                }
-              : {}),
-          },
-          config.runtime,
-        ),
+        env: buildAgentEnv(runner.isolation.baseEnv(), {
+          harnessEnv: prepared.env,
+          credential,
+          env: literals,
+          listenerUrl,
+          agentToken,
+          ...(browserOn
+            ? {
+                browser: {
+                  cdpUrl: `${listenerUrl.replace(/^http/, "ws")}/browser`,
+                },
+              }
+            : {}),
+        }),
         bin: adapter.binary.host,
         harness: { id: config.harness, permissionMode: config.permissionMode },
         config,
@@ -575,30 +550,28 @@ export function createPrepareStart(d: {
             }
           : {}),
       };
-      return docker && prepared.mountCheck
-        ? {
-            ...spec,
-            ...withNotice,
-            credentialId,
-            credentialGeneration: cred.generation,
-            effective,
-            launch: {
-              image: config.image,
-              mountCheck: prepared.mountCheck,
-              toolsDir: toolsDir(d.config.brownieHome, workRef),
-              dockerInside,
-              ...(dockerInside === "on"
-                ? { dockerDataDir: dockerDataDir(d.config.brownieHome, workRef) }
-                : {}),
-            },
-          }
-        : {
-            ...spec,
-            ...withNotice,
-            credentialId,
-            credentialGeneration: cred.generation,
-            effective,
-          };
+      // The workload this start runs in: the image and the checked mounts where the runner takes an image (Docker).
+      // Its env and drive token are the file model's (PR4).
+      const workload: WorkloadSpec = {
+        ...workloadRef,
+        agentId: agent.id,
+        dockerInside,
+        env: {},
+        driveToken: "",
+        ...(runner.isolation.capabilities.image && config.image ? { image: config.image } : {}),
+        ...(prepared.mountCheck
+          ? { mounts: { mounts: prepared.mounts, check: prepared.mountCheck } }
+          : {}),
+      };
+      return {
+        ...spec,
+        ...withNotice,
+        runner,
+        workload,
+        credentialId,
+        credentialGeneration: cred.generation,
+        effective,
+      };
     };
     try {
       return await d.lock.run(lockRef, prepareLocked);

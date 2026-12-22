@@ -37,7 +37,7 @@ async function setup(o: { warmWindowMinutes?: number } = {}) {
     ["a", { browser: { enabled: true } }],
     ["lead", undefined],
     ["top", undefined],
-    ["box", { runtime: "docker", browser: { enabled: true } }],
+    ["box", { runner: "this-machine-docker", browser: { enabled: true } }],
   ] as const) {
     ids[handle] = (await h.seedAgent({ handle, ...(yaml ? { yaml } : {}) })).id;
     tok[handle] = h.app.agentTokens.mint(ids[handle] as string).token;

@@ -11,7 +11,7 @@ import type { ProfileFile, ProfileIssue } from "./profiles.ts";
  * but its value must be canonical-JSON-equal before and after (rule 1).
  */
 export const AGENT_EDITABLE = {
-  /** `profile.yaml`. Frozen: `runtime`, `image`, `permission_mode`; `browser` and `docker` are on no list, so they are human-only too. */
+  /** `profile.yaml`. Frozen: `runner`, `image`, `permission_mode`; `browser` and `docker` are on no list, so they are human-only too. */
   profileYaml: [
     "display_name",
     "description",
@@ -40,7 +40,7 @@ export const AGENT_EDITABLE = {
   /** `kit.yaml`: every key a kit holds (a kit has no frozen fields and no settings.json). */
   kitYaml: ["display_name", "description", "skills", "env", "secrets", "projects"],
   /** Judged against `frozen` (rule 3), not byte-equality. */
-  frozen: ["runtime", "image", "permission_mode"],
+  frozen: ["runner", "image", "permission_mode"],
   // The harness-owned file's editable paths are the harness's own (`HarnessMeta.agentEditable`).
   mcp: ["mcpServers.*"],
 } as const satisfies Record<string, readonly string[]>;
@@ -60,19 +60,16 @@ function referencesIn(value: unknown, path: string[]): { path: string[]; name: s
   return [];
 }
 
-const LOCAL_RUNTIME = "local";
-
-/** The one local-runtime predicate (rule 7) every write service calls for an agent actor. */
-export function touchesLocalRuntime(i: {
-  profileRuntime?: string;
-  agentRuntime?: string;
-  maySpawnRuntimes?: string[];
+/**
+ * The one rule-7 predicate every write service calls for an agent actor: the write reaches an agent or profile whose
+ * runner isn't sandboxed. Each input is that runner's `sandboxed` capability (the caller reads it from the runner);
+ * undefined is not judged.
+ */
+export function touchesUnsandboxed(i: {
+  profileSandboxed?: boolean;
+  agentSandboxed?: boolean;
 }): boolean {
-  return (
-    i.profileRuntime === LOCAL_RUNTIME ||
-    i.agentRuntime === LOCAL_RUNTIME ||
-    (i.maySpawnRuntimes?.includes(LOCAL_RUNTIME) ?? false)
-  );
+  return i.profileSandboxed === false || i.agentSandboxed === false;
 }
 
 /** An agent actor's refusal of any change under `browser:` (it is on no editable list). */
@@ -81,14 +78,14 @@ export const BROWSER_HUMANS_ONLY = "The Browser setting is for humans.";
 export const DOCKER_HUMANS_ONLY = "The Docker inside setting is for humans.";
 
 export const LOCAL_RUNTIME_REFUSAL =
-  "Local-runtime agents and profiles can only be changed by a human.";
+  "Only people can change agents and profiles that run on a Host runner.";
 
 export type AgentPolicyInput = {
   /** A human, or an agent acting for one (`actsAsHuman`): it has a human's powers, so no agent rule applies. */
   actsAsHuman: boolean;
   before: ConfigDoc;
   after: ConfigDoc;
-  frozen?: { runtime: string; image: string | null; permission_mode: string };
+  frozen?: { runner: string | undefined; image: string | null; permission_mode: string };
   /** The harness whose permission policy judges the loosening (rules 2 and the frozen mode); a kit has none. */
   harness: HarnessId | null;
   target: "profile" | "agent" | "kit";
@@ -223,7 +220,7 @@ export function agentPolicyIssues(i: AgentPolicyInput): ProfileIssue[] {
   if (i.frozen) {
     const y = after.yaml;
     const now: Record<string, unknown> = {
-      runtime: y.runtime ?? "docker",
+      runner: y.runner,
       image: y.image ?? null,
     };
     for (const field of AGENT_EDITABLE.frozen)
@@ -277,17 +274,17 @@ export function agentPolicyIssues(i: AgentPolicyInput): ProfileIssue[] {
 }
 
 /**
- * The refusal of a plain agent's runtime change. A Chief of Staff acting for its owner changes another agent's runtime as
+ * The refusal of a plain agent's runner change. A Chief of Staff acting for its owner changes another agent's runner as
  * a human can (CoS spec §3.3); its own is built in.
  */
-export const RUNTIME_FIXED = "Only a human can change the runtime.";
+export const RUNNER_FIXED = "Only people can change an agent's runner.";
 
 /**
- * An agent actor may never change an agent's runtime (spec §7.1a): it is I7's frozen field, so there is no docker →
- * local escape. A human may (the caller applies this to agent actors only).
+ * An agent actor may never change an agent's runner (spec §7.1a): it is I7's frozen field, so there is no escape from
+ * a sandboxed runner. A human may (the caller applies this to agent actors only).
  */
-export function runtimeChangeIssue(before: ConfigDoc, after: ConfigDoc): ProfileIssue | undefined {
-  return same(before.yaml.runtime, after.yaml.runtime)
+export function runnerChangeIssue(before: ConfigDoc, after: ConfigDoc): ProfileIssue | undefined {
+  return same(before.yaml.runner, after.yaml.runner)
     ? undefined
-    : { severity: "error", file: "agent.yaml", message: RUNTIME_FIXED };
+    : { severity: "error", file: "agent.yaml", message: RUNNER_FIXED };
 }

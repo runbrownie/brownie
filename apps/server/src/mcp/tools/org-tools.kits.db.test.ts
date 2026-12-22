@@ -82,7 +82,7 @@ beforeAll(async () => {
   ] as const)
     await t.app.secrets.create({ key, displayName, value }, SYSTEM);
   await writeProfileFiles(t.db, t.brownieHome, "dev", {
-    "profile.yaml": "description: Dev\nharness: claude\nruntime: docker\n",
+    "profile.yaml": "description: Dev\nharness: claude\nrunner: this-machine-docker\n",
     "AGENTS.md": "# dev\n",
   });
   await t.app.profiles.scan();
@@ -248,12 +248,13 @@ test("delete_kit default is refused; a carried kit names its carriers; a free ki
   const local = await call("hr-bot", "delete_kit", { name: "acme" });
   expect(local).toMatchObject({
     err: true,
-    text: "Kit acme is carried by a local-runtime agent; only a human can change it.",
+    text: "Only people can change a kit whose profiles run on a Host runner.",
   });
 
   // A kit a docker profile carries: refused, naming the profile.
   await writeProfileFiles(t.db, t.brownieHome, "designer", {
-    "profile.yaml": "description: Designs\nharness: claude\nruntime: docker\nkits: [design-2]\n",
+    "profile.yaml":
+      "description: Designs\nharness: claude\nrunner: this-machine-docker\nkits: [design-2]\n",
     "AGENTS.md": "# designer\n",
   });
   await t.app.profiles.scan();
@@ -280,7 +281,7 @@ test("Review Focus 5: with a local agent present, an agent's write_kit_file to d
   });
   expect(r).toMatchObject({
     err: true,
-    text: "Kit default is carried by a local-runtime agent; only a human can change it.",
+    text: "Only people can change a kit whose profiles run on a Host runner.",
   });
   expect(await kitText("default")).toBe(before);
 
@@ -325,7 +326,7 @@ test("get_agent shows each capability's source and the collision of two kits set
   expect(r.text).not.toContain(ACME_VALUE);
   expect(r.text).not.toContain(PERSONAL_VALUE);
   // The run settings keep their own sources: the warm window is the only one that can fall back.
-  expect(eff.values).toMatchObject({ runtime: "local" });
+  expect(eff.values).toMatchObject({ runner: { name: "this-machine-host" } });
   expect(eff.sources).toHaveProperty("warmWindowMinutes");
 });
 
@@ -387,7 +388,7 @@ test.each(kitWriters)(
     } else {
       expect(r).toMatchObject({
         err: true,
-        text: "Kit default is carried by a local-runtime agent; only a human can change it.",
+        text: "Only people can change a kit whose profiles run on a Host runner.",
       });
       expect(await kitText("default")).toBe(before);
     }

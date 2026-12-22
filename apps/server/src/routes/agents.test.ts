@@ -69,7 +69,7 @@ test("list and detail", async () => {
         ref: await t.refOf("dev"),
         handle: "dev",
         status: "hibernated",
-        runtime: "local",
+        runner: expect.objectContaining({ name: "this-machine-host" }),
       }),
     ],
     more: false,
@@ -449,7 +449,6 @@ test("create takes a model and an effort into agent.yaml, and refuses an effort 
   });
   const body = {
     harness: "claude",
-    runtime: "local",
     credential: "model-key",
     reportsTo: await t.refOf("or"),
   };
@@ -498,7 +497,7 @@ test("create writes the image into agent.yaml", async () => {
   const credential = await addClaudeCredential("image-key");
   const ok = await req("POST", "/api/agents", {
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential,
     reportsTo: await t.refOf("or"),
     handle: "imgok",
@@ -512,7 +511,7 @@ test("create refuses a malformed image on the image field", async () => {
   const credential = await addClaudeCredential("bad-image-key");
   const bad = await req("POST", "/api/agents", {
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential,
     reportsTo: await t.refOf("or"),
     handle: "imgbad",
@@ -523,18 +522,20 @@ test("create refuses a malformed image on the image field", async () => {
   expect((await principalsByHandles(t.db, ["imgbad"], SYSTEM)).size).toBe(0);
 });
 
-test("create refuses an image with the local runtime", async () => {
+test("create refuses an image on a runner that takes none", async () => {
   const credential = await addClaudeCredential("local-image-key");
   const bad = await req("POST", "/api/agents", {
     harness: "claude",
-    runtime: "local",
+    runner: "this-machine-host",
     credential,
     reportsTo: await t.refOf("or"),
     handle: "imglocal",
     image: "ghcr.io/a/b:1",
   });
   expect(bad.statusCode).toBe(400);
-  expect(bad.json().error.fields.image).toBe("Only Docker uses an image.");
+  expect(bad.json().error.fields.image).toBe(
+    "Host runners don't use an image: agents there run on the machine itself.",
+  );
 });
 
 test("null model, effort and image remove a profile's own", async () => {
@@ -543,7 +544,7 @@ test("null model, effort and image remove a profile's own", async () => {
   const ok = await req("POST", "/api/agents", {
     profile: "tuned",
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential,
     reportsTo: await t.refOf("or"),
     handle: "nullset",
@@ -564,7 +565,7 @@ test("an empty description is kept over the profile's", async () => {
   const ok = await req("POST", "/api/agents", {
     profile: "tuned",
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential,
     reportsTo: await t.refOf("or"),
     handle: "emptydesc",
@@ -588,7 +589,8 @@ test("agent management routes: create, patch, archive, unarchive, list filter, b
       return call("PUT", `/api/agents/${ref}/configure`, { identity: { ...identity, version } });
     };
     await writeProfileFiles(t2.db, t2.brownieHome, "lead", {
-      "profile.yaml": "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
+      "profile.yaml":
+        "display_name: Lead\ndescription: Leads.\nharness: claude\nrunner: this-machine-host\n",
       "AGENTS.md": "# Lead\n",
     });
     const credId = randomUUID();
@@ -1007,13 +1009,14 @@ describe("S7: the ended list is bounded", () => {
       router: s.app.router,
       bus: s.app.bus,
       configs: s.app.configStore,
-      localRuntimeAllowed: () => true,
+      runners: s.app.runners,
+      teamDefaultRunner: () => undefined,
       harnesses: {
         get: () =>
           ({ label: "Claude Code", harnessCapabilities: HARNESSES.claude.capabilities }) as never,
         installed: () => true,
       },
-      policy: new PolicyInputs({ db }),
+      policy: new PolicyInputs({ runners: s.app.runners }),
       publishPrincipal: s.app.publishPrincipal,
     });
     for (const ended of ["exclude", "only"] as const) {

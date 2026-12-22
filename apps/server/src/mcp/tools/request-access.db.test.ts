@@ -66,8 +66,11 @@ beforeEach(async () => {
     docker: { enabled: true },
   });
   // Seeded agents run locally by default; these two run in Docker.
-  await seed("dock", ids.lead as string, { runtime: "docker" });
-  await seed("dockon", ids.lead as string, { runtime: "docker", docker: { enabled: true } });
+  await seed("dock", ids.lead as string, { runner: "this-machine-docker" });
+  await seed("dockon", ids.lead as string, {
+    runner: "this-machine-docker",
+    docker: { enabled: true },
+  });
   await h.sql`update agents set chief_of_staff = true where id in (${ids.chief as string}, ${ids.chiefon as string})`;
   await h.db
     .update(schema.agents)

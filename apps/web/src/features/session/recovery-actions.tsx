@@ -36,8 +36,8 @@ function startOverWhy(err: unknown): string | undefined {
 export function RecoveryActions({ agent }: { agent: AgentSummary }) {
   const kind = agent.errorKind;
   const errored = agent.status === "errored";
-  // A Restart certain to fail isn't offered (Agent details' Runtime says the local runtime is off).
-  const canRestart = errored && kind !== "resume_unrecoverable" && !agent.runtimeDisabled;
+  // A Restart certain to fail isn't offered (Agent details' Runner section says its Host runner is off).
+  const canRestart = errored && kind !== "resume_unrecoverable" && !agent.runnerOff;
   const canReset = errored && (kind === "resume" || kind === "resume_unrecoverable");
   // A taken-over agent's Restart and Start over are refused until the browser is handed back: held.
   const hold = useRestartHold(agent);

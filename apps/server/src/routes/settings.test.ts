@@ -30,12 +30,11 @@ test("GET returns only the operating settings", async () => {
       "warmWindowMinutes",
       "loopGuardMessages",
       "loopGuardWindowMinutes",
-      "allowLocalRuntime",
       "updatedAt",
       "updatedBy",
     ].sort(),
   );
-  expect(r.json()).toMatchObject({ warmWindowMinutes: 70, allowLocalRuntime: true });
+  expect(r.json()).toMatchObject({ warmWindowMinutes: 70 });
 });
 
 test("PATCH saves, publishes settings_changed and names the editor by handle", async () => {

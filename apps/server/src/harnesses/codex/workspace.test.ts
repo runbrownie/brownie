@@ -45,7 +45,8 @@ function ctx(
     mcp?: Entry<unknown>[];
     env?: Entry<unknown>[];
     checkOnly?: boolean;
-    runtime?: "docker" | "local";
+    /** Whether the workload runs from an image (a Docker runner); default true. */
+    fromImage?: boolean;
     credentialFiles?: CredentialFile[];
   } = {},
 ): WorkspaceContext {
@@ -65,9 +66,10 @@ function ctx(
     mcpUrl: "http://host/mcp",
     bwnPath: "/opt/brownie/bin/bwn",
     credentialFiles: o.credentialFiles ?? [],
+    fromImage: o.fromImage ?? true,
     effective: {
       doc: { settings: o.settings ?? {}, mcp: {} },
-      config: { harness: "codex", runtime: o.runtime ?? "docker" },
+      config: { harness: "codex" },
       capabilities: { mcpServers: o.mcp ?? [], env: o.env ?? [] },
     } as unknown as Effective,
   };
@@ -94,15 +96,15 @@ describe("prepareCodexWorkspace", () => {
     expect(readFileSync(path.join(workdir, "AGENTS.md"), "utf8")).toBe("my notes");
   });
 
-  it("local and Docker get the same config.toml and rules for the same settings and bwn path (spec §13.1)", async () => {
+  it("Host and Docker get the same config.toml and rules for the same settings and bwn path (spec §13.1)", async () => {
     const settings = { web_search: "disabled", forbidden_commands: [["rm", "-rf"], ["sudo"]] };
     const read = () => ({
       toml: readFileSync(path.join(home(), "config.toml"), "utf8"),
       rules: readFileSync(path.join(home(), "rules", "brownie.rules"), "utf8"),
     });
-    await prepareCodexWorkspace(ctx({ settings, runtime: "docker" }));
+    await prepareCodexWorkspace(ctx({ settings, fromImage: true }));
     const docker = read();
-    await prepareCodexWorkspace(ctx({ settings, runtime: "local" }));
+    await prepareCodexWorkspace(ctx({ settings, fromImage: false }));
     expect(read()).toEqual(docker);
     expect(docker.toml).toContain('sandbox_mode = "danger-full-access"');
     expect(docker.toml).toContain('approval_policy = "never"');
@@ -139,7 +141,7 @@ describe("prepareCodexWorkspace", () => {
     const was = process.env.HOME;
     process.env.HOME = fakeHome;
     try {
-      await prepareCodexWorkspace(ctx({ runtime: "local" }));
+      await prepareCodexWorkspace(ctx({ fromImage: false }));
     } finally {
       if (was === undefined) delete process.env.HOME;
       else process.env.HOME = was;
@@ -282,14 +284,14 @@ describe("prepareCodexWorkspace", () => {
     });
 
     it("local: auth.json is a symlink to the key file", async () => {
-      await prepareCodexWorkspace(ctx({ runtime: "local", credentialFiles: files() }));
+      await prepareCodexWorkspace(ctx({ fromImage: false, credentialFiles: files() }));
       expect(readlinkSync(path.join(home(), "auth.json"))).toBe(keyFile);
     });
 
     it("local: a regular file a Docker run left is replaced by the link", async () => {
       mkdirSync(home(), { recursive: true });
       writeFileSync(path.join(home(), "auth.json"), "");
-      await prepareCodexWorkspace(ctx({ runtime: "local", credentialFiles: files() }));
+      await prepareCodexWorkspace(ctx({ fromImage: false, credentialFiles: files() }));
       expect(readlinkSync(path.join(home(), "auth.json"))).toBe(keyFile);
     });
 
@@ -343,7 +345,7 @@ describe("prepareCodexWorkspace", () => {
     it("local: auth.json links to the key file on the host, and no mount point is made", async () => {
       mkdirSync(home(), { recursive: true });
       writeFileSync(path.join(home(), "auth.json"), "");
-      await prepareCodexWorkspace(ctx({ runtime: "local", credentialFiles: files() }));
+      await prepareCodexWorkspace(ctx({ fromImage: false, credentialFiles: files() }));
       expect(readlinkSync(path.join(home(), "auth.json"))).toBe(path.join(keys, "own.json"));
       expect(existsSync(mount())).toBe(false);
     });

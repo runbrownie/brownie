@@ -26,6 +26,7 @@ import {
   type ProfileHarness,
   seedAgentActors,
 } from "./testing/profile-harness.ts";
+import { BYPASS_NEEDS_SANDBOX } from "./validate.ts";
 
 let h: ProfileHarness;
 let idx: ProfileIndex;
@@ -56,7 +57,7 @@ const SRC_YAML = `# keep this comment
 display_name: Dev
 description: Original
 harness: claude
-runtime: docker
+runner: this-machine-docker
 effort: high # trailing note
 `;
 const source = (name: string, files: Record<string, string> = {}) =>
@@ -195,7 +196,7 @@ test("an unknown source is a 404", async () => {
 
 test("an agent can't copy a local source", async () => {
   await source("localsrc", {
-    "profile.yaml": "description: L.\nharness: claude\nruntime: local\n",
+    "profile.yaml": "description: L.\nharness: claude\nrunner: this-machine-host\n",
   });
   await idx.scan();
   await expect(idx.copyFrom(b("localsrc", "c-localsrc"), hr)).rejects.toThrow(
@@ -238,7 +239,7 @@ test("Review Focus 1: a source without a description is refused", async () => {
 
 const AGENT_YAML = `# the agent's own note
 harness: claude
-runtime: docker
+runner: this-machine-docker
 model: opus
 credential: team
 projects: [factory]
@@ -276,7 +277,7 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
   const text = await read("saved", "profile.yaml");
   expect(text).not.toMatch(/^(credential|projects|may_spawn):/m);
-  expect(text).toMatch(/^runtime: docker$/m);
+  expect(text).toMatch(/^runner: this-machine-docker$/m);
   expect(text).toMatch(/^model: opus$/m);
   expect(text).toMatch(/^description: Saved from an agent\.$/m);
   // No display name given: the agent's display name (its handle in the fixture).
@@ -333,13 +334,13 @@ test("fromAgent from an unknown agent is a 404", async () => {
 });
 
 test("rule 7: an agent can't save a local-runtime agent as a profile; a human can", async () => {
-  const a = await sourceAgent("localy", "harness: claude\nruntime: local\n");
+  const a = await sourceAgent("localy", "harness: claude\nrunner: this-machine-host\n");
   await expect(
     idx.fromAgent({ name: "saved-local-a", description: "D.", agentRef: a.ref }, hr),
   ).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
   expect(await exists("saved-local-a")).toBe(false);
   await idx.fromAgent({ name: "saved-local-h", description: "D.", agentRef: a.ref }, human);
-  expect(await read("saved-local-h", "profile.yaml")).toMatch(/^runtime: local$/m);
+  expect(await read("saved-local-h", "profile.yaml")).toMatch(/^runner: this-machine-host$/m);
 });
 
 test("an agent's save drops the Browser and Docker inside settings (for humans); a human's keeps them", async () => {
@@ -368,7 +369,7 @@ test("an agent saves a docker agent as a profile", async () => {
 test("Save as profile copies permission_mode: bypass and a custom image faithfully on a docker agent", async () => {
   const a = await sourceAgent(
     "bypasser",
-    "harness: claude\nruntime: docker\nimage: ghcr.io/acme/dev:1.2\npermission_mode: bypass\n",
+    "harness: claude\nrunner: this-machine-docker\nimage: ghcr.io/acme/dev:1.2\npermission_mode: bypass\n",
   );
   const { issues } = await idx.fromAgent(
     { name: "saved-bypass", description: "D.", agentRef: a.ref },
@@ -376,23 +377,23 @@ test("Save as profile copies permission_mode: bypass and a custom image faithful
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
   const text = await read("saved-bypass", "profile.yaml");
-  expect(text).toMatch(/^runtime: docker$/m);
+  expect(text).toMatch(/^runner: this-machine-docker$/m);
   expect(text).toMatch(/^permission_mode: bypass$/m);
   expect(text).toMatch(/^image: ghcr\.io\/acme\/dev:1\.2$/m);
   const row = await idx.scanOne("saved-bypass");
   expect(row?.valid).toBe(true);
   expect(row?.config).toMatchObject({
-    runtime: "docker",
+    runner: "this-machine-docker",
     permissionMode: "bypass",
     image: "ghcr.io/acme/dev:1.2",
   });
 });
 
-test("local + bypass can't result: an agent is refused (rule 7), a human gets a 400 and nothing is written", async () => {
+test("Host + bypass can't result: an agent is refused (rule 7), a human gets a 400 and nothing is written", async () => {
   // A hand-written agent.yaml: agent writes refuse this pair, so only the file itself can hold it.
   const a = await sourceAgent(
     "local-bypass",
-    "harness: claude\nruntime: local\npermission_mode: bypass\n",
+    "harness: claude\nrunner: this-machine-host\npermission_mode: bypass\n",
   );
   await expect(
     idx.fromAgent({ name: "saved-lb-a", description: "D.", agentRef: a.ref }, hr),
@@ -408,7 +409,7 @@ test("local + bypass can't result: an agent is refused (rule 7), a human gets a 
         expect.objectContaining({
           severity: "error",
           path: "profile.permission_mode",
-          message: "permission_mode: bypass needs runtime: docker.",
+          message: BYPASS_NEEDS_SANDBOX,
         }),
       ],
     },
@@ -422,7 +423,7 @@ test("local + bypass can't result: an agent is refused (rule 7), a human gets a 
   ).toEqual([]);
 });
 
-const CODEX_YAML = "harness: codex\nruntime: docker\n";
+const CODEX_YAML = "harness: codex\nrunner: this-machine-docker\n";
 const CODEX_TOML =
   'web_search = "disabled"\nforbidden_commands = [["rm", "-rf"], ["git", "push"]]\n';
 
@@ -454,7 +455,8 @@ test("Save as profile carries a Codex agent's codex.toml, and a copy of that pro
 
 test("a Codex profile with an invalid codex.toml is invalid and names codex.toml", async () => {
   await source("codex-bad", {
-    "profile.yaml": "display_name: X\ndescription: d\nharness: codex\nruntime: docker\n",
+    "profile.yaml":
+      "display_name: X\ndescription: d\nharness: codex\nrunner: this-machine-docker\n",
     "codex.toml": 'web_search = "sometimes"\n',
   });
   const row = await idx.scanOne("codex-bad");
@@ -464,7 +466,8 @@ test("a Codex profile with an invalid codex.toml is invalid and names codex.toml
 
 test("a Codex profile with settings.json and a Claude profile with codex.toml are refused", async () => {
   await source("codex-foreign", {
-    "profile.yaml": "display_name: X\ndescription: d\nharness: codex\nruntime: docker\n",
+    "profile.yaml":
+      "display_name: X\ndescription: d\nharness: codex\nrunner: this-machine-docker\n",
     "settings.json": "{}\n",
   });
   const c = await idx.scanOne("codex-foreign");
@@ -499,7 +502,7 @@ const kinds = [
 test.each(kinds)("save as profile of a local Codex agent: %s", async (_n, who, allowed) => {
   const a = await seedConfigAgent(h.db, home, {
     handle: `codex-local-${who}`,
-    yaml: "harness: codex\nruntime: local\n",
+    yaml: "harness: codex\nrunner: this-machine-host\n",
   });
   await setAgentDocs(h.db, a.ref, { "persona.md": "# codex persona\n" });
   const name = `saved-codex-local-${who.toLowerCase()}`;
@@ -526,26 +529,26 @@ test.each(kinds)("save as profile of a local Codex agent: %s", async (_n, who, a
     extra: {
       issues: [
         expect.objectContaining({
-          message: "Running Codex locally needs your explicit acknowledgement.",
+          message: "Running Codex on a Host runner needs your explicit acknowledgement.",
         }),
       ],
     },
   });
   expect(await exists(name)).toBe(false);
   await save("codex-local");
-  expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+  expect(await read(name, "profile.yaml")).toMatch(/^runner: this-machine-host$/m);
 });
 
 test.each(kinds)("copy of a local profile: %s", async (_n, who, allowed) => {
   await source(`localsrc-${who.toLowerCase()}`, {
-    "profile.yaml": "description: L.\nharness: claude\nruntime: local\n",
+    "profile.yaml": "description: L.\nharness: claude\nrunner: this-machine-host\n",
   });
   await idx.scan();
   const name = `c-localsrc-${who.toLowerCase()}`;
   const copy = idx.copyFrom(b(`localsrc-${who.toLowerCase()}`, name), actors[who]);
   if (allowed) {
     await copy;
-    expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+    expect(await read(name, "profile.yaml")).toMatch(/^runner: this-machine-host$/m);
   } else {
     await expect(copy).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
     expect(await exists(name)).toBe(false);

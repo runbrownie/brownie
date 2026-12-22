@@ -10,6 +10,7 @@ import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.
 import { testHarnesses } from "../agents/testing/harnesses.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -102,7 +103,12 @@ class World {
         const credentialId = liveCredentialId(a);
         const [c] = await t.sql<{ generation: number }[]>`
           select generation from credentials where id = ${credentialId}`;
-        return { ...okSpec(a), credentialId, credentialGeneration: c?.generation ?? 0 };
+        return {
+          ...hostRun(a),
+          ...okSpec(a),
+          credentialId,
+          credentialGeneration: c?.generation ?? 0,
+        };
       },
       log: this.log,
       slots: this.sup,

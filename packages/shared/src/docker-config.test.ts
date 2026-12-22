@@ -3,7 +3,7 @@ import { agentYamlSchema } from "./agent-config.ts";
 import { dockerConfigSchema, dockerYamlSchema, toDockerConfig } from "./docker-config.ts";
 import { parseProfileYaml } from "./profiles.ts";
 
-const agentBase = { harness: "claude", runtime: "docker" };
+const agentBase = { harness: "claude", runner: "this-machine-docker" };
 
 describe("agent.yaml and profile.yaml parse docker.enabled, default off", () => {
   test("agent.yaml with docker.enabled true carries it on", () => {

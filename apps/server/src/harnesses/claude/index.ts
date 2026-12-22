@@ -75,7 +75,6 @@ export function createClaudeAdapter(o: {
       imageLabel: "io.brownie.claude.version",
     },
     harnessCapabilities: meta.capabilities,
-    runtimes: meta.runtimes,
     credentialKinds: meta.credentialKinds,
     configFiles: meta.configFiles,
     preStartCommands: CLAUDE_BUILTINS.map((b) => ({

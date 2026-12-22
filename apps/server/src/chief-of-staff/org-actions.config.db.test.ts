@@ -43,7 +43,7 @@ const added = async (fn: () => Promise<unknown>): Promise<ChatAction[]> => {
   return (await actionRows()).filter((r) => !before.has(r.id)).map((r) => r.action as ChatAction);
 };
 
-const BASE = { harness: "claude", runtime: "docker", credential: "work" };
+const BASE = { harness: "claude", runner: "this-machine-docker", credential: "work" };
 /** Writes one of the agent's files through the Chief of Staff's `write_agent_file`; the write must succeed. */
 const writeAgent = async (handle: string, file: string, content: string) => {
   const got = await call("get_agent", { target: handle });
@@ -130,11 +130,11 @@ test.each([
     change: "the runtime moved to local",
     handle: "unboxed",
     seed: {},
-    write: (h: string) => writeYaml(h, { runtime: "local" }),
+    write: (h: string) => writeYaml(h, { runner: "this-machine-host" }),
     verb: "unsandboxed",
     effect: "Unsandboxed @unboxed",
     object: null,
-    detail: "runtime",
+    detail: "runner",
   },
   {
     change: "a secret granted",
@@ -250,7 +250,7 @@ test.each([
     handle,
     harness: c.harness,
     reportsTo: ownerId,
-    yaml: { runtime: "docker" },
+    yaml: { runner: "this-machine-docker" },
   });
   const ref = await t.refOf(handle);
   await writeAgent(handle, c.file, c.was);
@@ -534,11 +534,11 @@ test.each([
     property: "the local runtime",
     handle: "made-local",
     setup: async () => {},
-    args: { runtime: "local" },
+    args: { runner: "this-machine-host" },
     verb: "unsandboxed",
     effect: "Unsandboxed @made-local",
     object: null,
-    detail: "runtime",
+    detail: "runner",
   },
   {
     property: "a kit that carries a secret",

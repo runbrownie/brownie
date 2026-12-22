@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeCodex } from "@brownie/harness/testing";
 import { expect, onTestFinished, test } from "vitest";
+import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { codexModelHooks } from "./adapter.ts";
 import { codexModels } from "./models.ts";
 
@@ -112,7 +113,7 @@ test("the validator's lookup loads the list first, so the check reaches Codex's 
   const doc = {
     yaml: {
       harness: "codex",
-      runtime: "docker",
+      runner: "this-machine-docker",
       credential: "openai-key",
       model: "gpt-6-luna",
       effort: "ultra",
@@ -136,9 +137,8 @@ test("the validator's lookup loads the list first, so the check reaches Codex's 
       secrets: new Set(),
       kits: new Set(),
     },
-    local: false,
     localKits: new Set(),
-    localRuntimeAllowed: true,
+    runners: thisMachineTestRunners(),
   });
   expect(issues.map((i) => i.message)).toEqual(["gpt-6-luna doesn't support effort ultra."]);
 });

@@ -28,6 +28,7 @@ import { DEFAULT_KIT, type KitIndex } from "../kits/kit-index.ts";
 import type { KitDoc } from "../kits/validate.ts";
 import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 import type { RuntimeLog } from "./agent-runtime.ts";
 import { type ConfigResolver, type Effective, effectiveProjects } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -58,9 +59,9 @@ function inheritedPart(s: Compared, withCredential = true): ConfigDoc {
 }
 
 /**
- * What a create is judged against (spec §6.2): no config at all, so the new agent's Browser, local runtime and granted
- * secrets are each a sensitive effect. "Loosened permissions" at create only means a bypass permission mode: the
- * policy's loosens check against an empty baseline cannot fire.
+ * What a create is judged against (spec §6.2): no config at all, so the new agent's Browser, a runner outside a sandbox
+ * and granted secrets are each a sensitive effect. "Loosened permissions" at create only means a bypass permission
+ * mode: the policy's loosens check against an empty baseline cannot fire.
  */
 const CREATED_FROM: ConfigSide = { doc: { yaml: {}, settings: {}, mcp: { mcpServers: {} } } };
 
@@ -216,12 +217,27 @@ export class ConfigChanges {
       profiles: { scan(): Promise<unknown> };
       /** Records each config and kit write (spec §6.2): the one owner of agent_updated and kit_updated for them. */
       actions?: OrgActionsPort;
+      /**
+       * The live runners: a side's runner's `sandboxed` capability (the "unsandboxed" row). Absent (a test): unknown, so
+       * no such row.
+       */
+      runners?: Pick<RunnerRegistry, "get">;
       /** Secrets' display names by key, for a grant's or a revoke's sentence (`dbSecretNames`). */
       secretNames?: (keys: string[]) => Promise<ReadonlyMap<string, string>>;
       /** Of these agents, the ones the actor's owner can't see (`dbHiddenCarriers`): a kit row neither counts nor names them. */
       hiddenCarriers?: (actor: Actor, ids: string[]) => Promise<ReadonlySet<string>>;
     },
   ) {}
+
+  /** A side with the `sandboxed` capability of the runner its doc names (runners spec §5.3). */
+  private withRunner(side: ConfigSide): ConfigSide {
+    const name = side.doc.yaml.runner;
+    const sandboxed =
+      typeof name === "string"
+        ? this.d.runners?.get(name)?.isolation.capabilities.sandboxed
+        : undefined;
+    return sandboxed === undefined ? side : { ...side, sandboxed };
+  }
 
   /**
    * An agent's config was saved through Brownie (the caller wrote the files): `before` and `after` are its effective
@@ -265,7 +281,9 @@ export class ConfigChanges {
         : opts.docs?.before && opts.docs.after
           ? [{ doc: opts.docs.before }, { doc: opts.docs.after }]
           : null;
-    const sensitive = sides ? sensitiveChanges(...sides) : [];
+    const sensitive = sides
+      ? sensitiveChanges(this.withRunner(sides[0]), this.withRunner(sides[1]))
+      : [];
     await this.record(actor, { verb: "agent_updated", subjectKind: "agent", subject: agent.ref }, [
       { agent, changes: sensitive },
     ]);
@@ -290,7 +308,9 @@ export class ConfigChanges {
       try {
         const now = await this.d.agents.currentEffective(agent.id);
         const changes = now
-          ? sensitiveChanges(CREATED_FROM, now).filter((c) => c.verb !== "credential_assigned")
+          ? sensitiveChanges(CREATED_FROM, this.withRunner(now)).filter(
+              (c) => c.verb !== "credential_assigned",
+            )
           : [];
         rows = this.agentRows(plain, agent, changes, await this.namesOf(changes));
       } catch (err) {
@@ -674,8 +694,8 @@ export class ConfigChanges {
       work.push(
         runtimes.recordReportNotice(agent.reportsTo, agent.id, actorMention(actor), changes),
       );
-    if (after.config.runtime === "docker")
-      runtimes.setNextImage(agent.id, runtimes.imageRef(after.config));
+    // An image only where the runner takes one (`imageRef` is undefined elsewhere).
+    runtimes.setNextImage(agent.id, runtimes.imageRef(after.config));
     // Decided inside the runtime's job, against a fresh `started` and the config re-read there: `after` was computed
     // from rows read earlier, so a request built on it could cancel a restart a newer change needs (I2 §7.2).
     const restartChecked = Boolean(rt?.hasProcess());

@@ -37,7 +37,6 @@ async function runWith(scenario: string | FakeCodexScenario) {
   const real = createCodexAdapter({
     bins: { host: fake.bin, docker: fake.bin },
     stateDir,
-    dockerTransport: localTransport,
   });
   const codex: HarnessAdapter = {
     ...real,
@@ -54,6 +53,7 @@ async function runWith(scenario: string | FakeCodexScenario) {
   };
   await h.makeRuntime({
     harnesses: createHarnessRegistry([codex]),
+    transport: localTransport,
     spec: (a) => ({
       ...okSpec(a),
       cwd,
@@ -151,7 +151,6 @@ test("the container's mounts don't change when a second Codex process starts", a
   const adapter = createCodexAdapter({
     bins: { host: "x", docker: "x" },
     stateDir,
-    dockerTransport: localTransport,
   });
   const workdir = "/fh/agents/own/workspace";
   const deliver = (ref: string, key: string) =>

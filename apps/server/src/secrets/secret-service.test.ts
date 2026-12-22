@@ -55,7 +55,7 @@ const agent = (
 ) =>
   seedConfigAgent(t.db, home, {
     handle,
-    yaml: `harness: claude\nruntime: local\nsecrets: {${Object.entries(o.secrets ?? {})
+    yaml: `harness: claude\nrunner: this-machine-host\nsecrets: {${Object.entries(o.secrets ?? {})
       .map(([e, k]) => `${e}: ${k}`)
       .join(", ")}}\nkits: [${(o.kits ?? []).join(", ")}]\n`,
     ...(o.archived ? { archived: true } : {}),
@@ -233,7 +233,7 @@ test("a spawned agent is a user by its own agent.yaml; a terminated one never is
     handle: "sp-dead",
     reportsTo: lead.id,
     terminated: true,
-    yaml: "harness: claude\nruntime: local\nsecrets: {T: kid}\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nsecrets: {T: kid}\n",
   });
   restarts.length = 0;
   const out = await svc.replaceValue("kid", VALUE, SYSTEM);
@@ -326,11 +326,11 @@ test("usedBy and profiles.usingSecret list an agent and a profile whose browser.
   await svc.create({ key: "proxy-pw", displayName: "Proxy", value: "pw" }, SYSTEM);
   const a = await seedConfigAgent(t.db, home, {
     handle: "surfer",
-    yaml: "harness: claude\nruntime: local\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    username: u\n    password: proxy-pw\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    username: u\n    password: proxy-pw\n",
   });
   await seedConfigAgent(t.db, home, {
     handle: "other-proxy",
-    yaml: "harness: claude\nruntime: local\nbrowser:\n  proxy:\n    server: socks5://p.example.com:1080\n    password: elsewhere\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nbrowser:\n  proxy:\n    server: socks5://p.example.com:1080\n    password: elsewhere\n",
   });
   await t.db.insert(schema.profiles).values({
     name: "browsing",

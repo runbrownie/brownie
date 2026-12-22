@@ -13,6 +13,7 @@ import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { Vault } from "../crypto/vault.ts";
 import { KitIndex } from "../kits/kit-index.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary } from "../test/library.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
@@ -72,7 +73,7 @@ beforeEach(async () => {
     brownieHome: home,
     library,
     readModel: new ConfigReadModel({ db: t.db, configs }),
-    policy: new PolicyInputs({ db: t.db }),
+    policy: new PolicyInputs({ runners: thisMachineTestRunners() }),
   });
   await kits.ensureDefault();
   const resolver = new ConfigResolver({
@@ -114,7 +115,7 @@ describe("createSecretsFetch", () => {
   test("returns the agent's own and its kits' granted secrets", async () => {
     await writeKit("one", "secrets:\n  NPM_TOKEN: npm\n");
     const a = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nkits: [one]\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nkits: [one]\nsecrets:\n  GH_TOKEN: gh\n",
     });
     const got = await fetchSecrets(a.id);
     expect(got.ok).toBe(true);
@@ -127,10 +128,10 @@ describe("createSecretsFetch", () => {
   test("a spawned agent gets its own kits' and copied profile's secrets, never its spawner's", async () => {
     await writeKit("design", "secrets:\n  FIGMA_TOKEN: figma\n");
     const lead = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n",
     });
     const child = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nkits: [design]\nsecrets:\n  NPM_TOKEN: npm\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nkits: [design]\nsecrets:\n  NPM_TOKEN: npm\n",
       kind: "ephemeral",
       reportsTo: lead.id,
     });
@@ -143,7 +144,7 @@ describe("createSecretsFetch", () => {
 
   test("a grant removed from agent.yaml after start is not returned", async () => {
     const a = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n  NPM_TOKEN: npm\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n  NPM_TOKEN: npm\n",
     });
     const before = await fetchSecrets(a.id);
     expect(before.ok && before.secrets.map((s) => s.env)).toEqual(["GH_TOKEN", "NPM_TOKEN"]);
@@ -152,7 +153,7 @@ describe("createSecretsFetch", () => {
       await configs.write(a.ref, {
         "agent.yaml": {
           content:
-            "credential: work\nharness: claude\nruntime: local\nsecrets:\n  NPM_TOKEN: npm\n",
+            "credential: work\nharness: claude\nrunner: this-machine-host\nsecrets:\n  NPM_TOKEN: npm\n",
           baseHash: current["agent.yaml"].hash,
         },
       });
@@ -163,16 +164,16 @@ describe("createSecretsFetch", () => {
 
   test("an archived, terminated or missing agent is refused", async () => {
     const a = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n",
     });
     await t.db
       .update(schema.agents)
       .set({ archivedAt: new Date() })
       .where(eq(schema.agents.id, a.id));
     expect(await fetchSecrets(a.id)).toEqual({ ok: false, message: SECRETS_UNAUTHORIZED });
-    const lead = await seedAgent({ yaml: "harness: claude\nruntime: local\n" });
+    const lead = await seedAgent({ yaml: "harness: claude\nrunner: this-machine-host\n" });
     const child = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n",
       kind: "ephemeral",
       reportsTo: lead.id,
     });
@@ -189,9 +190,9 @@ describe("createSecretsFetch", () => {
   });
 
   test("a spawned agent whose spawner is no longer active is refused, with no value", async () => {
-    const lead = await seedAgent({ yaml: "harness: claude\nruntime: local\n" });
+    const lead = await seedAgent({ yaml: "harness: claude\nrunner: this-machine-host\n" });
     const child = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n",
       kind: "ephemeral",
       reportsTo: lead.id,
     });
@@ -206,7 +207,7 @@ describe("createSecretsFetch", () => {
 
   test("a missing secret is refused with the start sentence, and nothing is returned partially", async () => {
     const a = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  NPM_TOKEN: npm\n  GH_TOKEN: nope\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  NPM_TOKEN: npm\n  GH_TOKEN: nope\n",
     });
     const got = await fetchSecrets(a.id);
     expect(got).toEqual({ ok: false, message: secretStartError("missing", "GH_TOKEN").message });
@@ -220,7 +221,7 @@ describe("createSecretsFetch", () => {
 
   test('logs one "secrets fetched" line with agent ref and env names, never a value', async () => {
     const a = await seedAgent({
-      yaml: "harness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh\n",
+      yaml: "harness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh\n",
     });
     const got = await fetchSecrets(a.id);
     expect(got).toEqual({ ok: true, secrets: [{ env: "GH_TOKEN", value: GH }] });

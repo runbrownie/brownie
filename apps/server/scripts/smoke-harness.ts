@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { createTestDatabase } from "@brownie/db/testing";
-import { createClaudeDriver, localTransport } from "@brownie/harness";
+import { createClaudeDriver } from "@brownie/harness";
 import type { AnyEvent } from "@brownie/shared";
 import { AgentRuntime } from "../src/agents/agent-runtime.ts";
 import { ConfigReadModel } from "../src/agents/config-read-model.ts";
@@ -28,6 +28,7 @@ import { LibraryIndex } from "../src/library/library-index.ts";
 import { AgentTokens } from "../src/mcp/tokens.ts";
 import { Neighborhood } from "../src/messaging/neighborhood.ts";
 import { ProfileIndex } from "../src/profiles/profile-index.ts";
+import { thisMachineTestRunners } from "../src/runners/testing/this-machine.ts";
 import { seedTestAgent } from "../src/test/helpers.ts";
 import { principalSql } from "../src/test/principals.ts";
 import { KeyedMutex } from "../src/workspace/lock.ts";
@@ -71,7 +72,9 @@ const library = new LibraryIndex({
   brownieHome: config.brownieHome,
   profiles: () => profiles,
 });
-const policy = new PolicyInputs({ db });
+// This machine's two runners, ready (the start reads the agent's runner and its status).
+const runners = thisMachineTestRunners();
+const policy = new PolicyInputs({ runners });
 const kits = new KitIndex({
   db,
   brownieHome: config.brownieHome,
@@ -85,6 +88,7 @@ const profiles: ProfileIndex = new ProfileIndex({
   config,
   library,
   policy,
+  runners,
   configs,
   kits,
 });
@@ -104,7 +108,7 @@ const log = {
   warn: (o: unknown) => console.warn(logLine(o)),
   error: (o: unknown) => console.error(logLine(o)),
 };
-const claudeDriver = createClaudeDriver({ log, transports: { local: localTransport } });
+const claudeDriver = createClaudeDriver({ log });
 const harnesses = createHarnessRegistry([
   createClaudeAdapter({
     bins: config.harnessBins.claude,
@@ -125,6 +129,7 @@ const prepareStart = createPrepareStart({
   harnesses,
   vault,
   workspace,
+  runners,
   resolver: new ConfigResolver({
     configs,
     library,
@@ -160,7 +165,7 @@ const make = () =>
     bus,
     harnesses,
     // A lone agent: no spawner, so no running config to read (I2 §6.2).
-    prepareStart: (a, extra) => prepareStart(a, { ...extra, loaded: () => undefined }),
+    prepareStart,
     tokens: new AgentTokens(),
     log,
     slots: new RecordingSlots(),

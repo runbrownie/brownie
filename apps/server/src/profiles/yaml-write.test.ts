@@ -8,7 +8,7 @@ const id = { display_name: "Dev", description: "Builds things." };
 const SRC = `# The dev profile.
 display_name: Dev   # shown in the UI
 description: Builds things.
-runtime: docker
+runner: this-machine-docker
 model: opus # pinned
 skills:
   - tdd
@@ -22,33 +22,33 @@ test("comments, key order and the file's own keys survive a set of the owned key
     model: "sonnet",
     skills: ["tdd", "release"],
     secrets: ["GH_TOKEN"],
-    runtime: "docker",
+    runner: "this-machine-docker",
   });
   expect(out).toContain("# The dev profile.");
   expect(out).toMatch(/display_name: Dev +# shown in the UI/);
   expect(out).toContain("model: sonnet # pinned");
   expect(out).toContain("custom_key: keep me");
-  expect(out.indexOf("description")).toBeLessThan(out.indexOf("runtime"));
-  expect(out.indexOf("runtime")).toBeLessThan(out.indexOf("model"));
+  expect(out.indexOf("description")).toBeLessThan(out.indexOf("runner"));
+  expect(out.indexOf("runner")).toBeLessThan(out.indexOf("model"));
   expect(out).toMatch(/skills:\n {2}- tdd\n {2}- release\n/);
   expect(out).toMatch(/secrets: \[ ?GH_TOKEN ?\]/);
 });
 
-test("runtime, image and permission mode are written in place and appended, with comments kept", () => {
+test("runner, image and permission mode are written in place and appended, with comments kept", () => {
   const out = applyConfigToYaml(SRC, {
     ...id,
     model: "opus",
     skills: ["tdd"],
     secrets: ["GH_TOKEN"],
-    runtime: "local",
+    runner: "this-machine-host",
     image: "my/img:1",
     permission_mode: "bypass",
   });
   expect(out).toContain("# The dev profile.");
   expect(out).toContain("model: opus # pinned");
-  expect(out).toMatch(/runtime: local\n/);
+  expect(out).toMatch(/runner: this-machine-host\n/);
   expect(parse(out)).toMatchObject({
-    runtime: "local",
+    runner: "this-machine-host",
     image: "my/img:1",
     permission_mode: "bypass",
     custom_key: "keep me",
@@ -62,7 +62,7 @@ test("clearing the image removes the key", () => {
     model: "opus",
     skills: ["tdd"],
     secrets: ["GH_TOKEN"],
-    runtime: "docker",
+    runner: "this-machine-docker",
   });
   expect(parse(out)).not.toHaveProperty("image");
   expect(out).toContain("# The dev profile.");
@@ -75,7 +75,7 @@ test("an unchanged doc returns the text byte for byte", () => {
       model: "opus",
       skills: ["tdd"],
       secrets: ["GH_TOKEN"],
-      runtime: "docker",
+      runner: "this-machine-docker",
     }),
   ).toBe(SRC);
 });
@@ -85,7 +85,7 @@ test("an owned key absent from the doc is removed, and only that key", () => {
     ...id,
     skills: ["tdd"],
     secrets: ["GH_TOKEN"],
-    runtime: "docker",
+    runner: "this-machine-docker",
   });
   expect(out).not.toContain("model");
   expect(out.replace(/ +# shown/, "   # shown").replace("[ GH_TOKEN ]", "[GH_TOKEN]")).toBe(
@@ -99,7 +99,7 @@ test("keys the form doesn't own are neither written nor removed, whatever the do
     model: "opus",
     skills: ["tdd"],
     secrets: ["GH_TOKEN"],
-    runtime: "docker",
+    runner: "this-machine-docker",
     name: "other",
     can_spawn: ["dev"],
     custom_key: "changed",
@@ -142,7 +142,7 @@ test("display_name and description are form-owned: set in place, with comments k
     model: "opus",
     skills: ["tdd"],
     secrets: ["GH_TOKEN"],
-    runtime: "docker",
+    runner: "this-machine-docker",
   });
   expect(out).toMatch(/display_name: Developer +# shown in the UI/);
   expect(parse(out)).toMatchObject({ description: "Builds and ships." });
@@ -160,7 +160,13 @@ test("copyIdentityToYaml sets description, sets display_name when given and drop
   });
 });
 
-const FORM = { ...id, model: "opus", skills: ["tdd"], secrets: ["GH_TOKEN"], runtime: "docker" };
+const FORM = {
+  ...id,
+  model: "opus",
+  skills: ["tdd"],
+  secrets: ["GH_TOKEN"],
+  runner: "this-machine-docker",
+};
 
 test("a profile Configuration save writes docker.enabled: true", () => {
   const out = applyConfigToYaml(SRC, { ...FORM, docker: { enabled: true } });

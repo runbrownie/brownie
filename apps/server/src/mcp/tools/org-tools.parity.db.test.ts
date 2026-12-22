@@ -688,7 +688,7 @@ describe("no tool can set a secret value", () => {
       ).toBe(201);
     await writeProfileFiles(t.db, t.brownieHome, "real-prof", {
       "profile.yaml":
-        "description: Real\nharness: claude\nruntime: docker\nsecrets: { TOK: s-one }\n",
+        "description: Real\nharness: claude\nrunner: this-machine-docker\nsecrets: { TOK: s-one }\n",
       "AGENTS.md": "# real\n",
     });
     await t.app.profiles.scan();

@@ -143,6 +143,8 @@ export const teamSettingsValuesSchema = z.object({
   warmWindowMinutes: bounded(TEAM_BOUNDS.warmWindowMinutes).default(70),
   loopGuardMessages: bounded(TEAM_BOUNDS.loopGuardMessages).default(10),
   loopGuardWindowMinutes: bounded(TEAM_BOUNDS.loopGuardWindowMinutes).default(10),
+  /** The runner new agents start on (a runner's name); unset until the team picks one. */
+  defaultRunner: nameSchema.optional(),
 });
 export type TeamSettingsValues = z.infer<typeof teamSettingsValuesSchema>;
 
@@ -165,11 +167,11 @@ export function readTeamSettingsValues(raw: unknown): TeamSettingsValues {
     warmWindowMinutes: read("warmWindowMinutes"),
     loopGuardMessages: read("loopGuardMessages"),
     loopGuardWindowMinutes: read("loopGuardWindowMinutes"),
+    defaultRunner: read("defaultRunner"),
   };
 }
 
 export const teamSettingsSchema = teamSettingsValuesSchema.extend({
-  allowLocalRuntime: z.boolean(),
   updatedAt: z.string().nullable(),
   /** The @handle of the last editor. */
   updatedBy: z.string().nullable(),

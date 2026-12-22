@@ -328,7 +328,7 @@ test("the profile detail carries the same view, with the default kit as its firs
   });
   await writeProfileFiles(t.app.db, t.brownieHome, "reviewer", {
     "profile.yaml":
-      "description: Reviews.\nharness: claude\nruntime: docker\nkits: [prof-kit]\nsecrets:\n  GH_TOKEN: acme-bot-token\n",
+      "description: Reviews.\nharness: claude\nrunner: this-machine-docker\nkits: [prof-kit]\nsecrets:\n  GH_TOKEN: acme-bot-token\n",
     "AGENTS.md": "# reviewer\n",
   });
   const r = await call("GET", "/api/profiles/reviewer");

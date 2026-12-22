@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 import {
   blankDraft,
   type CreateDraft,
   choicesOf,
+  dropUnusableRunner,
   edit,
   effectiveHandle,
   moreSummary,
@@ -17,7 +19,11 @@ import {
 
 const base: CreateDraft = { ...blankDraft(), managerRef: "u_alice" };
 const ctx = { harness: "claude" as const, handle: "dev" };
-const ALLOW = { allowLocal: true };
+const ALLOW = {};
+const HOST = "this-machine-host";
+const DOCKER = "this-machine-docker";
+/** Only This machine (Docker) can be used: This machine (Host) is turned off. */
+const DOCKER_ONLY = { usable: (r: string) => r === DOCKER };
 
 const designer: PickableProfile = {
   name: "designer",
@@ -25,7 +31,7 @@ const designer: PickableProfile = {
   displayName: "Designer",
   description: "Designs things",
   kits: ["figma"],
-  runtime: "docker",
+  runner: DOCKER,
   image: "img:design",
   model: "opus",
   effort: "high",
@@ -43,25 +49,25 @@ test("switching harness keeps typed fields and restores the other harness's choi
   d = { ...d, harness: "claude" };
   d = setChoice(d, "claude", { model: "opus", effort: "high", credential: "c1" });
   const original = choicesOf(d, "claude");
-  d = setHarness(d, "codex", { localAllowed: true, localOn: true });
+  d = setHarness(d, "codex");
   expect(d.displayName).toBe("Dev");
   expect(d.image).toBe("img:x");
   expect(d.managerRef).toBe("u_alice");
   expect(d.switchedTo).toBe("codex");
-  d = setHarness(d, "claude", { localAllowed: true, localOn: true });
+  d = setHarness(d, "claude");
   expect(choicesOf(d, "claude")).toEqual(original);
   expect(d.switchedTo).toBe("claude");
 });
 
-test("switching to a harness without local falls back to Docker and resets the box", () => {
-  const d: CreateDraft = { ...base, runtime: "local", acknowledged: true };
-  const next = setHarness(d, "codex", { localAllowed: true, localOn: false });
-  expect(next.runtime).toBe("docker");
+test("switching harness keeps the runner and resets the risk box", () => {
+  const d: CreateDraft = { ...base, runner: HOST, acknowledged: true };
+  const next = setHarness(d, "codex");
+  expect(next.runner).toBe(HOST);
   expect(next.acknowledged).toBe(false);
 });
 
 test("any edit clears the switch note", () => {
-  const d = setHarness(base, "codex", { localAllowed: true, localOn: true });
+  const d = setHarness(base, "codex");
   expect(edit(d, "displayName", "Ada").switchedTo).toBeUndefined();
   expect(setChoice(d, "codex", { model: "gpt" }).switchedTo).toBeUndefined();
 });
@@ -78,7 +84,7 @@ test("a model without the chosen effort resets effort and reports it", () => {
   expect(choicesOf(kept.draft, "claude").effort).toBe("high");
 });
 
-test("picking a profile fills display name, model, effort, runtime, image, credential, kits and description, each marked from it", () => {
+test("picking a profile fills display name, model, effort, runner, image, credential, kits and description, each marked from it", () => {
   const p = { ...designer, credential: "team" };
   const d = pickProfile(base, p, {
     ...ALLOW,
@@ -86,14 +92,14 @@ test("picking a profile fills display name, model, effort, runtime, image, crede
   });
   expect(d.displayName).toBe("Designer");
   expect(d.description).toBe("Designs things");
-  expect(d.runtime).toBe("docker");
+  expect(d.runner).toBe(DOCKER);
   expect(d.image).toBe("img:design");
   expect(d.kits).toEqual(["figma"]);
   expect(choicesOf(d, "claude")).toEqual({ model: "opus", effort: "high", credential: "team" });
   expect(d.filledBy).toMatchObject({
     displayName: "designer",
     description: "designer",
-    runtime: "designer",
+    runner: "designer",
     image: "designer",
     model: "designer",
     effort: "designer",
@@ -113,7 +119,7 @@ test("switching profiles replaces only what the first filled; a field edited in 
   // The first profile's model and effort were taken back from claude; the second's went to codex.
   expect(choicesOf(d, "claude")).toEqual({});
   expect(d.image).toBe("");
-  expect(d.runtime).toBeUndefined();
+  expect(d.runner).toBeUndefined();
   expect(d.profile).toBe("dev");
 });
 
@@ -134,19 +140,19 @@ test("a kit the user had before the pick is theirs and survives the clear", () =
   expect(pickProfile(d, undefined, ALLOW).kits).toEqual(["github"]);
 });
 
-test("the profile's runtime fills an unset runtime; a chosen one stays; local is ignored when disallowed", () => {
-  const local: PickableProfile = { ...dev, runtime: "local" };
-  expect(pickProfile(base, local, { allowLocal: false }).runtime).toBeUndefined();
-  expect(pickProfile(base, local, ALLOW).runtime).toBe("local");
-  const chosen = edit(base, "runtime", "docker");
-  expect(pickProfile(chosen, local, ALLOW).runtime).toBe("docker");
-  const filled = pickProfile(base, local, ALLOW);
-  expect(pickProfile(filled, undefined, ALLOW).runtime).toBeUndefined();
+test("the profile's runner fills an unset runner; a chosen one stays; one that can't be used is ignored", () => {
+  const onHost: PickableProfile = { ...dev, runner: HOST };
+  expect(pickProfile(base, onHost, DOCKER_ONLY).runner).toBeUndefined();
+  expect(pickProfile(base, onHost, ALLOW).runner).toBe(HOST);
+  const chosen = edit(base, "runner", DOCKER);
+  expect(pickProfile(chosen, onHost, ALLOW).runner).toBe(DOCKER);
+  const filled = pickProfile(base, onHost, ALLOW);
+  expect(pickProfile(filled, undefined, ALLOW).runner).toBeUndefined();
 });
 
 test("a profile credential that doesn't exist is not filled", () => {
   const p: PickableProfile = { ...dev, credential: "team-key" };
-  const d = pickProfile(base, p, { allowLocal: true, credentials: [] });
+  const d = pickProfile(base, p, { credentials: [] });
   expect(choicesOf(d, "codex").credential).toBeUndefined();
   expect(d.filledBy.credential).toBeUndefined();
 });
@@ -221,17 +227,58 @@ describe("toCreateBody", () => {
     expect(cleared.description).toBe("");
   });
 
-  test("image is not sent for a local runtime", () => {
-    const d = { ...base, displayName: "Dev", runtime: "local" as const, image: "img:x" };
-    expect(toCreateBody(d, ctx)).not.toHaveProperty("image");
-    expect(toCreateBody({ ...d, runtime: undefined }, ctx).image).toBe("img:x");
+  test("image is not sent for a runner that takes none", () => {
+    const d = { ...base, displayName: "Dev", runner: HOST, image: "img:x" };
+    expect(toCreateBody(d, { ...ctx, runner: hostRunner })).not.toHaveProperty("image");
+    expect(toCreateBody({ ...d, runner: DOCKER }, { ...ctx, runner: dockerRunner }).image).toBe(
+      "img:x",
+    );
   });
 
-  test("a profile's image is cleared with null when the runtime is local", () => {
+  test("a profile's image is cleared with null on a runner that takes none", () => {
     const d = pickProfile({ ...base, displayName: "Dev" }, designer, ALLOW);
     expect(
-      toCreateBody({ ...d, runtime: "local" }, { harness: "claude", handle: "dev" }).image,
+      toCreateBody(edit(d, "runner", HOST), {
+        harness: "claude",
+        handle: "dev",
+        runner: hostRunner,
+      }).image,
     ).toBeNull();
+  });
+
+  test("the runner is sent when chosen, never when it is the profile's or the untouched default", () => {
+    const c = { harness: "claude" as const, handle: "dev", defaultRunner: DOCKER };
+    const blank = { ...base, displayName: "Dev" };
+    expect(toCreateBody(blank, { ...c, runner: dockerRunner })).not.toHaveProperty("runner");
+    expect(toCreateBody(edit(blank, "runner", HOST), { ...c, runner: hostRunner }).runner).toBe(
+      HOST,
+    );
+    // The default can't be used, so the form shows another: that one is sent.
+    expect(toCreateBody(blank, { ...c, runner: hostRunner }).runner).toBe(HOST);
+    const fromProfile = pickProfile(blank, { ...designer, runner: HOST }, ALLOW);
+    expect(toCreateBody(fromProfile, { ...c, runner: hostRunner })).not.toHaveProperty("runner");
+  });
+
+  test("a profile's runner filled before the runner list loaded, found unusable once it is in, sends the form's own runner", () => {
+    const c = { harness: "claude" as const, handle: "dev", defaultRunner: DOCKER };
+    const filled = pickProfile(
+      { ...base, displayName: "Dev" },
+      { ...designer, runner: HOST },
+      ALLOW,
+    );
+    expect(filled.runner).toBe(HOST);
+    const loaded = dropUnusableRunner(filled, DOCKER_ONLY.usable);
+    expect(loaded.runner).toBeUndefined();
+    expect(toCreateBody(loaded, { ...c, runner: dockerRunner }).runner).toBe(DOCKER);
+    // A runner that is usable is left alone.
+    expect(dropUnusableRunner(filled, () => true)).toBe(filled);
+  });
+
+  test("the risk acknowledgement is sent only for a runner that isn't sandboxed", () => {
+    const d = { ...base, displayName: "Dev", acknowledged: true };
+    const c = { harness: "codex" as const, handle: "dev", localRisk: "codex-local" };
+    expect(toCreateBody(d, { ...c, runner: hostRunner }).acknowledgedRisk).toBe("codex-local");
+    expect(toCreateBody(d, { ...c, runner: dockerRunner })).not.toHaveProperty("acknowledgedRisk");
   });
 
   test("a credential a profile filled is still sent, the server never reads the profile's", () => {
@@ -264,13 +311,17 @@ describe("toCreateBody", () => {
     expect(toCreateBody(d, ctx)).not.toHaveProperty("model");
   });
 
-  test("a profile's local the team disallows is sent as docker, so the server can't make it local", () => {
-    const local: PickableProfile = { ...dev, runtime: "local" };
-    const d = pickProfile({ ...base, displayName: "Dev" }, local, { allowLocal: false });
-    expect(toCreateBody(d, { harness: "codex", handle: "dev" }).runtime).toBe("docker");
-    expect(
-      toCreateBody(pickProfile(base, local, ALLOW), { harness: "codex", handle: "dev" }).runtime,
-    ).toBeUndefined();
+  test("a profile's runner that can't be used is replaced by the form's, so the server can't use it", () => {
+    const onHost: PickableProfile = { ...dev, runner: HOST };
+    const c = {
+      harness: "codex" as const,
+      handle: "dev",
+      defaultRunner: DOCKER,
+      runner: dockerRunner,
+    };
+    const d = pickProfile({ ...base, displayName: "Dev" }, onHost, DOCKER_ONLY);
+    expect(toCreateBody(d, c).runner).toBe(DOCKER);
+    expect(toCreateBody(pickProfile(base, onHost, ALLOW), c).runner).toBeUndefined();
   });
 
   test("kits are sent exactly when they differ from the profile's, including none", () => {

@@ -9,6 +9,7 @@ import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-ag
 import { loadConfig } from "../../config.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import { agentActor } from "../../principals/agent-actor.ts";
+import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
@@ -55,7 +56,8 @@ export async function makeProfileHarness() {
     BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
-  const policy = new PolicyInputs({ db: t.db });
+  const runners = thisMachineTestRunners();
+  const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(t.db, home, new KeyedMutex());
   const library = hostOnlyLibrary(hostClaude, home);
   const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
@@ -66,6 +68,7 @@ export async function makeProfileHarness() {
     config,
     library,
     policy,
+    runners,
     configs,
     kits,
     secretValue: async (key) => secretValues.get(key),

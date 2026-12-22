@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentChip } from "@/components/agent-chip";
 import { Button } from "@/components/ui/button";
 import { AgentMenu } from "@/features/agents/agent-menu";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { ChiefStar } from "@/features/chief-of-staff/chief-star";
 import { whoText } from "@/features/principals/who-text";
 import { formatDay } from "@/features/session/format";
@@ -52,7 +53,7 @@ function continuations(levels: number[]): boolean[][] {
 /** At most one muted note after the name (S5 UI design §4), by priority. Plain text: no interactive
  *  elements inside the row link. */
 function agentNote(a: AgentSummary): string | null {
-  if (a.runtimeDisabled) return "Local runtime disabled";
+  if (a.runnerOff) return "Host runners turned off";
   if (a.status === "rate_limited") {
     const reset = resetPhrase(a);
     if (reset) return reset.bare;
@@ -212,7 +213,7 @@ const AgentTreeRow = memo(function AgentTreeRow({
         data-menu-open={menuOpen || undefined}
         className={cn(
           "bwn-row flex min-w-0 flex-1 data-focused:bg-accent data-menu-open:bg-accent min-h-11 flex-wrap items-center gap-x-4 gap-y-0.5 px-2 py-2 text-sm",
-          // md: two lines (status, name, cost; then the runtime under the name), so the
+          // md: two lines (status, name, cost; then the sandbox badge under the name), so the
           // name keeps 8rem. The full columns need about 54rem of the tree itself, which a 1024px
           // window with the sidebar open doesn't give, so they key on the tree's width, not the window.
           "md:grid md:grid-cols-[7rem_minmax(8rem,1fr)_4rem]",
@@ -324,7 +325,7 @@ const AgentTreeRow = memo(function AgentTreeRow({
         {/* A second line below md and in the two-line grid; grid cells in the full one. */}
         <span className="flex min-w-0 max-w-full basis-full flex-wrap items-center gap-x-4 gap-y-0.5 md:col-start-2 @min-[54rem]:contents">
           <span className="md:justify-self-end">
-            {a.runtime === "local" ? <UnsandboxedBadge /> : null}
+            {unsandboxed(a.runner) ? <UnsandboxedBadge /> : null}
           </span>
         </span>
         {cost && (

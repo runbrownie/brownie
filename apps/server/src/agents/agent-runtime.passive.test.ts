@@ -11,6 +11,7 @@ import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   replyAsAgent,
@@ -78,7 +79,7 @@ async function make(
       cwd: "/w",
       env: {},
       bin: "claude",
-      runtime: "local",
+      ...hostRun(a),
       harness: { id: "claude", permissionMode: "auto" },
       mounts: [],
       effective: testEffective(),
@@ -422,7 +423,7 @@ test("loading an errored manager with a pending fact starts nothing; the fact ri
   });
   await rt.settled();
   expect(driver.starts).toHaveLength(0);
-  await rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await rt.restartNow({ by: "@or", force: false, changes: [] });
   await rt.settled();
   expect(driver.starts).toHaveLength(1);
   expect((driver.last.sent[0] ?? []).map((m) => m.body)).toContain("crashed body");

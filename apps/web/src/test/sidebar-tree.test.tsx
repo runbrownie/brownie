@@ -23,7 +23,7 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { longPress } from "@/test/long-press";
 import { mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary } from "@/test/session-fixtures";
+import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 // Render probes: the tree reads `bwn-tree-expanded` once per render, a row reads its unread count
 // once per render. Both wrap the real hooks.
@@ -385,42 +385,42 @@ test("collapsed rail: the whole link is the tooltip's trigger, mounted only on h
   expect(await screen.findByRole("tooltip")).toHaveTextContent(/Alpha · @a · /);
 });
 
-test("collapsed rail: the tooltip and the accessible name read @handle · Codex · local", async () => {
+test("collapsed rail: the tooltip and the accessible name read @handle · Codex · host", async () => {
   setup({
-    list: agents({ a: { harness: "codex", runtime: "local", status: "working" } }),
+    list: agents({ a: { harness: "codex", runner: hostRunner, status: "working" } }),
     collapsedRail: true,
   });
   const rail = await screen.findByRole("navigation", { name: "Agents" });
   const link = within(rail).getByRole("link", { name: /Alpha/ });
-  expect(link).toHaveAccessibleName(/@a · Codex · local/);
+  expect(link).toHaveAccessibleName(/@a · Codex · host/);
   fireEvent.pointerEnter(link);
-  expect(await screen.findByRole("tooltip")).toHaveTextContent("@a · Codex · local");
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("@a · Codex · host");
   // No mark: nothing visible beyond the avatar.
   expect(link.querySelector("svg[aria-label=Warning]")).toBeNull();
 });
 
-test("a row's accessible name carries its harness, and local only when it is", async () => {
+test("a row's accessible name carries its harness, and host only when it runs on a Host runner", async () => {
   setup({
     list: agents({
-      a: { harness: "codex", runtime: "local" },
-      b: { harness: "claude", runtime: "docker" },
+      a: { harness: "codex", runner: hostRunner },
+      b: { harness: "claude", runner: dockerRunner },
       c: {
         harness: "claude",
-        runtime: "local",
+        runner: hostRunner,
         reportsTo: { kind: "agent", ref: refFor("a"), handle: "a" },
       },
     }),
   });
   const tree = await screen.findByRole("tree");
   expect(within(tree).getByRole("treeitem", { name: /Alpha/ })).toHaveAccessibleName(
-    /@a · Codex · local/,
+    /@a · Codex · host/,
   );
   const bravo = within(tree).getByRole("treeitem", { name: /Bravo/ });
   expect(bravo).toHaveAccessibleName(/@b · Claude Code/);
-  expect(bravo).not.toHaveAccessibleName(/local/);
+  expect(bravo).not.toHaveAccessibleName(/host/);
   const charlie = within(tree).getByRole("treeitem", { name: /Charlie/ });
   expect(charlie).toHaveAccessibleName(/@c · Claude Code/);
-  expect(charlie).not.toHaveAccessibleName(/local/);
+  expect(charlie).not.toHaveAccessibleName(/host/);
 });
 
 test("a click through the rail's open tooltip still follows the link", async () => {

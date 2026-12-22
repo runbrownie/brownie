@@ -47,8 +47,8 @@ export async function readProfileCopy(p: Profile, profilesDir: string): Promise<
 }
 
 /**
- * agent.yaml from profile.yaml (spec §8.1): `display_name` and `description` removed (comments kept), the runtime
- * resolved now, and the given projects, credential and may_spawn. `drop` removes more keys: a spawned agent's copy has
+ * agent.yaml from profile.yaml (spec §8.1): `display_name` and `description` removed (comments kept), the runner
+ * resolved now (runners spec §6.3), and the given projects, credential and may_spawn. `drop` removes more keys: a spawned agent's copy has
  * no `projects` or `credential`, since both follow its spawner live (spec §9).
  */
 export function agentYamlText(
@@ -56,7 +56,7 @@ export function agentYamlText(
   set: {
     /** Written when given (a blank agent); a profile's copy already carries its own, which is never replaced. */
     harness?: string;
-    runtime: string;
+    runner: string;
     projects?: string[];
     credential?: string;
     /** A string sets the key, `null` deletes the profile's own, `undefined` keeps it. */
@@ -72,7 +72,7 @@ export function agentYamlText(
   // No profile (or an empty file) parses to no document: nothing to delete, and `set` starts a mapping.
   if (doc.contents) for (const key of [...NOT_COPIED, ...drop]) doc.delete(key);
   if (set.harness) doc.set("harness", set.harness);
-  doc.set("runtime", set.runtime);
+  doc.set("runner", set.runner);
   if (set.projects) doc.set("projects", [...new Set(set.projects)]);
   if (set.credential) doc.set("credential", set.credential);
   for (const key of ["image", "model", "effort"] as const) {

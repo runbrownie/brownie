@@ -93,7 +93,7 @@ beforeAll(async () => {
   // A valid source profile with a skill and a files/ folder (which a copy leaves behind).
   await writeProfile(
     "dev",
-    "display_name: Developer\ndescription: The source\nharness: claude\nruntime: docker\n",
+    "display_name: Developer\ndescription: The source\nharness: claude\nrunner: this-machine-docker\n",
     {
       "AGENTS.md": "# Developer\n\nWrite code.\n",
       "settings.json": "{}",
@@ -101,7 +101,7 @@ beforeAll(async () => {
       "files/note.txt": "not copied",
     },
   );
-  await writeProfile("lead", "description: Leads\nharness: claude\nruntime: docker\n");
+  await writeProfile("lead", "description: Leads\nharness: claude\nrunner: this-machine-docker\n");
   await t.app.profiles.scan();
   const create = (handle: string, extra: object = {}) =>
     t.app.agents.create(
@@ -172,7 +172,7 @@ test("get_profile returns the files with hashes, the issues and the config", asy
     config: {
       displayName: "Developer",
       description: "The source",
-      runtime: "docker",
+      runner: "this-machine-docker",
       bundledSkills: ["helper"],
     },
   });
@@ -250,7 +250,11 @@ test("create_profile with from copies the files and skills, rewrites the identit
   expect(r.err, r.text).toBe(false);
   expect(r.json.name).toBe("copy-of-dev");
   const yaml = parse(await read("copy-of-dev", "profile.yaml"));
-  expect(yaml).toMatchObject({ display_name: "Copy", description: "A copy", runtime: "docker" });
+  expect(yaml).toMatchObject({
+    display_name: "Copy",
+    description: "A copy",
+    runner: "this-machine-docker",
+  });
   expect(await read("copy-of-dev", "AGENTS.md")).toBe(await read("dev", "AGENTS.md"));
   expect(await read("copy-of-dev", "settings.json")).toBe("{}");
   expect(existsSync(path.join(dirOf("copy-of-dev"), "skills", "helper", "SKILL.md"))).toBe(true);
@@ -272,7 +276,7 @@ test("create_profile from_agent saves the agent as a profile without its credent
     expect(yaml).toMatchObject({
       display_name: "Seasoned",
       description: "Saved from an agent",
-      runtime: "docker",
+      runner: "this-machine-docker",
     });
     for (const gone of ["credential", "projects", "may_spawn"])
       expect(yaml).not.toHaveProperty(gone);
@@ -371,9 +375,13 @@ test("create_profile refuses an existing name, a missing source, a reserved name
 });
 
 test("create_profile from an invalid source says so and leaves no folder", async () => {
-  await writeProfile("broken", "description: Broken\nharness: claude\nruntime: docker\n", {
-    "settings.json": "{ not json",
-  });
+  await writeProfile(
+    "broken",
+    "description: Broken\nharness: claude\nrunner: this-machine-docker\n",
+    {
+      "settings.json": "{ not json",
+    },
+  );
   const r = await call("hr-bot", "create_profile", {
     harness: "claude",
     name: "copy-of-broken",
@@ -418,11 +426,11 @@ test("write_profile_file can't make a profile run locally; the refusal names the
   const r = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "profile.yaml",
-    content: before.replace("runtime: docker", "runtime: local"),
+    content: before.replace("runner: this-machine-docker", "runner: this-machine-host"),
     base_hash: await hashOf("hr-bot", "dev", "profile.yaml"),
   });
   expect(r.err).toBe(true);
-  expect(r.text).toContain("runtime");
+  expect(r.text).toContain("runner");
   expect(await read("dev", "profile.yaml")).toBe(before);
 });
 
@@ -623,7 +631,7 @@ test.each(
   ),
 )("write_profile_file with %s: %s", async (_rule, _who, caller, allowed, extra, text) => {
   const name = `w-${caller}-${randomUUID().slice(0, 6)}`;
-  await writeProfile(name, "description: w\nharness: claude\nruntime: docker\n");
+  await writeProfile(name, "description: w\nharness: claude\nrunner: this-machine-docker\n");
   await t.app.profiles.scan();
   const before = await read(name, "profile.yaml");
   const r = await call(caller, "write_profile_file", {
@@ -644,7 +652,7 @@ test.each(
 
 // Spec §3.3 (CTO ruling): a Chief of Staff acting for its owner changes a profile's runtime as a human can, through the
 // human's checks (Codex's local needs its risk id; Claude Code's needs none); a plain agent never changes a runtime.
-const CODEX_RISK = "Running Codex locally needs your explicit acknowledgement.";
+const CODEX_RISK = "Running Codex on a Host runner needs your explicit acknowledgement.";
 test.each(
   (
     [
@@ -658,18 +666,26 @@ test.each(
   "write_profile_file changing a Claude profile's runtime %s by %s",
   async (_d, caller, allowed, from, to) => {
     const name = `l-${caller}-${from}`;
-    await writeProfile(name, `description: w\nharness: claude\nruntime: ${from}\n`);
+    await writeProfile(
+      name,
+      `description: w\nharness: claude\nrunner: ${from === "local" ? "this-machine-host" : "this-machine-docker"}\n`,
+    );
     await t.app.profiles.scan();
     const before = await read(name, "profile.yaml");
     const r = await call(caller, "write_profile_file", {
       name,
       file: "profile.yaml",
-      content: before.replace(`runtime: ${from}`, `runtime: ${to}`),
+      content: before.replace(
+        `runner: ${from === "local" ? "this-machine-host" : "this-machine-docker"}`,
+        `runner: ${to === "local" ? "this-machine-host" : "this-machine-docker"}`,
+      ),
       base_hash: await hashOf(caller, name, "profile.yaml"),
     });
     if (allowed) {
       expect(r.err, r.text).toBe(false);
-      expect(await read(name, "profile.yaml")).toContain(`runtime: ${to}`);
+      expect(await read(name, "profile.yaml")).toContain(
+        `runner: ${to === "local" ? "this-machine-host" : "this-machine-docker"}`,
+      );
     } else {
       expect(r.err).toBe(true);
       expect(await read(name, "profile.yaml")).toBe(before);
@@ -681,14 +697,14 @@ test.each(writers)(
   "write_profile_file switching a Codex profile to local: %s",
   async (_who, caller, allowed) => {
     const name = `cx-${caller}`;
-    await writeProfile(name, "description: w\nharness: codex\nruntime: docker\n");
+    await writeProfile(name, "description: w\nharness: codex\nrunner: this-machine-docker\n");
     await t.app.profiles.scan();
     const before = await read(name, "profile.yaml");
     const write = async (extra: object = {}) =>
       call(caller, "write_profile_file", {
         name,
         file: "profile.yaml",
-        content: before.replace("runtime: docker", "runtime: local"),
+        content: before.replace("runner: this-machine-docker", "runner: this-machine-host"),
         base_hash: await hashOf(caller, name, "profile.yaml"),
         ...extra,
       });
@@ -707,13 +723,13 @@ test.each(writers)(
     }
     const ok = await write({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(await read(name, "profile.yaml")).toContain("runtime: local");
+    expect(await read(name, "profile.yaml")).toContain("runner: this-machine-host");
   },
 );
 
 // A stored runtime that doesn't resolve (hand-broken) is no local runtime to keep: writing local over it is a switch.
-test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
-  "a Chief of Staff writing a Codex profile's runtime: local over %j needs the risk id",
+test.each(["runner: kube\n", "runner: 7\n", "runner: [local\n"])(
+  "a Chief of Staff writing a Codex profile's runner: this-machine-host over %j needs the risk id",
   async (broken) => {
     const name = `cx-broken-${randomUUID().slice(0, 6)}`;
     await writeProfile(name, `description: w\nharness: codex\n${broken}`);
@@ -723,7 +739,7 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
       call("cos", "write_profile_file", {
         name,
         file: "profile.yaml",
-        content: "description: w\nharness: codex\nruntime: local\n",
+        content: "description: w\nharness: codex\nrunner: this-machine-host\n",
         base_hash: await hashOf("cos", name, "profile.yaml"),
         ...extra,
       });
@@ -733,7 +749,7 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
     expect(await read(name, "profile.yaml")).toBe(stored);
     const ok = await write({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(await read(name, "profile.yaml")).toContain("runtime: local");
+    expect(await read(name, "profile.yaml")).toContain("runner: this-machine-host");
   },
 );
 
@@ -741,7 +757,7 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
 test.each(writers)(
   "create_profile copying a local Codex profile: %s",
   async (_who, caller, allowed) => {
-    await writeProfile("cx-src", "description: w\nharness: codex\nruntime: local\n");
+    await writeProfile("cx-src", "description: w\nharness: codex\nrunner: this-machine-host\n");
     await t.app.profiles.scan();
     const name = `cx-copy-${caller}`;
     const copy = (extra: object = {}) =>
@@ -763,14 +779,14 @@ test.each(writers)(
     expect(await exists(name)).toBe(false);
     const ok = await copy({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+    expect(await read(name, "profile.yaml")).toMatch(/^runner: this-machine-host$/m);
   },
 );
 
 test.each(writers)(
   "create_profile copying a local Claude profile needs no argument for a Chief of Staff: %s",
   async (_who, caller, allowed) => {
-    await writeProfile("cl-src", "description: w\nharness: claude\nruntime: local\n");
+    await writeProfile("cl-src", "description: w\nharness: claude\nrunner: this-machine-host\n");
     await t.app.profiles.scan();
     const name = `cl-copy-${caller}`;
     const r = await call(caller, "create_profile", {
@@ -798,7 +814,7 @@ test.each(writers)("create_profile from a local Codex agent: %s", async (_who, c
     human,
   );
   await setAgentDocs(t.db, await t.refOf(handle), {
-    "agent.yaml": "harness: codex\nruntime: local\ncredential: team-key\n",
+    "agent.yaml": "harness: codex\nrunner: this-machine-host\ncredential: team-key\n",
     "settings.json": null,
   });
   const name = `cx-saved-${caller}`;
@@ -821,11 +837,11 @@ test.each(writers)("create_profile from a local Codex agent: %s", async (_who, c
   expect(await exists(name)).toBe(false);
   const ok = await save({ acknowledged_risk: "codex-local" });
   expect(ok.err, ok.text).toBe(false);
-  expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+  expect(await read(name, "profile.yaml")).toMatch(/^runner: this-machine-host$/m);
 });
 
 test("a Chief of Staff still edits a local profile's other fields", async () => {
-  await writeProfile("l-other", "description: w\nharness: claude\nruntime: local\n");
+  await writeProfile("l-other", "description: w\nharness: claude\nrunner: this-machine-host\n");
   await t.app.profiles.scan();
   const before = await read("l-other", "profile.yaml");
   const r = await call("cos", "write_profile_file", {

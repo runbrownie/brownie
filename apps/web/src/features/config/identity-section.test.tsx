@@ -24,7 +24,7 @@ vi.mock("@/lib/ws", () => ({
 afterEach(() => vi.unstubAllGlobals());
 
 const ANA = refFor("ana");
-const YAML = "runtime: docker\nmodel: sonnet\n";
+const YAML = "runner: this-machine-docker\nmodel: sonnet\n";
 const file = (content: string | null, hash: string | null) => ({ content, hash });
 const cfg = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
@@ -79,7 +79,6 @@ beforeEach(() => {
         warmWindowMinutes: 70,
         loopGuardMessages: 10,
         loopGuardWindowMinutes: 10,
-        allowLocalRuntime: true,
         updatedAt: null,
         updatedBy: null,
       }),
@@ -173,7 +172,7 @@ test("Save sends one request: identity with its version, and only the changed fi
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
     identity: { version: "v1", displayName: "Ana B" },
-    files: { "agent.yaml": { content: "runtime: docker\n", baseHash: "h-yaml" } },
+    files: { "agent.yaml": { content: "runner: this-machine-docker\n", baseHash: "h-yaml" } },
   });
   expect(await within(footer()).findByText(CONFIG_PAGE_MSG.saved)).toBeInTheDocument();
 });

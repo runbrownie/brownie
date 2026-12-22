@@ -28,7 +28,7 @@ test("config queries are keyed per agent and profile and never served stale", ()
 const before = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
-    "agent.yaml": { content: "runtime: docker\n", hash: "h1" },
+    "agent.yaml": { content: "runner: this-machine-docker\n", hash: "h1" },
     "persona.md": absent,
     "settings.json": absent,
     "mcp.json": absent,
@@ -62,7 +62,7 @@ test("a saved config writes the files into the cached GET and marks it for a ref
     agent: agentSummary({ handle: "ana", displayName: "Ana" }),
     files: {
       ...was.files,
-      "agent.yaml": { content: "runtime: docker\nmodel: opus\n", hash: "h2" },
+      "agent.yaml": { content: "runner: this-machine-docker\nmodel: opus\n", hash: "h2" },
     },
     saved: { identity: false, files: true },
     restart: { self: true, reports: 0 },

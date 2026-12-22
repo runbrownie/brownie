@@ -27,7 +27,6 @@ const settings = (o: Partial<TeamSettingsDto> = {}): TeamSettingsDto => ({
   warmWindowMinutes: 70,
   loopGuardMessages: 10,
   loopGuardWindowMinutes: 10,
-  allowLocalRuntime: false,
   updatedAt: null,
   updatedBy: null,
   ...o,
@@ -53,7 +52,6 @@ test("Settings → Team shows no agent defaults", () => {
   for (const name of ["Model", "Effort", "Image", "Default credential"])
     expect(screen.queryByRole("combobox", { name })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "Image" })).toBeNull();
-  expect(screen.queryByRole("group", { name: "Runtime" })).toBeNull();
 });
 
 test("saving sends only the changed operating settings", async () => {
@@ -68,12 +66,6 @@ test("saving sends only the changed operating settings", async () => {
   await waitFor(() => expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
   expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({ warmWindowMinutes: 90 });
   expect(screen.queryByText(/^Restarts/)).toBeNull();
-});
-
-test("the local runtime row reads Allowed or Not allowed", () => {
-  mockApi({});
-  renderSection(settings({ allowLocalRuntime: true }));
-  expect(screen.getByText("Local runtime: Allowed")).toBeInTheDocument();
 });
 
 // ---- Workspace and Apps groups (design §9) ----
@@ -335,5 +327,4 @@ test("the operating settings sit under an Agents heading, between Workspace and 
   expect(within(agents).getByRole("spinbutton", { name: "Warm window" })).toBeInTheDocument();
   expect(within(agents).getByRole("spinbutton", { name: "Loop guard limit" })).toBeInTheDocument();
   expect(within(agents).getByRole("spinbutton", { name: "Loop guard window" })).toBeInTheDocument();
-  expect(within(agents).getByText("Local runtime: Not allowed")).toBeInTheDocument();
 });

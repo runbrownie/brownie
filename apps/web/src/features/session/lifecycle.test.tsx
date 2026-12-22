@@ -6,7 +6,14 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { conversation, detail, envelope, resetSeq, se } from "@/test/session-fixtures";
+import {
+  conversation,
+  detail,
+  dockerRunner,
+  envelope,
+  resetSeq,
+  se,
+} from "@/test/session-fixtures";
 
 const ws = vi.hoisted(() => ({ onMessage: undefined as undefined | ((m: ServerMessage) => void) }));
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
@@ -79,7 +86,7 @@ test("a crash offers Restart only", async () => {
   expect(screen.queryByRole("button", { name: "Start over" })).not.toBeInTheDocument();
 });
 
-test("Restart hidden for resume_unrecoverable and when runtimeDisabled", async () => {
+test("Restart hidden for resume_unrecoverable and when runnerOff", async () => {
   world({ status: "errored", errorKind: "resume_unrecoverable", lastError: "No conversation" });
   await open();
   expect(screen.queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
@@ -88,7 +95,7 @@ test("Restart hidden for resume_unrecoverable and when runtimeDisabled", async (
   frame({
     status: "errored",
     errorKind: "crash",
-    runtimeDisabled: "The local runtime is disabled on this server.",
+    runnerOff: "Host runners are turned off on this server.",
   });
   await vi.waitFor(() =>
     expect(screen.queryByRole("button", { name: "Start over" })).not.toBeInTheDocument(),
@@ -173,7 +180,7 @@ test("announcer and document title follow status frames; a no-op until change sa
 });
 
 test("header: a pulling agent says Pulling the image…", async () => {
-  world({ status: "queued", runtime: "docker" });
+  world({ status: "queued", runner: dockerRunner });
   await open();
   const header = screen.getByRole("banner");
   frame({ status: "queued", pulling: true });

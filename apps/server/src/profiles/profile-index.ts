@@ -21,7 +21,6 @@ import {
   isReservedProfileName,
   type KitYaml,
   type Layer,
-  LOCAL_RUNTIME_REFUSAL,
   MSG,
   NAME_PATTERN,
   PROFILE_FILES,
@@ -33,7 +32,7 @@ import {
   profileDescriptionSchema,
   profileYamlShape,
   resolveCapabilities,
-  touchesLocalRuntime,
+  touchesUnsandboxed,
 } from "@brownie/shared";
 import { and, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
@@ -47,7 +46,7 @@ import {
   validateConfigWrite,
 } from "../agents/config-validate.ts";
 import { chiefLocked, OrgRefusedError } from "../agents/errors.ts";
-import { type PolicyInputs, resolveProfileRuntime } from "../agents/policy-inputs.ts";
+import type { PolicyInputs } from "../agents/policy-inputs.ts";
 import { proxyPasswordProblem } from "../browser/proxy-conf.ts";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import type { Config } from "../config.ts";
@@ -68,6 +67,7 @@ import type { LibraryIndex } from "../library/library-index.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer, viewerOfActor, visibleAgents } from "../principals/viewer.ts";
 import { NO_AGENT_AT_REF } from "../routes/ref-params.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 import { agentConfigDir } from "../workspace/paths.ts";
 import { avatarStat } from "./avatar.ts";
 import { KeyLock } from "./key-lock.ts";
@@ -187,7 +187,8 @@ export class ProfileIndex {
   private readonly docs: ConfigDocuments;
   private readonly serverConfig: Config;
   private readonly library: Pick<LibraryIndex, "resolveSkill">;
-  private readonly policy: Pick<PolicyInputs, "runtimeOf">;
+  private readonly policy: Pick<PolicyInputs, "sandboxedOf">;
+  private readonly runners: Pick<RunnerRegistry, "get" | "status">;
   private readonly configs: Pick<AgentConfigStore, "maySpawns" | "read">;
   private readonly kits: Pick<
     KitIndex,
@@ -210,11 +211,13 @@ export class ProfileIndex {
     config: Config;
     /** Skills are validated through the Library (spec §6.6). */
     library: Pick<LibraryIndex, "resolveSkill">;
-    /** What the agent policy reads (spec §7.3a): a profile's runtime, resolved as a spawn would. */
-    policy: Pick<PolicyInputs, "runtimeOf">;
+    /** What the agent policy reads (spec §7.3a): whether the runner a profile names is sandboxed. */
+    policy: Pick<PolicyInputs, "sandboxedOf">;
+    /** The live runners: a profile's runner's capabilities and status (the validator's runner checks). */
+    runners: Pick<RunnerRegistry, "get" | "status">;
     /** The agents' config files: who may spawn a profile (delete, `spawnableBy`) and Save as profile's source. */
     configs: Pick<AgentConfigStore, "maySpawns" | "read">;
-    /** The kits a `kits:` entry may name, and the local-runtime rule for an agent adding one (Or §18a item 3). */
+    /** The kits a `kits:` entry may name, and rule 7 for an agent adding one (Or §18a item 3). */
     kits: Pick<
       KitIndex,
       "validNames" | "indexedValidNames" | "locallyCarried" | "indexed" | "bundledSkillsOf"
@@ -235,6 +238,7 @@ export class ProfileIndex {
     this.configs = d.configs;
     this.kits = d.kits;
     this.policy = d.policy;
+    this.runners = d.runners;
     this.library = d.library;
     this.serverConfig = d.config;
     this.log = d.log;
@@ -305,7 +309,7 @@ export class ProfileIndex {
       credentials: new Map(credentials.map((c) => [c.name, c.harness])),
       kits: use === "write" ? await this.kits.validNames() : await this.kits.indexedValidNames(),
       library: this.library,
-      localRuntimeAllowed: this.serverConfig.allowLocalRuntime,
+      runners: this.runners,
     };
   }
 
@@ -673,13 +677,13 @@ export class ProfileIndex {
       else if (file === "profile.yaml") {
         const was = parseYaml(current ?? "").value;
         const now = parseYaml(content).value;
-        // A Chief of Staff acting for its owner changes a profile's runtime as a human can (CoS spec §3.3).
+        // A Chief of Staff acting for its owner changes a profile's runner as a human can (CoS spec §3.3).
         if (isRecord(now))
           this.refuseUnacknowledgedLocal({
             harness: now.harness,
             beforeHarness: isRecord(was) ? was.harness : undefined,
-            before: isRecord(was) ? was.runtime : undefined,
-            after: now.runtime,
+            before: isRecord(was) ? was.runner : undefined,
+            after: now.runner,
             acknowledgedRisk,
           });
       }
@@ -691,10 +695,11 @@ export class ProfileIndex {
   }
 
   /**
-   * Spec §13.1: a human's write that makes a profile run a harness's `localRisk` runtime locally (a create by copy, or a
-   * switch to local) must carry the acknowledgement. The runtimes are the yaml's `runtime:` values (none is docker). A
-   * stored runtime that doesn't resolve (hand-broken) reads as docker here, so writing local over it is a switch to
-   * local, never local kept (fail-closed for the acknowledgement; the spawn view `runtimeOf` reads it as local).
+   * Spec §13.1: a human's write that makes a profile run a harness's `localRisk` outside a sandbox (a create by copy, or
+   * a switch to a runner that isn't sandboxed) must carry the acknowledgement. `before` and `after` are the yaml's
+   * `runner:` values (none is not judged). A stored runner that isn't a live runner (hand-broken, or removed) reads as
+   * sandboxed here, so writing a Host runner over it is a switch, never one kept (fail-closed for the acknowledgement;
+   * `PolicyInputs.sandboxedOf` reads it as not sandboxed).
    */
   private refuseUnacknowledgedLocal(i: {
     harness: unknown;
@@ -708,15 +713,19 @@ export class ProfileIndex {
       file: "profile.yaml",
       harness: harness.success ? harness.data : undefined,
       beforeHarness: harnessIdSchema.safeParse(i.beforeHarness).data,
-      beforeRuntime: resolveProfileRuntime(i.before) ?? "docker",
-      afterRuntime: this.policy.runtimeOf(i.after),
+      beforeSandboxed:
+        typeof i.before === "string"
+          ? (this.runners.get(i.before)?.isolation.capabilities.sandboxed ?? true)
+          : undefined,
+      afterSandboxed:
+        i.after === undefined || i.after === null ? undefined : this.policy.sandboxedOf(i.after),
       acknowledgedRisk: i.acknowledgedRisk,
     });
     if (issue) throw invalidConfig([issue]);
   }
 
   /**
-   * Throws when an agent's write touches a local runtime or causes an error (the validator's included). `texts` are the
+   * Throws when an agent's write touches a runner that isn't sandboxed or causes an error (the validator's included). `texts` are the
    * documents as they are now, read under the lock. Reads only.
    */
   private async refuseAgentWrite(
@@ -750,9 +759,8 @@ export class ProfileIndex {
 
   /**
    * The agent rules over a change from `before` to `after` of a profile, through the one validator
-   * (`validateConfigWrite`, target `"profile"`). A local runtime is refused outright (`OrgRefusedError`) when `before` is
-   * local (rule 7); anything else is returned. Both runtimes are the ones a spawn would get (`runtimeOf`), so dropping
-   * `runtime:` on a local agent is a change (an unset runtime is docker). Reads only.
+   * (`validateConfigWrite`, target `"profile"`). A profile on a runner that isn't sandboxed is refused outright
+   * (`OrgRefusedError`) when `before` is one (rule 7); anything else is returned. Reads only.
    */
   private async agentRules(
     before: ConfigDoc,
@@ -761,12 +769,10 @@ export class ProfileIndex {
     actor: Actor,
     name: string,
   ) {
-    const runtime = this.policy.runtimeOf(before.yaml.runtime);
-    if (touchesLocalRuntime({ profileRuntime: runtime })) {
+    if (touchesUnsandboxed({ profileSandboxed: this.policy.sandboxedOf(before.yaml.runner) })) {
       const harness = harnessIdSchema.safeParse(before.yaml.harness);
       throw new OrgRefusedError(localRefusalFor(harness.success ? harness.data : undefined));
     }
-    const afterRuntime = this.policy.runtimeOf(after.yaml.runtime);
     const had = new Set(strs(before.yaml.kits));
     const localKits = await this.kits.locallyCarried(
       strs(after.yaml.kits).filter((k) => !had.has(k)),
@@ -778,8 +784,8 @@ export class ProfileIndex {
       target: "profile",
       name,
       persistent: false,
-      before: { ...before, yaml: { ...before.yaml, runtime } },
-      after: { ...after, yaml: { ...after.yaml, runtime: afterRuntime } },
+      before,
+      after,
       actor,
       refs: {
         projects: new Set(),
@@ -788,9 +794,8 @@ export class ProfileIndex {
         secrets: ctx.secrets,
         kits: ctx.kits,
       },
-      local: false,
       localKits,
-      localRuntimeAllowed: ctx.localRuntimeAllowed,
+      runners: ctx.runners,
     }).filter((i) => i.severity === "error");
   }
 
@@ -875,8 +880,8 @@ export class ProfileIndex {
       this.refuseUnacknowledgedLocal({
         harness: doc.yaml.harness,
         beforeHarness: isRecord(parsed.value) ? parsed.value.harness : undefined,
-        before: isRecord(parsed.value) ? parsed.value.runtime : undefined,
-        after: doc.yaml.runtime,
+        before: isRecord(parsed.value) ? parsed.value.runner : undefined,
+        after: doc.yaml.runner,
         acknowledgedRisk,
       });
       const next: Partial<Record<ProfileFile, string>> = {};
@@ -955,7 +960,7 @@ export class ProfileIndex {
   /**
    * A blank profile: `profile.yaml` (the description, and `display_name` when given) and an `AGENTS.md`. A reserved
    * name or a bad description is a 400 on its field, a taken name a 409 on `name`; nothing is written then. An agent
-   * can't create a profile that would run locally (rule 7): with no `runtime:` it runs on docker.
+   * creates one with no `runner:`, which is never judged by rule 7.
    */
   async create(
     b: {
@@ -972,11 +977,6 @@ export class ProfileIndex {
     const harness = b.harness;
     if (harness === undefined) throw new FieldError("harness", "Pick a harness.");
     const dir = this.folder(b.name);
-    if (
-      !actsAsHuman(actor) &&
-      touchesLocalRuntime({ profileRuntime: this.policy.runtimeOf(undefined) })
-    )
-      throw new OrgRefusedError(LOCAL_RUNTIME_REFUSAL);
     const done = await this.locks.run(b.name, async () => {
       const ctx = await this.context("write");
       if (await this.taken(b.name)) throw exists();
@@ -1036,7 +1036,7 @@ export class ProfileIndex {
       this.refuseUnacknowledgedLocal({
         harness: yaml.harness,
         before: undefined,
-        after: yaml.runtime,
+        after: yaml.runner,
         acknowledgedRisk,
       });
     const done = await this.locks.run(name, async () => {
@@ -1110,11 +1110,11 @@ export class ProfileIndex {
       const issues = await this.agentRules(src.doc, src.doc, ctx, actor, b.name);
       if (issues.length) throw invalidConfig(issues);
     } else {
-      // A copy of a local profile is a new local profile: its own acknowledgement (spec §13.1).
+      // A copy of a profile outside a sandbox is a new one: its own acknowledgement (spec §13.1).
       this.refuseUnacknowledgedLocal({
         harness: src.row.config.harness,
         before: undefined,
-        after: src.row.config.runtime,
+        after: src.row.config.runner,
         acknowledgedRisk: b.acknowledgedRisk,
       });
     }
@@ -1203,12 +1203,12 @@ export class ProfileIndex {
 
   /**
    * Save as profile (spec §8.2): a new profile from a non-terminated agent's config. profile.yaml is its agent.yaml
-   * without `credential`, `projects` and `may_spawn` (`runtime` kept), with the description and `display_name` (given,
+   * without `credential`, `projects` and `may_spawn` (`runner` kept), with the description and `display_name` (given,
    * else the agent's display name). Its documents (`persona.md` as `AGENTS.md`, `settings.json`, `mcp.json`,
    * `codex.toml`) are copied, and from disk `avatar.svg` and `skills/`, every entry `lstat`ed (a link refuses the whole
    * save); the agent's `workspace/` is never read. The trees are built in a hidden staging folder and the profile is
    * validated there before it is renamed into place: an error is a 400 with the issues and nothing is written. An agent
-   * actor can't save a local-runtime agent (rule 7) and is judged by the agent rules over the result.
+   * actor can't save an agent outside a sandbox (rule 7) and is judged by the agent rules over the result.
    */
   async fromAgent(
     b: {
@@ -1254,7 +1254,7 @@ export class ProfileIndex {
       throw new FieldError("harness", HARNESS_FIXED);
     if (
       !actsAsHuman(actor) &&
-      touchesLocalRuntime({ profileRuntime: this.policy.runtimeOf(value.runtime) })
+      touchesUnsandboxed({ profileSandboxed: this.policy.sandboxedOf(value.runner) })
     ) {
       const harness = harnessIdSchema.safeParse(value.harness);
       throw new OrgRefusedError(localRefusalFor(harness.success ? harness.data : undefined));
@@ -1263,7 +1263,7 @@ export class ProfileIndex {
       this.refuseUnacknowledgedLocal({
         harness: value.harness,
         before: undefined,
-        after: value.runtime,
+        after: value.runner,
         acknowledgedRisk: b.acknowledgedRisk,
       });
     const texts: ProfileTexts = {

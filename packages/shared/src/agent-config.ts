@@ -52,7 +52,8 @@ const list = <T extends z.ZodType>(item: T) => z.array(item).max(CONFIG_LIMITS.l
 export const agentYamlSchema = strict(
   {
     harness: profileYamlShape.harness,
-    runtime: z.enum(["docker", "local"]),
+    /** The runner, resolved once at creation and written here (runners spec §6.3); never layered from kits. */
+    runner: nameSchema,
     model: profileYamlShape.model,
     effort: profileYamlShape.effort,
     image: profileYamlShape.image,
@@ -73,7 +74,7 @@ export const agentYamlSchema = strict(
   .superRefine(addInLayerEnvIssues)
   .transform((y) => ({
     harness: y.harness,
-    runtime: y.runtime,
+    runner: y.runner,
     ...(y.model ? { model: y.model } : {}),
     ...(y.effort ? { effort: y.effort } : {}),
     ...(y.image ? { image: y.image } : {}),

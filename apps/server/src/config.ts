@@ -26,7 +26,7 @@ export interface Config {
   hostClaudeDir: string;
   /** `BROWNIE_GITHUB_URL`: the GitHub base for Library adds; tests and the evidence pass point it at a fixture. */
   githubUrl: string;
-  allowLocalRuntime: boolean;
+  allowHostRunners: boolean;
   /**
    * The tag of Brownie's own images in effect: `BROWNIE_IMAGE_TAG` when set, else the build's (`version.ts`). It
    * makes both default images, and `main` turns on the startup refresh of the moving `:main` images.
@@ -48,10 +48,11 @@ export interface Config {
   teamTimezone: string;
 }
 
-/** Shown wherever the gate is off (validator warning, live status, Restart's 409). */
-export const LOCAL_RUNTIME_DISABLED = "The local runtime is disabled on this server.";
-/** The start failure: the same gate, with the fix. */
-export const LOCAL_RUNTIME_START_MESSAGE = `${LOCAL_RUNTIME_DISABLED} Set BROWNIE_ALLOW_LOCAL_RUNTIME=true to run agents unsandboxed.`;
+/**
+ * This machine (Host)'s reason while `BROWNIE_ALLOW_HOST_RUNNERS` is off (runners spec §6.2): its unavailable status,
+ * a start's failure, the validator's warning and Restart's 409.
+ */
+export const HOST_RUNNERS_OFF = "Host runners are turned off on this server.";
 
 const DEFAULT_CLI_BUNDLE = fileURLToPath(new URL("../../../apps/cli/dist/bwn.js", import.meta.url));
 
@@ -90,7 +91,7 @@ const envSchema = z.object({
       return !username && !password;
     }, "must not contain a username or password")
     .default("https://github.com"),
-  BROWNIE_ALLOW_LOCAL_RUNTIME: z.enum(["true", "false"]).default("false"),
+  BROWNIE_ALLOW_HOST_RUNNERS: z.enum(["true", "false"]).default("false"),
   // A Docker tag: up to 128 word characters, dots and dashes, not starting with a dot or dash.
   BROWNIE_IMAGE_TAG: z
     .string()
@@ -230,7 +231,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     isProduction,
     hostClaudeDir: path.resolve(expandHome(e.BROWNIE_HOST_CLAUDE_DIR)),
     githubUrl: e.BROWNIE_GITHUB_URL.replace(/\/$/, ""),
-    allowLocalRuntime: e.BROWNIE_ALLOW_LOCAL_RUNTIME === "true",
+    allowHostRunners: e.BROWNIE_ALLOW_HOST_RUNNERS === "true",
     imageTag,
     defaultImage: e.BROWNIE_DEFAULT_IMAGE ?? `ghcr.io/usebrownie/brownie/base:${imageTag}`,
     browserImage: e.BROWNIE_BROWSER_IMAGE ?? `ghcr.io/usebrownie/brownie/browser:${imageTag}`,

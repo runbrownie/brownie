@@ -5,10 +5,51 @@ import type {
   Envelope,
   EventsPage,
   HarnessCapabilities,
+  RunnerList,
+  RunnerView,
   SessionEvent,
 } from "@brownie/shared";
 import { HARNESSES } from "@brownie/shared";
 import { refFor } from "@/test/refs";
+
+/** This machine (Host) as the payloads carry it: ready, not sandboxed, no image. */
+export const hostRunner: RunnerView = {
+  name: "this-machine-host",
+  label: "This machine (Host)",
+  status: "ready",
+  capabilities: {
+    sandboxed: false,
+    image: false,
+    dockerInside: false,
+    browser: true,
+    clock: "host",
+    home: "user",
+  },
+};
+/** This machine (Docker) as the payloads carry it: ready, sandboxed, with an image and Docker inside. */
+export const dockerRunner: RunnerView = {
+  name: "this-machine-docker",
+  label: "This machine (Docker)",
+  status: "ready",
+  capabilities: {
+    sandboxed: true,
+    image: true,
+    dockerInside: true,
+    browser: true,
+    clock: "utc",
+    home: "owned",
+  },
+};
+/** `GET /api/runners`: both this-machine runners (each overridable), This machine (Docker) the default. */
+export const runnersBody = (
+  o: { docker?: Partial<RunnerView>; host?: Partial<RunnerView>; defaultRunner?: string } = {},
+): RunnerList => ({
+  runners: [
+    { ...dockerRunner, ...o.docker, agents: 0 },
+    { ...hostRunner, ...o.host, agents: 0 },
+  ],
+  defaultRunner: o.defaultRunner ?? dockerRunner.name,
+});
 
 let seq = 0;
 const at = "2026-11-18T10:00:00.000Z";
@@ -42,7 +83,7 @@ export const agentSummary = (over: Partial<AgentSummary> = {}): AgentSummary => 
   description: "",
   status: "idle",
   turnOpen: false,
-  runtime: "local",
+  runner: hostRunner,
   harness: "claude",
   harnessCapabilities: allCapabilities,
   kind: "persistent",

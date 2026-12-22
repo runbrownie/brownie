@@ -88,7 +88,7 @@ function patchOf(m: AgentStatusFrame) {
     stopCronsPending: m.stopCronsPending ?? false,
     rateLimitedUntil: m.rateLimitedUntil,
     rateLimitExact: m.rateLimitExact,
-    runtimeDisabled: m.runtimeDisabled,
+    runnerOff: m.runnerOff,
     errorKind: m.errorKind,
     image: m.image,
     pulling: m.pulling,

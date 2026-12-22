@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { HarnessDriver } from "@brownie/harness";
+import { type HarnessDriver, localTransport } from "@brownie/harness";
 import { FIELD_MSG } from "../../field-messages.ts";
 import type { VerifyResult } from "../types.ts";
 
@@ -41,12 +41,12 @@ export async function verifyCredential(
       cwd: dir,
       env,
       bin: d.bin,
-      runtime: "local",
       model: "haiku",
       harness: { id: "claude", permissionMode: "auto" },
       mounts: [],
     },
-    {},
+    // On the server's own machine, as the credential form's check always ran (where it runs per runner is PR5's).
+    { transport: localTransport },
   );
   // Partial messages are on for every process (U3 §11.1): drain them, nothing here reads them.
   if (proc.live) void drain(proc.live);

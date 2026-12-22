@@ -15,7 +15,7 @@ beforeEach(async () => {
     env: { BROWNIE_AGENT_PORT: "0" },
   });
   await writeProfileFiles(h.db, h.brownieHome, "lead", {
-    "profile.yaml": "description: Leads.\nharness: claude\nruntime: local\n",
+    "profile.yaml": "description: Leads.\nharness: claude\nrunner: this-machine-host\n",
     "AGENTS.md": "# lead\n",
   });
   const credId = randomUUID();

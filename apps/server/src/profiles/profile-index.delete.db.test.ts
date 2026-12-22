@@ -24,7 +24,7 @@ test("Review Focus 2: a profile named only in an archived agent's may_spawn can'
   await h.idx.scan();
   const lead = await seedConfigAgent(h.db, h.home, {
     handle: "lead",
-    yaml: "harness: claude\nruntime: docker\nmay_spawn: [designer]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nmay_spawn: [designer]\n",
     archived: true,
   });
   const err = await h.idx.remove("designer", human).catch((e: unknown) => e);
@@ -45,15 +45,15 @@ test("every non-terminated spawner is listed, sorted by handle; a terminated one
   await h.idx.scan();
   const b = await seedConfigAgent(h.db, h.home, {
     handle: "bea",
-    yaml: "harness: claude\nruntime: docker\nmay_spawn: [writer, designer]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nmay_spawn: [writer, designer]\n",
   });
   const a = await seedConfigAgent(h.db, h.home, {
     handle: "abe",
-    yaml: "harness: claude\nruntime: docker\nmay_spawn: [writer]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nmay_spawn: [writer]\n",
   });
   await seedConfigAgent(h.db, h.home, {
     handle: "gone",
-    yaml: "harness: claude\nruntime: docker\nmay_spawn: [writer]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nmay_spawn: [writer]\n",
     terminated: true,
   });
   const e = (await h.idx.remove("writer", human).catch((x: unknown) => x)) as ApiError;
@@ -84,7 +84,7 @@ test("an agent whose settings.json is broken still blocks the delete through its
   await h.idx.scan();
   const a = await seedConfigAgent(h.db, h.home, {
     handle: "brokenset",
-    yaml: "harness: claude\nruntime: docker\nmay_spawn: [broken-settings-target]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nmay_spawn: [broken-settings-target]\n",
   });
   await setAgentDoc(docAt(h.db, a.ref, "settings.json"), "{ not json");
   const e = (await h.idx
@@ -102,7 +102,7 @@ test("an agent.yaml with an invalid unrelated key still blocks the delete throug
   await h.idx.scan();
   const a = await seedConfigAgent(h.db, h.home, {
     handle: "badkey",
-    yaml: "harness: claude\nruntime: docker\nbogus_key: 1\nmay_spawn: [badkey-target]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nbogus_key: 1\nmay_spawn: [badkey-target]\n",
   });
   const e = (await h.idx.remove("badkey-target", human).catch((x: unknown) => x)) as ApiError;
   expect(e).toBeInstanceOf(ApiError);

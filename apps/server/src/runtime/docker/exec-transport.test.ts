@@ -98,11 +98,11 @@ const spec: AgentRuntimeSpec = {
   cwd: "/home/agent/workspace",
   env: { CLAUDE_CONFIG_DIR: "/home/agent/workspace/.claude-config", BROWNIE_URL: "http://x" },
   bin: "/usr/local/bin/claude",
-  runtime: "docker",
   harness: { id: "claude", permissionMode: "auto" },
   mounts: [],
-  docker: { containerId: "c1", bin: "claude" },
 };
+/** The Docker workload's container the harness execs in. */
+const container = { containerId: "c1", bin: "claude" };
 
 /** The entrypoint's privilege-drop env (images/base/entrypoint.sh), set on every Docker exec explicitly. */
 const IDENTITY_ENV = ["HOME=/home/agent", "USER=agent", "LOGNAME=agent", "SHELL=/bin/bash"];
@@ -118,7 +118,7 @@ const transport = (
   d: ReturnType<typeof fakeDocker>,
   args: string[] = ["-p"],
   commOf: (id: HarnessId) => string = () => "claude",
-) => dockerTransport({ docker: d.client, containers: d.containers, commOf })(spec, args);
+) => dockerTransport({ docker: d.client, containers: d.containers, commOf })(spec, args, container);
 
 test.each(["abc", "0", "1", "1\n", "-5", "12345678901", "12 34", "", "42; kill 1", "0x2a", "042"])(
   "pid file %j: no kill exec, terminate false",
@@ -165,9 +165,6 @@ test("a Codex agent: terminate signals a `codex` pid and refuses any other, by t
       codex: { host: "codex", docker: "codex" },
     },
     stateDir: "/nonexistent/state",
-    dockerTransport: () => {
-      throw new Error("unused");
-    },
     image: {
       docker: { imageId: async () => undefined, imageLabel: async () => undefined },
       ref: "i",
@@ -176,9 +173,11 @@ test("a Codex agent: terminate signals a `codex` pid and refuses any other, by t
   const commOf = (id: HarnessId) => registry.get(id).binary.name;
   const codexSpec = { ...spec, harness: { id: "codex" as const, permissionMode: "auto" as const } };
   const run = (d: ReturnType<typeof fakeDocker>) =>
-    dockerTransport({ docker: d.client, containers: d.containers, commOf })(codexSpec, [
-      "app-server",
-    ]).terminate();
+    dockerTransport({ docker: d.client, containers: d.containers, commOf })(
+      codexSpec,
+      ["app-server"],
+      container,
+    ).terminate();
   for (const comm of ["claude\n", "node\n"]) {
     const d = fakeDocker({ pidFile: "42\n", comm });
     expect(await run(d), comm).toBe(false);
@@ -196,7 +195,7 @@ test("spec §13.2: a harness's user-scope folders in the container home are empt
     containers: d.containers,
     commOf: () => "codex",
     homeScrubOf: (id) => (id === "codex" ? [".agents/skills"] : []),
-  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"]);
+  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
   await vi.waitFor(() => expect(d.streams).toHaveLength(1));
   expect(d.execs).toEqual([
     {
@@ -237,7 +236,7 @@ const execIdentityCases = {
       containers: d.containers,
       commOf: () => "codex",
       homeScrubOf: () => [".agents/skills"],
-    })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"]);
+    })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
     await vi.waitFor(() => expect(d.streams).toHaveLength(1));
     expect(d.execs[0]?.user).toBe("501:20");
     expect(d.execs[0]?.env).toEqual(RUN_ENV);
@@ -267,6 +266,7 @@ test("the explicit identity env wins over a spec env with the same keys", async 
   const t = dockerTransport({ docker: d.client, containers: d.containers, commOf: () => "claude" })(
     { ...spec, env: { ...spec.env, HOME: "/tmp/x", SHELL: "/bin/sh" } },
     ["-p"],
+    container,
   );
   await vi.waitFor(() => expect(d.streams).toHaveLength(1));
   const env = Object.fromEntries(
@@ -289,7 +289,11 @@ test("the home scrub runs only for a process that was the first live one of its 
       homeScrubOf: () => [".agents/skills"],
       ownerOf: () => ({ id: "owner", ref: "own" }),
       hosts,
-    })({ ...spec, agentId, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"]);
+    })(
+      { ...spec, agentId, harness: { id: "codex", permissionMode: "auto" } },
+      ["app-server"],
+      container,
+    );
     return { d, t };
   };
   hosts.acquire("owner", "a1");
@@ -315,7 +319,7 @@ test("a scrub that fails refuses the start (fails closed): no harness exec", asy
     containers: d.containers,
     commOf: () => "codex",
     homeScrubOf: () => [".agents/skills"],
-  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"]);
+  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
   expect((await t.exit).spawnError?.message).toBe(
     "Could not clear the harness's user folders in the container.",
   );
@@ -364,7 +368,7 @@ test("terminate signals the process group named in its own pid file, with absolu
     docker: d.client,
     containers: d.containers,
     commOf: () => "claude",
-  })({ ...spec, agentId: "a2", ref: "session01" }, ["-p"]);
+  })({ ...spec, agentId: "a2", ref: "session01" }, ["-p"], container);
   expect(await session.terminate()).toBe(true);
   expect(d.execs.map((e) => e.cmd)).toEqual([
     ["/bin/cat", "/tmp/brownie-harness-dev.pid"],
@@ -408,7 +412,7 @@ test("forceKill doesn't stop the container while another process of the workspac
     commOf: () => "claude",
     ownerOf: () => ({ id: "owner", ref: "own" }),
     hosts,
-  })(spec, ["-p"]);
+  })(spec, ["-p"], container);
   await verified(d);
   const before = d.execs.length;
   await t.forceKill();
@@ -432,7 +436,7 @@ test("forceKill stops the workspace owner's container, by the owner's id and ref
     containers: d.containers,
     commOf: () => "claude",
     ownerOf: (id) => (id === "a1" ? { id: "o9", ref: "boss" } : undefined),
-  })(spec, ["-p"]);
+  })(spec, ["-p"], container);
   await t.forceKill();
   expect(d.stops).toEqual([{ agentId: "o9", ref: "boss" }]);
 });
@@ -595,6 +599,7 @@ test("a ref that can't name a pid file settles with a spawn error and never exec
   const t = dockerTransport({ docker: d.client, containers: d.containers, commOf: () => "claude" })(
     { ...spec, ref: "x'y" },
     [],
+    container,
   );
   expect((await t.exit).spawnError?.message).toMatch(/pid file/);
   expect(await t.terminate()).toBe(false);
@@ -603,12 +608,12 @@ test("a ref that can't name a pid file settles with a spawn error and never exec
   expect(d.execs).toEqual([]);
 });
 
-test("a spec without a container settles with a spawn error and never execs", async () => {
+test("a start without a container settles with a spawn error and never execs", async () => {
   const d = fakeDocker({});
-  const { docker: _, ...noDocker } = spec;
   const t = dockerTransport({ docker: d.client, containers: d.containers, commOf: () => "claude" })(
-    noDocker,
+    spec,
     [],
+    undefined,
   );
   expect((await t.exit).spawnError?.message).toMatch(/container/);
   expect(d.streams).toEqual([]);
@@ -633,7 +638,7 @@ const sharedTransport = (d: ReturnType<typeof fakeDocker>, hosts: WorkspaceHosts
     commOf: () => "claude",
     ownerOf: () => ({ id: "owner", ref: "own" }),
     hosts,
-  })(spec, ["-p"]);
+  })(spec, ["-p"], container);
 const twoLive = () => {
   const hosts = new WorkspaceHosts();
   hosts.acquire("owner", "a1");

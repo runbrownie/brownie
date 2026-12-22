@@ -14,6 +14,7 @@ import { kitDoc } from "../kits/testing/kit-files.ts";
 import { LibraryIndex } from "../library/library-index.ts";
 import { ProfileIndex } from "../profiles/profile-index.ts";
 import { profileDoc } from "../profiles/testing/profile-files.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { writeHostSkill } from "../test/library.ts";
 
@@ -55,7 +56,8 @@ beforeAll(async () => {
       indexedConfigs: async () => new Map(),
     }),
   });
-  const policy = new PolicyInputs({ db });
+  const runners = thisMachineTestRunners();
+  const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(db, home);
   kits = testKitIndex({ db, brownieHome: home, library, configs, policy });
   const config = loadConfig({
@@ -64,7 +66,7 @@ beforeAll(async () => {
     BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
-  profiles = new ProfileIndex({ db, config, library, policy, configs, kits });
+  profiles = new ProfileIndex({ db, config, library, policy, runners, configs, kits });
   await kits.ensureDefault();
 });
 afterAll(async () => {

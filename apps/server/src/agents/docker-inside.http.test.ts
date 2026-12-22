@@ -16,8 +16,8 @@ beforeAll(async () => {
   h = await makeTestApp({ docker });
   cookie = (await signUp(h.app, { handle: "or", name: "Or" })).cookie;
   for (const [handle, yaml] of [
-    ["off", { runtime: "docker" }],
-    ["on", { runtime: "docker", docker: { enabled: true } }],
+    ["off", { runner: "this-machine-docker" }],
+    ["on", { runner: "this-machine-docker", docker: { enabled: true } }],
   ] as const)
     refs[handle] = (await h.seedAgent({ handle, yaml })).ref;
 });

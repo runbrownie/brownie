@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { type Actor, kitLocalRefusal, LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
+import { type Actor, KIT_LOCAL_REFUSAL, LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { parse } from "yaml";
@@ -49,7 +49,10 @@ const asAgent = async (handle: string): Promise<Actor> => {
   return { kind: "agent", id: r.id, ref: testRef(r.id), handle };
 };
 const tpl = (name: string, runtime: "docker" | "local", extra = "") =>
-  h.writeProfile(name, `harness: claude\ndescription: ${name}.\nruntime: ${runtime}\n${extra}`);
+  h.writeProfile(
+    name,
+    `harness: claude\ndescription: ${name}.\nrunner: ${runtime === "local" ? "this-machine-host" : "this-machine-docker"}\n${extra}`,
+  );
 
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
@@ -126,7 +129,7 @@ test("an agent can't create a local agent: from a local profile, or by picking r
   await expect(h.svc.create(body("loc-2", "localtpl"), hr)).rejects.toThrow(
     new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
   );
-  await expect(h.svc.create({ ...body("loc-3"), runtime: "local" }, hr)).rejects.toThrow(
+  await expect(h.svc.create({ ...body("loc-3"), runner: "this-machine-host" }, hr)).rejects.toThrow(
     new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
   );
   expect(await rowOf("loc-2")).toBeUndefined();
@@ -134,25 +137,25 @@ test("an agent can't create a local agent: from a local profile, or by picking r
   expect(agentFolders()).toEqual(before);
 });
 
-test("an agent may pick runtime docker at creation over a local profile", async () => {
+test("an agent picking a runner this server lacks is told it doesn't exist, not refused as a local create", async () => {
+  await expect(h.svc.create({ ...body("typo-1"), runner: "typo" }, hr)).rejects.toMatchObject({
+    status: 400,
+    extra: { fields: { runner: "Runner `typo` doesn't exist on this server." } },
+  });
+  expect(await rowOf("typo-1")).toBeUndefined();
+});
+
+test("an agent may pick This machine (Docker) at creation over a local profile", async () => {
   await h.writeProfile("bare", "harness: claude\ndescription: Bare.\n");
   await h.profiles.scan();
   expect(
-    await h.svc.create({ ...body("dock-1", "localtpl"), runtime: "docker" }, hr),
-  ).toMatchObject({ runtime: "docker" });
-  expect(await h.svc.create({ ...body("dock-2", "bare"), runtime: "docker" }, hr)).toMatchObject({
-    runtime: "docker",
+    await h.svc.create({ ...body("dock-1", "localtpl"), runner: "this-machine-docker" }, hr),
+  ).toMatchObject({ runner: { name: "this-machine-docker" } });
+  expect(
+    await h.svc.create({ ...body("dock-2", "bare"), runner: "this-machine-docker" }, hr),
+  ).toMatchObject({
+    runner: { name: "this-machine-docker" },
   });
-});
-
-test("an agent can't create with a may_spawn that names a local profile", async () => {
-  await expect(h.svc.create({ ...body("spawner"), maySpawn: ["localtpl"] }, hr)).rejects.toThrow(
-    new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
-  );
-  expect(await rowOf("spawner")).toBeUndefined();
-  // A human may.
-  await h.svc.create({ ...body("spawner-h"), maySpawn: ["localtpl"] }, human);
-  expect(await rowOf("spawner-h")).toBeDefined();
 });
 
 test("an agent can't create when the profile parses local though the index says docker", async () => {
@@ -192,17 +195,21 @@ test.each(actors)("create a local-runtime agent: %s", async (_n, who, allowed) =
   const handle = `mk-${who}`;
   if (allowed) {
     // CoS spec §3.3: as its human, so a Claude local create needs no acknowledgement (Claude Code declares no localRisk).
-    expect(await h.svc.create(body(handle, "localtpl"), actor)).toMatchObject({ runtime: "local" });
-    expect(await h.svc.create({ ...body(`${handle}-2`), runtime: "local" }, actor)).toMatchObject({
-      runtime: "local",
+    expect(await h.svc.create(body(handle, "localtpl"), actor)).toMatchObject({
+      runner: { name: "this-machine-host" },
+    });
+    expect(
+      await h.svc.create({ ...body(`${handle}-2`), runner: "this-machine-host" }, actor),
+    ).toMatchObject({
+      runner: { name: "this-machine-host" },
     });
   } else {
     await expect(h.svc.create(body(handle, "localtpl"), actor)).rejects.toThrow(
       new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
     );
-    await expect(h.svc.create({ ...body(`${handle}-2`), runtime: "local" }, actor)).rejects.toThrow(
-      new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
-    );
+    await expect(
+      h.svc.create({ ...body(`${handle}-2`), runner: "this-machine-host" }, actor),
+    ).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
     expect(await rowOf(handle)).toBeUndefined();
     expect(await rowOf(`${handle}-2`)).toBeUndefined();
   }
@@ -240,7 +247,9 @@ test("an agent can't edit, archive or unarchive a local agent", async () => {
 });
 
 test("a human can create from a local profile", async () => {
-  expect(await h.svc.create(body("loc-h", "localtpl"), human)).toMatchObject({ runtime: "local" });
+  expect(await h.svc.create(body("loc-h", "localtpl"), human)).toMatchObject({
+    runner: { name: "this-machine-host" },
+  });
 });
 
 test("an agent actor can make a human the manager of a new agent", async () => {
@@ -625,7 +634,7 @@ test("an agent's create_agent can't add a kit a local-runtime profile carries: C
           expect.objectContaining({
             file: "agent.yaml",
             path: `kits.${b.kits.indexOf("lockit")}`,
-            message: kitLocalRefusal("lockit"),
+            message: KIT_LOCAL_REFUSAL,
           }),
         ],
       },

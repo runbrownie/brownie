@@ -13,7 +13,12 @@ function show(
 ) {
   const { onShowRaw, readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} onShowRaw={onShowRaw} readOnly={readOnly} {...draft}>
+    <ScopeHarness
+      yaml={{ runner: "this-machine-docker" }}
+      onShowRaw={onShowRaw}
+      readOnly={readOnly}
+      {...draft}
+    >
       <PermissionsSection harness="claude" />
     </ScopeHarness>,
   );
@@ -25,13 +30,16 @@ test("Permission mode reads auto when unset; Bypass writes permission_mode", asy
   expect(screen.getByRole("heading", { name: "Permissions and harness settings" })).toBeVisible();
   expect(screen.getByRole("radio", { name: "Auto" })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: "Bypass" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", permission_mode: "bypass" });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    permission_mode: "bypass",
+  });
 });
 
-test("a local agent can't pick Bypass", async () => {
+test("an agent on a Host runner can't pick Bypass", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "local" }, onYaml });
-  expect(screen.getByText("Bypass needs Docker")).toBeInTheDocument();
+  show({ yaml: { runner: "this-machine-host" }, onYaml });
+  expect(screen.getByText("Bypass mode needs a sandboxed runner.")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("radio", { name: "Bypass" }));
   expect(onYaml).not.toHaveBeenCalled();
 });
@@ -44,7 +52,7 @@ test("rules and hooks are edited in settings.json: Show in file opens it", async
 });
 
 test("on a read-only page Permission mode is its value as text, with no radios", () => {
-  show({ yaml: { runtime: "docker", permission_mode: "bypass" }, readOnly: true });
+  show({ yaml: { runner: "this-machine-docker", permission_mode: "bypass" }, readOnly: true });
   expect(screen.queryAllByRole("radio")).toEqual([]);
   expect(
     screen.getByText("Permission mode", { selector: "dt" }).nextElementSibling,

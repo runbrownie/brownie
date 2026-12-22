@@ -22,6 +22,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { WorkingEyes } from "@/components/working-eyes";
 import { AgentMenu } from "@/features/agents/agent-menu";
 import { AgentName } from "@/features/agents/agent-tree";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import {
   ancestorsOf,
   buildTree,
@@ -110,14 +111,15 @@ function useShapeKey(): string | undefined {
 }
 
 /**
- * What a row says of the agent beyond its name (spec §17.1a): "@dev · Codex · local". No mark: it is the tooltip and
- * the accessible name only. The harness is its label, and "local" is said only of a local Codex agent (a local Claude agent is the ordinary case).
+ * What a row says of the agent beyond its name (spec §17.1a): "@dev · Codex · host". No mark: it is the tooltip and
+ * the accessible name only. The harness is its label, and "host" is said only of a Codex agent on a runner that isn't
+ * sandboxed (a Claude agent there is the ordinary case).
  */
-function rowFacts(a: Pick<AgentSummary, "handle" | "harness" | "runtime">): string {
+function rowFacts(a: Pick<AgentSummary, "handle" | "harness" | "runner">): string {
   return [
     `@${a.handle}`,
     a.harness ? HARNESSES[a.harness].label : null,
-    a.harness === "codex" && a.runtime === "local" ? "local" : null,
+    a.harness === "codex" && unsandboxed(a.runner) ? "host" : null,
   ]
     .filter(Boolean)
     .join(" · ");

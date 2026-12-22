@@ -12,6 +12,7 @@ import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/links.ts";
@@ -20,7 +21,7 @@ import type { Workspace } from "../workspace/workspace.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
-import { createPrepareStart, type StartPreparer } from "./start.ts";
+import { createPrepareStart, type PrepareStart } from "./start.ts";
 import { testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
@@ -29,7 +30,7 @@ const KEY = "k".repeat(40);
 const vault = new Vault(KEY);
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let configs: AgentConfigStore;
-let prepareStart: StartPreparer;
+let prepareStart: PrepareStart;
 let seq = 0;
 
 beforeAll(async () => {
@@ -115,12 +116,16 @@ beforeEach(async () => {
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
     BROWNIE_HOME: home,
-    BROWNIE_ALLOW_LOCAL_RUNTIME: "true",
+    BROWNIE_ALLOW_HOST_RUNNERS: "true",
     LOG_LEVEL: "silent",
   });
-  const prepare = createPrepareStart({
+  const runners = thisMachineTestRunners({ allowHostRunners: () => config.allowHostRunners });
+  // The Host runner's base env (the server's allowlisted names, as `HostIsolation.baseEnv` gives them).
+  runners.fakes.host.isolation.base = { PATH: "/usr/bin", HOME: "/home/u" };
+  prepareStart = createPrepareStart({
     db: t.db,
     config,
+    runners,
     harnesses: registry,
     vault,
     workspace: stubWorkspace,
@@ -133,9 +138,7 @@ beforeEach(async () => {
     }),
     lock,
     neighborhood: new Neighborhood(t.db),
-    serverEnv: { PATH: "/usr/bin", HOME: "/home/u" },
   });
-  prepareStart = (a, extra) => prepare(a, { ...extra, loaded: () => undefined });
 });
 
 async function seedAgent(
@@ -162,12 +165,12 @@ async function reload(id: string): Promise<AgentRecord> {
 }
 
 test("an agent that never started has no started credential", async () => {
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   expect(a.startedCredentialId).toBeNull();
 });
 
 test("a start records the agent's credential; after the agent switches, the next start moves it", async () => {
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   const first = await prepareStart(a, { agentToken: "tok" });
   expect(first.credentialId).toBe("c-work");
   expect(first.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-c-work");
@@ -176,7 +179,7 @@ test("a start records the agent's credential; after the agent switches, the next
   const hash = (await configs.read(testRef(a.id)))["agent.yaml"]?.hash ?? null;
   await configs.write(testRef(a.id), {
     "agent.yaml": {
-      content: "harness: claude\nruntime: local\ncredential: other\n",
+      content: "harness: claude\nrunner: this-machine-host\ncredential: other\n",
       baseHash: hash,
     },
   });
@@ -186,7 +189,7 @@ test("a start records the agent's credential; after the agent switches, the next
 });
 
 test("an agent.yaml without harness fails the start with a config error naming harness and Configure; nothing crashes", async () => {
-  const a = await seedAgent("runtime: local\ncredential: work\n");
+  const a = await seedAgent("runner: this-machine-host\ncredential: work\n");
   const err = await prepareStart(a, { agentToken: "tok" }).catch((e) => e);
   expect(err).toBeInstanceOf(AgentStartError);
   expect(err).toMatchObject({
@@ -197,7 +200,7 @@ test("an agent.yaml without harness fails the start with a config error naming h
 });
 
 test("an agent.yaml naming an unknown harness fails the start, naming the value; nothing crashes", async () => {
-  const a = await seedAgent("harness: gemini\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: gemini\nrunner: this-machine-host\ncredential: work\n");
   const err = await prepareStart(a, { agentToken: "tok" }).catch((e) => e);
   expect(err).toBeInstanceOf(AgentStartError);
   expect(err).toMatchObject({
@@ -208,8 +211,10 @@ test("an agent.yaml naming an unknown harness fails the start, naming the value;
 });
 
 test("a spawned agent starts on its spawner's credential and records it", async () => {
-  const spawner = await seedAgent("harness: claude\nruntime: local\ncredential: other\n");
-  const child = await seedAgent("harness: claude\nruntime: local\n", {
+  const spawner = await seedAgent(
+    "harness: claude\nrunner: this-machine-host\ncredential: other\n",
+  );
+  const child = await seedAgent("harness: claude\nrunner: this-machine-host\n", {
     kind: "ephemeral",
     reportsTo: spawner.id,
   });
@@ -219,8 +224,10 @@ test("a spawned agent starts on its spawner's credential and records it", async 
 });
 
 test("a spawned agent whose yaml names a credential starts on it, not its spawner's", async () => {
-  const spawner = await seedAgent("harness: claude\nruntime: local\ncredential: other\n");
-  const child = await seedAgent("harness: codex\nruntime: local\ncredential: openai\n", {
+  const spawner = await seedAgent(
+    "harness: claude\nrunner: this-machine-host\ncredential: other\n",
+  );
+  const child = await seedAgent("harness: codex\nrunner: this-machine-host\ncredential: openai\n", {
     kind: "ephemeral",
     reportsTo: spawner.id,
   });
@@ -230,8 +237,8 @@ test("a spawned agent whose yaml names a credential starts on it, not its spawne
 });
 
 test("a spawned agent of another harness than its spawner with no credential of its own fails the start with the no-credential copy", async () => {
-  const spawner = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
-  const child = await seedAgent("harness: codex\nruntime: local\n", {
+  const spawner = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
+  const child = await seedAgent("harness: codex\nrunner: this-machine-host\n", {
     kind: "ephemeral",
     reportsTo: spawner.id,
   });
@@ -259,7 +266,7 @@ test("a start whose runtime is unknown (absent or not one) fails closed with the
 });
 
 test("a start whose credential is gone fails and records nothing", async () => {
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: gone\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: gone\n");
   await expect(prepareStart(a, { agentToken: "tok" })).rejects.toThrow(
     "Credential gone no longer exists.",
   );
@@ -275,7 +282,7 @@ test("a credential's files go to the workspace prepare, not the env, with the ag
     seen.push(where);
     return { env: {}, files };
   };
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   const spec = await prepareStart(a, { agentToken: "tok" });
   expect(prepared[0]?.credentialFiles).toEqual(files);
   expect(seen[0]?.ref).toBe(testRef(a.id));
@@ -286,14 +293,14 @@ test("a credential's files go to the workspace prepare, not the env, with the ag
 
 test("a prepare that fails empties what the credential delivery just wrote", async () => {
   prepareError = new WorkspaceError("no", "config");
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   await expect(prepareStart(a, { agentToken: "tok" })).rejects.toThrow();
   expect(released).toEqual([{ ref: testRef(a.id), ownerRef: testRef(a.id), how: "stop" }]);
 });
 
 test("a spawned agent never starts on a credential of another harness (a hand edit): nothing is delivered or marked rejected", async () => {
-  const spawner = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
-  const child = await seedAgent("harness: codex\nruntime: local\ncredential: work\n", {
+  const spawner = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
+  const child = await seedAgent("harness: codex\nrunner: this-machine-host\ncredential: work\n", {
     kind: "ephemeral",
     reportsTo: spawner.id,
   });
@@ -311,11 +318,16 @@ test("a spawned agent never starts on a credential of another harness (a hand ed
 });
 
 test("a Claude agent whose credential is an OpenAI one is refused before delivery", async () => {
-  const spawner = await seedAgent("harness: codex\nruntime: local\ncredential: openai\n");
-  const child = await seedAgent("harness: claude\nruntime: local\ncredential: openai\n", {
-    kind: "ephemeral",
-    reportsTo: spawner.id,
-  });
+  const spawner = await seedAgent(
+    "harness: codex\nrunner: this-machine-host\ncredential: openai\n",
+  );
+  const child = await seedAgent(
+    "harness: claude\nrunner: this-machine-host\ncredential: openai\n",
+    {
+      kind: "ephemeral",
+      reportsTo: spawner.id,
+    },
+  );
   const err = await prepareStart(child, { agentToken: "tok" }).catch((e) => e);
   expect(err).toBeInstanceOf(AgentStartError);
   expect(err.message).toMatch(/^openai is a Codex credential; @.+ runs on Claude Code\.$/);
@@ -325,7 +337,7 @@ test("a Claude agent whose credential is an OpenAI one is refused before deliver
 });
 
 test("a start carries the generation of the credential row it read (the stale-event gate must never fail open)", async () => {
-  const a = await seedAgent("harness: claude\nruntime: local\ncredential: work\n");
+  const a = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
   expect((await prepareStart(a, { agentToken: "tok" })).credentialGeneration).toBe(0);
   await t.db
     .update(schema.credentials)

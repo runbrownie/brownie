@@ -61,7 +61,7 @@ async function dto(app: FastifyInstance, db: Db, viewer: Viewer): Promise<TeamSe
     warmWindowMinutes: s.warmWindowMinutes,
     loopGuardMessages: s.loopGuardMessages,
     loopGuardWindowMinutes: s.loopGuardWindowMinutes,
-    allowLocalRuntime: app.config.allowLocalRuntime,
+    defaultRunner: s.defaultRunner,
     updatedAt: s.updatedAt?.toISOString() ?? null,
     updatedBy: hidden ?? (editor ? `@${editor.handle}` : null),
   };

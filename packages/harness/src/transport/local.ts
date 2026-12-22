@@ -7,9 +7,19 @@ import type { Transport, TransportExit } from "./types.ts";
 /** Spawns the harness binary on the host: detached (own process group, so a terminal Ctrl+C reaches only
  *  the server, which stops us gracefully), env = spec.env. */
 export function localTransport(spec: AgentRuntimeSpec, args: string[]): Transport {
-  const child = spawn(spec.bin, args, {
-    cwd: spec.cwd,
-    env: spec.env,
+  return spawnTransport([spec.bin, ...args], { env: spec.env, cwd: spec.cwd });
+}
+
+/** Spawns `cmd` on this machine as a `Transport`: detached (its own process group), with exactly `o.env`. */
+export function spawnTransport(
+  cmd: string[],
+  o: { env: Record<string, string>; cwd: string },
+): Transport {
+  const [bin, ...args] = cmd;
+  if (bin === undefined) throw new Error("spawnTransport needs a command.");
+  const child = spawn(bin, args, {
+    cwd: o.cwd,
+    env: o.env,
     stdio: ["pipe", "pipe", "pipe"],
     detached: true,
   });

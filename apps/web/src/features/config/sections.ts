@@ -42,7 +42,7 @@ export type SectionMarks = Readonly<Record<SectionId, SectionMark>>;
 
 /** The agent.yaml keys each section owns. */
 const YAML_KEYS: Partial<Record<SectionId, readonly string[]>> = {
-  "run-settings": ["runtime", "image", "model", "effort", "warm_window_minutes", "credential"],
+  "run-settings": ["runner", "image", "model", "effort", "warm_window_minutes", "credential"],
   browser: ["browser"],
   docker: ["docker"],
   kits: ["kits"],

@@ -1,4 +1,11 @@
-import { HARNESSES, type HarnessId, harnessIdSchema } from "@brownie/shared";
+import {
+  HARNESSES,
+  type HarnessId,
+  harnessIdSchema,
+  type RunnerSummary,
+  type RunnerView,
+  runnerLabel,
+} from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
@@ -10,7 +17,6 @@ import { MiddleTruncate } from "@/components/middle-truncate";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   Select,
   SelectContent,
@@ -19,7 +25,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { StaticValue } from "@/features/agents/identity";
-import { LocalFullAccessBadge, LocalRiskBlock, localRiskCopy } from "@/features/agents/local-risk";
+import {
+  FullAccessBadge,
+  SandboxRiskBlock,
+  sandboxRiskCopy,
+  unsandboxed,
+} from "@/features/agents/sandbox-risk";
+import { runnersQueryOptions } from "@/features/runners/api";
+import { RUNNER_COPY } from "@/features/runners/messages";
+import { RunnerField, runnerItemLabel, runnerOptions } from "@/features/runners/runner-field";
 import {
   credentialsQueryOptions,
   harnessesQueryOptions,
@@ -29,15 +43,16 @@ import {
 import { useChiefLock } from "./chief-lock";
 import { EffortField } from "./effort-field";
 import { FIELD_PATHS } from "./fields";
-import { RUN_SETTINGS_COPY, RUNTIME_COPY } from "./messages";
+import { RUN_SETTINGS_COPY } from "./messages";
 import { ModelField } from "./model-field";
 import { NumberField } from "./number-field";
 import {
-  type RuntimeRisk,
-  runtimeNeedsAck,
-  useRuntimeRiskContext,
-  useRuntimeRiskState,
-} from "./runtime-risk";
+  runnerNamed,
+  runnerNeedsAck,
+  type SandboxRisk,
+  useSandboxRiskContext,
+  useSandboxRiskState,
+} from "./sandbox-risk-state";
 import { ReadOnlyScope, useConfigScope, useFieldNote } from "./scope";
 import { Section, WrongType } from "./section";
 import { isRec, readString } from "./tolerant";
@@ -45,7 +60,7 @@ import { useScalar } from "./use-scalar";
 
 /** A profile has no credential (spec §13.5): the agent created from it picks its own. */
 type Row = "model" | "effort" | "credential" | "image" | "warmWindowMinutes";
-/** The rows in the spec's order (§13.3); Runtime follows them. */
+/** The rows in the spec's order (§13.3); Runner follows them. */
 const ROWS: readonly Row[] = ["model", "effort", "credential", "image", "warmWindowMinutes"];
 const PROFILE_ROWS = ROWS.filter((k) => k !== "credential");
 
@@ -88,11 +103,6 @@ export function useModelRows(harness: HarnessId | null, model: string | undefine
 }
 
 const WARM_LABEL = "Warm window";
-const RUNTIME_LABEL: Record<string, string> = { docker: "Docker", local: "Local" };
-const RUNTIME_OPTIONS = [
-  { value: "docker", label: "Docker" },
-  { value: "local", label: "Local" },
-] as const;
 const OVERRIDE_ID = "run-setting-override-warmWindowMinutes";
 const WARM_KEY = FIELD_PATHS.warmWindow[1] as string;
 
@@ -100,8 +110,8 @@ const WARM_KEY = FIELD_PATHS.warmWindow[1] as string;
  * Run settings (spec §13.3): Model, Effort, Credential and Image are the agent's own, set in agent.yaml (empty removes
  * the key; the placeholder says what applies). Only the warm window inherits the team's setting: its value with
  * "Team setting" linked to Settings and a ghost Override, or "Set here" with its editor and "Use default", which
- * removes the key. Runtime is the agent's own: a human changes it with "Change" (spec §7.1a); read-only for a spawned
- * agent, whose configuration can't be edited.
+ * removes the key. Runner is the agent's own: a human changes it with "Change" (spec §7.1a); read-only for a spawned
+ * agent, which runs on its spawner's runner. Image shows while the runner takes one.
  */
 export function RunSettingsSection({ harness }: { harness: HarnessId | null }) {
   return (
@@ -152,9 +162,11 @@ function RunSettings({
   const { readOnly, fieldErrors } = s.meta;
   // agent.yaml that doesn't parse (a hand edit): nothing to write into, so the rows show what applies, no actions.
   const readable = isRec(yaml);
-  // The page's acknowledgement of a switch to Local (a harness with a `localRisk`); a form on its own keeps its own.
-  const ownRisk = useRuntimeRiskState();
-  const risk = useRuntimeRiskContext() ?? ownRisk;
+  // The page's acknowledgement of a switch to a runner that isn't sandboxed (a harness with a `localRisk`); a form on its
+  // own keeps its own.
+  const ownRisk = useSandboxRiskState();
+  const risk = useSandboxRiskContext() ?? ownRisk;
+  const runnerList = useQuery(runnersQueryOptions).data;
   const harnessMeta = useQuery(harnessesQueryOptions).data?.find((h) => h.id === harness);
   const [announce, setAnnounce] = useState("");
   const modelRows = useModelRows(
@@ -187,34 +199,47 @@ function RunSettings({
     document.getElementById(OVERRIDE_ID)?.focus();
   }
 
-  const runtimeValue =
-    (readable && typeof yaml.runtime === "string" ? yaml.runtime : undefined) ??
-    effective?.values.runtime ??
-    "docker";
-
-  const savedRuntime = s.state.savedYaml?.runtime;
-  // A Chief of Staff's runtime, image and warm window are built in (CoS spec §3.4); its owner may still move a Local one
-  // to Docker, the one runtime change the server takes for it.
+  // The runner the draft names (a profile may name none: its agents get the team's default), and as saved. Its
+  // capabilities come from the runner list, else from the payload's runner for the agent's own.
+  const runnerName =
+    (readable && typeof yaml.runner === "string" ? yaml.runner : undefined) ??
+    (readable ? undefined : effective?.values.runner.name);
+  const savedName =
+    typeof s.state.savedYaml?.runner === "string" ? s.state.savedYaml.runner : undefined;
+  const named = (name: string | undefined) =>
+    runnerNamed(runnerList?.runners, name, effective?.values.runner, runnerList?.defaultRunner);
+  const runner = named(runnerName);
+  const savedRunner = named(savedName);
+  // A Chief of Staff's runner, image and warm window are built in (CoS spec §3.4); its owner may still move it to a
+  // sandboxed runner, the one runner change the server takes for it.
   const chief = useChiefLock();
-  const runtimeEditable =
-    readable && !readOnly && (!chief || (chief.owner && savedRuntime === "local"));
+  const offered = runnerOptions(runnerList?.runners ?? [], savedName).filter(
+    (r) => !chief || r.capabilities.sandboxed || r.name === savedName,
+  );
+  const runnerEditable = readable && !readOnly && (!chief || chief.owner) && offered.length > 1;
   const builtInRow = (k: Row) => chief !== null && (k === "image" || k === "warmWindowMinutes");
-  const needsAck = runtimeNeedsAck(harnessMeta?.localRisk, savedRuntime, runtimeValue);
+  const needsAck = runnerNeedsAck(harnessMeta?.localRisk, savedRunner, runner);
 
   /**
-   * A human's runtime change (spec §7.1a). Bypass needs Docker, so a switch to Local takes it back to Auto. Choosing
-   * Docker puts the acknowledgement back (choosing Local again asks again); a switch that needs it is announced.
+   * A human's runner change (spec §7.1a). Bypass needs a sandboxed runner, so a switch to one that isn't takes it back
+   * to Auto. Choosing a sandboxed runner puts the acknowledgement back (choosing one that isn't again asks again); a
+   * switch that needs it is announced.
    */
-  function chooseRuntime(v: "docker" | "local") {
-    update(FIELD_PATHS.runtime, () => v);
-    if (v === "local" && readable && yaml.permission_mode === "bypass")
+  function chooseRunner(name: string) {
+    const next = named(name);
+    update(FIELD_PATHS.runner, () => name);
+    if (unsandboxed(next) && readable && yaml.permission_mode === "bypass")
       update(FIELD_PATHS.permissionMode, () => "auto");
-    if (v === "docker") {
+    if (!unsandboxed(next)) {
       risk.reset();
       setAnnounce("");
-    } else if (runtimeNeedsAck(harnessMeta?.localRisk, savedRuntime, v))
-      setAnnounce(localRiskCopy(harnessMeta?.label ?? "").announce);
+    } else if (runnerNeedsAck(harnessMeta?.localRisk, savedRunner, next))
+      setAnnounce(sandboxRiskCopy(harnessMeta?.label ?? "").announce);
   }
+
+  // A runner that takes no image hides the row, unless the file still names one (so it can be removed).
+  const hideImage = runner?.capabilities.image === false && !(readable && yaml.image !== undefined);
+  const shownRows = rows.filter((k) => k !== "image" || !hideImage);
 
   function renderRow(k: Row) {
     const row = renderEditableRow(k, readOnly || builtInRow(k));
@@ -283,14 +308,16 @@ function RunSettings({
           </p>
         )}
       </div>
-      <div data-run-setting="runtime">
+      <div data-run-setting="runner">
         {/* The row's own FieldNote is the one reserved note line (18px; an error shows there): no second blank slot. */}
-        <RuntimeRow
-          value={runtimeValue}
-          editable={runtimeEditable}
+        <RunnerRow
+          name={runnerName}
+          runner={runner}
+          options={offered}
+          teamDefault={runnerList?.defaultRunner}
+          editable={runnerEditable}
           builtIn={chief !== null}
-          localRefused={teamSettings?.allowLocalRuntime === false}
-          onChange={chooseRuntime}
+          onChange={chooseRunner}
           riskLabel={harnessMeta?.localRisk ? harnessMeta.label : undefined}
           askRisk={needsAck}
           risk={risk}
@@ -298,7 +325,7 @@ function RunSettings({
           announce={announce}
         />
       </div>
-      {rows.map((k) => (
+      {shownRows.map((k) => (
         <div key={k} data-run-setting={k}>
           {renderRow(k)}
         </div>
@@ -543,18 +570,21 @@ function ImageField({ placeholder }: { placeholder: string | undefined }) {
 }
 
 /**
- * The Runtime row: the agent's runtime, with a ghost "Change" for a human that opens Docker | Local. Local is
- * `aria-disabled` (focusable, described) while the team refuses it. The change is saved with the rest: the footer
- * says the agent restarts when idle, on the same session.
+ * The Runner row: the agent's runner, with a ghost "Change" for a human that opens the runner field (the runners that
+ * can be used, and the agent's own even when it can't). The change is saved with the rest: the footer says the agent
+ * restarts when idle, on the same session. A spawned agent's is a line with the note that it runs on its spawner's.
  *
- * A harness with a local risk (spec §17.1a): a saved Local reads with the "Local · full access" badge and its note; a
- * pending switch to Local from something else opens the risk block under the control, validated by Save in this row's
- * note line. The block is derived from the saved and pending runtimes: Docker or Discard removes it, with no effect.
+ * A harness with a local risk (spec §17.1a): a saved runner that isn't sandboxed reads with the "Host · full access"
+ * badge and its note; a pending switch to one from a sandboxed runner opens the risk block under the control, validated
+ * by Save in this row's note line. The block is derived from the saved and pending runners: a sandboxed runner or
+ * Discard removes it, with no effect.
  */
-function RuntimeRow({
-  value,
+function RunnerRow({
+  name,
+  runner,
+  options,
+  teamDefault,
   editable,
-  localRefused,
   onChange,
   riskLabel,
   askRisk,
@@ -563,51 +593,57 @@ function RuntimeRow({
   announce,
   builtIn = false,
 }: {
-  value: string;
+  /** The runner the draft names; undefined when it names none (a profile: its agents get the team's default). */
+  name: string | undefined;
+  /** That runner as the server has it; undefined while unknown. */
+  runner: RunnerView | undefined;
+  /** What the field offers. */
+  options: readonly RunnerSummary[];
+  teamDefault: string | undefined;
   editable: boolean;
-  /** A Chief of Staff's: Local always reads "Local · full access". */
+  /** A Chief of Staff's: a runner that isn't sandboxed always carries the badge. */
   builtIn?: boolean;
-  localRefused: boolean;
-  onChange: (v: "docker" | "local") => void;
-  /** The harness's label when running it locally widens what an agent can touch; undefined otherwise. */
+  onChange: (name: string) => void;
+  /** The harness's label when running it unsandboxed widens what an agent can touch; undefined otherwise. */
   riskLabel: string | undefined;
-  /** The pending runtime is a switch to Local that needs the acknowledgement. */
+  /** The pending runner is a switch to one that isn't sandboxed and needs the acknowledgement. */
   askRisk: boolean;
-  risk: RuntimeRisk;
+  risk: SandboxRisk;
   /** The profile editor's wording (a profile's agents, not this agent). */
   forProfile: boolean;
   announce: string;
 }) {
   const [open, setOpen] = useState(false);
   const { identity } = useConfigScope();
-  const note = useFieldNote("runtime");
-  const text = RUNTIME_LABEL[value] ?? value;
-  const copy = localRiskCopy(riskLabel ?? "");
-  const refused =
-    askRisk && risk.refused && !risk.checked
-      ? forProfile
-        ? copy.profileError
-        : copy.switchError(identity?.saved.handle ?? "")
-      : undefined;
+  const note = useFieldNote("runner");
+  const spawned = identity?.spawned === true;
+  const text = runner
+    ? runnerItemLabel(runner)
+    : name !== undefined
+      ? runnerLabel(name)
+      : RUN_SETTINGS_COPY.teamDefault(runnerLabel(teamDefault ?? ""));
+  const copy = sandboxRiskCopy(riskLabel ?? "");
+  const refused = askRisk && risk.refused && !risk.checked ? copy.error : undefined;
   const error = refused ?? note.error;
-  // A Local Chief of Staff always carries the badge, whatever its harness, as onboarding showed it (step-meet).
-  const standing = value === "local" && (riskLabel !== undefined || builtIn);
-  // A switch to Local that needs the acknowledgement (here or from the raw tab) always shows its block.
+  // A Chief of Staff on a runner that isn't sandboxed always carries the badge, whatever its harness, as onboarding
+  // showed it (step-meet).
+  const standing = unsandboxed(runner) && (riskLabel !== undefined || builtIn);
+  // A switch that needs the acknowledgement (here or from the raw tab) always shows its block.
   if (!open && !askRisk)
     return (
       <div data-field="" className="grid min-w-0 gap-1.5">
         <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3">
-            <ReadOnlyLine label="Runtime">{text}</ReadOnlyLine>
-            {standing ? <LocalFullAccessBadge /> : null}
+            <ReadOnlyLine label={RUNNER_COPY.label}>{text}</ReadOnlyLine>
+            {standing ? <FullAccessBadge /> : null}
           </div>
-          {editable && (
+          {editable && !spawned && (
             <Button
-              id="run-setting-change-runtime"
+              id="run-setting-change-runner"
               type="button"
               variant="ghost"
               size="xs"
-              aria-label={`${RUN_SETTINGS_COPY.change} runtime`}
+              aria-label={`${RUN_SETTINGS_COPY.change} runner`}
               onClick={() => setOpen(true)}
             >
               {RUN_SETTINGS_COPY.change}
@@ -615,38 +651,28 @@ function RuntimeRow({
           )}
         </div>
         <FieldNote
-          id="field-runtime"
+          id="field-runner"
           error={error}
-          help={standing ? RUN_SETTINGS_COPY.runsLocally : undefined}
+          help={
+            spawned ? RUNNER_COPY.spawned : standing ? RUN_SETTINGS_COPY.runsLocally : undefined
+          }
         />
       </div>
     );
   return (
-    <FieldShell
-      name="runtime"
-      label="Runtime"
-      plainLabel
-      error={error}
-      help={localRefused ? RUNTIME_COPY.localDisabled : undefined}
-    >
+    <FieldShell name="runner" label={RUNNER_COPY.label} plainLabel error={error}>
       {({ id, describedBy, invalid }) => (
         <>
-          <SegmentedControl
+          <RunnerField
             id={id}
-            invalid={invalid}
-            legend="Runtime"
-            name="runtime"
-            value={value === "local" ? "local" : "docker"}
-            describedBy={describedBy}
-            options={RUNTIME_OPTIONS.map((o) =>
-              o.value === "local" && localRefused
-                ? { ...o, unavailable: true, describedBy: `${id}-help` }
-                : o,
-            )}
+            options={options}
+            value={name}
             onChange={onChange}
+            describedBy={describedBy}
+            invalid={invalid}
           />
           {askRisk ? (
-            <LocalRiskBlock
+            <SandboxRiskBlock
               label={riskLabel ?? ""}
               variant={forProfile ? "profile" : "agent"}
               checked={risk.checked}

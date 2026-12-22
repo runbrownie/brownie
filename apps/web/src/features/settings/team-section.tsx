@@ -6,7 +6,6 @@ import {
 } from "@brownie/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { CodeText } from "@/components/code-text";
 import { ErrorLine } from "@/components/error-line";
 import { FieldShell } from "@/components/field-shell";
 import { useOutcome } from "@/components/forms/form-outcome";
@@ -281,14 +280,6 @@ function TeamForm({ server }: { server: TeamSettingsDto }) {
           {numberField("warmWindowMinutes", "min")}
           {numberField("loopGuardMessages", "messages")}
           {numberField("loopGuardWindowMinutes", "min")}
-          <div className="grid gap-0.5">
-            <p className="text-[0.8125rem] font-medium">
-              {`Local runtime: ${server.allowLocalRuntime ? "Allowed" : "Not allowed"}`}
-            </p>
-            <p className={`${smallClass} text-muted-foreground`}>
-              <CodeText text="Set `BROWNIE_ALLOW_LOCAL_RUNTIME` on the server and restart to change it." />
-            </p>
-          </div>
         </section>
         <AppsGroup />
       </fieldset>

@@ -16,6 +16,7 @@ import { agentSummary, credential, harnessesBothBody } from "@/test/agent-screen
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 const auth = vi.hoisted(() => ({ signOut: vi.fn(async () => ({ data: null, error: null })) }));
 vi.mock("@/lib/auth-client", () => ({ authClient: auth }));
@@ -37,7 +38,7 @@ const preview: Onboarding = {
     harnesses: ["claude"],
     models: [{ id: "opus" }],
     efforts: [],
-    runtime: "docker",
+    runner: dockerRunner,
   },
 };
 
@@ -894,7 +895,9 @@ const ready = async () => {
   await screen.findByRole("textbox", { name: "Name" });
   return screen.getByRole("button", { name: "Start" });
 };
-const DOCKER_OFF = "Docker isn't available on this server and local runtimes are turned off.";
+const NO_ENGINE = "This machine has no Docker Engine.";
+/** The Chief of Staff's runner when it would be Host: ready, not sandboxed. */
+const onHost = { runner: hostRunner };
 
 test("committing a name refetches the handle and shows the server's suffix", async () => {
   api.on("GET /api/onboarding?", (_, url) =>
@@ -1017,13 +1020,14 @@ test.each([
 
 const LOCAL_RISK_TEXT =
   "Docker isn't available on this server, so your Chief of Staff will run directly on this machine with full access. It has no sandbox, and it can do anything on this machine that the user running Brownie can. You can move it to Docker later, once Docker is installed.";
-test("with runtime local, Start with the box unticked shows 'Tick this to continue.' in the checkbox note, focuses the checkbox and creates nothing; Start stays enabled", async () => {
-  api.on("GET /api/onboarding?", () => json(withOptions({ runtime: "local" })));
+test("on a Host runner, Start with the box unticked shows 'Tick this to continue.' in the checkbox note, focuses the checkbox and creates nothing; Start stays enabled", async () => {
+  api.on("GET /api/onboarding?", () => json(withOptions(onHost)));
   renderApp(STEP_TWO, pending);
   const start = await ready();
   expect(
     screen.getByText(
-      (_, el) => el?.tagName === "P" && el.textContent === "Runtime · Local · full access",
+      (_, el) =>
+        el?.tagName === "P" && el.textContent === "Runner · This machine (Host) full access",
     ),
   ).toBeInTheDocument();
   expect(screen.getByRole("img", { name: "Warning" })).toBeInTheDocument();
@@ -1037,28 +1041,34 @@ test("with runtime local, Start with the box unticked shows 'Tick this to contin
   expect(creates()).toHaveLength(0);
 });
 
-test("with runtime unavailable, there is no risk checkbox and Start shows the Docker sentence without creating", async () => {
-  api.on("GET /api/onboarding?", () => json(withOptions({ runtime: "unavailable" })));
+test("with the runner unavailable, there is no risk checkbox and Start shows its reason without creating", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(
+      withOptions({
+        runner: { ...dockerRunner, status: "unavailable", reason: NO_ENGINE },
+      }),
+    ),
+  );
   renderApp(STEP_TWO, pending);
   const start = await ready();
   expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-  expect(screen.queryByText(/Local/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/full access/)).not.toBeInTheDocument();
   await userEvent.setup().click(start);
-  expect(await screen.findByRole("alert")).toHaveTextContent(DOCKER_OFF);
+  expect(await screen.findByRole("alert")).toHaveTextContent(NO_ENGINE);
   expect(start).toBeEnabled();
   expect(creates()).toHaveLength(0);
 });
 
 test.each([
   ["docker", "claude", undefined],
-  ["local", "claude", "local"],
-  ["local", "codex", "codex-local"],
-] as const)("Start navigates to the new chat (runtime %s, %s)", async (runtime, harness, ack) => {
+  ["host", "claude", "local"],
+  ["host", "codex", "codex-local"],
+] as const)("Start navigates to the new chat (runner %s, %s)", async (on, harness, ack) => {
   api.on("GET /api/harnesses", () => json(harnessesBothBody));
   api.on("GET /api/onboarding?", () =>
     json(
       withOptions({
-        runtime,
+        runner: on === "host" ? hostRunner : dockerRunner,
         harnesses: [harness],
         models: [{ id: "m1" }],
       }),
@@ -1076,7 +1086,7 @@ test.each([
   const { router } = renderApp(STEP_TWO, pending);
   const start = await ready();
   const user = userEvent.setup();
-  if (runtime === "local") await user.click(screen.getByRole("checkbox"));
+  if (on === "host") await user.click(screen.getByRole("checkbox"));
   await user.click(start);
   await waitFor(() => expect(router.state.location.pathname).toBe(`/agents/${chiefRef}/chat`));
   expect(creates().map((c) => c.body)).toEqual([
@@ -1092,7 +1102,7 @@ test.each([
 test("a double click on Start sends one create, and Codex local acknowledges 'codex-local' without waiting on /api/harnesses", async () => {
   api.on("GET /api/harnesses", never);
   api.on("GET /api/onboarding?", () =>
-    json(withOptions({ runtime: "local", harnesses: ["codex"], models: [{ id: "m1" }] })),
+    json(withOptions({ ...onHost, harnesses: ["codex"], models: [{ id: "m1" }] })),
   );
   api.on(`POST ${CREATE}`, never);
   renderApp(STEP_TWO, pending);
@@ -1167,7 +1177,7 @@ test("when the reloaded accounts mark it rejected, step 2 stays with the alert a
 });
 
 test.each([
-  ["409 docker_unavailable", 409, "docker_unavailable", DOCKER_OFF, DOCKER_OFF],
+  ["409 docker_unavailable", 409, "docker_unavailable", NO_ENGINE, NO_ENGINE],
   ["a 500", 500, "internal", "boom", "Couldn't start your Chief of Staff. Try again."],
 ])(
   "%s shows its sentence under Start, the name kept, and Start retries",
@@ -1242,7 +1252,7 @@ test("a failed Skip says so and focuses Skip, the retry", async () => {
 });
 
 test("a 400 on acknowledgedRisk asks for the tick again: the checkbox focused and 'Tick this to continue.'", async () => {
-  api.on("GET /api/onboarding?", () => json(withOptions({ runtime: "local" })));
+  api.on("GET /api/onboarding?", () => json(withOptions(onHost)));
   api.on(`POST ${CREATE}`, () =>
     json(
       {
@@ -1267,7 +1277,7 @@ test("a 400 on acknowledgedRisk asks for the tick again: the checkbox focused an
 });
 
 test("the checkbox's focus is asked for once: a later generic failure leaves focus on Start", async () => {
-  api.on("GET /api/onboarding?", () => json(withOptions({ runtime: "local" })));
+  api.on("GET /api/onboarding?", () => json(withOptions(onHost)));
   api.on(`POST ${CREATE}`, () => json({ error: { code: "internal", message: "boom" } }, 500));
   renderApp(STEP_TWO, pending);
   const start = await ready();
@@ -1283,7 +1293,7 @@ test("the checkbox's focus is asked for once: a later generic failure leaves foc
 });
 
 test("a failed Skip after the checkbox was asked for leaves focus on Skip", async () => {
-  api.on("GET /api/onboarding?", () => json(withOptions({ runtime: "local" })));
+  api.on("GET /api/onboarding?", () => json(withOptions(onHost)));
   api.on("POST /api/onboarding/skip", () =>
     json({ error: { code: "internal", message: "boom" } }, 500),
   );

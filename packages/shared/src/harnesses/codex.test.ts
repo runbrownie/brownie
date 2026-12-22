@@ -49,7 +49,6 @@ test("a removed entry or web search going live loosens; an added entry or search
 test("Codex declares its capabilities and is registered", () => {
   expect(HARNESSES.codex).toBe(CODEX);
   expect(CODEX.label).toBe("Codex");
-  expect(CODEX.runtimes).toEqual(["docker", "local"]);
   // Local widens what an agent can touch: a human acknowledges it (spec §13.1); Claude Code has no such risk.
   expect(CODEX.localRisk).toBe("codex-local");
   expect(HARNESSES.claude.localRisk).toBeUndefined();

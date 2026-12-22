@@ -155,7 +155,11 @@ test("a change to the Chief of Staff's own credential reaches its owner only", a
   await call("write_agent_file", {
     target: "or-chief-of-staff",
     file: "agent.yaml",
-    content: JSON.stringify({ harness: "claude", runtime: "local", credential: "spare" }),
+    content: JSON.stringify({
+      harness: "claude",
+      runner: "this-machine-host",
+      credential: "spare",
+    }),
     base_hash: got.files["agent.yaml"]?.hash ?? null,
   });
   await settled(mine, theirs);

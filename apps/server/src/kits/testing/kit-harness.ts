@@ -11,6 +11,7 @@ import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-ag
 import { loadConfig } from "../../config.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
 import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
+import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
@@ -39,7 +40,8 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
     BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
-  const policy = new PolicyInputs({ db: t.db });
+  const runners = thisMachineTestRunners();
+  const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(t.db, home, new KeyedMutex());
   const library = hostOnlyLibrary(hostClaude, home);
   const readModel = new ConfigReadModel({ db: t.db, configs });
@@ -51,7 +53,15 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
     policy,
     ...(o.changes ? { changes: o.changes } : {}),
   });
-  const profiles = new ProfileIndex({ db: t.db, config, library, policy, configs, kits: idx });
+  const profiles = new ProfileIndex({
+    db: t.db,
+    config,
+    library,
+    policy,
+    runners,
+    configs,
+    kits: idx,
+  });
   await idx.ensureDefault();
   const dirOf = (n: string) => path.join(home, "kits", n);
   return {

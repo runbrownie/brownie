@@ -44,7 +44,7 @@ const yamlOf = async (more: Record<string, unknown> = {}) => {
   const y = JSON.parse((await files())["agent.yaml"]?.content ?? "{}");
   return JSON.stringify({
     harness: y.harness,
-    runtime: y.runtime,
+    runner: y.runner,
     credential: y.credential,
     ...more,
   });
@@ -59,7 +59,7 @@ describe("GET", () => {
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.files["agent.yaml"]).toEqual({
-      content: expect.stringContaining('"runtime":"local"'),
+      content: expect.stringContaining('"runner":"this-machine-host"'),
       hash: expect.any(String),
     });
     expect(body.files["persona.md"]).toEqual({
@@ -68,7 +68,7 @@ describe("GET", () => {
     });
     expect(body.files["mcp.json"]).toEqual({ content: null, hash: null });
     expect(body.issues).toEqual([]);
-    expect(body.effective.values).toMatchObject({ runtime: "local" });
+    expect(body.effective.values).toMatchObject({ runner: { name: "this-machine-host" } });
     expect(body.effective.sources).toEqual(expect.any(Object));
     expect(body.status).toBeNull();
   });
@@ -188,12 +188,12 @@ describe("PUT configure, files", () => {
     expect(r.json().error.code).toBe("config_invalid");
   });
 
-  test("a human can change the runtime (Task 27)", async () => {
-    const r = await put(await edit("agent.yaml", await yamlOf({ runtime: "docker" })));
+  test("a human can change the runner (Task 27)", async () => {
+    const r = await put(await edit("agent.yaml", await yamlOf({ runner: "this-machine-docker" })));
     expect(r.statusCode).toBe(200);
-    expect((await get()).json().effective.values.runtime).toBe("docker");
+    expect((await get()).json().effective.values.runner.name).toBe("this-machine-docker");
     // Put it back: the other tests share this agent.
-    const back = await put(await edit("agent.yaml", await yamlOf({ runtime: "local" })));
+    const back = await put(await edit("agent.yaml", await yamlOf({ runner: "this-machine-host" })));
     expect(back.statusCode).toBe(200);
   });
 
@@ -232,7 +232,7 @@ describe("PUT configure, files", () => {
   });
 });
 
-test("there is no PATCH of an agent (404); Configure's identity refuses runtime, credential or projects (400)", async () => {
+test("there is no PATCH of an agent (404); Configure's identity refuses runner, credential or projects (400)", async () => {
   const before = await files();
   const ref = await t.refOf("dev");
   const patch = await t.app.inject({
@@ -242,7 +242,11 @@ test("there is no PATCH of an agent (404); Configure's identity refuses runtime,
     payload: { displayName: "X" },
   });
   expect(patch.statusCode).toBe(404);
-  for (const extra of [{ runtime: "docker" }, { credential: "work" }, { projects: ["app"] }]) {
+  for (const extra of [
+    { runner: "this-machine-docker" },
+    { credential: "work" },
+    { projects: ["app"] },
+  ]) {
     const r = await t.app.inject({
       method: "PUT",
       url: `/api/agents/${ref}/configure`,

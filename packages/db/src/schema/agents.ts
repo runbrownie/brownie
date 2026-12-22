@@ -22,9 +22,11 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./auth.ts";
 import { principals } from "./principals.ts";
+import { runners } from "./runners.ts";
 import { schedules } from "./schedules.ts";
 import { tasks } from "./tasks.ts";
 import { credentials } from "./team.ts";
@@ -32,10 +34,10 @@ import { credentials } from "./team.ts";
 /** Snapshot of live runtime state, taken every 10 s, used to reap leftovers and report lost work. */
 export type RuntimeJournal = {
   /**
-   * The runtime the process started with, recorded at its start: a stop or cleanup follows it, never agent.yaml (whose
-   * runtime only drives the next start). Absent: unknown, so a cleanup tries both the reap and the container.
+   * The runner the process started on (its `runners.id`), recorded at its start: a stop or cleanup follows it, never
+   * agent.yaml (whose runner only drives the next start). Absent: unknown, so a cleanup goes through every runner.
    */
-  runtime?: "docker" | "local";
+  runnerId?: string;
   proc?: { pid: number; start: string };
   descendants?: { pid: number; start: string }[];
   tasks: { taskId: string; description: string }[];
@@ -89,6 +91,10 @@ export const agents = pgTable(
      */
     erroredReported: boolean("errored_reported").notNull().default(false),
     runtimeJournal: jsonb("runtime_journal").$type<RuntimeJournal>(),
+    /** The runner its workload is on (null until it first starts); a runner with agents can't be deleted. */
+    workloadRunnerId: uuid("workload_runner_id").references(() => runners.id, {
+      onDelete: "restrict",
+    }),
     rateLimitNoticeOwed: boolean("rate_limit_notice_owed").notNull().default(false),
     /**
      * T-11 §6.7 (Q7): the Docker inside fallback the agent was last told of ("no_sysbox", "unknown", "no_engine" or

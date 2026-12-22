@@ -20,10 +20,16 @@ import {
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
+import { HOST_RUNNERS_OFF } from "../config.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
-import { agentRecords, principalById, principalsByHandles } from "../principals/principal-store.ts";
+import {
+  type AgentRecord,
+  agentRecords,
+  principalById,
+  principalsByHandles,
+} from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { principalSql, seedTestPrincipal } from "../test/principals.ts";
@@ -37,7 +43,7 @@ import {
 let h: AgentServiceHarness;
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 
-const leadYaml = "description: Leads the team.\nharness: claude\nruntime: local\n";
+const leadYaml = "description: Leads the team.\nharness: claude\nrunner: this-machine-host\n";
 const idOf = async (handle: string) => {
   const [r] = await agentRecords(h.db, SYSTEM, eq(schema.principals.handle, handle));
   if (!r) throw new Error(`no agent ${handle}`);
@@ -63,7 +69,7 @@ beforeAll(async () => {
   await h.addProject("app");
   await h.addCredential("work");
   await h.writeProfile("lead", leadYaml);
-  await h.writeProfile("broken", "harness: claude\ndescription: Broken.\nruntime: nonsense\n");
+  await h.writeProfile("broken", "harness: claude\ndescription: Broken.\nrunner: Not-A-Name\n");
   await h.writeProfile(
     "dev",
     [
@@ -94,14 +100,14 @@ test("create copies the profile: its four files into the agent's documents, skil
   const ref = await refFor("dev-a");
   const config = h.configDir(ref);
   const doc = (name: AgentConfigFile) => h.doc(h.docAt(ref, name));
-  // profile.yaml minus display_name and description, plus the runtime resolved at creation; comments survive.
+  // profile.yaml minus display_name and description, plus the runner resolved at creation; comments survive.
   const text = await doc("agent.yaml");
   expect(text).toContain("# the model is the team's pick");
   expect(parse(text)).toEqual({
     harness: "claude",
     effort: "high",
     env: { LOG_LEVEL: "debug" },
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "work",
   });
   expect(await doc("persona.md")).toBe("# dev\n");
@@ -113,7 +119,11 @@ test("create copies the profile: its four files into the agent's documents, skil
   expect(readFileSync(path.join(h.workdir(ref), "notes/start.md"), "utf8")).toBe("read me\n");
   expect(readFileSync(path.join(h.workdir(ref), "AGENTS.md"), "utf8")).toBe("");
   expect(existsSync(path.join(h.workdir(ref), "files"))).toBe(false);
-  expect(a).toMatchObject({ runtime: "docker", credential: "work", projects: [] });
+  expect(a).toMatchObject({
+    runner: { name: "this-machine-docker" },
+    credential: "work",
+    projects: [],
+  });
   expect(a.avatarVersion).toMatch(/^\d+-6$/);
   // Spec §5.2: the profile's display name labels the profile; the agent's is its handle. The description is the profile's.
   expect(a).toMatchObject({ displayName: "dev-a", description: "Builds things." });
@@ -153,7 +163,7 @@ test("create from a profile whose MCP server has a secret in a remote header suc
     .onConflictDoNothing();
   await h.writeProfile(
     "remote-secret",
-    "harness: claude\ndescription: Remote.\nruntime: docker\nsecrets:\n  GH: github-token\n",
+    "harness: claude\ndescription: Remote.\nrunner: this-machine-docker\nsecrets:\n  GH: github-token\n",
     {
       "mcp.json":
         '{"mcpServers":{"r":{"url":"https://mcp.example.com","headers":{"A":"${GH}"}}}}\n',
@@ -190,7 +200,7 @@ test("the agent's avatar is its own config/avatar.svg, still served after the pr
 
 test("create from an invalid profile is refused with the Profiles fix", async () => {
   // No description: profile.yaml has errors.
-  await h.writeProfile("xy", "harness: claude\nruntime: docker\n");
+  await h.writeProfile("xy", "harness: claude\nrunner: this-machine-docker\n");
   await h.profiles.scan();
   await expect(h.svc.create(body("from-x", { profile: "xy" }), human)).rejects.toMatchObject({
     code: "profile_invalid",
@@ -220,45 +230,168 @@ test("editing the profile afterwards changes nothing in the agent's config/ and 
   expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^\d+-6$/);
 });
 
-test("create from a profile that names no runtime writes docker", async () => {
+test.each([
+  {
+    seed: "the New agent choice, over everything else",
+    body: { profile: "seeded", kits: ["host-kit"], runner: "this-machine-docker" },
+    teamDefault: "this-machine-host",
+    runner: "this-machine-docker",
+  },
+  {
+    seed: "the profile's, over its kits and the team default",
+    body: { profile: "seeded", kits: ["host-kit"] },
+    teamDefault: "this-machine-docker",
+    runner: "this-machine-host",
+  },
+  {
+    seed: "the first kit that sets one, over the team default",
+    body: { profile: "plain", kits: ["no-runner-kit", "host-kit"] },
+    teamDefault: "this-machine-docker",
+    runner: "this-machine-host",
+  },
+  {
+    seed: "the team default",
+    body: { profile: "plain" },
+    teamDefault: "this-machine-host",
+    runner: "this-machine-host",
+  },
+  {
+    seed: "This machine (Docker) when nothing sets one",
+    body: { profile: "plain" },
+    teamDefault: undefined,
+    runner: "this-machine-docker",
+  },
+])("the runner is resolved at creation and written into the agent: $seed", async (c) => {
   await h.writeProfile("plain", "harness: claude\ndescription: Plain.\n");
+  await h.writeProfile(
+    "seeded",
+    "harness: claude\ndescription: Seeded.\nrunner: this-machine-host\n",
+  );
+  await writeKit("host-kit", "description: Host.\nrunner: this-machine-host\n");
+  await writeKit("no-runner-kit");
   await h.profiles.scan();
-  await h.svc.create(body("rt-default", { profile: "plain" }), human);
-  expect(await agentYamlOf("rt-default")).toMatchObject({ runtime: "docker" });
+  await h.kits.scan();
+  h.defaults.defaultRunner = c.teamDefault;
+  const handle = `seed-${randomUUID().slice(0, 6)}`;
+  try {
+    await h.svc.create(body(handle, c.body), human);
+  } finally {
+    h.defaults.defaultRunner = undefined;
+  }
+  expect((await agentYamlOf(handle)).runner).toBe(c.runner);
 });
 
-test("the runtime: the body's, else the profile's; projects and may_spawn from the body", async () => {
+test("changing the team default moves no existing agent", async () => {
+  await h.writeProfile("plain", "harness: claude\ndescription: Plain.\n");
+  await h.profiles.scan();
+  await h.svc.create(body("stays-put", { profile: "plain" }), human);
+  const before = await configOf("stays-put", "agent.yaml");
+  h.defaults.defaultRunner = "this-machine-host";
+  try {
+    const resolver = new ConfigResolver({
+      configs: h.configs,
+      library: h.library,
+      kits: h.kits,
+      serverImage: "img:1",
+      warmWindowMinutes: () => 70,
+    });
+    const [row] = await agentRows("stays-put");
+    expect(await configOf("stays-put", "agent.yaml")).toBe(before);
+    expect((await resolver.effective(row as AgentRecord)).config.runner).toBe(
+      "this-machine-docker",
+    );
+    // A new agent takes the new default.
+    await h.svc.create(body("moves-in", { profile: "plain" }), human);
+    expect((await agentYamlOf("moves-in")).runner).toBe("this-machine-host");
+  } finally {
+    h.defaults.defaultRunner = undefined;
+  }
+});
+
+test.each([
+  { from: "the New agent choice", body: { profile: "plain", runner: "gpu-box" } },
+  { from: "the profile", body: { profile: "on-gpu" } },
+  { from: "a kit", body: { profile: "plain", kits: ["gpu-kit"] } },
+  { from: "the team default", body: { profile: "plain" }, teamDefault: "gpu-box" },
+])("an unknown runner name is an error that names it, never a fallback: $from", async (c) => {
+  await h.writeProfile("plain", "harness: claude\ndescription: Plain.\n");
+  await h.writeProfile("on-gpu", "harness: claude\ndescription: On a GPU.\nrunner: gpu-box\n");
+  await writeKit("gpu-kit", "description: GPU.\nrunner: gpu-box\n");
+  await h.profiles.scan();
+  await h.kits.scan();
+  h.defaults.defaultRunner = c.teamDefault;
+  const handle = `lost-${randomUUID().slice(0, 6)}`;
+  try {
+    await expect(h.svc.create(body(handle, c.body), human)).rejects.toMatchObject({
+      status: 400,
+      extra: { fields: { runner: "Runner `gpu-box` doesn't exist on this server." } },
+    });
+  } finally {
+    h.defaults.defaultRunner = undefined;
+  }
+  expect(await agentRows(handle)).toEqual([]);
+});
+
+test("a kit's runner is a creation seed, not a runtime layer", async () => {
+  await h.writeProfile("plain", "harness: claude\ndescription: Plain.\n");
+  await writeKit("seed-kit", "description: Seeds Host.\nrunner: this-machine-host\n");
+  await h.profiles.scan();
+  await h.kits.scan();
+  await h.svc.create(body("kit-seeded", { profile: "plain", kits: ["seed-kit"] }), human);
+  await h.svc.create(
+    body("kit-carried", { profile: "plain", kits: ["seed-kit"], runner: "this-machine-docker" }),
+    human,
+  );
+  // The kit then names another runner: neither agent follows it.
+  await writeKit("seed-kit", "description: Seeds Docker.\nrunner: this-machine-docker\n");
+  await h.kits.scan();
+  const resolver = new ConfigResolver({
+    configs: h.configs,
+    library: h.library,
+    kits: h.kits,
+    serverImage: "img:1",
+    warmWindowMinutes: () => 70,
+  });
+  const runnerOf = async (handle: string) => {
+    const [row] = await agentRows(handle);
+    return (await resolver.effective(row as AgentRecord)).config.runner;
+  };
+  expect(await runnerOf("kit-seeded")).toBe("this-machine-host");
+  expect(await runnerOf("kit-carried")).toBe("this-machine-docker");
+});
+
+test("the runner: the body's, else the profile's; projects and may_spawn from the body", async () => {
   await h.writeProfile("helper", "harness: claude\ndescription: Helps.\n");
   await h.profiles.scan();
-  await h.svc.create(body("rt-body", { profile: "lead", runtime: "docker" }), human);
-  expect(await agentYamlOf("rt-body")).toMatchObject({ runtime: "docker" });
+  await h.svc.create(body("rt-body", { profile: "lead", runner: "this-machine-docker" }), human);
+  expect(await agentYamlOf("rt-body")).toMatchObject({ runner: "this-machine-docker" });
   await h.svc.create(
     body("rt-tpl", { profile: "lead", projects: [], maySpawn: ["helper"] }),
     human,
   );
   expect(await agentYamlOf("rt-tpl")).toEqual({
     harness: "claude",
-    runtime: "local",
+    runner: "this-machine-host",
     projects: [],
     credential: "work",
     may_spawn: ["helper"],
   });
 });
 
-test("picking runtime local needs the server's gate, and Docker for a bypass profile", async () => {
+test("picking This machine (Host) needs the server's gate, and a sandboxed runner for a bypass profile", async () => {
   await h.writeProfile(
     "bypass",
     "harness: claude\ndescription: Bypass.\npermission_mode: bypass\n",
   );
   await h.profiles.scan();
   await expect(
-    h.svc.create(body("byp-1", { profile: "bypass", runtime: "local" }), human),
-  ).rejects.toMatchObject({ extra: { fields: { runtime: FIELD_MSG.bypassNeedsDocker } } });
+    h.svc.create(body("byp-1", { profile: "bypass", runner: "this-machine-host" }), human),
+  ).rejects.toMatchObject({ extra: { fields: { runner: FIELD_MSG.bypassNeedsSandbox } } });
   h.defaults.allowLocal = false;
   try {
     await expect(
-      h.svc.create(body("gate-1", { profile: "plain", runtime: "local" }), human),
-    ).rejects.toMatchObject({ extra: { fields: { runtime: FIELD_MSG.localDisabled } } });
+      h.svc.create(body("gate-1", { profile: "plain", runner: "this-machine-host" }), human),
+    ).rejects.toMatchObject({ extra: { fields: { runner: HOST_RUNNERS_OFF } } });
   } finally {
     h.defaults.allowLocal = true;
   }
@@ -279,7 +412,7 @@ test("create: layout on disk, rows, projects from the body; then summary in tree
   expect(a).toMatchObject({
     ref: await refFor("lead"),
     handle: "lead",
-    runtime: "local",
+    runner: { name: "this-machine-host" },
     credential: "work",
     projects: ["app"],
     depth: 0,
@@ -287,7 +420,7 @@ test("create: layout on disk, rows, projects from the body; then summary in tree
   });
   expect(await agentYamlOf("lead")).toEqual({
     harness: "claude",
-    runtime: "local",
+    runner: "this-machine-host",
     projects: ["app"],
     credential: "work",
   });
@@ -372,7 +505,7 @@ test("projects: duplicate names are deduped (order kept) at create", async () =>
 });
 
 test("PATCH takes identity fields only: any other key is refused as unknown", () => {
-  for (const key of ["runtime", "credential", "projects"]) {
+  for (const key of ["runner", "credential", "projects"]) {
     const r = identityChangesSchema.safeParse({ [key]: key === "projects" ? [] : "local" });
     expect(r.success).toBe(false);
     expect(r.error?.issues[0]).toMatchObject({ code: "unrecognized_keys", keys: [key] });
@@ -676,7 +809,7 @@ test.each([
   [
     "one credential",
     ["solo"],
-    { yaml: { harness: "claude", runtime: "docker", credential: "solo" } },
+    { yaml: { harness: "claude", runner: "this-machine-docker", credential: "solo" } },
   ],
   [
     "two credentials",
@@ -728,13 +861,17 @@ const noProfile = (handle: string, extra: Record<string, unknown> = {}) => ({
 const writeKit = (name: string, yaml = "description: A kit.\n") =>
   writeKitFiles(h.db, h.home, name, { "kit.yaml": yaml });
 
-test("create without a profile: agent.yaml is the runtime and credential, an empty workspace AGENTS.md, the handle as display name", async () => {
+test("create without a profile: agent.yaml is the runner and credential, an empty workspace AGENTS.md, the handle as display name", async () => {
   const a = await h.svc.create(noProfile("blank-1", { credential: "work" }), human);
-  expect(a).toMatchObject({ handle: "blank-1", displayName: "blank-1", runtime: "docker" });
+  expect(a).toMatchObject({
+    handle: "blank-1",
+    displayName: "blank-1",
+    runner: { name: "this-machine-docker" },
+  });
   const ref = await refFor("blank-1");
   expect(await agentYamlOf("blank-1")).toEqual({
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "work",
   });
   expect(readFileSync(path.join(h.workdir(ref), "AGENTS.md"), "utf8")).toBe("");
@@ -764,12 +901,12 @@ test("create without a profile writes the given kits and may_spawn; an unknown k
   await writeKit("github");
   await h.profiles.scan();
   await h.svc.create(
-    noProfile("blank-2", { kits: ["github"], maySpawn: ["lead"], runtime: "docker" }),
+    noProfile("blank-2", { kits: ["github"], maySpawn: ["lead"], runner: "this-machine-docker" }),
     human,
   );
   expect(await agentYamlOf("blank-2")).toEqual({
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "work",
     kits: ["github"],
     may_spawn: ["lead"],
@@ -789,16 +926,16 @@ test("create without a profile: the only credential is written into agent.yaml",
   await h.svc.create(noProfile("blank-4"), human);
   expect(await agentYamlOf("blank-4")).toEqual({
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "work",
   });
 });
 
-test("create without a profile: a local runtime still needs the server's gate", async () => {
+test("create without a profile: This machine (Host) still needs the server's gate", async () => {
   h.defaults.allowLocal = false;
   try {
     await expect(
-      h.svc.create(noProfile("blank-5", { runtime: "local" }), human),
+      h.svc.create(noProfile("blank-5", { runner: "this-machine-host" }), human),
     ).rejects.toMatchObject({ code: "validation_error" });
     expect(await agentRows("blank-5")).toEqual([]);
   } finally {
@@ -812,7 +949,7 @@ test("create from a profile is unchanged by an optional profile (regression)", a
   expect(await agentYamlOf("from-reg")).toEqual({
     harness: "claude",
     effort: "high",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "work",
   });
   const ref = await refFor("from-reg");

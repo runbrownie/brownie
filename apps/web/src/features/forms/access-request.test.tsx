@@ -187,7 +187,7 @@ test("the open Docker inside card names it in its heading and lists its three gi
 
 test.each([
   ["no_sysbox", "This host has no Sysbox, so Docker inside can't run."],
-  ["local", "@dev runs on this machine and already has Docker."],
+  ["unsandboxed", "@dev runs on this machine and already has Docker."],
 ] as const)(
   "a Docker inside blocker (%s) shows its line as a status, and holds Approve",
   async (blocker, line) => {

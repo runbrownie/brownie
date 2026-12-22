@@ -9,8 +9,8 @@ import { Section } from "./section";
 
 /**
  * Claude Code's permissions: the permission mode lives in agent.yaml (`permission_mode`, default auto; not a run
- * setting, §7.1); rules, hooks and the rest are settings.json, edited in its file tab. Bypass needs Docker: on a local
- * agent it is `aria-disabled` and described.
+ * setting, §7.1); rules, hooks and the rest are settings.json, edited in its file tab. Bypass needs a sandboxed
+ * runner: on one that isn't, it is `aria-disabled` and described.
  */
 function ClaudePermissionsForm() {
   const noteId = useId();

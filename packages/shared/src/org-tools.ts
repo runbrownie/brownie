@@ -78,11 +78,10 @@ export const createAgentToolSchema = z.strictObject({
     .array(ref)
     .optional()
     .describe("Profile names it may spawn (default: none, so it gets no spawn tools)"),
-  runtime: z
-    .enum(["docker", "local"])
+  runner: ref
     .optional()
     .describe(
-      "docker (sandboxed) or local (full access to the host). Default: the profile's, else docker.",
+      "The runner's name, e.g. this-machine-docker (sandboxed) or this-machine-host (full access to the host). Default: the profile's, else a kit's, else the team's default runner. Fixed at creation.",
     ),
   acknowledged_risk: acknowledgedRisk,
 });

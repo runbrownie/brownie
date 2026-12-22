@@ -1,6 +1,5 @@
 import type { HarnessEvent } from "@brownie/shared";
 import type { DriverLog } from "../process-support.ts";
-import type { TransportFactory } from "../transport/types.ts";
 import type { HarnessDriver } from "../types.ts";
 import { CodexProcess } from "./process.ts";
 
@@ -30,17 +29,13 @@ export function isCodexResumeUnrecoverable(e: Extract<HarnessEvent, { type: "err
   return e.source === "resume" && /no rollout found/i.test(e.message);
 }
 
-export function createCodexDriver(d: {
-  log: DriverLog;
-  transports: { docker: TransportFactory; local?: TransportFactory };
-}): HarnessDriver {
+/** `codex app-server` over the transport each start hands it (the agent's runner). */
+export function createCodexDriver(d: { log: DriverLog }): HarnessDriver {
   return {
     start(spec, opts) {
-      const factory = d.transports[spec.runtime];
-      if (!factory) throw new Error(`No ${spec.runtime} transport configured`);
       if (opts.fork && !("threadId" in opts.fork))
         throw new Error("Codex forks from a thread, not a Claude Code snapshot");
-      return new CodexProcess(spec, opts, factory(spec, [...CODEX_APP_SERVER_ARGS]), d.log);
+      return new CodexProcess(spec, opts, opts.transport(spec, [...CODEX_APP_SERVER_ARGS]), d.log);
     },
   };
 }

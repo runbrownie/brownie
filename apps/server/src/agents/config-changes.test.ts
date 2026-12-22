@@ -7,6 +7,7 @@ import { loadConfig } from "../config.ts";
 import { fakeKitRefs, noKitSaves } from "../kits/testing/fake-kits.ts";
 import { ProfileIndex } from "../profiles/profile-index.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { folderSource, hostOnlyLibrary } from "../test/library.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import type { ConfigResolver, Effective } from "./config-resolver.ts";
@@ -21,6 +22,7 @@ import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -42,7 +44,7 @@ afterEach(async () => {
 const SECRET = "ghp_TOPSECRETvalue1234567890";
 
 const doc = (yaml: Record<string, unknown> = {}, more: Partial<ConfigDoc> = {}): ConfigDoc => ({
-  yaml: { runtime: "local", ...yaml },
+  yaml: { runner: "this-machine-host", ...yaml },
   settings: {},
   mcp: { mcpServers: {} },
   ...more,
@@ -91,7 +93,7 @@ function world(
   const driver = new FakeDriver();
   const prepareStart: PrepareStart = async (a) => {
     const effective: Effective = { ...testEffective(), doc: startedDoc, library: startedLibrary };
-    return { ...okSpec(a), effective };
+    return { ...hostRun(a), ...okSpec(a), effective };
   };
   const bus = new EventBus();
   const frames: unknown[] = [];
@@ -104,7 +106,7 @@ function world(
     tokens: noopTokens,
     log: silentLog,
     forward: noForward,
-    configs: { runtimeOf: async () => "local" },
+    configs: { runnerOf: async () => "this-machine-host" },
   });
   closers.push(() => runtimes.stopAll());
   const current = new Map<string, ConfigDoc>();
@@ -192,8 +194,8 @@ test("liveChildren followingCredential keeps the children without their own cred
   const follower = await agent({ kind: "ephemeral", reportsTo: lead });
   const unreadable = await agent({ kind: "ephemeral", reportsTo: lead });
   const byRef = new Map([
-    [(await rowOf(own)).ref, { yaml: { runtime: "local", credential: "mine" } }],
-    [(await rowOf(follower)).ref, { yaml: { runtime: "local" } }],
+    [(await rowOf(own)).ref, { yaml: { runner: "this-machine-host", credential: "mine" } }],
+    [(await rowOf(follower)).ref, { yaml: { runner: "this-machine-host" } }],
   ]);
   const configs = {
     parsed: async (ref: string) => byRef.get(ref) ?? { issues: [] },
@@ -374,7 +376,7 @@ test("a parent's credential change restarts its idle live session, which resumes
   await vi.waitFor(() => expect(w.driver.starts).toHaveLength(2));
   const own = (await rowOf(session)).sessionId;
   expect(own).toBeTruthy();
-  expect(w.driver.last.opts).toEqual({ resumeSessionId: own });
+  expect(w.driver.last.opts).toEqual({ transport: expect.any(Function), resumeSessionId: own });
   const notices = async (id: string) =>
     (
       await h.t.sql<{ body: string }[]>`
@@ -472,11 +474,13 @@ test("a profile whose skill became missing shows the issue after libraryChanged,
     BROWNIE_HOME: home,
   });
   const library = hostOnlyLibrary(path.join(home, "claude"), home, [folderSource(src, ["tdd"])]);
+  const runners = thisMachineTestRunners();
   const profiles = new ProfileIndex({
     db: h.t.db,
     config: cfg,
     library,
-    policy: new PolicyInputs({ db: h.t.db }),
+    policy: new PolicyInputs({ runners }),
+    runners,
     configs: testConfigStore(h.t.db, home),
     kits: fakeKitRefs(),
   });

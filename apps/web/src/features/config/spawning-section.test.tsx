@@ -14,6 +14,7 @@ import { credential, harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { type HarnessProps, ScopeHarness } from "@/test/config-harness";
 import { json, mockApi } from "@/test/mock-api";
 import { renderInRouter } from "@/test/render-in-router";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 import { SpawningSection } from "./spawning-section";
 
 const profile = (name: string, description: string, errors = 0, secretEnvNames: string[] = []) => ({
@@ -47,7 +48,7 @@ afterEach(() => off());
 function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   const { readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} readOnly={readOnly} {...draft}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} readOnly={readOnly} {...draft}>
       <SpawningSection />
     </ScopeHarness>,
   );
@@ -70,7 +71,10 @@ test("picking designer writes may_spawn: [designer]; the picker lists valid prof
   // A profile with errors can't be spawned: it is not offered.
   expect(within(list).queryByText("broken")).toBeNull();
   await userEvent.click(within(list).getByRole("option", { name: /designer/ }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", may_spawn: ["designer"] });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    may_spawn: ["designer"],
+  });
   await userEvent.keyboard("{Escape}");
   expect(within(section()).queryByText("Off")).toBeNull();
   expect(within(section()).getByText("designer")).toBeInTheDocument();
@@ -81,17 +85,20 @@ test("picking designer writes may_spawn: [designer]; the picker lists valid prof
 
 test("a missing or invalid profile stays as a red row and is never removed by itself", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", may_spawn: ["dev", "gone", "broken"] }, onYaml });
+  show({ yaml: { runner: "this-machine-docker", may_spawn: ["dev", "gone", "broken"] }, onYaml });
   expect(await within(section()).findByText("Profile gone is missing")).toBeInTheDocument();
   expect(within(section()).getByText("Profile broken is missing")).toBeInTheDocument();
   expect(within(section()).getByText("Implements tasks.")).toBeInTheDocument();
   expect(onYaml).not.toHaveBeenCalled();
   await userEvent.click(within(section()).getByRole("button", { name: "Remove profile 2" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", may_spawn: ["dev", "broken"] });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    may_spawn: ["dev", "broken"],
+  });
 });
 
 test("read-only: the list's rows are text: no picker, no input and no remove", () => {
-  show({ yaml: { runtime: "docker", may_spawn: ["dev"] }, readOnly: true });
+  show({ yaml: { runner: "this-machine-docker", may_spawn: ["dev"] }, readOnly: true });
   expect(within(section()).queryByRole("button")).toBeNull();
   expect(within(section()).queryByRole("textbox")).toBeNull();
   expect(within(section()).queryByRole("combobox")).toBeNull();
@@ -100,7 +107,7 @@ test("read-only: the list's rows are text: no picker, no input and no remove", (
 
 test("a failed background refetch keeps the red missing rows", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  show({ yaml: { runtime: "docker", may_spawn: ["gone"] }, client });
+  show({ yaml: { runner: "this-machine-docker", may_spawn: ["gone"] }, client });
   expect(await within(section()).findByText("Profile gone is missing")).toBeInTheDocument();
   mockApi({ "GET /api/profiles": () => json({ error: { code: "x", message: "x" } }, 500) });
   await client.refetchQueries({ queryKey: ["profiles"] });
@@ -148,7 +155,7 @@ test("the consent note names a profile's kit secrets: designer's kit design maps
 const HP = (name: string, over: Record<string, unknown> = {}) => ({
   ...profile(name, `${name} role.`),
   harness: "claude",
-  runtime: "docker",
+  runner: dockerRunner,
   ...over,
 });
 const world = (profiles: unknown[], credentials: unknown[] = []) =>
@@ -156,11 +163,11 @@ const world = (profiles: unknown[], credentials: unknown[] = []) =>
     "GET /api/profiles": () => json({ dir: "/p", profiles }),
     "GET /api/harnesses": () => json(harnessesBothBody),
     "GET /api/credentials": () => json({ credentials }),
-    "GET /api/settings/team": () => json({ allowLocalRuntime: true }),
+    "GET /api/settings/team": () => json({}),
   });
 const cred = (name: string, harness: "claude" | "codex") => credential(name, "api_key", harness);
 function showRouted(
-  yaml: Record<string, unknown> = { runtime: "docker" },
+  yaml: Record<string, unknown> = { runner: "this-machine-docker" },
   props: HarnessProps = {},
 ) {
   return renderInRouter(
@@ -189,7 +196,7 @@ test("each option's second line names the harness", async () => {
 test("a profile the spawn check would refuse carries the human refusal on its option, which stays selectable", async () => {
   world([HP("designer-codex", { harness: "codex" })]);
   const onYaml = vi.fn();
-  showRouted({ runtime: "docker", harness: "claude" }, { onYaml });
+  showRouted({ runner: "this-machine-docker", harness: "claude" }, { onYaml });
   const list = await openPicker();
   const option = within(list).getByRole("option", { name: /designer-codex/ });
   const note = within(option).getByText(
@@ -208,14 +215,14 @@ test("a profile the spawn check would refuse carries the human refusal on its op
 
 test("a same-harness spawner needs no profile credential: no refusal", async () => {
   world([HP("designer-codex", { harness: "codex" })]);
-  showRouted({ runtime: "docker", harness: "codex" });
+  showRouted({ runner: "this-machine-docker", harness: "codex" });
   const list = await openPicker();
   expect(within(list).queryByText(/has no credential yet/)).toBeNull();
 });
 
 test("a non-refusing option has no aria-describedby", async () => {
   world([HP("plain")]);
-  showRouted({ runtime: "docker", harness: "claude" });
+  showRouted({ runner: "this-machine-docker", harness: "claude" });
   const list = await openPicker();
   expect(within(list).getByRole("option", { name: /plain/ })).not.toHaveAttribute(
     "aria-describedby",
@@ -224,14 +231,14 @@ test("a non-refusing option has no aria-describedby", async () => {
 
 test("a spawner whose agent.yaml has no or an invalid harness renders no refusal and does not crash", async () => {
   world([HP("designer-codex", { harness: "codex" })]);
-  showRouted({ runtime: "docker" });
+  showRouted({ runner: "this-machine-docker" });
   let list = await openPicker();
   expect(within(list).getByRole("option", { name: /designer-codex/ })).toBeInTheDocument();
   expect(within(list).queryByText(/has no credential yet/)).toBeNull();
   await userEvent.keyboard("{Escape}");
   cleanup();
   world([HP("designer-codex", { harness: "codex" })]);
-  showRouted({ runtime: "docker", harness: "bogus" });
+  showRouted({ runner: "this-machine-docker", harness: "bogus" });
   list = await openPicker();
   expect(within(list).getByRole("option", { name: /designer-codex/ })).toBeInTheDocument();
   expect(within(list).queryByText(/has no credential yet/)).toBeNull();
@@ -239,7 +246,7 @@ test("a spawner whose agent.yaml has no or an invalid harness renders no refusal
 
 test("the refusal is repeated on the saved list row", async () => {
   world([HP("designer-codex", { harness: "codex" })]);
-  showRouted({ runtime: "docker", harness: "claude", may_spawn: ["designer-codex"] });
+  showRouted({ runner: "this-machine-docker", harness: "claude", may_spawn: ["designer-codex"] });
   const row = await screen.findByText(/has no credential yet/);
   expect(row.closest("li")).toHaveTextContent("designer-codex");
   // The keyboard-reachable "Set a credential" link lives on the saved row only.
@@ -253,7 +260,11 @@ test("the saved row says which credential a profile's agents use", async () => {
     [HP("designer", { harness: "codex", credential: "team-key" }), HP("plain")],
     [cred("team-key", "codex")],
   );
-  showRouted({ runtime: "docker", harness: "claude", may_spawn: ["designer", "plain"] });
+  showRouted({
+    runner: "this-machine-docker",
+    harness: "claude",
+    may_spawn: ["designer", "plain"],
+  });
   const row = await screen.findByText("They use credential team-key.");
   expect(row.closest("li")).toHaveTextContent("designer");
   expect(screen.getAllByText(/They use credential/)).toHaveLength(1);
@@ -322,18 +333,21 @@ test("picking a Codex profile shows the composed consent note in the footer", as
   ).toBeInTheDocument();
 });
 
-test("a local Codex profile: the persistent badge on its option and the local consent note", async () => {
+test("a Codex profile on a Host runner: the persistent badge on its option and the local consent note", async () => {
   world(
-    [HP("local-dev", { harness: "codex", runtime: "local", credential: "team-key" }), HP("plain")],
+    [
+      HP("local-dev", { harness: "codex", runner: hostRunner, credential: "team-key" }),
+      HP("plain"),
+    ],
     [cred("team-key", "codex")],
   );
   showRouted();
   const list = await openPicker();
   const option = within(list).getByRole("option", { name: /local-dev/ });
-  expect(await within(option).findByText("Local · full access")).toBeInTheDocument();
+  expect(await within(option).findByText("Host · full access")).toBeInTheDocument();
   expect(within(option).getByRole("img", { name: "Warning" })).toBeInTheDocument();
   expect(
-    within(within(list).getByRole("option", { name: /plain/ })).queryByText("Local · full access"),
+    within(within(list).getByRole("option", { name: /plain/ })).queryByText("Host · full access"),
   ).toBeNull();
   await userEvent.click(option);
   expect(
@@ -346,7 +360,7 @@ test("a local Codex profile: the persistent badge on its option and the local co
 
 test("when the option is refused too, the refusal comes before the consent note in the footer", async () => {
   world([HP("designer-codex", { harness: "codex", secretEnvNames: ["FIGMA_TOKEN"] })]);
-  showRouted({ runtime: "docker", harness: "claude" });
+  showRouted({ runner: "this-machine-docker", harness: "claude" });
   const list = await openPicker();
   await userEvent.click(within(list).getByRole("option", { name: /designer-codex/ }));
   const footer = (await screen.findByText(/Spawned agents get/)).parentElement as HTMLElement;
@@ -357,6 +371,6 @@ test("when the option is refused too, the refusal comes before the consent note 
 
 test("a profile whose named credential no longer exists reads as missing, never spawnable", async () => {
   world([HP("designer", { harness: "codex", credential: "gone" })], [cred("other", "codex")]);
-  showRouted({ runtime: "docker", harness: "claude", may_spawn: ["designer"] });
+  showRouted({ runner: "this-machine-docker", harness: "claude", may_spawn: ["designer"] });
   expect(await screen.findByText("Profile designer is missing")).toBeInTheDocument();
 });

@@ -5,6 +5,7 @@ import type { AgentConfigStore } from "../../agents/config-store.ts";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
 import { ApiError } from "../../errors.ts";
 import type { LibraryIndex } from "../../library/library-index.ts";
+import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { KitIndex } from "../kit-index.ts";
 
 type KitSpec = Partial<Omit<Layer, "source">> | "invalid";
@@ -63,13 +64,13 @@ export function testKitIndex(d: {
   brownieHome: string;
   library: Pick<LibraryIndex, "resolveSkill">;
   configs: Pick<AgentConfigStore, "all">;
-  policy?: Pick<PolicyInputs, "runtimeOf">;
+  policy?: Pick<PolicyInputs, "sandboxedOf">;
 }): KitIndex {
   return new KitIndex({
     db: d.db,
     brownieHome: d.brownieHome,
     library: d.library,
     readModel: new ConfigReadModel({ db: d.db, configs: d.configs }),
-    policy: d.policy ?? new PolicyInputs({ db: d.db }),
+    policy: d.policy ?? new PolicyInputs({ runners: thisMachineTestRunners() }),
   });
 }

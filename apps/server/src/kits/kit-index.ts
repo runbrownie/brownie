@@ -8,17 +8,17 @@ import {
   DEFAULT_KIT_DESCRIPTION,
   isReservedKitName,
   KIT_FILES,
+  KIT_LOCAL_REFUSAL,
   KIT_MSG,
   type KitDetail,
   type KitFile,
   type KitYaml,
   kitDescriptionSchema,
-  kitLocalRefusal,
   type Layer,
   MSG,
   NAME_PATTERN,
   type ProfileIssue,
-  touchesLocalRuntime,
+  touchesUnsandboxed,
 } from "@brownie/shared";
 import { eq, notInArray } from "drizzle-orm";
 import { stringify } from "yaml";
@@ -78,10 +78,10 @@ function textsOf(docs: Map<string, string> | StoredDocs): KitTexts {
 /** An issue's identity, severity left out: a rule one pass warns on and another refuses is the same issue. */
 const issueKey = (i: ProfileIssue) => `${i.file}\0${i.message}\0${i.path ?? ""}`;
 
-/** A carrier of a kit: what the delete refusal lists and what the local-runtime rule reads. */
+/** A carrier of a kit: what the delete refusal lists. */
 export type KitCarriers = {
-  agents: { id: string; handle: string; archived: boolean; runtime: string }[];
-  profiles: { name: string; runtime: string }[];
+  agents: { id: string; handle: string; archived: boolean }[];
+  profiles: { name: string }[];
 };
 
 /**
@@ -99,7 +99,7 @@ export class KitIndex {
   private readonly docs: ConfigDocuments;
   private readonly library: Pick<LibraryIndex, "resolveSkill">;
   private readonly readModel: Pick<ConfigReadModel, "agents">;
-  private readonly policy: Pick<PolicyInputs, "runtimeOf">;
+  private readonly policy: Pick<PolicyInputs, "sandboxedOf">;
   private readonly changes: (() => Pick<ConfigChanges, "kitSaved">) | undefined;
   private readonly actions: OrgActionsPort | undefined;
   /**
@@ -118,7 +118,7 @@ export class KitIndex {
     /** Who carries a kit: every non-terminated agent's agent.yaml (spec §14). */
     readModel: Pick<ConfigReadModel, "agents">;
     /** A profile's runtime as a spawn would get it (the local-runtime rule over profile carriers). */
-    policy: Pick<PolicyInputs, "runtimeOf">;
+    policy: Pick<PolicyInputs, "sandboxedOf">;
     /**
      * A kit write restarts the agents it changes (plan Task 6), through `kitSaved`, which takes over the write's lock.
      * Lazy: `ConfigChanges` is built after the index. Absent in tests of the index alone.
@@ -298,8 +298,7 @@ export class KitIndex {
   /**
    * Every non-terminated agent (archived included and marked) whose own agent.yaml lists the kit, spawned agents too
    * (their `kits:` is copied from the profile), and every profile whose indexed config lists it, sorted. For `default`:
-   * every agent and every profile; one whose config can't be read counts as local (the policy fails closed). The agents
-   * are those `viewer` may see: a display passes its own; the delete refusal reads every agent (`SYSTEM`).
+   * every agent and every profile. The agents are those `viewer` may see: a display passes its own; the delete refusal reads every agent (`SYSTEM`).
    */
   async carriedBy(name: string, viewer: Viewer): Promise<KitCarriers> {
     return (await this.carriedByEach([name], viewer)).get(name) as KitCarriers;
@@ -323,15 +322,11 @@ export class KitIndex {
             id: a.id,
             handle: a.handle,
             archived: a.archived,
-            runtime: a.yaml?.runtime ?? "local",
           }))
           .sort((x, y) => x.handle.localeCompare(y.handle)),
         profiles: rows
           .filter((r) => all || (r.config?.kits ?? []).includes(name))
-          .map((r) => ({
-            name: r.name,
-            runtime: r.config ? this.policy.runtimeOf(r.config.runtime) : "local",
-          }))
+          .map((r) => ({ name: r.name }))
           .sort((x, y) => x.name.localeCompare(y.name)),
       });
     }
@@ -369,9 +364,9 @@ export class KitIndex {
   }
 
   /**
-   * Or §18a item 3: whether a local-runtime agent (archived included) or local profile carries the kit. Fails closed:
-   * an agent whose agent.yaml doesn't parse, or a profile with no indexed config, may carry any kit on any runtime, so
-   * it counts as a local carrier of every kit (as every agent does for `default`). `carriedBy` (the in-use list) still
+   * Or §18a item 3: whether an agent (archived included) or a profile on a runner that isn't sandboxed carries the kit.
+   * Fails closed: an agent whose agent.yaml doesn't parse, or a profile with no indexed config, may carry any kit on any
+   * runner, so it counts as such a carrier of every kit (as every agent does for `default`). `carriedBy` (the in-use list) still
    * lists only real carriers.
    */
   async carriedLocally(name: string): Promise<boolean> {
@@ -381,7 +376,7 @@ export class KitIndex {
       agents.some((a) =>
         a.yaml
           ? (all || a.yaml.kits.includes(name)) &&
-            touchesLocalRuntime({ agentRuntime: a.yaml.runtime ?? "local" })
+            touchesUnsandboxed({ agentSandboxed: this.policy.sandboxedOf(a.yaml.runner) })
           : true,
       )
     )
@@ -390,12 +385,12 @@ export class KitIndex {
     return rows.some((r) =>
       r.config
         ? (all || r.config.kits.includes(name)) &&
-          touchesLocalRuntime({ profileRuntime: this.policy.runtimeOf(r.config.runtime) })
+          touchesUnsandboxed({ profileSandboxed: this.policy.sandboxedOf(r.config.runner) })
         : true,
     );
   }
 
-  /** Of `names`, the kits a local-runtime agent or profile carries: what an agent actor may not add to a `kits:` list. */
+  /** Of `names`, the kits an agent or profile outside a sandbox carries: what an agent actor may not add to a `kits:` list. */
   async locallyCarried(names: string[]): Promise<Set<string>> {
     const out = new Set<string>();
     for (const n of new Set(names)) if (await this.carriedLocally(n)) out.add(n);
@@ -428,7 +423,7 @@ export class KitIndex {
 
   private async refuseLocal(name: string, actor: Actor) {
     if (!actsAsHuman(actor) && (await this.carriedLocally(name)))
-      throw new OrgRefusedError(kitLocalRefusal(name));
+      throw new OrgRefusedError(KIT_LOCAL_REFUSAL);
   }
 
   /** The editor's view: documents with hashes, issues, the parsed kit.yaml, bundled skills and carriers. */
@@ -557,7 +552,7 @@ export class KitIndex {
 
   /**
    * Validate-first (spec §10.2), for every actor, under the kit's lock. A hash miss is a 409. An agent actor is refused
-   * outright for a kit a local-runtime agent or profile carries. The kit is validated as it is and as it would be
+   * outright for a kit an agent or profile on a Host runner carries. The kit is validated as it is and as it would be
    * written; the errors the write causes (absent before) refuse it, so a fix that leaves an older issue in place still
    * saves. Then the documents and the row (`save`). The carriers it changes
    * restart when idle (`ConfigChanges.kitSaved`, which holds the kit's lock around the write).
@@ -672,7 +667,7 @@ export class KitIndex {
    * identity, mcp.json, and `skills/` on disk, every entry `lstat`ed: a link refuses the copy). `new` is a 400,
    * `default` or a taken name a 409. The tree is built in a hidden staging folder and the kit validated with it (an
    * error is a 400 and nothing is written), then the folder is renamed into place and the documents written. An agent
-   * can't create a kit a local-runtime agent or profile already names. It restarts nobody (no `kitSaved`): a valid
+   * can't create a kit an agent or profile on a Host runner already names. It restarts nobody (no `kitSaved`): a valid
    * config can't name a kit that doesn't exist yet, so no running agent carries it, and `default` can't be created.
    */
   async create(

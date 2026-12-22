@@ -21,7 +21,7 @@ function permissionSentence(p: ProfileSummary, spawner: HarnessId | undefined): 
   if (p.harness === "codex") {
     const label = HARNESSES.codex.label;
     // Kept in sync with the Codex Permissions note (spec §17.2).
-    return p.runtime === "local"
+    return p.runner?.capabilities.sandboxed === false
       ? `They run on ${label} directly on this machine, with full access and no approval prompts.`
       : `They run on ${label}, with no approval prompts. Its limits are its container and the profile's forbidden commands.`;
   }

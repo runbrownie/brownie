@@ -1,6 +1,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { RuntimeJournal } from "@brownie/db";
-import type { AnyEvent } from "@brownie/shared";
+import { type AnyEvent, THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { AgentRuntime } from "../agents/agent-runtime.ts";
@@ -16,12 +19,18 @@ import {
   noopTokens,
   okSpec,
   silentLog,
-  testEffective,
+  testWorkload,
 } from "../agents/testing/runtime-harness.ts";
 import type { Forward } from "../messaging/forwarder.ts";
+import { ThisMachineConnection } from "../runners/connection/this-machine.ts";
+import { DockerIsolation } from "../runners/isolation/docker.ts";
+import { HostIsolation } from "../runners/isolation/host.ts";
+import { RunnerRegistry } from "../runners/registry.ts";
+import type { Runner } from "../runners/types.ts";
 import { ContainerManager, containerName, LABEL_AGENT_ID } from "../runtime/docker/containers.ts";
 import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
+import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { ScheduleStore } from "../scheduling/schedule-store.ts";
 import { Reaper } from "../spawning/reaper.ts";
 import { createTestDb } from "../test/helpers.ts";
@@ -42,12 +51,19 @@ beforeAll(async () => {
   await t.sql.unsafe(principalSql("u1", "human", "or"));
   await t.sql`insert into users (id, name, email) values ('u1', 'Or', 'or@x.io')`;
 });
-afterAll(() => t.close());
+afterAll(async () => {
+  await t.close();
+  rmSync(home, { recursive: true, force: true });
+});
+/** The runners' Brownie home: a Host start makes the agent's workdir under it. */
+const home = mkdtempSync(path.join(tmpdir(), "reconcile-"));
 
-/** The journal of a process boot woke: only the runtime it started with (nothing of the previous run's). */
-const woken = { runtime: "local", tasks: [], crons: [], takenAt: expect.any(String) };
+/** This machine (Host)'s id in every boot's registry. */
+const HOST_ID = "00000000-0000-4000-8000-0000000000a1";
+/** The journal of a process boot woke: only the runner it started on (nothing of the previous run's). */
+const woken = { runnerId: HOST_ID, tasks: [], crons: [], takenAt: expect.any(String) };
 
-/** The agents whose agent.yaml names `harness: claude\nruntime: docker` (the runtime of record); every other is local. */
+/** The agents whose agent.yaml names `harness: claude\nrunner: this-machine-docker` (the runtime of record); every other is local. */
 const dockerIds = new Set<string>();
 
 /** One boot of Brownie: real runtimes and Supervisor over the fake driver, and a fake Docker daemon. */
@@ -71,38 +87,71 @@ class Boot {
     warn: (_: object, msg: string) => this.logs.push({ level: "warn", msg }),
     error: (_: object, msg: string) => this.logs.push({ level: "error", msg }),
   };
-  /** `dockerRuntime`: the runtimes get the Docker deps (a terminated Docker agent's removal goes through them). */
-  constructor(o: { dockerRuntime?: boolean } = {}) {
+  readonly hosts = new WorkspaceHosts();
+  /** The process journal This machine (Host) reaps with; `run` may swap it for a test's. */
+  journal: Pick<ProcessJournal, "reap" | "snapshot"> = new ProcessJournal({
+    sleep: async () => {},
+  });
+  /** This machine's two runners as buildApp makes them: Host over the journal, Docker over the fake daemon. */
+  readonly runners: RunnerRegistry;
+
+  constructor() {
+    const connection = new ThisMachineConnection({ docker: this.docker, agentPort: 0 });
+    const host: Runner = {
+      id: HOST_ID,
+      name: THIS_MACHINE_HOST,
+      connection,
+      isolation: new HostIsolation({
+        connection,
+        store,
+        brownieHome: home,
+        journal: {
+          reap: (j) => this.journal.reap(j),
+          snapshot: (pid) => this.journal.snapshot(pid),
+        },
+        trackProcesses: false,
+      }),
+    };
+    const docker: Runner = {
+      id: "00000000-0000-4000-8000-0000000000d1",
+      name: THIS_MACHINE_DOCKER,
+      connection,
+      isolation: new DockerIsolation({
+        connection,
+        containers: this.containers,
+        hosts: this.hosts,
+        brownieHome: home,
+        refOf: async (id) => (await store.agentByIdSystem(id))?.ref,
+        transport: { commOf: () => "claude", binOf: () => "claude" },
+      }),
+    };
+    this.runners = RunnerRegistry.fixed([{ runner: docker }, { runner: host }]);
     this.runtimes = new AgentRuntimes({
       tokens: noopTokens,
       forward: noForward,
       store,
       configs: {
-        runtimeOf: async (ref) =>
-          [...dockerIds].some((id) => testRef(id) === ref) ? "docker" : "local",
+        runnerOf: async (ref) =>
+          [...dockerIds].some((id) => testRef(id) === ref)
+            ? THIS_MACHINE_DOCKER
+            : THIS_MACHINE_HOST,
       },
       bus: new EventBus(),
       harnesses: testHarnesses(this.driver),
-      prepareStart: async (a) => okSpec(a),
+      prepareStart: async (a) => ({ ...okSpec(a), runner: host, workload: testWorkload(a) }),
       log: silentLog,
-      ...(o.dockerRuntime
-        ? {
-            docker: {
-              containers: this.containers,
-              resolver: {
-                effective: async () => testEffective({ runtime: "docker", image: "img" }),
-              },
-            },
-          }
-        : {}),
+      runners: this.runners,
+      hosts: this.hosts,
     });
   }
 
-  run(journal: ProcessJournal = new ProcessJournal({ sleep: async () => {} })) {
+  run(journal?: Pick<ProcessJournal, "reap" | "snapshot">) {
+    if (journal) this.journal = journal;
     return reconcile({
       store,
-      journal,
-      containers: this.containers,
+      db: t.db,
+      serverId: async () => "11111111-2222-4333-8444-555555555555",
+      runners: this.runners,
       supervisor: this.runtimes.supervisor,
       runtimes: this.runtimes,
       forward: async (f) => {
@@ -112,7 +161,7 @@ class Boot {
     });
   }
 
-  /** The spawned-agent sweep (spec §10.3) over this boot's runtimes and Docker; its other steps find nothing. */
+  /** The spawned-agent sweep (spec §10.3) over this boot's runtimes and runners; its other steps find nothing. */
   reaper(now = Date.now()) {
     return new Reaper({
       store,
@@ -120,7 +169,7 @@ class Boot {
       terminator: { terminate: async () => ({ status: "terminated" }) },
       agents: { archiveByServer: async () => false },
       workspace: { deleteWorkspace: async () => false },
-      containers: this.containers,
+      runners: this.runners,
       log: this.log,
       now: () => now,
     });
@@ -254,10 +303,6 @@ test("running labelled containers of our agents are stopped; others' are left al
     { type: "reconciled", killedProcesses: 0, stoppedContainer: true },
   ]);
   expect(await events(idle)).toEqual([]);
-  expect(boot.logs).toContainEqual({
-    level: "info",
-    msg: "containers of another Brownie server or a deleted agent were left alone",
-  });
 });
 
 test("Docker unreachable: warn and continue", async () => {
@@ -271,7 +316,7 @@ test("Docker unreachable: warn and continue", async () => {
   await boot.run();
   expect(boot.logs).toContainEqual({
     level: "warn",
-    msg: "Docker isn't reachable; leftover containers were not checked",
+    msg: `${THIS_MACHINE_DOCKER} couldn't be listed; its leftover workloads were not checked`,
   });
   // The other steps still ran: the dangling turn is closed and the agent resumes.
   expect(await events(id)).toContainEqual({
@@ -657,7 +702,7 @@ test("S7 §8: a failed removal of a terminated agent's container makes it stop_f
   expect((await row(id)).errorKind).toBe("stop_failed");
   expect(boot.logs).toContainEqual({
     level: "error",
-    msg: "removing a terminated agent's leftover container failed; the sweep retries",
+    msg: "removing an agent's leftover workload failed; the sweep retries",
   });
   expect(boot.forwarded).toEqual([]);
 });
@@ -677,7 +722,7 @@ test("S7 §8: Docker unreachable at boot: the crash-window agent is stop_failed;
   await store.append(evented, null, { type: "terminated", by: BOSS });
   // Long ago: past the stuck query's recent window, so only the container list can find it.
   await t.sql`update agents set terminated_at = now() - interval '30 days' where id = ${evented}`;
-  boot = new Boot({ dockerRuntime: true });
+  boot = new Boot();
   const a = await dockerLeftover(boot, noEvent, true);
   const b = await dockerLeftover(boot, evented, false);
   boot.docker.down = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
@@ -711,7 +756,7 @@ test("S7 §10.3: the sweep finds a long-terminated agent's leftover container wi
   const clean = await terminatedAgent();
   for (const id of [leaky, clean]) await store.append(id, null, { type: "terminated", by: BOSS });
   await t.sql`update agents set terminated_at = now() - interval '30 days' where id in (${leaky}, ${clean})`;
-  boot = new Boot({ dockerRuntime: true });
+  boot = new Boot();
   const name = await dockerLeftover(boot, leaky, false);
   await boot.reaper().run();
   expect(boot.docker.containers.has(name)).toBe(false);

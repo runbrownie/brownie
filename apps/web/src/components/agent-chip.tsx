@@ -28,7 +28,7 @@ function isTruncated(root: HTMLElement): boolean {
 
 /** Wraps a truncating element. At rest it is a plain span; the Radix tooltip mounts only while a
  *  pointer or focus that found the content cut off stays, so a list of chips carries no tooltip roots. With `always`
- *  (the sidebar rows, whose tooltip states the harness and runtime) it mounts one Radix tooltip root per row. */
+ *  (the sidebar rows, whose tooltip states the harness and runner) it mounts one Radix tooltip root per row. */
 export function TruncTooltip({
   text,
   className,

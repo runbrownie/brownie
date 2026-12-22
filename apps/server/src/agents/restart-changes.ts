@@ -1,7 +1,6 @@
 import { describeChanges } from "@brownie/shared";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import type { ConfigResolver } from "./config-resolver.ts";
-import type { RuntimeOfRecord } from "./config-store.ts";
 import type { AgentRuntimes } from "./runtimes.ts";
 
 /**
@@ -21,11 +20,3 @@ export async function restartChanges(
     return null;
   }
 }
-
-/**
- * Whether a restart's start can go ahead (I7 §9.2): a local-runtime agent needs the local runtime enabled. `runtime` is
- * the runtime of record read fresh (agent.yaml's: what the next start uses); an unknown one's start fails closed on its
- * own, with the invalid-config message.
- */
-export const restartRuntimeAllowed = (runtime: RuntimeOfRecord, localAllowed: boolean) =>
-  runtime !== "local" || localAllowed;

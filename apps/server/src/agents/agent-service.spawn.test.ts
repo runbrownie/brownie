@@ -64,20 +64,24 @@ async function setup() {
   await writeProfile(
     app,
     "lead",
-    "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
+    "display_name: Lead\ndescription: Leads.\nharness: claude\nrunner: this-machine-host\n",
   );
   await writeProfile(
     app,
     "dev",
-    "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
+    "display_name: Dev\ndescription: Builds.\nharness: claude\nrunner: this-machine-host\n",
   );
   await writeProfile(
     app,
     "designer",
-    "display_name: Designer\ndescription: Reviews\n  UI.\nharness: claude\nruntime: local\n",
+    "display_name: Designer\ndescription: Reviews\n  UI.\nharness: claude\nrunner: this-machine-host\n",
     { "skills/frontend-design/SKILL.md": "---\nname: frontend-design\ndescription: x\n---\n" },
   );
-  await writeProfile(app, "ghost", "description: Haunts.\nharness: claude\nruntime: local\n");
+  await writeProfile(
+    app,
+    "ghost",
+    "description: Haunts.\nharness: claude\nrunner: this-machine-host\n",
+  );
   await app.app.profiles.scan();
   return { t: app, driver };
 }
@@ -225,7 +229,7 @@ test("a spawned child's agent.yaml is a profile copy without projects or credent
   if (!r.ok) throw new Error(r.message);
   const child = await row(t, r.handle);
   const yaml = parse(await agentDoc(docAt(t.db, child.ref, "agent.yaml")));
-  expect(yaml).toEqual({ harness: "claude", runtime: "local" });
+  expect(yaml).toEqual({ harness: "claude", runner: "this-machine-host" });
   expect(await agentDoc(docAt(t.db, child.ref, "persona.md"))).toBe("# dev\n");
 
   const effective = () => t.app.resolver.effective(child, lead);

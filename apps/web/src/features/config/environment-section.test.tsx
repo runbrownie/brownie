@@ -36,7 +36,7 @@ afterEach(() => off());
 function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   const { readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} readOnly={readOnly} {...draft}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} readOnly={readOnly} {...draft}>
       <EnvironmentSection />
     </ScopeHarness>,
   );
@@ -61,18 +61,24 @@ test("adding env LOG_LEVEL writes env.LOG_LEVEL in the yaml draft; its value edi
   show({ onYaml });
   await userEvent.type(nameBox(), "LOG_LEVEL");
   await userEvent.type(valueBox(), "debug{Enter}");
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", env: { LOG_LEVEL: "debug" } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    env: { LOG_LEVEL: "debug" },
+  });
   expect(nameBox()).toHaveFocus();
   await userEvent.type(screen.getByRole("textbox", { name: "Value of LOG_LEVEL" }), "!");
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", env: { LOG_LEVEL: "debug!" } });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    env: { LOG_LEVEL: "debug!" },
+  });
   await userEvent.click(screen.getByRole("button", { name: "Remove variable LOG_LEVEL" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker" });
 });
 
 test("one This agent group: literals and ENV: key secrets, counted once; a secret row is its env name, display name and key", async () => {
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       env: { LOG_LEVEL: "debug" },
       secrets: { GH_TOKEN: "acme-bot-token" },
     },
@@ -101,7 +107,10 @@ test.each([
 
 test("a literal name already set here as a secret is refused: Already set here: pick one.", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", secrets: { GH_TOKEN: "acme-bot-token" } }, onYaml });
+  show({
+    yaml: { runner: "this-machine-docker", secrets: { GH_TOKEN: "acme-bot-token" } },
+    onYaml,
+  });
   await userEvent.type(nameBox(), "GH_TOKEN{Enter}");
   expect(note()).toHaveTextContent(CONFIG_FIELD_MSG.alreadySetHere);
   expect(CONFIG_FIELD_MSG.alreadySetHere).toBe("Already set here: pick one.");
@@ -114,12 +123,12 @@ test('picking secret "Acme bot token" with env GH_TOKEN adds secrets.GH_TOKEN = 
   await userEvent.type(secretEnvBox(), "GH_TOKEN");
   await pickSecret(/Acme bot token/);
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     secrets: { GH_TOKEN: "acme-bot-token" },
   });
   expect(secretEnvBox()).toHaveValue("");
   await userEvent.click(screen.getByRole("button", { name: "Remove secret GH_TOKEN" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker" });
 });
 
 test("the secret options show the display name, then the key in mono", async () => {
@@ -134,11 +143,14 @@ test("the secret options show the display name, then the key in mono", async () 
 
 test("two env names may use one key (GH_TOKEN and GITHUB_TOKEN)", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", secrets: { GH_TOKEN: "acme-bot-token" } }, onYaml });
+  show({
+    yaml: { runner: "this-machine-docker", secrets: { GH_TOKEN: "acme-bot-token" } },
+    onYaml,
+  });
   await userEvent.type(secretEnvBox(), "GITHUB_TOKEN");
   await pickSecret(/Acme bot token/);
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     secrets: { GH_TOKEN: "acme-bot-token", GITHUB_TOKEN: "acme-bot-token" },
   });
 });
@@ -152,14 +164,14 @@ test("with no env name typed, a pick pre-fills the uppercased key as editable te
   await userEvent.clear(secretEnvBox());
   await userEvent.type(secretEnvBox(), "GH_TOKEN{Enter}");
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     secrets: { GH_TOKEN: "acme-bot-token" },
   });
 });
 
 test("env GH_TOKEN already in env: shows Already set here: pick one. and writes nothing", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", env: { GH_TOKEN: "x" } }, onYaml });
+  show({ yaml: { runner: "this-machine-docker", env: { GH_TOKEN: "x" } }, onYaml });
   await userEvent.type(secretEnvBox(), "GH_TOKEN");
   await pickSecret(/Acme bot token/);
   expect(screen.getByText("Already set here: pick one.")).toBeInTheDocument();
@@ -196,7 +208,7 @@ test("New secret creates the secret inline, then picks it", async () => {
   await userEvent.click(within(g).getByRole("button", { name: "Add secret" }));
   await waitFor(() => expect(screen.queryByRole("group", { name: "Add secret" })).toBeNull());
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     secrets: { FIGMA_TOKEN: "figma-token" },
   });
 });
@@ -212,7 +224,7 @@ test("the New secret disclosure is absent for an agent viewer", async () => {
 
 test("a secret whose key doesn't exist is the crimson row: Secret for GH_TOKEN isn't set · Add it", async () => {
   show({
-    yaml: { runtime: "docker", secrets: { GH_TOKEN: "gone-token" } },
+    yaml: { runner: "this-machine-docker", secrets: { GH_TOKEN: "gone-token" } },
     issues: [
       {
         severity: "error",
@@ -237,7 +249,7 @@ test("Add it opens the inline create with the missing key; creating it fills the
     secrets = [...secrets, s];
     return json({ secret: s }, 201);
   });
-  show({ yaml: { runtime: "docker", secrets: { GH_TOKEN: "gone-token" } } });
+  show({ yaml: { runner: "this-machine-docker", secrets: { GH_TOKEN: "gone-token" } } });
   const row = rowOf("GH_TOKEN");
   await userEvent.click(await within(row).findByRole("button", { name: "Add it" }));
   const g = await screen.findByRole("group", { name: "Add secret" });
@@ -256,7 +268,7 @@ test("Add it assigns the created key, whatever display name was typed; the row i
     return json({ secret: s }, 201);
   });
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", secrets: { GH_TOKEN: "gone-token" } }, onYaml });
+  show({ yaml: { runner: "this-machine-docker", secrets: { GH_TOKEN: "gone-token" } }, onYaml });
   const row = rowOf("GH_TOKEN");
   await userEvent.click(await within(row).findByRole("button", { name: "Add it" }));
   const g = await screen.findByRole("group", { name: "Add secret" });
@@ -267,7 +279,7 @@ test("Add it assigns the created key, whatever display name was typed; the row i
   await userEvent.click(within(g).getByRole("button", { name: "Add secret" }));
   expect(await within(row).findByText(/Other token/)).toBeInTheDocument();
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     secrets: { GH_TOKEN: "other-token" },
   });
   expect(within(row).queryByText(/isn't set/)).toBeNull();
@@ -276,7 +288,7 @@ test("Add it assigns the created key, whatever display name was typed; the row i
 test("a non-human viewer's crimson row links to Settings → Secrets instead of Add it", async () => {
   api.on("GET /api/me", () => json({ error: { code: "unauthorized", message: "x" } }, 401));
   renderInRouter(
-    <ScopeHarness yaml={{ runtime: "docker", secrets: { GH_TOKEN: "gone-token" } }}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker", secrets: { GH_TOKEN: "gone-token" } }}>
       <EnvironmentSection />
     </ScopeHarness>,
   );
@@ -286,7 +298,7 @@ test("a non-human viewer's crimson row links to Settings → Secrets instead of 
 });
 
 test("the missing row echoes the env name only when it is plain upper case; otherwise the constant", async () => {
-  show({ yaml: { runtime: "docker", secrets: { ghp_abc123: "gone-token" } } });
+  show({ yaml: { runner: "this-machine-docker", secrets: { ghp_abc123: "gone-token" } } });
   const row = rowOf("ghp_abc123");
   expect(await within(row).findByText(INVALID_SECRET_ENTRY, { exact: false })).toBeInTheDocument();
   expect(within(row).queryByText(/Secret for/)).toBeNull();
@@ -296,7 +308,7 @@ test("the missing row echoes the env name only when it is plain upper case; othe
 test("a reserved name made in the file shows the error on its row, literal and secret", () => {
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       env: { ANTHROPIC_API_KEY: "x" },
       secrets: { CLAUDE_CONFIG_DIR: "acme-bot-token" },
     },
@@ -312,7 +324,11 @@ test("server issues land under their rows by name; one at secrets goes to the gr
     message,
   });
   show({
-    yaml: { runtime: "docker", env: { LOG: "debug" }, secrets: { GH_TOKEN: "acme-bot-token" } },
+    yaml: {
+      runner: "this-machine-docker",
+      env: { LOG: "debug" },
+      secrets: { GH_TOKEN: "acme-bot-token" },
+    },
     issues: [
       issue("env.LOG", "Bad env."),
       issue("secrets.GH_TOKEN", "Only a human can set this."),
@@ -325,12 +341,12 @@ test("server issues land under their rows by name; one at secrets goes to the gr
 });
 
 test("secrets in the old list shape can't be edited here: Edit this in its file tab.", () => {
-  show({ yaml: { runtime: "docker", secrets: ["GH_TOKEN"] } });
+  show({ yaml: { runner: "this-machine-docker", secrets: ["GH_TOKEN"] } });
   expect(screen.getByText(CONFIG_FIELD_MSG.editInRaw)).toBeInTheDocument();
 });
 
 test("read-only shows each value as text: no input, no add row and no remove", () => {
-  show({ yaml: { runtime: "docker", env: { LOG: "debug" } }, readOnly: true });
+  show({ yaml: { runner: "this-machine-docker", env: { LOG: "debug" } }, readOnly: true });
   expect(screen.queryByRole("textbox", { name: "Add variable name" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "Env name" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
@@ -341,7 +357,7 @@ test("read-only shows each value as text: no input, no add row and no remove", (
 test("read-only: a secret shows its display name and key, never a value; a missing one offers Open secrets, not Add it", async () => {
   renderInRouter(
     <ScopeHarness
-      yaml={{ runtime: "docker", secrets: { GH_TOKEN: "acme-bot-token", NPM: "gone" } }}
+      yaml={{ runner: "this-machine-docker", secrets: { GH_TOKEN: "acme-bot-token", NPM: "gone" } }}
       readOnly
     >
       <EnvironmentSection />
@@ -360,7 +376,7 @@ test("read-only: a secret shows its display name and key, never a value; a missi
 test("listed rows and both add rows are column subgrids of one grid, so their value and action columns line up at every width", async () => {
   show({
     yaml: {
-      runtime: "docker",
+      runner: "this-machine-docker",
       env: { LOG_LEVEL: "debug" },
       secrets: { GH_TOKEN: "acme-bot-token" },
     },

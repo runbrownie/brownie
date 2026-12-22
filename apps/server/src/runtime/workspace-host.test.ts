@@ -1,16 +1,5 @@
-import { expect, test, vi } from "vitest";
-import type { CleanupTarget } from "../agents/agent-runtime.ts";
-import { dockerCleanup } from "../agents/runtimes.ts";
+import { expect, test } from "vitest";
 import { WorkspaceHosts } from "./workspace-host.ts";
-
-/** B1 has no session kind: two agents share an owner only through this stub (B2 adds the real case). */
-const owners = vi.hoisted(() => new Map<string, string>());
-vi.mock("../agents/workspace-owner.ts", () => ({
-  workspaceOwner: (a: { id: string }) => owners.get(a.id) ?? a.id,
-  ownerRef: async () => {
-    throw new Error("not used here");
-  },
-}));
 
 test("acquire and release are idempotent per process; live lists the workspace's processes", () => {
   const h = new WorkspaceHosts();
@@ -43,85 +32,6 @@ test("joined: only a process that acquired while another was live", () => {
   expect(h.joined("o", "b")).toBe(false);
   h.acquire("o", "b");
   expect(h.joined("o", "b")).toBe(false);
-});
-
-test("release returns the processes left; the container stop runs only at zero", async () => {
-  owners.set("b", "o");
-  const stops: [string, string][] = [];
-  const hosts = new WorkspaceHosts();
-  const cleanup = dockerCleanup(
-    {
-      stopIfRunning: async (id, ref) => {
-        stops.push([id, ref]);
-        return true;
-      },
-    },
-    { refOfAgent: async (id) => `ref-${id}` },
-    hosts,
-  );
-  const target = (id: string) => ({ id, runtime: "docker" }) as CleanupTarget;
-  hosts.acquire("o", "o");
-  hosts.acquire("o", "b");
-
-  // The session's process ends first: the owner's process still runs in the container.
-  expect(await cleanup(target("b"))).toBeUndefined();
-  expect(stops).toEqual([]);
-  expect(hosts.live("o")).toEqual(new Set(["o"]));
-
-  // The last process: the owner's container (its id and ref, never the session's) is stopped.
-  expect(await cleanup(target("o"))).toEqual({ container: "stopped" });
-  expect(stops).toEqual([["o", "ref-o"]]);
-
-  // A cleanup with nothing acquired (a boot leftover, a Restart's retry) stops as before.
-  expect(await cleanup(target("o"))).toEqual({ container: "stopped" });
-  expect(stops).toHaveLength(2);
-  owners.clear();
-});
-
-test("a release-then-acquire race leaves the sibling's container running", async () => {
-  owners.set("b", "o");
-  let running = true;
-  const stops: string[] = [];
-  let openRef!: () => void;
-  const refRead = new Promise<void>((r) => {
-    openRef = r;
-  });
-  const hosts = new WorkspaceHosts();
-  const cleanup = dockerCleanup(
-    {
-      stopIfRunning: async (id) => {
-        stops.push(id);
-        const was = running;
-        running = false;
-        return was;
-      },
-    },
-    // The owner's ref is read after the release: the window a sibling's start can land in.
-    {
-      refOfAgent: async (id) => {
-        await refRead;
-        return `ref-${id}`;
-      },
-    },
-    hosts,
-  );
-  hosts.acquire("o", "o");
-
-  // The last process leaves: its count goes, and its container stop is under way.
-  const stopping = cleanup({ id: "o", runtime: "docker" } as CleanupTarget);
-  // Meanwhile a sibling's start takes its place and ensures the container.
-  hosts.acquire("o", "b");
-  const ensured = hosts.containerOp("o", async () => {
-    running = true;
-  });
-  openRef();
-
-  expect(await stopping).toBeUndefined(); // the stop re-checked the count when it ran: a sibling acquired
-  await ensured;
-  expect(stops).toEqual([]);
-  expect(running).toBe(true);
-  expect(hosts.live("o")).toEqual(new Set(["b"]));
-  owners.clear();
 });
 
 test("container operations of one owner run one at a time, in order; other owners don't wait", async () => {

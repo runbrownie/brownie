@@ -50,7 +50,10 @@ export async function viewKitLayers(
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** The agent's yaml with every run setting resolved (spec §7.1). */
+/**
+ * The agent's yaml with every run setting resolved (spec §7.1). `runner` is the agent's own agent.yaml's alone: a
+ * kit's or profile's runner is a creation-time seed, never a layer (runners spec §6.3).
+ */
 export type AgentRunConfig = AgentYaml & {
   image: string;
   warmWindowMinutes: number;
@@ -321,7 +324,7 @@ export class ConfigResolver {
       ? [...kitLayers.map((l) => ({ ...l, projects: [] })), own]
       : [...kitLayers, own];
     const { projects: _own, ...rest } = yaml;
-    yaml = { ...rest, image, warmWindowMinutes, credential, projects };
+    yaml = { ...rest, image, warmWindowMinutes, credential, projects } as typeof yaml;
     doc = {
       ...doc,
       yaml: {

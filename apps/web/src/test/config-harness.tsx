@@ -19,11 +19,16 @@ import type { IdentityDraft } from "@/features/config/identity";
 import { ConfigFormScope, type RawTarget } from "@/features/config/scope";
 import type { ConfigDraft } from "@/features/config/use-config-draft";
 import { readYamlRecord, writeYamlRecord } from "@/features/config/yaml-record";
+import { runnersQueryOptions } from "@/features/runners/api";
+import { runnersBody } from "@/test/session-fixtures";
 
 type Files = Record<AgentConfigFile, string>;
 type Rec = Record<string, unknown>;
 
-/** Test-only: a fresh query client per render (the pickers read host skills, secrets and profiles through it). */
+/**
+ * Test-only: a fresh query client per render (the pickers read host skills, secrets and profiles through it). It
+ * starts with both this-machine runners listed, so a runner's capabilities are known without a request.
+ */
 export function QueryWrap({
   client: given,
   children,
@@ -31,9 +36,12 @@ export function QueryWrap({
   client?: QueryClient;
   children: ReactNode;
 }) {
-  const [client] = useState(
-    () => given ?? new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  );
+  const [client] = useState(() => {
+    if (given) return given;
+    const fresh = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    fresh.setQueryData(runnersQueryOptions.queryKey, runnersBody());
+    return fresh;
+  });
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 

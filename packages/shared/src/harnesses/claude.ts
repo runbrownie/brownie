@@ -20,7 +20,6 @@ export const CLAUDE_HARNESS: HarnessMeta = {
     selfStartedTurns: true,
     sessions: true,
   },
-  runtimes: ["docker", "local"],
   credentialKinds: ["oauth_token", "api_key"],
   efforts: ["low", "medium", "high", "xhigh", "max"],
   configFiles: ["settings.json"],

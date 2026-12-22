@@ -57,7 +57,7 @@ beforeEach(async () => {
     harness: "claude",
     display_name: "Lead",
     description: "Leads.",
-    runtime: "local",
+    runner: "this-machine-host",
     skills: ["grilling"],
   });
   _fake = createFakeClaude({ scenario: "reply" });
@@ -73,7 +73,7 @@ beforeEach(async () => {
   tpl = { dir: tdir };
   const config = {
     harness: "claude",
-    runtime: "local",
+    runner: "this-machine-host",
     permissionMode: "auto",
     projects: ["app"],
     maySpawn: [],
@@ -114,6 +114,7 @@ beforeEach(async () => {
     reports: [],
     humans: [],
     mcpUrl: "http://127.0.0.1:3001/mcp",
+    fromImage: false,
     kind: "persistent" as const,
     spawner: null,
     spawning: false,
@@ -205,7 +206,11 @@ test("create's rollback never follows a link inside the workdir", async () => {
 const asDocker = () => {
   prep = {
     ...prep,
-    effective: { ...prep.effective, config: { ...prep.effective.config, runtime: "docker" } },
+    effective: {
+      ...prep.effective,
+      config: { ...prep.effective.config, runner: "this-machine-docker" },
+    },
+    fromImage: true,
   };
 };
 

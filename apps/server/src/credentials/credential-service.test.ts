@@ -194,8 +194,8 @@ async function agentUsing(handle: string, credentialName: string | null, archive
   const a = await seedConfigAgent(t.db, home, {
     handle,
     yaml: credentialName
-      ? `harness: claude\nruntime: local\ncredential: ${credentialName}\n`
-      : "harness: claude\nruntime: local\n",
+      ? `harness: claude\nrunner: this-machine-host\ncredential: ${credentialName}\n`
+      : "harness: claude\nrunner: this-machine-host\n",
     archived,
   });
   return a.id;
@@ -362,7 +362,7 @@ test("a terminated agent naming the credential never blocks its delete", async (
   );
   await seedConfigAgent(t.db, home, {
     handle: "gone-t1",
-    yaml: "harness: claude\nruntime: local\ncredential: gone\n",
+    yaml: "harness: claude\nrunner: this-machine-host\ncredential: gone\n",
     terminated: true,
     reportsTo: await agentUsing("gone-lead", "elsewhere"),
   });
@@ -423,7 +423,7 @@ async function spawnedOwning(handle: string, spawnerId: string, credentialName: 
   const a = await seedConfigAgent(t.db, home, {
     handle,
     reportsTo: spawnerId,
-    yaml: `harness: claude\nruntime: local\ncredential: ${credentialName}\n`,
+    yaml: `harness: claude\nrunner: this-machine-host\ncredential: ${credentialName}\n`,
   });
   return a.id;
 }

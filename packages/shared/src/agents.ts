@@ -20,6 +20,7 @@ import {
   profileIssueSchema,
 } from "./profiles.ts";
 import { normaliseRef } from "./ref.ts";
+import { runnerViewSchema } from "./runners.ts";
 import { liveCronSchema } from "./schedules.ts";
 import { browserStateSchema } from "./viewport.ts";
 
@@ -86,7 +87,8 @@ export const HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * T-11 §8.2: an agent's Docker inside state, from its last start (`no_sysbox`, `unknown`, `no_engine` and `failed` are the
- * fallbacks): `off` (the setting is off), `local` (the setting is on, but the runtime is local, which ignores it).
+ * fallbacks): `off` (the setting is off), `ignored` (the setting is on, but the agent's runner isn't sandboxed and
+ * ignores it).
  */
 export const dockerInsideSchema = z.enum([
   "off",
@@ -95,7 +97,7 @@ export const dockerInsideSchema = z.enum([
   "unknown",
   "no_engine",
   "failed",
-  "local",
+  "ignored",
 ]);
 export type DockerInsideState = z.infer<typeof dockerInsideSchema>;
 
@@ -103,7 +105,8 @@ export type DockerInsideState = z.infer<typeof dockerInsideSchema>;
 export const agentLiveShape = {
   rateLimitedUntil: z.string().optional(),
   rateLimitExact: z.boolean().optional(),
-  runtimeDisabled: z.string().optional(),
+  /** Why the agent's runner, one that isn't sandboxed, is turned off (Host runners off on this server); a Restart would fail. */
+  runnerOff: z.string().optional(),
   errorKind: errorKindSchema.optional(),
   /** Docker agents: the image of the live process (null when none runs) and the one the config resolves to now. */
   image: z.object({ running: z.string().nullable(), next: z.string() }).optional(),
@@ -157,7 +160,8 @@ export const agentSummarySchema = z.object({
   description: z.string(),
   status: agentStatusSchema,
   turnOpen: z.boolean(),
-  runtime: z.enum(["local", "docker"]),
+  /** The runner its agent.yaml names (runners spec §14); null when agent.yaml can't be read or names none. */
+  runner: runnerViewSchema.nullable(),
   /** The agent's harness (agent.yaml, fixed at creation) and what it supports: the UI offers only those controls. Both null when agent.yaml can't be read or names no valid harness. */
   harness: harnessIdSchema.nullable(),
   harnessCapabilities: harnessCapabilitiesSchema.nullable(),
@@ -410,7 +414,8 @@ export const terminateAgentToolSchema = z.strictObject({ target: z.string().min(
  * Create copies the profile into the agent's `config/` (spec §8.1). Profile stays required until fast create (PR 5).
  * `displayName` unset: the handle (spec §5.2: a profile's display name labels the profile, not its agents).
  * `description` unset or empty: the profile's. `credential` unset: the pick, else the only credential, else refused.
- * `runtime` unset: the body's, else the profile's, else docker; fixed from then on. `null` on `image`, `model` or
+ * `runner` unset: the profile's, else a kit's, else the team's default runner (runners spec §6.3); written into
+ * agent.yaml, fixed from then on. `null` on `image`, `model` or
  * `effort` removes the profile's own; `description: ""` is an explicit empty description over the profile's.
  */
 export const createAgentBodySchema = z.object({
@@ -429,7 +434,7 @@ export const createAgentBodySchema = z.object({
   projects: z.array(nameSchema).optional(),
   kits: z.array(nameSchema).optional(),
   maySpawn: z.array(nameSchema).optional(),
-  runtime: z.enum(["docker", "local"]).optional(),
+  runner: nameSchema.optional(),
   acknowledgedRisk: acknowledgedRiskSchema.optional(),
 });
 export type CreateAgentBody = z.infer<typeof createAgentBodySchema>;
@@ -443,7 +448,7 @@ const identityFields = {
 };
 /**
  * The identity fields a save changes (Configure's `identity`, the `update_agent` tool), each optional. Identity only:
- * configuration is saved as files (`PUT /api/agents/:ref/configure`), and the identity path never changes the runtime.
+ * configuration is saved as files (`PUT /api/agents/:ref/configure`), and the identity path never changes the runner.
  */
 export const identityChangesSchema = z.strictObject(identityFields).partial();
 export type IdentityChanges = z.infer<typeof identityChangesSchema>;
@@ -478,7 +483,7 @@ export const agentConfigResponseSchema = z.object({
         image: z.string(),
         warmWindowMinutes: z.number().int(),
         credential: z.string(),
-        runtime: z.enum(["docker", "local"]),
+        runner: runnerViewSchema,
       }),
       sources: z.object({
         warmWindowMinutes: z.enum(["agent", "default"]),
@@ -536,7 +541,7 @@ export const configureAgentBodySchema = z
       .strictObject({ ...identityChangesSchema.shape, version: z.string().min(1) })
       .optional(),
     files: agentConfigChangesSchema.optional(),
-    /** Required with a human's `runtime: local` change of an agent whose harness has a `localRisk` (spec §13.1). */
+    /** Required with a human's `runner: this-machine-host` change of an agent whose harness has a `localRisk` (spec §13.1). */
     acknowledgedRisk: acknowledgedRiskSchema.optional(),
   })
   .refine((b) => b.identity !== undefined || (b.files && Object.keys(b.files).length > 0), {

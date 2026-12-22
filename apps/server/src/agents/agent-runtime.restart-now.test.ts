@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { HOST_RUNNERS_OFF } from "../config.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { AgentArchivedError, AgentTerminatedError, RecoveryRefusedError } from "./errors.ts";
 import type { EventStore } from "./event-store.ts";
@@ -20,7 +21,7 @@ beforeEach(async () => {
 });
 
 const call = (o: Partial<Parameters<AgentRuntime["restartNow"]>[0]> = {}) =>
-  rt.restartNow({ by: "@lead", force: false, changes: [], runtimeAllowed: true, ...o });
+  rt.restartNow({ by: "@lead", force: false, changes: [], ...o });
 const refusal = async (p: Promise<unknown>) => {
   const e = await p.then(
     () => undefined,
@@ -129,9 +130,9 @@ test("row 6: a stop_failed target retries its stop instead of being refused as s
   expect(h.driver.starts).toHaveLength(2);
 });
 
-test("row 6: an errored local target is refused when the server disables the local runtime", async () => {
+test("row 6: an errored target is refused while its runner is turned off", async () => {
   rt = await h.makeRuntime({ errorKind: "resume", status: "errored" });
-  expect((await refusal(call({ runtimeAllowed: false }))).code).toBe("runtime_disabled");
+  expect((await refusal(call({ runnerOff: HOST_RUNNERS_OFF }))).code).toBe("runner_off");
   expect(h.driver.starts).toHaveLength(0);
 });
 
@@ -174,16 +175,13 @@ test.each([
     (p: ReturnType<typeof pick>) => p.emit(ev.background([{ taskId: "t1" }])),
     { force: true },
   ],
-])(
-  "%s: a local target is refused when the server disables the local runtime",
-  async (_n, setup, o) => {
-    await idle();
-    setup(pick());
-    await rt.settled();
-    expect((await refusal(call({ ...o, runtimeAllowed: false }))).code).toBe("runtime_disabled");
-    expect(h.driver.last.stopped).toBe(false);
-  },
-);
+])("%s: a target is refused while its runner is turned off", async (_n, setup, o) => {
+  await idle();
+  setup(pick());
+  await rt.settled();
+  expect((await refusal(call({ ...o, runnerOff: HOST_RUNNERS_OFF }))).code).toBe("runner_off");
+  expect(h.driver.last.stopped).toBe(false);
+});
 const pick = () => h.driver.last;
 
 test("row 11: owed notifications only set restart-when-idle and say so", async () => {
@@ -211,9 +209,11 @@ test("row 12: an idle target hibernates and gets a passive config_changed with t
   expect(h.driver.starts).toHaveLength(1); // passive: nothing woke it
 });
 
-test("row 12: no changes means no notice, and the local runtime being disabled doesn't matter", async () => {
+test("row 12: no changes means no notice, and its runner being turned off doesn't matter", async () => {
   await idle();
-  expect(await call({ changes: [], runtimeAllowed: false })).toEqual({ status: "restarted_idle" });
+  expect(await call({ changes: [], runnerOff: HOST_RUNNERS_OFF })).toEqual({
+    status: "restarted_idle",
+  });
   await rt.settled();
   expect(rt.live().status).toBe("hibernated");
   expect(bodies()).toEqual([]);

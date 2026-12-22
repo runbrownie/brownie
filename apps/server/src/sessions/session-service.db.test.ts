@@ -163,7 +163,7 @@ test("the session's runtime holds its fork before it is published; a failed publ
   await started;
   expect(forkHeld).toEqual([true]);
   const p = await procOf(await handleNamed("pricing"));
-  expect(p.opts).toEqual({ fork: { snapshotId: session.id } });
+  expect(p.opts).toEqual({ fork: { snapshotId: session.id }, transport: expect.any(Function) });
   p.emit(ev.session("sess-b"));
   await vi.waitFor(() => expect(p.sent.length).toBe(1));
   expect(JSON.stringify(p.sent[0])).toContain("Work out the pricing.");
@@ -655,7 +655,7 @@ test("a session with no session and no fork to take refuses to start: errored fo
   // A Restart forks again; the message still waiting is delivered by the start and sent no second time.
   expect((await restart(session)).statusCode).toBe(202);
   const p = await procOf("cpo-lost");
-  expect(p.opts).toEqual({ fork: { snapshotId: session.id } });
+  expect(p.opts).toEqual({ fork: { snapshotId: session.id }, transport: expect.any(Function) });
   expect(await bodiesTo(session.id)).toEqual(["anything?"]);
 });
 
@@ -670,7 +670,7 @@ test("a From-main session started with no first message, its fork lost to a serv
   (rt as any).pendingFork = undefined;
   expect((await messageSession(session)).statusCode).toBeLessThan(300);
   const p = await procOf(session.handle);
-  expect(p.opts).toEqual({ fork: { snapshotId: session.id } });
+  expect(p.opts).toEqual({ fork: { snapshotId: session.id }, transport: expect.any(Function) });
   expect(rt?.live()).not.toMatchObject({ errorKind: "fork_failed" });
   p.emit(ev.session("sess-b"));
   await vi.waitFor(() => expect(p.sent.length).toBe(1));
@@ -741,7 +741,7 @@ test("a fork that carried the parent's in-flight turn errors the session after i
   const pricingHandle = await handleNamed("pricing");
   await vi.waitFor(() => expect(driver.startsOf(pricingHandle)).toHaveLength(2));
   const q = driver.startsOf(await handleNamed("pricing")).at(-1) as FakeProcess;
-  expect(q.opts).toEqual({ fork: { snapshotId: session.id } });
+  expect(q.opts).toEqual({ fork: { snapshotId: session.id }, transport: expect.any(Function) });
   expect(readFileSync(path.join(project, `${session.id}.jsonl`), "utf8")).toContain('"uuid":"a-2"');
   // D59: the brief went to the dropped session, so the re-fork sends it again, once, from the human who started it.
   q.emit(ev.session("sess-b2"));
@@ -859,6 +859,7 @@ test("a restart of a session with a session of its own resumes it and never fork
   await vi.waitFor(() => expect(driver.startsOf(pricingHandle)).toHaveLength(2));
   expect((driver.startsOf(await handleNamed("pricing")).at(-1) as FakeProcess).opts).toEqual({
     resumeSessionId: "sess-b",
+    transport: expect.any(Function),
   });
   expect(readFileSync(snapshot, "utf8")).toBe(kept);
   expect(await briefsTo(session.id)).toEqual([or.id]);
@@ -979,9 +980,7 @@ test("a carried fork that later fails with FORK_LOST still cuts again on Restart
   await started;
   const rt = await forkCarried(session);
   // A start with no fork to take (a Restart that didn't fork again first) fails FORK_LOST.
-  await rt
-    ?.restartNow({ by: "@or", force: false, changes: null, runtimeAllowed: true })
-    .catch(() => undefined);
+  await rt?.restartNow({ by: "@or", force: false, changes: null }).catch(() => undefined);
   await rt?.settled();
   expect(rt?.live()).toMatchObject({ errorKind: "fork_failed", lastError: CARRIED });
   expect(driver.startsOf(await handleNamed("pricing"))).toHaveLength(1);
@@ -1074,7 +1073,10 @@ test("a session with no first message starts no process; the first message writt
   await messageSession(empty.session, "first!");
   const m = await procOf(main.session.handle);
   const e = await procOf(empty.session.handle);
-  expect(m.opts).toEqual({ fork: { snapshotId: main.session.id } });
+  expect(m.opts).toEqual({
+    fork: { snapshotId: main.session.id },
+    transport: expect.any(Function),
+  });
   expect(e.opts.fork).toBeUndefined();
   for (const [s, proc] of [
     [main.session, m],

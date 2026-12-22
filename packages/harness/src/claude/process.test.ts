@@ -33,7 +33,6 @@ const spec = (bin: string, over: Partial<AgentRuntimeSpec> = {}): AgentRuntimeSp
     CLAUDE_CODE_OAUTH_TOKEN: "tok",
   },
   bin,
-  runtime: "local",
   harness: { id: "claude", permissionMode: "auto" },
   mounts: [],
   ...over,
@@ -52,7 +51,7 @@ async function collectUntil(
 
 test("send writes one envelope turn; events are mapped; env passes through unchanged", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   const events: HarnessEvent[] = [];
   const done = collectUntil(p.events, (e) => e.type === "turn_end", events);
   await p.send([human("m1", "hi")]);
@@ -88,7 +87,7 @@ test("the fake answers initialize with its scenario's commands", async () => {
       commands: [{ name: "spike-echo", description: "Echo (project)", argumentHint: "[words]" }],
     },
   });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   await expect(p.commands?.()).resolves.toEqual([
     { name: "spike-echo", description: "Echo (project)", argumentHint: "[words]" },
   ]);
@@ -98,7 +97,7 @@ test("the fake answers initialize with its scenario's commands", async () => {
 
 test("runs in its own process group", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   // spawn() returns once the child has exec'd, so its setsid() already happened: no wait needed. The wrapper execs
   // node, so the pid is the fake itself.
   const pgid = Number(
@@ -112,7 +111,7 @@ test("runs in its own process group", async () => {
 
 test("compact writes /compact with focus and marks the mapper so a failure is manual", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   const events: HarnessEvent[] = [];
   const done = collectUntil(p.events, (e) => e.type === "turn_end", events);
   await p.control("compact", "keep the API");
@@ -131,7 +130,7 @@ test("compact writes /compact with focus and marks the mapper so a failure is ma
 
 test("stop_task writes a stop_task control request with the task id", async () => {
   const fake = createFakeClaude({ scenario: "long-tool" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   await p.control("stop_task", "task-1");
   const stdin = () =>
     fake
@@ -152,14 +151,14 @@ test("stop_task writes a stop_task control request with the task id", async () =
 
 test("stop_task without a task id rejects", async () => {
   const fake = createFakeClaude({ scenario: "long-tool" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   await expect(p.control("stop_task")).rejects.toThrow("stop_task needs a task id");
   await p.stop({ graceMs: 2000 });
 });
 
 test("interrupt writes a control_request", async () => {
   const fake = createFakeClaude({ scenario: "long-tool" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   const events: HarnessEvent[] = [];
   await p.send([human("m1", "ping")]);
   await collectUntil(p.events, (e) => e.type === "tool_call", events);
@@ -185,7 +184,7 @@ test("interrupt writes a control_request", async () => {
 
 test("stop closes stdin; the process exits 0 and emits exited{expected:true}", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   const events: HarnessEvent[] = [];
   // A finished turn proves the fake is up and reading stdin. Stopping a process that hasn't booted yet races the
   // grace against node's startup (seconds under full-suite load), and a SIGTERM then wins instead of the stdin close.
@@ -201,7 +200,7 @@ test("stop closes stdin; the process exits 0 and emits exited{expected:true}", a
 
 test("stop falls back to SIGTERM when the process doesn't exit on stdin close", async () => {
   const fake = createFakeClaude({ scenario: "long-tool" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {});
+  const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
   await p.send([human("m1", "ping")]);
   // Mid-tool, so the fake is up (its SIGTERM handler installed) and won't exit on the stdin close.
   await collectUntil(p.events, (e) => e.type === "tool_call", []);
@@ -211,7 +210,8 @@ test("stop falls back to SIGTERM when the process doesn't exit on stdin close", 
 
 test("resume of an unknown id maps to a resume error and exits 1", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {
+  const p = createClaudeDriver().start(spec(fake.bin), {
+    transport: localTransport,
     resumeSessionId: "00000000-0000-4000-8000-000000000009",
   });
   const events: HarnessEvent[] = [];
@@ -225,10 +225,7 @@ test("resume of an unknown id maps to a resume error and exits 1", async () => {
 });
 
 test("a missing binary is a spawn error followed by exited", async () => {
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(
-    spec("/nonexistent/claude"),
-    {},
-  );
+  const p = createClaudeDriver().start(spec("/nonexistent/claude"), { transport: localTransport });
   const events: HarnessEvent[] = [];
   await collectUntil(p.events, () => false, events);
   expect(events.map((e) => e.type)).toEqual(["error", "exited"]);
@@ -248,7 +245,7 @@ const scriptBin = (body: string) => {
 
 test("an unexpected exit carries the stderr tail in exited", async () => {
   const bin = scriptBin("echo boom-1 >&2\necho boom-2 >&2\nexit 3");
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(bin), {});
+  const p = createClaudeDriver().start(spec(bin), { transport: localTransport });
   const events: HarnessEvent[] = [];
   await collectUntil(p.events, () => false, events);
   expect(events.at(-1)).toMatchObject({
@@ -285,9 +282,9 @@ test("stop reports timedOut when the process ignores SIGTERM", async () => {
     `trap '' TERM\ntouch "$READY"\ni=0\nwhile [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done`,
   );
   const base = spec(bin);
-  const p = createClaudeDriver({ transports: { local: localTransport } }).start(
+  const p = createClaudeDriver().start(
     { ...base, env: { ...base.env, READY: ready } },
-    {},
+    { transport: localTransport },
   );
   while (!existsSync(ready)) await new Promise((r) => setTimeout(r, 20));
   const info = await p.stop({ graceMs: 100, termWaitMs: 200 });
@@ -775,7 +772,8 @@ describe("#425: a process's first input waits for the Brownie MCP server", () =>
 
   test("a failed resume (which answers no control request) doesn't hold the input", async () => {
     const fake = createFakeClaude({ scenario: "reply" });
-    const p = createClaudeDriver({ transports: { local: localTransport } }).start(spec(fake.bin), {
+    const p = createClaudeDriver().start(spec(fake.bin), {
+      transport: localTransport,
       resumeSessionId: "00000000-0000-4000-8000-000000000000",
     });
     const errored = collectUntil(p.events, (e) => e.type === "error", []);
@@ -793,10 +791,7 @@ describe("#425: a process's first input waits for the Brownie MCP server", () =>
         brownieMcp: { connectAfterMs: 400 },
       },
     });
-    const p = createClaudeDriver({ transports: { local: localTransport } }).start(
-      spec(fake.bin),
-      {},
-    );
+    const p = createClaudeDriver().start(spec(fake.bin), { transport: localTransport });
     await p.send([human("m1", "hi")]);
     await collectUntil(p.events, (e) => e.type === "turn_end", []);
     const log = fake.log();

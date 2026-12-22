@@ -228,3 +228,11 @@ describe("a credential kind is checked against its harness", () => {
     ).toBe(true);
   });
 });
+
+test("the default runner is an optional name; a bad stored one reads as unset", () => {
+  expect(readTeamSettingsValues({}).defaultRunner).toBeUndefined();
+  expect(readTeamSettingsValues({ defaultRunner: "this-machine-docker" }).defaultRunner).toBe(
+    "this-machine-docker",
+  );
+  expect(readTeamSettingsValues({ defaultRunner: 7 }).defaultRunner).toBeUndefined();
+});

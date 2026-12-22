@@ -1,7 +1,13 @@
 import { schema } from "@brownie/db";
-import { type Actor, type ConfigureAgentBody, RUNTIME_FIXED } from "@brownie/shared";
+import {
+  type Actor,
+  CHIEF_SANDBOXED_ONLY,
+  type ConfigureAgentBody,
+  RUNNER_FIXED,
+} from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { HOST_RUNNERS_OFF } from "../config.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { ApiError } from "../errors.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
@@ -21,7 +27,6 @@ import { insertAgent } from "./testing/rows.ts";
 
 let h: AgentServiceHarness;
 let cfg: ConfigService;
-let localAllowed = true;
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 /** Whether the configured agent has a running process (what the file restart check needs). */
 let running = false;
@@ -68,7 +73,7 @@ const create = (handle: string, reportsTo = "or") =>
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
   await h.addCredential("work");
-  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
+  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nrunner: this-machine-docker\n");
   await h.profiles.scan();
   const resolver = new ConfigResolver({
     configs: h.configs,
@@ -113,9 +118,8 @@ beforeAll(async () => {
     store: h.configs,
     resolver,
     lock: h.lock,
-    policy: h.policy,
     kits: h.kits,
-    localRuntimeAllowed: () => localAllowed,
+    runners: h.runners,
     runtimes: runtimes as never,
     configChanges,
     agents: h.svc,
@@ -424,8 +428,8 @@ const targetFor = async (who: string, rule: string) => {
   return handle;
 };
 
-// Spec §3.3 (CTO ruling): a Chief of Staff acting for its owner changes another agent's runtime as a human can, through
-// the human's checks; a plain agent never changes a runtime ("Only a human can change the runtime.").
+// Spec §3.3 (CTO ruling): a Chief of Staff acting for its owner changes another agent's runner as a human can, through
+// the human's checks; a plain agent never changes a runner (RUNNER_FIXED).
 let runtimeTargets = 0;
 const runtimeWriters = [
   ["its manager (a human)", async () => human, true],
@@ -439,18 +443,27 @@ test.each(
     ["docker to local", n, actor, allowed, "docker", "local"] as const,
     ["local to docker", n, actor, allowed, "local", "docker"] as const,
   ]),
-)("runtime %s on a regular agent by %s", async (_d, _n, actorFor, allowed, from, to) => {
+)("runner %s on a regular agent by %s", async (_d, _n, actorFor, allowed, from, to) => {
   const target = `t-runtime-${++runtimeTargets}`;
   await create(target);
   const file = h.docAt(await refOf(target), "agent.yaml");
-  await h.setDoc(file, (await h.doc(file)).replace("runtime: docker", `runtime: ${from}`));
+  await h.setDoc(
+    file,
+    (await h.doc(file)).replace(
+      "runner: this-machine-docker",
+      `runner: ${from === "local" ? "this-machine-host" : "this-machine-docker"}`,
+    ),
+  );
   const before = await yamlOf(target);
   const call = configure(
     target,
     {
       files: {
         "agent.yaml": {
-          content: before.replace(`runtime: ${from}`, `runtime: ${to}`),
+          content: before.replace(
+            `runner: ${from === "local" ? "this-machine-host" : "this-machine-docker"}`,
+            `runner: ${to === "local" ? "this-machine-host" : "this-machine-docker"}`,
+          ),
           baseHash: await yamlHash(target),
         },
       },
@@ -459,16 +472,18 @@ test.each(
   );
   if (allowed) {
     await call;
-    expect(await yamlOf(target)).toContain(`runtime: ${to}`);
+    expect(await yamlOf(target)).toContain(
+      `runner: ${to === "local" ? "this-machine-host" : "this-machine-docker"}`,
+    );
   } else {
     const err = await refusal(call);
     expect(err).toMatchObject({ status: 400, code: "config_invalid" });
-    expect(JSON.stringify(err.extra)).toContain(RUNTIME_FIXED);
+    expect(JSON.stringify(err.extra)).toContain(RUNNER_FIXED);
     expect(await yamlOf(target)).toBe(before);
   }
 });
 
-test("a Chief of Staff's switch to local is refused while the server turns local off, as a human's is", async () => {
+test("a Chief of Staff's switch to Host is refused while Host runners are off, as a human's is", async () => {
   for (const [who, actorFor] of [
     ["human", async () => human],
     ["cos", async () => actorOf("cos")],
@@ -476,7 +491,7 @@ test("a Chief of Staff's switch to local is refused while the server turns local
     const target = `t-runtime-${++runtimeTargets}`;
     await create(target);
     const before = await yamlOf(target);
-    localAllowed = false;
+    h.defaults.allowLocal = false;
     try {
       const err = await refusal(
         configure(
@@ -484,7 +499,7 @@ test("a Chief of Staff's switch to local is refused while the server turns local
           {
             files: {
               "agent.yaml": {
-                content: before.replace("runtime: docker", "runtime: local"),
+                content: before.replace("runner: this-machine-docker", "runner: this-machine-host"),
                 baseHash: await yamlHash(target),
               },
             },
@@ -493,15 +508,15 @@ test("a Chief of Staff's switch to local is refused while the server turns local
         ),
       );
       expect(err, who).toMatchObject({ status: 400, code: "config_invalid" });
-      expect(JSON.stringify(err.extra), who).toContain("Local is off on this server.");
+      expect(JSON.stringify(err.extra), who).toContain(HOST_RUNNERS_OFF);
       expect(await yamlOf(target), who).toBe(before);
     } finally {
-      localAllowed = true;
+      h.defaults.allowLocal = true;
     }
   }
 });
 
-test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runtime as a human would", async () => {
+test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runner as a human would", async () => {
   const target = `t-runtime-${++runtimeTargets}`;
   await create(target);
   const good = await yamlOf(target);
@@ -514,17 +529,19 @@ test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runti
       await actorOf("cos"),
     );
   // Local off: the human's gate, nothing written.
-  localAllowed = false;
+  h.defaults.allowLocal = false;
   try {
-    const err = await refusal(repair(good.replace("runtime: docker", "runtime: local")));
+    const err = await refusal(
+      repair(good.replace("runner: this-machine-docker", "runner: this-machine-host")),
+    );
     expect(err).toMatchObject({ status: 400, code: "config_invalid" });
-    expect(JSON.stringify(err.extra)).toContain("Local is off on this server.");
+    expect(JSON.stringify(err.extra)).toContain(HOST_RUNNERS_OFF);
     expect(await h.doc(file)).toBe("runtime: [docker\n");
   } finally {
-    localAllowed = true;
+    h.defaults.allowLocal = true;
   }
-  await repair(good.replace("runtime: docker", "runtime: local"));
-  expect(await yamlOf(target)).toContain("runtime: local");
+  await repair(good.replace("runner: this-machine-docker", "runner: this-machine-host"));
+  expect(await yamlOf(target)).toContain("runner: this-machine-host");
 });
 
 test.each(actors)("remove a deny rule: %s", async (_n, who, allowed) => {
@@ -579,7 +596,7 @@ const chiefActors = [
 ] as const;
 let chiefN = 0;
 type Chief = { handle: string; owner: Actor };
-/** A fresh Chief of Staff, with its own owner, on docker; `local` rewrites its runtime on disk, as a create on a Docker-less host leaves it. */
+/** A fresh Chief of Staff, with its own owner, on Docker; `local` rewrites its runner on disk to Host, as a create on a Host default leaves it. */
 const makeChief = async (local = false): Promise<Chief> => {
   const n = ++chiefN;
   const handle = `chief-${n}`;
@@ -589,7 +606,10 @@ const makeChief = async (local = false): Promise<Chief> => {
   await h.sql`update agents set chief_of_staff = true where id = (select id from principals where handle = ${handle})`;
   if (local) {
     const file = h.docAt(await refOf(handle), "agent.yaml");
-    await h.setDoc(file, (await h.doc(file)).replace("runtime: docker", "runtime: local"));
+    await h.setDoc(
+      file,
+      (await h.doc(file)).replace("runner: this-machine-docker", "runner: this-machine-host"),
+    );
   }
   return { handle, owner };
 };
@@ -740,23 +760,32 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
     expect(await yamlOf(chief.handle)).toContain(lines);
   });
 
-  test("runtime docker to local is refused", async () => {
+  test("the Chief of Staff can't move from a sandboxed runner to a Host runner", async () => {
     const chief = await makeChief();
+    const before = await yamlOf(chief.handle);
+    const who = await actorFor(chief);
     const err = await refusal(
       writeYaml(
         chief,
-        (y) => y.replace("runtime: docker", "runtime: local"),
-        await actorFor(chief),
+        (y) => y.replace("runner: this-machine-docker", "runner: this-machine-host"),
+        who,
       ),
     );
-    expect(err).toMatchObject({ status: 409, message: BUILT_IN("runtime") });
+    // Its owner may move it, but only onto a sandboxed runner; the Chief of Staff itself never moves it.
+    const message = who === chief.owner ? CHIEF_SANDBOXED_ONLY : BUILT_IN("runner");
+    expect(err).toMatchObject({ status: 409, code: "built_in", message });
+    expect(await yamlOf(chief.handle)).toBe(before);
   });
 });
 
 test.each([
   ["a locked file", (y: string) => `${y}permission_mode: bypass\n`, false],
   ["a free key", (y: string) => `${y.trimEnd()}\nmodel: opus\n`, false],
-  ["local to docker", (y: string) => y.replace("runtime: local", "runtime: docker"), true],
+  [
+    "local to docker",
+    (y: string) => y.replace("runner: this-machine-host", "runner: this-machine-docker"),
+    true,
+  ],
 ] as const)(
   "another human writing %s to a Chief of Staff gets not found, and nothing is written",
   async (_n, change, local) => {
@@ -799,16 +828,20 @@ test.each([
   },
 );
 
-test.each(chiefActors)("runtime local to docker by %s", async (n, actorFor) => {
+test.each(chiefActors)("runner Host to Docker by %s", async (n, actorFor) => {
   const saved = n === "its owner";
   const chief = await makeChief(true);
   const who = await actorFor(chief);
-  const call = writeYaml(chief, (y) => y.replace("runtime: local", "runtime: docker"), who);
+  const call = writeYaml(
+    chief,
+    (y) => y.replace("runner: this-machine-host", "runner: this-machine-docker"),
+    who,
+  );
   if (saved) {
     await call;
-    expect(await yamlOf(chief.handle)).toContain("runtime: docker");
+    expect(await yamlOf(chief.handle)).toContain("runner: this-machine-docker");
   } else {
-    expect(await refusal(call)).toMatchObject({ status: 409, message: BUILT_IN("runtime") });
+    expect(await refusal(call)).toMatchObject({ status: 409, message: BUILT_IN("runner") });
   }
 });
 

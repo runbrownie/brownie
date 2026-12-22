@@ -21,7 +21,6 @@ beforeEach(() => {
         warmWindowMinutes: 70,
         loopGuardMessages: 10,
         loopGuardWindowMinutes: 10,
-        allowLocalRuntime: true,
         updatedAt: null,
         updatedBy: null,
       }),
@@ -40,7 +39,7 @@ function showAgent(
 ) {
   const { readOnly, onShowRaw, ...draft } = props;
   return renderInRouter(
-    <DraftHarness yaml={{ runtime: "docker" }} {...draft}>
+    <DraftHarness yaml={{ runner: "this-machine-docker" }} {...draft}>
       {(d) => <AgentConfigForm {...d} harness="claude" readOnly={readOnly} onShowRaw={onShowRaw} />}
     </DraftHarness>,
   );
@@ -48,7 +47,7 @@ function showAgent(
 
 const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
 
-test("the agent's form: Run settings first, then its sections; no Runtime or Model section of its own", async () => {
+test("the agent's form: Run settings first, then its sections; no Runner or Model section of its own", async () => {
   showAgent();
   await screen.findByRole("heading", { level: 2, name: "Run settings" });
   expect(headings()).toEqual([
@@ -96,7 +95,7 @@ test("the profile's form: its identity, then Run settings without a credential (
 test("issues no field owns are listed at the top with 'Show in file' to their file and line; owned ones land on their field", async () => {
   const onShowRaw = vi.fn();
   showAgent({
-    yaml: { runtime: "docker", model: "sonnet" },
+    yaml: { runner: "this-machine-docker", model: "sonnet" },
     onShowRaw,
     issues: [
       issue({ message: "Unknown key colour.", line: 4 }),
@@ -163,7 +162,7 @@ test("no issues, no block", async () => {
 
 test("a hand-edited agent.yaml that doesn't parse: the form renders, its issue listed, nothing throws", async () => {
   showAgent({
-    files: { "agent.yaml": "runtime: docker\nmodel: [\n" },
+    files: { "agent.yaml": "runner: this-machine-docker\nmodel: [\n" },
     issues: [issue({ message: "agent.yaml isn't valid YAML.", line: 2 })],
     effective: null,
   });
@@ -175,7 +174,7 @@ test("a hand-edited agent.yaml that doesn't parse: the form renders, its issue l
 });
 
 test("read-only: a set row's value is text and no row offers an action", async () => {
-  showAgent({ yaml: { runtime: "docker", model: "sonnet" }, readOnly: true });
+  showAgent({ yaml: { runner: "this-machine-docker", model: "sonnet" }, readOnly: true });
   await screen.findByRole("heading", { level: 2, name: "Run settings" });
   expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull();
   expect(screen.getByText("Model", { selector: "dt" }).nextElementSibling).toHaveTextContent(

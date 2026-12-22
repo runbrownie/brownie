@@ -247,10 +247,9 @@ test("Docker: the stored file is under the workdir mount the container sees and 
     env: {},
     bin: "/usr/local/bin/claude",
     harness: { id: "claude", permissionMode: "auto" },
-    config: { runtime: "docker" } as Parameters<typeof buildRuntimeSpec>[0]["config"],
+    config: {},
     mounts,
   });
-  expect(spec.runtime).toBe("docker");
   // The `[attached: …]` path, resolved against the cwd the container's process runs in.
   const inContainer = path.posix.resolve(spec.cwd, r.rel);
   const mount = spec.mounts.find(

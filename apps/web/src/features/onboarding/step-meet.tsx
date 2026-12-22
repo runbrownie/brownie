@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { LocalFullAccessBadge, localRiskCopy } from "@/features/agents/local-risk";
+import { FullAccessBadge, sandboxRiskCopy, unsandboxed } from "@/features/agents/sandbox-risk";
 import { defaultLabels } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
 import {
@@ -34,6 +34,7 @@ import {
 } from "@/features/onboarding/api";
 import { ONBOARDING_FALLBACK, safeNext } from "@/features/onboarding/next";
 import type { OnboardingSearch } from "@/features/onboarding/onboarding-page";
+import { RUNNER_COPY } from "@/features/runners/messages";
 import { credentialsQueryOptions, harnessModelsQueryOptions } from "@/features/settings/api";
 import { MoreOptions } from "@/features/sheets/more-options";
 import { FORM_MSG } from "@/lib/form-messages";
@@ -45,8 +46,8 @@ export const STEP_MEET_FINISHING = ["onboarding", "finish"] as const;
 /** Design §4: who it is and that it's private. */
 const ABOUT =
   "Tell it what you want done, in plain words. It builds your team of agents, hands out work and keeps you posted. Only you can message it.";
-/** Design §4.2: no runtime at all (the create's 409 `docker_unavailable` says the same). */
-const DOCKER_OFF = "Docker isn't available on this server and local runtimes are turned off.";
+/** Design §4.2: no runner at all, when the server gives no reason (its 409 `docker_unavailable` names the runner's). */
+const DOCKER_OFF = "Docker isn't available on this server and Host runners are turned off.";
 /**
  * Spec §7.5: Settings is behind the gate, so the design's "Check it in Settings" sentence can't be used; the link after
  * it ("Choose another account") is the way on.
@@ -54,7 +55,7 @@ const DOCKER_OFF = "Docker isn't available on this server and local runtimes are
 const REJECTED = "That AI account was rejected.";
 const START_FAILED = "Couldn't start your Chief of Staff. Try again.";
 const SKIP_FAILED = "Couldn't skip for now. Try again.";
-/** CPO: the local runtime, chosen because Docker is missing. */
+/** CPO: a Host runner, chosen because Docker is missing. */
 const LOCAL_RISK =
   "Docker isn't available on this server, so your Chief of Staff will run directly on this machine with full access. It has no sandbox, and it can do anything on this machine that the user running Brownie can. You can move it to Docker later, once Docker is installed.";
 const TICK = "Tick this to continue.";
@@ -62,8 +63,8 @@ const STARTING = "Starting…";
 /** Elapsed time joins the pending Start after 10 s (DESIGN.md: long operations). */
 const ELAPSED_AFTER_MS = 10_000;
 /**
- * What `acknowledgedRisk` carries for a harness with no `localRisk` id: the Chief of Staff asks for consent to any local
- * run (spec §7.5), and the server only needs a non-empty acknowledgement then.
+ * What `acknowledgedRisk` carries for a harness with no `localRisk` id: the Chief of Staff asks for consent to any run
+ * on a runner that isn't sandboxed (spec §7.5), and the server only needs a non-empty acknowledgement then.
  */
 const LOCAL_ACK = "local";
 /** The Effort select's value for "the harness's own default": nothing is sent. */
@@ -77,7 +78,7 @@ type Failure = { kind: "rejected" } | { kind: "message"; text: string; retry?: "
 function failureOf(e: unknown): Failure {
   if (!(e instanceof ApiError)) return { kind: "message", text: START_FAILED };
   if (e.code === "credential_rejected") return { kind: "rejected" };
-  if (e.code === "docker_unavailable") return { kind: "message", text: DOCKER_OFF };
+  if (e.code === "docker_unavailable") return { kind: "message", text: e.message || DOCKER_OFF };
   if (e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403 && e.message)
     return { kind: "message", text: e.message };
   return { kind: "message", text: START_FAILED };
@@ -94,7 +95,7 @@ function nameOf(draft: string, fallback: string): { name: string } | { error: st
 
 /**
  * Step 2's body (spec §7.5, design §4): the plate with the face kept, the name edited in place and the handle it
- * resolves to; Options only when there is a real choice; the local runtime's risk acknowledgement; then Start and Skip.
+ * resolves to; Options only when there is a real choice; a Host runner's risk acknowledgement; then Start and Skip.
  */
 export function StepMeetBody({
   credential,
@@ -173,9 +174,9 @@ export function StepMeetBody({
   const chosenEffort = effort !== undefined && efforts.includes(effort) ? effort : undefined;
   // The unset rows read as the New agent form's do ("Default (gpt-5)", "Model default").
   const { unsetModel, unsetEffort } = defaultLabels(models, chosenModel);
-  // Design §4: drawn only when a control has a real choice (the unset row is one); the runtime is the server's.
+  // Design §4: drawn only when a control has a real choice (the unset row is one); the runner is the server's.
   const hasOptions = options.harnesses.length > 1 || models.length > 0 || efforts.length > 0;
-  const local = options.runtime === "local";
+  const host = unsandboxed(options.runner);
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
@@ -268,17 +269,17 @@ export function StepMeetBody({
       nameRef.current?.focus();
       return;
     }
-    if (options.runtime === "unavailable") {
-      setFailure({ kind: "message", text: DOCKER_OFF });
+    if (options.runner.status !== "ready") {
+      setFailure({ kind: "message", text: options.runner.reason ?? DOCKER_OFF });
       return;
     }
-    if (local && !ticked) {
+    if (host && !ticked) {
       setTickRefused(true);
       setTickAsked(true);
       return;
     }
     // The harness's own risk id (the shared registry's, as the server checks it) goes back as the acknowledgement.
-    const acknowledgedRisk = local
+    const acknowledgedRisk = host
       ? ((harness ? HARNESSES[harness].localRisk : undefined) ?? LOCAL_ACK)
       : undefined;
     setSince(new Date().toISOString());
@@ -426,10 +427,10 @@ export function StepMeetBody({
             ) : null}
           </MoreOptions>
         ) : null}
-        {local ? (
+        {host ? (
           <div className="grid gap-1.5">
-            <ReadOnlyLine label="Runtime">
-              <LocalFullAccessBadge />
+            <ReadOnlyLine label={RUNNER_COPY.label}>
+              {options.runner.label} <FullAccessBadge named />
             </ReadOnlyLine>
             <div className="grid min-w-0 gap-2 border-l border-border pl-3">
               <p
@@ -454,7 +455,7 @@ export function StepMeetBody({
                   className="mt-0.5 pointer-coarse:mt-0"
                 />
                 <label htmlFor={`${ids}-ack`} className="text-[0.8125rem] leading-[1.125rem]">
-                  {localRiskCopy("").checkbox}
+                  {sandboxRiskCopy("").checkbox}
                 </label>
               </div>
               {/* The checkbox's note line, reserved, so the refusal moves nothing below it (DESIGN.md Inputs). */}

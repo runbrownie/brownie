@@ -1,13 +1,16 @@
+import type { Db } from "@brownie/db";
 import { scanMentions } from "@brownie/shared/mentions";
 import { type RuntimeLog, stopFailedMessage } from "../agents/agent-runtime.ts";
 import type { EventStore } from "../agents/event-store.ts";
 import { notices } from "../agents/notices.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
+import { workspaceOwner } from "../agents/workspace-owner.ts";
 import { type Forward, factFor } from "../messaging/forwarder.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
-import type { ContainerManager } from "../runtime/docker/containers.ts";
-import type { ProcessJournal } from "../runtime/local/journal.ts";
+import { reconcileRunner } from "../runners/reconcile.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
+import type { Runner } from "../runners/types.ts";
 import type { HandoffService } from "../viewports/handoffs.ts";
 import type { Supervisor } from "./supervisor.ts";
 
@@ -32,11 +35,16 @@ export interface ReconcileDeps {
     | "principalNameByRef"
     | "closeTakeoverAtBoot"
   >;
-  journal: Pick<ProcessJournal, "reap">;
-  /** Absent when Brownie has no Docker runtime; step 2 is then skipped. */
-  containers?: Pick<ContainerManager, "listOurs" | "stopListed" | "removeListed">;
+  /**
+   * The live runners: step 1 reaps a journal through the isolation of the runner it recorded (every runner when none),
+   * step 2 lists each runner's workloads and stops or removes them through its isolation.
+   */
+  runners: Pick<RunnerRegistry, "all" | "byId">;
+  /** The database `reconcileRunner` reads the agents' runners from, and this server's id (team settings). */
+  db: Pick<Db, "select">;
+  serverId: () => Promise<string>;
   supervisor: Pick<Supervisor, "pause">;
-  runtimes: Pick<AgentRuntimes, "load" | "recordedRuntime">;
+  runtimes: Pick<AgentRuntimes, "load" | "recordedRunner">;
   /** Viewport spec §5.7, §6: a takeover closed at boot resolves its open handoff request. */
   handoffs?: Pick<HandoffService, "resolveOpen" | "openRequests">;
   /**
@@ -68,19 +76,27 @@ const hasProcess = (j: AgentRecord["runtimeJournal"]) =>
 export async function reconcile(d: ReconcileDeps): Promise<void> {
   const rows = await d.store.listAgents(SYSTEM);
 
-  // 1. Local leftovers: the journaled Claude and its descendants, each signalled only while its start time matches.
+  // 1. Journaled leftovers (Host): the journaled Claude and its descendants, each signalled only while its start time
+  // matches, through the isolation of the runner the journal recorded (every runner when none says, each idempotent).
   const killed = new Map<string, number>();
   // A reap that failed may have left a process running: its journal is kept (the next boot tries again) and the agent
   // isn't woken, so it never runs beside a leftover.
   const reapFailed = new Set<string>();
+  const refs = new Map(rows.map((a) => [a.id, a.ref]));
   await Promise.all(
     rows
       .filter((a) => hasProcess(a.runtimeJournal))
       .map(async (a) => {
         const j = a.runtimeJournal;
         if (!j) return;
+        const recorded = j.runnerId ? d.runners.byId(j.runnerId) : undefined;
+        const ownerId = workspaceOwner(a);
+        const owner = { ownerId, ownerRef: refs.get(ownerId) ?? a.ref };
         try {
-          killed.set(a.id, await d.journal.reap(j));
+          let n = 0;
+          for (const r of recorded ? [recorded] : d.runners.all())
+            n += (await r.isolation.stop(owner, a.id))?.killedProcesses ?? 0;
+          killed.set(a.id, n);
         } catch (err) {
           reapFailed.add(a.id);
           d.log.error(
@@ -91,12 +107,12 @@ export async function reconcile(d: ReconcileDeps): Promise<void> {
       }),
   );
 
-  // 2. Docker leftovers: our agents' running containers are stopped (a Claude whose exec lost its client keeps
-  // draining background work inside), a terminated agent's are removed, running or stopped; containers of agents this
-  // database doesn't know are left alone.
-  const { stopped, listed } = rows.length
-    ? await stopLeftoverContainers(d, rows)
-    : { stopped: new Set<string>(), listed: true };
+  // 2. Workload leftovers (Docker: containers): our agents' running workloads are stopped (a Claude whose exec lost
+  // its client keeps draining background work inside), a terminated agent's are removed, running or stopped;
+  // workloads of agents this database doesn't know are left alone.
+  const { stopped, unlisted } = rows.length
+    ? await stopLeftoverWorkloads(d, rows)
+    : { stopped: new Set<string>(), unlisted: new Set<string>() };
 
   // Viewport spec §5.7: a takeover lives in memory only, so one the previous run left open is handed back now. Ahead of
   // step 3, so a crash-window `terminated` event follows the hand-back as a live termination's does (§5.6).
@@ -108,10 +124,10 @@ export async function reconcile(d: ReconcileDeps): Promise<void> {
   // exists at boot, so this direct append is the agent's only writer; the sweep's `ensureTerminatedEvent` then finds it.
   for (const a of await d.store.terminatedWithoutEvent()) {
     await d.store.append(a.id, null, { type: "terminated", by: a.by });
-    // Its stop never ran, so a container may be left. Docker couldn't be listed: `stop_failed` keeps it a stuck
-    // candidate and its workspace undeleted until a sweep has listed the containers and removed any (§10.3). An
-    // unknown runtime (none recorded) may have been Docker.
-    if (!listed && d.containers && a.runtime !== "local") await markStopFailed(d, a);
+    // Its stop never ran, so a workload may be left. Its runner couldn't be listed: `stop_failed` keeps it a stuck
+    // candidate and its workspace undeleted until a sweep has listed the workloads and removed any (§10.3). An
+    // unknown runner (none recorded) may have been any that couldn't be listed.
+    if (a.runnerId ? unlisted.has(a.runnerId) : unlisted.size > 0) await markStopFailed(d, a);
   }
   for (const a of rows) {
     if (a.terminatedAt) continue;
@@ -320,84 +336,94 @@ async function forward(
  * S7 §8 step 5: a terminated agent whose leftovers boot couldn't clear; the sweep retries (§10.3). A failure to record
  * it is logged.
  */
-async function markStopFailed(d: ReconcileDeps, a: { id: string; handle: string }): Promise<void> {
+async function markStopFailed(
+  d: { store: Pick<ReconcileDeps["store"], "setErrored">; log: ReconcileDeps["log"] },
+  a: { id: string; handle: string },
+): Promise<void> {
   await d.store
     .setErrored(a.id, stopFailedMessage(undefined), "stop_failed")
     .catch((err: unknown) => d.log.error({ err, agent: a.handle }, "recording stop_failed failed"));
 }
 
 /**
- * Step 2. A terminated agent's containers are removed, running or stopped (S7 §12); a failed removal makes it
- * `stop_failed`, so the sweep's stuck pass retries it (§10.3). Unreachable Docker is a warn (an info when no agent
- * uses Docker) and the step is skipped (`listed: false`): every Docker start stops a running container before it
- * prepares anyway (spec §10), so a missed leftover never runs beside a new process, and the sweep lists the containers
- * again on each run.
+ * Step 2, per runner (`reconcileRunner`, runners spec §10.3). A failed removal makes its agent `stop_failed`, so the
+ * sweep's stuck pass retries it. A runner that can't be listed is skipped (`unlisted`): every start stops a workload
+ * left running before it prepares anyway (spec §10), so a missed leftover never runs beside a new process, and the
+ * sweep lists the workloads again on each run.
  */
-async function stopLeftoverContainers(
+async function stopLeftoverWorkloads(
   d: ReconcileDeps,
   rows: AgentRecord[],
-): Promise<{ stopped: Set<string>; listed: boolean }> {
+): Promise<{ stopped: Set<string>; unlisted: Set<string> }> {
   const stopped = new Set<string>();
-  if (!d.containers) return { stopped, listed: true };
-  const containers = d.containers;
-  let listed: Awaited<ReturnType<ContainerManager["listOurs"]>>;
-  try {
-    listed = await containers.listOurs();
-  } catch (err) {
-    const msg = "Docker isn't reachable; leftover containers were not checked";
-    const runtimes = await Promise.all(rows.map((a) => d.runtimes.recordedRuntime(a.ref)));
-    if (runtimes.includes("docker")) d.log.warn({ err }, msg);
-    else d.log.info({ err }, msg);
-    return { stopped, listed: false };
+  const unlisted = new Set<string>();
+  const serverId = await d.serverId();
+  const byId = new Map(rows.map((a) => [a.id, a]));
+  // A failed listing is a warning only when an agent runs on the runner: otherwise nothing of ours can be left there.
+  const recorded = await Promise.all(rows.map((a) => d.runtimes.recordedRunner(a.ref)));
+  for (const runner of d.runners.all()) {
+    const r = await reconcileRunner({
+      runner,
+      db: d.db,
+      serverId,
+      log: d.log,
+      inUse: recorded.some((x) => x?.id === runner.id),
+    });
+    if (!r.listed) unlisted.add(runner.id);
+    for (const id of r.stoppedOwners) stopped.add(id);
+    for (const id of r.removalFailed) {
+      const a = byId.get(id);
+      if (a) await markStopFailed(d, a);
+    }
   }
-  const ours = new Map(rows.map((a) => [a.id, a]));
-  const foreign = listed.filter((c) => !ours.has(c.agentId)).map((c) => c.id);
-  if (foreign.length)
-    d.log.info(
-      { containers: foreign },
-      "containers of another Brownie server or a deleted agent were left alone",
-    );
-  // A terminated agent's containers, grouped by agent: one `stop_failed` per agent whose removal failed.
-  const leftovers = new Map<AgentRecord, string[]>();
-  for (const c of listed) {
-    const a = ours.get(c.agentId);
-    if (a?.terminatedAt) leftovers.set(a, [...(leftovers.get(a) ?? []), c.id]);
-  }
-  await Promise.all(
-    [...leftovers].map(async ([a, ids]) => {
-      const failed = await Promise.all(
-        ids.map((id) =>
-          containers.removeListed(id).then(
-            () => false,
-            (err: unknown) => {
-              d.log.error(
-                { err, agent: a.handle, container: id },
-                "removing a terminated agent's leftover container failed; the sweep retries",
-              );
-              return true;
-            },
-          ),
-        ),
-      );
-      if (failed.some(Boolean)) await markStopFailed(d, a);
-    }),
+  return { stopped, unlisted };
+}
+
+/**
+ * Every runner turning `ready` again (its Connection back, its Docker Engine found) is reconciled as at boot: a
+ * workload left behind while it was away is stopped or, when its agent moved or ended, removed. A workload whose agent
+ * has a live process is never stopped. Returns the unsubscribe.
+ */
+export function reconcileOnReady(d: {
+  runners: Pick<RunnerRegistry, "all" | "status" | "onChange">;
+  db: Pick<Db, "select">;
+  serverId: () => Promise<string>;
+  store: Pick<ReconcileDeps["store"], "listAgents" | "setErrored">;
+  /** Whether the agent has a live process on its workload. */
+  live: (agentId: string) => boolean;
+  log: ReconcileDeps["log"];
+}): () => void {
+  const ready = new Set(
+    d.runners
+      .all()
+      .filter((r) => d.runners.status(r.name).state === "ready")
+      .map((r) => r.id),
   );
-  await Promise.all(
-    listed
-      .filter((c) => c.running && ours.has(c.agentId) && !ours.get(c.agentId)?.terminatedAt)
-      .map(async (c) => {
-        const handle = ours.get(c.agentId)?.handle;
-        try {
-          await containers.stopListed(c.id);
-          stopped.add(c.agentId);
-        } catch (err) {
-          // The agent's next start stops it before anything else (spec §10 step 2).
+  const run = async (runner: Runner): Promise<void> => {
+    const r = await reconcileRunner({
+      runner,
+      db: d.db,
+      serverId: await d.serverId(),
+      log: d.log,
+      live: d.live,
+    });
+    if (!r.removalFailed.length) return;
+    const rows = await d.store.listAgents(SYSTEM);
+    for (const a of rows.filter((x) => r.removalFailed.includes(x.id))) await markStopFailed(d, a);
+  };
+  return d.runners.onChange(() => {
+    for (const runner of d.runners.all()) {
+      const isReady = d.runners.status(runner.name).state === "ready";
+      const was = ready.has(runner.id);
+      if (isReady) ready.add(runner.id);
+      else ready.delete(runner.id);
+      if (isReady && !was)
+        run(runner).catch((err: unknown) =>
           d.log.error(
-            { err, agent: handle, container: c.id },
-            "stopping a leftover container failed",
-          );
-        }
-      }),
-  );
-  return { stopped, listed: true };
+            { err, runner: runner.name },
+            "reconciling a runner that turned ready failed",
+          ),
+        );
+    }
+  });
 }

@@ -11,14 +11,14 @@ import { ownCapabilities } from "./testing/capabilities.ts";
 /** I7 §8.2: who is told when an agent actor changes an agent's config (fake ports, no database). */
 
 const doc = (yaml: Record<string, unknown> = {}): ConfigDoc => ({
-  yaml: { runtime: "local", ...yaml },
+  yaml: { runner: "this-machine-host", ...yaml },
   settings: {},
   mcp: { mcpServers: {} },
 });
 const eff = (d: ConfigDoc): Effective =>
   ({
     doc: d,
-    config: { runtime: "local" },
+    config: { runner: "this-machine-host" },
     library: { skills: {} },
     persona: null,
     capabilities: ownCapabilities(),

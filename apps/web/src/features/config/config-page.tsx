@@ -37,7 +37,9 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isTerminated } from "@/features/agents/is-terminated";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { isRunning, useHandle, useRunningReports } from "@/features/agents/use-agent-index";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { agentDetailQueryOptions } from "@/features/session/api";
 import { SessionConfigState } from "@/features/sessions/session-config-state";
 import { harnessesQueryOptions } from "@/features/settings/api";
@@ -48,7 +50,7 @@ import { AgentConfigForm } from "./config-form";
 import { HeaderMenu, SaveAsProfileButton, ViewLinks } from "./config-header-actions";
 import { ConfigStatusLine, type RenameStatus, SpawnedNote, TerminatedNote } from "./config-states";
 import { setConfigDirty } from "./dirty-store";
-import { dockerSaveRecreates } from "./docker-section-state";
+import { dockerSaveRecreates, runnerIn } from "./docker-section-state";
 import type { IdentityDraft } from "./identity";
 import { CONFIG_COPY, CONFIG_PAGE_COPY, CONFIG_PAGE_MSG, IDENTITY_COPY } from "./messages";
 import { outcomeLine } from "./outcome";
@@ -61,13 +63,17 @@ import {
   useReorderLine,
 } from "./page-outcome";
 import { issueLine, RawFileTab } from "./raw-file-tab";
-import { RuntimeRiskContext, runtimeNeedsAck, useRuntimeRiskState } from "./runtime-risk";
+import {
+  runnerNamed,
+  runnerNeedsAck,
+  SandboxRiskContext,
+  useSandboxRiskState,
+} from "./sandbox-risk-state";
 import type { RawTarget } from "./scope";
 import { SectionArrivalContext } from "./section";
 import { SectionNav, useSectionJump } from "./section-nav";
 import { type SectionId, sectionMarks } from "./sections";
 import { type AgentConfigDraft, identityFields, useAgentConfigDraft } from "./use-config-draft";
-import { readYamlRecord } from "./yaml-record";
 
 type Tab = "config" | AgentConfigFile;
 /** The files a Chief of Staff has built in (CoS spec §3.4): their raw tabs are read-only. agent.yaml keeps its unlocked keys. */
@@ -215,9 +221,16 @@ function AgentConfigEditor({
   const agentRef = agent.ref;
   const qc = useQueryClient();
   const draft = useAgentConfigDraft(agentRef);
-  // A switch to Local on a harness with a local risk needs the human's acknowledgement with the save (spec §17.1a).
-  const risk = useRuntimeRiskState();
+  // A switch to a runner that isn't sandboxed, on a harness with a local risk, needs the human's acknowledgement with
+  // the save (spec §17.1a).
+  const risk = useSandboxRiskState();
   const harnesses = useQuery(harnessesQueryOptions);
+  const runners = useQuery(runnersQueryOptions);
+  // A runner name as the server has it: the list's, else the agent's own from its summary.
+  const runnerOf = (name: string | undefined, list = runners.data?.runners) =>
+    runnerNamed(list, name, agent.runner);
+  // Whether a runner name is sandboxed; undefined while unknown.
+  const sandboxedOf = (name: string | undefined) => runnerOf(name)?.capabilities.sandboxed;
   const runningReports = useRunningReports(agentRef);
   // After a save that renamed the agent: "@dev is now @builder · Undo", until the next edit or until you leave.
   const [rename, setRename] = useState<RenameStatus | null>(null);
@@ -233,19 +246,16 @@ function AgentConfigEditor({
   const spawned = agent.kind === "ephemeral";
   const archived = Boolean(agent.archivedAt);
   const readOnly = spawned || archived;
-  // A Chief of Staff's page: only its owner opens it (vis §1), and the owner may move a Local runtime to Docker.
+  // A Chief of Staff's page: only its owner opens it (vis §1), and the owner may move it to a sandboxed runner.
   const ownChief = useQuery({ ...sessionQueryOptions, select: toChiefRef }).data;
   const owner = ownChief === agentRef;
   const chief = useMemo(
     (): ChiefLock | null => (agent.chiefOfStaff ? { owner } : null),
     [agent.chiefOfStaff, owner],
   );
-  // Its saved runtime, as the runtime line reads it: the page's note offers the move to Docker while it is Local.
-  const savedYamlText = state.saved?.["agent.yaml"];
-  const savedLocal = useMemo(
-    () => readYamlRecord(savedYamlText ?? "")?.runtime === "local",
-    [savedYamlText],
-  );
+  // Its saved runner, as the runner line reads it: the page's note offers the move while it isn't sandboxed.
+  const savedRunnerName = runnerIn(state.saved?.["agent.yaml"]);
+  const savedUnsandboxed = unsandboxed(runnerOf(savedRunnerName));
   const [tab, setTab] = useState<Tab>("config");
   // Set by a successful Undo: its button goes away with the rename line, so focus moves to the handle line's Change.
   const focusChange = useRef(false);
@@ -327,6 +337,7 @@ function AgentConfigEditor({
   const identity = useMemo(
     (): IdentityDraft => ({
       ...draftIdentity,
+      spawned,
       busy: undoPending,
       set: (k, v) => {
         if (undoPending) return;
@@ -336,7 +347,7 @@ function AgentConfigEditor({
         draftIdentity.set(k, v);
       },
     }),
-    [draftIdentity, setOutcome, undoPending],
+    [draftIdentity, setOutcome, undoPending, spawned],
   );
   const formActions = useMemo(
     (): AgentConfigDraft["actions"] => ({
@@ -401,7 +412,11 @@ function AgentConfigEditor({
         changedIdentity: draft.identity.changed,
         filesChanged: state.dirty.size > 0,
         runningReports,
-        dockerChanged: dockerSaveRecreates(state.saved?.["agent.yaml"], files["agent.yaml"]),
+        dockerChanged: dockerSaveRecreates(
+          state.saved?.["agent.yaml"],
+          files["agent.yaml"],
+          sandboxedOf,
+        ),
         tense: "after",
       });
     setRestored(null);
@@ -410,11 +425,15 @@ function AgentConfigEditor({
     const list =
       harnesses.data ?? (await qc.fetchQuery(harnessesQueryOptions).catch(() => undefined));
     const localRisk = list?.find((h) => h.id === agent.harness)?.localRisk;
-    // Judged on the draft against what is saved, so an agent already Local, or an unrelated save, never asks.
-    const needsAck = runtimeNeedsAck(
+    // The runners the same way: an unloaded list leaves only the agent's own runner known.
+    const runnerList =
+      runners.data?.runners ??
+      (await qc.fetchQuery(runnersQueryOptions).catch(() => undefined))?.runners;
+    // Judged on the draft against what is saved, so an agent already on such a runner, or an unrelated save, never asks.
+    const needsAck = runnerNeedsAck(
       localRisk,
-      readYamlRecord(state.saved?.["agent.yaml"] ?? "")?.runtime,
-      readYamlRecord(files["agent.yaml"])?.runtime,
+      runnerOf(runnerIn(state.saved?.["agent.yaml"]), runnerList),
+      runnerOf(runnerIn(files["agent.yaml"]), runnerList),
     );
     if (needsAck && !risk.checked) {
       risk.refuse();
@@ -502,7 +521,11 @@ function AgentConfigEditor({
           changedIdentity: draft.identity.changed,
           filesChanged: state.dirty.size > 0,
           runningReports,
-          dockerChanged: dockerSaveRecreates(state.saved?.["agent.yaml"], files["agent.yaml"]),
+          dockerChanged: dockerSaveRecreates(
+            state.saved?.["agent.yaml"],
+            files["agent.yaml"],
+            sandboxedOf,
+          ),
         }),
         reorder,
       )
@@ -572,7 +595,7 @@ function AgentConfigEditor({
           {/* A Chief of Staff's one note (CoS spec §8), under the tabs: its locked sections carry none of their own. */}
           {chief ? (
             <p className="mb-4 text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
-              {CONFIG_COPY.chiefBuiltIn(savedLocal)}
+              {CONFIG_COPY.chiefBuiltIn(savedUnsandboxed)}
             </p>
           ) : null}
           <div className="grid min-w-0 gap-4 @min-[40rem]:grid-cols-[11.25rem_minmax(0,1fr)] @min-[40rem]:gap-10">
@@ -580,7 +603,7 @@ function AgentConfigEditor({
             {/* No max width of its own: the form ends where the tab strip does, at the page column's edge. */}
             <div data-slot="config-form-column" className="min-w-0">
               <SectionArrivalContext value={jump.arrival}>
-                <RuntimeRiskContext value={risk}>
+                <SandboxRiskContext value={risk}>
                   <AgentConfigForm
                     key={formEpoch}
                     state={state}
@@ -593,7 +616,7 @@ function AgentConfigEditor({
                     readOnly={readOnly}
                     onShowRaw={onShowRaw}
                   />
-                </RuntimeRiskContext>
+                </SandboxRiskContext>
               </SectionArrivalContext>
             </div>
           </div>

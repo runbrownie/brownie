@@ -8,7 +8,7 @@ import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
-import { LocalRuntimeWhy } from "./agent-details";
+import { RunnerOffWhy } from "./agent-details";
 import { AgentText } from "./agent-text";
 import { CommandBlock, CommandOutput } from "./command-rows";
 import { CompactionMarker } from "./compaction-marker";
@@ -377,9 +377,9 @@ function FixLink({
         {CONFIG_PAGE_COPY.configure}
       </Link>
     );
-  // Nothing to link to: an operator has to allow the local runtime (S5 UI design §3.2). The row
-  // explains how, as Agent details' Runtime row does.
-  if (fix === "runtime") return <LocalRuntimeWhy />;
+  // Nothing to link to: an operator has to allow Host runners (S5 UI design §3.2). The row
+  // explains how, as Agent details' Runner section does.
+  if (fix === "runner") return <RunnerOffWhy />;
   // The agent's own configuration files (one that fails its schema, a skill that doesn't resolve).
   if (fix === "config")
     return (

@@ -123,7 +123,7 @@ test("tools per caller: spawner sees two more with the enum, others the messagin
       ["developer", "Developer"],
     ]) {
       await writeProfileFiles(t.db, t.brownieHome, name as string, {
-        "profile.yaml": `display_name: ${display}\ndescription: ${display}.\nharness: claude\nruntime: local\n`,
+        "profile.yaml": `display_name: ${display}\ndescription: ${display}.\nharness: claude\nrunner: this-machine-host\n`,
         "AGENTS.md": `# ${display}\n`,
       });
     }
@@ -185,11 +185,11 @@ test("a spawner's spawn_agent lists exactly its allowed profiles that exist and 
       });
     await profile(
       "designer",
-      "display_name: Designer\nharness: claude\nruntime: local\ndescription: Designs UI flows and reviews visual changes.\nskills:\n  - frontend-design\n  - impeccable\n",
+      "display_name: Designer\nharness: claude\nrunner: this-machine-host\ndescription: Designs UI flows and reviews visual changes.\nskills:\n  - frontend-design\n  - impeccable\n",
     );
     await profile(
       "reviewer",
-      "display_name: Reviewer\nharness: claude\nruntime: local\ndescription: Reviews PRs.\n",
+      "display_name: Reviewer\nharness: claude\nrunner: this-machine-host\ndescription: Reviews PRs.\n",
     );
     // The designer's skills are installed host skills: a profile naming a missing one is invalid.
     for (const name of ["frontend-design", "impeccable"]) {
@@ -201,7 +201,7 @@ test("a spawner's spawn_agent lists exactly its allowed profiles that exist and 
     // Not in anyone's allowlist: it must not appear.
     await profile(
       "other",
-      "display_name: Other\nharness: claude\nruntime: local\ndescription: Secret.\n",
+      "display_name: Other\nharness: claude\nrunner: this-machine-host\ndescription: Secret.\n",
     );
     await t.app.profiles.scan();
     await t.seedAgent({

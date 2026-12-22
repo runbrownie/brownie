@@ -23,7 +23,7 @@ const SECRET = "ghp_TOPSECRETvalue1234567890";
 const MCP_URL = `https://user:${SECRET}@mcp.example.com/sse`;
 
 const doc = (yaml: Record<string, unknown> = {}, more: Partial<ConfigDoc> = {}): ConfigDoc => ({
-  yaml: { runtime: "local", ...yaml },
+  yaml: { runner: "this-machine-host", ...yaml },
   settings: {},
   mcp: { mcpServers: {} },
   ...more,
@@ -43,7 +43,7 @@ const eff = (
   ({
     doc: d,
     capabilities,
-    config: { runtime: d.yaml.runtime, ...(d.yaml.image ? { image: d.yaml.image } : {}) },
+    config: { runner: d.yaml.runner, ...(d.yaml.image ? { image: d.yaml.image } : {}) },
     sources: {},
     persona,
     library: {
@@ -210,8 +210,8 @@ function world(
         });
       },
       setNextImage: (id: string, ref: string | undefined) => void nextImage.set(id, ref),
-      imageRef: (c: { runtime: string; image?: string }) =>
-        c.runtime === "docker" ? c.image : undefined,
+      imageRef: (c: { runner: string; image?: string }) =>
+        c.runner === "this-machine-docker" ? c.image : undefined,
       startedOf: (id: string): Effective | undefined => started.get(id),
     },
     bus: {
@@ -517,8 +517,8 @@ test("a save on an archived agent writes the event only", async () => {
   const out = await w.changes.configSaved(
     a,
     human,
-    eff(doc({ runtime: "docker" })),
-    eff(doc({ runtime: "docker", model: "opus" })),
+    eff(doc({ runner: "this-machine-docker" })),
+    eff(doc({ runner: "this-machine-docker", model: "opus" })),
   );
   expect(out).toEqual({ changes: ["model: default → opus"], restartChecked: false });
   expect(w.appendedToStore).toEqual([
@@ -539,8 +539,8 @@ test("nextImage is refreshed with the image the new config resolves to", async (
   await w.changes.configSaved(
     a,
     human,
-    eff(doc({ runtime: "docker", image: "img:old" })),
-    eff(doc({ runtime: "docker", image: "img:new" })),
+    eff(doc({ runner: "this-machine-docker", image: "img:old" })),
+    eff(doc({ runner: "this-machine-docker", image: "img:new" })),
   );
   expect(w.nextImage.get(a.id)).toBe("img:new");
 });

@@ -10,7 +10,7 @@ import {
   AdaptiveMenuTrigger,
 } from "@/components/ui/adaptive-menu";
 import { Button } from "@/components/ui/button";
-import { LocalFullAccessBadge, useFullAccess } from "@/features/agents/local-risk";
+import { FullAccessBadge, useFullAccess } from "@/features/agents/sandbox-risk";
 import { preloadSheet, sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
 import { ProfileName } from "./profile-name";
@@ -90,12 +90,12 @@ function ProfileRow({ profile: p }: { profile: Summary }) {
         <p className="line-clamp-2 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
           {p.description}
         </p>
-        {/* The harness (spec §17.4), then a local run that widens access, a standing fact of the profile (§17.1a). */}
+        {/* The harness (spec §17.4), then a run on a runner that isn't sandboxed and widens access, a standing fact of the profile (§17.1a). */}
         {p.harness || fullAccess(p) ? (
           <p className="min-w-0 text-[0.8125rem] text-muted-foreground">
             {p.harness ? HARNESSES[p.harness].label : null}
             {p.harness && fullAccess(p) ? " · " : null}
-            {fullAccess(p) ? <LocalFullAccessBadge /> : null}
+            {fullAccess(p) ? <FullAccessBadge /> : null}
           </p>
         ) : null}
       </div>

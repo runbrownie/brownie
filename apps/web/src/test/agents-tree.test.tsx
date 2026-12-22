@@ -12,6 +12,7 @@ import {
 import { json } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -40,7 +41,7 @@ const tree = [
   agentSummary({
     handle: "reviewer",
     displayName: "Reviewer",
-    runtime: "docker",
+    runner: dockerRunner,
     status: "hibernated",
   }),
 ];
@@ -369,8 +370,8 @@ describe("Agents page identity and tree lines (U2 §7)", () => {
     agentSummary({ handle: handle, displayName: handle, ...over });
   const lines = (l: HTMLElement) => l.querySelectorAll("[data-tree-line]").length;
 
-  test("'Unsandboxed' only for local runtime; Docker never shown", async () => {
-    mockWorld({ agents: [A("a", { runtime: "local" }), A("b", { runtime: "docker" })] });
+  test("'Unsandboxed' only on a runner that isn't sandboxed; Docker never shown", async () => {
+    mockWorld({ agents: [A("a", { runner: hostRunner }), A("b", { runner: dockerRunner })] });
     renderApp("/agents", alice);
     const [a, b] = (await rows()) as [HTMLElement, HTMLElement];
     expect(within(a).getByText("Unsandboxed")).toBeInTheDocument();

@@ -14,6 +14,7 @@ import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ProfileIndex } from "../profiles/profile-index.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
@@ -56,7 +57,7 @@ test("the database store reads live sources, live agents and indexed profiles; b
   const agent = (handle: string, skills: string[], o: { archived?: boolean } = {}) =>
     seedConfigAgent(db, home, {
       handle,
-      yaml: `harness: claude\nruntime: local\nskills: [${skills.join(", ")}]\n`,
+      yaml: `harness: claude\nrunner: this-machine-host\nskills: [${skills.join(", ")}]\n`,
       ...o,
     });
   await agent("ann", ["tdd"]);
@@ -86,7 +87,8 @@ test("the database store reads live sources, live agents and indexed profiles; b
     profiles: () => profiles,
     kits: () => kits,
   });
-  const policy = new PolicyInputs({ db });
+  const runners = thisMachineTestRunners();
+  const policy = new PolicyInputs({ runners });
   const kits = new KitIndex({
     db,
     brownieHome: home,
@@ -103,6 +105,7 @@ test("the database store reads live sources, live agents and indexed profiles; b
     }),
     library: idx,
     policy,
+    runners,
     configs,
     kits,
   });

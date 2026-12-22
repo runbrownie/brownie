@@ -111,7 +111,7 @@ export class CodexProcess implements HarnessProcess {
 
   constructor(
     private readonly spec: AgentRuntimeSpec,
-    opts: HarnessStartOptions,
+    opts: Omit<HarnessStartOptions, "transport">,
     private readonly transport: Transport,
     private readonly log: DriverLog = silent,
   ) {

@@ -2,8 +2,10 @@ import { useId } from "react";
 import { FieldShell } from "@/components/field-shell";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StaticValue } from "@/features/agents/identity";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { FIELD_PATHS } from "./fields";
-import { RUNTIME_COPY } from "./messages";
+import { PERMISSION_COPY } from "./messages";
+import { useRunnerNamed } from "./sandbox-risk-state";
 import { useConfigScope, useFieldNote } from "./scope";
 import { WrongType } from "./section";
 import { readAt, readString } from "./tolerant";
@@ -11,13 +13,13 @@ import { readAt, readString } from "./tolerant";
 const MODE_LABEL: Record<string, string> = { auto: "Auto", bypass: "Bypass" };
 
 /**
- * agent.yaml's `permission_mode` (Auto or Bypass). Bypass needs Docker, so on a local runtime it is `aria-disabled`
- * and described. `help` is the note shown when the runtime is not local (it then reads RUNTIME_COPY.bypassNeedsDocker,
- * or `localHelp` when a caller has its own note for that case).
+ * agent.yaml's `permission_mode` (Auto or Bypass). Bypass needs a sandboxed runner, so on a runner that isn't one it
+ * is `aria-disabled` and described. `help` is the note shown on a sandboxed runner (on one that isn't, it reads
+ * PERMISSION_COPY.bypassNeedsSandbox, or `localHelp` when a caller has its own note for that case).
  */
 export function PermissionModeField({
   help,
-  localHelp = RUNTIME_COPY.bypassNeedsDocker,
+  localHelp = PERMISSION_COPY.bypassNeedsSandbox,
 }: {
   help?: string;
   localHelp?: string;
@@ -29,8 +31,11 @@ export function PermissionModeField({
   const { readOnly } = s.meta;
   const { update } = s.actions;
   const modeRead = readString(readAt(doc, FIELD_PATHS.permissionMode));
-  const runtimeRead = readString(readAt(doc, FIELD_PATHS.runtime));
-  const local = runtimeRead.ok && runtimeRead.value === "local";
+  const runnerNamed = useRunnerNamed();
+  const runnerRead = readString(readAt(doc, FIELD_PATHS.runner));
+  const local = unsandboxed(
+    runnerNamed(runnerRead.ok ? runnerRead.value : undefined, s.state.effective?.values.runner),
+  );
   const mode = (modeRead.ok && modeRead.value) || "auto";
   if (!modeRead.ok) return <WrongType field="permissionMode" label="Permission mode" />;
   if (s.meta.asText)

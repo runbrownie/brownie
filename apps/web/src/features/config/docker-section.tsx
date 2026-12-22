@@ -10,6 +10,7 @@ import {
 import { ReadOnlyLine } from "@/components/read-only-line";
 import { Checkbox } from "@/components/ui/checkbox";
 import { StaticValue } from "@/features/agents/identity";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { formatSize } from "@/features/files/format";
 import { agentDetailQueryOptions } from "@/features/session/api";
 import { useViewerIsHuman } from "@/lib/session";
@@ -25,6 +26,7 @@ import {
 import { FIELD_PATHS } from "./fields";
 import { MEASURE_BUDGET_MS, useOverBudget } from "./measure";
 import { DOCKER_SETTING_COPY as COPY } from "./messages";
+import { useRunnerNamed } from "./sandbox-risk-state";
 import { useConfigScope, useFieldNote } from "./scope";
 import { Section, WrongType } from "./section";
 import { isRec, readAt, readString } from "./tolerant";
@@ -49,19 +51,22 @@ export function DockerSection() {
   );
 }
 
-/** The setting as the draft holds it, and as saved; the runtime and Sysbox it depends on. */
+/** The setting as the draft holds it, and as saved; the runner and Sysbox it depends on. */
 function useDockerDraft() {
   const s = useConfigScope();
+  const runnerNamed = useRunnerNamed();
   const at = readAt(s.state.doc, DOCKER);
   const docker = at.ok && isRec(at.value) ? at.value : undefined;
   const saved = s.state.savedYaml?.docker;
-  const runtime = readString(readAt(s.state.doc, FIELD_PATHS.runtime));
+  const runner = readString(readAt(s.state.doc, FIELD_PATHS.runner));
   return {
     bad: !at.ok || (at.value !== undefined && !isRec(at.value)),
     on: docker?.enabled === true,
     savedOn: isRec(saved) && saved.enabled === true,
-    draftRuntime:
-      runtime.ok && runtime.value === "local" ? ("local" as const) : ("docker" as const),
+    // An unknown runner makes no claim: it reads as sandboxed, as the server's payload does.
+    draftSandboxed: !unsandboxed(
+      runnerNamed(runner.ok ? runner.value : undefined, s.state.effective?.values.runner),
+    ),
     // Host facts the payload doesn't carry (a form without them) make no claim.
     sysbox: s.state.host?.sysbox ?? ("unknown" as const),
   };
@@ -183,7 +188,7 @@ function DockerForm() {
   const issue = useLastStartIssue();
   const note = useFieldNote("dockerEnabled");
   const state = dockerSectionState({
-    draftRuntime: d.draftRuntime,
+    draftSandboxed: d.draftSandboxed,
     savedOn: d.savedOn,
     draftOn: d.on,
     sysbox: d.sysbox,

@@ -111,8 +111,8 @@ export interface InstructionsInput {
   descriptionWrittenBy: Writer | null;
   /** The Browser setting is on (browser spec §13): the browser lines. */
   browser?: boolean;
-  /** The agent runs in a Docker container (T-12): the tools line. */
-  dockerRuntime?: boolean;
+  /** The agent's workload runs from an image (T-12, the runner's `capabilities.image`): the tools line. */
+  fromImage?: boolean;
   /** Set for a Chief of Staff (spec §3.4): the human it works for. It gets the Chief of Staff section. */
   chiefOfStaff: { ownerName: string } | null;
 }
@@ -388,7 +388,7 @@ export function buildInstructions(
     "- To change code in a project, create your own git worktree under `<repo>/.worktrees/<ref>-<branch>` instead of editing the main checkout, so you never disturb the humans' or other agents' work.",
     // Browser spec §13: the browser lines, `request_handoff`'s with them, only with the Browser setting on.
     ...(i.browser ? BROWSER_LINES : []),
-    ...(i.dockerRuntime ? [TOOLS_LINE] : []),
+    ...(i.fromImage ? [TOOLS_LINE] : []),
     ...(secretNames.length
       ? [
           // The CPO copy, spec §5.7: byte-exact (U+2026 in the example, four U+2022 before NAME).

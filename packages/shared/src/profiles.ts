@@ -9,6 +9,7 @@ import { MSG } from "./messages.ts";
 import { modelSchema } from "./models.ts";
 import { hostSkillSchema, nameSchema } from "./names.ts";
 import { REF_PATTERN } from "./ref.ts";
+import { runnerViewSchema } from "./runners.ts";
 
 /** An effort's shape only: which ones a harness and model accept is the validator's (`validateConfigWrite`, spec §13.6). */
 export const effortSchema = z
@@ -52,8 +53,9 @@ export const profileDescriptionSchema = z
   .refine((s) => !/[\r\n]/.test(s), PROFILE_DESCRIPTION_MSG.oneLine);
 
 /**
- * A human's explicit acknowledgement of a harness's local-runtime risk (spec §13.1): the harness's `localRisk` id
- * ("codex-local"), carried by the write that creates or switches an agent or profile to `local`. Never stored.
+ * A human's explicit acknowledgement of a harness's risk on a runner that isn't sandboxed (spec §13.1): the harness's
+ * `localRisk` id ("codex-local"), carried by the write that creates or moves an agent or profile onto such a runner.
+ * Never stored.
  */
 export const acknowledgedRiskSchema = z.string().min(1).max(64);
 const displayNameSchema = z.string().trim().min(1).max(80);
@@ -62,7 +64,8 @@ export const profileConfigSchema = z.object({
   displayName: displayNameSchema,
   description: profileDescriptionSchema,
   harness: harnessIdSchema,
-  runtime: z.enum(["docker", "local"]).optional(),
+  /** A creation-time seed for the agent's runner (runners spec §6.3), never a run-time layer. */
+  runner: nameSchema.optional(),
   image: imageRefSchema.optional(),
   permissionMode: z.enum(["auto", "bypass"]),
   model: modelSchema.optional(),
@@ -88,7 +91,7 @@ export const profileYamlShape = {
   display_name: displayNameSchema,
   description: profileDescriptionSchema,
   harness: harnessIdSchema,
-  runtime: z.enum(["docker", "local"]).optional(),
+  runner: nameSchema.optional(),
   image: imageRefSchema.optional(),
   permission_mode: z.enum(["auto", "bypass"]).optional(),
   model: modelSchema.optional(),
@@ -126,7 +129,7 @@ export const profileYamlSchema = (name: string) =>
         displayName: y.display_name ?? name,
         description: y.description,
         harness: y.harness,
-        ...(y.runtime ? { runtime: y.runtime } : {}),
+        ...(y.runner ? { runner: y.runner } : {}),
         ...(y.image ? { image: y.image } : {}),
         permissionMode: y.permission_mode,
         ...(y.model ? { model: y.model } : {}),
@@ -159,7 +162,8 @@ export const profileSummarySchema = z.object({
   name: z.string(),
   displayName: z.string(),
   description: z.string(),
-  runtime: z.enum(["docker", "local"]).optional(),
+  /** The runner profile.yaml names, when it does: a creation seed for New agent. */
+  runner: runnerViewSchema.optional(),
   /** Absent only when profile.yaml doesn't parse: the Create form lists a harness's own profiles. */
   harness: harnessIdSchema.optional(),
   /** The credential the profile names, when it does. */
@@ -214,7 +218,7 @@ export const createProfileBodySchema = z
     harness: harnessIdSchema.optional(),
     from: nameSchema.optional(),
     fromAgent: z.string().regex(REF_PATTERN).optional(),
-    /** Required to copy a profile or agent that runs a harness's `localRisk` runtime locally (spec §13.1). */
+    /** Required to copy a profile or agent whose harness has a `localRisk` onto a runner that isn't sandboxed (spec §13.1). */
     acknowledgedRisk: acknowledgedRiskSchema.optional(),
   })
   .refine((b) => b.from === undefined || b.fromAgent === undefined, {

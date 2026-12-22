@@ -57,32 +57,17 @@ function maySpawnKey(yamlText: string | null): string[] {
   return y.value.may_spawn.filter((n): n is string => typeof n === "string");
 }
 
-/** The runtime of record (spec §7.1): agent.yaml's `runtime`, or unknown when it can't be read; never a default. */
-export type RuntimeOfRecord = "docker" | "local" | "unknown";
-
 /**
- * The one lenient reader of agent.yaml's `runtime` key: read from that text alone, so a stray key or a bad field
- * elsewhere doesn't matter. Undefined when the mapping names none; null when it can't be known: agent.yaml missing, not
- * YAML, not a mapping, or a runtime that isn't one.
+ * The one lenient reader of agent.yaml's `runner` key (runners spec §6.3), read from that text alone, so a stray key
+ * or a bad field elsewhere doesn't matter: the validator's `beforeRunner` (the fixed-runner rule) and the runner of
+ * record. Null when it can't be known: agent.yaml missing, not YAML, not a mapping, or no runner named. Never a default.
  */
-function runtimeKey(yamlText: string | null): "docker" | "local" | undefined | null {
+export function storedRunner(yamlText: string | null): string | null {
   if (yamlText === null) return null;
   const y = parseYaml(yamlText);
-  if (y.error) return null;
-  const value = y.value ?? {};
-  if (!isObj(value)) return null;
-  const r = value.runtime;
-  if (r === undefined) return undefined;
-  return r === "docker" || r === "local" ? r : null;
-}
-
-/**
- * The validator's `beforeRuntime` (the fixed-runtime rule): `runtimeKey`, with an absent key read as docker, as at
- * creation, so the rule holds while other files don't parse. Null when the original can't be known.
- */
-export function storedRuntime(yamlText: string | null): "docker" | "local" | null {
-  const r = runtimeKey(yamlText);
-  return r === undefined ? "docker" : r;
+  if (y.error || !isObj(y.value)) return null;
+  const r = y.value.runner;
+  return typeof r === "string" ? r : null;
 }
 
 /** The agent the store's documents belong to: its principal id owns them, its ref names its folder on disk. */
@@ -187,15 +172,15 @@ export class AgentConfigStore {
   }
 
   /**
-   * The runtime of record (spec §7.1, fixed at creation): agent.yaml's `runtime` key, read from that document alone
-   * and leniently. Unknown when it can't be known (no or unreadable agent.yaml, not YAML, no or no valid `runtime`):
-   * never a default. No cache: the document is the truth, and it drives only the next start.
+   * The runner of record (runners spec §6.3, fixed at creation): agent.yaml's `runner` key, read from that document
+   * alone and leniently. Undefined when it can't be known (no or unreadable agent.yaml, not YAML, no or no valid
+   * `runner`): never a default.
    */
-  async runtimeOf(ref: string): Promise<RuntimeOfRecord> {
+  async runnerOf(ref: string): Promise<string | undefined> {
     try {
-      return runtimeKey(await this.yamlText(ref)) ?? "unknown";
+      return storedRunner(await this.yamlText(ref)) ?? undefined;
     } catch {
-      return "unknown";
+      return undefined;
     }
   }
 

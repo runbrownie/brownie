@@ -351,7 +351,6 @@ test("a harness that isn't installed gets a muted note under its group header", 
     installed,
     harnessCapabilities: HARNESSES.claude.capabilities,
     credentialKinds: [...HARNESSES.claude.credentialKinds],
-    runtimes: [...HARNESSES.claude.runtimes],
   });
   const note = "Claude Code isn't installed on this server, so agents can't run on it.";
   mockApi({ "GET /api/harnesses": () => json({ harnesses: [harness(true)] }) });
@@ -388,7 +387,6 @@ test("a harness that isn't installed is noted even with no credentials at all", 
             installed: false,
             harnessCapabilities: HARNESSES.claude.capabilities,
             credentialKinds: [...HARNESSES.claude.credentialKinds],
-            runtimes: [...HARNESSES.claude.runtimes],
           },
         ],
       }),
@@ -408,7 +406,6 @@ const meta = (id: "claude" | "codex") => ({
   installed: true,
   harnessCapabilities: HARNESSES[id].capabilities,
   credentialKinds: [...HARNESSES[id].credentialKinds],
-  runtimes: [...HARNESSES[id].runtimes],
 });
 
 test("an empty harness group says so, named by the harness label", async () => {

@@ -8,38 +8,36 @@ import {
 } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import type { BrowserPort } from "../browser/manager.ts";
-import { LOCAL_RUNTIME_DISABLED } from "../config.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import type { Forward } from "../messaging/forwarder.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import type { Viewer } from "../principals/viewer.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
+import type { Runner } from "../runners/types.ts";
 import type { ContainerManager } from "../runtime/docker/containers.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
-import type { ProcessJournal } from "../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { WakeReason } from "../supervisor/slots.ts";
 import { Supervisor } from "../supervisor/supervisor.ts";
 import type { HandoffPort } from "../viewports/handoffs.ts";
 import {
   AgentRuntime,
-  type CleanupResult,
-  type CleanupTarget,
   cronZoneOf,
   liveBrowser,
   type RuntimeDeps,
   type RuntimeLog,
+  runnerDisabled,
   sysboxDockerInside,
 } from "./agent-runtime.ts";
 import type { ConfigResolver, Effective } from "./config-resolver.ts";
-import type { AgentConfigStore, RuntimeOfRecord } from "./config-store.ts";
+import type { AgentConfigStore } from "./config-store.ts";
 import { AgentArchivedError, AgentStartError, AgentTerminatedError } from "./errors.ts";
 import type { EventBus } from "./event-bus.ts";
 import type { EventStore, PendingRow } from "./event-store.ts";
 import { notices } from "./notices.ts";
 import type { PrepareStart } from "./start.ts";
-import { workspaceOwner } from "./workspace-owner.ts";
 
 export interface RuntimesDeps {
   store: EventStore;
@@ -50,10 +48,10 @@ export interface RuntimesDeps {
   /** T-11 ruling §3: the host's Sysbox reading, passed to every runtime (a Docker agent's Docker inside state before a start). */
   sysbox?: SysboxPort;
   /**
-   * The runtime of record (agent.yaml's `runtime`), read when a runtime loads and for the next start's checks; and the
+   * The runner of record (agent.yaml's `runner`), read when a runtime loads and for the next start's checks; and the
    * Browser setting, read when a runtime loads and for an unloaded agent's `live.browser` (unknown without it).
    */
-  configs: Pick<AgentConfigStore, "runtimeOf"> &
+  configs: Pick<AgentConfigStore, "runnerOf"> &
     Partial<Pick<AgentConfigStore, "browserOf" | "dockerOf">>;
   bus: EventBus;
   harnesses: HarnessRegistry;
@@ -76,79 +74,23 @@ export interface RuntimesDeps {
   /** The server's own env; only its PATH and HOME reach the version check. */
   serverEnv?: NodeJS.ProcessEnv;
   /**
-   * The local process journal (spec §12): snapshots and the verified reap. Only with the real driver: a fake
-   * process's pid is not ours, and must never be journaled or signalled.
+   * The live runners (runners spec §5.2): every runtime starts on the runner its prepare resolved and cleans up through
+   * runner isolations (`ensure`, `stop`, `remove`); a runner that isn't sandboxed and is unavailable shows as turned
+   * off. Absent (a test): a cleanup with no process of this server does nothing.
    */
-  journal?: ProcessJournal;
-  /** The local gate, read live (`() => config.allowLocalRuntime`). */
-  localRuntimeAllowed?: () => boolean;
+  runners?: Pick<RunnerRegistry, "byId" | "all" | "get" | "status">;
   /**
-   * The Docker runtime (spec §11): the one ContainerManager built in buildApp (never a second one), the in-container
-   * Claude path and the image used when an agent sets none.
+   * The live processes of each workspace (B1): the one handle `prepareStart` and the isolations share. Absent: the
+   * runtimes keep their own (a test that wires no shared one).
    */
-  docker?: {
-    containers: Pick<
-      ContainerManager,
-      "ensure" | "ensureImage" | "stopIfRunning" | "forceRemove" | "remove"
-    >;
-    /** I2 §6.2: a loaded Docker agent's `nextImage` comes from its effective config at load. */
+  hosts?: WorkspaceHosts;
+  /**
+   * Docker images (spec §11.2): the check-and-pull before a start's grant, and the image a loaded agent's next start
+   * is expected to use (I2 §6.2: its `nextImage`, from its effective config at load).
+   */
+  images?: {
+    containers: Pick<ContainerManager, "ensureImage">;
     resolver: Pick<ConfigResolver, "effective">;
-    /**
-     * The live processes of each workspace (B1): the one handle `prepareStart` and the exec transport share. Absent: the
-     * runtimes keep their own (a test that wires no shared one).
-     */
-    hosts?: WorkspaceHosts;
-  };
-}
-
-/**
- * The local cleanup (spec §9.2 step 1, §12): reap the processes `runtime_journal` names now, each only while its start
- * time still matches. Docker agents have nothing here (`dockerCleanup` stops their container); an unknown runtime
- * reaps (idempotent).
- */
-export function localCleanup(
-  store: Pick<EventStore, "agentByIdSystem">,
-  journal: Pick<ProcessJournal, "reap">,
-): (agent: CleanupTarget) => Promise<CleanupResult | undefined> {
-  return async (agent) => {
-    if (agent.runtime === "docker") return undefined;
-    let j: AgentRecord["runtimeJournal"] | undefined;
-    try {
-      j = (await store.agentByIdSystem(agent.id))?.runtimeJournal;
-    } catch (err) {
-      // The process did exit: what failed is the DB read, so nothing could be verified or reaped.
-      throw new Error("Reading the runtime journal from the database failed; nothing was reaped", {
-        cause: err,
-      });
-    }
-    if (!j?.proc && !j?.descendants?.length) return undefined;
-    const killedProcesses = await journal.reap(j);
-    return killedProcesses ? { killedProcesses } : undefined;
-  };
-}
-
-/**
- * The Docker cleanup (spec §9.2 step 1, §9.6, §11.3): the agent's process leaves its workspace's count, and the last
- * one out stops the workspace owner's container (bounded `stop({t: 5})`, never removed), which kills everything in it,
- * background shells included. While another process of the workspace runs, the container is left running and nothing
- * is stopped here (undefined); the stop runs in the owner's container chain and is skipped if a sibling acquired
- * between the release and the stop (Q72). A Docker error throws: the caller makes the agent `stop_failed`, keeping its slot.
- * Local agents have nothing here; an unknown runtime stops it (idempotent).
- */
-export function dockerCleanup(
-  containers: Pick<ContainerManager, "stopIfRunning">,
-  store: Pick<EventStore, "refOfAgent">,
-  hosts: Pick<WorkspaceHosts, "release" | "containerStop">,
-): (agent: CleanupTarget) => Promise<CleanupResult | undefined> {
-  return async (agent) => {
-    if (agent.runtime === "local") return undefined;
-    const owner = workspaceOwner(agent);
-    if (hosts.release(owner, agent.id) > 0) return undefined;
-    // Outside the workspace lock: the stop re-checks the count when it runs, so a sibling's start in between keeps it.
-    const stopped = await hosts.containerStop(owner, agent.id, async () =>
-      containers.stopIfRunning(owner, await store.refOfAgent(owner)),
-    );
-    return stopped ? { container: "stopped" } : undefined;
   };
 }
 
@@ -187,10 +129,10 @@ export class AgentRuntimes {
   private readonly loaded = new Map<string, AgentRuntime>();
   /** The one owner of the running set; every runtime starts through it. */
   readonly supervisor: Supervisor;
-  /** The live processes of each workspace: the one `RuntimesDeps.docker.hosts`, or this server's own. */
+  /** The live processes of each workspace: the one `RuntimesDeps.hosts`, or this server's own. */
   private readonly hosts: WorkspaceHosts;
   constructor(private readonly d: RuntimesDeps) {
-    this.hosts = d.docker?.hosts ?? new WorkspaceHosts();
+    this.hosts = d.hosts ?? new WorkspaceHosts();
     this.supervisor = new Supervisor({
       runtimes: { get: (id) => this.loaded.get(id), all: () => this.loaded.values() },
       bus: d.bus,
@@ -201,20 +143,18 @@ export class AgentRuntimes {
       credentialOf: (id) => this.loaded.get(id)?.agent.startedCredentialId ?? "",
       rateLimits: d.store,
       load: (id) => this.load(id),
-      ...(d.docker ? { images: this.images(d.docker) } : {}),
+      ...(d.images ? { images: this.images(d.images) } : {}),
     });
   }
 
   /**
-   * The Supervisor's image port (spec §11.2): the image a loaded Docker agent's next start is expected to use (I2 §6.2:
+   * The Supervisor's image port (spec §11.2): the image a loaded agent's next start on an image runner is expected to use (I2 §6.2:
    * its `nextImage`, undefined when its config was invalid at load, so that start fails closed), and a check-and-pull.
    */
-  private images(docker: NonNullable<RuntimesDeps["docker"]>) {
+  private images(docker: NonNullable<RuntimesDeps["images"]>) {
     return {
-      refOf: (id: string) => {
-        const rt = this.loaded.get(id);
-        return rt && rt.runtime !== "local" ? rt.nextImage : undefined;
-      },
+      // Only a runner that takes an image ever sets nextImage (at load and through `imageRef`), so it alone is read.
+      refOf: (id: string) => this.loaded.get(id)?.nextImage,
       ensure: async (ref: string, signal: AbortSignal) => {
         try {
           await docker.containers.ensureImage(ref, signal);
@@ -281,20 +221,35 @@ export class AgentRuntimes {
     return this.loaded.get(agentId);
   }
 
-  /** The runtime of record of the agent with this ref (agent.yaml's `runtime`; unknown when it can't be read). */
-  recordedRuntime(ref: string): Promise<RuntimeOfRecord> {
-    return this.d.configs.runtimeOf(ref);
+  /**
+   * Why the next start of the agent with this ref can't go ahead (I7 §9.2, runners spec §6.2): its runner of record
+   * isn't sandboxed and is turned off (`runnerDisabled`). Undefined otherwise; an unknown runner's start fails closed
+   * on its own.
+   */
+  async runnerTurnedOff(ref: string): Promise<string | undefined> {
+    return runnerDisabled(this.d.runners, await this.d.configs.runnerOf(ref)).runnerOff;
+  }
+
+  /** The runner of record of the agent with this ref (agent.yaml's `runner`); undefined when unknown or not live. */
+  async recordedRunner(ref: string): Promise<Runner | undefined> {
+    const name = await this.d.configs.runnerOf(ref);
+    return name === undefined ? undefined : this.d.runners?.get(name);
+  }
+
+  /** The capabilities of the runner named `name` (runners spec §5.3); undefined when it isn't a live runner. */
+  private capabilitiesOf(name: string | undefined) {
+    return name === undefined ? undefined : this.d.runners?.get(name)?.isolation.capabilities;
   }
 
   private runtimeOf(row: AgentRecord): Promise<AgentRuntime> {
     let rt = this.inits.get(row.id);
     if (!rt) {
       const pending: Promise<AgentRuntime> = Promise.all([
-        this.d.configs.runtimeOf(row.ref),
         this.browserOn(row.ref),
         this.dockerOn(row.ref),
+        this.d.configs.runnerOf(row.ref),
       ])
-        .then(([recorded, browserOn, dockerOn]) => this.create(row, recorded, browserOn, dockerOn))
+        .then(([browserOn, dockerOn, runner]) => this.create(row, browserOn, dockerOn, runner))
         .then((runtime) => {
           if (this.inits.get(row.id) === pending) this.loaded.set(row.id, runtime);
           return runtime;
@@ -332,18 +287,18 @@ export class AgentRuntimes {
   }
 
   /**
-   * Constructs and initialises a runtime, with the runtime of record and the Browser and Docker inside settings read at
-   * load (`RuntimeDeps.runtime`, `RuntimeDeps.browserOn`, `RuntimeDeps.dockerOn`).
+   * Constructs and initialises a runtime, with the runner of record and the Browser and Docker inside settings read at
+   * load (`RuntimeDeps.runner`, `RuntimeDeps.browserOn`, `RuntimeDeps.dockerOn`).
    */
   private async create(
     row: AgentRecord,
-    recorded: RuntimeOfRecord,
     browserOn: boolean | undefined,
     dockerOn: boolean | undefined,
+    runner: string | undefined,
   ): Promise<AgentRuntime> {
     const runtime = new AgentRuntime({
       agent: row,
-      runtime: recorded,
+      ...(runner !== undefined ? { runner } : {}),
       ...(browserOn !== undefined ? { browserOn } : {}),
       ...(dockerOn !== undefined ? { dockerOn } : {}),
       ...(this.d.sysbox ? { sysbox: this.d.sysbox } : {}),
@@ -352,9 +307,7 @@ export class AgentRuntimes {
       ...(this.d.browser ? { browser: this.d.browser } : {}),
       bus: this.d.bus,
       harnesses: this.d.harnesses,
-      // I2 §6.2: every start reads its spawner's running config through here, so no wiring can leave it out.
-      prepareStart: (agent, extra) =>
-        this.d.prepareStart(agent, { ...extra, loaded: (id) => this.startedOf(id) }),
+      prepareStart: this.d.prepareStart,
       tokens: this.d.tokens,
       log: this.d.log,
       holdTimeoutMs: this.d.holdTimeoutMs,
@@ -367,22 +320,13 @@ export class AgentRuntimes {
       ...(this.d.moveToEndedSession ? { moveToEndedSession: this.d.moveToEndedSession } : {}),
       ...(this.d.onExMainResumeFailed ? { onExMainResumeFailed: this.d.onExMainResumeFailed } : {}),
       slots: this.supervisor,
-      ...(this.d.localRuntimeAllowed ? { localRuntimeAllowed: this.d.localRuntimeAllowed } : {}),
-      ...(this.d.journal ? { journal: this.d.journal } : {}),
-      ...this.cleanupDeps(),
-      ...(this.d.docker
-        ? {
-            docker: {
-              containers: this.d.docker.containers,
-              hosts: this.hosts,
-              onImageMissing: (ref: string) => this.supervisor.forgetImage(ref),
-            },
-          }
-        : {}),
+      ...(this.d.runners ? { runners: this.d.runners } : {}),
+      hosts: this.hosts,
+      onImageMissing: (ref: string) => this.supervisor.forgetImage(ref),
     });
     await runtime.init();
-    if (this.d.docker && recorded === "docker")
-      runtime.nextImage = await this.imageAtLoad(row, this.d.docker);
+    if (this.d.images && this.capabilitiesOf(runner)?.image)
+      runtime.nextImage = await this.imageAtLoad(row, this.d.images);
     return runtime;
   }
 
@@ -392,7 +336,7 @@ export class AgentRuntimes {
    */
   private async imageAtLoad(
     row: AgentRecord,
-    docker: NonNullable<RuntimesDeps["docker"]>,
+    docker: NonNullable<RuntimesDeps["images"]>,
   ): Promise<string | undefined> {
     try {
       return this.imageRef((await docker.resolver.effective(row)).config);
@@ -403,9 +347,12 @@ export class AgentRuntimes {
     }
   }
 
-  /** I2 §6.2: the Docker image reference a config resolves to (what `setNextImage` takes); undefined for a local one. */
-  imageRef(config: Pick<Effective["config"], "runtime" | "image">): string | undefined {
-    if (config.runtime !== "docker" || !this.d.docker) return undefined;
+  /**
+   * I2 §6.2: the image reference a config resolves to (what `setNextImage` takes); undefined when its runner takes no
+   * image (`capabilities.image`).
+   */
+  imageRef(config: Pick<Effective["config"], "runner" | "image">): string | undefined {
+    if (!this.capabilitiesOf(config.runner)?.image || !this.d.images) return undefined;
     return config.image;
   }
 
@@ -515,29 +462,6 @@ export class AgentRuntimes {
       live.status === "waiting" ||
       (live.status === "working" && !live.turnOpen && tasks.length > 0);
     return shown ? backgroundCounts(tasks) || undefined : undefined;
-  }
-
-  /**
-   * One cleanup port for both runtimes: the local journal reap and the Docker container stop, by the runtime the
-   * process started with; an unknown runtime gets both (each idempotent).
-   */
-  private cleanupDeps(): {
-    cleanup?: (agent: CleanupTarget) => Promise<CleanupResult | undefined>;
-  } {
-    const local = this.d.journal ? localCleanup(this.d.store, this.d.journal) : undefined;
-    const docker = this.d.docker
-      ? dockerCleanup(this.d.docker.containers, this.d.store, this.hosts)
-      : undefined;
-    if (!local && !docker) return {};
-    return {
-      cleanup: async (agent) => {
-        if (agent.runtime === "docker") return docker?.(agent);
-        if (agent.runtime === "local") return local?.(agent);
-        const reaped = await local?.(agent);
-        const stopped = await docker?.(agent);
-        return reaped || stopped ? { ...reaped, ...stopped } : undefined;
-      },
-    };
   }
 
   /** The runtime if it already exists. Never creates one. */
@@ -672,7 +596,7 @@ export class AgentRuntimes {
   }
 
   /**
-   * Runtime-only fields; defaults for an agent that has no runtime yet. `runtimeDisabled` comes from the row and the
+   * Runtime-only fields; defaults for an agent that has no runtime yet. `runnerOff` comes from the row and the
    * config, not the runtime: spec §8.2 sends it for every local agent while the gate is off, loaded or not (after a
    * boot nothing is loaded until it is touched). So does the registered `viewport` (viewport spec §3.1).
    */
@@ -685,7 +609,8 @@ export class AgentRuntimes {
       status: string;
       lastError?: string | null;
       errorKind?: string | null;
-      runtime?: string;
+      /** The runner of record (agent.yaml's `runner`): whether it is turned off, its clock and its Docker inside. */
+      runner?: string;
       terminatedAt?: Date | null;
       archivedAt?: Date | null;
       runtimeJournal?: AgentRecord["runtimeJournal"];
@@ -701,16 +626,14 @@ export class AgentRuntimes {
       status: row.terminatedAt ? "terminated" : errored ? "errored" : "hibernated",
       ...(errored && row.lastError ? { lastError: row.lastError } : {}),
       ...(errored && kind.success ? { errorKind: kind.data } : {}),
-      ...(row.runtime === "local" && !(this.d.localRuntimeAllowed?.() ?? true)
-        ? { runtimeDisabled: LOCAL_RUNTIME_DISABLED }
-        : {}),
+      ...runnerDisabled(this.d.runners, row.runner),
       turnOpen: false,
       restartPending: false,
       restartWaitingOn: 0,
       restartChanges: [],
       background: { tasks: [], crons: 0 },
       crons: [],
-      cronZone: cronZoneOf(row.runtime === "docker" ? "docker" : "local"),
+      cronZone: cronZoneOf(this.capabilitiesOf(row.runner)?.clock),
       stopCronsPending: false,
       // Browser spec §4.1: the manager's state, as a loaded runtime shows it, with the setting read from agent.yaml.
       ...(await this.unloadedBrowser(agentId, row)),
@@ -726,13 +649,16 @@ export class AgentRuntimes {
    */
   private async unloadedDockerInside(row: {
     ref: string;
-    runtime?: string;
+    runner?: string;
     terminatedAt?: Date | null;
     archivedAt?: Date | null;
   }): Promise<DockerInsideState | null> {
     if (row.terminatedAt || row.archivedAt || !this.d.configs.dockerOf) return null;
     const on = (await this.d.configs.dockerOf(row.ref)).enabled;
-    if (row.runtime === "local") return on ? "local" : "off";
+    // An agent outside a sandboxed runner reaches its machine's own Docker: the setting adds nothing there. A runner
+    // that isn't known reads as the setting and the host's Sysbox reading alone.
+    const capabilities = this.capabilitiesOf(row.runner);
+    if (capabilities && !capabilities.sandboxed) return on ? "ignored" : "off";
     if (!on) return "off";
     const reading = this.d.sysbox?.peek();
     return reading === undefined ? null : sysboxDockerInside(reading);

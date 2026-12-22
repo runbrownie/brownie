@@ -550,7 +550,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "write_kit_file",
-      `Replace one of a kit's two files (kit.yaml, mcp.json) with the whole new content. base_hash is the hash get_kit gave you for it; null only for a file that doesn't exist yet. A write that causes an error is refused whole. A kit carried by a local-runtime agent or profile (every agent carries default) is for humans, unless your owner is enabled and you act with their powers. The change reaches every agent carrying the kit: they restart when idle. ${KIT_SECRET_GRANT} Returns the new hash and the kit's issues.`,
+      `Replace one of a kit's two files (kit.yaml, mcp.json) with the whole new content. base_hash is the hash get_kit gave you for it; null only for a file that doesn't exist yet. A write that causes an error is refused whole. A kit carried by an agent or profile on a Host runner (every agent carries default) is for humans, unless your owner is enabled and you act with their powers. The change reaches every agent carrying the kit: they restart when idle. ${KIT_SECRET_GRANT} Returns the new hash and the kit's issues.`,
       writeKitFileToolSchema,
       async (a, actor) => {
         try {
@@ -628,7 +628,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "create_agent",
-      "Create a persistent agent. Only handle and harness are required; reports_to defaults to your owner; the credential is optional when the team has exactly one. Pass profile to copy one in. The runtime is docker by default (or the profile's), or local (full access to the host) while the server allows it; ask your owner first before local. When the runtime resolves to local on a harness that asks for an acknowledgement, pass its risk id as acknowledged_risk, as a human would.",
+      "Create a persistent agent. Only handle and harness are required; reports_to defaults to your owner; the credential is optional when the team has exactly one. Pass profile to copy one in. Pass runner (a runner's name) to choose where it runs; left out, it runs on the team's default runner (or the profile's). A Host runner means full access to that machine and needs a person's confirmation; ask your owner first before using one. When the runner is a Host runner and the harness asks for an acknowledgement, pass its risk id as acknowledged_risk, as a human would.",
       createAgentToolSchema,
       async (a, actor) => {
         const handle = a.handle.trim().replace(/^@/, "");
@@ -650,7 +650,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
             ...(a.projects ? { projects: a.projects } : {}),
             ...(a.kits ? { kits: a.kits } : {}),
             ...(a.may_spawn ? { maySpawn: a.may_spawn } : {}),
-            ...(a.runtime !== undefined ? { runtime: a.runtime } : {}),
+            ...(a.runner !== undefined ? { runner: a.runner.trim() } : {}),
             // The human path's acknowledgement, as given: judged by the harness's own localRisk (spec §13.1).
             ...(a.acknowledged_risk !== undefined ? { acknowledgedRisk: a.acknowledged_risk } : {}),
           },

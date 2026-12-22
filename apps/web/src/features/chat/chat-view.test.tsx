@@ -711,7 +711,7 @@ test("hidden plain rows of mixed kinds show in place, after the group's sensitiv
       action(`a${i}`, { verb: "profile_created", subjectKind: "profile", subject: `p${i}` }),
     ),
     action("k", { verb: "kit_created", subjectKind: "kit", subject: "github" }),
-    sensitive("s", "unsandboxed", "Unsandboxed @qa", { detail: "runtime" }),
+    sensitive("s", "unsandboxed", "Unsandboxed @qa", { detail: "runner" }),
     action("t", { verb: "task_created", subjectKind: "task", subject: "T-12" }),
   ]);
   expect(actionLines()).toEqual([
@@ -905,7 +905,7 @@ test("a failed row names a gone agent by its snapshotted handle, else 'an agent'
 
 test.each([
   ["browser_on", "Turned on Browser for", "browser"],
-  ["unsandboxed", "Unsandboxed", "runtime"],
+  ["unsandboxed", "Unsandboxed", "runner"],
   ["secret_revoked", "Revoked GitHub token from", null],
 ] as const)(
   "a sensitive row (%s) whose agent is gone names its snapshotted handle, else 'an agent', never its ref",
@@ -1034,7 +1034,7 @@ test.each([
 
 test.each([
   ["browser_on", "Turned on Browser for @qa", null, "browser", "browser"],
-  ["unsandboxed", "Unsandboxed @qa", null, "runtime", "run-settings"],
+  ["unsandboxed", "Unsandboxed @qa", null, "runner", "run-settings"],
   ["secret_granted", "Granted GitHub token to @qa", "GitHub token", "secrets", "env"],
   [
     "credential_assigned",
@@ -1072,7 +1072,7 @@ test("a docker_off row reads 'Turned off Docker inside for @qa' with no Review",
 });
 
 test("Review's dot is bound to the end of the sentence, so a wrap starts the next line with Review, never the dot", async () => {
-  await renderActions([sensitive("a", "unsandboxed", "Unsandboxed @qa", { detail: "runtime" })]);
+  await renderActions([sensitive("a", "unsandboxed", "Unsandboxed @qa", { detail: "runner" })]);
   await waitFor(() => expect(actionLines()).toEqual(["Unsandboxed @qa · Review"]));
   const copy = document.querySelector("[data-action-row]")?.cloneNode(true) as Element;
   for (const sr of copy.querySelectorAll(".sr-only")) sr.remove();
@@ -1171,7 +1171,7 @@ test("a kit's grant names its one carrier's chip, or the kit and its count, and 
 });
 
 test.each([
-  ["an agent", sensitive("a", "unsandboxed", "Unsandboxed @qa", { detail: "runtime" })],
+  ["an agent", sensitive("a", "unsandboxed", "Unsandboxed @qa", { detail: "runner" })],
   ["a kit", kitGrant("a", { count: 3 })],
 ] as const)(
   "a sensitive row whose subject (%s) is gone ends in its text, with no Review",

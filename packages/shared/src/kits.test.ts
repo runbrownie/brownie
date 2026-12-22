@@ -45,6 +45,8 @@ test("kit.yaml: bad entries are errors that never echo the value", () => {
   expect(kitYamlSchema.safeParse({ display_name: "" }).success).toBe(false);
   expect(kitYamlSchema.safeParse({ display_name: "a".repeat(81) }).success).toBe(false);
   expect(kitYamlSchema.safeParse({ projects: ["A"] }).success).toBe(false);
+  expect(kitYamlSchema.safeParse({ runner: "Not A Runner" }).success).toBe(false);
+  expect(kitYamlSchema.safeParse({ runner: "this-machine-host" }).success).toBe(true);
 });
 
 test("kits list: no default, no repeats, at the entry's path", () => {
@@ -61,17 +63,17 @@ test("kits list: no default, no repeats, at the entry's path", () => {
 });
 
 test("agent.yaml and profile.yaml take kits, with the same messages at kits.<i>", () => {
-  const agent = { harness: "claude", runtime: "docker", kits: ["a1", "default"] };
+  const agent = { harness: "claude", runner: "this-machine-docker", kits: ["a1", "default"] };
   const r = agentYamlSchema.safeParse(agent);
   expect(messages(r)).toEqual([KIT_MSG.defaultIncluded]);
   expect(r.error?.issues[0]?.path).toEqual(["kits", 1]);
   const ok = agentYamlSchema.safeParse({
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     kits: ["a1", "b1"],
   });
   expect(ok.success && ok.data.kits).toEqual(["a1", "b1"]);
-  const none = agentYamlSchema.safeParse({ harness: "claude", runtime: "docker" });
+  const none = agentYamlSchema.safeParse({ harness: "claude", runner: "this-machine-docker" });
   expect(none.success && none.data.kits).toEqual([]);
   const p = parseProfileYaml("x1", { harness: "claude", description: "d", kits: ["a1", "a1"] });
   expect(messages(p)).toEqual(["Already listed."]);

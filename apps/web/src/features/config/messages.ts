@@ -28,10 +28,11 @@ export const CONFIG_FIELD_MSG = {
 export const CONFIG_COPY = {
   /**
    * A Chief of Staff's Configuration says once, under its tabs, what is built in (CoS spec §8): its locked sections are
-   * read-only lines with no note of their own. A Local one can still be moved to Docker by its owner.
+   * read-only lines with no note of their own. One on a runner that isn't sandboxed can still be moved to a sandboxed
+   * runner by its owner.
    */
-  chiefBuiltIn: (local: boolean) =>
-    `Most of a Chief of Staff's setup is built in. You can change its name, model, effort, credential and kits${local ? ", and move it to Docker" : ""}.`,
+  chiefBuiltIn: (canMove: boolean) =>
+    `Most of a Chief of Staff's setup is built in. You can change its name, model, effort, credential and kits${canMove ? ", and move it to a sandboxed runner" : ""}.`,
   /** A Chief of Staff's Persona section: its role is Brownie's, not a persona.md. */
   chiefPersona: "Its role is built in and updates with Brownie.",
   custom: "Custom…",
@@ -192,11 +193,10 @@ export const openFileLabel = (file: string) => `Open ${file}`;
 export const fileHasEdits = (file: string) =>
   `${file} has unsaved edits. Save or discard them first.`;
 
-/** The runtime and permission-mode notes (spec §2.3). The wording of the local-runtime reason matches Agent details. */
-export const RUNTIME_COPY = {
-  localDisabled: "Disabled on this server: set `BROWNIE_ALLOW_LOCAL_RUNTIME` to allow it",
+/** The permission-mode notes (spec §2.3, CPO copy for bypass). */
+export const PERMISSION_COPY = {
   permissionNote: "Applies at each agent's next start",
-  bypassNeedsDocker: "Bypass needs Docker",
+  bypassNeedsSandbox: "Bypass mode needs a sandboxed runner.",
 } as const;
 
 /** The Run settings section (spec §13.3): the warm window inherits the team's setting or is set here. */
@@ -206,12 +206,14 @@ export const RUN_SETTINGS_COPY = {
   override: "Override",
   setHere: "Set here",
   useDefault: "Use default",
-  /** The Runtime row's ghost action (spec §7.1a): a human may change the runtime. */
+  /** The Runner row's ghost action (spec §7.1a): a human may change the runner. */
   change: "Change",
   /** The note under the Harness row (DESIGN "Forms"): never "can't change". */
   fixed: "Fixed at creation.",
-  /** The Runtime row's note for a harness whose Local runs with full access (spec §17.2). */
+  /** The Runner row's note for a harness that runs with full access on a runner that isn't sandboxed (spec §17.2). */
   runsLocally: "Runs directly on this machine.",
+  /** A profile's Runner row when profile.yaml names none: its agents get the team's default runner. */
+  teamDefault: (label: string) => `Team default (${label})`,
   /** The Harness row's value when agent.yaml can't be read: the harness is not guessed. */
   unknownHarness: "Unknown",
   /** The Harness row's note when the file can't be read: the file name is a link to its tab (`{file}` stands for it). */
@@ -269,7 +271,7 @@ export const sectionTotals = (total: number, overridden: number) =>
 export const kitPlace = (name: string, row: number, rows: number) =>
   `${name} is now ${row} of ${rows}`;
 
-/** Codex's permissions form (spec §17.2): its note follows the runtime the page is about to save. */
+/** Codex's permissions form (spec §17.2): its note follows the runner the page is about to save. */
 export const CODEX_PERMISSIONS_COPY = {
   note: "Codex runs without approval prompts. Its limits are its container and the rules below.",
   localNote:
@@ -314,8 +316,9 @@ export const DOCKER_SETTING_COPY = {
     `Its inner containers stop. Its Docker data is kept; turn this on again and ask ${who} to prune, or delete the folder on the host.`,
   /** The profile editor has no agent to name. */
   anyAgent: "the agent",
-  localOff: "Local agents use this machine's Docker.",
-  localOn: "Ignored while Local.",
+  /** The runner isn't sandboxed (design D4, CPO-approved). */
+  unsandboxedOff: "Agents on Host runners use the machine's own Docker.",
+  unsandboxedOn: "Ignored on Host runners.",
   heldReason: "Needs Sysbox on the host.",
   noSysbox: "This host has no Sysbox; it starts without Docker inside.",
   couldntCheck: "This host's Docker couldn't be checked; it starts without Docker inside.",

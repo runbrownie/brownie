@@ -1,3 +1,4 @@
+import type { RunnerView } from "@brownie/shared";
 import { undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,6 +18,7 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 const ws = vi.hoisted(() => ({ onMessage: undefined as ((m: unknown) => void) | undefined }));
@@ -48,7 +50,7 @@ const summary = (
   name: "lead",
   displayName: "Lead",
   description: "Leads",
-  runtime: "local",
+  runner: hostRunner as RunnerView | undefined,
   errors: 0,
   warnings: 0,
   spawnableBy: 0,
@@ -74,7 +76,7 @@ const detail = (issues: unknown[] = []) => ({
     config: {
       displayName: "Lead",
       description: "Leads",
-      runtime: "local",
+      runner: "this-machine-host",
       harness: "claude",
       permissionMode: "auto",
       skills: [],
@@ -172,50 +174,54 @@ test("rows: the display name links the row, the folder name in mono beneath, the
   ).toBeTruthy();
 });
 
-test("rows: a local Codex profile carries the persistent Local · full access badge; a Docker one does not", async () => {
+test("rows: a Codex profile on a Host runner carries the persistent Host · full access badge; a Docker one does not", async () => {
   mockApi({
     "GET /api/harnesses": () => json(harnessesBothBody),
     "GET /api/profiles": () =>
       json({
         dir: "/d",
         profiles: [
-          { ...summary({ name: "dev", displayName: "Dev" }), harness: "codex", runtime: "local" },
+          { ...summary({ name: "dev", displayName: "Dev" }), harness: "codex", runner: hostRunner },
           {
             ...summary({ name: "safe", displayName: "Safe" }),
             harness: "codex",
-            runtime: "docker",
+            runner: dockerRunner,
           },
-          { ...summary({ name: "cc", displayName: "Cc" }), harness: "claude", runtime: "local" },
+          { ...summary({ name: "cc", displayName: "Cc" }), harness: "claude", runner: hostRunner },
         ],
       }),
   });
   renderApp("/profiles", alice);
   const row = (await screen.findByRole("link", { name: "Dev" })).closest("li") as HTMLElement;
-  expect(await within(row).findByText("Local · full access")).toBeInTheDocument();
+  expect(await within(row).findByText("Host · full access")).toBeInTheDocument();
   expect(within(row).getByRole("img", { name: "Warning" })).toBeInTheDocument();
   const rowOf = (n: string) => screen.getByRole("link", { name: n }).closest("li") as HTMLElement;
-  expect(within(rowOf("Safe")).queryByText("Local · full access")).toBeNull();
-  expect(within(rowOf("Cc")).queryByText("Local · full access")).toBeNull();
+  expect(within(rowOf("Safe")).queryByText("Host · full access")).toBeNull();
+  expect(within(rowOf("Cc")).queryByText("Host · full access")).toBeNull();
 });
 
-test("rows: the harness reads under the description, then the Local badge when present", async () => {
+test("rows: the harness reads under the description, then the Host badge when present", async () => {
   mockApi({
     "GET /api/harnesses": () => json(harnessesBothBody),
     "GET /api/profiles": () =>
       json({
         dir: "/d",
         profiles: [
-          { ...summary({ name: "dev", displayName: "Dev" }), harness: "codex", runtime: "local" },
-          { ...summary({ name: "cc", displayName: "Cc" }), harness: "claude", runtime: "docker" },
+          { ...summary({ name: "dev", displayName: "Dev" }), harness: "codex", runner: hostRunner },
+          {
+            ...summary({ name: "cc", displayName: "Cc" }),
+            harness: "claude",
+            runner: dockerRunner,
+          },
         ],
       }),
   });
   renderApp("/profiles", alice);
   await screen.findByRole("link", { name: "Dev" });
   const rowOf = (n: string) => screen.getByRole("link", { name: n }).closest("li") as HTMLElement;
-  await within(rowOf("Dev")).findByText("Local · full access");
-  expect(within(rowOf("Dev")).getByText("Local · full access").closest("p")).toHaveTextContent(
-    "Codex · Local · full access",
+  await within(rowOf("Dev")).findByText("Host · full access");
+  expect(within(rowOf("Dev")).getByText("Host · full access").closest("p")).toHaveTextContent(
+    "Codex · Host · full access",
   );
   expect(within(rowOf("Cc")).getByText("Claude Code")).toBeInTheDocument();
 });
@@ -673,21 +679,21 @@ test("saving profile.yaml refreshes the header without touching what is being ty
   const api = mockApi({ "GET /api/profiles/lead": () => json(detail()) });
   await openProfile();
   const editor = await editorFor("profile.yaml");
-  expect(screen.getByText("Local")).toBeInTheDocument();
+  expect(screen.getByText("This machine (Host)")).toBeInTheDocument();
   api.on("PUT /api/profiles/lead/files/profile.yaml", () => {
-    // The disk now says docker and a new display name; the refetch returns that.
-    saved.profile.config.runtime = "docker";
+    // The disk now names This machine (Docker) and a new display name; the refetch returns that.
+    saved.profile.config.runner = "this-machine-docker";
     saved.profile.config.displayName = "Renamed Lead";
     api.on("GET /api/profiles/lead", () => json(saved));
     return json({ hash: "h-saved", issues: [] });
   });
-  typeInto(editor, "runtime: docker\n");
+  typeInto(editor, "runner: this-machine-docker\n");
   await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByText("Saved.");
-  expect(await screen.findByText("Docker")).toBeInTheDocument();
+  expect(await screen.findByText("This machine (Docker)")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 1, name: "Renamed Lead" })).toBeInTheDocument();
   // The editor keeps its own state: the refetch does not reseed it.
-  expect(docOf(editor)).toBe("name: lead\ndisplay_name: Lead\nruntime: docker\n");
+  expect(docOf(editor)).toBe("name: lead\ndisplay_name: Lead\nrunner: this-machine-docker\n");
 });
 
 test("editor: the warm_window_minutes hint shows the live team default", async () => {
@@ -741,7 +747,7 @@ test("CodeMirror: switching to mcp.json and back keeps profile.yaml's undo histo
   await openProfile();
   const editor = await editorFor("profile.yaml");
   typeInto(editor, "model: x\n");
-  typeInto(editor, "runtime: local\n");
+  typeInto(editor, "runner: this-machine-host\n");
   const depth = undoDepth(viewOf(editor).state);
   expect(depth).toBeGreaterThan(0);
   await userEvent.click(screen.getByRole("tab", { name: /mcp\.json/ }));
@@ -749,7 +755,9 @@ test("CodeMirror: switching to mcp.json and back keeps profile.yaml's undo histo
   await userEvent.click(screen.getByRole("tab", { name: /profile\.yaml/ }));
   const again = await editorFor("profile.yaml");
   expect(again).not.toBe(editor); // the tab remounted
-  expect(docOf(again)).toBe("name: lead\ndisplay_name: Lead\nmodel: x\nruntime: local\n");
+  expect(docOf(again)).toBe(
+    "name: lead\ndisplay_name: Lead\nmodel: x\nrunner: this-machine-host\n",
+  );
   expect(undoDepth(viewOf(again).state)).toBe(depth);
 });
 

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { createClaudeDriver, localTransport } from "@brownie/harness";
+import { createClaudeDriver } from "@brownie/harness";
 import { createFakeClaude } from "@brownie/harness/testing";
 import type { ServerMessage } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -13,16 +13,17 @@ import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
-import type { AgentRecord } from "../principals/principal-store.ts";
+import { type AgentRecord, principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import {
   ContainerManager,
   containerName,
   DOCKER_ENGINE_LABEL,
 } from "../runtime/docker/containers.ts";
-import { dockerTransport } from "../runtime/docker/exec-transport.ts";
 import { sysboxPort, sysboxSupport } from "../runtime/docker/sysbox.ts";
 import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
+import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary } from "../test/library.ts";
 import {
@@ -69,8 +70,10 @@ beforeAll(async () => {
 });
 afterAll(() => t.close());
 
-const DOCKER_ON = "harness: claude\nruntime: docker\ncredential: work\ndocker:\n  enabled: true\n";
-const LOCAL_ON = "harness: claude\nruntime: local\ncredential: work\ndocker:\n  enabled: true\n";
+const DOCKER_ON =
+  "harness: claude\nrunner: this-machine-docker\ncredential: work\ndocker:\n  enabled: true\n";
+const LOCAL_ON =
+  "harness: claude\nrunner: this-machine-host\ncredential: work\ndocker:\n  enabled: true\n";
 
 interface World {
   docker: FakeDockerClient;
@@ -194,11 +197,16 @@ async function setup(o: {
     serverImage: IMAGE,
     warmWindowMinutes: () => 70,
   });
-  const driver = createClaudeDriver({
-    transports: {
-      local: localTransport,
-      docker: dockerTransport({ docker, containers, commOf: () => "claude" }),
-    },
+  const driver = createClaudeDriver();
+  const hosts = new WorkspaceHosts();
+  const runners = thisMachineRealRunners({
+    docker,
+    containers,
+    hosts,
+    store,
+    brownieHome: home,
+    refOf: async (id) => (await principalById(t.db, id))?.ref,
+    dockerBin: brownieConfig.harnessBins.claude.docker,
   });
   const harnesses = createHarnessRegistry([
     createClaudeAdapter({
@@ -215,11 +223,11 @@ async function setup(o: {
     workspace,
     resolver,
     lock,
-    containers,
+    runners,
+    hosts,
     neighborhood: new Neighborhood(t.db),
     dockerSetting: async (r) => (await configs.dockerOf(r)).enabled,
     sysbox: (s) => sysboxSupport({ docker }, s),
-    serverEnv: {},
   });
   const bus = o.bus ?? new EventBus();
   const load = async () => {
@@ -233,7 +241,9 @@ async function setup(o: {
       harnesses,
       prepareStart,
       log: silentLog,
-      docker: { containers, resolver },
+      runners,
+      hosts,
+      images: { containers, resolver },
     });
     const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
     if (!rt) throw new Error("no runtime");
@@ -366,21 +376,24 @@ test.each([
   ["no_sysbox", { yaml: DOCKER_ON, sysbox: "absent" as const }, "no_sysbox"],
   ["on", { yaml: DOCKER_ON, sysbox: "present" as const }, "on"],
   [
-    "local",
-    { yaml: LOCAL_ON, sysbox: "absent" as const, env: { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" } },
-    "local",
+    "ignored",
+    { yaml: LOCAL_ON, sysbox: "absent" as const, env: { BROWNIE_ALLOW_HOST_RUNNERS: "true" } },
+    "ignored",
   ],
   [
     "off",
-    { yaml: "harness: claude\nruntime: docker\ncredential: work\n", sysbox: "present" as const },
+    {
+      yaml: "harness: claude\nrunner: this-machine-docker\ncredential: work\n",
+      sysbox: "present" as const,
+    },
     "off",
   ],
   [
     "off for a local agent with the setting off, started",
     {
-      yaml: "harness: claude\nruntime: local\ncredential: work\n",
+      yaml: "harness: claude\nrunner: this-machine-host\ncredential: work\n",
       sysbox: "present" as const,
-      env: { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" },
+      env: { BROWNIE_ALLOW_HOST_RUNNERS: "true" },
     },
     "off",
   ],
@@ -524,22 +537,22 @@ test("an unknown reading that is still unknown a minute later waits another minu
 });
 
 test.each([
-  ["a local agent with the setting on", LOCAL_ON, "local"],
+  ["a Host agent with the setting on", LOCAL_ON, "ignored"],
   [
     "a local agent with the setting off",
-    "harness: claude\nruntime: local\ncredential: work\n",
+    "harness: claude\nrunner: this-machine-host\ncredential: work\n",
     "off",
   ],
   [
     "a Docker agent with the setting off",
-    "harness: claude\nruntime: docker\ncredential: work\n",
+    "harness: claude\nrunner: this-machine-docker\ncredential: work\n",
     "off",
   ],
 ])("%s reads %s with no start, without asking the Sysbox daemon", async (_name, yaml, state) => {
   const w = await setup({
     yaml,
     sysbox: "present",
-    env: { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" },
+    env: { BROWNIE_ALLOW_HOST_RUNNERS: "true" },
   });
 
   expect(w.rt.live().dockerInside).toBe(state);

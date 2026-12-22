@@ -123,6 +123,9 @@ test("projects: create 201, list, patch, conflicts, delete 204 or 409", async ()
     archivedGrantedTo: [],
   });
   // Dropped from agent.yaml (a hand edit): no longer in use.
-  await setAgentDoc(docAt(t.db, agent.ref, "agent.yaml"), "harness: claude\nruntime: local\n");
+  await setAgentDoc(
+    docAt(t.db, agent.ref, "agent.yaml"),
+    "harness: claude\nrunner: this-machine-host\n",
+  );
   expect((await call("DELETE", "/api/projects/app")).statusCode).toBe(204);
 });

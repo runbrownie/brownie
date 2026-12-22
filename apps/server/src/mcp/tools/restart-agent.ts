@@ -9,7 +9,7 @@ import {
   RecoveryRefusedError,
 } from "../../agents/errors.ts";
 import type { EventStore } from "../../agents/event-store.ts";
-import { restartChanges, restartRuntimeAllowed } from "../../agents/restart-changes.ts";
+import { restartChanges } from "../../agents/restart-changes.ts";
 import type { AgentRuntimes } from "../../agents/runtimes.ts";
 import type { OrgActionsPort } from "../../chief-of-staff/org-actions.ts";
 import type { Router } from "../../messaging/router.ts";
@@ -40,8 +40,6 @@ type RestartAgentDeps = {
   router: Pick<Router, "send">;
   /** Checks the note's mentions before anything restarts. */
   db: Db;
-  /** The local gate, read live (`() => config.allowLocalRuntime`). */
-  localRuntimeAllowed(): boolean;
   /** Records an accepted restart (spec §6.2). */
   actions?: OrgActionsPort;
   /** Q90: a session whose fork failed (or is gone) forks again before its restart. */
@@ -136,17 +134,14 @@ async function restartOrRefuse(
   if (args.note !== undefined) await resolveText(d.db, args.note, "agent", d.viewer);
   const rt = await d.runtimes.load(row.id);
   if (!rt) throw new Error(`No runtime for ${label}`);
-  const runtimeAllowed = restartRuntimeAllowed(
-    await d.runtimes.recordedRuntime(row.ref),
-    d.localRuntimeAllowed(),
-  );
+  const runnerOff = await d.runtimes.runnerTurnedOff(row.ref);
   // An errored report is restarted by starting a process at once, which would take the first batch before a
   // note sent afterwards. So its note goes first, as a pending message: the restart notice sorts ahead of it
   // and both reach the new process in one batch (AC 11). Only when the restart can be accepted, so a
   // refusal never leaves a note behind (a takeover refuses it: viewport spec §5.6).
   const noteFirst =
     args.note !== undefined &&
-    runtimeAllowed &&
+    !runnerOff &&
     !rt.takenOver() &&
     rt.live().status === "errored" &&
     rt.live().errorKind !== "resume_unrecoverable";
@@ -161,8 +156,8 @@ async function restartOrRefuse(
       force: args.force ?? false,
       // Computed here, outside the runtime's job: the resolver reads the disk (I7 §9.2).
       changes: await restartChanges(d, row),
-      // A local runtime disabled on this server is refused, as the human Restart is (I7 §9.2).
-      runtimeAllowed,
+      // A runner turned off on this server is refused, as the human Restart is (I7 §9.2).
+      runnerOff,
     });
     // Spec §6.2: the restart was accepted (a refusal throws above and records nothing here).
     await d.actions?.emit(actor, {

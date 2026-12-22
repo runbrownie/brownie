@@ -13,6 +13,7 @@ import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import type { PeerChange } from "../../messaging/router.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
 import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
+import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
@@ -43,10 +44,21 @@ export async function makeAgentServiceHarness() {
   });
   const library = hostOnlyLibrary(hostClaude, home);
   const lock = new KeyedMutex();
-  const policy = new PolicyInputs({ db: t.db });
+  const defaults = {
+    /** Brownie's Host runner gate. */
+    allowLocal: true,
+    /** Whether the boot probe found Claude Code. */
+    claudeInstalled: true,
+    /** Whether the harness can start agent sessions (`caps.sessions`). */
+    sessions: true,
+    /** The team's default runner (`settings.defaultRunner`); unset is This machine (Docker). */
+    defaultRunner: undefined as string | undefined,
+  };
+  const runners = thisMachineTestRunners({ allowHostRunners: () => defaults.allowLocal });
+  const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(t.db, home, lock);
   const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
-  const profiles = new ProfileIndex({ db: t.db, config, library, policy, configs, kits });
+  const profiles = new ProfileIndex({ db: t.db, config, library, policy, runners, configs, kits });
   const claude = testHarnesses(new FakeDriver());
   const workspace = new Workspace({
     brownieHome: home,
@@ -55,14 +67,6 @@ export async function makeAgentServiceHarness() {
     cliBundle: home,
     lock,
   });
-  const defaults = {
-    /** Brownie's local-runtime gate. */
-    allowLocal: true,
-    /** Whether the boot probe found Claude Code. */
-    claudeInstalled: true,
-    /** Whether the harness can start agent sessions (`caps.sessions`). */
-    sessions: true,
-  };
   const runtimes = {
     get: vi.fn(async (_id: string) => undefined),
     refresh: vi.fn(async (_id: string) => {}),
@@ -101,7 +105,8 @@ export async function makeAgentServiceHarness() {
     bus,
     actions: new OrgActions({ db: t.db, bus, log: silent }),
     publishPrincipal,
-    localRuntimeAllowed: () => defaults.allowLocal,
+    runners,
+    teamDefaultRunner: () => defaults.defaultRunner,
     harnesses: {
       get: (id) => {
         const a = claude.get(id);
@@ -134,6 +139,7 @@ export async function makeAgentServiceHarness() {
     publishPrincipal,
     drive,
     defaults,
+    runners,
     configDir: (ref: string) => path.join(home, "agents", ref, "config"),
     docAt: (ref: string, name: AgentConfigFile): DocAt => ({ ref, name }),
     /** An agent's config document's text; absent throws. */

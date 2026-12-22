@@ -1,6 +1,7 @@
 import type { profileSummarySchema } from "@brownie/shared";
 import { expect, test } from "vitest";
 import type { z } from "zod";
+import { dockerRunner, hostRunner } from "@/test/session-fixtures";
 import { consentNote } from "./consent-note";
 
 type Summary = z.infer<typeof profileSummarySchema>;
@@ -9,7 +10,7 @@ const p = (over: Partial<Summary> = {}): Summary => ({
   displayName: "Designer",
   description: "",
   harness: "claude",
-  runtime: "docker",
+  runner: dockerRunner,
   permissionMode: "auto",
   errors: 0,
   warnings: 0,
@@ -43,8 +44,8 @@ test.each<[string, Summary, string | undefined, string | null]>([
     `${SECRETS} They use credential team-key. ${CODEX}`,
   ],
   [
-    "a local Codex profile replaces the container sentence",
-    p({ harness: "codex", permissionMode: undefined, runtime: "local" }),
+    "a Codex profile on a Host runner replaces the container sentence",
+    p({ harness: "codex", permissionMode: undefined, runner: hostRunner }),
     undefined,
     LOCAL,
   ],

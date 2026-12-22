@@ -1368,11 +1368,11 @@ test("Codex: take over with an open turn sends turn interrupt", async () => {
   const codex = createCodexAdapter({
     bins: { host: fake.bin, docker: fake.bin },
     stateDir,
-    dockerTransport: localTransport,
   });
   try {
     await h.makeRuntime({
       harnesses: createHarnessRegistry([codex]),
+      transport: localTransport,
       spec: (a) => ({
         ...okSpec(a),
         cwd,
@@ -1878,9 +1878,7 @@ test("restart now and reset session are refused taken_over during a takeover", a
   await h.makeRuntime();
   await idle();
   await take();
-  await expect(
-    h.rt.restartNow({ by: ENDER, force: true, changes: [], runtimeAllowed: true }),
-  ).rejects.toMatchObject({
+  await expect(h.rt.restartNow({ by: ENDER, force: true, changes: [] })).rejects.toMatchObject({
     code: "taken_over",
     message: `Or has @${h.rt.agent.handle}'s browser; hand back first.`,
   });
@@ -1900,9 +1898,9 @@ test("restart now of an errored agent is refused taken_over during a takeover", 
   expect(h.rt.live().status).toBe("errored");
   await take();
   const starts = h.driver.starts.length;
-  await expect(
-    h.rt.restartNow({ by: ENDER, force: false, changes: [], runtimeAllowed: true }),
-  ).rejects.toMatchObject({ code: "taken_over" });
+  await expect(h.rt.restartNow({ by: ENDER, force: false, changes: [] })).rejects.toMatchObject({
+    code: "taken_over",
+  });
   await expect(h.rt.startOver({ by: ENDER, byId: "u1" })).rejects.toMatchObject({
     code: "taken_over",
   });

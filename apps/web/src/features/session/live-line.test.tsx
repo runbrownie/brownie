@@ -3,7 +3,7 @@ import { agentSummarySchema } from "@brownie/shared";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { refFor } from "@/test/refs";
-import { allCapabilities } from "@/test/session-fixtures";
+import { allCapabilities, hostRunner } from "@/test/session-fixtures";
 import { LiveLine, liveFact, TasksLineText } from "./live-line";
 
 const now = new Date(2026, 10, 21, 15, 0);
@@ -18,7 +18,7 @@ function agent(over: Partial<AgentSummary> = {}): AgentSummary {
     description: "",
     status: "idle",
     turnOpen: false,
-    runtime: "local",
+    runner: hostRunner,
     harness: "claude",
     harnessCapabilities: allCapabilities,
     kind: "persistent",

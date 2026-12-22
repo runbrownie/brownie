@@ -7,6 +7,7 @@ import {
   profileDescriptionSchema,
   type profilesListSchema,
   RESERVED_PROFILE_NAMES,
+  type RunnerView,
 } from "@brownie/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -23,8 +24,10 @@ import { Combobox, type ComboOption } from "@/components/ui/combobox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { notify } from "@/components/ui/toaster";
 import { deriveHandle } from "@/features/agents/derive-handle";
+import { runnerNamed } from "@/features/config/sandbox-risk-state";
 import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { FormFrame, type FormFrameKind } from "@/features/settings/forms/form-frame";
 import { refreshList, withItem, writeToList } from "@/features/sheets/add-to-list";
 import {
@@ -64,17 +67,23 @@ const FIELDS: readonly Field[] = ["displayName", "name", "description"];
 const NONE: ComboOption = { value: "", label: "None", fixed: true };
 
 type ProfileList = z.infer<typeof profilesListSchema>;
-/** The list's row for a profile just created. */
-const summaryOf = (t: ProfileDetail): ProfileList["profiles"][number] => ({
-  name: t.name,
-  displayName: t.config?.displayName ?? t.name,
-  description: t.config?.description ?? "",
-  ...(t.config?.runtime ? { runtime: t.config.runtime } : {}),
-  errors: t.issues.filter((i) => i.severity === "error").length,
-  warnings: t.issues.filter((i) => i.severity === "warning").length,
-  spawnableBy: t.spawnableBy.length,
-  secretEnvNames: Object.keys(t.config?.secrets ?? {}).sort(),
-});
+/** The list's row for a profile just created; its runner as the runner list has it, until the refetch. */
+const summaryOf = (
+  t: ProfileDetail,
+  runners: readonly RunnerView[] | undefined,
+): ProfileList["profiles"][number] => {
+  const runner = runnerNamed(runners, t.config?.runner);
+  return {
+    name: t.name,
+    displayName: t.config?.displayName ?? t.name,
+    description: t.config?.description ?? "",
+    ...(runner ? { runner } : {}),
+    errors: t.issues.filter((i) => i.severity === "error").length,
+    warnings: t.issues.filter((i) => i.severity === "warning").length,
+    spawnableBy: t.spawnableBy.length,
+    secretEnvNames: Object.keys(t.config?.secrets ?? {}).sort(),
+  };
+};
 
 function check(field: Field, v: { displayName: string; name: string; description: string }) {
   if (field === "displayName") {
@@ -221,7 +230,9 @@ export function NewProfileForm({
         const listKey = profilesQueryOptions.queryKey;
         await writeToList<ProfileList>(qc, listKey, (old) => ({
           ...old,
-          profiles: withItem(summaryOf(t))(old.profiles),
+          profiles: withItem(summaryOf(t, qc.getQueryData(runnersQueryOptions.queryKey)?.runners))(
+            old.profiles,
+          ),
         }));
         if (draftGeneration() !== generation) return;
         onDone(t.name, snapshot);

@@ -122,7 +122,7 @@ describe("normalizeBrowserUrl", () => {
 });
 
 describe("the browser key in the yaml schemas", () => {
-  const base = { harness: "claude", runtime: "docker" };
+  const base = { harness: "claude", runner: "this-machine-docker" };
   test("agent.yaml carries it, enabled defaulting to false", () => {
     const r = agentYamlSchema.safeParse({
       ...base,

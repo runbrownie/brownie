@@ -21,7 +21,7 @@ export const FORM_OWNED_KEYS = [
   "warm_window_minutes",
   "skills",
   "secrets",
-  "runtime",
+  "runner",
   "image",
   "permission_mode",
   // The Browser setting (browser spec §8.7): the profile editor's Configuration tab has its section.
@@ -124,7 +124,7 @@ export const AGENT_ONLY_KEYS = ["credential", "projects", "may_spawn"] as const;
 /**
  * An agent's `agent.yaml` text (a mapping that parses) as a new profile.yaml: `credential`, `projects` and `may_spawn`
  * removed, `display_name` and `description` set first, through the YAML Document so comments and every other key
- * (`runtime` included) survive.
+ * (`runner` included) survive.
  */
 export function agentYamlToProfile(
   text: string,

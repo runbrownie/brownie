@@ -10,7 +10,8 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { detail } from "@/test/session-fixtures";
+import { optionNames, pickOption } from "@/test/select-helpers";
+import { detail, dockerRunner, hostRunner, runnersBody } from "@/test/session-fixtures";
 
 // The editor's chunk fails, so a raw tab is the textarea the page falls back to: same handle, plain to type into.
 vi.mock("@/components/code-editor/code-editor", () =>
@@ -30,7 +31,7 @@ afterEach(() => {
   resetRestartLatch();
 });
 
-const YAML = "runtime: docker\nmodel: sonnet\n";
+const YAML = "runner: this-machine-docker\nmodel: sonnet\n";
 const file = (content: string | null, hash: string | null) => ({ content, hash });
 const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
@@ -58,7 +59,7 @@ const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
       image: "ghcr.io/acme/base:latest",
       warmWindowMinutes: 70,
       credential: "work",
-      runtime: "docker",
+      runner: dockerRunner,
     },
     sources: { warmWindowMinutes: "default", image: "default" },
   },
@@ -102,11 +103,11 @@ beforeEach(() => {
         warmWindowMinutes: 70,
         loopGuardMessages: 10,
         loopGuardWindowMinutes: 10,
-        allowLocalRuntime: true,
         updatedAt: null,
         updatedBy: null,
       }),
     "GET /api/credentials": () => json({ credentials: [credential("a"), credential("b")] }),
+    "GET /api/runners": () => json(runnersBody()),
   });
 });
 
@@ -151,21 +152,24 @@ async function open() {
   return r;
 }
 
-test("Configure shows the harness and runtime as fixed rows", async () => {
+test("Configure shows the harness and runner as fixed rows", async () => {
   config = cfg({
-    files: { ...cfg().files, "agent.yaml": file("harness: claude\nruntime: docker\n", "h-yaml") },
+    files: {
+      ...cfg().files,
+      "agent.yaml": file("harness: claude\nrunner: this-machine-docker\n", "h-yaml"),
+    },
   });
   await open();
   const harness = screen.getByText("Harness · Claude Code");
-  const runtime = screen.getByText("Runtime · Docker");
+  const runner = await screen.findByText("Runner · This machine (Docker)");
   expect(screen.getByText("Fixed at creation.")).toBeInTheDocument();
   expect(harness.closest("[data-run-setting]")).toHaveAttribute("data-run-setting", "harness");
-  // Adjacent rows: the runtime row follows the harness row.
+  // Adjacent rows: the runner row follows the harness row.
   expect(harness.closest("[data-run-setting]")?.nextElementSibling).toBe(
-    runtime.closest("[data-run-setting]"),
+    runner.closest("[data-run-setting]"),
   );
-  // Claude keeps the human-only runtime Change.
-  expect(screen.getByRole("button", { name: "Change runtime" })).toBeInTheDocument();
+  // Claude keeps the human-only runner Change.
+  expect(await screen.findByRole("button", { name: "Change runner" })).toBeInTheDocument();
 });
 
 test("the page: Configuration first, then the mono file tabs; a footer in the flow while clean", async () => {
@@ -204,27 +208,30 @@ test("Claude Code default removes model from agent.yaml; the outcome says it app
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
-    files: { "agent.yaml": { content: "runtime: docker\n", baseHash: "h-yaml" } },
+    files: { "agent.yaml": { content: "runner: this-machine-docker\n", baseHash: "h-yaml" } },
   });
   expect(await within(footer()).findByText(CONFIG_PAGE_MSG.saved)).toBeInTheDocument();
 });
 
 test("clearing a custom model removes the key: Save sends agent.yaml without it", async () => {
   config = cfg({
-    files: { ...cfg().files, "agent.yaml": file("runtime: docker\nmodel: my-model\n", "h-yaml") },
+    files: {
+      ...cfg().files,
+      "agent.yaml": file("runner: this-machine-docker\nmodel: my-model\n", "h-yaml"),
+    },
   });
   await open();
   await userEvent.clear(await screen.findByRole("textbox", { name: "Custom model" }));
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
-    files: { "agent.yaml": { content: "runtime: docker\n", baseHash: "h-yaml" } },
+    files: { "agent.yaml": { content: "runner: this-machine-docker\n", baseHash: "h-yaml" } },
   });
 });
 
 test("an unset model reads Claude Code default, with no default link", async () => {
   config = cfg({
-    files: { ...cfg().files, "agent.yaml": file("runtime: docker\n", "h-yaml") },
+    files: { ...cfg().files, "agent.yaml": file("runner: this-machine-docker\n", "h-yaml") },
   });
   await open();
   expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Claude Code default");
@@ -241,7 +248,7 @@ test("a human changes the credential and the footer says it restarts when idle",
   expect(puts()[0]?.body).toEqual({
     files: {
       "agent.yaml": {
-        content: "runtime: docker\nmodel: sonnet\ncredential: b\n",
+        content: "runner: this-machine-docker\nmodel: sonnet\ncredential: b\n",
         baseHash: "h-yaml",
       },
     },
@@ -289,16 +296,18 @@ test("the page is the noun: h1 and document title read Configuration · @ana (Ta
   await waitFor(() => expect(document.title).toBe("Configuration · @ana · Brownie"));
 });
 
-test("a human changes the runtime (Task 27): the footer says it restarts when idle, and Save sends agent.yaml with runtime: local", async () => {
+test("a human changes the runner (Task 27): the footer says it restarts when idle, and Save sends agent.yaml with the new runner", async () => {
   agent = { ...agent, status: "idle" };
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Change runtime" }));
-  await userEvent.click(screen.getByRole("radio", { name: "Local" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
   expect(within(footer()).getByText("Restarts @ana when idle.")).toBeInTheDocument();
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
-    files: { "agent.yaml": { content: "runtime: local\nmodel: sonnet\n", baseHash: "h-yaml" } },
+    files: {
+      "agent.yaml": { content: "runner: this-machine-host\nmodel: sonnet\n", baseHash: "h-yaml" },
+    },
   });
 });
 
@@ -408,7 +417,10 @@ test("a stale save: the reload copy with Reload, which drops the edits for the f
   await userEvent.click(save());
   expect(await within(footer()).findByText(CONFIG_PAGE_COPY.stale)).toBeInTheDocument();
   config = cfg({
-    files: { ...cfg().files, "agent.yaml": file("runtime: docker\nmodel: haiku\n", "h-yaml-3") },
+    files: {
+      ...cfg().files,
+      "agent.yaml": file("runner: this-machine-docker\nmodel: haiku\n", "h-yaml-3"),
+    },
   });
   await userEvent.click(within(footer()).getByRole("button", { name: "Reload" }));
   await waitFor(() => expect(screen.queryByText(CONFIG_PAGE_COPY.stale)).toBeNull());
@@ -433,7 +445,10 @@ test("a raw tab edits its file: persona.md typed, marked unsaved, and saved alon
 
 test("a hand-edited agent.yaml that is invalid: the page loads, its tab marked, the issue jumps to the file", async () => {
   config = cfg({
-    files: { ...cfg().files, "agent.yaml": file("runtime: docker\nmodel: [\n", "h-bad") },
+    files: {
+      ...cfg().files,
+      "agent.yaml": file("runner: this-machine-docker\nmodel: [\n", "h-bad"),
+    },
     issues: [{ severity: "error", file: "agent.yaml", line: 2, message: "Not valid YAML." }],
     effective: null,
   });
@@ -448,7 +463,7 @@ test("a hand-edited agent.yaml that is invalid: the page loads, its tab marked, 
   await userEvent.click(within(block).getByRole("button", { name: "Show in file" }));
   expect(tab("agent.yaml")).toHaveAttribute("aria-selected", "true");
   const text = await fileText("agent.yaml");
-  expect(text).toHaveValue("runtime: docker\nmodel: [\n");
+  expect(text).toHaveValue("runner: this-machine-docker\nmodel: [\n");
   // The jump lands on the issue's line, and the raw tab lists the issue above the file.
   await waitFor(() => expect(text).toHaveFocus());
   expect(within(screen.getByRole("tabpanel")).getByText("Not valid YAML.")).toBeInTheDocument();
@@ -460,7 +475,7 @@ const staticValue = (label: string) =>
 
 /** Every Configure field set, so a read-only page shows each section's value. */
 const FULL_YAML = [
-  "runtime: docker",
+  "runner: this-machine-docker",
   "model: sonnet",
   "effort: high",
   "credential: work",
@@ -734,11 +749,11 @@ test("phone: the header's ⋯ is a bottom drawer titled with the agent", async (
 
 // --- A Codex agent (spec §17.1a, §17.2) ---
 
-const CODEX_YAML = "harness: codex\nruntime: docker\n";
+const CODEX_YAML = "harness: codex\nrunner: this-machine-docker\n";
 const CODEX_ACK =
   "I understand this agent can read and change anything on this machine that the user running Brownie can.";
 
-/** A Codex agent's page: its harness-owned file is codex.toml, and the registry says Local needs an acknowledgement. */
+/** A Codex agent's page: its harness-owned file is codex.toml, and the registry says a Host runner needs an acknowledgement. */
 function codexPage(yaml = CODEX_YAML, toml: string | null = 'web_search = "live"\n') {
   agent = { ...agent, harness: "codex", harnessCapabilities: HARNESSES.codex.capabilities };
   config = cfg({
@@ -753,7 +768,7 @@ function codexPage(yaml = CODEX_YAML, toml: string | null = 'web_search = "live"
         image: "ghcr.io/acme/base:latest",
         warmWindowMinutes: 70,
         credential: "key",
-        runtime: yaml.includes("local") ? "local" : "docker",
+        runner: yaml.includes("this-machine-host") ? hostRunner : dockerRunner,
       },
       sources: { warmWindowMinutes: "default", image: "default" },
     },
@@ -761,9 +776,9 @@ function codexPage(yaml = CODEX_YAML, toml: string | null = 'web_search = "live"
   api.on("GET /api/harnesses", () => json(harnessesBothBody));
   api.on("GET /api/harnesses/codex/models", () => json({ models: [] }));
 }
-const runtimeLocal = async () => {
-  await userEvent.click(await screen.findByRole("button", { name: "Change runtime" }));
-  await userEvent.click(screen.getByRole("radio", { name: "Local" }));
+const runnerHost = async () => {
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
 };
 const bodyOf = (c: { body: unknown } | undefined) => c?.body as Record<string, unknown>;
 
@@ -784,21 +799,17 @@ test("a Codex agent: Permissions is its form, the raw tabs are codex.toml (never
   expect(files["codex.toml"]?.content).toContain('web_search = "disabled"');
 });
 
-test("Docker to Local on a Codex agent: Save without the box is refused in the Runtime note and sends nothing; checked, it sends acknowledgedRisk", async () => {
+test("Docker to a Host runner on a Codex agent: Save without the box is refused in the Runner note and sends nothing; checked, it sends acknowledgedRisk", async () => {
   codexPage();
   await open();
-  await runtimeLocal();
+  await runnerHost();
   expect(
     screen.getByText(
       /^Codex runs without approval prompts\. Here its only limit is the forbidden commands below\./,
     ),
   ).toBeInTheDocument();
   await userEvent.click(save());
-  expect(
-    await screen.findByText(
-      "Confirm that you understand before switching @ana to the local runtime.",
-    ),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Confirm you understand the risk first.")).toBeInTheDocument();
   expect(save()).not.toHaveAttribute("aria-disabled", "true");
   expect(puts()).toHaveLength(0);
   await userEvent.click(screen.getByRole("checkbox", { name: CODEX_ACK }));
@@ -808,7 +819,7 @@ test("Docker to Local on a Codex agent: Save without the box is refused in the R
   expect(Object.keys(bodyOf(puts()[0]).files as object)).toEqual(["agent.yaml"]);
 });
 
-test("Save waits for the harness list before judging the acknowledgement: a switch to Local is never sent unacknowledged", async () => {
+test("Save waits for the harness list before judging the acknowledgement: a switch to a Host runner is never sent unacknowledged", async () => {
   codexPage();
   let release: () => void = () => {};
   const gate = new Promise<void>((r) => {
@@ -819,47 +830,43 @@ test("Save waits for the harness list before judging the acknowledgement: a swit
     return json(harnessesBothBody);
   });
   await open();
-  await runtimeLocal();
+  await runnerHost();
   await userEvent.click(save());
   expect(puts()).toHaveLength(0);
   release();
-  expect(
-    await screen.findByText(
-      "Confirm that you understand before switching @ana to the local runtime.",
-    ),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Confirm you understand the risk first.")).toBeInTheDocument();
   expect(puts()).toHaveLength(0);
 });
 
 test("Discard removes the risk block; an unrelated save on a Docker Codex agent sends no acknowledgement", async () => {
   codexPage();
   await open();
-  await runtimeLocal();
-  expect(document.querySelector("[data-local-risk]")).not.toBeNull();
+  await runnerHost();
+  expect(document.querySelector("[data-sandbox-risk]")).not.toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Discard" }));
-  expect(document.querySelector("[data-local-risk]")).toBeNull();
+  expect(document.querySelector("[data-sandbox-risk]")).toBeNull();
   await userEvent.click(screen.getByRole("radio", { name: "Off" }));
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(bodyOf(puts()[0])).not.toHaveProperty("acknowledgedRisk");
 });
 
-test("a Codex agent saved as Local: no block, the badge, and an unrelated save never re-asks", async () => {
-  codexPage("harness: codex\nruntime: local\n");
+test("a Codex agent saved on a Host runner: no block, the badge, and an unrelated save never re-asks", async () => {
+  codexPage("harness: codex\nrunner: this-machine-host\n");
   await open();
-  expect(await screen.findByText("Local · full access")).toBeInTheDocument();
-  expect(document.querySelector("[data-local-risk]")).toBeNull();
+  expect(await screen.findByText("Host · full access")).toBeInTheDocument();
+  expect(document.querySelector("[data-sandbox-risk]")).toBeNull();
   await userEvent.click(screen.getByRole("radio", { name: "Off" }));
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(bodyOf(puts()[0])).not.toHaveProperty("acknowledgedRisk");
 });
 
-test("Local to Docker needs no acknowledgement", async () => {
-  codexPage("harness: codex\nruntime: local\n");
+test("a Host runner to This machine (Docker) needs no acknowledgement", async () => {
+  codexPage("harness: codex\nrunner: this-machine-host\n");
   await open();
-  await userEvent.click(await screen.findByRole("button", { name: "Change runtime" }));
-  await userEvent.click(screen.getByRole("radio", { name: "Docker" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Docker)");
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(bodyOf(puts()[0])).not.toHaveProperty("acknowledgedRisk");
@@ -902,7 +909,7 @@ test("the Browser section: a human turns it on; a refused save's secret-value er
     files: {
       ...cfg().files,
       "agent.yaml": file(
-        "runtime: docker\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    username: alice\n",
+        "runner: this-machine-docker\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    username: alice\n",
         "h-yaml",
       ),
     },
@@ -955,7 +962,7 @@ test("the Browser section: a human turns it on; a refused save's secret-value er
 
 /** Alice, owner of the Chief of Staff this page shows (only its owner can open it: vis §1). */
 const owner = { user: { ...alice.user, chiefOfStaff: { ref: refFor("ana"), displayName: "Ana" } } };
-async function openChief(yaml = "runtime: docker\nmodel: sonnet\n") {
+async function openChief(yaml = "runner: this-machine-docker\nmodel: sonnet\n") {
   agent = { ...agent, chiefOfStaff: true };
   config = cfg({ files: { ...cfg().files, "agent.yaml": file(yaml, "h-yaml") } });
   renderApp(`/agents/${refFor("ana")}/config`, owner);
@@ -965,13 +972,16 @@ async function openChief(yaml = "runtime: docker\nmodel: sonnet\n") {
 const CHIEF_NOTE =
   "Most of a Chief of Staff's setup is built in. You can change its name, model, effort, credential and kits.";
 test.each([
-  { runtime: "docker", note: CHIEF_NOTE },
-  { runtime: "local", note: CHIEF_NOTE.replace(/\.$/, ", and move it to Docker.") },
+  { runner: "this-machine-docker", note: CHIEF_NOTE },
+  {
+    runner: "this-machine-host",
+    note: CHIEF_NOTE.replace(/\.$/, ", and move it to a sandboxed runner."),
+  },
 ])(
-  "a Chief of Staff's Config says once, for the page, what is built in ($runtime)",
-  async ({ runtime, note }) => {
-    await openChief(`runtime: ${runtime}\nmodel: sonnet\n`);
-    expect(screen.getAllByText(note)).toHaveLength(1);
+  "a Chief of Staff's Config says once, for the page, what is built in ($runner)",
+  async ({ runner, note }) => {
+    await openChief(`runner: ${runner}\nmodel: sonnet\n`);
+    expect(await screen.findAllByText(note)).toHaveLength(1);
     // No section repeats it.
     expect(screen.queryByText("Built into the Chief of Staff.")).toBeNull();
   },
@@ -1001,24 +1011,28 @@ test("a Chief of Staff's Docker inside is a read-only line with no checkbox", as
 });
 
 test.each([
-  { runtime: "local", change: true },
-  { runtime: "docker", change: false },
+  { runner: "this-machine-host", label: "This machine (Host)", change: true },
+  { runner: "this-machine-docker", label: "This machine (Docker)", change: false },
 ])(
-  "the owner sees Change on a Local runtime and not on Docker ($runtime)",
-  async ({ runtime, change }) => {
-    await openChief(`runtime: ${runtime}\nmodel: sonnet\n`);
+  "the owner may move it only to a sandboxed runner: Change on a Host runner, none on Docker ($runner)",
+  async ({ runner, label, change }) => {
+    await openChief(`runner: ${runner}\nmodel: sonnet\n`);
     const section = screen.getByRole("region", { name: "Run settings" });
-    expect(
-      within(section).getByText(`Runtime · ${runtime === "local" ? "Local" : "Docker"}`),
-    ).toBeInTheDocument();
-    const button = within(section).queryByRole("button", { name: "Change runtime" });
-    if (change) expect(button).toBeInTheDocument();
-    else expect(button).toBeNull();
-    // A Local Chief of Staff keeps the standing warning wherever Local appears (DESIGN Risk acknowledgements), whatever
-    // its harness.
-    const runtimeRow = section.querySelector("[data-run-setting=runtime]") as HTMLElement;
-    if (change) expect(within(runtimeRow).getByText("Local · full access")).toBeInTheDocument();
-    else expect(within(runtimeRow).queryByText("Local · full access")).toBeNull();
+    expect(await within(section).findByText(`Runner · ${label}`)).toBeInTheDocument();
+    const runnerRow = section.querySelector("[data-run-setting=runner]") as HTMLElement;
+    // A Chief of Staff on a Host runner keeps the standing warning (DESIGN Risk acknowledgements), whatever its harness.
+    if (change) {
+      expect(await within(runnerRow).findByText("Host · full access")).toBeInTheDocument();
+      await userEvent.click(within(section).getByRole("button", { name: "Change runner" }));
+      expect(await optionNames(screen.getByRole("combobox", { name: "Runner" }))).toEqual([
+        "This machine (Docker)",
+        "This machine (Host)",
+      ]);
+    } else {
+      await waitFor(() => expect(api.calls.some((c) => c.url === "/api/runners")).toBe(true));
+      expect(within(section).queryByRole("button", { name: "Change runner" })).toBeNull();
+      expect(within(runnerRow).queryByText("Host · full access")).toBeNull();
+    }
     // Model stays its own to change.
     expect(within(section).getByRole("combobox", { name: "Model" })).toBeInTheDocument();
   },
@@ -1041,7 +1055,7 @@ test("a Chief of Staff's Identity: handle and manager are read-only lines; the r
 
 test("a Chief of Staff's image and warm window are read-only rows; its model and effort stay controls", async () => {
   await openChief(
-    "runtime: docker\nmodel: sonnet\nimage: ghcr.io/acme/own:1\nwarm_window_minutes: 30\n",
+    "runner: this-machine-docker\nmodel: sonnet\nimage: ghcr.io/acme/own:1\nwarm_window_minutes: 30\n",
   );
   const section = screen.getByRole("region", { name: "Run settings" });
   expect(staticValue("Image")).toHaveTextContent("ghcr.io/acme/own:1");

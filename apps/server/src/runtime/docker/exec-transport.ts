@@ -1,11 +1,11 @@
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import {
+  type AgentRuntimeSpec,
   AsyncQueue,
   ProcessNotRunningError,
   type Transport,
   type TransportExit,
-  type TransportFactory,
 } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import type { WorkspaceHosts } from "../workspace-host.ts";
@@ -75,8 +75,16 @@ const lines = (input: Readable, queue: AsyncQueue<string>) =>
 /**
  * The harness in the agent's container through one hijacked `docker exec -i -u <uid>:<gid> -w <workdir>` (spec §11.3).
  * Every Docker exec (the harness, the home scrub, the terminate's execs) runs as the numeric ids with the identity env.
- * Uses `spec.docker.containerId`, `spec.docker.bin`, `spec.cwd` and `spec.env` (the complete exec env).
+ * Uses the workload's container (its id and the in-container harness binary), `spec.cwd` and `spec.env` (the complete
+ * exec env). No container: the start fails closed, with no exec.
  */
+/** The harness in a container: `TransportFactory` plus the container it execs in (the Docker workload's). */
+export type DockerTransport = (
+  spec: AgentRuntimeSpec,
+  args: string[],
+  container: { containerId: string; bin: string } | undefined,
+) => Transport;
+
 export function dockerTransport(d: {
   docker: DockerClient;
   containers: ContainerManager;
@@ -97,8 +105,8 @@ export function dockerTransport(d: {
    * skips the home scrub: that home is in use. Absent: every start scrubs.
    */
   hosts?: Pick<WorkspaceHosts, "joined" | "othersLive" | "containerStop">;
-}): TransportFactory {
-  return (spec, args): Transport => {
+}): DockerTransport {
+  return (spec, args, container): Transport => {
     const stdout = new AsyncQueue<string>();
     const stderr = new AsyncQueue<string>();
     let settled = false;
@@ -115,7 +123,6 @@ export function dockerTransport(d: {
       resolveExit(e);
     };
 
-    const container = spec.docker;
     // A ref that isn't plain gets no pid file, and so no exec at all (fails closed).
     const pidFile = PLAIN_REF.test(spec.ref) ? harnessPidFile(spec.ref) : undefined;
     const scrub = d.homeScrubOf?.(spec.harness.id) ?? [];

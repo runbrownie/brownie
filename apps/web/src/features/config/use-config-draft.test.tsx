@@ -25,7 +25,7 @@ test("the hook holds no effect", () => {
 const ANA = refFor("ana");
 const URL = `/api/agents/${ANA}/config`;
 const CONF = `/api/agents/${ANA}/configure`;
-const YAML = "# picked by Or\nruntime: docker\nmodel: opus # keep\n";
+const YAML = "# picked by Or\nrunner: this-machine-docker\nmodel: opus # keep\n";
 const loaded = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
@@ -120,16 +120,18 @@ test("setYaml edits agent.yaml as a record, keeping comments and the keys it did
   const { result } = setupAgent();
   act(() =>
     result.current.actions.setYaml((y) => {
-      expect(y).toEqual({ runtime: "docker", model: "opus" });
+      expect(y).toEqual({ runner: "this-machine-docker", model: "opus" });
       return { ...y, env: { LOG_LEVEL: "debug" } };
     }),
   );
   expect(result.current.state.files["agent.yaml"]).toBe(
-    "# picked by Or\nruntime: docker\nmodel: opus # keep\nenv:\n  LOG_LEVEL: debug\n",
+    "# picked by Or\nrunner: this-machine-docker\nmodel: opus # keep\nenv:\n  LOG_LEVEL: debug\n",
   );
   act(() => result.current.actions.setYaml(({ model: _m, ...rest }) => rest));
   expect(result.current.state.files["agent.yaml"]).not.toMatch(/model/);
-  expect(result.current.state.files["agent.yaml"]).toMatch(/^# picked by Or\nruntime: docker\n/);
+  expect(result.current.state.files["agent.yaml"]).toMatch(
+    /^# picked by Or\nrunner: this-machine-docker\n/,
+  );
 });
 
 test("save sends only the dirty files, each with the hash it was loaded at", async () => {
@@ -356,7 +358,7 @@ test("a file edited only while a save is in flight keeps its old base, so a host
         const files = {
           ...loaded().files,
           "persona.md": { content: "one\n", hash: "a2" },
-          "agent.yaml": { content: "runtime: local\n", hash: "y9" },
+          "agent.yaml": { content: "runner: this-machine-host\n", hash: "y9" },
         };
         release = () => res(json(configured(files)));
       }),
@@ -369,19 +371,28 @@ test("a file edited only while a save is in flight keeps its old base, so a host
     first = result.current.actions.save();
   });
   await waitFor(() => expect(result.current.meta.saving).toBe(true));
-  act(() => result.current.actions.setFile("agent.yaml", () => "runtime: docker\nmodel: sonnet\n"));
+  act(() =>
+    result.current.actions.setFile(
+      "agent.yaml",
+      () => "runner: this-machine-docker\nmodel: sonnet\n",
+    ),
+  );
   await act(async () => {
     release();
     await first;
   });
   expect([...result.current.state.dirty]).toEqual(["agent.yaml"]);
-  expect(result.current.state.files["agent.yaml"]).toBe("runtime: docker\nmodel: sonnet\n");
+  expect(result.current.state.files["agent.yaml"]).toBe(
+    "runner: this-machine-docker\nmodel: sonnet\n",
+  );
   api.on(`PUT ${CONF}`, () => json({ error: { code: "config_stale", message: "stale" } }, 409));
   await act(async () => {
     expect(await result.current.actions.save()).toBeNull();
   });
   expect(api.calls.filter((c) => c.method === "PUT")[1]?.body).toEqual({
-    files: { "agent.yaml": { content: "runtime: docker\nmodel: sonnet\n", baseHash: "y1" } },
+    files: {
+      "agent.yaml": { content: "runner: this-machine-docker\nmodel: sonnet\n", baseHash: "y1" },
+    },
   });
   expect(result.current.meta.stale).toBe(true);
 });

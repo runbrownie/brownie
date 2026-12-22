@@ -9,7 +9,7 @@ import { liveCredentialId } from "./live-credential.ts";
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent, insertSchedule, insertScheduledMessage } from "./testing/rows.ts";
-import { noForward, noopTokens, testEffective } from "./testing/runtime-harness.ts";
+import { hostRun, noForward, noopTokens, testEffective } from "./testing/runtime-harness.ts";
 import { RecordingSlots } from "./testing/slots.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
@@ -55,7 +55,7 @@ async function makeRuntime(opts: { status?: string; sessionId?: string } = {}) {
       cwd: "/w",
       env: {},
       bin: "claude",
-      runtime: "local",
+      ...hostRun(a),
       harness: { id: "claude", permissionMode: "auto" },
       mounts: [],
       effective: testEffective(),

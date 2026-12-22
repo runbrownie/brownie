@@ -1,7 +1,7 @@
 import { isStrictEnvDisplayName, type TaskKind } from "@brownie/shared";
 import { ApiError } from "../errors.ts";
 
-export type StartFix = "credentials" | "secrets" | "projects" | "credential" | "runtime" | "config";
+export type StartFix = "credentials" | "secrets" | "projects" | "credential" | "runner" | "config";
 
 export class AgentStartError extends Error {
   /** The message without its advice (what is wrong, not what to do): a spawned agent's variant ends differently. */
@@ -70,7 +70,7 @@ export type RecoveryRefusal =
   | "compacting"
   | "lost_work"
   | "resume_unrecoverable"
-  | "runtime_disabled"
+  | "runner_off"
   | "reset_not_allowed"
   | "taken_over"
   /** B2 Q90: a session's Restart forks again first, and that fork failed (the reason is the session's error). */

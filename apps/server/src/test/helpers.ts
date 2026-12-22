@@ -94,7 +94,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       LOG_LEVEL: "silent",
       BROWNIE_HOME: brownieHome,
       BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
-      BROWNIE_ALLOW_LOCAL_RUNTIME: "true",
+      BROWNIE_ALLOW_HOST_RUNNERS: "true",
       // Every app binds a real agent listener: let the OS pick the port so test files can run in parallel.
       BROWNIE_AGENT_PORT: "0",
       BROWNIE_CLAUDE_BIN: versionOnlyClaude(),
@@ -197,7 +197,7 @@ export interface SeedAgentOptions {
   /** The agent's harness (default claude), and its credential's, of the harness's first kind. */
   harness?: HarnessId;
   /**
-   * More agent.yaml keys (snake_case, as written), over `harness: claude\nruntime: local` and its own credential; e.g.
+   * More agent.yaml keys (snake_case, as written), over `harness: claude\nrunner: this-machine-host` and its own credential; e.g.
    * `{ secrets: { GH_TOKEN: "gh-key" } }`.
    */
   yaml?: Record<string, unknown>;
@@ -208,7 +208,7 @@ export interface SeedAgentOptions {
 
 /** The `test` profile (local, nothing listed). */
 export const TEST_PROFILE_YAML =
-  "display_name: Test agent\ndescription: A test agent.\nharness: claude\nruntime: local\n";
+  "display_name: Test agent\ndescription: A test agent.\nharness: claude\nrunner: this-machine-host\n";
 
 /**
  * A persistent agent that never started (no `started_credential_id`), with its own credential named in its agent.yaml
@@ -243,7 +243,7 @@ export async function seedTestAgent(
   // JSON is valid YAML.
   const yaml = JSON.stringify({
     harness,
-    runtime: "local",
+    runner: "this-machine-host",
     credential: credentialName,
     ...opts.yaml,
   });

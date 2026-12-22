@@ -49,29 +49,33 @@ test("create_agent without harness is refused", () => {
   expect(createAgentToolSchema.safeParse({ ...create, harness: "gemini" }).success).toBe(false);
 });
 
-// The schema takes either runtime: who may pick local, and with what acknowledgement, is the service's rule (a regular
-// agent's local create is refused with today's sentence; a Chief of Staff's is judged as its human's, so a harness that
-// declares a localRisk needs that id: org-tools.db.test.ts covers both sides).
-test("create_agent: runtime is docker or local", () => {
+// The schema takes any runner name: whether it exists, who may pick a Host runner, and with what acknowledgement, is the
+// service's rule (a regular agent's Host create is refused with today's sentence; a Chief of Staff's is judged as its
+// human's, so a harness that declares a localRisk needs that id: org-tools.db.test.ts covers both sides).
+test("create_agent: runner is a runner's name", () => {
   const base = { handle: "dev-1", harness: "claude", reports_to: "@or" };
-  for (const runtime of ["docker", "local"])
-    expect(createAgentToolSchema.safeParse({ ...base, runtime }).success, runtime).toBe(true);
-  expect(createAgentToolSchema.safeParse({ ...base, runtime: "kube" }).success).toBe(false);
+  for (const runner of ["this-machine-docker", "this-machine-host"])
+    expect(createAgentToolSchema.safeParse({ ...base, runner }).success, runner).toBe(true);
+  expect(createAgentToolSchema.safeParse({ ...base, runner: "" }).success).toBe(false);
 });
 
 // The human path's `acknowledgedRisk?: string`: the harness's localRisk id, never a yes/no.
 const withRisk = [
-  ["create_agent", createAgentToolSchema, { handle: "dev-1", harness: "codex", runtime: "local" }],
+  [
+    "create_agent",
+    createAgentToolSchema,
+    { handle: "dev-1", harness: "codex", runner: "this-machine-host" },
+  ],
   [
     "write_agent_file",
     writeAgentFileToolSchema,
-    { target: "dev", file: "agent.yaml", content: "runtime: local\n", base_hash: "abc" },
+    { target: "dev", file: "agent.yaml", content: "runner: this-machine-host\n", base_hash: "abc" },
   ],
   ["create_profile", createProfileToolSchema, { name: "tt", description: "D", harness: "codex" }],
   [
     "write_profile_file",
     writeProfileFileToolSchema,
-    { name: "tt", file: "profile.yaml", content: "runtime: local\n", base_hash: "abc" },
+    { name: "tt", file: "profile.yaml", content: "runner: this-machine-host\n", base_hash: "abc" },
   ],
 ] as const;
 test.each(withRisk)("%s: acknowledged_risk is an optional risk id string", (_n, schema, ok) => {
@@ -102,7 +106,9 @@ test("create_agent: only handle and reports_to are required; kits and profile ar
 test("create_agent: has no way to set chief_of_staff or a config", () => {
   for (const extra of [{ chief_of_staff: true }, { config: {} }])
     expect(createAgentToolSchema.safeParse({ ...create, ...extra }).success).toBe(false);
-  expect(createAgentToolSchema.safeParse({ ...create, runtime: "docker" }).success).toBe(true);
+  expect(
+    createAgentToolSchema.safeParse({ ...create, runner: "this-machine-docker" }).success,
+  ).toBe(true);
 });
 
 test("write_agent_file: one of the four config files, the whole content and the base hash it was read at", () => {

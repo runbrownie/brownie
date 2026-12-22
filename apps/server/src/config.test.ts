@@ -33,7 +33,7 @@ describe("loadConfig", () => {
   });
   test("S5 defaults", () => {
     const c = loadConfig(ok);
-    expect(c.allowLocalRuntime).toBe(false);
+    expect(c.allowHostRunners).toBe(false);
     expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:main");
     expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
     expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "claude" });
@@ -76,9 +76,9 @@ describe("loadConfig", () => {
     );
     expect(loadConfig({ ...ok, PORT: "4000", BROWNIE_AGENT_PORT: "0" }).agentPort).toBe(0);
   });
-  test("BROWNIE_ALLOW_LOCAL_RUNTIME only accepts true/false", () => {
-    expect(loadConfig({ ...ok, BROWNIE_ALLOW_LOCAL_RUNTIME: "true" }).allowLocalRuntime).toBe(true);
-    expect(() => loadConfig({ ...ok, BROWNIE_ALLOW_LOCAL_RUNTIME: "yes" })).toThrow(ConfigError);
+  test("BROWNIE_ALLOW_HOST_RUNNERS only accepts true/false", () => {
+    expect(loadConfig({ ...ok, BROWNIE_ALLOW_HOST_RUNNERS: "true" }).allowHostRunners).toBe(true);
+    expect(() => loadConfig({ ...ok, BROWNIE_ALLOW_HOST_RUNNERS: "yes" })).toThrow(ConfigError);
   });
   test("reports every problem at once", () => {
     let err: unknown;

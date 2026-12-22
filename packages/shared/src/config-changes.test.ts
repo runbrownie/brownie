@@ -25,10 +25,10 @@ const diff = (a: Parameters<typeof doc>[0], b: Parameters<typeof doc>[0]) =>
   describeDocChanges(doc(a), doc(b));
 
 describe("describeDocChanges", () => {
-  it("shows a runtime change (a human's switch, spec §7.1a)", () => {
-    expect(diff({ yaml: { runtime: "docker" } }, { yaml: { runtime: "local" } })).toEqual([
-      "runtime: docker → local",
-    ]);
+  it("shows a runner change (a human's switch, spec §7.1a)", () => {
+    expect(
+      diff({ yaml: { runner: "this-machine-docker" } }, { yaml: { runner: "this-machine-host" } }),
+    ).toEqual(["runner: this-machine-docker → this-machine-host"]);
   });
 
   it("shows model and effort values", () => {

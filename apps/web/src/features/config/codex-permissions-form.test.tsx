@@ -12,7 +12,7 @@ function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   const { readOnly, ...draft } = props;
   return render(
     <ScopeHarness
-      yaml={{ harness: "codex", runtime: "docker" }}
+      yaml={{ harness: "codex", runner: "this-machine-docker" }}
       files={{ "codex.toml": TOML }}
       readOnly={readOnly}
       {...draft}
@@ -48,8 +48,8 @@ test("the Codex form: the container note, Web search On/Off, the count in the gr
   expect(screen.queryByRole("button", { name: "Show in file" })).toBeNull();
 });
 
-test("a pending Local runtime changes the note", () => {
-  show({ yaml: { harness: "codex", runtime: "local" } });
+test("a pending Host runner changes the note", () => {
+  show({ yaml: { harness: "codex", runner: "this-machine-host" } });
   expect(
     screen.getByText(
       "Codex runs without approval prompts. Here its only limit is the forbidden commands below.",

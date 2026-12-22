@@ -1,5 +1,6 @@
 import type { Command, Envelope, HarnessEvent, HarnessId, MessageKind } from "@brownie/shared";
 import type { LiveEvent } from "./live.ts";
+import type { TransportFactory } from "./transport/types.ts";
 
 export interface Mount {
   source: string;
@@ -19,15 +20,12 @@ export interface AgentRuntimeSpec {
   cwd: string;
   /** The complete child env. Nothing from process.env is merged in. */
   env: Record<string, string>;
-  /** The harness executable: on the host for a local start, in the container for a Docker one. */
+  /** The harness executable, as the runner's transport runs it (its isolation maps it to its own path). */
   bin: string;
-  runtime: "local" | "docker";
   model?: string;
   effort?: string;
   harness: HarnessLaunch;
   mounts: Mount[];
-  /** Set by the server for Docker starts. */
-  docker?: { containerId: string; bin: string };
 }
 
 export interface BrownieMessage {
@@ -117,6 +115,8 @@ export type ForkFrom = ForkPoint & {
 };
 
 export type HarnessStartOptions = {
+  /** Where the harness process runs: the agent's runner hands it over (its isolation's transport into the workload). */
+  transport: TransportFactory;
   resumeSessionId?: string;
   /** A session's first start; ignored by the caller once the agent has a harness session id of its own. */
   fork?: ForkPoint;

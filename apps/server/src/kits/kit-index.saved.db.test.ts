@@ -95,7 +95,7 @@ beforeEach(async () => {
 afterEach(() => h.close());
 
 const carries = (kits: string[]) =>
-  `harness: claude\nruntime: docker\ncredential: work\nkits: [${kits.join(", ")}]\n`;
+  `harness: claude\nrunner: this-machine-docker\ncredential: work\nkits: [${kits.join(", ")}]\n`;
 const edit = async (kit: string, content: string) =>
   h.idx.writeFile(kit, "kit.yaml", content, await h.hashOf(kit, "kit.yaml"), human);
 

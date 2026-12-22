@@ -1,6 +1,19 @@
-import type { AgentSummary, ProfileConfig, SecretSummary, TeamSettingsDto } from "@brownie/shared";
+import type {
+  AgentSummary,
+  ProfileConfig,
+  RunnerList,
+  RunnerView,
+  SecretSummary,
+  TeamSettingsDto,
+} from "@brownie/shared";
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
-import { agentSummary, allCapabilities } from "@/test/session-fixtures";
+import {
+  agentSummary,
+  allCapabilities,
+  dockerRunner,
+  hostRunner,
+  runnersBody,
+} from "@/test/session-fixtures";
 
 export { agentSummary };
 
@@ -36,7 +49,6 @@ export const harnessesBody = {
       installed: true,
       harnessCapabilities: allCapabilities,
       credentialKinds: ["oauth_token" as const, "api_key" as const],
-      runtimes: ["docker" as const, "local" as const],
     },
   ],
 };
@@ -51,7 +63,6 @@ export const harnessesBothBody = {
       installed: true,
       harnessCapabilities: { ...allCapabilities, slashCommands: false },
       credentialKinds: ["api_key" as const],
-      runtimes: ["docker" as const, "local" as const],
       localRisk: "codex-local",
     },
   ],
@@ -68,7 +79,7 @@ export const profileSummary = (name: string, errors = 0) => ({
   name,
   displayName: name,
   description: `The ${name} role.`,
-  runtime: "local",
+  runner: hostRunner as RunnerView | undefined,
   harness: "claude" as "claude" | "codex",
   model: undefined as string | undefined,
   effort: undefined as string | undefined,
@@ -84,14 +95,14 @@ export const profileSummary = (name: string, errors = 0) => ({
 export const codexProfileSummary = (name = "codexer") => ({
   ...profileSummary(name),
   harness: "codex" as const,
-  runtime: "docker" as const,
+  runner: dockerRunner as RunnerView | undefined,
 });
 
 export const profileConfig = (over: Partial<ProfileConfig> = {}): ProfileConfig => ({
   displayName: "Team Lead",
   description: "Leads the team",
   harness: "claude",
-  runtime: "local",
+  runner: "this-machine-host",
   permissionMode: "auto",
   skills: [],
   kits: [],
@@ -127,8 +138,10 @@ export interface World {
   users?: unknown[];
   /** Deleted sessions the principals cache still names (B4 Q117): the stored name as handle, flagged `deleted`. */
   deleted?: { ref: string; name: string }[];
-  /** Team settings over `teamSettings()`: local refused. */
+  /** Team settings over `teamSettings()`. */
   team?: Partial<TeamSettingsDto>;
+  /** `GET /api/runners`; both this-machine runners ready by default. */
+  runners?: RunnerList;
   extra?: Record<string, Handler>;
 }
 
@@ -137,7 +150,6 @@ export const teamSettings = (o: Partial<TeamSettingsDto> = {}): TeamSettingsDto 
   warmWindowMinutes: 60,
   loopGuardMessages: 10,
   loopGuardWindowMinutes: 10,
-  allowLocalRuntime: false,
   updatedAt: null,
   updatedBy: null,
   ...o,
@@ -157,6 +169,7 @@ export function mockWorld(w: World = {}): MockApi {
     "GET /api/secrets": () => json({ secrets: w.secrets ?? [] }),
     "GET /api/users": () => json({ users: w.users ?? [] }),
     "GET /api/settings/team": () => json(teamSettings(w.team)),
+    "GET /api/runners": () => json(w.runners ?? runnersBody()),
     // The principals cache names everyone the lists do.
     "GET /api/principals": () =>
       json({

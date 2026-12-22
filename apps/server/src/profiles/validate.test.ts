@@ -10,8 +10,10 @@ import {
   type ProfileFile,
 } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import {
+  BYPASS_NEEDS_SANDBOX,
   type ProfileTexts,
   type SecretCheck,
   type ValidationContext,
@@ -30,9 +32,11 @@ const ctx: ValidationContext & { mode: SecretCheck } = {
   ]),
   kits: new Set(["github"]),
   library: hostOnlyLibrary(claude, claude),
-  localRuntimeAllowed: true,
+  runners: thisMachineTestRunners(),
   mode: "write",
 };
+/** The same, with This machine (Host) turned off on the server. */
+const hostOff = { ...ctx, runners: thisMachineTestRunners({ allowHostRunners: () => false }) };
 
 /** A profile: its documents, and its trees (`skills/`, `files/`) in a folder on disk. */
 type Fixture = { texts: ProfileTexts; dir: string };
@@ -55,14 +59,15 @@ function dirWith(files: Record<string, string>, name = "tech-lead"): Fixture {
 const check = (f: Fixture, name: string, c: ValidationContext & { mode: SecretCheck }) =>
   validateProfile(f.texts, f.dir, name, c);
 const base = {
-  "profile.yaml": "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: local\n",
+  "profile.yaml":
+    "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nrunner: this-machine-host\n",
   "AGENTS.md": "# TL\n",
 };
 
 test("a clean profile", async () => {
   const r = await check(dirWith(base), "tech-lead", ctx);
   expect(r.issues).toEqual([]);
-  expect(r.config?.runtime).toBe("local");
+  expect(r.config?.runner).toBe("this-machine-host");
   expect(r.settings).toEqual({});
   expect(r.mcp).toEqual({ mcpServers: {} });
 });
@@ -135,14 +140,6 @@ test.each([
     "a projects key",
     { "profile.yaml": "harness: claude\ndescription: Leads.\ndisplay_name: X\nprojects: [web]\n" },
     /^Unknown field\.$/,
-  ],
-  [
-    "bypass + local",
-    {
-      "profile.yaml":
-        "description: Leads.\ndisplay_name: X\nharness: claude\nruntime: local\npermission_mode: bypass\n",
-    },
-    /bypass/,
   ],
   [
     "env in settings.json",
@@ -267,33 +264,44 @@ test("a profile file named .brownie is reserved; .factory is an ordinary file", 
   );
 });
 
-test("gate off: validator warns on runtime: local", async () => {
-  const r = await check(dirWith(base), "tech-lead", {
-    ...ctx,
-    localRuntimeAllowed: false,
-  });
+test("gate off: validator warns on runner: this-machine-host", async () => {
+  const r = await check(dirWith(base), "tech-lead", hostOff);
   expect(r.issues).toEqual([
     {
       severity: "warning",
       file: "profile.yaml",
-      message: "The local runtime is disabled on this server.",
+      message: "Host runners are turned off on this server.",
       line: 4,
-      path: "profile.runtime",
+      path: "profile.runner",
     },
   ]);
   const docker = dirWith({
     ...base,
     "profile.yaml":
-      "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: docker\n",
+      "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nrunner: this-machine-docker\n",
   });
-  expect((await check(docker, "tech-lead", { ...ctx, localRuntimeAllowed: false })).issues).toEqual(
-    [],
-  );
+  expect((await check(docker, "tech-lead", hostOff)).issues).toEqual([]);
+});
+
+test("bypass is refused on a runner that isn't sandboxed", async () => {
+  const profile = (runner: string) =>
+    dirWith({
+      ...base,
+      "profile.yaml": `description: Leads.\ndisplay_name: X\nharness: claude\nrunner: ${runner}\npermission_mode: bypass\n`,
+    });
+  for (const runner of ["this-machine-host", "no-such-runner"]) {
+    const r = await check(profile(runner), "tech-lead", ctx);
+    expect(
+      r.issues.filter((i) => i.severity === "error").map((i) => [i.path, i.message]),
+      runner,
+    ).toEqual([["profile.permission_mode", BYPASS_NEEDS_SANDBOX]]);
+  }
+  expect((await check(profile("this-machine-docker"), "tech-lead", ctx)).issues).toEqual([]);
 });
 
 test("a profile image is any Docker reference: a bare local tag or a registry one", async () => {
   for (const image of ["smoke", "docker.io/library/ubuntu"]) {
-    const yaml = `description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: docker\nimage: ${image}\n`;
+    const yaml = `description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nrunner: this-machine-docker\nimage: ${image}\n`;
     const r = await check(dirWith({ ...base, "profile.yaml": yaml }), "tech-lead", ctx);
     expect(r.issues).toEqual([]);
   }
@@ -337,7 +345,7 @@ test("validateProfile returns the parsed profile.yaml object", async () => {
     harness: "claude",
     description: "Leads.",
     display_name: "Tech Lead",
-    runtime: "local",
+    runner: "this-machine-host",
   });
 });
 
@@ -393,7 +401,12 @@ test("an MCP server named brownie is refused as reserved; one named factory is a
 
 const baseDoc = () => ({
   ...emptyDoc(),
-  yaml: { harness: "claude", description: "Dev.", display_name: "Dev", runtime: "local" },
+  yaml: {
+    harness: "claude",
+    description: "Dev.",
+    display_name: "Dev",
+    runner: "this-machine-host",
+  },
 });
 
 test("validateEffective roots paths at profile., settings. and mcp.", () => {

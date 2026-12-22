@@ -14,6 +14,11 @@ export const FIELD_MSG = {
   tokenRejected: "Claude rejected this token.",
   apiKeyRejected: "Claude rejected this API key.",
   claudeUnreachable: "Couldn't reach Claude. Try again.",
-  localDisabled: "Local is off on this server.",
-  bypassNeedsDocker: "Bypass mode needs Docker.",
+  bypassNeedsSandbox: "Bypass mode needs a sandboxed runner.",
 } as const;
+
+const RUNNER_KIND_LABEL: Record<string, string> = { host: "Host" };
+
+/** An image on a runner whose isolation takes none; names the runner kind. */
+export const noImageMessage = (kind: string): string =>
+  `${RUNNER_KIND_LABEL[kind] ?? kind} runners don't use an image: agents there run on the machine itself.`;

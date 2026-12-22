@@ -27,12 +27,9 @@ export const KIT_MSG = {
 /** The default kit's kit.yaml, written at boot and on every scan while `kits/default/` is missing (spec §5.1). */
 export const DEFAULT_KIT_DESCRIPTION = "Every agent carries this kit first.";
 
-/**
- * Or §18a item 3: an agent actor can't change a kit carried by a local-runtime agent or profile. `name` is a kit name
- * (`nameSchema`), never a value from a file.
- */
-export const kitLocalRefusal = (name: string) =>
-  `Kit ${name} is carried by a local-runtime agent; only a human can change it.`;
+/** Or §18a item 3: an agent actor can't change a kit carried by an agent or profile on a Host runner. */
+export const KIT_LOCAL_REFUSAL =
+  "Only people can change a kit whose profiles run on a Host runner.";
 
 /** The default kit is always included, so `default` is never listed; and a kit is listed once. */
 export const kitsListSchema = z
@@ -64,6 +61,8 @@ export const kitYamlSchema = strict({
   env: envMapSchema.optional(),
   secrets: secretsMapSchema.optional(),
   projects: z.array(nameSchema).max(CONFIG_LIMITS.listItems).optional(),
+  /** A creation-time seed for a new agent's runner (runners spec §6.3), never a run-time layer. */
+  runner: nameSchema.optional(),
 }).superRefine((y, ctx) =>
   addInLayerEnvIssues({ env: y.env ?? {}, secrets: y.secrets ?? {} }, ctx),
 );

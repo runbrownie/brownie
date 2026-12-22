@@ -21,7 +21,6 @@ export const harnessRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }
       installed: harnesses.installed(a.id),
       harnessCapabilities: a.harnessCapabilities,
       credentialKinds: [...a.credentialKinds],
-      runtimes: [...a.runtimes],
       ...(HARNESSES[a.id].localRisk ? { localRisk: HARNESSES[a.id].localRisk } : {}),
     })),
   }));

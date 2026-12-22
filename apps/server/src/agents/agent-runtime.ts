@@ -55,18 +55,21 @@ import {
   type BrowserState,
   browserErrorCode,
 } from "../browser/manager.ts";
-import { LOCAL_RUNTIME_DISABLED } from "../config.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import { type FactDetail, type Forward, factFor } from "../messaging/forwarder.ts";
 import { peerLeftOf } from "../messaging/peer-body.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { redactOutput } from "../redact.ts";
-import {
-  type ContainerManager,
-  type EnsureResult,
-  ImageMissingError,
-} from "../runtime/docker/containers.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
+import type {
+  IsolationCapabilities,
+  Runner,
+  StopResult,
+  Workload,
+  WorkloadRef,
+} from "../runners/types.ts";
+import { ImageMissingError } from "../runtime/docker/containers.ts";
 import { dockerStartError } from "../runtime/docker/errors.ts";
 import type { DockerInsideMode } from "../runtime/docker/spec-hash.ts";
 import { TTL_MS as SYSBOX_TTL_MS, type SysboxPort } from "../runtime/docker/sysbox.ts";
@@ -76,7 +79,6 @@ import type { HandoffPort, OpenHandoff } from "../viewports/handoffs.ts";
 import { WorkspaceError } from "../workspace/links.ts";
 import { BackgroundTasks } from "./background-tasks.ts";
 import type { Effective } from "./config-resolver.ts";
-import type { RuntimeOfRecord } from "./config-store.ts";
 import {
   AgentArchivedError,
   AgentStartError,
@@ -105,7 +107,7 @@ import {
 } from "./message-cancel.ts";
 import { boundedHandbackNote, type NoticeType, notices, SESSION_PROOF_NOTICES } from "./notices.ts";
 import { SerialQueue } from "./serial-queue.ts";
-import type { PreparedSpec, StartPreparer } from "./start.ts";
+import type { PreparedSpec, PrepareStart } from "./start.ts";
 import type { TakeoverEnded, TakeoverState } from "./takeover.ts";
 import { workspaceOwner } from "./workspace-owner.ts";
 
@@ -118,11 +120,6 @@ export interface RuntimeLog {
 
 export interface RuntimeDeps {
   agent: AgentRecord;
-  /**
-   * The runtime of record (agent.yaml's `runtime`, read at load; `AgentConfigStore.runtimeOf`): what the status shows
-   * until a process starts. Never what a cleanup follows. Unknown when absent.
-   */
-  runtime?: RuntimeOfRecord;
   /**
    * The Browser setting (agent.yaml's `browser.enabled`, read at load; `AgentConfigStore.browserOf`): what `live.browser`
    * follows until a start or a config change says otherwise. Unknown when absent.
@@ -154,7 +151,7 @@ export interface RuntimeDeps {
   /** The adapters: the driver, the binary paths and the resume check come from `harnesses.get(spec.harness.id)`. */
   harnesses: HarnessRegistry;
   /** Builds the spec for a process start. It takes the agent's ref lock itself: never call it while holding that lock. */
-  prepareStart: StartPreparer;
+  prepareStart: PrepareStart;
   /** Per-launch agent tokens (spec §5.2): minted before each start, revoked when that process exits. */
   tokens: Pick<AgentTokens, "mint" | "revoke">;
   log: RuntimeLog;
@@ -162,20 +159,24 @@ export interface RuntimeDeps {
   /** The Supervisor's slot port (spec §5.2), which also owns the credential pauses (§7). */
   slots: SlotPort;
   /**
-   * Cleans up what a crashed process left (spec §9.2 step 1): local, the journal reap (§12); Docker, the
-   * container stop (§11.3). Resolves what it did (recorded as a `cleanup` event); a throw means a container stop
-   * failed, which makes the agent `stop_failed` (§9.6). Defaults to a no-op.
+   * The live runners (runners spec §5.2): a start runs on the runner `prepareStart` resolved, and every cleanup goes
+   * through a runner's isolation: the one the last process ran on, else the one the journal recorded at its start,
+   * else (nothing says) every runner, each idempotent. Absent: a cleanup with no process of this server does nothing.
+   * The runner of record's status says whether it is turned off (`runnerOff`).
    */
-  cleanup?: (agent: CleanupTarget) => Promise<CleanupResult | undefined>;
+  runners?: Pick<RunnerRegistry, "byId" | "all" | "get" | "status">;
   /**
-   * Local agents only (spec §12): snapshots Claude's process tree (pids with start times) into `runtime_journal`, so
-   * the cleanup can reap what a dead process left. Absent with a fake driver: a fake pid is not ours to journal.
+   * The runner of record (agent.yaml's `runner`, read at load): the status reads whether it is turned off, and its
+   * capabilities (image, clock, Docker inside) until a process starts. Never what a cleanup follows.
    */
-  journal?: { snapshot(harnessPid: number): Promise<ProcessPart> };
-  /** The local gate (`config.allowLocalRuntime`), read live because it can change; defaults to allowed. */
-  localRuntimeAllowed?: () => boolean;
-  /** The Docker launcher (spec §10 step 4, §11): the one ContainerManager and the in-container Claude path. */
-  docker?: DockerDeps;
+  runner?: string;
+  /**
+   * The live processes of each workspace (B1), the one handle `prepareStart` and the isolations share: a start's place
+   * is taken by `prepareStart`, and given back here when no process launched. Absent: the runtime keeps its own.
+   */
+  hosts?: WorkspaceHosts;
+  /** A workload's ensure found its image gone after the pull check: the next wake checks and pulls again. */
+  onImageMissing?: (image: string) => void;
   /**
    * S10 §8.2: the team default warm window in minutes, read live, for a started config that inherits `warmWindowMinutes`
    * (70 when absent); `settingsChanged()` re-arms an armed warm timer on a change.
@@ -228,18 +229,6 @@ export const FORK_CARRIED = "The fork carried the parent's in-flight turn.";
 export const SESSION_RESET_REFUSED =
   "A session can't start over. To start fresh, end it and start a new session.";
 
-export interface DockerDeps {
-  containers: Pick<ContainerManager, "ensure" | "stopIfRunning" | "forceRemove" | "remove">;
-  /**
-   * The live processes of each workspace (B1): the container is stopped, removed or re-created only once no other
-   * process of the workspace runs. `prepareStart` acquires a Docker start's place; the runtime releases it. Absent: the
-   * runtime keeps its own (it then counts only itself).
-   */
-  hosts?: WorkspaceHosts;
-  /** `ensure` found the image gone after the pull check: the next wake checks and pulls again. */
-  onImageMissing?: (image: string) => void;
-}
-
 /** The local part of `runtime_journal` (spec §12). */
 export type ProcessPart = Required<Pick<RuntimeJournal, "proc" | "descendants">>;
 
@@ -269,12 +258,8 @@ function withCarried(
   };
 }
 
-export type CleanupResult = { killedProcesses?: number; container?: "stopped" | "removed" };
-/**
- * The agent as the cleanup port sees it: with the runtime its process started with (or, with no process in this
- * server, the journal's); unknown when neither says, and then a cleanup tries both the reap and the container.
- */
-export type CleanupTarget = AgentRecord & { runtime: RuntimeOfRecord };
+/** What a cleanup did, recorded as a `cleanup` event: a runner isolation's `StopResult`. */
+export type CleanupResult = NonNullable<StopResult>;
 
 /** What a crashed process left (spec §9.2 step 3): an open turn, a written batch not yet answered, live tasks/crons. */
 type CrashLive = { turnOpen: boolean; batchUnanswered: boolean; lost: LostWork };
@@ -571,11 +556,12 @@ const CRON_EXPIRY_MS = 7 * 24 * 3_600_000;
 const DEFAULT_WARM_WINDOW_MINUTES = 70;
 
 /**
- * The zone Claude's process runs in, which `humanSchedule` is written in (S9 §10.2): UTC in Docker (the base image sets
- * no `TZ`, and S9 passes none; follow-up #66), the server's resolved zone for a local agent.
+ * The zone Claude's process runs in, which `humanSchedule` is written in (S9 §10.2), from the runner's
+ * `capabilities.clock`: UTC in a container (the base image sets no `TZ`, and S9 passes none; follow-up #66), the
+ * server's resolved zone on a host, and when the runner isn't known.
  */
-export const cronZoneOf = (runtime: "local" | "docker") =>
-  runtime === "docker" ? "UTC" : teamZoneDefault();
+export const cronZoneOf = (clock: IsolationCapabilities["clock"] | undefined) =>
+  clock === "utc" ? "UTC" : teamZoneDefault();
 
 type LiveCron = {
   recurring: boolean;
@@ -860,11 +846,11 @@ export class AgentRuntime {
   private forkWasCarried: boolean;
   /** A Chief of Staff whose owner is disabled: it acts for them, so nothing starts (its queue is kept). */
   private ownerDisabled = false;
-  // The runtime of the last launched process (or of a container a start left that couldn't be stopped): its exit and
+  // The runner of the last launched process (or of a workload a start left that couldn't be stopped): its exit and
   // cleanup follow it, even if the row changed since.
-  private procRuntime: "local" | "docker" | undefined;
-  /** The runtime of record at load, then the runtime of the last start (see `RuntimeDeps.runtime`): the status reads it. */
-  runtime: RuntimeOfRecord;
+  private procRunner: Runner | undefined;
+  /** The runner the journal names, as last read or written (the cleanup's runner when no process ran here). */
+  private recordedRunnerId: string | undefined;
   private runningImage: string | undefined; // Docker: the image the live process was started from
   // A start whose container couldn't be stopped (spec §9.6): stop_failed, and startNow must not give the slot back.
   private keepSlotAfterFailedStart = false;
@@ -924,7 +910,6 @@ export class AgentRuntime {
 
   constructor(private readonly d: RuntimeDeps) {
     this.agent = d.agent;
-    this.runtime = d.runtime ?? "unknown";
     this.browserLastOn = d.browserOn;
     this.dockerOn = d.dockerOn;
     this.errored = d.agent.status === "errored";
@@ -944,6 +929,7 @@ export class AgentRuntime {
     this.agentRefValue = await this.ref();
     // The row may have been terminated since it was read for the constructor.
     const r = await this.d.store.agentByIdSystem(this.agent.id);
+    this.recordedRunnerId = r?.runtimeJournal?.runnerId ?? this.agent.runtimeJournal?.runnerId;
     if (r?.terminatedAt && !this.terminationCommitted) this.markTerminated({ committed: true });
     if (this.terminationCommitted) {
       // S7 §8: a terminated agent receives nothing. A row still pending to it (one that raced in during a crash window)
@@ -2334,13 +2320,13 @@ export class AgentRuntime {
    * errored rows (1, 5, 6) come before the starting and stopping rows (2-4) because a `stop_failed` agent keeps
    * `deadProc` set and `stopping` true. Never call a public runtime method in here: each is its own job, and jobs are
    * serial, so it would wait on itself. `by` is the requester's mention. `changes` are the caller's `describeChanges` lines, `null`
-   * when its resolver failed. `runtimeAllowed` is only "the local runtime is disabled on this server".
+   * when its resolver failed. `runnerOff` is the reason the runner of record is turned off (`AgentRuntimes.runnerTurnedOff`).
    */
   restartNow(r: {
     by: string;
     force: boolean;
     changes: string[] | null;
-    runtimeAllowed: boolean;
+    runnerOff?: string | undefined;
   }): Promise<RestartOutcome> {
     return this.apiJob(async () => {
       const { by } = r;
@@ -2354,7 +2340,7 @@ export class AgentRuntime {
             "resume_unrecoverable",
             `@${handle}'s conversation can't be resumed. A person must start it over.`,
           );
-        return this.restartErrored(by, r.runtimeAllowed);
+        return this.restartErrored(by, r.runnerOff);
       }
       const proc = this.proc;
       if (this.starting || this.attempting || (proc && !this.sessionStarted))
@@ -2387,8 +2373,7 @@ export class AgentRuntime {
       );
       if (turnWork || hasLost) {
         // Rows 9 and 10 start a process again.
-        if (!r.runtimeAllowed)
-          throw new RecoveryRefusedError("runtime_disabled", LOCAL_RUNTIME_DISABLED);
+        if (r.runnerOff) throw new RecoveryRefusedError("runner_off", r.runnerOff);
         await this.beginCutRestart(by, r.changes);
         this.publishStatus();
         return { status: "restarting" as const };
@@ -2551,9 +2536,9 @@ export class AgentRuntime {
    * Row 6, Restart of an errored agent (spec §9.7): the restart notice, `control{restart}`, then one attempt. A process
    * left is force-stopped and its exit makes the wake; a `stop_failed` agent gets one more escalation try first (§9.6).
    */
-  private async restartErrored(by: string, runtimeAllowed: boolean) {
+  private async restartErrored(by: string, runnerOff: string | undefined) {
     this.refuseRecoveryWhileAttempting();
-    if (!runtimeAllowed) throw new RecoveryRefusedError("runtime_disabled", LOCAL_RUNTIME_DISABLED);
+    if (runnerOff) throw new RecoveryRefusedError("runner_off", runnerOff);
     this.refuseWhileStopping();
     const lost = this.proc ? this.lostSnapshot() : { tasks: [], crons: [] };
     const cut = Boolean(this.proc && this.openTurnId);
@@ -2824,17 +2809,17 @@ export class AgentRuntime {
    * stuck: "still", nothing done. A process a failed stop left gets one more escalation (its exit cleans up). With no
    * process, a `stop_failed` agent, a journal that names processes, or (Docker) a container still listed for it gets
    * the cleanup again: the journal reap or the container removal; on success the slot goes back. "none": nothing was
-   * left. `containerListed`: the sweep's Docker list shows a container labelled for this agent, so it is removed
-   * whatever runtime the agent last ran (the row may have changed since).
+   * left. `listedOn`: the runners whose listing this sweep shows a workload of this agent on (a container labelled
+   * for it), so it is removed there whatever runner the agent last ran on (the row may have changed since).
    */
-  sweepStuck(o: { containerListed?: boolean } = {}): Promise<"none" | "cleared" | "still"> {
+  sweepStuck(o: { listedOn?: Runner[] } = {}): Promise<"none" | "cleared" | "still"> {
     return this.run(async () => {
       const row = await this.d.store.agentByIdSystem(this.agent.id);
       if (!row?.terminatedAt) return "none";
       if (!this.terminationCommitted) this.markTerminated({ committed: true });
       const by = await this.d.store.terminatorMentionOf(row.terminatedBy);
       await this.ensureTerminatedEvent(by);
-      this.containerListed = Boolean(o.containerListed);
+      this.containerListed = Boolean(o.listedOn?.length);
       const proc = this.proc;
       if (this.stopsInProgress > 0 || this.starting || (proc && proc !== this.deadProc))
         return "still";
@@ -2847,14 +2832,23 @@ export class AgentRuntime {
         return "still";
       }
       const j = row.runtimeJournal;
+      this.recordedRunnerId = j?.runnerId;
       const stuck =
-        Boolean(o.containerListed) ||
+        Boolean(o.listedOn?.length) ||
         this.stopFailed() ||
         row.errorKind === "stop_failed" ||
         Boolean(j?.proc || j?.descendants?.length);
-      if (!stuck && this.cleanupTarget().runtime === "local") return "none";
-      // Docker: the removal finds a container still listed for it (running or stopped), or none.
-      const r = await this.terminationCleanup({ container: o.containerListed });
+      // Nothing is left when nothing is stuck and every runner it may have run on keeps nothing Brownie made once its
+      // process ended (a "user" home: This machine's Host). Otherwise (Docker) the removal finds a container still
+      // listed for it (running or stopped), or none.
+      const runners = this.cleanupRunners();
+      if (
+        !stuck &&
+        runners.length &&
+        runners.every((r) => r.isolation.capabilities.home === "user")
+      )
+        return "none";
+      const r = await this.terminationCleanup({ listedOn: o.listedOn });
       if (!r) return "still";
       this.containerListed = false; // removed (or none was left)
       if (!stuck && !r.done) return "none";
@@ -2876,38 +2870,25 @@ export class AgentRuntime {
   }
 
   /**
-   * S7 §8 step 4's cleanup: Docker removes the container (stop, then remove); local reaps whatever the journal names.
-   * On success the journal is cleared. False when it failed: `stop_failed`, keeping the slot (S5 §9.6), logged; no
-   * `errored` fact (forwarding is latched off). The sweep retries. `container`: a listed container is removed too, even
-   * when the agent's last runtime was local.
+   * S7 §8 step 4's cleanup: the workload's `remove` on the runner it ran on (Docker: the container stopped, then
+   * removed, once no other process of the workspace runs in it; Host: whatever the journal names reaped). On success
+   * the journal is cleared. False when it failed: `stop_failed`, keeping the slot (S5 §9.6), logged; no `errored` fact
+   * (forwarding is latched off). The sweep retries. `listedOn`: a workload the sweep listed is removed there too, even
+   * when the agent's last process ran elsewhere.
    */
   private async terminationCleanup(
-    o: { container?: boolean } = {},
+    o: { listedOn?: Runner[] } = {},
   ): Promise<false | { done: CleanupResult | undefined }> {
-    const target = this.cleanupTarget();
-    // Unknown (nothing says what ran): both, each idempotent; the container only where a Docker runtime exists.
-    const unknownDocker = target.runtime === "unknown" && Boolean(this.d.docker);
+    const runners = [...new Set([...this.cleanupRunners(), ...(o.listedOn ?? [])])];
     let done: CleanupResult | undefined;
     try {
-      if (target.runtime !== "docker")
-        done = await this.d.cleanup?.({ ...target, runtime: "local" });
-      if (target.runtime === "docker" || unknownDocker || o.container) {
-        // Never counted as removed: the container may still run, so the sweep must retry (stop_failed keeps the slot).
-        if (!this.d.docker) throw new Error("the Docker runtime isn't configured");
-        // B1: the workspace owner's container, removed only once no other process of the workspace runs in it.
-        if (this.leaveWorkspace() === 0) {
-          const docker = this.d.docker;
-          const owner = await this.owner();
-          // Q72: skipped (undefined) if a sibling acquired before the remove ran.
-          const removed = await this.hosts().containerStop(owner.id, this.agent.id, () =>
-            docker.containers.remove(owner.id, owner.ref),
-          );
-          if (removed) done = { ...done, container: "removed" };
-        }
-      }
+      this.assertCleanable(runners);
+      const owner = await this.workloadRef();
+      for (const r of runners)
+        done = merged(done, await r.isolation.remove(owner, { agentId: this.agent.id }));
     } catch (err) {
       this.d.log.error(
-        { err, agent: this.agent.handle, runtime: target.runtime },
+        { err, agent: this.agent.handle, runners: runners.map((r) => r.name) },
         `cleaning up a terminated agent failed${err instanceof Error ? `: ${err.message}` : ""}`,
       );
       await this.setErrored(stopFailedMessage(undefined), "stop_failed");
@@ -3159,7 +3140,7 @@ export class AgentRuntime {
     stopCronsPending: boolean;
     rateLimitedUntil?: string;
     rateLimitExact?: boolean;
-    runtimeDisabled?: string;
+    runnerOff?: string;
     image?: { running: string | null; next: string };
     pulling?: boolean;
     turnStartedAt?: string;
@@ -3203,10 +3184,8 @@ export class AgentRuntime {
         : {}),
       ...(this.lastError && this.errored ? { lastError: this.lastError } : {}),
       ...(this.errorKind && this.errored ? { errorKind: this.errorKind } : {}),
-      ...(this.runtime === "local" && !(this.d.localRuntimeAllowed?.() ?? true)
-        ? { runtimeDisabled: LOCAL_RUNTIME_DISABLED }
-        : {}),
-      ...(this.runtime === "docker" && (this.nextImage ?? this.runningImage)
+      ...runnerDisabled(this.d.runners, this.d.runner),
+      ...(this.capabilities()?.image && (this.nextImage ?? this.runningImage)
         ? {
             image: {
               running: this.runningImage ?? null,
@@ -3222,7 +3201,7 @@ export class AgentRuntime {
         : [],
       background: this.background(),
       crons: this.cronsList(),
-      cronZone: cronZoneOf(this.runtime === "docker" ? "docker" : "local"),
+      cronZone: cronZoneOf(this.capabilities()?.clock),
       stopCronsPending: Boolean(this.stopCronsPending),
     };
   }
@@ -3316,6 +3295,17 @@ export class AgentRuntime {
   }
 
   /**
+   * What the status reads of the agent's runner: the capabilities of the runner the last process started on, else of the
+   * runner of record. Undefined when neither is a live runner.
+   */
+  capabilities(): IsolationCapabilities | undefined {
+    const runner =
+      this.procRunner ??
+      (this.d.runner === undefined ? undefined : this.d.runners?.get(this.d.runner));
+    return runner?.isolation.capabilities;
+  }
+
+  /**
    * T-11 §6.7 and ruling §3: an ended agent has none. A start's state holds. With no start, the state follows the setting
    * and the host's Sysbox reading (`peek`, never a daemon call). A cold reading is null and starts one refresh; the
    * status is published again when it lands.
@@ -3324,8 +3314,10 @@ export class AgentRuntime {
     if (this.terminated || this.archived) return null;
     // A start's state is kept only when it is one: a local start with the setting off has none (null), and reads as no start.
     if (this.dockerInsideState) return this.dockerInsideState;
-    if (this.dockerOn === undefined || this.runtime === "unknown") return null;
-    if (this.runtime === "local") return this.dockerOn ? "local" : "off";
+    const capabilities = this.capabilities();
+    if (this.dockerOn === undefined || !capabilities) return null;
+    // An agent outside a sandboxed runner reaches its machine's own Docker: the setting adds nothing there.
+    if (!capabilities.sandboxed) return this.dockerOn ? "ignored" : "off";
     if (!this.dockerOn) return "off";
     const reading = this.sysboxReading();
     return reading === undefined ? null : sysboxDockerInside(reading);
@@ -3900,11 +3892,11 @@ export class AgentRuntime {
     }
     let done: CleanupResult | undefined;
     try {
-      done = await this.d.cleanup?.(this.cleanupTarget());
+      done = await this.cleanup();
     } catch (err) {
       this.d.log.error({ err, agent: this.agent.handle }, "cleanup on restart failed");
-      // Docker's last resort (spec §9.6): the container stop failed again, so remove the container.
-      done = (await this.removeContainer()) ? { container: "removed" } : undefined;
+      // The last resort (spec §9.6): the stop failed again, so the workload is force-removed (Docker: the container).
+      done = (await this.forceRemoveWorkload()) ? { container: "removed" } : undefined;
       if (!done) {
         await this.setErrored(stopFailedMessage(undefined), "stop_failed");
         return;
@@ -4178,7 +4170,8 @@ export class AgentRuntime {
     }
     // `effective` holds env values: it is kept out of the spec the driver sees, and kept as `started` at the launch.
     const {
-      launch: dockerLaunch,
+      runner,
+      workload: workloadSpec,
       credentialId,
       credentialGeneration,
       effective,
@@ -4191,32 +4184,39 @@ export class AgentRuntime {
     this.agent = { ...this.agent, startedCredentialId: credentialId };
     // I2 §6.2: the Supervisor checked (and pulled) `nextImage` before the grant. A start that resolved another image (a
     // disk edit no scan has seen yet) updates it and goes back through the pull, as an image found missing does.
-    if (dockerLaunch && dockerLaunch.image !== this.nextImage) {
-      this.nextImage = dockerLaunch.image;
-      this.leaveWorkspace(); // nothing was ensured: the container is left as the start found it
+    if (workloadSpec.image !== undefined && workloadSpec.image !== this.nextImage) {
+      this.nextImage = workloadSpec.image;
+      this.leaveWorkspace(); // nothing was ensured: the workload is left as the start found it
       await this.releaseUnlaunchedCredential();
       return false;
     }
-    let spec: AgentRuntimeSpec = prepSpec;
-    // Docker (spec §10 step 4): the container, outside the workspace lock; any throw from here to the launch stops it.
-    let container: (EnsureResult & { image: string }) | undefined;
-    if (spec.runtime === "docker") {
-      try {
-        container = await this.ensureContainer(spec, dockerLaunch);
-      } catch (err) {
-        // A failed ensure already stopped (or left, for another process) the container; an invariant's throw didn't.
-        this.leaveWorkspace();
-        await this.releaseUnlaunchedCredential();
-        throw err;
-      }
-      spec = {
-        ...spec,
-        docker: {
-          containerId: container.containerId,
-          bin: this.d.harnesses.get(spec.harness.id).binary.docker,
-        },
-      };
+    const spec: AgentRuntimeSpec = prepSpec;
+    // Never two processes for one session (spec §12): what the journal still names is reaped first, on the runner it
+    // ran on, before the workload is touched. A failure fails the start `stop_failed`.
+    try {
+      await this.reapBeforeStart(
+        runner,
+        (await this.d.store.agentByIdSystem(this.agent.id))?.runtimeJournal ?? null,
+      );
+    } catch (err) {
+      this.leaveWorkspace(); // nothing was ensured: no process of it runs
+      await this.releaseUnlaunchedCredential();
+      throw err;
     }
+    // The workload (spec §10 step 4; Docker: the container), outside the workspace lock; any throw from here to the
+    // launch stops it.
+    let workload: Workload;
+    try {
+      workload = await this.ensureWorkload(runner, workloadSpec);
+    } catch (err) {
+      // A failed ensure already stopped (or left, for another process) the workload; an invariant's throw didn't.
+      this.leaveWorkspace();
+      await this.releaseUnlaunchedCredential();
+      throw err;
+    }
+    const container = workload.container
+      ? { ...workload.container, image: workload.container.image ?? workloadSpec.image ?? "" }
+      : undefined;
     let resumeSessionId: string | undefined;
     let fork: ForkPoint | undefined;
     let dockerNotified: string | null = null;
@@ -4225,16 +4225,15 @@ export class AgentRuntime {
       resumeSessionId = row?.sessionId ?? undefined;
       fork = resumeSessionId ? undefined : forkPointOf(this.pendingFork);
       dockerNotified = row?.dockerInsideNotified ?? null;
-      if (spec.runtime === "local") await this.reapBeforeLocalStart(row?.runtimeJournal ?? null);
       // Right before the launch: a stop(), archive or the closing latch that arrived during prepare must not be outrun.
       this.refuseBeforeLaunch();
     } catch (err) {
-      if (container) await this.stopUnlaunchedContainer();
+      await this.stopUnlaunchedWorkload(runner);
       await this.releaseUnlaunchedCredential();
       throw err;
     }
     if (this.held()) {
-      if (container) await this.stopUnlaunchedContainer();
+      await this.stopUnlaunchedWorkload(runner);
       await this.releaseUnlaunchedCredential();
       return false;
     }
@@ -4252,9 +4251,9 @@ export class AgentRuntime {
     // restart doesn't tell it again. `addNotice` appends after the pending notices, so a pending access_approved
     // (written by the Approve that turned the setting on) stays ahead of it. A start that isn't a fallback drops a
     // pending one an earlier start queued but never launched: it is no longer true.
-    const dockerState = startDockerInside(spec.runtime, {
+    const dockerState = startDockerInside(runner.isolation.capabilities.sandboxed, {
       localSettingOn: dockerSettingOn(effective.doc),
-      mode: dockerLaunch?.dockerInside,
+      mode: workloadSpec.dockerInside,
       probe: container?.dockerInside,
     });
     const dockerFallback = dockerFallbackOf(dockerState) ?? null;
@@ -4289,9 +4288,19 @@ export class AgentRuntime {
       );
     let proc: HarnessProcess;
     try {
+      // The harness runs where the runner puts it: its isolation's transport into the ready workload (spec §12.1).
+      const transport = (s: AgentRuntimeSpec, args: string[]) =>
+        runner.isolation.transport(workload, s, args);
       proc = this.d.harnesses
         .get(spec.harness.id)
-        .driver.start(spec, resumeSessionId ? { resumeSessionId } : fork ? { fork } : {});
+        .driver.start(
+          spec,
+          resumeSessionId
+            ? { transport, resumeSessionId }
+            : fork
+              ? { transport, fork }
+              : { transport },
+        );
     } catch (err) {
       this.leaveWorkspace(); // no process was launched: its count in the workspace goes
       throw err;
@@ -4312,8 +4321,7 @@ export class AgentRuntime {
     this.otherRestartCause = false;
     this.procCredentialGeneration = credentialGeneration;
     this.procCredentialId = credentialId; // what prepareStart launched on, not the row (a spawned agent's differs)
-    this.procRuntime = spec.runtime;
-    this.runtime = spec.runtime;
+    this.procRunner = runner;
     this.sessionStarted = false;
     this.stopping = false; // only reached with no stop() in progress: this is a fresh start after it completed
     this.afterExit = undefined;
@@ -4347,7 +4355,7 @@ export class AgentRuntime {
     });
     this.persistActivity(); // after the event committed (S7 §10.2)
     this.journalProc = undefined; // a new process: its own journaled tree starts empty
-    await this.persistJournal(); // the runtime it started with, before anything can need to clean it up
+    await this.persistJournal(); // the runner it started on, before anything can need to clean it up
     // Recorded once the launch went ahead: a start that threw before it leaves its notice pending and the next start
     // decides again (the same fallback refreshes that row; another state replaces or drops it).
     if (dockerRecord !== undefined && dockerRecord !== dockerNotified)
@@ -4386,22 +4394,26 @@ export class AgentRuntime {
   }
 
   /**
-   * Never two processes for one session (spec §12, §5.7): a local start first reaps whatever `runtime_journal` still
-   * names (a boot reap that failed keeps it). When that reap fails, the start fails `stop_failed` and keeps the slot
-   * (§9.6). Pids it signalled are carried into the new process's journal, so a later reap still covers them.
+   * Never two processes for one session (spec §12, §5.7): a start first reaps whatever `runtime_journal` still names
+   * (a boot reap that failed keeps it), through the isolation of the runner the journal recorded (else this start's).
+   * Only an isolation that snapshots its processes journals any, so this is a no-op elsewhere. When that reap fails,
+   * the start fails `stop_failed` and keeps the slot (§9.6). Pids it signalled are carried into the new process's
+   * journal, so a later reap still covers them.
    */
-  private async reapBeforeLocalStart(j: RuntimeJournal | null) {
+  private async reapBeforeStart(starting: Runner, j: RuntimeJournal | null) {
+    this.recordedRunnerId = j?.runnerId;
     const pids = [...(j?.proc ? [j.proc] : []), ...(j?.descendants ?? [])];
     this.carriedPids = [];
-    if (!pids.length || !this.d.cleanup) return;
+    if (!pids.length) return;
+    const runner = (j?.runnerId && this.d.runners?.byId(j.runnerId)) || starting;
     let done: CleanupResult | undefined;
     try {
-      done = await this.d.cleanup({ ...this.agent, runtime: "local" });
+      done = await runner.isolation.stop(await this.workloadRef(), this.agent.id);
     } catch (err) {
       this.d.log.error({ err, agent: this.agent.handle }, "reaping the previous process failed");
       // The slot and the cleanup target first: a failing DB write below must not free the slot of a running process.
       this.keepSlotAfterFailedStart = true;
-      this.procRuntime = "local"; // Restart's cleanup reaps the journal again
+      this.procRunner = runner; // Restart's cleanup reaps the journal again
       const message = previousProcessMessage(j?.proc?.pid);
       const logFailure = (e: unknown) =>
         this.d.log.error({ err: e, agent: this.agent.handle }, "recording stop_failed failed");
@@ -4441,47 +4453,19 @@ export class AgentRuntime {
     return known ? err : new AgentStartError(message);
   }
 
-  /** An invariant: prepareStart refuses a Docker start without the container manager. */
-  private dockerDeps(): DockerDeps {
-    if (!this.d.docker) throw new Error("a Docker start without the Docker runtime configured");
-    return this.d.docker;
-  }
-
   /**
-   * `ContainerManager.ensure` (create or re-create by spec hash, start, ready marker) with the mounts and the very
-   * mount-check context `prepare` used, so the manager re-checks them right before the create or start. A failure is
-   * a start failure, and a container this start may have started is stopped (spec §5.2).
+   * The runner isolation's `ensure` (Docker: `ContainerManager.ensure` in the owner's container chain, creating or
+   * re-creating by spec hash, with the mounts and the very mount-check context `prepare` used, re-checked right before
+   * the create or start; a spec change waits while another process of the workspace runs in it). A failure is a start
+   * failure, and a workload this start may have started is stopped (spec §5.2).
    */
-  private async ensureContainer(
-    spec: AgentRuntimeSpec,
-    launch: PreparedSpec["launch"],
-  ): Promise<EnsureResult & { image: string }> {
-    // Invariants, outside the Docker error mapping: a programming error must not read as a Docker fault.
-    const docker = this.dockerDeps();
-    if (!launch) throw new Error("a Docker start was prepared without its launch");
+  private async ensureWorkload(runner: Runner, w: PreparedSpec["workload"]): Promise<Workload> {
     try {
-      const owner = await this.owner();
-      const hosts = this.hosts();
-      // Q72: in the owner's container chain, so no stop or remove of the workspace's container runs beside it.
-      const r = await hosts.containerOp(owner.id, () =>
-        docker.containers.ensure({
-          agentId: owner.id,
-          ref: owner.ref,
-          // Tech-lead ruling Q66: a spec change waits while another process of the workspace runs in the container.
-          othersLive: hosts.othersLive(owner.id, this.agent.id),
-          image: launch.image,
-          mounts: spec.mounts,
-          mountCheck: launch.mountCheck,
-          toolsDir: launch.toolsDir,
-          dockerInside: launch.dockerInside,
-          dockerDataDir: launch.dockerDataDir,
-        }),
-      );
-      return { ...r, image: r.image ?? launch.image };
+      return await runner.isolation.ensure(w, new AbortController().signal);
     } catch (err) {
       // Removed after the pull check (spec §11.2): the start fails, and the image is forgotten so the next wake
       // checks and pulls it again.
-      if (err instanceof ImageMissingError) docker.onImageMissing?.(err.image);
+      if (err instanceof ImageMissingError) this.d.onImageMissing?.(err.image);
       // A mount refused by the re-check keeps its own message ("Mount <path> isn't allowed: <reason>.").
       const startErr =
         err instanceof WorkspaceError
@@ -4492,35 +4476,30 @@ export class AgentRuntime {
       try {
         throw await this.recordStartFailure(startErr, "starting the container failed");
       } finally {
-        await this.stopUnlaunchedContainer();
+        await this.stopUnlaunchedWorkload(runner);
       }
     }
   }
 
   /**
-   * Stops the container of a start that didn't launch (spec §5.2), unless another process of the workspace runs in it
-   * (B1): then the container is left running. False when the stop failed: the agent is then `stop_failed` and keeps
-   * its slot (spec §9.6), so the slot isn't counted free while the container may run.
+   * Stops the workload of a start that didn't launch (spec §5.2) through its isolation's `stop`, which leaves it
+   * running while another process of the workspace runs in it (B1). False when the stop failed: the agent is then
+   * `stop_failed` and keeps its slot (spec §9.6), so the slot isn't counted free while the workload may run.
    */
-  private async stopUnlaunchedContainer(): Promise<boolean> {
+  private async stopUnlaunchedWorkload(runner: Runner): Promise<boolean> {
     try {
-      if (this.leaveWorkspace() > 0) return true;
-      const docker = this.d.docker;
-      if (!docker) return true;
-      const owner = await this.owner();
-      // Q72: skipped if a sibling acquired before the stop ran.
-      await this.hosts().containerStop(owner.id, this.agent.id, () =>
-        docker.containers.stopIfRunning(owner.id, owner.ref),
-      );
+      await runner.isolation.stop(await this.workloadRef(), this.agent.id);
+      this.leaveWorkspace();
       return true;
     } catch (err) {
+      this.leaveWorkspace();
       this.d.log.error(
         { err, agent: this.agent.handle },
         "stopping the container of a start that didn't launch failed",
       );
       // The slot and the cleanup target first: a failing DB write below must not free the slot of a running container.
       this.keepSlotAfterFailedStart = true;
-      this.procRuntime = "docker"; // Restart's cleanup stops (or removes) this container, whatever ran last
+      this.procRunner = runner; // Restart's cleanup stops (or removes) this workload, whatever ran last
       // setErrored sets the in-memory truth first; the DB may be what failed.
       await this.setErrored(stopFailedMessage(undefined), "stop_failed").catch((e) =>
         this.d.log.error({ err: e, agent: this.agent.handle }, "recording stop_failed failed"),
@@ -4531,32 +4510,24 @@ export class AgentRuntime {
   }
 
   /**
-   * Restart's last resort for Docker (spec §9.6): force-remove the container. False when it failed too, and when another
-   * process of the workspace runs in it (B1): its container is never removed under it.
+   * Restart's last resort (spec §9.6): the workload force-removed through its isolation (Docker: the container). False
+   * when it failed too, when the isolation has nothing stronger than its stop (Host), and when another process of the
+   * workspace runs in it (B1): its container is never removed under it.
    */
-  private async removeContainer(): Promise<boolean> {
-    if (this.cleanupTarget().runtime === "local" || !this.d.docker) return false;
-    if (this.leaveWorkspace() > 0) {
-      this.d.log.error(
-        { agent: this.agent.handle },
-        "the container wasn't removed: another process of the workspace runs in it",
-      );
-      return false;
-    }
-    const docker = this.d.docker;
+  private async forceRemoveWorkload(): Promise<boolean> {
     try {
-      const owner = await this.owner();
-      // Q72: a sibling that acquired before the remove ran keeps the container.
-      const removed = await this.hosts().containerStop(owner.id, this.agent.id, async () => {
-        await docker.containers.forceRemove(owner.id, owner.ref);
-        return true;
-      });
-      if (removed) return true;
-      this.d.log.error(
-        { agent: this.agent.handle },
-        "the container wasn't removed: another process of the workspace runs in it",
-      );
-      return false;
+      const owner = await this.workloadRef();
+      let removed = false;
+      for (const r of this.cleanupRunners()) {
+        const done = await r.isolation.remove(owner, { agentId: this.agent.id, force: true });
+        if (done?.container === "removed") removed = true;
+      }
+      if (!removed)
+        this.d.log.error(
+          { agent: this.agent.handle },
+          "the workload wasn't removed: nothing stronger than the stop, or another process of the workspace runs in it",
+        );
+      return removed;
     } catch (err) {
       this.d.log.error({ err, agent: this.agent.handle }, "removing the container failed");
       return false;
@@ -4583,10 +4554,16 @@ export class AgentRuntime {
     return { id, ref: id === this.agent.id ? await this.ref() : await this.d.store.refOfAgent(id) };
   }
 
+  /** The workspace owner as its runner's isolation names the workload (B1): the owner's id and ref. */
+  private async workloadRef(): Promise<WorkloadRef> {
+    const o = await this.owner();
+    return { ownerId: o.id, ownerRef: o.ref };
+  }
+
   /** The live processes of each workspace: the shared handle, or this runtime's own when none is wired. */
   private ownHosts?: WorkspaceHosts;
   private hosts(): WorkspaceHosts {
-    if (this.d.docker?.hosts) return this.d.docker.hosts;
+    if (this.d.hosts) return this.d.hosts;
     this.ownHosts ??= new WorkspaceHosts();
     return this.ownHosts;
   }
@@ -4596,17 +4573,40 @@ export class AgentRuntime {
     return this.hosts().release(workspaceOwner(this.agent), this.agent.id);
   }
 
-  /** The agent as the cleanup port sees it: with the runtime its last process ran under. */
-  private cleanupTarget(): CleanupTarget {
-    return { ...this.agent, runtime: this.runningRuntime() };
+  /**
+   * The runners a cleanup goes through: the last launched process's, else the one the journal recorded at its start;
+   * every runner (each idempotent) when neither says. Never agent.yaml's: a hand edit changes the next start, never
+   * how a running process is cleaned up. None when the recorded runner is no longer configured (`assertCleanable`).
+   */
+  private cleanupRunners(): Runner[] {
+    if (this.procRunner) return [this.procRunner];
+    const id = this.recordedRunnerId;
+    if (!id) return this.d.runners?.all() ?? [];
+    const recorded = this.d.runners?.byId(id);
+    return recorded ? [recorded] : [];
+  }
+
+  /** A cleanup can't be done when the runner the journal names is gone: it fails (`stop_failed`), the journal kept. */
+  private assertCleanable(runners: Runner[]) {
+    if (!runners.length && this.recordedRunnerId)
+      throw new Error(
+        `The runner this agent last ran on (${this.recordedRunnerId}) isn't configured.`,
+      );
   }
 
   /**
-   * The runtime of the last launched process, else the one the journal recorded at its start; unknown when neither
-   * says. Never agent.yaml's: a hand edit changes the next start, never how a running process is cleaned up.
+   * Spec §9.2 step 1: what the last process left, stopped through its runner's isolation (Host: the journal reap;
+   * Docker: this process leaves the workspace, and the last one out stops the container). Undefined when nothing was
+   * done; a throw means the stop failed.
    */
-  private runningRuntime(): RuntimeOfRecord {
-    return this.procRuntime ?? this.agent.runtimeJournal?.runtime ?? "unknown";
+  private async cleanup(): Promise<CleanupResult | undefined> {
+    const runners = this.cleanupRunners();
+    this.assertCleanable(runners);
+    if (!runners.length) return undefined;
+    const owner = await this.workloadRef();
+    let done: CleanupResult | undefined;
+    for (const r of runners) done = merged(done, await r.isolation.stop(owner, this.agent.id));
+    return done;
   }
 
   /** Not recorded as a start failure: the agent isn't broken, it is being stopped (shutdown, archive). */
@@ -5224,9 +5224,10 @@ export class AgentRuntime {
     const cutShort =
       intent?.kind === "hibernate" && (intent.lost.tasks.length > 0 || lost.tasks.length > 0);
     const reap = forced || cutShort;
-    // Docker: every exit stops the container before the slot goes back (spec §5.2, §6.4, §11.3): Claude's exit
-    // leaves `sleep infinity` and any background process running in it.
-    const docker = this.cleanupTarget().runtime === "docker";
+    // A sandboxed workload outlives the harness (Docker: Claude's exit leaves `sleep infinity` and any background
+    // process running in the container), so it is stopped at every exit, before the slot goes back (spec §5.2, §6.4,
+    // §11.3). An unsandboxed one (Host) is the machine itself: only what the exit may have left is reaped.
+    const stopsEveryExit = this.cleanupRunners().some((r) => r.isolation.capabilities.sandboxed);
     // Task 15b: an ambient task (never named in a notice) died with the process; the restart's notice says so.
     const ambient = this.bg.ambientLive();
     this.bg.clear(); // tasks and crons die with the process
@@ -5296,8 +5297,9 @@ export class AgentRuntime {
       this.chatChanged(sendersOf(closingBatches));
       // Terminated: Docker removes the container rather than stopping it (S7 §8 step 4).
       if (terminating) keepSlot = !(await this.terminationCleanup());
-      else if (reap || docker) keepSlot = !(await this.cleanUpLeftovers(crash, forced));
+      else if (reap || stopsEveryExit) keepSlot = !(await this.cleanUpLeftovers(crash, forced));
       else this.journalProc = undefined; // a clean exit: nothing of it is left to reap
+      this.leaveWorkspace(); // the process is gone from its workspace's count (the Docker stop already took it out)
       // The process is gone and its container stopped: its credential file is emptied (removed for a terminated or
       // archived agent). A failed cleanup keeps it (the container may still run).
       if (!keepSlot && !terminating)
@@ -5576,7 +5578,7 @@ export class AgentRuntime {
   private async cleanUpLeftovers(crash: boolean, record = true): Promise<boolean> {
     let done: CleanupResult | undefined;
     try {
-      done = await this.d.cleanup?.(this.cleanupTarget());
+      done = await this.cleanup();
     } catch (err) {
       const what = crash ? "cleanup after a crash failed" : "cleanup after a stop failed";
       // The cause names its source (e.g. the DB read of the journal, the Docker API), not only "the process".
@@ -5735,7 +5737,10 @@ export class AgentRuntime {
     o: { removeOnFailure?: boolean; sweep?: boolean } = {},
   ) {
     if (proc !== this.proc) return; // its exit was recorded meanwhile
-    const how = this.cleanupTarget().runtime === "docker" ? "container_stop" : "sigkill";
+    // A sandboxed workload's forced stop stops its sandbox (Docker: the container); else the process is SIGKILLed.
+    const how = this.cleanupRunners().some((r) => r.isolation.capabilities.sandboxed)
+      ? "container_stop"
+      : "sigkill";
     this.d.log.warn({ agent: this.agent.handle, pid: proc.pid, how }, "stop timed out; escalating");
     // A sweep's retry of a stuck terminated agent records the escalation only the first time (one event per process,
     // not one per sweep); a user's Restart is a new act and always records.
@@ -5752,7 +5757,7 @@ export class AgentRuntime {
       this.d.log.error({ err, agent: this.agent.handle, pid: proc.pid }, "escalation failed");
       // Restart of a stop_failed Docker agent (spec §9.6): the container stop failed again, so remove it, which
       // ends the exec stream and with it the process.
-      if (!(o.removeOnFailure && (await this.removeContainer()))) {
+      if (!(o.removeOnFailure && (await this.forceRemoveWorkload()))) {
         await this.markStopFailed(proc);
         return;
       }
@@ -5970,15 +5975,15 @@ export class AgentRuntime {
   private async persistJournal() {
     const { tasks, crons } = this.journalWork;
     const proc = withCarried(this.journalProc, this.carriedPids);
-    // While a process runs, the journal always holds the runtime it started with.
-    const runtime = this.procRuntime ? { runtime: this.procRuntime } : {};
+    // While a process runs, the journal always holds the runner it started on.
+    const runner = this.procRunner ? { runnerId: this.procRunner.id } : {};
     const flags = {
       ...(this.turnCut ? { turnWasOpen: true as const } : {}),
       ...(this.journalAmbient ? { ambient: true as const } : {}),
     };
     const body =
       proc || tasks.length || crons.length || this.proc
-        ? { ...runtime, ...proc, tasks, crons, ...flags }
+        ? { ...runner, ...proc, tasks, crons, ...flags }
         : null;
     const json = JSON.stringify(body);
     if (json === this.journalJson) return;
@@ -5987,18 +5992,19 @@ export class AgentRuntime {
       body ? { ...body, takenAt: new Date().toISOString() } : null,
     );
     this.journalJson = json;
+    this.recordedRunnerId = body?.runnerId;
   }
 
   /**
-   * Local only (spec §12): snapshot Claude's process tree into the journal. Best effort: a failure (the process just
-   * exited, `ps` or the DB failed) is logged and never stops the agent.
+   * Spec §12: snapshot the harness's process tree into the journal, where its runner's isolation tracks processes
+   * (Host). Best effort: a failure (the process just exited, `ps` or the DB failed) is logged and never stops the agent.
    */
   private async snapshotJournal(proc: HarnessProcess) {
-    const journal = this.d.journal;
-    if (!journal || this.runningRuntime() !== "local" || proc !== this.proc) return;
+    const snapshot = this.procRunner?.isolation.snapshot;
+    if (!snapshot || proc !== this.proc) return;
     if (proc.pid === undefined) return;
     try {
-      const snap = await journal.snapshot(proc.pid);
+      const snap = await snapshot(proc.pid);
       this.journalProc = mergeSnapshot(this.journalProc, snap);
       await this.persistJournal();
     } catch (err) {
@@ -6012,7 +6018,7 @@ export class AgentRuntime {
   /** Every 10 s while a turn is open or a background task is live: the only ways a descendant outlives Claude. */
   private updateSnapshotTimer() {
     const busy = Boolean(this.openTurnId) || this.bg.size > 0;
-    if (!this.d.journal || this.runningRuntime() !== "local" || !this.proc || !busy) {
+    if (!this.procRunner?.isolation.snapshot || !this.proc || !busy) {
       if (this.snapshotTimer) clearTimeout(this.snapshotTimer);
       this.snapshotTimer = undefined;
       return;
@@ -6362,15 +6368,34 @@ function dockerSettingOn(doc: ConfigDoc): boolean {
  * T-11 §6.7: the Docker inside state a start ends in. A local start ignores the setting: `local` while it is on, else
  * none. A Docker start is its mode, and an `on` container's probe says whether the engine is there and dockerd started.
  */
+/** Two cleanups' results as one `cleanup` event (each runner's part kept); undefined when neither did anything. */
+function merged(a: CleanupResult | undefined, b: StopResult): CleanupResult | undefined {
+  return a || b ? { ...a, ...b } : undefined;
+}
+
+/**
+ * Spec §8.2, runners spec §6.2: a runner that isn't sandboxed and is unavailable (This machine's Host with the operator
+ * gate off) is shown as turned off, with its reason, loaded or not.
+ */
+export function runnerDisabled(
+  runners: Pick<RunnerRegistry, "get" | "status"> | undefined,
+  name: string | undefined,
+): { runnerOff?: string } {
+  const runner = name === undefined ? undefined : runners?.get(name);
+  if (!runner || runner.isolation.capabilities.sandboxed) return {};
+  const status = runners?.status(runner.name);
+  return status?.state === "unavailable" ? { runnerOff: status.reason } : {};
+}
+
 function startDockerInside(
-  runtime: "local" | "docker",
+  sandboxed: boolean,
   o: {
     localSettingOn: boolean;
     mode?: DockerInsideMode;
     probe?: { engine: boolean; failed: boolean };
   },
 ): DockerInsideState | null {
-  if (runtime === "local") return o.localSettingOn ? "local" : null;
+  if (!sandboxed) return o.localSettingOn ? "ignored" : null;
   switch (o.mode ?? "off") {
     case "off":
       return "off";

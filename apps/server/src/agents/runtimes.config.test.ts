@@ -1,18 +1,19 @@
-import { tmpdir } from "node:os";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
 import { testRef } from "../test/principals.ts";
-import type { MountCheckContext } from "../workspace/mounts.ts";
 import type { Effective } from "./config-resolver.ts";
 import { AgentStartError } from "./errors.ts";
 import { EventBus } from "./event-bus.ts";
 import { notices, parseConfigNotice } from "./notices.ts";
 import { AgentRuntimes } from "./runtimes.ts";
-import type { PrepareStart, StartedOf } from "./start.ts";
+import type { PrepareStart } from "./start.ts";
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
 import {
+  dockerSpec,
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -32,11 +33,12 @@ afterEach(async () => {
 });
 
 let n = 0;
-/** The agents whose agent.yaml names `harness: claude\nruntime: docker` (the runtime of record); every other is local. */
+/** The agents whose agent.yaml names `runner: this-machine-docker` (the runner of record); every other is on Host. */
 const dockerIds = new Set<string>();
-/** The agents whose runtime of record is `unknown` at load (agent.yaml broken then). */
+/** The agents whose runner of record is unknown at load (agent.yaml broken then). */
 const unknownIds = new Set<string>();
-const runtimeOfId = (id: string) => (dockerIds.has(id) ? "docker" : "local");
+const runnerOfId = (id: string) =>
+  dockerIds.has(id) ? "this-machine-docker" : "this-machine-host";
 /** The agents whose agent.yaml has `docker.enabled: true` (the Docker inside setting). */
 const dockerOnIds = new Set<string>();
 async function agent(o: { docker?: boolean } = {}) {
@@ -57,11 +59,10 @@ function world(
   } = {},
 ) {
   const driver = new FakeDriver();
-  const extras: { agentId: string; loaded: StartedOf }[] = [];
   const effectives = new Map<string, Effective>();
   const pulled: string[] = [];
-  const prepareStart: PrepareStart = async (a, extra) => {
-    extras.push({ agentId: a.id, loaded: extra.loaded });
+  const runners = thisMachineTestRunners();
+  const prepareStart: PrepareStart = async (a) => {
     if (dockerIds.has(a.id)) {
       let image = "img:default";
       try {
@@ -72,20 +73,11 @@ function world(
           "config",
         );
       }
-      const effective = testEffective({ runtime: "docker", image });
+      const effective = testEffective({ runner: "this-machine-docker", image });
       effectives.set(a.id, effective);
-      return {
-        ...okSpec(a),
-        runtime: "docker",
-        effective,
-        launch: {
-          image,
-          mountCheck: {} as MountCheckContext,
-          toolsDir: `${tmpdir()}/of-t12-tools`,
-        },
-      };
+      return { ...dockerSpec(a, image), runner: runners.fakes.docker, effective };
     }
-    const spec = okSpec(a, { model: `model-of-${a.id}` });
+    const spec = { ...hostRun(a), ...okSpec(a, { model: `model-of-${a.id}` }) };
     effectives.set(a.id, spec.effective);
     return spec;
   };
@@ -97,37 +89,29 @@ function world(
     tokens: noopTokens,
     log: silentLog,
     forward: noForward,
+    runners,
     configs: {
-      runtimeOf: async (ref) => {
-        for (const id of unknownIds) if (testRef(id) === ref) return "unknown";
-        for (const id of dockerIds) if (testRef(id) === ref) return "docker";
-        return "local";
+      runnerOf: async (ref) => {
+        for (const id of unknownIds) if (testRef(id) === ref) return undefined;
+        for (const id of dockerIds) if (testRef(id) === ref) return "this-machine-docker";
+        return "this-machine-host";
       },
       dockerOf: async (ref) => ({
         enabled: [...dockerOnIds].some((id) => testRef(id) === ref),
       }),
     },
     ...(o.sysbox ? { sysbox: o.sysbox } : {}),
-    docker: {
+    images: {
       containers: {
-        ensure: async () => ({
-          containerId: "c1",
-          action: "created" as const,
-          imageId: "sha256:i",
-          harnessVersions: {},
-        }),
         ensureImage: async (ref: string) => {
           pulled.push(ref);
         },
-        stopIfRunning: async () => true,
-        forceRemove: async () => true,
-        remove: async () => true,
       },
       resolver: {
         effective: async (a) => {
-          if (!o.imageAtLoad) return testEffective({ runtime: runtimeOfId(a.id) });
+          if (!o.imageAtLoad) return testEffective({ runner: runnerOfId(a.id) });
           try {
-            return testEffective({ runtime: runtimeOfId(a.id), image: o.imageAtLoad(a.id) });
+            return testEffective({ runner: runnerOfId(a.id), image: o.imageAtLoad(a.id) });
           } catch {
             throw new AgentStartError(
               `The configuration of @${a.handle} is invalid. Fix it in Configure.`,
@@ -149,7 +133,7 @@ function world(
     });
     return runtimes.deliver(row, "human");
   };
-  return { driver, runtimes, extras, effectives, pulled, send };
+  return { driver, runtimes, effectives, pulled, send };
 }
 
 const configRows = (agentId: string) =>
@@ -157,36 +141,23 @@ const configRows = (agentId: string) =>
     select body, state from messages
     where to_id = ${agentId} and kind = 'system' and notice = 'config_changed'`;
 
-test("every start gets `loaded`: a running agent's started config, undefined once it exits or when not loaded", async () => {
-  const w = world();
-  const lead = await agent();
-  const other = await agent();
-  await w.send(lead, "hi");
-  expect(w.driver.starts).toHaveLength(1);
-  expect(w.runtimes.startedOf(lead)).toBe(w.effectives.get(lead));
-  await w.send(other, "hi");
-  const seen = w.extras.find((e) => e.agentId === other)?.loaded;
-  if (!seen) throw new Error("no start for the other agent");
-  // The very function `prepareStart` got reads the runtimes, live.
-  expect(seen(lead)).toBe(w.effectives.get(lead));
-  expect(seen(lead)?.config.model).toBe(`model-of-${lead}`);
-  expect(seen("nobody")).toBeUndefined();
-  await (await w.runtimes.get(lead))?.stop();
-  expect(seen(lead)).toBeUndefined();
-  expect(w.runtimes.startedOf(lead)).toBeUndefined();
-});
-
 test.each([
-  ["a local agent with the setting on", "local", true, undefined, "local"],
-  ["a local agent with the setting off", "local", false, undefined, "off"],
-  ["a Docker agent with the setting off", "docker", false, "present", "off"],
-  ["a Docker agent, setting on, Sysbox present", "docker", true, "present", "on"],
-  ["a Docker agent, setting on, Sysbox absent", "docker", true, "absent", "no_sysbox"],
-  ["a Docker agent, setting on, Sysbox unknown", "docker", true, "unknown", "unknown"],
-  ["a Docker agent, setting on, no Sysbox reading yet", "docker", true, undefined, null],
+  ["a Host agent with the setting on", "this-machine-host", true, undefined, "ignored"],
+  ["a Host agent with the setting off", "this-machine-host", false, undefined, "off"],
+  ["a Docker agent with the setting off", "this-machine-docker", false, "present", "off"],
+  ["a Docker agent, setting on, Sysbox present", "this-machine-docker", true, "present", "on"],
+  ["a Docker agent, setting on, Sysbox absent", "this-machine-docker", true, "absent", "no_sysbox"],
+  ["a Docker agent, setting on, Sysbox unknown", "this-machine-docker", true, "unknown", "unknown"],
+  [
+    "a Docker agent, setting on, no Sysbox reading yet",
+    "this-machine-docker",
+    true,
+    undefined,
+    null,
+  ],
 ] as const)(
   "an unloaded summary reads Docker inside for %s as %s, from the setting and the peeked reading",
-  async (_name, runtime, on, reading, state) => {
+  async (_name, runner, on, reading, state) => {
     const w = world({
       sysbox: {
         peek: () => reading,
@@ -194,12 +165,12 @@ test.each([
         refresh: async () => reading ?? "unknown",
       },
     });
-    const id = await agent({ docker: runtime === "docker" });
+    const id = await agent({ docker: runner === "this-machine-docker" });
     if (on) dockerOnIds.add(id);
     const summary = await w.runtimes.liveFields(id, {
       ref: testRef(id),
       status: "hibernated",
-      runtime,
+      runner,
     });
 
     expect(summary.dockerInside).toBe(state);
@@ -320,20 +291,20 @@ test("refOf reads nextImage: set at load, refreshed by setNextImage, undefined f
   // A config change refreshes it for the next start.
   w.runtimes.setNextImage(good, "img:next");
   expect(rtGood?.nextImage).toBe("img:next");
-  expect(w.runtimes.imageRef({ runtime: "docker", image: "img:x" })).toBe("img:x");
-  expect(w.runtimes.imageRef({ runtime: "local", image: "img:x" })).toBeUndefined();
+  expect(w.runtimes.imageRef({ runner: "this-machine-docker", image: "img:x" })).toBe("img:x");
+  expect(w.runtimes.imageRef({ runner: "this-machine-host", image: "img:x" })).toBeUndefined();
   // Invalid at load: no image to check, so nothing is pulled and the start itself fails closed.
   await w.send(broken, "hi").catch(() => {});
   await rtBroken?.settled();
   expect(w.pulled).toEqual([`img:${good}`]);
 });
 
-test("refOf follows a runtime that was unknown at load once a Docker config sets nextImage", async () => {
+test("refOf follows a runner that was unknown at load once a Docker config sets nextImage", async () => {
   const w = world();
   const id = await agent({ docker: true });
   unknownIds.add(id);
   const rt = await w.runtimes.load(id);
-  expect(rt?.runtime).toBe("unknown");
+  expect(rt?.capabilities()).toBeUndefined();
   expect(rt?.nextImage).toBeUndefined();
   w.runtimes.setNextImage(id, "img:fixed");
   // The Supervisor's check-and-pull must see it, or ensureContainer fails with ImageMissingError on every wake.

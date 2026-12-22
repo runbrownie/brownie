@@ -16,6 +16,7 @@ import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
 import {
   deliverHuman,
+  hostRun,
   noForward,
   noopTokens,
   replyAsAgent,
@@ -90,7 +91,7 @@ async function makeRuntime(
         cwd: "/w",
         env: { TOKEN_SEEN: "yes" },
         bin: "claude",
-        runtime: "local",
+        ...hostRun(a),
         harness: { id: "claude", permissionMode: "auto" },
         mounts: [],
         effective: testEffective(),

@@ -4,7 +4,8 @@ import type { AgentService } from "../agents/agent-service.ts";
 import type { EventStore } from "../agents/event-store.ts";
 import { notices } from "../agents/notices.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
-import type { ContainerManager } from "../runtime/docker/containers.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
+import type { Runner } from "../runners/types.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import {
   EPHEMERAL_TTL_MS,
@@ -30,16 +31,16 @@ export interface ReaperDeps {
     | "refOfAgent"
     | "setWorkspaceDeleted"
   >;
-  runtimes: Pick<AgentRuntimes, "load" | "recordedRuntime" | "statusOf" | "deliver">;
+  runtimes: Pick<AgentRuntimes, "load" | "recordedRunner" | "statusOf" | "deliver">;
   terminator: Pick<TerminateService, "terminate">;
   /** The idle session archive (B3 §8.1): Brownie is the actor, so it never needs `confirm`. */
   agents: Pick<AgentService, "archiveByServer">;
   workspace: Pick<Workspace, "deleteWorkspace">;
   /**
-   * Absent when Brownie has no Docker runtime. Listed once per run, so a terminated agent's leftover container is
-   * found however long ago it was terminated (S7 §8 step 5: a container still listed for it is stuck).
+   * The live runners, each listed once per run through its isolation, so a terminated agent's leftover workload (a
+   * container) is found however long ago it was terminated (S7 §8 step 5: a workload still listed for it is stuck).
    */
-  containers?: Pick<ContainerManager, "listOurs">;
+  runners: Pick<RunnerRegistry, "all">;
   log: RuntimeLog;
   /** Wall-clock time (spec §10.3, decision R9: downtime counts). Tests inject it. */
   now: () => number;
@@ -90,8 +91,8 @@ export class Reaper {
     const now = this.d.now();
     await this.ttl(now);
     await this.sessions(now);
-    const { still, dockerUnchecked } = await this.stuck(now);
-    await this.workspaces(now, still, dockerUnchecked);
+    const { still, unchecked } = await this.stuck(now);
+    await this.workspaces(now, still, unchecked);
   }
 
   /** Step 1: idle spawned agents past the TTL, each re-checked and latched inside its own job. */
@@ -176,24 +177,29 @@ export class Reaper {
 
   /**
    * Step 2: stuck terminations. The candidates are bounded: the store's (`stop_failed`, a kept journal, a recent
-   * termination) plus the terminated agents among this run's listed containers. Returns the ids still stuck or still
-   * stopping, and whether Docker couldn't be listed (a leftover container may then mount a workspace).
+   * termination) plus the terminated agents among this run's listed workloads. Returns the ids still stuck or still
+   * stopping, and the runners that couldn't be listed (a leftover workload there may then mount a workspace).
    */
-  private async stuck(now: number): Promise<{ still: Set<string>; dockerUnchecked: boolean }> {
+  private async stuck(now: number): Promise<{ still: Set<string>; unchecked: Set<Runner> }> {
     const still = new Set<string>();
-    const listed = new Set<string>();
-    let dockerUnchecked = false;
-    if (this.d.containers)
+    /** The runners each agent has a workload listed on. */
+    const listed = new Map<string, Runner[]>();
+    const unchecked = new Set<Runner>();
+    for (const runner of this.d.runners.all())
       try {
-        for (const c of await this.d.containers.listOurs()) listed.add(c.agentId);
+        for (const w of await runner.isolation.list())
+          listed.set(w.ownerId, [...(listed.get(w.ownerId) ?? []), runner]);
       } catch (err) {
-        dockerUnchecked = true;
-        this.d.log.info({ err }, "Docker isn't reachable; leftover containers were not checked");
+        unchecked.add(runner);
+        this.d.log.info(
+          { err, runner: runner.name },
+          "a runner couldn't be listed; its leftover workloads were not checked",
+        );
       }
     const candidates = await this.d.store.stuckCandidates(new Date(now - 2 * SWEEP_INTERVAL_MS));
     const known = new Set(candidates.map((a) => a.id));
     candidates.push(
-      ...(await this.d.store.terminatedAmong([...listed].filter((id) => !known.has(id)))),
+      ...(await this.d.store.terminatedAmong([...listed.keys()].filter((id) => !known.has(id)))),
     );
     for (const a of candidates) {
       if (this.stopped) {
@@ -202,26 +208,29 @@ export class Reaper {
       }
       try {
         const rt = await this.d.runtimes.load(a.id);
-        if (!rt || (await rt.sweepStuck({ containerListed: listed.has(a.id) })) === "still")
+        if (!rt || (await rt.sweepStuck({ listedOn: listed.get(a.id) ?? [] })) === "still")
           still.add(a.id);
       } catch (err) {
         still.add(a.id);
         this.d.log.error({ err, agent: a.handle }, "cleaning up a stuck termination failed");
       }
     }
-    return { still, dockerUnchecked };
+    return { still, unchecked };
   }
 
   /**
-   * Step 3: workspaces past the grace, unless pinned or the agent is still stuck (a container may mount it). A Docker
-   * agent's waits for a run that could list the containers.
+   * Step 3: workspaces past the grace, unless pinned or the agent is still stuck (a workload may mount it). An agent
+   * whose runner couldn't be listed waits for a run that could list it.
    */
-  private async workspaces(now: number, stillStuck: Set<string>, dockerUnchecked: boolean) {
+  private async workspaces(now: number, stillStuck: Set<string>, unchecked: Set<Runner>) {
     for (const a of await this.d.store.workspaceCandidates(new Date(now - WORKSPACE_GRACE_MS))) {
       if (this.stopped) return;
       if (stillStuck.has(a.id) || a.errorKind === "stop_failed" || a.runtimeJournal) continue;
-      // Its container may still mount it unless agent.yaml says local (unknown: it may have been Docker).
-      if (dockerUnchecked && (await this.d.runtimes.recordedRuntime(a.ref)) !== "local") continue;
+      // Its workload may still mount it while its runner of record wasn't listed (unknown: it may be any that wasn't).
+      if (unchecked.size) {
+        const runner = await this.d.runtimes.recordedRunner(a.ref);
+        if (runner ? unchecked.has(runner) : true) continue;
+      }
       try {
         await this.d.workspace.deleteWorkspace(
           await this.d.store.refOfAgent(a.id),

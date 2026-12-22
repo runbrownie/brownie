@@ -8,6 +8,7 @@ import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.
 import { testHarnesses } from "../agents/testing/harnesses.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -77,7 +78,7 @@ class World {
       store,
       bus: this.bus,
       harnesses: testHarnesses(this.driver),
-      prepareStart: async (a) => okSpec(a),
+      prepareStart: async (a) => ({ ...hostRun(a), ...okSpec(a) }),
       log: silentLog,
       slots: this.sup,
     });
@@ -376,7 +377,7 @@ test("a restart wake takes over a queued entry whose reason no longer wakes the 
   const b = await w.agent({ pending: ["x"], status: "errored", errorKind: "crash" });
   w.pause(liveCredentialId(b.agent));
   expect(w.sup.requestWake(b.agent.id, "message", false)).toBe("queued");
-  await b.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await b.restartNow({ by: "@or", force: false, changes: [] });
   expect(status(b)).toBe("rate_limited"); // the entry kept its place and is now the restart's wake
   w.sup.onCredentialReset(liveCredentialId(b.agent));
   await w.settleAll();
@@ -395,7 +396,7 @@ test("a start granted for an older request before Restart began starts the resta
   const original = b.grant.bind(b);
   let restarting: Promise<unknown> | undefined;
   vi.spyOn(b, "grant").mockImplementationOnce((reason) => {
-    restarting = b.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+    restarting = b.restartNow({ by: "@or", force: false, changes: [] });
     return original(reason);
   });
   w.sup.onCredentialReset(liveCredentialId(b.agent));

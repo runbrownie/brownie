@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { RuntimeJournal } from "@brownie/db";
-
-const run = promisify(execFile);
+import { thisMachineRun } from "../../runners/connection/this-machine.ts";
+import type { RunnerConnection } from "../../runners/types.ts";
 
 /** One row of `ps -A -o pid=,ppid=,lstart=`. `start` is the start time, whitespace-normalized. */
 export interface PsRow {
@@ -15,8 +13,11 @@ type JournaledPid = { pid: number; start: string };
 
 /** The wait between SIGTERM and SIGKILL (spec §12). */
 const REAP_WAIT_MS = 3_000;
-/** A C locale keeps `lstart` in one format between the snapshot and the reap. */
-const PS_ENV = { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" };
+/**
+ * `ps` in a clean env with a C locale, which keeps `lstart` in one format between the snapshot and the reap. `env -i`
+ * because the Connection's `run` takes no env.
+ */
+const PS = ["env", "-i", `PATH=${process.env.PATH ?? "/usr/bin:/bin"}`, "LC_ALL=C", "ps"];
 /** `ps` runs inside the agent's job: a hung one must not block the agent. */
 const PS_TIMEOUT_MS = 5_000;
 
@@ -64,26 +65,28 @@ export function descendants(rows: PsRow[], root: number): PsRow[] {
 const signallable = (p: JournaledPid) =>
   Number.isSafeInteger(p.pid) && p.pid > 1 && p.pid !== process.pid && p.start.length > 0;
 
-async function defaultPs(): Promise<string> {
-  const { stdout } = await run("ps", ["-A", "-o", "pid=,ppid=,lstart="], {
-    env: PS_ENV,
-    timeout: PS_TIMEOUT_MS,
-    maxBuffer: 16 * 1024 * 1024,
+type Run = Pick<RunnerConnection, "run">;
+
+async function psOver(connection: Run): Promise<string> {
+  const r = await connection.run([...PS, "-A", "-o", "pid=,ppid=,lstart="], {
+    timeoutMs: PS_TIMEOUT_MS,
   });
-  return stdout;
+  if (r.code !== 0)
+    throw new Error(r.timedOut ? "ps timed out" : `ps failed: ${r.stderr.trim() || r.code}`);
+  return r.stdout;
 }
 
 /** The pid's start time, or undefined when it is gone or `ps` failed (then nothing is signalled: fail closed). */
-async function defaultStartOf(pid: number): Promise<string | undefined> {
+async function startOver(connection: Run, pid: number): Promise<string | undefined> {
   try {
-    const { stdout } = await run("ps", ["-o", "lstart=", "-p", String(pid)], {
-      env: PS_ENV,
-      timeout: PS_TIMEOUT_MS,
+    // `ps -p` exits 1 for a pid that doesn't exist
+    const r = await connection.run([...PS, "-o", "lstart=", "-p", String(pid)], {
+      timeoutMs: PS_TIMEOUT_MS,
     });
-    const start = norm(stdout);
-    return start || undefined;
+    if (r.code !== 0) return undefined;
+    return norm(r.stdout) || undefined;
   } catch {
-    return undefined; // `ps -p` exits 1 for a pid that doesn't exist
+    return undefined;
   }
 }
 
@@ -100,6 +103,8 @@ export class ProcessJournal {
 
   constructor(
     d: {
+      /** Where `ps` runs (the runner's Connection); this machine by default. */
+      connection?: Run;
       ps?: () => Promise<string>;
       startOf?: (pid: number) => Promise<string | undefined>;
       kill?: (pid: number, sig: NodeJS.Signals) => void;
@@ -108,8 +113,9 @@ export class ProcessJournal {
       parentPid?: number;
     } = {},
   ) {
-    this.ps = d.ps ?? defaultPs;
-    this.startOf = d.startOf ?? defaultStartOf;
+    const connection = d.connection ?? { run: thisMachineRun };
+    this.ps = d.ps ?? (() => psOver(connection));
+    this.startOf = d.startOf ?? ((pid) => startOver(connection, pid));
     this.kill = d.kill ?? ((pid, sig) => process.kill(pid, sig));
     this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.parentPid = d.parentPid ?? process.pid;

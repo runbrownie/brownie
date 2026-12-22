@@ -173,23 +173,23 @@ test("timeline: the unexpected exit's detail carries the code and stderr", () =>
   expect(pre?.textContent).toBe("Signal SIGKILL\nkilled");
 });
 
-test("timeline: a runtime error has no fix link but explains the gate in its Why popover", async () => {
+test("timeline: a runner error has no fix link but explains the gate in its Why popover", async () => {
   const { els } = lines([
     {
       type: "error",
       source: "spawn",
-      message: "The local runtime is disabled on this server.",
-      fix: "runtime",
+      message: "Host runners are turned off on this server.",
+      fix: "runner",
     },
   ]);
   const row = els[0] as HTMLElement;
   expect(row.querySelector("a")).toBeNull();
   vi.useRealTimers();
   await userEvent.click(
-    within(row).getByRole("button", { name: "Why is the local runtime disabled?" }),
+    within(row).getByRole("button", { name: "Why are Host runners turned off?" }),
   );
   expect(await screen.findByText(/An operator has to allow unsandboxed agents/)).toHaveTextContent(
-    "BROWNIE_ALLOW_LOCAL_RUNTIME=true",
+    "BROWNIE_ALLOW_HOST_RUNNERS=true",
   );
 });
 

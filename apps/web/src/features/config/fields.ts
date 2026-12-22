@@ -6,7 +6,7 @@
 export const CONFIG_FIELDS = [
   "displayName",
   "description",
-  "runtime",
+  "runner",
   "image",
   "permissionMode",
   "model",
@@ -33,7 +33,7 @@ export type ConfigField = (typeof CONFIG_FIELDS)[number];
 export const FIELD_PATHS: Readonly<Record<ConfigField, readonly string[]>> = {
   displayName: ["yaml", "display_name"],
   description: ["yaml", "description"],
-  runtime: ["yaml", "runtime"],
+  runner: ["yaml", "runner"],
   image: ["yaml", "image"],
   permissionMode: ["yaml", "permission_mode"],
   model: ["yaml", "model"],

@@ -5,7 +5,6 @@ import {
   type HarnessDriver,
   type HarnessProcess,
   type LiveEvent,
-  localTransport,
 } from "@brownie/harness";
 import { createFakeClaude } from "@brownie/harness/testing";
 import type { HarnessEvent } from "@brownie/shared";
@@ -20,7 +19,7 @@ const verifier = (d: Parameters<typeof verifyCredential>[0]) => ({
 test("success: env is minimal, haiku, temp dir removed", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
   const v = verifier({
-    driver: createClaudeDriver({ transports: { local: localTransport } }),
+    driver: createClaudeDriver(),
     bin: fake.bin,
     serverEnv: {
       PATH: process.env.PATH,
@@ -54,7 +53,7 @@ test("success: env is minimal, haiku, temp dir removed", async () => {
 test("api key goes in ANTHROPIC_API_KEY, not the oauth variable", async () => {
   const fake = createFakeClaude({ scenario: "reply" });
   const v = verifier({
-    driver: createClaudeDriver({ transports: { local: localTransport } }),
+    driver: createClaudeDriver(),
     bin: fake.bin,
   });
   expect(await v.verify("api_key", "sk-x")).toEqual({ ok: true });
@@ -67,7 +66,7 @@ test("api key goes in ANTHROPIC_API_KEY, not the oauth variable", async () => {
 test("401 → rejected; api_key wording", async () => {
   const fake = createFakeClaude({ scenario: "invalid-token" });
   const v = verifier({
-    driver: createClaudeDriver({ transports: { local: localTransport } }),
+    driver: createClaudeDriver(),
     bin: fake.bin,
   });
   expect(await v.verify("oauth_token", "bad")).toEqual({
@@ -83,7 +82,7 @@ test("401 → rejected; api_key wording", async () => {
 
 test("a missing claude binary → unreachable", async () => {
   const v = verifier({
-    driver: createClaudeDriver({ transports: { local: localTransport } }),
+    driver: createClaudeDriver(),
     bin: "/nonexistent/claude",
   });
   expect(await v.verify("oauth_token", "x")).toEqual({
@@ -96,7 +95,7 @@ test("a missing claude binary → unreachable", async () => {
 test("a process that never answers times out as unreachable", async () => {
   const fake = createFakeClaude({ scenario: { onUser: [{ sleep: 60_000 }] } });
   const v = verifier({
-    driver: createClaudeDriver({ transports: { local: localTransport } }),
+    driver: createClaudeDriver(),
     bin: fake.bin,
     timeoutMs: 300,
   });

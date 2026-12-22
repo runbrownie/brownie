@@ -178,7 +178,7 @@ test("deleting a kit carried by an agent is refused", async () => {
   await h.agentWith({
     handle: "old-dev",
     archived: true,
-    yaml: "harness: claude\nruntime: docker\nkits: [carried]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nkits: [carried]\n",
   });
   await h.profile("designer", "harness: claude\ndescription: Designs.\nkits: [carried]\n");
   const err = await idx.remove("carried", human).catch((e) => e);
@@ -259,7 +259,7 @@ test("detail: files with hashes, issues, the parsed config, bundled skills and c
   h.bundle("shown", "b1");
   await h.agentWith({
     handle: "shower",
-    yaml: "harness: claude\nruntime: docker\nkits: [shown]\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\nkits: [shown]\n",
   });
   const d = await idx.detail("shown", SYSTEM);
   expect(d).toMatchObject({

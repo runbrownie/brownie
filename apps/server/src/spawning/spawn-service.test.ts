@@ -66,12 +66,12 @@ async function setup() {
   await writeProfile(
     app,
     "tech-lead",
-    "display_name: Tech Lead\ndescription: Plans.\nharness: claude\nruntime: local\nsecrets:\n  GH_TOKEN: gh-work\n  NPM_TOKEN: npm\n",
+    "display_name: Tech Lead\ndescription: Plans.\nharness: claude\nrunner: this-machine-host\nsecrets:\n  GH_TOKEN: gh-work\n  NPM_TOKEN: npm\n",
   );
   await writeProfile(
     app,
     "dev",
-    "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
+    "display_name: Dev\ndescription: Builds.\nharness: claude\nrunner: this-machine-host\n",
   );
   const lead = await app.seedAgent({ handle: "lead", yaml: LEAD });
   // I2 §6.2: spawning follows what the spawner's running process started with.
@@ -89,13 +89,13 @@ const LEAD = {
 async function writeYaml(app: T, a: AgentRecord, text: string) {
   await setAgentDoc(docAt(app.db, a.ref, "agent.yaml"), text);
 }
-/** The lead's agent.yaml: `harness: claude\nruntime: local`, its credential (kept from the seed) and `yaml`. */
+/** The lead's agent.yaml: `harness: claude\nrunner: this-machine-host`, its credential (kept from the seed) and `yaml`. */
 async function writeLead(app: T, lead: AgentRecord, yaml: Record<string, unknown>) {
   const file = docAt(app.db, lead.ref, "agent.yaml");
   const { credential } = parse(await agentDoc(file));
   await setAgentDoc(
     file,
-    JSON.stringify({ harness: "claude", runtime: "local", credential, ...yaml }),
+    JSON.stringify({ harness: "claude", runner: "this-machine-host", credential, ...yaml }),
   );
 }
 const childYaml = async (app: T, ref: string) =>
@@ -171,7 +171,7 @@ test("spawn: child row, a config copy without projects or credential, brief, spa
   expect(r.ok && "note" in r).toBe(false);
   expect(await childYaml(t, child.ref)).toEqual({
     harness: "claude",
-    runtime: "local",
+    runner: "this-machine-host",
     secrets: { GH_TOKEN: "gh-work", NPM_TOKEN: "npm" },
   });
   expect((await t.app.resolver.effective(child, lead)).config.secrets).toEqual({
@@ -203,15 +203,59 @@ test("spawn: child row, a config copy without projects or credential, brief, spa
   expect(await peerRowsTo(t, lead.id)).toEqual([]);
 });
 
-test("a profile that names no runtime gives the child the docker runtime, fixed in its copy", async () => {
+test("a spawned agent runs on its spawner's runner whatever its profile says", async () => {
   const { t, lead } = await setup();
   await writeProfile(t, "plain", "harness: claude\ndescription: Plain.\n");
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["plain"] });
+  await writeProfile(
+    t,
+    "boxed",
+    "harness: claude\ndescription: Boxed.\nrunner: this-machine-docker\n",
+  );
+  const runnerOf = async (profile: string, suffix: string) => {
+    const r = await fixed(t).spawn(lead.id, args({ profile, suffix }), null);
+    if (!r.ok) throw new Error(r.message);
+    const child = await agentRowOf(t.app, r.handle);
+    return (await childYaml(t, child?.ref ?? "")).runner;
+  };
+  // A spawner on Host: a profile naming no runner, Docker or Host, the child's copy names Host.
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["plain", "boxed", "tech-lead"] });
   await asRunning(t.app, lead);
-  const r = await fixed(t).spawn(lead.id, args({ profile: "plain", suffix: "p" }), null);
-  if (!r.ok) throw new Error(r.message);
-  const child = await agentRowOf(t.app, r.handle);
-  expect(await childYaml(t, child?.ref ?? "")).toEqual({ harness: "claude", runtime: "docker" });
+  expect(await runnerOf("plain", "a")).toBe("this-machine-host");
+  expect(await runnerOf("boxed", "b")).toBe("this-machine-host");
+  // A spawner on Docker: a profile naming Host gives a child on Docker.
+  await writeLead(t, lead, {
+    ...LEAD,
+    may_spawn: ["plain", "boxed", "tech-lead"],
+    runner: "this-machine-docker",
+  });
+  await asRunning(t.app, lead);
+  expect(await runnerOf("tech-lead", "c")).toBe("this-machine-docker");
+  expect(await runnerOf("plain", "d")).toBe("this-machine-docker");
+});
+
+test("a bypass profile is refused for a spawner whose runner isn't sandboxed, and spends nothing", async () => {
+  const { t, lead } = await setup();
+  await writeProfile(
+    t,
+    "free",
+    "harness: claude\ndescription: Free.\nrunner: this-machine-docker\npermission_mode: bypass\n",
+  );
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["free"] });
+  await asRunning(t.app, lead);
+  const before = { folders: folders(t), agents: await agentCount(t) };
+  expect(await fixed(t).spawn(lead.id, args({ profile: "free" }), null)).toEqual({
+    ok: false,
+    message:
+      "Profile free runs in bypass mode, which needs a sandboxed runner. Spawned agents run on your runner, which isn't sandboxed, so you can't spawn it.",
+  });
+  expect(folders(t)).toEqual(before.folders);
+  expect(await agentCount(t)).toBe(before.agents);
+  // On a sandboxed runner the same profile spawns.
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["free"], runner: "this-machine-docker" });
+  await asRunning(t.app, lead);
+  expect(await fixed(t).spawn(lead.id, args({ profile: "free" }), null)).toMatchObject({
+    ok: true,
+  });
 });
 
 test("spawn copies the profile's harness into the child's agent.yaml", async () => {
@@ -249,7 +293,7 @@ test("the handle is <profile>-<5 random>, or <profile>-<suffix>-<5 random>; the 
   await writeProfile(
     t,
     "designer",
-    "display_name: Designer\ndescription: Designs.\nharness: claude\nruntime: local\n",
+    "display_name: Designer\ndescription: Designs.\nharness: claude\nrunner: this-machine-host\n",
   );
   await writeLead(t, lead, { ...LEAD, may_spawn: ["designer"] });
   await asRunning(t.app, lead);
@@ -270,9 +314,13 @@ test("the handle is <profile>-<5 random>, or <profile>-<suffix>-<5 random>; the 
   expect(child?.displayName).toBe(r.handle);
 });
 
-test("refusals spend nothing: profile not allowed, bad suffix, inheritance, shutdown", async () => {
+test("refusals spend nothing: profile not allowed, bad suffix, shutdown", async () => {
   const { t, lead } = await setup();
-  await writeProfile(t, "other", "description: Other.\nharness: claude\nruntime: local\n");
+  await writeProfile(
+    t,
+    "other",
+    "description: Other.\nharness: claude\nrunner: this-machine-host\n",
+  );
   const solo = await t.seedAgent({ handle: "solo" });
   const before = { folders: folders(t), agents: await agentCount(t) };
   const unchanged = async () => {
@@ -310,16 +358,6 @@ test("refusals spend nothing: profile not allowed, bad suffix, inheritance, shut
   expect(await spawn({}, randomUUID())).toEqual({ ok: false, message: "You can't spawn agents." });
   await unchanged();
 
-  // Inheritance: a local child from a spawner whose current config says Docker (stricter of started and current).
-  await writeLead(t, lead, { ...LEAD, runtime: "docker" });
-  expect(await spawn({})).toEqual({
-    ok: false,
-    message:
-      "Profile tech-lead runs locally, outside the sandbox you run in, so you can't spawn it.",
-  });
-  await writeLead(t, lead, LEAD);
-  await unchanged();
-
   // Shutdown.
   const closing = new SpawnService({ ...serviceDeps(t), closing: () => true });
   const n = { folders: folders(t), agents: await agentCount(t) };
@@ -333,6 +371,9 @@ test("refusals spend nothing: profile not allowed, bad suffix, inheritance, shut
 
 test("an auto lead with deny rules spawns a bypass profile; the child's copy keeps the profile's permission mode and rules", async () => {
   const { t, lead } = await setup();
+  // Bypass needs a sandboxed runner, and the child runs on its spawner's.
+  await writeLead(t, lead, { ...LEAD, runner: "this-machine-docker" });
+  await asRunning(t.app, lead);
   await setAgentDoc(
     docAt(t.db, lead.ref, "settings.json"),
     JSON.stringify({ permissions: { deny: ["Bash(rm:*)"] } }),
@@ -340,7 +381,7 @@ test("an auto lead with deny rules spawns a bypass profile; the child's copy kee
   await writeProfile(
     t,
     "dev",
-    "display_name: Dev\ndescription: Runs free.\nharness: claude\nruntime: docker\npermission_mode: bypass\n",
+    "display_name: Dev\ndescription: Runs free.\nharness: claude\nrunner: this-machine-docker\npermission_mode: bypass\n",
   );
   await writeProfileFiles(t.db, t.brownieHome, "dev", {
     "settings.json": JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
@@ -355,59 +396,40 @@ test("an auto lead with deny rules spawns a bypass profile; the child's copy kee
   expect(JSON.parse(settings)).toEqual({ permissions: { deny: ["WebFetch"] } });
 });
 
-test("a Docker spawner still can't spawn a local profile", async () => {
+test("a Codex profile is refused for a spawner on a Host runner, allowed on a sandboxed one; a Claude profile spawns from Host", async () => {
   const { t, lead } = await setup();
-  await writeLead(t, lead, { ...LEAD, runtime: "docker" });
-  expect(await fixed(t).spawn(lead.id, args(), null)).toEqual({
-    ok: false,
-    message:
-      "Profile tech-lead runs locally, outside the sandbox you run in, so you can't spawn it.",
-  });
-});
-
-test("a Docker spawner can't spawn a local Codex profile either (spec §13.1: today's runtime refusal)", async () => {
-  const { t, lead } = await setup();
+  await seedCredential(t, "team-key", "codex");
   await writeProfile(
     t,
-    "cx-local",
-    "display_name: Cx\ndescription: Codes.\nharness: codex\nruntime: local\n",
+    "cx",
+    "display_name: Cx\ndescription: Codes.\nharness: codex\ncredential: team-key\nrunner: this-machine-docker\n",
   );
-  await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, {
-    ...LEAD,
-    may_spawn: ["cx-local"],
-    runtime: "docker",
-    harness: "codex",
-  });
-  // The running process spawns by what it started with.
+  await t.app.profiles.scanOne("cx");
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx", "dev"], runner: "this-machine-host" });
   await asRunning(t.app, lead);
-  expect(await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null)).toEqual({
+  const before = { folders: folders(t), agents: await agentCount(t) };
+  expect(await fixed(t).spawn(lead.id, args({ profile: "cx" }), null)).toEqual({
     ok: false,
     message:
-      "Profile cx-local runs locally, outside the sandbox you run in, so you can't spawn it.",
+      "Profile cx uses Codex, which needs a person's confirmation on a Host runner. Spawned agents run on your runner, which is a Host runner, so you can't spawn it.",
   });
-});
-
-test("a local spawner may spawn a local Codex profile with no new acknowledgement (spec §13.1)", async () => {
-  const { t, lead } = await setup();
-  await writeProfile(
-    t,
-    "cx-local",
-    "display_name: Cx\ndescription: Codes.\nharness: codex\nruntime: local\n",
-  );
-  await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, {
-    ...LEAD,
-    may_spawn: ["cx-local"],
-    runtime: "local",
-    harness: "codex",
+  expect(folders(t)).toEqual(before.folders);
+  expect(await agentCount(t)).toBe(before.agents);
+  // A Claude profile from the same Host spawner is allowed.
+  expect(await fixed(t).spawn(lead.id, args({ profile: "dev", suffix: "c" }), null)).toMatchObject({
+    ok: true,
   });
+  // The same Codex profile from a sandboxed spawner is allowed.
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx"], runner: "this-machine-docker" });
   await asRunning(t.app, lead);
-  const r = await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null);
+  const r = await fixed(t).spawn(lead.id, args({ profile: "cx", suffix: "d" }), null);
   expect(r).toMatchObject({ ok: true });
   const child = await agentRowOf(t.app, (r as { handle: string }).handle);
   if (!child) throw new Error("no child");
-  expect(await childYaml(t, child.ref)).toMatchObject({ harness: "codex", runtime: "local" });
+  expect(await childYaml(t, child.ref)).toMatchObject({
+    harness: "codex",
+    runner: "this-machine-docker",
+  });
 });
 
 test("a spawn of a profile for the other harness is refused: the child would run on the spawner's credential (spec §9.4)", async () => {
@@ -415,10 +437,10 @@ test("a spawn of a profile for the other harness is refused: the child would run
   await writeProfile(
     t,
     "cx-local",
-    "display_name: Cx\ndescription: Codes.\nharness: codex\nruntime: local\n",
+    "display_name: Cx\ndescription: Codes.\nharness: codex\nrunner: this-machine-host\n",
   );
   await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runtime: "local" });
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-host" });
   await asRunning(t.app, lead);
   expect(await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null)).toEqual({
     ok: false,
@@ -438,13 +460,14 @@ async function seedCredential(app: T, name: string, harness: "claude" | "codex")
   });
   return id;
 }
-const CODEX_PROFILE = "display_name: Cx\ndescription: Codes.\nharness: codex\nruntime: local\n";
+const CODEX_PROFILE =
+  "display_name: Cx\ndescription: Codes.\nharness: codex\nrunner: this-machine-host\n";
 
 test("a Claude Code lead spawning a Codex profile with no credential is refused and nothing is materialized", async () => {
   const { t, lead } = await setup();
   await writeProfile(t, "cx-local", CODEX_PROFILE);
   await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runtime: "local" });
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-host" });
   await asRunning(t.app, lead);
   const foldersBefore = folders(t);
   const agentsBefore = await agentCount(t);
@@ -461,7 +484,7 @@ test("a profile's credential is copied into the child's agent.yaml, and the chil
   await seedCredential(t, "team-key", "codex");
   await writeProfile(t, "cx-local", `${CODEX_PROFILE}credential: team-key\n`);
   await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runtime: "local" });
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-docker" });
   await asRunning(t.app, lead);
   const r = await fixed(t).spawn(lead.id, args({ profile: "cx-local" }), null);
   expect(r).toMatchObject({ ok: true });
@@ -489,7 +512,7 @@ test("Review Focus 1: a profile credential deleted by hand after the spawn list 
   await seedCredential(t, "team-key", "codex");
   await writeProfile(t, "cx-local", `${CODEX_PROFILE}credential: team-key\n`);
   await t.app.profiles.scanOne("cx-local");
-  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runtime: "local" });
+  await writeLead(t, lead, { ...LEAD, may_spawn: ["cx-local"], runner: "this-machine-docker" });
   await asRunning(t.app, lead);
   await t.db.delete(schema.credentials).where(eq(schema.credentials.name, "team-key"));
   const foldersBefore = folders(t);
@@ -528,7 +551,7 @@ test("an ephemeral caller can't spawn, whatever its agent.yaml says", async () =
   const child = await t.app.store.agentByIdSystem(r.agentId);
   if (!child) throw new Error("no child");
   // Even running, with may_spawn hand-written into its copy.
-  await writeYaml(t, child, "harness: claude\nruntime: local\nmay_spawn: [dev]\n");
+  await writeYaml(t, child, "harness: claude\nrunner: this-machine-host\nmay_spawn: [dev]\n");
   await asRunning(t.app, child);
   expect(await fixed(t).spawn(r.agentId, args({ profile: "dev" }), null)).toEqual({
     ok: false,
@@ -624,7 +647,7 @@ test("five taken names in a row: the spawn gives up, with nothing created", asyn
 test("a profile name too long to spawn from is refused with nothing created", async () => {
   const { t, lead } = await setup();
   const long = "t".repeat(35);
-  await writeProfile(t, long, "description: Long.\nharness: claude\nruntime: local\n");
+  await writeProfile(t, long, "description: Long.\nharness: claude\nrunner: this-machine-host\n");
   await writeLead(t, lead, { ...LEAD, may_spawn: [long] });
   await asRunning(t.app, lead);
   const before = { folders: folders(t), agents: await agentCount(t) };
@@ -709,7 +732,7 @@ test("Review Focus 4: a profile that turned invalid or went missing after the sp
   await writeProfile(
     t,
     "dev",
-    "name: dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
+    "name: dev\ndescription: Builds.\nharness: claude\nrunner: this-machine-host\n",
   );
   expect(await fixed(t).spawn(lead.id, args({ profile: "dev" }), null)).toEqual({
     ok: false,
@@ -725,7 +748,7 @@ test("Review Focus 4: a profile that turned invalid or went missing after the sp
 
 test("I2 §6.2: a spawner whose current config can't be read refuses before anything is made", async () => {
   const { t, lead } = await setup();
-  await writeYaml(t, lead, "runtime: [local\n");
+  await writeYaml(t, lead, "runner: [local\n");
   const before = folders(t);
   expect(await fixed(t).spawn(lead.id, args(), null)).toEqual({
     ok: false,
@@ -754,12 +777,12 @@ test("a caller with a manager is told to ask its manager", async () => {
   const { t, lead } = await setup();
   const boss = await t.seedAgent({ handle: "boss" });
   await t.sql`update agents set reports_to = ${boss.id} where id = ${lead.id}`;
-  await writeProfile(t, "dev", "harness: claude\ndescription: Builds.\nruntime: nonsense\n");
+  await writeProfile(t, "dev", "harness: claude\ndescription: Builds.\nrunner: Not-A-Name\n");
   expect(await fixed(t).spawn(lead.id, args({ profile: "dev" }), null)).toEqual({
     ok: false,
     message: "Profile dev is missing or invalid; ask your manager to fix it.",
   });
-  await writeYaml(t, lead, "runtime: [local\n");
+  await writeYaml(t, lead, "runner: [local\n");
   expect(await fixed(t).spawn(lead.id, args(), null)).toEqual({
     ok: false,
     message: "Your configuration can't be read; ask your manager to fix it.",
@@ -779,8 +802,8 @@ function serviceDeps(app: T): ConstructorParameters<typeof SpawnService>[0] {
     configs: testConfigStore(app.app.db, app.brownieHome, app.app.workspaceLock),
     router: app.app.router,
     runtimes: app.app.runtimes,
+    runners: app.app.runners,
     resolver: app.app.resolver,
-    config: app.app.config,
     log: app.app.log,
     closing: () => false,
     publishPrincipal: app.app.publishPrincipal,
@@ -803,7 +826,7 @@ test("a profile's kit lists projects the spawner doesn't hold: the note names th
   await writeProfile(
     t,
     "designer",
-    "description: Designs.\nharness: claude\nruntime: local\nkits: [design]\n",
+    "description: Designs.\nharness: claude\nrunner: this-machine-host\nkits: [design]\n",
   );
   await writeLead(t, lead, { ...LEAD, may_spawn: ["designer"] });
   await asRunning(t.app, lead);

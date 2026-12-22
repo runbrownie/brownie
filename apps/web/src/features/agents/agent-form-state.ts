@@ -1,4 +1,4 @@
-import type { CreateAgentBody, HarnessId } from "@brownie/shared";
+import type { CreateAgentBody, HarnessId, RunnerView } from "@brownie/shared";
 import { deriveHandle } from "./derive-handle";
 
 /** The model, effort and credential the user picked for one harness. Each harness keeps its own (the memory). */
@@ -10,7 +10,7 @@ type FilledField =
   | "model"
   | "effort"
   | "credential"
-  | "runtime"
+  | "runner"
   | "image"
   | "description";
 
@@ -21,7 +21,8 @@ export type PickableProfile = {
   displayName: string;
   description: string;
   kits: string[];
-  runtime?: "docker" | "local";
+  /** The runner profile.yaml names (a creation seed). */
+  runner?: string;
   /** `undefined` is the default image. */
   image?: string;
   model?: string;
@@ -45,8 +46,9 @@ export type CreateDraft = {
   harness?: HarnessId;
   /** Per-harness memory of the model, effort and credential. */
   choices: Partial<Record<HarnessId, Choices>>;
-  runtime?: "docker" | "local";
-  /** The risk box of a local run: a separate act each time, never kept. */
+  /** The runner chosen by name (the user's, or the picked profile's); unset is the form's default runner. */
+  runner?: string;
+  /** The risk box of a runner that isn't sandboxed: a separate act each time, never kept. */
   acknowledged?: boolean;
   /** `""` is the default image. */
   image: string;
@@ -55,7 +57,8 @@ export type CreateDraft = {
   kits: string[];
   maySpawn: string[];
   /** What the picked profile filled, by field, and its own values (for the body's diff). */
-  filledBy: Partial<Record<FilledField, string>> & { kits?: string[]; localRefused?: string };
+  /** `runnerRefused`: the profile named a runner that can't be used, so the form's own runner is sent. */
+  filledBy: Partial<Record<FilledField, string>> & { kits?: string[]; runnerRefused?: string };
   fromProfile?: {
     harness: HarnessId;
     model?: string;
@@ -110,21 +113,29 @@ export function setModel(
 }
 
 /**
- * The user switches harness. Every typed field and every harness's choices are kept; the switch note and the risk box
- * reset. A harness with no Local runtime (or with Local disallowed) falls back to Docker.
+ * The user switches harness. Every typed field, the runner and every harness's choices are kept; the switch note and
+ * the risk box reset.
  */
-export function setHarness(
+export function setHarness(d: CreateDraft, to: HarnessId): CreateDraft {
+  return { ...d, harness: to, switchedTo: to, acknowledged: false };
+}
+
+/**
+ * Once the runner list is in, a draft runner that can't be used (a profile filled it before the list loaded, or a
+ * restored draft names one that became unavailable) reads as unset, and the profile's fill is marked refused: the
+ * form's own runner is shown and sent.
+ */
+export function dropUnusableRunner(
   d: CreateDraft,
-  to: HarnessId,
-  opts: { localAllowed: boolean; localOn: boolean },
+  usable: ((name: string) => boolean) | undefined,
 ): CreateDraft {
-  const next: CreateDraft = { ...d, harness: to, switchedTo: to, acknowledged: false };
-  if (!opts.localOn) {
-    const { runtime: _, localRefused: __, ...filledBy } = d.filledBy;
-    next.runtime = "docker";
-    next.filledBy = filledBy;
-  }
-  return next;
+  if (!usable || d.runner === undefined || usable(d.runner)) return d;
+  const { runner: _, ...rest } = d;
+  const { runner: filler, ...filledBy } = d.filledBy;
+  return {
+    ...rest,
+    filledBy: filler !== undefined ? { ...filledBy, runnerRefused: filler } : filledBy,
+  };
 }
 
 /** The profile that filled the field, while the user hasn't edited it. */
@@ -146,7 +157,10 @@ export function edit<K extends keyof CreateDraft>(
   if (field === "displayName") delete filledBy.displayName;
   else if (field === "description") delete filledBy.description;
   else if (field === "image") delete filledBy.image;
-  else if (field === "runtime") delete filledBy.runtime;
+  else if (field === "runner") {
+    delete filledBy.runner;
+    delete filledBy.runnerRefused;
+  }
   return {
     ...rest,
     ...({ [field]: value } as Partial<CreateDraft>),
@@ -158,13 +172,16 @@ export function edit<K extends keyof CreateDraft>(
 /**
  * Picks (or, with `undefined`, clears) the profile. What the previous pick filled is taken back first; then the new
  * profile fills only what is empty. Its model, effort and credential land in the choices of its own harness. A profile's
- * credential is preselected only when it is one of that harness's and exists. A profile's `local` runtime is ignored
- * when the team disallows local.
+ * credential is preselected only when it is one of that harness's and exists. A profile's runner is ignored when it
+ * can't be used (`usable`; unknown while the runner list loads, so it fills).
  */
 export function pickProfile(
   d: CreateDraft,
   p: PickableProfile | undefined,
-  opts: { allowLocal: boolean; credentials?: readonly { name: string; harness: string }[] },
+  opts: {
+    usable?: (runner: string) => boolean;
+    credentials?: readonly { name: string; harness: string }[];
+  },
 ): CreateDraft {
   // Take back the previous profile's model, effort and credential from the harness it filled.
   let choices = d.choices;
@@ -205,14 +222,14 @@ export function pickProfile(
     filledBy.image = p.name;
   }
 
-  let runtime = d.runtime;
-  if (d.runtime === undefined || d.filledBy.runtime !== undefined) {
-    runtime = undefined;
-    if (p) {
-      const refused = p.runtime === "local" && !opts.allowLocal;
-      runtime = refused ? undefined : p.runtime;
-      if (runtime) filledBy.runtime = p.name;
-      if (refused) filledBy.localRefused = p.name;
+  let runner = d.runner;
+  if (d.runner === undefined || d.filledBy.runner !== undefined) {
+    runner = undefined;
+    if (p?.runner) {
+      const refused = opts.usable !== undefined && !opts.usable(p.runner);
+      runner = refused ? undefined : p.runner;
+      if (runner) filledBy.runner = p.name;
+      if (refused) filledBy.runnerRefused = p.name;
     }
   }
 
@@ -244,7 +261,7 @@ export function pickProfile(
     ...(d.harness ? { harness: d.harness } : {}),
     profile: p?.name,
     choices,
-    ...(runtime ? { runtime } : {}),
+    ...(runner ? { runner } : {}),
     ...(d.acknowledged !== undefined ? { acknowledged: d.acknowledged } : {}),
     image,
     description,
@@ -305,8 +322,8 @@ export function submitLabel(handle: string): string {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * The muted line under More options: the defaults it hides, and never a grant (DR2). Derived, never stored. Runtime and
- * projects are not in it.
+ * The muted line under More options: the defaults it hides, and never a grant (DR2). Derived, never stored. The runner
+ * and projects are not in it.
  */
 export function moreSummary(d: CreateDraft): string {
   const shownKits = d.kits.slice(0, 3).join(", ");
@@ -325,22 +342,37 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
 /**
  * The create body. Without a profile it sends what the user set. With one, the server reads an omitted field as the
  * profile's, so each of model, effort, image and description is sent only when it differs from the profile's, and an
- * emptied one is sent as `null` (`""` for description). `kits` is sent when it isn't the profile's list. Local runtime
- * has no image (a profile's is cleared with `null`). Projects are never sent (they live in Configure).
+ * emptied one is sent as `null` (`""` for description). `kits` is sent when it isn't the profile's list. A runner that
+ * takes no image gets none (a profile's is cleared with `null`). Projects are never sent (they live in Configure).
+ *
+ * `runner` is the runner the form shows (the draft's, else the default, else the first usable one) and `defaultRunner`
+ * the one the server gives an agent that names none. The runner is sent unless the server would pick it anyway: the
+ * profile's own, or the default when nothing was chosen.
  */
 export function toCreateBody(
   d: CreateDraft,
-  ctx: { harness: HarnessId; handle: string; localRisk?: string },
+  ctx: {
+    harness: HarnessId;
+    handle: string;
+    localRisk?: string | undefined;
+    runner?: RunnerView | undefined;
+    defaultRunner?: string | undefined;
+  },
 ): CreateAgentBody {
   const choices = choicesOf(d, ctx.harness);
   const fp = d.fromProfile;
   const description = d.description.trim();
-  const runtime =
-    d.runtime && d.filledBy.runtime === undefined
-      ? d.runtime
-      : d.filledBy.localRefused !== undefined
-        ? "docker"
+  const shown = ctx.runner?.name;
+  const runner =
+    shown === undefined || d.filledBy.runner !== undefined
+      ? undefined
+      : d.runner !== undefined ||
+          d.filledBy.runnerRefused !== undefined ||
+          shown !== ctx.defaultRunner
+        ? shown
         : undefined;
+  // Unknown while the runner list loads: an image is kept, as the server judges it.
+  const takesImage = ctx.runner?.capabilities.image ?? true;
   const body: CreateAgentBody = {
     handle: ctx.handle,
     reportsTo: d.managerRef,
@@ -353,18 +385,18 @@ export function toCreateBody(
     if (choices.model) body.model = choices.model;
     if (choices.effort) body.effort = choices.effort;
     if (description) body.description = description;
-    if (d.runtime !== "local" && d.image.trim()) body.image = d.image.trim();
+    if (takesImage && d.image.trim()) body.image = d.image.trim();
     if (d.kits.length > 0) body.kits = d.kits;
   } else {
     const model = choices.model || undefined;
     if (model !== fp.model) body.model = model ?? null;
     const effort = choices.effort || undefined;
     if (effort !== fp.effort) body.effort = effort ?? null;
-    if (d.runtime !== "local") {
+    if (takesImage) {
       const image = d.image.trim();
       if (image !== (fp.image ?? "")) body.image = image || null;
     } else if (fp.image) {
-      // Local has no image: drop the profile's so agent.yaml doesn't keep one beside runtime: local.
+      // This runner takes no image: drop the profile's so agent.yaml doesn't keep one beside it.
       body.image = null;
     }
     if (description !== fp.description.trim()) body.description = description;
@@ -373,8 +405,8 @@ export function toCreateBody(
   // The server never reads a profile's credential, so the effective pick (profile fill or sole credential) is sent.
   if (choices.credential) body.credential = choices.credential;
   if (d.maySpawn.length > 0) body.maySpawn = d.maySpawn;
-  if (runtime) body.runtime = runtime;
-  if (ctx.localRisk && d.runtime === "local" && d.acknowledged)
+  if (runner) body.runner = runner;
+  if (ctx.localRisk && ctx.runner?.capabilities.sandboxed === false && d.acknowledged)
     body.acknowledgedRisk = ctx.localRisk;
   return body;
 }

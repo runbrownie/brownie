@@ -53,12 +53,12 @@ test("an agent write with a policy issue leaves the file byte-identical", async 
 });
 
 test("an agent may edit the description and skills of a docker profile", async () => {
-  await h.write("edit", { "profile.yaml": yamlOf("edit", "runtime: docker\n") });
+  await h.write("edit", { "profile.yaml": yamlOf("edit", "runner: this-machine-docker\n") });
   await idx.scan();
   const res = await idx.writeFile(
     "edit",
     "profile.yaml",
-    "description: Edited.\nharness: claude\nruntime: docker\nskills: [tdd]\n",
+    "description: Edited.\nharness: claude\nrunner: this-machine-docker\nskills: [tdd]\n",
     await h.hashOf("edit", "profile.yaml"),
     agent,
   );
@@ -189,10 +189,10 @@ test("an unparseable current profile.yaml refuses every agent write", async () =
 
 test("rule 7: an agent cannot write a profile whose own runtime is local; a human can", async () => {
   expect(LOCAL_RUNTIME_REFUSAL).toBe(
-    "Local-runtime agents and profiles can only be changed by a human.",
+    "Only people can change agents and profiles that run on a Host runner.",
   );
   await h.write("ownlocal", {
-    "profile.yaml": yamlOf("ownlocal", "runtime: local\n"),
+    "profile.yaml": yamlOf("ownlocal", "runner: this-machine-host\n"),
     "settings.json": "{}",
   });
   await idx.scan();
@@ -217,15 +217,15 @@ test("rule 7: an agent cannot write a profile whose own runtime is local; a huma
   expect(await h.read("ownlocal", "AGENTS.md")).toBe("# x\n");
 });
 
-test("rule 7: an agent writing runtime: local into a docker profile is refused with the profile copy", async () => {
-  await h.write("tolocal", { "profile.yaml": yamlOf("tolocal", "runtime: docker\n") });
+test("rule 7: an agent writing runner: this-machine-host into a docker profile is refused with the profile copy", async () => {
+  await h.write("tolocal", { "profile.yaml": yamlOf("tolocal", "runner: this-machine-docker\n") });
   await idx.scan();
   const before = await h.read("tolocal", "profile.yaml");
   await expect(
     idx.writeFile(
       "tolocal",
       "profile.yaml",
-      yamlOf("tolocal", "runtime: local\n"),
+      yamlOf("tolocal", "runner: this-machine-host\n"),
       await h.hashOf("tolocal", "profile.yaml"),
       agent,
     ),
@@ -246,7 +246,10 @@ test("the display name can be edited and the name can't", async () => {
   // An agent whose may_spawn names the profile.
   const { ref } = await seedTestPrincipal(h.db, "agent", "spawner-of-designer");
   const agentYaml = docAt(h.db, ref, "agent.yaml");
-  await setAgentDoc(agentYaml, "harness: claude\nruntime: docker\nmay_spawn: [designer]\n");
+  await setAgentDoc(
+    agentYaml,
+    "harness: claude\nrunner: this-machine-docker\nmay_spawn: [designer]\n",
+  );
 
   await idx.writeFile(
     "designer",
@@ -263,7 +266,7 @@ test("the display name can be edited and the name can't", async () => {
   expect(rows[0]?.config?.displayName).toBe("UI Reviewer");
   expect((await idx.names()).filter((n) => n === "designer")).toEqual(["designer"]);
   expect(await agentDoc(agentYaml)).toBe(
-    "harness: claude\nruntime: docker\nmay_spawn: [designer]\n",
+    "harness: claude\nrunner: this-machine-docker\nmay_spawn: [designer]\n",
   );
 
   // profile.yaml with name: is an unknown field, for a human's save (shown) and an agent's (refused).
@@ -438,13 +441,13 @@ test("kits: a missing kit refuses an agent's write; adding a kit a local-runtime
   // closed, kit-index.write.db.test.ts): remove those so this test sees only its own carriers.
   for (const r of await h.db.select().from(schema.profiles))
     if (!r.config) await new ConfigDocuments(h.db).removeOwner({ kind: "profile", id: r.name });
-  await h.write("kitted", { "profile.yaml": yamlOf("kitted", "runtime: docker\n") });
+  await h.write("kitted", { "profile.yaml": yamlOf("kitted", "runner: this-machine-docker\n") });
   await idx.scan();
   const write = async (extra: string) =>
     idx.writeFile(
       "kitted",
       "profile.yaml",
-      yamlOf("kitted", `runtime: docker\n${extra}`),
+      yamlOf("kitted", `runner: this-machine-docker\n${extra}`),
       await h.hashOf("kitted", "profile.yaml"),
       agent,
     );
@@ -457,7 +460,7 @@ test("kits: a missing kit refuses an agent's write; adding a kit a local-runtime
   await kit("acme");
   await seedConfigAgent(h.db, h.home, {
     handle: "loc-kit",
-    yaml: "harness: claude\nruntime: local\nkits: [acme]\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nkits: [acme]\n",
   });
   await expect(write("kits: [acme]\n")).rejects.toMatchObject({
     code: "invalid_config",
@@ -465,7 +468,7 @@ test("kits: a missing kit refuses an agent's write; adding a kit a local-runtime
       issues: [
         expect.objectContaining({
           path: "kits.0",
-          message: "Kit acme is carried by a local-runtime agent; only a human can change it.",
+          message: "Only people can change a kit whose profiles run on a Host runner.",
         }),
       ],
     },

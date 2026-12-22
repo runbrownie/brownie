@@ -182,7 +182,7 @@ test("a human Restart ends the loop: the new process's loop is hinted normally",
   await begin();
   h.driver.last.emit(work("t1"));
   await h.rt.settled();
-  await h.rt.restartNow({ by: "@or", force: false, changes: [], runtimeAllowed: true });
+  await h.rt.restartNow({ by: "@or", force: false, changes: [] });
   h.driver.last.emit(ev.usage(), ev.end({ terminalReason: "aborted_streaming" }));
   await h.rt.settled();
   expect(h.driver.starts).toHaveLength(2);

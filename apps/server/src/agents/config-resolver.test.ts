@@ -72,7 +72,7 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 describe("ConfigResolver.effective", () => {
   test("an agent with no model or effort resolves with neither set", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const e = await resolver().effective(rec("ana"));
     expect(e.config.model).toBeUndefined();
@@ -83,7 +83,7 @@ describe("ConfigResolver.effective", () => {
 
   test("an unset image resolves to the server image", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const e = await resolver().effective(rec("ana"));
     expect(e.config.image).toBe("img:1");
@@ -93,10 +93,11 @@ describe("ConfigResolver.effective", () => {
 
   test("an unset warm window follows the team setting live", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     await create("bo", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nwarm_window_minutes: 5\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nwarm_window_minutes: 5\n",
     });
     const r = resolver();
     const one = await r.effective(rec("ana"));
@@ -114,7 +115,8 @@ describe("ConfigResolver.effective", () => {
 
   test("an agent's own model wins", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nmodel: haiku\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nmodel: haiku\n",
     });
     const e = await resolver().effective(rec("ana"));
     expect(e.config.model).toBe("haiku");
@@ -135,7 +137,7 @@ describe("ConfigResolver.effective", () => {
     "a hand-edited yaml env naming %s throws the invalid-config message",
     async (name) => {
       await create("ana", {
-        "agent.yaml": `harness: claude\nruntime: local\nenv:\n  ${name}: x\n`,
+        "agent.yaml": `harness: claude\nrunner: this-machine-host\nenv:\n  ${name}: x\n`,
       });
       const err = await resolver()
         .effective(rec("ana"))
@@ -148,10 +150,11 @@ describe("ConfigResolver.effective", () => {
 
   test("a spawned agent without a credential of its own takes its spawner's, and its spawner's projects", async () => {
     await create("boss", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: boss-cred\nprojects: [p1]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\n",
     });
     await create("kid", {
-      "agent.yaml": "harness: claude\nruntime: docker\nprojects: [p2]\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\nprojects: [p2]\n",
     });
     const boss = rec("boss");
     const e = await resolver().effective(rec("kid", { kind: "ephemeral" }), boss);
@@ -161,10 +164,12 @@ describe("ConfigResolver.effective", () => {
 
   test("a spawned agent whose yaml names a credential keeps it (spec §9.4), and still takes its spawner's projects", async () => {
     await create("boss", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: boss-cred\nprojects: [p1]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\n",
     });
     await create("kid", {
-      "agent.yaml": "harness: codex\nruntime: docker\ncredential: own\nprojects: [p2]\n",
+      "agent.yaml":
+        "harness: codex\nrunner: this-machine-docker\ncredential: own\nprojects: [p2]\n",
     });
     const e = await resolver().effective(rec("kid", { kind: "ephemeral" }), rec("boss"));
     expect(e.config.credential).toBe("own");
@@ -173,9 +178,9 @@ describe("ConfigResolver.effective", () => {
 
   test("a spawned agent of another harness with no credential of its own fails with the no-credential copy", async () => {
     await create("boss", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: boss-cred\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\n",
     });
-    await create("kid", { "agent.yaml": "harness: codex\nruntime: docker\n" });
+    await create("kid", { "agent.yaml": "harness: codex\nrunner: this-machine-docker\n" });
     await expect(
       resolver().effective(rec("kid", { kind: "ephemeral" }), rec("boss")),
     ).rejects.toThrow("@kid has no credential for Codex. Set one on the profile.");
@@ -185,7 +190,7 @@ describe("ConfigResolver.effective", () => {
     "a hand-edited secrets: entry naming %s throws the invalid-config message",
     async (name) => {
       await create("ana", {
-        "agent.yaml": `harness: claude\nruntime: local\nsecrets:\n  ${name}: gh-work\n`,
+        "agent.yaml": `harness: claude\nrunner: this-machine-host\nsecrets:\n  ${name}: gh-work\n`,
       });
       const err = await resolver()
         .effective(rec("ana"))
@@ -199,11 +204,11 @@ describe("ConfigResolver.effective", () => {
   test("a spawned agent's secrets are its own map, never its spawner's", async () => {
     await create("boss", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: boss-cred\nsecrets:\n  BOSS_ONLY: boss-key\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nsecrets:\n  BOSS_ONLY: boss-key\n",
     });
     await create("kid", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nsecrets:\n  GH_TOKEN: gh-work\n  GITHUB_TOKEN: gh-work\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nsecrets:\n  GH_TOKEN: gh-work\n  GITHUB_TOKEN: gh-work\n",
     });
     const e = await resolver().effective(rec("kid", { kind: "ephemeral" }), rec("boss"));
     expect(e.config.secrets).toEqual({ GH_TOKEN: "gh-work", GITHUB_TOKEN: "gh-work" });
@@ -211,7 +216,8 @@ describe("ConfigResolver.effective", () => {
 
   test("an ephemeral agent without a spawner throws and never uses its own yaml", async () => {
     await create("kid", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: own\nprojects: [p2]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: own\nprojects: [p2]\n",
     });
     await expect(resolver().effective(rec("kid", { kind: "ephemeral" }))).rejects.toBeInstanceOf(
       AgentStartError,
@@ -220,10 +226,10 @@ describe("ConfigResolver.effective", () => {
 
   test("an ephemeral spawner without its own spawner throws", async () => {
     await create("boss", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: boss-cred\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\n",
     });
     await create("kid", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     await expect(
       resolver().effective(rec("kid", { kind: "ephemeral" }), rec("boss", { kind: "ephemeral" })),
@@ -232,7 +238,7 @@ describe("ConfigResolver.effective", () => {
 
   test("doc.yaml carries no undefined-valued keys", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const e = await resolver().effective(rec("ana"));
     expect(Object.values(e.doc.yaml)).not.toContain(undefined);
@@ -240,7 +246,7 @@ describe("ConfigResolver.effective", () => {
   });
 
   test("a persistent agent without a credential fails its start", async () => {
-    await create("ana", { "agent.yaml": "harness: claude\nruntime: docker\n" });
+    await create("ana", { "agent.yaml": "harness: claude\nrunner: this-machine-docker\n" });
     const err = await resolver()
       .effective(rec("ana"))
       .catch((e) => e);
@@ -251,7 +257,8 @@ describe("ConfigResolver.effective", () => {
 
   test("library resolves the own skills, skillsOf reads doc.yaml.skills; effectiveHash changes with persona", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nskills: [tdd, nope]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nskills: [tdd, nope]\n",
       "persona.md": "a",
     });
     const r = resolver();
@@ -265,14 +272,15 @@ describe("ConfigResolver.effective", () => {
 
   test("effectiveHash ignores a default written out; a real change still moves it", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     await create("bo", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\npermission_mode: auto\nprojects: []\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\npermission_mode: auto\nprojects: []\n",
     });
     await create("cy", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\npermission_mode: bypass\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\npermission_mode: bypass\n",
     });
     const r = resolver();
     const ana = effectiveHash(await r.effective(rec("ana")));
@@ -290,7 +298,7 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
   test("default first, then the kits in their order, then the agent's own", async () => {
     await create("ana", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [alpha, beta]\nenv:\n  OWN: o\n  B: own\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [alpha, beta]\nenv:\n  OWN: o\n  B: own\n",
     });
     const kits = fakeKits({
       default: { env: { D: "d", A: "default" } },
@@ -319,10 +327,12 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
       acme: { secrets: { GH_TOKEN: "acme-bot-token" } },
     });
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [github, acme]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [github, acme]\n",
     });
     await create("bo", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [acme, github]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [acme, github]\n",
     });
     const before = await resolver(kits).effective(rec("ana"));
     expect(before.capabilities.env).toEqual([
@@ -346,7 +356,7 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
   test("the own layer: agent.yaml env, secrets, skills and projects, mcp.json and config/skills/", async () => {
     await create("ana", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nenv:\n  LOG: debug\nsecrets:\n  GH_TOKEN: gh-work\nskills: [tdd]\nprojects: [app]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nenv:\n  LOG: debug\nsecrets:\n  GH_TOKEN: gh-work\nskills: [tdd]\nprojects: [app]\n",
       "mcp.json": JSON.stringify({ mcpServers: { figma: { command: "figma" } } }),
     });
     const skillDir = path.join(home, "agents", "ana", "config", "skills", "mine");
@@ -373,7 +383,7 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
 
   test("a session resolves its parent's config, credential and projects, and has no config of its own", async () => {
     const parentFiles =
-      "harness: claude\nruntime: docker\ncredential: boss-cred\nprojects: [p1]\nenv:\n  LOG: debug\nskills: [tdd]\nmodel: sonnet\n";
+      "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\nenv:\n  LOG: debug\nskills: [tdd]\nmodel: sonnet\n";
     await create("boss", { "agent.yaml": parentFiles });
     const skillDir = path.join(home, "agents", "boss", "config", "skills", "mine");
     mkdirSync(skillDir, { recursive: true });
@@ -418,11 +428,11 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     });
     await create("boss", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: boss-cred\nkits: [boss]\nprojects: [app]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nkits: [boss]\nprojects: [app]\n",
     });
     await create("kid", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [web]\nprojects: [zeta]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [web]\nprojects: [zeta]\n",
     });
     const e = await resolver(kits).effective(rec("kid", { kind: "ephemeral" }), rec("boss"));
     expect(e.capabilities.projects.map((p) => p.key).sort()).toEqual(["app", "infra"]);
@@ -431,7 +441,8 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
 
   test("Review Focus 3: a missing kit fails with the constant copy, which names no kit", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [githubkit]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [githubkit]\n",
     });
     const err = await resolver()
       .effective(rec("ana"))
@@ -444,10 +455,11 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
 
   test("an invalid kit, or an invalid default, fails with the kit-errors copy", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [brokenkit]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [brokenkit]\n",
     });
     await create("bo", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const err = await resolver(fakeKits({ brokenkit: "invalid" }))
       .effective(rec("ana"))
@@ -464,7 +476,8 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
 
   test("effectiveHash moves with a kit's capabilities, a secret's key included (start.test.ts: never its value)", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [tools]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [tools]\n",
     });
     const one = await resolver(fakeKits({ tools: { env: { MODE: "a" } } })).effective(rec("ana"));
     const two = await resolver(fakeKits({ tools: { env: { MODE: "b" } } })).effective(rec("ana"));
@@ -483,7 +496,7 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
   test("a Library skill listed only by a kit is in Effective.library", async () => {
     await create("ana", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [tools]\nskills: [nope]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [tools]\nskills: [nope]\n",
     });
     const kits = fakeKits({ tools: { skills: [{ name: "tdd", kind: "library" }] } });
     const e = await resolver(kits).effective(rec("ana"));
@@ -492,13 +505,13 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
 
   test("a default-kit Library skill is in Effective.library; one a bundled own skill overrides is not", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const skillDir = path.join(home, "agents", "ana", "config", "skills", "tdd");
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(path.join(skillDir, "SKILL.md"), "x");
     await create("bo", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\n",
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
     const kits = fakeKits({ default: { skills: [{ name: "tdd", kind: "library" }] } });
     expect((await resolver(kits).effective(rec("bo"))).library.skills).toEqual({
@@ -509,7 +522,8 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
 
   test("a Library update to a kit-only skill is a change line, and its cache dir stays in use", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [tools]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [tools]\n",
     });
     const kits = fakeKits({ tools: { skills: [{ name: "tdd", kind: "library" }] } });
     const at = (sha: string) =>
@@ -537,7 +551,8 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
 
   test("a kit adding a Library skill gives one added line, not two", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [tools]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [tools]\n",
     });
     const before = await resolver(fakeKits({ tools: {} })).effective(rec("ana"));
     const after = await resolver(
@@ -558,22 +573,24 @@ describe("effectiveHash hashes effective values only", () => {
       overtwo: { env: { OWN: "kit-2" } },
     });
     await create("ab", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [alpha, beta]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [alpha, beta]\n",
     });
     await create("ba", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [beta, alpha]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [beta, alpha]\n",
     });
     await create("abe", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [alpha, beta, blank]\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [alpha, beta, blank]\n",
     });
     await create("o1", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [over]\nenv:\n  OWN: own\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [over]\nenv:\n  OWN: own\n",
     });
     await create("o2", {
       "agent.yaml":
-        "harness: claude\nruntime: docker\ncredential: team\nkits: [overtwo]\nenv:\n  OWN: own\n",
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [overtwo]\nenv:\n  OWN: own\n",
     });
     const r = resolver(kits);
     const ab = effectiveHash(await r.effective(rec("ab")));
@@ -586,7 +603,8 @@ describe("effectiveHash hashes effective values only", () => {
 
   test("a real winner change flips it", async () => {
     await create("ana", {
-      "agent.yaml": "harness: claude\nruntime: docker\ncredential: team\nkits: [alpha, beta]\n",
+      "agent.yaml":
+        "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [alpha, beta]\n",
     });
     const one = await resolver(
       fakeKits({ alpha: { env: { X: "a" } }, beta: { env: { X: "b" } } }),

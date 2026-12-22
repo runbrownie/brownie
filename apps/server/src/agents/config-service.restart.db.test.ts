@@ -17,6 +17,7 @@ import {
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -57,7 +58,7 @@ const rowOf = async (handle: string) => {
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
   credentialId = await h.addCredential("work");
-  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
+  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nrunner: this-machine-docker\n");
   await h.profiles.scan();
   const resolver = new ConfigResolver({
     configs: h.configs,
@@ -77,12 +78,12 @@ beforeAll(async () => {
     prepareStart: async (a) => {
       const effective = await agents.currentEffective(a.id);
       if (!effective) throw new Error(`no effective config for ${a.handle}`);
-      return { ...okSpec(a), credentialId, effective };
+      return { ...hostRun(a), ...okSpec(a), credentialId, effective };
     },
     tokens: noopTokens,
     log: silentLog,
     forward: noForward,
-    configs: { runtimeOf: async () => "local" },
+    configs: { runnerOf: async () => "this-machine-host" },
     browser,
   });
   // The identity half's runtime port, through the same runtimes.
@@ -106,9 +107,8 @@ beforeAll(async () => {
     store: h.configs,
     resolver,
     lock: h.lock,
-    policy: h.policy,
     kits: h.kits,
-    localRuntimeAllowed: () => true,
+    runners: h.runners,
     runtimes,
     configChanges,
     agents: h.svc,

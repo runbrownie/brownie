@@ -47,7 +47,6 @@ async function runWith(kind: "chatgpt" | "api_key", scenarios: (string | FakeCod
   const real = createCodexAdapter({
     bins: { host: fakes[0]?.bin ?? "", docker: fakes[0]?.bin ?? "" },
     stateDir,
-    dockerTransport: localTransport,
   });
   const codex: HarnessAdapter = {
     ...real,
@@ -63,6 +62,7 @@ async function runWith(kind: "chatgpt" | "api_key", scenarios: (string | FakeCod
   tmpDirs.push(cwd);
   await h.makeRuntime({
     harnesses: createHarnessRegistry([codex]),
+    transport: localTransport,
     spec: (a) => ({
       ...okSpec(a),
       cwd,

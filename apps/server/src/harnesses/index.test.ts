@@ -1,16 +1,15 @@
-import * as harness from "@brownie/harness";
 import { beforeEach, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import * as claudeModule from "./claude/index.ts";
 import { buildHarnessRegistry } from "./index.ts";
 
-const created: { log?: unknown; transports: Record<string, unknown> }[] = [];
+const created: ({ log?: unknown } | undefined)[] = [];
 const drivers: unknown[] = [];
 vi.mock("@brownie/harness", async (orig) => {
   const real = await orig<typeof import("@brownie/harness")>();
   return {
     ...real,
-    createClaudeDriver: (o: { log?: unknown; transports: Record<string, unknown> }) => {
+    createClaudeDriver: (o?: { log?: unknown }) => {
       created.push(o);
       const d = real.createClaudeDriver(o as never);
       drivers.push(d);
@@ -29,19 +28,16 @@ const base = () => ({
     claude: { host: "claude", docker: "/usr/local/bin/claude" },
     codex: { host: "codex", docker: "/usr/local/bin/codex" },
   },
-  dockerTransport: harness.localTransport,
   stateDir: "/nonexistent/state",
   image: { docker: { imageLabels: async () => ({}) } as never, ref: "img" },
 });
 
-test("the real verify driver is separate, has no logger and no Docker transport", () => {
+test("the real verify driver is separate and has no logger", () => {
   const log = { debug() {}, info() {}, warn() {}, error() {} } as never;
   buildHarnessRegistry({ ...base(), log });
   expect(created).toHaveLength(2);
   expect(created[0]?.log).toBe(log);
-  expect(Object.keys(created[0]?.transports ?? {}).sort()).toEqual(["docker", "local"]);
   expect(created[1]?.log).toBeUndefined();
-  expect(Object.keys(created[1]?.transports ?? {})).toEqual(["local"]);
 });
 
 test("the credential check runs on the second, no-logger driver, not the run driver", async () => {

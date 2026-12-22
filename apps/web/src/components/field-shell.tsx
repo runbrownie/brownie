@@ -108,7 +108,9 @@ export function FieldShell({
     );
   }
   const labelEl = plainLabel ? (
-    <span className="text-[0.8125rem] leading-none font-medium">{label}</span>
+    <span className={hideLabel ? "sr-only" : "text-[0.8125rem] leading-none font-medium"}>
+      {label}
+    </span>
   ) : (
     <Label htmlFor={id} className={hideLabel ? "sr-only" : "text-[0.8125rem]"}>
       {label}

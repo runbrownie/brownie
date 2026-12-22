@@ -63,14 +63,14 @@ test("a disabled reason disables the field and is its help", () => {
 test("picking a model writes it into agent.yaml; the unset item removes it", async () => {
   const onYaml = vi.fn();
   render(
-    <ScopeHarness yaml={{ runtime: "docker" }} onYaml={onYaml}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} onYaml={onYaml}>
       <ModelField unsetLabel="Claude Code default" models={MODELS} />
     </ScopeHarness>,
   );
   await pick("opus");
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", model: "opus" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker", model: "opus" });
   await pick("Claude Code default");
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker" });
+  expect(onYaml).toHaveBeenLastCalledWith({ runner: "this-machine-docker" });
 });
 
 test("Custom reveals a focused input checked by the model schema", async () => {

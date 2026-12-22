@@ -3,7 +3,10 @@ import { isBrownieEnvName, isReservedEnvName } from "@brownie/shared";
 import type { CredentialDelivery } from "../harnesses/types.ts";
 import type { AgentRunConfig } from "./config-resolver.ts";
 
-/** Copied from the server env when set. Everything else is withheld from agents (fail closed). */
+/**
+ * The names a runner's base env may carry (`RunnerIsolation.baseEnv`: Host copies them from the server env when set).
+ * Everything else of the server's is withheld from agents (fail closed).
+ */
 export const ENV_ALLOWLIST = [
   "PATH",
   "HOME",
@@ -16,9 +19,12 @@ export const ENV_ALLOWLIST = [
   "TMPDIR",
 ] as const;
 
-/** The complete child env: the allowlist, plus what Brownie sets for this agent. */
+/**
+ * The complete child env: the runner's base env (`RunnerIsolation.baseEnv`, its allowlisted names only), plus what
+ * Brownie sets for this agent.
+ */
 export function buildAgentEnv(
-  serverEnv: NodeJS.ProcessEnv,
+  base: Record<string, string>,
   extra: {
     /** The env the harness's `prepareWorkspace` named (Claude Code: its config dir, no self-update). */
     harnessEnv: Record<string, string>;
@@ -30,28 +36,26 @@ export function buildAgentEnv(
      * fetches them through `bwn run` (secret blast radius spec).
      */
     env: Record<string, string>;
-    /** Where this agent reaches the agent listener: `BROWNIE_URL`, on both runtimes. */
+    /** Where this agent reaches the agent listener: `BROWNIE_URL`, on every runner. */
     listenerUrl: string;
-    /** Local only: the folder holding the host `bwn` link, put first on the agent's PATH. */
-    hostBinDir?: string;
     agentToken: string;
     /** The Browser setting is on (browser spec §6.1): where the agent's `/browser` relay is. */
     browser?: { cdpUrl: string };
   },
-  runtime: "local" | "docker",
 ): Record<string, string> {
   // The resolver already refuses a yaml env entry with a tier-1 name; dropping them here too keeps a name Brownie
-  // owns (BROWNIE_URL on a local start, LD_PRELOAD) from reaching a process if that check is ever bypassed.
-  // Env only here: a credential's files were written by its adapter and are mounted (Docker) or linked (local) by
+  // owns (BROWNIE_URL, LD_PRELOAD) from reaching a process if that check is ever bypassed.
+  // Env only here: a credential's files were written by its adapter and are mounted (an image's workload) or linked by
   // the workspace prepare, so they never reach the process env.
   const yamlEnv = Object.fromEntries(
     Object.entries(extra.env).filter(([k]) => !isReservedEnvName(k)),
   );
   // The yaml env goes in first so nothing a user names can override what Brownie sets below.
   const env: Record<string, string> = { ...yamlEnv };
-  // A container gets none of the host's env: the image supplies its own PATH and HOME.
+  // The allowlisted names are the runner's alone: a container's base env is empty (the image supplies its own PATH and
+  // HOME), a host's is the server's own, with the `bwn` folder first on PATH.
   for (const k of ENV_ALLOWLIST) {
-    const v = runtime === "local" ? serverEnv[k] : undefined;
+    const v = base[k];
     if (v) env[k] = v;
     else delete env[k];
   }
@@ -59,9 +63,6 @@ export function buildAgentEnv(
   for (const k of extra.credential.unset ?? []) delete env[k]; // exactly one credential var
   Object.assign(env, extra.credential.env);
   env.BROWNIE_URL = extra.listenerUrl;
-  // A container's PATH is the image's, where /opt/brownie/bin/bwn is already first.
-  if (runtime === "local" && extra.hostBinDir)
-    env.PATH = env.PATH ? `${extra.hostBinDir}:${env.PATH}` : extra.hostBinDir;
   // With the setting off the names are dropped, so an agent's own env never carries them (config issue, §6.1).
   delete env.AGENT_BROWSER_CDP;
   delete env.AGENT_BROWSER_CDP_HEADERS;
@@ -91,7 +92,7 @@ export function buildRuntimeSpec(i: {
   bin: string;
   /** The harness's launch options (its id and what only it takes). */
   harness: AgentRuntimeSpec["harness"];
-  config: Pick<AgentRunConfig, "runtime" | "model" | "effort">;
+  config: Pick<AgentRunConfig, "model" | "effort">;
   mounts: Mount[];
 }): AgentRuntimeSpec {
   return {
@@ -100,7 +101,6 @@ export function buildRuntimeSpec(i: {
     cwd: i.workdir,
     env: i.env,
     bin: i.bin,
-    runtime: i.config.runtime,
     ...(i.config.model ? { model: i.config.model } : {}),
     ...(i.config.effort ? { effort: i.config.effort } : {}),
     harness: i.harness,

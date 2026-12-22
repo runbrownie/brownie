@@ -154,7 +154,7 @@ test("Agents list: inline note priority, '3 running' before the radio pair, hidd
     agentSummary({
       handle: "a",
       displayName: "Disabled",
-      runtimeDisabled: "The local runtime is disabled on this server.",
+      runnerOff: "Host runners are turned off on this server.",
       status: "rate_limited",
       rateLimitedUntil: until,
       background: { tasks: tasks(2), crons: 2 },
@@ -202,7 +202,7 @@ test("Agents list: inline note priority, '3 running' before the radio pair, hidd
     const row = await screen.findByRole("link", { name: new RegExp(name) });
     return row.querySelector("[data-agent-note]")?.textContent ?? null;
   };
-  expect(await note("Disabled")).toBe("Local runtime disabled");
+  expect(await note("Disabled")).toBe("Host runners turned off");
   expect(await note("Paused")).toBe("retrying at 14:30");
   expect(await note("Exact")).toBe("until 14:30");
   expect(await note("Busy")).toBe("Waiting on 3 tasks");

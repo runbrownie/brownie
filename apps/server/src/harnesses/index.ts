@@ -1,10 +1,4 @@
-import {
-  createClaudeDriver,
-  type DriverLog,
-  type HarnessDriver,
-  localTransport,
-  type TransportFactory,
-} from "@brownie/harness";
+import { createClaudeDriver, type DriverLog, type HarnessDriver } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { createClaudeAdapter } from "./claude/index.ts";
 import { createCodexAdapter } from "./codex/adapter.ts";
@@ -20,28 +14,22 @@ export function buildHarnessRegistry(o: {
   log?: DriverLog;
   /** `<BROWNIE_HOME>/state`: where a file-delivered credential lives (Codex's key, spec §8.1). */
   stateDir: string;
-  /** The Docker transport (the exec transport over the one ContainerManager). */
-  dockerTransport: TransportFactory;
   serverEnv?: NodeJS.ProcessEnv;
   /** What the boot probe checks the image with. */
   image: { docker: ImageLabels; ref: string };
   overrides?: HarnessOverrides;
 }): HarnessRegistry {
-  const claudeDriver: HarnessDriver = createClaudeDriver({
-    ...(o.log ? { log: o.log } : {}),
-    transports: { local: localTransport, docker: o.dockerTransport },
-  });
+  // The drivers take each start's transport from the agent's runner (runners spec §12.1).
+  const claudeDriver: HarnessDriver = createClaudeDriver(o.log ? { log: o.log } : {});
   const claude = createClaudeAdapter({
     bins: o.bins.claude,
     driver: claudeDriver,
-    verifyDriver:
-      o.overrides?.claude?.driver ?? createClaudeDriver({ transports: { local: localTransport } }),
+    verifyDriver: o.overrides?.claude?.driver ?? createClaudeDriver(),
     ...(o.serverEnv ? { serverEnv: o.serverEnv } : {}),
   });
   const codex = createCodexAdapter({
     bins: o.bins.codex,
     stateDir: o.stateDir,
-    dockerTransport: o.dockerTransport,
     ...(o.log ? { log: o.log } : {}),
   });
   return createHarnessRegistry([claude, codex], o.overrides, {

@@ -15,13 +15,16 @@ import { viewerOfActor } from "../principals/viewer.ts";
 export type ReviewSection =
   | "browser"
   | "docker"
-  | "runtime"
+  | "runner"
   | "secrets"
   | "credential"
   | "permissions";
 
-/** One side of a config write: its effective doc and what its layers resolved to. */
-export type ConfigSide = { doc: ConfigDoc; capabilities?: Capabilities };
+/**
+ * One side of a config write: its effective doc, what its layers resolved to, and the `sandboxed` capability of the
+ * runner its doc names (undefined: none named, or not a live runner).
+ */
+export type ConfigSide = { doc: ConfigDoc; capabilities?: Capabilities; sandboxed?: boolean };
 
 /** One sensitive change of a config write (spec §6.2), by name only: a secret's key, a credential's name. */
 export type SensitiveChange =
@@ -69,7 +72,7 @@ function loosened(a: ConfigDoc, b: ConfigDoc): boolean {
 }
 
 /**
- * The sensitive changes from `before` to `after` (spec §6.2), in a fixed order: Browser, Docker inside, runtime, secrets granted then
+ * The sensitive changes from `before` to `after` (spec §6.2), in a fixed order: Browser, Docker inside, runner, secrets granted then
  * revoked (by key), credential, permissions. Looser permissions is one change however many rules went (`loosened`).
  */
 export function sensitiveChanges(before: ConfigSide, after: ConfigSide): SensitiveChange[] {
@@ -80,7 +83,7 @@ export function sensitiveChanges(before: ConfigSide, after: ConfigSide): Sensiti
   if (browserOn(a) && !browserOn(b)) out.push({ verb: "browser_off" });
   if (!dockerOn(a) && dockerOn(b)) out.push({ verb: "docker_on" });
   if (dockerOn(a) && !dockerOn(b)) out.push({ verb: "docker_off" });
-  if (a.yaml.runtime !== "local" && b.yaml.runtime === "local") out.push({ verb: "unsandboxed" });
+  if (before.sandboxed !== false && after.sandboxed === false) out.push({ verb: "unsandboxed" });
   const had = secretKeys(before);
   const has = secretKeys(after);
   for (const k of [...has].sort()) if (!had.has(k)) out.push({ verb: "secret_granted", secret: k });
@@ -107,7 +110,7 @@ const SECTION: Record<SensitiveChange["verb"], ReviewSection | null> = {
   browser_off: null,
   docker_on: "docker",
   docker_off: null,
-  unsandboxed: "runtime",
+  unsandboxed: "runner",
   secret_granted: "secrets",
   secret_revoked: null,
   credential_assigned: "credential",

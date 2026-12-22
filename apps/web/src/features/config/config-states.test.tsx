@@ -8,7 +8,7 @@ import { CONFIG_PAGE_MSG } from "@/features/config/messages";
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { agentSummary, detail } from "@/test/session-fixtures";
+import { agentSummary, detail, runnersBody } from "@/test/session-fixtures";
 
 // The editor's chunk fails, so a raw tab is the textarea the page falls back to.
 vi.mock("@/components/code-editor/code-editor", () =>
@@ -43,7 +43,7 @@ const identity = (handle: string, version: string): AgentConfigResponse["identit
 const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
-    "agent.yaml": file("runtime: docker\nmodel: sonnet\n", "h-yaml"),
+    "agent.yaml": file("runner: this-machine-docker\nmodel: sonnet\n", "h-yaml"),
     "persona.md": file("You review.\n", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
@@ -94,11 +94,11 @@ beforeEach(() => {
         warmWindowMinutes: 70,
         loopGuardMessages: 10,
         loopGuardWindowMinutes: 10,
-        allowLocalRuntime: true,
         updatedAt: null,
         updatedBy: null,
       }),
     "GET /api/credentials": () => json({ credentials: [] }),
+    "GET /api/runners": () => json(runnersBody()),
   });
 });
 
@@ -308,8 +308,8 @@ test("before saving, the outcome line names the saved handle and the running rep
 });
 
 test.each([
-  { name: "on", yaml: "runtime: docker\n" },
-  { name: "off", yaml: "runtime: docker\ndocker:\n  enabled: true\n" },
+  { name: "on", yaml: "runner: this-machine-docker\n" },
+  { name: "off", yaml: "runner: this-machine-docker\ndocker:\n  enabled: true\n" },
 ])(
   "turning Docker inside $name, before saving, says the container is recreated and its data kept",
   async ({ yaml }) => {
@@ -328,12 +328,12 @@ test.each([
   },
 );
 
-test("saving Docker inside off on a Local agent replaces the focused checkbox with its read-only line, and focus goes to the section heading", async () => {
+test("saving Docker inside off on a Host runner agent replaces the focused checkbox with its read-only line, and focus goes to the section heading", async () => {
   const withYaml = (yaml: string) =>
     cfg({ files: { ...cfg().files, "agent.yaml": file(yaml, "h-yaml") } });
-  config = withYaml("runtime: local\ndocker:\n  enabled: true\n");
+  config = withYaml("runner: this-machine-host\ndocker:\n  enabled: true\n");
   put = () => {
-    config = withYaml("runtime: local\n");
+    config = withYaml("runner: this-machine-host\n");
     return json({
       agent: agentSummary({ ...agent, ref: ANA }),
       identity: config.identity,
@@ -354,11 +354,11 @@ test("saving Docker inside off on a Local agent replaces the focused checkbox wi
   expect(within(region).getByRole("heading", { name: "Docker inside" })).toHaveFocus();
 });
 
-test("turning Docker inside off on a Local agent doesn't say a container is recreated", async () => {
+test("turning Docker inside off on a Host runner agent doesn't say a container is recreated", async () => {
   config = cfg({
     files: {
       ...cfg().files,
-      "agent.yaml": file("runtime: local\ndocker:\n  enabled: true\n", "h-yaml"),
+      "agent.yaml": file("runner: this-machine-host\ndocker:\n  enabled: true\n", "h-yaml"),
     },
   });
   await open();

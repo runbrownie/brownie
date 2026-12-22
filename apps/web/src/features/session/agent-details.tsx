@@ -56,7 +56,9 @@ import { useViewerIsHuman } from "@/lib/session";
 import { useShortcut } from "@/lib/shortcuts";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
-import { LocalFullAccessBadge, useLocalRiskLabel } from "../agents/local-risk";
+import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
+import { RUNNER_COPY } from "../runners/messages";
+import { runnerItemLabel } from "../runners/runner-field";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
@@ -146,13 +148,13 @@ export function Why({ label, children }: { label: string; children: ReactNode })
   );
 }
 
-/** Why a local agent can't start here (S5 UI design §3.2): Agent details' Runtime row and a
- *  timeline error with `fix: "runtime"` both offer it. */
-export function LocalRuntimeWhy() {
+/** Why an agent on a Host runner can't start here (S5 UI design §3.2): Agent details' Runner row and a
+ *  timeline error with `fix: "runner"` both offer it. */
+export function RunnerOffWhy() {
   return (
-    <Why label="Why is the local runtime disabled?">
+    <Why label="Why are Host runners turned off?">
       An operator has to allow unsandboxed agents by setting{" "}
-      <code className="font-mono">BROWNIE_ALLOW_LOCAL_RUNTIME=true</code>. Until then this agent
+      <code className="font-mono">BROWNIE_ALLOW_HOST_RUNNERS=true</code>. Until then this agent
       can't start.
     </Why>
   );
@@ -744,7 +746,7 @@ const DOCKER_WORD: Record<DockerInsideState, string> = {
   no_sysbox: "On · no Sysbox",
   unknown: "On · couldn't check",
   failed: "On · didn't start",
-  local: "On · not used (Local)",
+  ignored: "On · ignored on Host runners",
   no_engine: "On · no Docker Engine",
 };
 
@@ -786,25 +788,39 @@ function DockerInsideRow({
   );
 }
 
-function Runtime({ agent }: { agent: AgentSummary }) {
+function Runner({ agent }: { agent: AgentSummary }) {
   const parentHandle = useHandle(agent.session?.parentRef ?? "");
-  const riskLabel = useLocalRiskLabel(agent.harness, agent.runtime);
+  const riskLabel = useFullAccessLabel(agent.harness, agent.runner);
   // The restart that is pending applies these lines ("model: sonnet → opus"); a row says so only for its own.
   const pendingFor = (field: "model" | "effort") =>
     agent.restartPending && agent.restartChanges.some((l) => l.startsWith(field));
   // A Docker inside change waiting for the restart (#358): the row keeps the running sandbox's state and says where it
-  // goes after the turn. Not for Local, which has no Docker inside either way. The Browser row follows the setting as
+  // goes after the turn. Not on a runner that ignores it (Host), which has no Docker inside either way. The Browser row follows the setting as
   // soon as it is saved, except turned off: the browser runs until the restart removes it, so its state stays and says
   // so. Turned on, it is already true (it can be opened and taken over at once): no hint, as the restart line says it.
   const dockerTurning = (state: DockerInsideState): TurningTo => {
-    if (!agent.restartPending || state === "local") return undefined;
+    if (!agent.restartPending || state === "ignored") return undefined;
     if (agent.restartChanges.includes(DOCKER_TURNED_ON)) return "on";
     if (agent.restartChanges.includes(DOCKER_TURNED_OFF)) return "off";
     return undefined;
   };
   return (
-    <Section title="Runtime">
+    <Section title="Runner">
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        {agent.runner && (
+          <>
+            <dt className="text-muted-foreground">{RUNNER_COPY.label}</dt>
+            <dd className="grid min-w-0 gap-0.5">
+              <span className="[overflow-wrap:anywhere]">{runnerItemLabel(agent.runner)}</span>
+              {agent.runner.status !== "ready" && agent.runner.reason && (
+                <span className="text-muted-foreground">{agent.runner.reason}</span>
+              )}
+              {agent.kind === "ephemeral" && (
+                <span className="text-muted-foreground">{RUNNER_COPY.spawned}</span>
+              )}
+            </dd>
+          </>
+        )}
         {/* A terminated agent has nothing to configure (AgentMenu hides Configure for it too). */}
         {!isTerminated(agent) && agent.kind !== "session" && (
           <>
@@ -838,7 +854,7 @@ function Runtime({ agent }: { agent: AgentSummary }) {
             harness={agent.harness}
           />
         </dd>
-        {agent.runtime === "docker" && agent.image && (
+        {agent.runner?.capabilities.image && agent.image && (
           <>
             <dt className="text-muted-foreground">Image</dt>
             <dd className="grid min-w-0 gap-0.5">
@@ -855,22 +871,24 @@ function Runtime({ agent }: { agent: AgentSummary }) {
             </dd>
           </>
         )}
-        {agent.runtime === "local" && (
+        {unsandboxed(agent.runner) && (
           <>
             <dt className="text-muted-foreground">Sandbox</dt>
             <dd className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-              {riskLabel ? <LocalFullAccessBadge /> : null}
+              {riskLabel ? <FullAccessBadge /> : null}
               <span>
                 Unsandboxed
-                {agent.runtimeDisabled && (
+                {agent.runnerOff && (
                   <span className="text-muted-foreground"> · disabled on this server</span>
                 )}
               </span>
-              {agent.runtimeDisabled && <LocalRuntimeWhy />}
+              {agent.runnerOff && <RunnerOffWhy />}
             </dd>
           </>
         )}
-        {agent.runtime === "docker" && !isTerminated(agent) && <ToolsRow agentRef={agent.ref} />}
+        {agent.runner?.capabilities.sandboxed && !isTerminated(agent) && (
+          <ToolsRow agentRef={agent.ref} />
+        )}
         {!isTerminated(agent) && <BrowserRow agent={agent} />}
         {agent.dockerInside != null && (
           <DockerInsideRow
@@ -983,7 +1001,7 @@ export function AgentDetails({
         {session && <SessionBlock agent={agent} />}
         <Work agent={agent} onClose={onClose} />
         <Usage agent={agent} />
-        <Runtime agent={agent} />
+        <Runner agent={agent} />
       </div>
     </div>
   );

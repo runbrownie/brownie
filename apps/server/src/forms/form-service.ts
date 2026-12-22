@@ -97,8 +97,11 @@ export type AccessDeps = {
   browserSupport(): Promise<{ ok: true } | { ok: false; reason: UnsupportedReason }>;
   /** Whether this host's Docker lists Sysbox (spec §4, PR 3): Docker inside needs it present. */
   sysbox(): Promise<SysboxSupport>;
-  /** The runtime of record, which decides Docker inside (PR 3). */
-  runtimeOf(ref: string): Promise<"docker" | "local" | undefined>;
+  /**
+   * The `sandboxed` capability of the agent's runner of record, which decides Docker inside (PR 3): an agent outside a
+   * sandbox already reaches its machine's Docker. Undefined when the runner can't be read or isn't a live runner.
+   */
+  sandboxedOf(ref: string): Promise<boolean | undefined>;
 };
 
 /** A form's title; an access request has none (its notices word the capability themselves, spec §5.5). */
@@ -270,7 +273,7 @@ export class FormService {
             throw new FormRefusedError(`${browserUnsupportedMessage(support.reason)} Ask a human.`);
         } else {
           const refused = await dockerBlocker(access, caller.ref);
-          if (refused === "local") throw new FormRefusedError(LOCAL_HAS_DOCKER);
+          if (refused === "unsandboxed") throw new FormRefusedError(LOCAL_HAS_DOCKER);
           if (refused === "no_sysbox") throw new FormRefusedError(NO_SYSBOX);
         }
         const userId = await this.d.tasks.firstHumanUp(tx, caller.id);
@@ -1002,14 +1005,14 @@ function isOpenAccessRace(e: unknown): boolean {
 }
 
 /**
- * Why Docker inside can't be given to agent `ref` on this host (spec §4, §5.3): the agent already runs on this machine
- * (`local`), or the host lists no Sysbox (`no_sysbox`, only for `absent`: an `unknown` reading never refuses). Null when none.
+ * Why Docker inside can't be given to agent `ref` on this host (spec §4, §5.3): its runner isn't sandboxed
+ * (`unsandboxed`: it already reaches its machine's Docker), or the host lists no Sysbox (`no_sysbox`, only for `absent`: an `unknown` reading never refuses). Null when none.
  */
 async function dockerBlocker(
   access: AccessDeps,
   ref: string,
-): Promise<"local" | "no_sysbox" | null> {
-  if ((await access.runtimeOf(ref)) === "local") return "local";
+): Promise<"unsandboxed" | "no_sysbox" | null> {
+  if ((await access.sandboxedOf(ref)) === false) return "unsandboxed";
   return (await access.sysbox()) === "absent" ? "no_sysbox" : null;
 }
 

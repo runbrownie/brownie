@@ -4,6 +4,7 @@ import {
   type AgentConfigFile,
   agentText,
   CHIEF_LOCKS,
+  HARNESSES,
   harnessIdSchema,
   refOf,
   sendMessagesBodySchema,
@@ -18,7 +19,6 @@ import {
 } from "../agents/config-resolver.ts";
 import type { AgentConfigStore, ConfigAgent } from "../agents/config-store.ts";
 import type { EventStore, Exec, PendingRow } from "../agents/event-store.ts";
-import { resolveProfileRuntime } from "../agents/policy-inputs.ts";
 import {
   agentYamlText,
   copyFiles,
@@ -27,7 +27,6 @@ import {
 } from "../agents/profile-copy.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
 import { projectsNamed } from "../agents/start.ts";
-import type { Config } from "../config.ts";
 import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
@@ -46,16 +45,11 @@ import {
 import { resolveText, UnknownMentionsError } from "../principals/principal-text.ts";
 import { SYSTEM, viewerOfAgent } from "../principals/viewer.ts";
 import type { ProfileIndex } from "../profiles/profile-index.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 import { WorkspaceError } from "../workspace/links.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import { spawnHandle } from "./handle.ts";
-import {
-  type ChildConfig,
-  droppedNote,
-  type Inherited,
-  inheritFrom,
-  spawnerHolds,
-} from "./inherit.ts";
+import { type ChildConfig, droppedNote, type Inherited, inheritFrom } from "./inherit.ts";
 import { maySpawn } from "./may-spawn.ts";
 
 type Profile = Awaited<ReturnType<ProfileIndex["loadValid"]>>;
@@ -70,10 +64,12 @@ type Copy = {
   files: Partial<Record<AgentConfigFile, string>>;
   /** The copy's agent.yaml as parsed (a profile lists no projects). */
   child: ChildConfig;
+  /** The copy runs in bypass mode, which needs a sandboxed runner: its spawner's must be one. */
+  bypass: boolean;
   /** The projects the child's kits list: a spawned agent's are its spawner's, so these only show in the note. */
   kitProjects: string[];
 };
-type Granted = Extract<Inherited, { ok: true }>;
+
 type Refused = { ok: false; message: string };
 
 const SHUTTING_DOWN = "Brownie is shutting down; spawn again after it restarts.";
@@ -81,6 +77,10 @@ const CANT_SPAWN = "You can't spawn agents.";
 const cantSpawn = (profile: string) => `You can't spawn profile ${profile}.`;
 const missingOrInvalid = (profile: string) =>
   `Profile ${profile} is missing or invalid; ask your manager to fix it.`;
+const bypassUnsandboxed = (profile: string) =>
+  `Profile ${profile} runs in bypass mode, which needs a sandboxed runner. Spawned agents run on your runner, which isn't sandboxed, so you can't spawn it.`;
+const localRiskUnsandboxed = (profile: string, label: string) =>
+  `Profile ${profile} uses ${label}, which needs a person's confirmation on a Host runner. Spawned agents run on your runner, which is a Host runner, so you can't spawn it.`;
 const fail = (message: string): Refused => ({ ok: false, message });
 /** I2 §6.2: spawning follows the running process's config; a tool call always has one, so this is a guard. */
 const notRunning = (handle: string) => fail(`@${handle} isn't running.`);
@@ -106,9 +106,10 @@ export class SpawnService {
       configs: Pick<AgentConfigStore, "create" | "discard" | "parse">;
       router: Pick<Router, "persistPeerEvents" | "handOffRows" | "handOffBrief">;
       runtimes: Pick<AgentRuntimes, "startedOf">;
+      /** The live runners: whether the spawner's runner, which the child runs on, is sandboxed (bypass needs it). */
+      runners: Pick<RunnerRegistry, "get">;
       /** The spawner's current effective config, the other half of what it passes on (I2 §6.2). */
       resolver: Pick<ConfigResolver, "effective">;
-      config: Config;
       log: RuntimeLog;
       /** The closing latch (spec §5.2 step 1). */
       closing(): boolean;
@@ -163,7 +164,7 @@ export class SpawnService {
       if (e instanceof UnknownMentionsError) return fail(e.message);
       throw e;
     }
-    const copy = await this.copyOf(args.profile);
+    const copy = await this.copyOf(args.profile, started.config.runner);
     if (!copy) return fail(missingOrInvalid(args.profile));
     // Pre-checks without a lock (spec §5.2 step 2): nothing is materialized for a refused spawn.
     const pre = await this.check(started, current, copy, this.d.db);
@@ -194,16 +195,14 @@ export class SpawnService {
   }
 
   /**
-   * The copy a spawn of `name` writes, or null when the profile is missing, invalid or can't be copied. The child's
-   * runtime is the profile's, else docker (spec §7.1), fixed from here on.
+   * The copy a spawn of `name` writes, or null when the profile is missing, invalid or can't be copied. The child runs
+   * on `runner`, its spawner's, whatever the profile names (runners spec §5.3), fixed from here on.
    */
-  private async copyOf(name: string): Promise<Copy | null> {
+  private async copyOf(name: string, runner: string): Promise<Copy | null> {
     try {
       const profile = await this.d.profiles.loadValid(name);
-      const runtime = resolveProfileRuntime(profile.doc.yaml.runtime);
-      if (!runtime) return null;
       const copy = await readProfileCopy(profile, this.d.profiles.dir);
-      const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runtime }, ["projects"]));
+      const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runner }, ["projects"]));
       const parsed = this.d.configs.parse(
         Object.fromEntries(Object.entries(files).map(([k, content]) => [k, { content }])) as Record<
           AgentConfigFile,
@@ -217,6 +216,7 @@ export class SpawnService {
         copy,
         files: Object.fromEntries(Object.entries(files).filter(([, c]) => c !== null)),
         child: parsed.yaml,
+        bypass: parsed.yaml.permissionMode === "bypass",
         kitProjects: await this.kitProjects(parsed.yaml.kits),
       };
     } catch (err) {
@@ -227,33 +227,36 @@ export class SpawnService {
 
   /**
    * The inheritance rule (§6) against the spawner's current state. Its projects are read by name through `db` (the
-   * pool for the pre-check, the locked transaction for the re-check). What the child may hold is the stricter of
-   * `started` and `current` (I2 §6.2, `spawnerHolds`): a spawner counts as local only when both say so, so a spawner
-   * whose runtime can't be read counts as sandboxed (and one whose config can't be read never gets here).
+   * pool for the pre-check, the locked transaction for the re-check). The spawn check (the credential, §9.4) judges the
+   * harness of the running process (`started`), and bypass its runner.
    */
   private async check(
     started: Effective,
     current: Effective,
     copy: Copy,
     db: Exec,
-  ): Promise<{ ok: true; inherited: Granted } | Refused> {
+  ): Promise<{ ok: true; inherited: Inherited } | Refused> {
     const harness = harnessIdSchema.safeParse(copy.profile.doc.yaml.harness);
     if (!harness.success) return fail(missingOrInvalid(copy.profileName));
-    const holds = spawnerHolds(current, started);
-    // One check for the web and the server (spec §17.6): the runtime refusals, then the credential (§9.4).
+    // One check for the web and the server (spec §17.6): the credential (§9.4).
     const refused = spawnCheck({
-      spawner: { harness: started.config.harness, runtime: holds.runtime },
+      spawner: { harness: started.config.harness },
       profile: {
         name: copy.profileName,
         harness: harness.data,
-        runtime: copy.child.runtime,
         ...(copy.child.credential ? { credential: copy.child.credential } : {}),
       },
-      localRuntimeAllowed: this.d.config.allowLocalRuntime,
     });
     if (refused) return fail(agentText(refused));
+    // The child runs on its spawner's runner (runners spec §5.3), so a bypass profile, or one whose harness has a
+    // `localRisk` (a person's confirmation outside a sandbox), needs that runner sandboxed.
+    if (!this.d.runners.get(started.config.runner)?.isolation.capabilities.sandboxed) {
+      if (copy.bypass) return fail(bypassUnsandboxed(copy.profileName));
+      if (HARNESSES[harness.data].localRisk)
+        return fail(localRiskUnsandboxed(copy.profileName, HARNESSES[harness.data].label));
+    }
     // The profile's credential must still exist, for the profile's harness: a scan only warns about a deleted one,
-    // and the child would fail at its start. Judged again under the lock with the rest, after the runtime refusals.
+    // and the child would fail at its start. Judged again under the lock with the rest.
     const named = copy.child.credential;
     if (named !== undefined) {
       const [cred] = await db
@@ -263,15 +266,9 @@ export class SpawnService {
       if (cred?.harness !== harness.data) return fail(missingOrInvalid(copy.profileName));
     }
     const inherited = inheritFrom(
-      {
-        grants: await projectsNamed(db, effectiveProjects(current)),
-        ...holds,
-      },
+      { grants: await projectsNamed(db, effectiveProjects(current)) },
       { ...copy.child, projects: [...copy.child.projects, ...copy.kitProjects] },
-      { localRuntimeAllowed: this.d.config.allowLocalRuntime },
-      `Profile ${copy.profileName}`,
     );
-    if (!inherited.ok) return fail(inherited.refusal);
     return { ok: true, inherited };
   }
 
@@ -301,7 +298,7 @@ export class SpawnService {
     description: string,
     copy: Copy,
     caller: AgentRecord,
-    inherited: Granted,
+    inherited: Inherited,
   ): Promise<"ok" | Refused> {
     const { workspace, configs } = this.d;
     const { ref } = agent;
@@ -364,7 +361,7 @@ export class SpawnService {
       child: AgentRecord;
       brief: PendingRow;
       peers: PendingRow[];
-      inherited: Granted;
+      inherited: Inherited;
     };
     let out: Done | Refused | "taken";
     try {
@@ -385,8 +382,7 @@ export class SpawnService {
           return fail(cantSpawn(copy.profileName));
         // `current` was resolved before materialize (a disk read, kept out of this transaction). A config save in
         // between can make the dropped note look one edit old, but that is never unsafe: nothing about the spawner is
-        // stored, and the child's own start re-derives everything from its spawner (`deriveInheritance`, the stricter
-        // of started and current).
+        // stored, and the child's own start re-derives everything from its spawner (`deriveInheritance`).
         const c = await this.check(started, current, copy, tx);
         if (!c.ok) return c;
         // Create the principal only once nothing can refuse any more: a refusal returns and commits, which would orphan it.

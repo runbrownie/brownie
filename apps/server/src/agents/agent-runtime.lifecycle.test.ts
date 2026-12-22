@@ -1,3 +1,4 @@
+import type { HarnessStartOptions } from "@brownie/harness";
 import type { ServerMessage } from "@brownie/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { principalSql } from "../test/principals.ts";
@@ -9,6 +10,7 @@ import type { EventStore } from "./event-store.ts";
 import { ev, type FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import {
+  hostRun,
   noForward,
   noopTokens,
   okSpec,
@@ -17,6 +19,12 @@ import {
   silentLog,
 } from "./testing/runtime-harness.ts";
 import { RecordingSlots } from "./testing/slots.ts";
+
+/** What a start asked the driver for besides the runner's transport (always passed). */
+const startOpts = (p: { opts: HarnessStartOptions }) => {
+  const { transport: _, ...opts } = p.opts;
+  return opts;
+};
 
 const h = new RuntimeHarness();
 let t: RuntimeHarness["t"];
@@ -62,7 +70,7 @@ test("starts on demand, writes one envelope turn, and persists everything in seq
   expect(rt.live().status).toBe("hibernated");
   await send("hello");
   const p = driver.last;
-  expect(p.opts).toEqual({});
+  expect(startOpts(p)).toEqual({});
   expect(p.spec.env).toEqual({ TOKEN_SEEN: "yes" });
   expect(p.sent).toEqual([
     [
@@ -145,7 +153,7 @@ test("resumes with the stored session id; the attempt's batch turn clears errore
   await makeRuntime({ sessionId: "sess-9", status: "errored" });
   expect(rt.live().status).toBe("errored");
   await send("again");
-  expect(driver.last.opts).toEqual({ resumeSessionId: "sess-9" });
+  expect(startOpts(driver.last)).toEqual({ resumeSessionId: "sess-9" });
   driver.last.emit(ev.session("sess-9"), ev.turn());
   await rt.settled();
   expect(rt.live().status).toBe("working");
@@ -288,7 +296,7 @@ test("the runtime does not hold the handle lock around prepareStart (the real on
     harnesses: testHarnesses(driver),
     log: silentLog,
     slots: new RecordingSlots(),
-    prepareStart: (a) => lock.run(a.handle, async () => okSpec(a)),
+    prepareStart: (a) => lock.run(a.handle, async () => ({ ...hostRun(a), ...okSpec(a) })),
   });
   await rt.init();
   const outcome = await Promise.race([
@@ -368,13 +376,13 @@ test("unexpected exit mid-turn: open turn closed as process_exited; the recovery
     await t.sql`select is_error, terminal_reason from turns where agent_id = ${agentId}`;
   expect(last).toEqual({ is_error: true, terminal_reason: "process_exited" });
   expect(driver.starts).toHaveLength(2);
-  expect(driver.last.opts).toEqual({ resumeSessionId: "sess-5" });
+  expect(startOpts(driver.last)).toEqual({ resumeSessionId: "sess-5" });
 });
 
 test("a forked session's first session_started id becomes its session_id", async () => {
   rt.forkOnStart({ snapshotId: "snap-1", contextTokens: 1200 });
   await send("Look into pricing.");
-  expect(driver.last.opts).toEqual({ fork: { snapshotId: "snap-1" } });
+  expect(startOpts(driver.last)).toEqual({ fork: { snapshotId: "snap-1" } });
   expect((await events()).find((e) => e.type === "process_started")?.event).toMatchObject({
     resumed: false,
   });
@@ -386,7 +394,7 @@ test("a forked session's first session_started id becomes its session_id", async
   driver.last.exit(1, "boom");
   await rt.settled();
   await send("again");
-  expect(driver.last.opts).toEqual({ resumeSessionId: "sess-fork" });
+  expect(startOpts(driver.last)).toEqual({ resumeSessionId: "sess-fork" });
 });
 
 test("a fork whose process ends before session_started forks again on the next start", async () => {
@@ -397,14 +405,14 @@ test("a fork whose process ends before session_started forks again on the next s
   await send("again");
   expect(driver.starts.length).toBeGreaterThan(1);
   for (const s of driver.starts)
-    expect(s.opts).toEqual({ fork: { threadId: "th-1", lastTurnId: "turn-1" } });
+    expect(startOpts(s)).toEqual({ fork: { threadId: "th-1", lastTurnId: "turn-1" } });
 });
 
 test("a stored session wins over a pending fork", async () => {
   await makeRuntime({ sessionId: "sess-own" });
   rt.forkOnStart({ snapshotId: "snap-1", contextTokens: 0 });
   await send("hi");
-  expect(driver.last.opts).toEqual({ resumeSessionId: "sess-own" });
+  expect(startOpts(driver.last)).toEqual({ resumeSessionId: "sess-own" });
 });
 
 test("interrupt: 409 while hibernated or starting; allowed with an open turn", async () => {
@@ -526,7 +534,7 @@ test("pending after a failed start, then delivered as one turn on the next start
     store,
     bus,
     harnesses: testHarnesses(driver),
-    prepareStart: async (a) => okSpec(a),
+    prepareStart: async (a) => ({ ...hostRun(a), ...okSpec(a) }),
     log: silentLog,
     slots: new RecordingSlots(),
   });
@@ -614,6 +622,6 @@ test("an exit while the DB is failing still resets the runtime so a later send r
   vi.restoreAllMocks();
   await send("z");
   expect(driver.starts).toHaveLength(2);
-  expect(driver.last.opts).toEqual({ resumeSessionId: "sess-7" });
+  expect(startOpts(driver.last)).toEqual({ resumeSessionId: "sess-7" });
   expect(driver.last.sent.at(-1)?.map((m) => m.body)).toEqual(["z"]);
 });

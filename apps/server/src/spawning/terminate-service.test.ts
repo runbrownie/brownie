@@ -43,7 +43,7 @@ async function setup() {
   await writeProfile(
     app,
     "dev",
-    "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
+    "display_name: Dev\ndescription: Builds.\nharness: claude\nrunner: this-machine-host\n",
   );
   const lead = await app.seedAgent({
     handle: "lead",

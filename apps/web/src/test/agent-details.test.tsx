@@ -27,7 +27,7 @@ import { sessionQueryOptions } from "@/lib/session";
 import { harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { json, mockApi, validQuery } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary } from "@/test/session-fixtures";
+import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -563,38 +563,66 @@ test("Usage: still links while loading or with no turns, and shows no estimate",
   );
 });
 
-test("Runtime: credential and projects; Unsandboxed only for a local agent", async () => {
+test("Runner: credential and projects; Unsandboxed only for a Host agent", async () => {
   const first = setup({
     agent: agentSummary({
-      runtime: "local",
+      runner: hostRunner,
       credential: "work",
       projects: ["web"],
     }),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.getByText("work")).toBeInTheDocument();
   expect(rt.getByText("web")).toBeInTheDocument();
   expect(rt.getByText("Unsandboxed")).toBeInTheDocument();
   first.unmount();
   setup({
-    agent: agentSummary({ runtime: "docker", image: { running: "node:22", next: "node:22" } }),
+    agent: agentSummary({ runner: dockerRunner, image: { running: "node:22", next: "node:22" } }),
   });
-  const docker = within(await section("Runtime"));
+  const docker = within(await section("Runner"));
   expect(docker.getByText("node:22")).toBeInTheDocument();
   expect(docker.queryByText("Unsandboxed")).toBeNull();
+});
+
+test("Runner: the runner row names the agent's runner, with its status and reason when it isn't ready", async () => {
+  const first = setup({ agent: agentSummary({ runner: dockerRunner }) });
+  const ok = within(await section("Runner"));
+  expect(ok.getByText("Runner", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    /^This machine \(Docker\)$/,
+  );
+  first.unmount();
+  setup({
+    agent: agentSummary({
+      runner: {
+        ...hostRunner,
+        status: "unavailable",
+        reason: "Host runners are turned off on this server.",
+      },
+    }),
+  });
+  const off = within(await section("Runner"));
+  expect(off.getByText("Runner", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "This machine (Host) · UnavailableHost runners are turned off on this server.",
+  );
+});
+
+test("Runner: a spawned agent's runner says it runs on its spawner's", async () => {
+  setup({ agent: agentSummary({ kind: "ephemeral", runner: dockerRunner }) });
+  const rt = within(await section("Runner"));
+  expect(rt.getByText("Runs on its spawner's runner.")).toBeInTheDocument();
 });
 
 const GIB = 1024 ** 3;
 const toolsUrl = (ref: string) => `GET /api/agents/${ref}/tools-usage`;
 const dockerAgent = () =>
-  agentSummary({ runtime: "docker", image: { running: "node:22", next: "node:22" } });
+  agentSummary({ runner: dockerRunner, image: { running: "node:22", next: "node:22" } });
 /** The Tools row's value: the `dd` after the label. */
 const toolsValue = async () => {
   const label = await screen.findByText(TOOLS_COPY.label);
   return label.closest("dt")?.nextElementSibling as HTMLElement;
 };
 
-test("Runtime: a Docker agent's Tools row shows its tools folder's size, with its tooltip on the info glyph", async () => {
+test("Runner: a Docker agent's Tools row shows its tools folder's size, with its tooltip on the info glyph", async () => {
   const a = dockerAgent();
   mockApi({ [toolsUrl(a.ref)]: () => json({ bytes: Math.round(1.2 * GIB) }) });
   setup({ agent: a });
@@ -604,35 +632,35 @@ test("Runtime: a Docker agent's Tools row shows its tools folder's size, with it
   expect(await screen.findByRole("tooltip")).toHaveTextContent(TOOLS_COPY.tip);
 });
 
-test("Runtime: a tools folder not measured in time reads as a dash", async () => {
+test("Runner: a tools folder not measured in time reads as a dash", async () => {
   const a = dockerAgent();
   mockApi({ [toolsUrl(a.ref)]: () => json({ bytes: null }) });
   setup({ agent: a });
   expect(await screen.findByRole("img", { name: "Not measured" })).toHaveTextContent("—");
 });
 
-test("Runtime: no Tools row without a tools folder, for a local agent, or for a terminated one", async () => {
+test("Runner: no Tools row without a tools folder, for a Host agent, or for a terminated one", async () => {
   const a = dockerAgent();
   const api = mockApi({ [toolsUrl(a.ref)]: () => json({ folder: false }) });
   const first = setup({ agent: a });
   await waitFor(() => expect(api.calls.some((c) => c.url.includes("/tools-usage"))).toBe(true));
-  await section("Runtime");
+  await section("Runner");
   await waitFor(() => expect(screen.queryByText(TOOLS_COPY.label)).toBeNull());
   first.unmount();
-  const second = setup({ agent: agentSummary({ runtime: "local" }) });
-  await section("Runtime");
+  const second = setup({ agent: agentSummary({ runner: hostRunner }) });
+  await section("Runner");
   expect(screen.queryByText(TOOLS_COPY.label)).toBeNull();
   second.unmount();
   const calls = api.calls.length;
   setup({ agent: { ...dockerAgent(), terminatedAt: NOW.toISOString() } as AgentSummary });
-  await section("Runtime");
+  await section("Runner");
   expect(screen.queryByText(TOOLS_COPY.label)).toBeNull();
   expect(api.calls.slice(calls).some((c) => c.url.includes("/tools-usage"))).toBe(false);
 });
 
-test("Runtime: a local agent's Unsandboxed line is labelled by a Sandbox row", async () => {
-  setup({ agent: agentSummary({ runtime: "local", credential: null }) });
-  const rt = within(await section("Runtime"));
+test("Runner: a Host agent's Unsandboxed line is labelled by a Sandbox row", async () => {
+  setup({ agent: agentSummary({ runner: hostRunner, credential: null }) });
+  const rt = within(await section("Runner"));
   const dt = rt.getByText("Sandbox", { selector: "dt" });
   expect(dt.nextElementSibling).toHaveTextContent("Unsandboxed");
 });
@@ -668,7 +696,7 @@ test("Org: a human manager shows their initials avatar, name and handle, not a l
   ).toEqual(["Reports to"]);
 });
 
-/** The text of a Runtime row's value. */
+/** The text of a Runner section row's value. */
 const rowValue = (rt: HTMLElement, label: string) =>
   within(rt)
     .getByText(label, { selector: "dt" })
@@ -681,14 +709,14 @@ const seedHarnesses = (qc: QueryClient) =>
 test.each([
   ["opus", "opus"],
   [null, "Claude Code default"],
-])("Runtime: the Model row shows %j as %s", async (model, text) => {
+])("Runner: the Model row shows %j as %s", async (model, text) => {
   setup({ agent: agentSummary({ model }), seed: seedHarnesses });
-  expect(rowValue(await section("Runtime"), "Model")).toBe(text);
+  expect(rowValue(await section("Runner"), "Model")).toBe(text);
 });
 
 test("agent details read Claude Code default for an unset model and effort of a Claude agent", async () => {
   setup({ agent: agentSummary({ model: null, effort: null }), seed: seedHarnesses });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rowValue(rt, "Model")).toBe("Claude Code default");
   expect(rowValue(rt, "Effort")).toBe("Claude Code default");
 });
@@ -698,7 +726,7 @@ test("agent details name a Codex agent's harness for an unset model and effort",
     agent: agentSummary({ harness: "codex", model: null, effort: null }),
     seed: seedHarnesses,
   });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rowValue(rt, "Model")).toBe("Codex default");
   expect(rowValue(rt, "Effort")).toBe("Codex default");
 });
@@ -708,12 +736,12 @@ test("agent details read Unknown, muted, when the harness is not in the list", a
     agent: agentSummary({ model: null, effort: "high" }),
     seed: (qc) => qc.setQueryData(harnessesQueryOptions.queryKey, []),
   });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rowValue(rt, "Model")).toBe("Unknown");
   expect(rowValue(rt, "Effort")).toBe("high");
 });
 
-test("Runtime: a pending restart marks only the row it changes with 'after this turn'", async () => {
+test("Runner: a pending restart marks only the row it changes with 'after this turn'", async () => {
   setup({
     agent: agentSummary({
       model: "opus",
@@ -722,12 +750,12 @@ test("Runtime: a pending restart marks only the row it changes with 'after this 
       restartChanges: ["model: sonnet → opus"],
     }),
   });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rowValue(rt, "Model")).toBe("opus · after this turn");
   expect(rowValue(rt, "Effort")).toBe("high");
 });
 
-test("Runtime: no restart pending, no 'after this turn'", async () => {
+test("Runner: no restart pending, no 'after this turn'", async () => {
   setup({
     agent: agentSummary({
       model: "opus",
@@ -735,50 +763,50 @@ test("Runtime: no restart pending, no 'after this turn'", async () => {
       restartChanges: ["model: sonnet → opus"],
     }),
   });
-  expect(rowValue(await section("Runtime"), "Model")).toBe("opus");
+  expect(rowValue(await section("Runner"), "Model")).toBe("opus");
 });
 
-test("Runtime: a Docker agent's Image row is the running image, and 'Next start' only when the config resolves to another", async () => {
+test("Runner: a Docker agent's Image row is the running image, and 'Next start' only when the config resolves to another", async () => {
   const first = setup({
     agent: agentSummary({
-      runtime: "docker",
+      runner: dockerRunner,
       image: { running: "ghcr.io/acme/dev:1", next: "ghcr.io/acme/dev:1" },
     }),
   });
-  expect(rowValue(await section("Runtime"), "Image")).not.toContain("Next start");
+  expect(rowValue(await section("Runner"), "Image")).not.toContain("Next start");
   first.unmount();
   const second = setup({
     agent: agentSummary({
-      runtime: "docker",
+      runner: dockerRunner,
       image: { running: "ghcr.io/acme/dev:1", next: "ghcr.io/acme/dev:2" },
     }),
   });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rowValue(rt, "Image")).toContain("ghcr.io/acme/dev:1");
   expect(rowValue(rt, "Image")).toMatch(/Next start:\s*ghcr\.io\/acme\/dev:2/);
   second.unmount();
   // Nothing running: the image the next start uses is the one shown.
   setup({
     agent: agentSummary({
-      runtime: "docker",
+      runner: dockerRunner,
       image: { running: null, next: "ghcr.io/acme/dev:2" },
     }),
   });
-  const idle = await section("Runtime");
+  const idle = await section("Runner");
   expect(rowValue(idle, "Image")).toContain("ghcr.io/acme/dev:2");
   expect(rowValue(idle, "Image")).not.toContain("Next start");
 });
 
-test("Runtime: the image's Copy button copies the whole reference", async () => {
+test("Runner: the image's Copy button copies the whole reference", async () => {
   const writeText = vi.fn(async () => {});
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   setup({
     agent: agentSummary({
-      runtime: "docker",
+      runner: dockerRunner,
       image: { running: "registry.example.com/team/some/very/long/path/dev:2026-11-25", next: "x" },
     }),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   await userEvent.click(rt.getByRole("button", { name: /^Copy image / }));
   expect(writeText).toHaveBeenCalledWith(
     "registry.example.com/team/some/very/long/path/dev:2026-11-25",
@@ -786,9 +814,9 @@ test("Runtime: the image's Copy button copies the whole reference", async () => 
   expect(await rt.findByRole("button", { name: "Copied" })).toBeInTheDocument();
 });
 
-test("Runtime: a Configuration row opens the agent's Configuration page", async () => {
+test("Runner: a Configuration row opens the agent's Configuration page", async () => {
   setup({ agent: agentSummary({ handle: "ana" }) });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.getByText("Configuration")).toBeInTheDocument();
   expect(rt.getByRole("link", { name: "Configure" })).toHaveAttribute(
     "href",
@@ -796,33 +824,33 @@ test("Runtime: a Configuration row opens the agent's Configuration page", async 
   );
 });
 
-test("Runtime: a terminated agent has no Configuration row", async () => {
+test("Runner: a terminated agent has no Configuration row", async () => {
   setup({
     agent: agentSummary({ status: "terminated", terminatedAt: "2026-11-19T10:00:00.000Z" }),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.queryByText("Configuration")).toBeNull();
   expect(rt.queryByRole("link", { name: "Configure" })).toBeNull();
 });
 
-test("Runtime: a deleted credential leaves no empty row; a disabled local runtime says so", async () => {
+test("Runner: a deleted credential leaves no empty row; Host runners turned off say so", async () => {
   setup({
-    agent: agentSummary({ runtime: "local", credential: null, runtimeDisabled: "disabled" }),
+    agent: agentSummary({ runner: hostRunner, credential: null, runnerOff: "disabled" }),
   });
-  const rt = await section("Runtime");
+  const rt = await section("Runner");
   expect(rt.textContent).not.toContain("Credential");
   expect(rt.textContent).toContain("Unsandboxed · disabled on this server");
 });
 
-test("Runtime: a disabled local runtime explains itself in a Why popover (distinct label, one paragraph)", async () => {
+test("Runner: Host runners turned off explain itself in a Why popover (distinct label, one paragraph)", async () => {
   setup({
-    agent: agentSummary({ runtime: "local", runtimeDisabled: "disabled", restartPending: true }),
+    agent: agentSummary({ runner: hostRunner, runnerOff: "disabled", restartPending: true }),
   });
-  const rt = within(await section("Runtime"));
-  await userEvent.click(rt.getByRole("button", { name: "Why is the local runtime disabled?" }));
+  const rt = within(await section("Runner"));
+  await userEvent.click(rt.getByRole("button", { name: "Why are Host runners turned off?" }));
   const pop = await screen.findByText(/An operator has to allow unsandboxed agents/);
   expect(pop.textContent).toBe(
-    "An operator has to allow unsandboxed agents by setting BROWNIE_ALLOW_LOCAL_RUNTIME=true. Until then this agent can't start.",
+    "An operator has to allow unsandboxed agents by setting BROWNIE_ALLOW_HOST_RUNNERS=true. Until then this agent can't start.",
   );
   expect(pop.tagName).toBe("P");
   expect(pop.parentElement?.children).toHaveLength(1);
@@ -911,7 +939,7 @@ test("every sr-only text is held by its own scroll box: nothing escapes to stret
   });
   const { container } = setup({
     agent: agentSummary({
-      runtime: "docker",
+      runner: dockerRunner,
       openTasks: 5,
       image: { running: "ghcr.io/acme/dev:1", next: "ghcr.io/acme/dev:2" },
     }),
@@ -949,10 +977,10 @@ test.each([
   ["unreachable", "Can't reach"],
   ["unsupported", "Unavailable"],
 ] as const)(
-  "Runtime: the Browser row reads %s as %s, as text linking to the Browser view",
+  "Runner: the Browser row reads %s as %s, as text linking to the Browser view",
   async (state, word) => {
     setup({ agent: agentSummary({ handle: "ana", browser: { state } }) });
-    const rt = within(await section("Runtime"));
+    const rt = within(await section("Runner"));
     expect(rt.getByText("Browser").tagName).toBe("DT");
     const link = rt.getByRole("link", { name: word });
     expect(link).toHaveAttribute("href", `/agents/${refFor("ana")}/browser`);
@@ -962,12 +990,12 @@ test.each([
   },
 );
 
-test("Runtime: the Browser setting off reads Off, linking a person to the configuration's Browser section", async () => {
+test("Runner: the Browser setting off reads Off, linking a person to the configuration's Browser section", async () => {
   setup({
     agent: agentSummary({ handle: "ana", browser: null }),
     seed: (qc) => qc.setQueryData(sessionQueryOptions.queryKey, { user: { ref: "h_or" } } as never),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.getByText("Browser").tagName).toBe("DT");
   expect(rt.getByRole("link", { name: "Off" })).toHaveAttribute(
     "href",
@@ -975,14 +1003,14 @@ test("Runtime: the Browser setting off reads Off, linking a person to the config
   );
 });
 
-test("Runtime: for an agent viewer, the Browser setting off reads Off as plain text", async () => {
+test("Runner: for an agent viewer, the Browser setting off reads Off as plain text", async () => {
   setup({ agent: agentSummary({ handle: "ana", browser: null }) });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.getByText("Off").tagName).toBe("DD");
   expect(rt.queryByRole("link", { name: "Off" })).toBeNull();
 });
 
-test("Runtime: a Chief of Staff's Browser row reads Off with no link, even for its owner", async () => {
+test("Runner: a Chief of Staff's Browser row reads Off with no link, even for its owner", async () => {
   setup({
     agent: agentSummary({ handle: "ana", browser: null, chiefOfStaff: true }),
     // The viewer is its owner: their session names it as their Chief of Staff.
@@ -991,12 +1019,12 @@ test("Runtime: a Chief of Staff's Browser row reads Off with no link, even for i
         user: { ref: refFor("or"), chiefOfStaff: { ref: refFor("ana"), displayName: "Ana" } },
       } as never),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.getByText("Off").tagName).toBe("DD");
   expect(rt.queryByRole("link", { name: "Off" })).toBeNull();
 });
 
-test("Runtime: a terminated agent has no Browser row", async () => {
+test("Runner: a terminated agent has no Browser row", async () => {
   setup({
     agent: agentSummary({
       status: "terminated",
@@ -1004,7 +1032,7 @@ test("Runtime: a terminated agent has no Browser row", async () => {
       browser: null,
     }),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.queryByText("Browser")).toBeNull();
 });
 
@@ -1013,13 +1041,13 @@ test.each([
   ["no_sysbox", "On · no Sysbox"],
   ["unknown", "On · couldn't check"],
   ["failed", "On · didn't start"],
-  ["local", "On · not used (Local)"],
+  ["ignored", "On · ignored on Host runners"],
   ["no_engine", "On · no Docker Engine"],
 ] as const)(
-  "Runtime: the Docker inside row reads %s as %s, as text with no dot or link",
+  "Runner: the Docker inside row reads %s as %s, as text with no dot or link",
   async (state, word) => {
     setup({ agent: agentSummary({ handle: "ana", dockerInside: state, browser: null }) });
-    const rt = within(await section("Runtime"));
+    const rt = within(await section("Runner"));
     expect(rt.getByText("Docker inside").tagName).toBe("DT");
     const value = rt.getByText(word);
     expect(value.tagName).toBe("DD");
@@ -1028,12 +1056,12 @@ test.each([
   },
 );
 
-test("Runtime: the Docker inside setting off reads Off, linking a person to the configuration's Docker inside section", async () => {
+test("Runner: the Docker inside setting off reads Off, linking a person to the configuration's Docker inside section", async () => {
   setup({
     agent: agentSummary({ handle: "ana", dockerInside: "off", browser: null }),
     seed: (qc) => qc.setQueryData(sessionQueryOptions.queryKey, { user: { ref: "h_or" } } as never),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   const row = rt.getByText("Docker inside").nextElementSibling as HTMLElement;
   expect(within(row).getByRole("link", { name: "Off" })).toHaveAttribute(
     "href",
@@ -1041,15 +1069,15 @@ test("Runtime: the Docker inside setting off reads Off, linking a person to the 
   );
 });
 
-test("Runtime: for an agent viewer, the Docker inside setting off reads Off as plain text", async () => {
+test("Runner: for an agent viewer, the Docker inside setting off reads Off as plain text", async () => {
   setup({ agent: agentSummary({ handle: "ana", dockerInside: "off", browser: null }) });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   const row = rt.getByText("Docker inside").nextElementSibling as HTMLElement;
   expect(row).toHaveTextContent(/^Off$/);
   expect(within(row).queryByRole("link")).toBeNull();
 });
 
-test("Runtime: a terminated agent (no Docker inside state) has no Docker inside row", async () => {
+test("Runner: a terminated agent (no Docker inside state) has no Docker inside row", async () => {
   setup({
     agent: agentSummary({
       status: "terminated",
@@ -1058,7 +1086,7 @@ test("Runtime: a terminated agent (no Docker inside state) has no Docker inside 
       dockerInside: null,
     }),
   });
-  const rt = within(await section("Runtime"));
+  const rt = within(await section("Runner"));
   expect(rt.queryByText("Docker inside")).toBeNull();
 });
 
@@ -1066,14 +1094,14 @@ test("Runtime: a terminated agent (no Docker inside state) has no Docker inside 
 const person = (qc: QueryClient) =>
   qc.setQueryData(sessionQueryOptions.queryKey, { user: { ref: "h_or" } } as never);
 const rowOf = async (label: string) =>
-  within(await section("Runtime")).getByText(label).nextElementSibling as HTMLElement;
+  within(await section("Runner")).getByText(label).nextElementSibling as HTMLElement;
 
 test.each([
   ["off", DOCKER_TURNED_ON, "Off · on after this turn"],
   ["on", DOCKER_TURNED_OFF, "On · off after this turn"],
   ["no_sysbox", DOCKER_TURNED_OFF, "On · no Sysbox · off after this turn"],
 ] as const)(
-  "Runtime: with a restart pending, Docker inside %s and %s reads %s",
+  "Runner: with a restart pending, Docker inside %s and %s reads %s",
   async (dockerInside, line, text) => {
     setup({
       agent: agentSummary({
@@ -1096,7 +1124,7 @@ test.each([
   },
 );
 
-test("Runtime: an agent viewer sees the hint after a plain Off", async () => {
+test("Runner: an agent viewer sees the hint after a plain Off", async () => {
   setup({
     agent: agentSummary({
       handle: "ana",
@@ -1123,11 +1151,11 @@ test.each([
     "Off",
   ],
   [
-    "a Local agent",
-    { dockerInside: "local", restartPending: true, restartChanges: [DOCKER_TURNED_ON] },
-    "On · not used (Local)",
+    "a Host agent",
+    { dockerInside: "ignored", restartPending: true, restartChanges: [DOCKER_TURNED_ON] },
+    "On · ignored on Host runners",
   ],
-] as const)("Runtime: %s leaves the Docker inside row without a hint", async (_, over, text) => {
+] as const)("Runner: %s leaves the Docker inside row without a hint", async (_, over, text) => {
   setup({
     agent: agentSummary({
       handle: "ana",
@@ -1142,7 +1170,7 @@ test.each([
   );
 });
 
-test("Runtime: the Browser setting turned off keeps the running state until the restart, with the hint", async () => {
+test("Runner: the Browser setting turned off keeps the running state until the restart, with the hint", async () => {
   setup({
     agent: agentSummary({
       handle: "ana",
@@ -1161,7 +1189,7 @@ test("Runtime: the Browser setting turned off keeps the running state until the 
   expect(within(row).getByText("· off after this turn")).toHaveClass("text-muted-foreground");
 });
 
-test("Runtime: the Browser setting turned on is already true on the row: no hint", async () => {
+test("Runner: the Browser setting turned on is already true on the row: no hint", async () => {
   setup({
     agent: agentSummary({
       handle: "ana",
@@ -1238,8 +1266,8 @@ test("Agent details on a session: Session of, Started by, Ends after 24 hours id
     await within(block).findByText("Started by Or · 10 Dec, 14:02 · From main"),
   ).toBeInTheDocument();
   expect(within(block).getByText("Ends after 24 hours idle")).toBeInTheDocument();
-  const runtime = await section("Runtime");
-  expect(await within(runtime).findByText("Shared with @of-cpo.")).toHaveClass(
+  const runner = await section("Runner");
+  expect(await within(runner).findByText("Shared with @of-cpo.")).toHaveClass(
     "text-muted-foreground",
   );
   // The strip's link goes to main's configuration, named for it.

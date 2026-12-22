@@ -201,7 +201,7 @@ async function main() {
     PORT: String(port),
     BROWNIE_AGENT_PORT: String(agentPort),
     PUBLIC_URL: base,
-    BROWNIE_ALLOW_LOCAL_RUNTIME: "true",
+    BROWNIE_ALLOW_HOST_RUNNERS: "true",
     // An image that is never pulled: Docker "can't say", so the host fakes alone decide a harness is installed.
     BROWNIE_DEFAULT_IMAGE: "shots-no-such-image:none",
     BROWNIE_CLAUDE_BIN: claude.bin,

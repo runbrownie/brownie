@@ -11,8 +11,8 @@ import {
   type HarnessId,
   harnessIdSchema,
   isReservedEnvName,
+  KIT_LOCAL_REFUSAL,
   KIT_MSG,
-  kitLocalRefusal,
   LOCAL_RUNTIME_REFUSAL,
   localRiskHumanOnly,
   localRiskUnacknowledged,
@@ -21,15 +21,16 @@ import {
   type ProfileIssue,
   planMcpSecrets,
   profileYamlSchema,
-  runtimeChangeIssue,
+  runnerChangeIssue,
   schemaIssueMessage,
   settingsEnvRefused,
   tier1EnvIssues,
-  touchesLocalRuntime,
+  touchesUnsandboxed,
 } from "@brownie/shared";
 import { FIELD_MSG } from "../field-messages.ts";
 import { parseYaml } from "../profiles/parse.ts";
 import { redactOutput } from "../redact.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
 
 export type ConfigWrite = {
   target: "agent" | "profile";
@@ -38,10 +39,10 @@ export type ConfigWrite = {
   /** What is there now; null for a create, or when the current files don't parse (a human's save only). */
   before: ConfigDoc | null;
   /**
-   * Agent target: the runtime agent.yaml names now, read from agent.yaml alone so the lock holds when another file
-   * doesn't parse (`storedRuntime`); null when agent.yaml itself can't be read. Omitted: the runtime `before` names.
+   * Agent target: the runner agent.yaml names now, read from agent.yaml alone so the lock holds when another file
+   * doesn't parse (`storedRunner`); null when agent.yaml itself can't be read. Omitted: the runner `before` names.
    */
-  beforeRuntime?: "docker" | "local" | null;
+  beforeRunner?: string | null;
   after: ConfigDoc;
   /** The persona.md being written, when it is. */
   afterPersona?: string;
@@ -60,17 +61,16 @@ export type ConfigWrite = {
     kits: Set<string>;
   };
   /**
-   * Whether the write reaches a local runtime beyond the target's own runtime (which is read from the docs): a
-   * `may_spawn` profile that runs locally. The caller computes it from the database.
-   */
-  local: boolean;
-  /**
-   * Of the kits `after` lists, those a non-terminated local-runtime agent (archived included) or local profile carries
-   * (Or §18a item 3, `KitIndex.carriedLocally`). The caller computes it for an agent actor; an agent may not add one.
+   * Of the kits `after` lists, those a non-terminated agent (archived included) or a profile on a runner that isn't
+   * sandboxed carries (Or §18a item 3, `KitIndex.locallyCarried`). The caller computes it for an agent actor; an agent
+   * may not add one.
    */
   localKits: Set<string>;
-  /** Brownie's local-runtime gate (`config.allowLocalRuntime`), read live: a human may not switch an agent to local while it is off. */
-  localRuntimeAllowed: boolean;
+  /**
+   * The live runners: each named runner's `sandboxed` capability (bypass, the risk acknowledgement, rule 7), and its
+   * status (a human may not switch an agent to a runner that isn't sandboxed while it is turned off).
+   */
+  runners: Pick<RunnerRegistry, "get" | "status">;
   /** The `acknowledgedRisk` the write carries (spec §13.1); never stored. */
   acknowledgedRisk?: string | undefined;
   /**
@@ -86,12 +86,9 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 const strs = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-const RUNTIMES = ["docker", "local"];
-/** The runtime a doc names; undefined when it names none we know (a hand-broken file). */
-const runtimeOf = (d: ConfigDoc | null): string | undefined => {
-  const r = d?.yaml.runtime;
-  return typeof r === "string" && RUNTIMES.includes(r) ? r : undefined;
-};
+/** The runner a doc names, as written. */
+const runnerOf = (d: ConfigDoc | null): string | undefined =>
+  typeof d?.yaml.runner === "string" ? d.yaml.runner : undefined;
 
 /** The harness a doc names; undefined when it names none we know (a hand-broken file). */
 const harnessIdOf = (d: ConfigDoc | null): HarnessId | undefined => {
@@ -125,33 +122,34 @@ export function harnessChangeIssue(
 }
 
 /**
- * Spec §13.1: a human's write that creates a harness's agent or profile as `local`, or switches one to it, must carry
- * the harness's `localRisk` (read from the registry, never a harness name). Null when it does, when the runtime is
- * unchanged, or when the harness has no such risk.
+ * Spec §13.1: a human's write that creates a harness's agent or profile on a runner that isn't sandboxed, or switches
+ * one to it, must carry the harness's `localRisk` (read from the registry, never a harness name). Null when it does,
+ * when it was already outside a sandbox under this harness, or when the harness has no such risk. `beforeSandboxed` and
+ * `afterSandboxed` are the runners' `sandboxed` capability (undefined: no runner named).
  */
 export function localRiskIssue(i: {
   file: "agent.yaml" | "profile.yaml";
   harness: HarnessId | undefined;
   /** The harness the stored file named (undefined when none or unknown: fails closed). */
   beforeHarness: HarnessId | undefined;
-  beforeRuntime: string | undefined;
-  afterRuntime: string | undefined;
+  beforeSandboxed: boolean | undefined;
+  afterSandboxed: boolean | undefined;
   acknowledgedRisk: string | undefined;
 }): ProfileIssue | null {
   const risk = i.harness ? HARNESSES[i.harness].localRisk : undefined;
-  if (!i.harness || !risk || i.afterRuntime !== "local") return null;
-  // Already local under this very harness: nothing new. A stored file naming no (or another) harness doesn't count.
-  if (i.beforeRuntime === "local" && i.beforeHarness === i.harness) return null;
+  if (!i.harness || !risk || i.afterSandboxed !== false) return null;
+  // Already outside a sandbox under this very harness: nothing new. A stored file naming no (or another) harness doesn't count.
+  if (i.beforeSandboxed === false && i.beforeHarness === i.harness) return null;
   if (i.acknowledgedRisk === risk) return null;
   return {
     severity: "error",
     file: i.file,
-    path: "runtime",
+    path: "runner",
     message: localRiskUnacknowledged(HARNESSES[i.harness].label),
   };
 }
 
-/** The refusal of an agent actor's local write: the harness's own sentence when it has a `localRisk`. */
+/** The refusal of an agent actor's write outside a sandbox: the harness's own sentence when it has a `localRisk`. */
 export const localRefusalFor = (harness: HarnessId | undefined): string =>
   harness && HARNESSES[harness].localRisk
     ? localRiskHumanOnly(HARNESSES[harness].label)
@@ -172,8 +170,8 @@ export const credentialHarnessIssue = (
 
 /**
  * The one validator of a config write (spec §10.2), for every actor and every path (web form, raw editor, REST, org
- * tool, create). In order: the fixed harness, the schema, `settings.json` without `env`, env tier 1 (§7.4), references, the fixed runtime
- * (an agent actor can't change it; a human can, to local only while Brownie allows it), then for an agent actor the I7 policy and the local-runtime rule. Any issue refuses
+ * tool, create). In order: the fixed harness, the schema, `settings.json` without `env`, env tier 1 (§7.4), references, the fixed runner
+ * (an agent actor can't change it; a human can, to a runner that isn't sandboxed only while it is on), then for an agent actor the I7 policy and rule 7. Any issue refuses
  * the whole write. Pure; messages carry names, never values.
  */
 export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
@@ -292,53 +290,63 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
   if (i.afterPersona !== undefined && Buffer.byteLength(i.afterPersona) > CONFIG_LIMITS.bytes)
     issue("persona.md", "persona.md is over 256 KB.");
 
-  // 5. The runtime (spec §7.1a): fixed at creation for agent actors, a human may change it afterwards, and so may a
-  // Chief of Staff acting for its owner, through the human's checks below (CoS spec §3.3; its own runtime is locked by
-  // ConfigService's Chief of Staff locks, before this). Unknown (no before, or agent.yaml itself unreadable): a human's
-  // save sets it, since the owner hand-broke the file and the original can't be known (controller ruling). An agent
-  // never saves over files that don't parse (ConfigService refuses it); its create is judged below (docker only, a
-  // local runtime refused), so it stays fail-closed.
-  const beforeRuntime =
-    i.target === "agent" && i.beforeRuntime !== undefined
-      ? (i.beforeRuntime ?? undefined)
-      : runtimeOf(i.before);
-  const afterRuntime = runtimeOf(i.after);
-  const runtimeKnown = i.target === "agent" && beforeRuntime !== undefined;
-  if (runtimeKnown && !actsAsHuman(i.actor)) {
-    const r = runtimeChangeIssue(
-      { ...emptyDoc(), yaml: { runtime: beforeRuntime } },
-      { ...emptyDoc(), yaml: { runtime: afterRuntime } },
+  // 5. The runner (spec §7.1a, runners spec §5.3): an agent's or a profile's, fixed at creation for agent actors; a human
+  // may change it afterwards, and so may a Chief of Staff acting for its owner, through the human's checks below (CoS
+  // spec §3.3; its own runner is locked by ConfigService's Chief of Staff locks, before this). Unknown (no before, or agent.yaml itself
+  // unreadable): a human's save sets it, since the owner hand-broke the file and the original can't be known
+  // (controller ruling). An agent never saves over files that don't parse (ConfigService refuses it); its create is
+  // judged below (a sandboxed runner only), so it stays fail-closed. What a runner allows is its `sandboxed` capability;
+  // a name that isn't a live runner counts as not sandboxed.
+  const sandboxedOf = (name: string | undefined): boolean | undefined =>
+    name === undefined
+      ? undefined
+      : (i.runners.get(name)?.isolation.capabilities.sandboxed ?? false);
+  const beforeRunner =
+    i.target === "agent" && i.beforeRunner !== undefined
+      ? (i.beforeRunner ?? undefined)
+      : runnerOf(i.before);
+  const afterRunner = runnerOf(i.after);
+  const beforeSandboxed = sandboxedOf(beforeRunner);
+  const afterSandboxed = sandboxedOf(afterRunner);
+  // An existing profile's runner is fixed for agent actors too (I7's frozen field): no change, no removal.
+  const runnerKnown = i.target === "agent" ? beforeRunner !== undefined : i.before !== null;
+  if (runnerKnown && !actsAsHuman(i.actor)) {
+    const r = runnerChangeIssue(
+      { ...emptyDoc(), yaml: { runner: beforeRunner } },
+      { ...emptyDoc(), yaml: { runner: afterRunner } },
     );
-    if (r) out.push(r);
+    if (r) out.push({ ...r, file: yamlFile });
   }
-  // Bypass mode is for Docker only (the sandbox is what makes it safe): no actor may write both.
-  if (i.target === "agent" && afterRuntime === "local" && yaml.permission_mode === "bypass")
-    issue(yamlFile, FIELD_MSG.bypassNeedsDocker, "permission_mode");
-  // A human switching an existing agent to local: only while Brownie allows local (a create is judged by its own
-  // path, which exempts a profile that itself names local).
-  const existing = i.target === "agent" && (i.beforeRuntime !== undefined || i.before !== null);
-  if (
+  // Bypass mode needs a sandboxed runner (the sandbox is what makes it safe): no actor may write both.
+  if (i.target === "agent" && afterSandboxed === false && yaml.permission_mode === "bypass")
+    issue(yamlFile, FIELD_MSG.bypassNeedsSandbox, "permission_mode");
+  // A human switching an existing agent to a runner that isn't sandboxed: only while that runner is on (a create is
+  // judged by its own path, which exempts a profile that itself names it).
+  const existing = i.target === "agent" && (i.beforeRunner !== undefined || i.before !== null);
+  const switchedTo =
     actsAsHuman(i.actor) &&
     existing &&
-    afterRuntime === "local" &&
-    beforeRuntime !== "local" &&
-    !i.localRuntimeAllowed
-  )
-    issue(yamlFile, FIELD_MSG.localDisabled, "runtime");
-  // A human's local Codex create or switch needs the acknowledgement (spec §13.1). Off on this server is refused above.
+    afterRunner !== undefined &&
+    afterRunner !== beforeRunner &&
+    afterSandboxed === false
+      ? i.runners.status(afterRunner)
+      : undefined;
+  if (switchedTo?.state === "unavailable") issue(yamlFile, switchedTo.reason, "runner");
+  // A human's Codex create or switch outside a sandbox needs the acknowledgement (spec §13.1). A runner turned off is
+  // refused above.
   else if (actsAsHuman(i.actor)) {
     const risk = localRiskIssue({
       file: yamlFile,
       harness: harnessIdOf(i.after),
       beforeHarness: harnessIdOf(i.before),
-      beforeRuntime,
-      afterRuntime,
+      beforeSandboxed,
+      afterSandboxed,
       acknowledgedRisk: i.acknowledgedRisk,
     });
     if (risk) out.push(risk);
   }
 
-  // 6. An agent actor: the I7 policy over before and after, kept whole, and the local-runtime rule.
+  // 6. An agent actor: the I7 policy over before and after, kept whole, and rule 7.
   if (!actsAsHuman(i.actor)) {
     const was = i.before?.yaml ?? {};
     out.push(
@@ -351,24 +359,24 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
         before: i.before ?? emptyDoc(),
         after: i.after,
         frozen: {
-          // A known agent runtime's rule is step 5 (not doubled here); unknown, an agent may only pick docker.
-          runtime: runtimeKnown ? (afterRuntime ?? "docker") : (beforeRuntime ?? "docker"),
+          // A known runner's rule is step 5 (not doubled here); unknown (a create), an agent may only pick a sandboxed one.
+          runner: runnerKnown || afterSandboxed !== false ? afterRunner : beforeRunner,
           image: typeof was.image === "string" ? was.image : null,
           permission_mode: typeof was.permission_mode === "string" ? was.permission_mode : "auto",
         },
       }),
     );
-    const runtimes = { before: beforeRuntime, after: afterRuntime };
-    const touches = [runtimes.before, runtimes.after].some((r) =>
-      touchesLocalRuntime(i.target === "agent" ? { agentRuntime: r } : { profileRuntime: r }),
+    const touches = [beforeSandboxed, afterSandboxed].some((sandboxed) =>
+      touchesUnsandboxed(
+        i.target === "agent" ? { agentSandboxed: sandboxed } : { profileSandboxed: sandboxed },
+      ),
     );
     if (touches) issue(yamlFile, localRefusalFor(harnessIdOf(i.after)));
-    else if (i.local) issue(yamlFile, LOCAL_RUNTIME_REFUSAL);
-    // Or §18a item 3: an agent may not add a kit a local-runtime agent or profile carries. The schema passed, so each
+    // Or §18a item 3: an agent may not add a kit an agent or profile outside a sandbox carries. The schema passed, so each
     // entry is a kit name (never a value).
     const had = new Set(strs(i.before?.yaml.kits));
     for (const [n, k] of kits.entries())
-      if (!had.has(k) && i.localKits.has(k)) issue(yamlFile, kitLocalRefusal(k), `kits.${n}`);
+      if (!had.has(k) && i.localKits.has(k)) issue(yamlFile, KIT_LOCAL_REFUSAL, `kits.${n}`);
   }
   return out;
 }

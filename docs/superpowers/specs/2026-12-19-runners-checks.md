@@ -11,11 +11,12 @@ Spec: `docs/superpowers/specs/2026-12-19-runners-design.md` §15. Run by the T-2
 
 | Check | Result |
 |---|---|
-| 1. Claude Code and Codex with config and transcripts on the drive | **Pending:** waits for the credentials (Or's OK) |
+| 1. Claude Code and Codex with config and transcripts on the drive | **Pass**, with two spec changes for Codex (the API key's provider, the cwd marked untrusted) and one finding for Claude (the cwd's CLAUDE.md) |
 | 2. Skills on the drive with +x | **Pass (as expected for rc.1)** |
 | 3. Mounting without root, and the sidecar | **Pass**, with three design findings (now in the spec) |
 | 4. Several agents refreshing one ChatGPT sign-in | **Pending:** waits for the credentials |
 | 5. A Docker-inside agent can't leave privileged files reachable from the host | **Pass**, on stock storage permissions (now a runner check row) |
+| 7. Docker on macOS (spike, evidence on Colima) | **Pass**: all 14 steps on `macos-15-intel` with Colima |
 | 6. The hardened container running our usual stacks | **Pass**, with two spec changes |
 
 ## Shared setup
@@ -34,6 +35,53 @@ Spec: `docs/superpowers/specs/2026-12-19-runners-design.md` §15. Run by the T-2
   - a server link to the skill in that agent's config folder;
   - a read-only generated `settings.json`;
   - an account file readable by two agents.
+
+## Check 1: Claude Code and Codex with config and transcripts on the drive
+
+Both harnesses ran in the hardened agent container with the sidecar mount. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` sat in `/agents/c1/…` on the drive (history off), with the server's generated files read-only and skills as server links into `/library`. The cwd was a git repo on the home volume. That repo carried a hostile project config: `.codex/config.toml` and `.claude/settings*.json`, setting an env marker and hooks.
+
+**Codex** (CLI 0.172.0, `app-server` as Brownie runs it; gpt-6-luna, low effort; an API key Or approved):
+
+| Step | Result |
+|---|---|
+| The API key in env (`OPENAI_API_KEY` or `CODEX_API_KEY`), no `auth.json` | **failed:** app-server ignores both; 401 "Missing bearer" |
+| The same key through a provider in the generated `config.toml` that names the env var (`env_key = "OPENAI_API_KEY"`) | ok; the key is only in the process env, and no `auth.json` is written |
+| A project `.codex/config.toml` in the cwd, with no trust entry | **loaded** (its `shell_environment_policy.set` reached the shell) |
+| The same with `[projects."<cwd>"] trust_level = "untrusted"` in the generated `config.toml` | ignored, also after resume (the `-c` form of that entry didn't take effect) |
+| Notes inline in `CODEX_HOME/AGENTS.md`; the cwd's `AGENTS.md` | both in context |
+| Skills at `CODEX_HOME/skills/<name>` (a server link) | listed and used |
+| A tool loop (writes and appends in the cwd) | ok |
+| Resume in a new process after SIGKILL | ok; recalled a fact from turn 1 |
+| Resume with another cwd (a move) | ok, with nothing renamed: Codex isn't keyed by cwd |
+| `thread/fork` with `lastTurnId` | ok; a new rollout keeps the history |
+| Two app-servers in two `CODEX_HOME`s of one mount at once | ok |
+| Codex's SQLite state (WAL) on the mount | works |
+
+Cost: 9 turns, 246k input tokens (147k cached), 1.8k output, 0.6k reasoning.
+
+**Claude Code** (2.1.331; Haiku 5.5; the spike OAuth token Or approved; `--setting-sources user --strict-mcp-config`):
+
+| Step | Result |
+|---|---|
+| One turn: notes through the generated `CLAUDE.md`'s `@` import, skills through the link | ok |
+| The project's hooks (`SessionStart`, `PreToolUse`) and env in `.claude/settings*.json` | not run, not set |
+| The cwd's `CLAUDE.md` | **not loaded** under `--setting-sources user` (see the finding) |
+| A note written to the drive `AGENTS.md` in session 1, read in a new session 2 | in context |
+| A 13-turn tool loop (Write, Edit ×9, Bash): shell snapshots and checkpoints on the drive | ok |
+| SIGKILL mid-turn, then `--resume` | ok; recalled the fact, and saw the tool output written before the kill |
+| `--resume <id> --fork-session` from a cut copy written through the drive API (as `snapshot` will) | ok; the fork had only the history up to the cut |
+| Two processes in two config folders of one mount at once | ok |
+| **The move:** `projects/-home-agent-proj` renamed to `projects/-srv-hostcwd` through the API, then resume and fork from that cwd | ok; the JSONL's old `cwd` fields didn't stop either |
+
+Cost: 26 completed turns plus one killed, about $0.036 at list price.
+
+**The mount:** the mount logged no error from Claude. Codex logged 5, all its own attempt to rewrite the read-only `config.toml` (rename over it, refused with 403). Codex carried on each time.
+
+**Findings:**
+1. **Codex's API key** needs the env-named provider (spec §10.2).
+2. **Codex's project trust** must be written explicitly for the cwd (spec §7.6).
+3. **Claude and the cwd's `CLAUDE.md`:** `--setting-sources user` also leaves out the cwd's `CLAUDE.md`, while Codex still reads the cwd's `AGENTS.md`. The cwd is the home, so this matters only for a repo's own instructions. It goes to the CPO.
+4. **Watch item: the refused `config.toml` rewrite.** Codex tries to rewrite its read-only `config.toml` at every start, and whatever it meant to save is lost. Nothing visible came of it. If it ever matters (a model migration notice, a retry loop, a warning in the stream), it becomes a mindmount or Brownie item.
 
 ## Check 2: skills on the drive with +x
 
@@ -108,6 +156,32 @@ Pending: waits for Or's OK on a fresh device-code sign-in made for the test.
 ## Check 5: a Docker-inside agent can't leave privileged files reachable from the host
 
 A Docker-inside agent can't leave privileged files reachable from the host. **Pass** on this host; it relies on the stock permissions of Docker's storage roots, so the runner checks it (the row "Docker's storage is private").
+
+## Check 7: Docker on macOS (spike, evidence on Colima)
+
+This was a GitHub Actions run on `macos-15-intel`, on a branch that is never merged: https://github.com/usebrownie/brownie/actions/runs/50476948771.
+- **The machine:** Colima 0.10.3 on Virtualization.framework, with an Ubuntu 24.04 VM (kernel 6.8) and Docker 29.5.2. Lima, Colima and the Docker CLI came from pinned release binaries, because Homebrew no longer builds them for Intel Macs.
+- **The setup:**
+  - the drive stack runs in the VM and is published on the Mac's `127.0.0.1`;
+  - a stub stands in for Brownie's listener and the model API, bound to the Mac's `127.0.0.1`;
+  - no real credentials were used.
+
+| Step | Result |
+|---|---|
+| The drive through the relay: `drive:7070` → `host.docker.internal:<port>` over TCP | ok |
+| The sidecar mount, its share folder inside the VM (`/var/lib/brownie-share/…`, created by the daemon) | ok, ready in 3.97 s (0.4-0.7 s on Linux) |
+| Propagation into the running hardened agent container (parent bind, `rslave`): read, write, append, seen through the API | ok |
+| A graceful sidecar restart: the running agent sees the new mount without restarting | ok |
+| The home volume across a re-created container | ok |
+| The agent reaches the listener at `brownie:7000` → `host.docker.internal:<port>`, bound to the Mac's loopback | ok |
+| The agent can't reach `drive:7070`, and has no direct egress (internal network) | ok |
+| One Claude Code turn (2.1.331) against the stub model API through the relay, with `CLAUDE_CONFIG_DIR` on the drive; the transcript appears on the drive | ok |
+| The cleanup helper (lazy unmount, then delete) | ok |
+
+**Findings:**
+- `host.docker.internal` resolves natively on Colima (to 192.168.5.2). It also reaches services bound only to the Mac's loopback, so the listener keeps binding `127.0.0.1` on macOS.
+- Nothing in the run needed a Mac-specific branch beyond the relay's TCP targets.
+- **Not covered:** Docker Desktop (this is evidence on Colima only), the browser's loopback-published port (PR7), and Apple-silicon Macs.
 
 ## Check 6: the hardened container running our usual stacks
 

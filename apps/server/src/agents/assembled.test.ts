@@ -609,7 +609,7 @@ test("fast create answers: a handle and a manager make an agent that starts with
         harness: "claude",
         handle: "dev",
         reportsTo: await w.refOf("or"),
-        runtime: "local",
+        runner: "this-machine-host",
       },
     });
     expect(created.statusCode).toBe(201);

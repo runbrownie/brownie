@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { HarnessLogo } from "@/components/harness-logo";
 import type { ComboOption } from "@/components/ui/combobox";
 import { UntrustedProse } from "@/components/untrusted-text";
-import { LocalFullAccessBadge } from "@/features/agents/local-risk";
+import { FullAccessBadge } from "@/features/agents/sandbox-risk";
 
 /** The help under a profile's folder name: names are permanent (spec §18a), only the display name is edited. */
 export const FOLDER_NAME_HELP = "Can't be changed later.";
@@ -47,7 +47,7 @@ export const renderProfileOption = (o: ComboOption, fullAccess = false, harness?
           <UntrustedProse text={o.keywords[0]} />
         </span>
       ) : null}
-      {fullAccess ? <LocalFullAccessBadge /> : null}
+      {fullAccess ? <FullAccessBadge /> : null}
     </span>
   </span>
 );

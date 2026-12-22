@@ -42,7 +42,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       .insert(schema.secrets)
       .values({ id: randomUUID(), key, displayName: key, valueEnc: Buffer.from("x") });
   const yamlWith = (secrets: string) =>
-    `description: Uses secrets.\nharness: claude\nruntime: docker\nsecrets:\n${secrets}`;
+    `description: Uses secrets.\nharness: claude\nrunner: this-machine-docker\nsecrets:\n${secrets}`;
   /** A form save of `secrets` over the profile as it is now. */
   const formSave = async (name: string, secrets: Record<string, string>) => {
     const cfg = await h.idx.readConfig(name);
@@ -67,7 +67,9 @@ describe("secrets: ENV: key assignments on profile writes", () => {
   });
 
   test("a human mapping CLAUDE_CONFIG_DIR is refused: Reserved by Brownie., nothing written", async () => {
-    await h.write("res", { "profile.yaml": "description: R.\nharness: claude\nruntime: docker\n" });
+    await h.write("res", {
+      "profile.yaml": "description: R.\nharness: claude\nrunner: this-machine-docker\n",
+    });
     await h.idx.scan();
     const before = await h.read("res", "profile.yaml");
     const e = await failure(formSave("res", { CLAUDE_CONFIG_DIR: "github-token" }));
@@ -87,7 +89,9 @@ describe("secrets: ENV: key assignments on profile writes", () => {
   });
 
   test("HTTPS_PROXY: a human may assign it; an agent's write is refused with a constant", async () => {
-    await h.write("prx", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("prx", {
+      "profile.yaml": "description: P.\nharness: claude\nrunner: this-machine-docker\n",
+    });
     await h.idx.scan();
     const e = await failure(
       h.idx.writeFile(
@@ -110,7 +114,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
     async (token) => {
       const name = `tok-${token.includes("_") ? "u" : "p"}`;
       await h.write(name, {
-        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+        "profile.yaml": "description: T.\nharness: claude\nrunner: this-machine-docker\n",
       });
       await h.idx.scan();
       const before = await h.read(name, "profile.yaml");
@@ -149,7 +153,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       expect(JSON.stringify(stored?.issues)).toContain("secrets");
 
       await h.write("tokok", {
-        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+        "profile.yaml": "description: T.\nharness: claude\nrunner: this-machine-docker\n",
       });
       await h.idx.scan();
       const e = await failure(
@@ -173,7 +177,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
   ])(
     "a token as a name in %s: the stored issues and the write 400 carry no token",
     async (_map, yaml) => {
-      const text = `description: Uses secrets.\nharness: claude\nruntime: docker\n${yaml}`;
+      const text = `description: Uses secrets.\nharness: claude\nrunner: this-machine-docker\n${yaml}`;
       const name = `tok-${randomUUID().slice(0, 6)}`;
       await h.write(name, { "profile.yaml": text });
       await h.idx.scan();
@@ -185,7 +189,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       expect(JSON.stringify(stored)).not.toContain("AbCdEf123");
 
       await h.write("tokok", {
-        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+        "profile.yaml": "description: T.\nharness: claude\nrunner: this-machine-docker\n",
       });
       await h.idx.scan();
       const e = await failure(
@@ -248,7 +252,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
 describe("a secret that can't reach an MCP server never blocks an agent's write or copy", () => {
   const REFUSED_MCP = '{"mcpServers":{"gh":{"command":"gh-mcp","args":["${GH}"]}}}\n';
   const SECRET_YAML =
-    "description: Uses a secret.\nharness: claude\nruntime: docker\nsecrets:\n  GH: github-token\n";
+    "description: Uses a secret.\nharness: claude\nrunner: this-machine-docker\nsecrets:\n  GH: github-token\n";
   beforeAll(async () => {
     await h.db
       .insert(schema.secrets)
@@ -335,7 +339,9 @@ describe("the browser proxy password on a profile's form save (browser spec §8.
   };
 
   test("a secret whose value has @ is refused on the password field, and nothing is written", async () => {
-    await h.write("px", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("px", {
+      "profile.yaml": "description: P.\nharness: claude\nrunner: this-machine-docker\n",
+    });
     await h.idx.scan();
     const before = await h.read("px", "profile.yaml");
     const e = await formSave("px", browser("proxy-at")).then(
@@ -360,7 +366,9 @@ describe("the browser proxy password on a profile's form save (browser spec §8.
   });
 
   test("a fine value saves", async () => {
-    await h.write("py", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("py", {
+      "profile.yaml": "description: P.\nharness: claude\nrunner: this-machine-docker\n",
+    });
     await h.idx.scan();
     await formSave("py", browser("proxy-ok"));
     expect(await h.read("py", "profile.yaml")).toContain("password: proxy-ok");

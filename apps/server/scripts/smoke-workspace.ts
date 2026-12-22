@@ -17,7 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { createTestDatabase } from "@brownie/db/testing";
-import { createClaudeDriver, localTransport } from "@brownie/harness";
+import { createClaudeDriver } from "@brownie/harness";
 import type { AnyEvent } from "@brownie/shared";
 import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
@@ -236,7 +236,7 @@ try {
     logger: false,
     harnesses: {
       claude: {
-        driver: createClaudeDriver({ log: captureLog, transports: { local: localTransport } }),
+        driver: createClaudeDriver({ log: captureLog }),
       },
     },
   });
@@ -316,7 +316,7 @@ try {
   await step("3. profiles alpha and beta are valid", async () => {
     await writeProfile("alpha", {
       "profile.yaml":
-        "display_name: Alpha\ndescription: Smoke profile alpha\nharness: claude\nruntime: local\nmodel: haiku\nskills: [smoke-skill]\n",
+        "display_name: Alpha\ndescription: Smoke profile alpha\nharness: claude\nrunner: this-machine-host\nmodel: haiku\nskills: [smoke-skill]\n",
       "AGENTS.md": "# Alpha\n\nYou are a smoke-test agent. Follow instructions literally.\n",
       "settings.json": JSON.stringify(
         { permissions: { deny: ["Bash(curl:*)", "Read(./secret.txt)"] } },
@@ -329,7 +329,7 @@ try {
     });
     await writeProfile("beta", {
       "profile.yaml":
-        'display_name: Beta\ndescription: Smoke profile beta\nharness: claude\nruntime: local\nmodel: haiku\nenv:\n  BETA_MARK: "1"\n',
+        'display_name: Beta\ndescription: Smoke profile beta\nharness: claude\nrunner: this-machine-host\nmodel: haiku\nenv:\n  BETA_MARK: "1"\n',
       "AGENTS.md": "# Beta\n\nYou are a smoke-test agent.\n",
     });
     const rows = await app.profiles.scan();

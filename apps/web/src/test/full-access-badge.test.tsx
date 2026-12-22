@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { conversation, detail } from "@/test/session-fixtures";
+import { conversation, detail, dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -33,30 +33,30 @@ async function open() {
   return screen.findByRole("banner");
 }
 
-test("a local Codex agent's header subtitle reads Codex · Local ⚠ full access, the icon named Warning", async () => {
-  agent = { harness: "codex", runtime: "local" };
+test("a Codex agent on a Host runner reads Codex · Host ⚠ full access in its header, the icon named Warning", async () => {
+  agent = { harness: "codex", runner: hostRunner };
   const header = await open();
   const sub = await within(header).findByText(/full access/);
-  expect(sub.parentElement).toHaveTextContent("Codex · Local full access");
+  expect(sub.parentElement).toHaveTextContent("Codex · Host full access");
   expect(within(header).getByRole("img", { name: "Warning" })).toBeInTheDocument();
 });
 
-test("a local run on a harness with no localRisk, and a Docker Codex agent, show no badge", async () => {
-  agent = { harness: "claude", runtime: "local" };
+test("a Host runner on a harness with no localRisk shows no badge", async () => {
+  agent = { harness: "claude", runner: hostRunner };
   const header = await open();
   await screen.findByText("Two entries.");
   expect(within(header).queryByText(/full access/)).toBeNull();
 });
 
 test("a Docker Codex agent shows no badge in the header", async () => {
-  agent = { harness: "codex", runtime: "docker" };
+  agent = { harness: "codex", runner: dockerRunner };
   const header = await open();
   await screen.findByText("Two entries.");
   expect(within(header).queryByRole("img", { name: "Warning" })).toBeNull();
 });
 
-test("Agent details carries the Local · full access badge for a local Codex agent", async () => {
-  agent = { harness: "codex", runtime: "local" };
+test("a Host runner shows the Host · full access badge in Agent details, beside its runner", async () => {
+  agent = { harness: "codex", runner: hostRunner };
   await open();
   const toggle = screen.getByRole("button", { name: "Agent details" });
   if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
@@ -65,6 +65,7 @@ test("Agent details carries the Local · full access badge for a local Codex age
     expect(el).not.toBeNull();
     return el as HTMLElement;
   });
-  expect(await within(panel).findByText("Local · full access")).toBeInTheDocument();
+  expect(await within(panel).findByText("Host · full access")).toBeInTheDocument();
+  expect(within(panel).getByText("This machine (Host)")).toBeInTheDocument();
   expect(within(panel).getByRole("img", { name: "Warning" })).toBeInTheDocument();
 });

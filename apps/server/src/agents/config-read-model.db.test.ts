@@ -27,16 +27,16 @@ afterAll(() => t.close());
 test("agentsUsing: own key, archived marked, spawned children follow; terminated and invalid never count", async () => {
   const own = await seedConfigAgent(t.db, home, {
     handle: "own",
-    yaml: "harness: claude\nruntime: local\ncredential: team\n",
+    yaml: "harness: claude\nrunner: this-machine-host\ncredential: team\n",
   });
   await seedConfigAgent(t.db, home, {
     handle: "heir",
-    yaml: "harness: claude\nruntime: local\ncredential: team\n",
+    yaml: "harness: claude\nrunner: this-machine-host\ncredential: team\n",
     archived: true,
   });
   await seedConfigAgent(t.db, home, {
     handle: "other",
-    yaml: "harness: claude\nruntime: local\ncredential: else\n",
+    yaml: "harness: claude\nrunner: this-machine-host\ncredential: else\n",
   });
   await seedConfigAgent(t.db, home, { handle: "broken", yaml: "runtime: [\n" });
   await seedConfigAgent(t.db, home, { handle: "missing", yaml: null });
@@ -54,12 +54,12 @@ test("agentsUsing: own key, archived marked, spawned children follow; terminated
 test("agentsListing reads each agent's own file, spawned ones included", async () => {
   const lead = await seedConfigAgent(t.db, home, {
     handle: "lead",
-    yaml: "harness: claude\nruntime: local\nsecrets: {GH_TOKEN: gh}\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nsecrets: {GH_TOKEN: gh}\n",
   });
   await seedConfigAgent(t.db, home, {
     handle: "lead-kid",
     reportsTo: lead.id,
-    yaml: "harness: claude\nruntime: local\nsecrets: {GH_TOKEN: gh}\n",
+    yaml: "harness: claude\nrunner: this-machine-host\nsecrets: {GH_TOKEN: gh}\n",
   });
   await seedConfigAgent(t.db, home, { handle: "lead-kid2", reportsTo: lead.id });
   expect(
@@ -72,7 +72,7 @@ test("agentsListing reads each agent's own file, spawned ones included", async (
 test("a session has no config: it is no user, and no agent the read model lists", async () => {
   const parent = await seedConfigAgent(t.db, home, {
     handle: "bparent",
-    yaml: "harness: claude\nruntime: docker\ncredential: bteam\n",
+    yaml: "harness: claude\nrunner: this-machine-docker\ncredential: bteam\n",
   });
   const session = await seedConfigAgent(t.db, home, {
     handle: "bparent-x",

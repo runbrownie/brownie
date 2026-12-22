@@ -61,7 +61,7 @@ export async function seedConfigAgent(
   brownieHome: string,
   a: {
     handle: string;
-    /** The agent.yaml text (default `harness: claude\nruntime: local`); `null` writes no document. */
+    /** The agent.yaml text (default `harness: claude\nrunner: this-machine-host`); `null` writes no document. */
     yaml?: string | null;
     archived?: boolean;
     terminated?: boolean;
@@ -81,7 +81,7 @@ export async function seedConfigAgent(
     archivedAt: a.archived ? new Date() : null,
     terminatedAt: a.terminated ? new Date() : null,
   });
-  const yaml = a.yaml === undefined ? "harness: claude\nruntime: local\n" : a.yaml;
+  const yaml = a.yaml === undefined ? "harness: claude\nrunner: this-machine-host\n" : a.yaml;
   mkdirSync(agentConfigDir(brownieHome, ref), { recursive: true });
   if (yaml !== null)
     await new ConfigDocuments(db).write({ kind: "agent", id }, { "agent.yaml": yaml });

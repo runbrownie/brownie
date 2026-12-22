@@ -40,7 +40,7 @@ beforeEach(async () => {
   const dock = await h.seedAgent({
     handle: "dock",
     reportsTo: ids.lead as string,
-    yaml: { runtime: "docker" },
+    yaml: { runner: "this-machine-docker" },
   });
   ids.dock = dock.id;
   refs.dock = dock.ref;

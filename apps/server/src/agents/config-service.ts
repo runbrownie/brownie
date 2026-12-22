@@ -9,6 +9,7 @@ import {
   BROWSER_PROXY_MSG,
   browserUnsupportedMessage,
   type CapabilityView,
+  CHIEF_SANDBOXED_ONLY,
   type ConfigDoc,
   type ConfigureAgentBody,
   type ConfigureAgentResponse,
@@ -23,7 +24,6 @@ import {
   type ProfileIssue,
   planMcpSecrets,
   type SysboxSupport,
-  touchesLocalRuntime,
 } from "@brownie/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { type Document, isMap, parseDocument } from "yaml";
@@ -42,16 +42,17 @@ import {
 } from "../principals/principal-store.ts";
 import { SYSTEM, type Viewer, viewerOfActor } from "../principals/viewer.ts";
 import { redactOutput } from "../redact.ts";
+import type { RunnerRegistry } from "../runners/registry.ts";
+import { runnerView } from "../runners/view.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
 import type { RuntimeLog } from "./agent-runtime.ts";
 import type { AgentService, UpdatePlan } from "./agent-service.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { type ConfigResolver, type Effective, effectiveHash } from "./config-resolver.ts";
-import { type AgentConfigFiles, type AgentConfigStore, storedRuntime } from "./config-store.ts";
+import { type AgentConfigFiles, type AgentConfigStore, storedRunner } from "./config-store.ts";
 import { type ConfigWrite, harnessChangeIssue, validateConfigWrite } from "./config-validate.ts";
 import { AgentStartError } from "./errors.ts";
 import type { Exec } from "./event-store.ts";
-import type { PolicyInputs } from "./policy-inputs.ts";
 import { ownerRef } from "./workspace-owner.ts";
 
 export type ConfigChangesInput = Partial<
@@ -145,11 +146,13 @@ export class ConfigService {
       store: Pick<AgentConfigStore, "read" | "write" | "parse" | "bundledSkills">;
       resolver: Pick<ConfigResolver, "effective" | "viewOf">;
       lock: KeyedMutex;
-      policy: Pick<PolicyInputs, "profileRuntimes">;
-      /** Valid kits (references) and the local-runtime rule for an agent adding a kit (Or §18a item 3). */
+      /** Valid kits (references) and rule 7 for an agent adding a kit (Or §18a item 3). */
       kits: Pick<KitIndex, "validNames" | "indexedValidNames" | "locallyCarried">;
-      /** Brownie's local-runtime gate, read live: a human may not switch an agent to local while it is off. */
-      localRuntimeAllowed: () => boolean;
+      /**
+       * The live runners: a runner's capabilities (bypass, the risk acknowledgement, rule 7, Docker inside, a Chief of
+       * Staff's move) and its status (a human may not switch an agent to one that is turned off).
+       */
+      runners: Pick<RunnerRegistry, "get" | "status">;
       runtimes: ConfigRuntimes;
       configChanges: Pick<ConfigChanges, "configSaved" | "checkRestart" | "currentOf">;
       /** The identity half of a configure: its checks and restart set are `AgentService.planUpdate`'s. */
@@ -167,6 +170,13 @@ export class ConfigService {
       defaultImage: string;
     },
   ) {}
+
+  /** The `sandboxed` capability of the runner a value names (runners spec §5.3); undefined when it names no live runner. */
+  private sandboxedOf(runner: unknown): boolean | undefined {
+    return typeof runner === "string"
+      ? this.d.runners.get(runner)?.isolation.capabilities.sandboxed
+      : undefined;
+  }
 
   /**
    * Browser spec §8.7: a warning on `browser.enabled` while the setting is on and this setup can't run the browser
@@ -190,12 +200,13 @@ export class ConfigService {
   private dockerSupportIssue(
     doc: ConfigDoc,
     sysbox: SysboxSupport,
-    runtime: string | undefined,
+    sandboxed: boolean | undefined,
   ): ProfileIssue | null {
     const d = doc.yaml.docker;
     const on = d !== null && typeof d === "object" && (d as { enabled?: unknown }).enabled === true;
-    // Q6: a local agent ignores the setting (it runs on this machine); only a Docker agent has a Sysbox problem.
-    if (!on || sysbox !== "absent" || runtime === "local") return null;
+    // Q6: an agent outside a sandbox ignores the setting (it reaches its machine's Docker); only a sandboxed one has a
+    // Sysbox problem.
+    if (!on || sysbox !== "absent" || sandboxed === false) return null;
     return {
       severity: "warning",
       file: "agent.yaml",
@@ -298,9 +309,8 @@ export class ConfigService {
       actor: VIEWER,
       handle: row.handle,
       refs: await this.refs("read"),
-      local: false,
       localKits: new Set(),
-      localRuntimeAllowed: this.d.localRuntimeAllowed(),
+      runners: this.d.runners,
     });
     const current = await this.effectiveOrNull(row);
     // One read of the host's Sysbox for the whole response (the warning and `host`).
@@ -338,7 +348,7 @@ export class ConfigService {
     const dockerIssue = this.dockerSupportIssue(
       parsed.doc,
       sysbox,
-      current?.config.runtime ?? (parsed.doc.yaml.runtime as string | undefined),
+      this.sandboxedOf(current?.config.runner ?? parsed.doc.yaml.runner),
     );
     const config: AgentConfigResponse = {
       files,
@@ -358,7 +368,7 @@ export class ConfigService {
               image: current.config.image,
               warmWindowMinutes: current.config.warmWindowMinutes,
               credential: current.config.credential,
-              runtime: current.config.runtime,
+              runner: runnerView(this.d.runners, current.config.runner),
             },
             sources: current.sources,
           }
@@ -843,14 +853,10 @@ export class ConfigService {
       assertChiefUnlocked(current, changes, this.agentYamlDoc(current), after.doc, {
         formGrant,
         ownerMoves: await this.isOwner(row, actor),
+        sandboxedOf: (runner) => this.sandboxedOf(runner),
       });
-    // An agent may not add a local profile to may_spawn (rule 7); names already there don't count.
-    const had = new Set(strs(beforeDoc?.yaml.may_spawn));
-    const added = strs(after.doc.yaml.may_spawn).filter((n) => !had.has(n));
-    const local =
-      !actsAsHuman(actor) &&
-      touchesLocalRuntime({ maySpawnRuntimes: await this.d.policy.profileRuntimes(added) });
-    // Nor a kit a local-runtime agent or profile carries (Or §18a item 3); kits already listed don't count.
+    // An agent may not add a kit an agent or profile outside a sandbox carries (Or §18a item 3); kits already listed
+    // don't count.
     const hadKits = new Set(strs(beforeDoc?.yaml.kits));
     const localKits = !actsAsHuman(actor)
       ? await this.d.kits.locallyCarried(strs(after.doc.yaml.kits).filter((k) => !hadKits.has(k)))
@@ -862,16 +868,15 @@ export class ConfigService {
       target: "agent",
       persistent: true,
       before: beforeDoc,
-      // From agent.yaml alone: the runtime stays fixed while another file (or a stray key) doesn't parse.
-      beforeRuntime: storedRuntime(current["agent.yaml"].content),
+      // From agent.yaml alone: the runner stays fixed while another file (or a stray key) doesn't parse.
+      beforeRunner: storedRunner(current["agent.yaml"].content),
       after: after.doc,
       ...(persona !== undefined ? { afterPersona: persona } : {}),
       actor,
       handle: row.handle,
       refs: await this.refs("write", refsDb),
-      local,
       localKits,
-      localRuntimeAllowed: this.d.localRuntimeAllowed(),
+      runners: this.d.runners,
       acknowledgedRisk,
     }).filter((i) => i.severity === "error");
     // Spec §8.7: a changed Browser setting's proxy password is resolved now, so a value the proxy can't take is refused
@@ -994,7 +999,8 @@ const CHIEF_LOCKED_FILES = ["settings.json", "codex.toml", "mcp.json", "persona.
 /**
  * A Chief of Staff's config locks, whoever the actor is. Refuses a changed locked file or `agent.yaml` key with
  * "A Chief of Staff's <file or key> is built in." Allowed: the unlocked keys, a `secrets` grant from the form path
- * (`formGrant`), `runtime` local to docker when the actor is the owner (`ownerMoves`), and a repair of a config that
+ * (`formGrant`), `runner` to a sandboxed runner when the actor is the owner (`ownerMoves`; a move to one that isn't is
+ * refused with `CHIEF_SANDBOXED_ONLY`), and a repair of a config that
  * doesn't parse by the owner.
  */
 function assertChiefUnlocked(
@@ -1002,7 +1008,12 @@ function assertChiefUnlocked(
   changes: ConfigChangesInput,
   before: ConfigDoc | null,
   after: ConfigDoc,
-  o: { formGrant: boolean; ownerMoves: boolean },
+  o: {
+    formGrant: boolean;
+    ownerMoves: boolean;
+    /** The `sandboxed` capability of the runner a value names; undefined when it names no live runner. */
+    sandboxedOf: (runner: unknown) => boolean | undefined;
+  },
 ) {
   for (const f of CHIEF_LOCKED_FILES) {
     const c = changes[f];
@@ -1018,8 +1029,12 @@ function assertChiefUnlocked(
     if (canonicalJson(was[key] ?? null) === canonicalJson(now[key] ?? null)) continue;
     if (CHIEF_YAML_KEYS.has(key)) continue;
     if (key === "secrets" && o.formGrant) continue;
-    if (key === "runtime" && o.ownerMoves && was[key] === "local" && now[key] === "docker")
+    // Runners spec §6.3: the owner may move it, only ever onto a sandboxed runner.
+    if (key === "runner" && o.ownerMoves) {
+      if (o.sandboxedOf(now[key]) !== true)
+        throw new ApiError(409, "built_in", CHIEF_SANDBOXED_ONLY);
       continue;
+    }
     throw builtIn(key);
   }
 }

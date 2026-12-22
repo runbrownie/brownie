@@ -86,7 +86,6 @@ const spec = (over: Partial<AgentRuntimeSpec> = {}): AgentRuntimeSpec => ({
   cwd: "/workspace",
   env: { PATH: process.env.PATH ?? "", CODEX_HOME: "/workspace/.codex-home" },
   bin: "codex",
-  runtime: "docker",
   harness: { id: "codex", permissionMode: "bypass" },
   mounts: [],
   ...over,
@@ -168,13 +167,10 @@ const quiet = (): DriverLog & { warns: unknown[][] } => {
   return { debug() {}, warn: (...a) => warns.push(a), error() {}, warns };
 };
 
-function start(server: Server, opts: HarnessStartOptions = {}, s = spec()) {
+function start(server: Server, opts: Omit<HarnessStartOptions, "transport"> = {}, s = spec()) {
   const log = quiet();
   const factory = vi.fn(() => server.t);
-  const p = createCodexDriver({ log, transports: { docker: factory } }).start(
-    s,
-    opts,
-  ) as CodexProcess;
+  const p = createCodexDriver({ log }).start(s, { ...opts, transport: factory }) as CodexProcess;
   const events: HarnessEvent[] = [];
   const drained = (async () => {
     for await (const e of p.events) events.push(e);
@@ -185,7 +181,7 @@ function start(server: Server, opts: HarnessStartOptions = {}, s = spec()) {
 const types = (events: HarnessEvent[]) => events.map((e) => e.type);
 const until = (cond: () => unknown) => vi.waitFor(() => expect(cond()).toBeTruthy());
 
-test("the driver spawns `codex app-server` with every unused feature disabled, on the spec's runtime", () => {
+test("the driver spawns `codex app-server` with every unused feature disabled, on the start's transport", () => {
   const server = new Server();
   const { factory } = start(server);
   expect(CODEX_APP_SERVER_ARGS).toEqual([
@@ -207,15 +203,7 @@ test("the driver spawns `codex app-server` with every unused feature disabled, o
     "--disable",
     "memories",
   ]);
-  expect(factory).toHaveBeenCalledWith(expect.objectContaining({ runtime: "docker" }), [
-    ...CODEX_APP_SERVER_ARGS,
-  ]);
-  expect(() =>
-    createCodexDriver({ log: quiet(), transports: { docker: () => server.t } }).start(
-      spec({ runtime: "local" }),
-      {},
-    ),
-  ).toThrow("No local transport configured");
+  expect(factory).toHaveBeenCalledWith(spec(), [...CODEX_APP_SERVER_ARGS]);
 });
 
 test("a fresh start: initialize, initialized, thread/start; session_started waits for the first turn/started", async () => {
@@ -742,12 +730,9 @@ test("the real fake app-server over the local transport: a reply turn end to end
   const fake = createFakeCodex({ scenario: "reply" });
   onTestFinished(fake.cleanup);
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-agent-"));
-  const p = createCodexDriver({
-    log: quiet(),
-    transports: { docker: localTransport, local: localTransport },
-  }).start(
-    spec({ bin: fake.bin, runtime: "local", cwd, env: { PATH: process.env.PATH ?? "" } }),
-    {},
+  const p = createCodexDriver({ log: quiet() }).start(
+    spec({ bin: fake.bin, cwd, env: { PATH: process.env.PATH ?? "" } }),
+    { transport: localTransport },
   );
   const events: HarnessEvent[] = [];
   const done = (async () => {
@@ -848,12 +833,9 @@ test("#425: with the fake app-server, the first turn/start goes only after the B
   });
   onTestFinished(fake.cleanup);
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-agent-"));
-  const p = createCodexDriver({
-    log: quiet(),
-    transports: { docker: localTransport, local: localTransport },
-  }).start(
-    spec({ bin: fake.bin, runtime: "local", cwd, env: { PATH: process.env.PATH ?? "" } }),
-    {},
+  const p = createCodexDriver({ log: quiet() }).start(
+    spec({ bin: fake.bin, cwd, env: { PATH: process.env.PATH ?? "" } }),
+    { transport: localTransport },
   );
   await p.send([human("m1", "hi")]);
   const log = fake.log();

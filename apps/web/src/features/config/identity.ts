@@ -29,6 +29,8 @@ export const IDENTITY_KEYS: readonly IdentityKey[] = [
 export type IdentityDraft = {
   /** The agent being configured. */
   agentRef: string;
+  /** The agent is a spawned (ephemeral) one: its runner is its spawner's. */
+  spawned?: boolean;
   /** The values as edited (the saved ones while clean). */
   values: IdentityValues;
   /** The values the edit is compared against: the saved identity. */

@@ -28,7 +28,7 @@ afterEach(() => off());
 function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   const { readOnly, ...draft } = props;
   return render(
-    <ScopeHarness yaml={{ runtime: "docker" }} readOnly={readOnly} {...draft}>
+    <ScopeHarness yaml={{ runner: "this-machine-docker" }} readOnly={readOnly} {...draft}>
       <ProjectsSection />
     </ScopeHarness>,
   );
@@ -37,7 +37,7 @@ function show(props: HarnessProps & { readOnly?: boolean } = {}) {
 const section = () => screen.getByRole("region", { name: "Projects" });
 
 test("one This agent group with its count; Add project sits on its row", () => {
-  show({ yaml: { runtime: "docker", projects: ["acme-api"] } });
+  show({ yaml: { runner: "this-machine-docker", projects: ["acme-api"] } });
   const s = section();
   expect(within(s).getByText("This agent · 1")).toBeInTheDocument();
   // The heading carries the name and count; no repeated "Projects" label above the group row.
@@ -56,21 +56,24 @@ test("the multi-pick lists registered projects with their paths; picks write pro
   await userEvent.click(within(list).getByRole("option", { name: /acme-web/ }));
   await userEvent.click(within(list).getByRole("option", { name: /acme-api/ }));
   expect(onYaml).toHaveBeenLastCalledWith({
-    runtime: "docker",
+    runner: "this-machine-docker",
     projects: ["acme-web", "acme-api"],
   });
 });
 
 test("removing a project writes the list without it", async () => {
   const onYaml = vi.fn();
-  show({ yaml: { runtime: "docker", projects: ["acme-api", "acme-web"] }, onYaml });
+  show({ yaml: { runner: "this-machine-docker", projects: ["acme-api", "acme-web"] }, onYaml });
   await userEvent.click(screen.getByRole("button", { name: "Remove project 1" }));
-  expect(onYaml).toHaveBeenLastCalledWith({ runtime: "docker", projects: ["acme-web"] });
+  expect(onYaml).toHaveBeenLastCalledWith({
+    runner: "this-machine-docker",
+    projects: ["acme-web"],
+  });
 });
 
 test("an issue on a project lands under its row", () => {
   show({
-    yaml: { runtime: "docker", projects: ["acme-api", "gone"] },
+    yaml: { runner: "this-machine-docker", projects: ["acme-api", "gone"] },
     issues: [
       { severity: "error", file: "agent.yaml", path: "projects.1", message: "No project gone." },
     ],
@@ -80,7 +83,7 @@ test("an issue on a project lands under its row", () => {
 });
 
 test("removing the last project moves focus to Add project", async () => {
-  show({ yaml: { runtime: "docker", projects: ["acme-api"] } });
+  show({ yaml: { runner: "this-machine-docker", projects: ["acme-api"] } });
   await userEvent.click(screen.getByRole("button", { name: "Remove project 1" }));
   expect(screen.getByRole("button", { name: "Add project" })).toHaveFocus();
 });

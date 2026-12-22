@@ -8,7 +8,7 @@ import { writeYamlRecord } from "./yaml-record";
 
 type Files = Record<AgentConfigFile, string>;
 const FILES: Files = {
-  "agent.yaml": "runtime: docker\nmodel: opus\n",
+  "agent.yaml": "runner: this-machine-docker\nmodel: opus\n",
   "persona.md": "",
   "settings.json": "",
   "mcp.json": '{\n  "mcpServers": {}\n}\n',
@@ -57,7 +57,7 @@ function setup(issues: ProfileIssue[] = []) {
 test("the scope reads the files as one doc: agent.yaml's mapping, settings.json and mcp.json", () => {
   const { result } = setup();
   expect(result.current.scope.state.doc).toEqual({
-    yaml: { runtime: "docker", model: "opus" },
+    yaml: { runner: "this-machine-docker", model: "opus" },
     settings: {},
     mcp: { mcpServers: {} },
     codex: {},
@@ -77,7 +77,9 @@ test("update writes a codex.toml path into codex.toml, and leaves settings.json 
 test("update writes a doc path into its file", () => {
   const { result } = setup();
   act(() => result.current.scope.actions.update(["yaml", "model"], () => "haiku"));
-  expect(result.current.scope.state.files["agent.yaml"]).toBe("runtime: docker\nmodel: haiku\n");
+  expect(result.current.scope.state.files["agent.yaml"]).toBe(
+    "runner: this-machine-docker\nmodel: haiku\n",
+  );
   act(() =>
     result.current.scope.actions.update(["settings", "permissions", "allow"], () => ["Bash(ls)"]),
   );

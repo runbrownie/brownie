@@ -15,7 +15,7 @@ import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { createFakeCodex } from "@brownie/harness/testing";
 import { eq } from "drizzle-orm";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
 import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
@@ -27,7 +27,7 @@ import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { agentRefOf, agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
 import { grantedNames } from "../test/secrets-line.ts";
-import { agentConfigDir, agentWorkdir, hostBinDir } from "../workspace/paths.ts";
+import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 
 /** The secret names a process's instructions name (its Claude config dir's CLAUDE.md): none is `[]`. */
 const namedIn = (p: FakeProcess): string[] => {
@@ -54,7 +54,7 @@ afterEach(async () => {
 const handleOf = (from: string) => from.replace(/^<@[0-9a-z]{8}\|(.+)>$/, "@$1");
 const writeProfile = (app: { db: Db; brownieHome: string }, name: string, extraYaml = "") =>
   writeProfileFiles(app.db, app.brownieHome, name, {
-    "profile.yaml": `description: The ${name}.\nharness: claude\nruntime: local\n${extraYaml}`,
+    "profile.yaml": `description: The ${name}.\nharness: claude\nrunner: this-machine-host\n${extraYaml}`,
     "AGENTS.md": `# ${name}\n`,
   });
 const git = (cwd: string, ...args: string[]) =>
@@ -238,7 +238,7 @@ test("S7 scenario: a lead spawns a pair, they collaborate, it terminates them an
     expect(row?.terminatedAt).toBeInstanceOf(Date);
     // Local: no container to remove.
     expect(await agentDoc(docAt(h.db, row?.ref ?? "", "agent.yaml"))).toContain(
-      "harness: claude\nruntime: local",
+      "harness: claude\nrunner: this-machine-host",
     );
     await settle(handle);
     expect(procOf(handle).stopped).toBe(true);
@@ -518,7 +518,8 @@ const cliBundle = () => {
 async function crossSetup(
   leadHarness: "claude" | "codex",
   profileYaml: string,
-  runtime: "local" | "docker" = "local",
+  /** The lead's runner, which its child runs on whatever the profile names; the profile names the same. */
+  runner = "this-machine-host",
 ) {
   const childHarness = leadHarness === "claude" ? "codex" : "claude";
   const drivers = { claude: new FakeDriver(), codex: new FakeDriver() };
@@ -553,11 +554,11 @@ async function crossSetup(
   await seedCredential("lead-cred", leadHarness);
   await seedCredential("child-cred", childHarness);
   await writeProfileFiles(h.db, h.brownieHome, "lead", {
-    "profile.yaml": `description: The lead.\nharness: ${leadHarness}\nruntime: local\n`,
+    "profile.yaml": `description: The lead.\nharness: ${leadHarness}\nrunner: ${runner}\n`,
     "AGENTS.md": "# lead\n",
   });
   await writeProfileFiles(h.db, h.brownieHome, "cross", {
-    "profile.yaml": `description: The cross.\nharness: ${childHarness}\nruntime: ${runtime}\ncredential: child-cred\n${profileYaml}`,
+    "profile.yaml": `description: The cross.\nharness: ${childHarness}\nrunner: ${runner}\ncredential: child-cred\n${profileYaml}`,
     "AGENTS.md": "# cross\n",
   });
   return { h, url, drivers, childHarness };
@@ -592,8 +593,12 @@ async function startLead(
     payload: { to: [await agentRefOf(h.app, "lead")], body: "start" },
   });
   expect(sent.statusCode).toBeLessThan(300);
-  const proc = drivers[leadHarness].startsOf("lead").at(-1);
-  if (!proc) throw new Error("lead not started");
+  // A Docker lead starts once its container is up: wait for the start.
+  const proc = await vi.waitFor(() => {
+    const p = drivers[leadHarness].startsOf("lead").at(-1);
+    if (!p) throw new Error("lead not started");
+    return p;
+  });
   proc.emit(ev.session("sess-lead"), ev.turn());
   const token = proc.spec.env.BROWNIE_AGENT_TOKEN as string;
   const spawn = async () => {
@@ -614,7 +619,7 @@ const listTree = (dir: string): string[] =>
     .map((e) => path.join(e.parentPath, e.name));
 
 test("a Claude Code lead spawns a Codex profile and the child runs on Codex with its profile's permissions", async () => {
-  const s = await crossSetup("claude", "");
+  const s = await crossSetup("claude", "", "this-machine-docker");
   const { h, drivers } = s;
   await writeProfileFiles(h.db, h.brownieHome, "cross", {
     "codex.toml": 'forbidden_commands = [["git", "push"], ["rm", "-rf"]]\n',
@@ -642,7 +647,8 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
   expect(childProc.spec.env.CODEX_HOME).toBe(path.join(workdir, ".codex-home"));
   expect(existsSync(path.join(workdir, ".codex-home", "config.toml"))).toBe(true);
   // Each forbidden prefix also gets its `bwn run` twins (bare and absolute bwn, with and without `--`).
-  const bwn = path.join(hostBinDir(h.brownieHome), "bwn");
+  // The child runs in Docker, where bwn lives under /opt/brownie/bin.
+  const bwn = "/opt/brownie/bin/bwn";
   const rule = (...p: string[]) =>
     `prefix_rule(pattern=[${p.map((x) => JSON.stringify(x)).join(", ")}], decision="forbidden")\n`;
   const twins = (...p: string[]) =>
@@ -671,7 +677,7 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
 });
 
 test("a Codex lead spawns a Claude Code profile in bypass and the child runs bypass", async () => {
-  const s = await crossSetup("codex", "permission_mode: bypass\n", "docker");
+  const s = await crossSetup("codex", "permission_mode: bypass\n", "this-machine-docker");
   const { h, drivers } = s;
   await writeProfileFiles(h.db, h.brownieHome, "cross", {
     "settings.json": JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
@@ -695,7 +701,7 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
   expect(drivers.codex.startsOf(child)).toEqual([]);
   expect(parse(await agentDoc(docAt(h.db, childRow?.ref ?? "", "agent.yaml")))).toMatchObject({
     harness: "claude",
-    runtime: "docker",
+    runner: "this-machine-docker",
     credential: "child-cred",
   });
   const childWorkdir = agentWorkdir(h.brownieHome, childRow?.ref ?? "");
@@ -713,7 +719,7 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
 });
 
 test("a cross-harness child gets its spawner's projects, not its profile's kit's", async () => {
-  const s = await crossSetup("claude", "kits: [extra]\n");
+  const s = await crossSetup("claude", "kits: [extra]\n", "this-machine-docker");
   const { h } = s;
   await h.app.projects.create(
     { name: "other", hostPath: realpathSync(tmpDir("bwn-xh-")) },

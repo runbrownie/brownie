@@ -54,7 +54,7 @@ import {
   AlreadyDeliveredError,
   NotSenderError,
 } from "../agents/message-cancel.ts";
-import { restartChanges, restartRuntimeAllowed } from "../agents/restart-changes.ts";
+import { restartChanges } from "../agents/restart-changes.ts";
 import { ownerRef } from "../agents/workspace-owner.ts";
 import { signedInUser } from "../auth/scope.ts";
 import { ApiError, FieldError } from "../errors.ts";
@@ -626,10 +626,7 @@ export const agentsRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }>
           force: req.body?.force ?? false,
           changes: await restartChanges(app, row),
           // A Restart certain to fail isn't offered (spec §13).
-          runtimeAllowed: restartRuntimeAllowed(
-            await app.runtimes.recordedRuntime(row.ref),
-            app.config.allowLocalRuntime,
-          ),
+          runnerOff: await app.runtimes.runnerTurnedOff(row.ref),
         });
         return reply.code(202).send({ status: outcome.status });
       } catch (e) {

@@ -10,7 +10,6 @@ const spec = (p: Partial<AgentRuntimeSpec> = {}): AgentRuntimeSpec => ({
   cwd: "/w",
   env: {},
   bin: "claude",
-  runtime: "local",
   harness: { id: "claude", permissionMode: "auto" },
   mounts: [],
   ...p,
@@ -70,14 +69,16 @@ test("a fork start passes --resume <snapshot> --fork-session", () => {
   expect(buildClaudeArgs(spec(), { resumeSessionId: "s1" })).not.toContain("--fork-session");
   // The driver turns a snapshot fork point into those flags.
   const factory = vi.fn((_s: AgentRuntimeSpec, _args: string[]) => new FakeTransport());
-  createClaudeDriver({ transports: { local: factory } }).start(spec(), {
+  createClaudeDriver().start(spec(), {
+    transport: factory,
     fork: { snapshotId: "snap-2" },
   });
   const args = factory.mock.calls[0]?.[1] ?? [];
   expect(args.slice(args.indexOf("--resume"))).toEqual(["--resume", "snap-2", "--fork-session"]);
   // A Codex fork point isn't Claude's to start.
   expect(() =>
-    createClaudeDriver({ transports: { local: factory } }).start(spec(), {
+    createClaudeDriver().start(spec(), {
+      transport: factory,
       fork: { threadId: "t", lastTurnId: "u" },
     }),
   ).toThrow(/Claude Code forks from a snapshot/);

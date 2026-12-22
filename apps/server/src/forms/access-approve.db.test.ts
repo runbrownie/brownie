@@ -48,7 +48,7 @@ beforeEach(async () => {
     const r = await h.seedAgent({
       handle,
       reportsTo: ids.lead as string,
-      yaml: { runtime: "docker" },
+      yaml: { runner: "this-machine-docker" },
     });
     ids[handle] = r.id;
     refs[handle] = r.ref;
@@ -400,7 +400,7 @@ test("approve on Docker inside when the Chief of Staff's write is built in: 409 
   const cos = await h.seedAgent({
     handle: "cos",
     reportsTo: sam.user.id,
-    yaml: { runtime: "docker" },
+    yaml: { runner: "this-machine-docker" },
   });
   await h.sql`update agents set chief_of_staff = true where id = ${cos.id}`;
   const id = randomUUID();

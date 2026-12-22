@@ -12,9 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StaticValue } from "@/features/agents/identity";
+import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { FIELD_PATHS } from "./fields";
 import { toArgv, toLine } from "./forbidden-line";
 import { CONFIG_FIELD_MSG, CODEX_PERMISSIONS_COPY as COPY } from "./messages";
+import { useRunnerNamed } from "./sandbox-risk-state";
 import { useConfigScope, useFieldNote } from "./scope";
 import { isRec, readAt, readString } from "./tolerant";
 
@@ -35,14 +37,17 @@ function entriesOf(codex: unknown): { index: number; argv: string[] }[] {
 /**
  * Codex's Permissions (spec §17.2, §9.1): its two settings in codex.toml, with no mode field. The note (first in the
  * section) follows the
- * runtime the page is about to save (a pending Local reads the local sentence). Web search is On unless the file
+ * runner the page is about to save (a pending runner that isn't sandboxed reads the local sentence). Web search is On unless the file
  * says `disabled`. Forbidden commands follow the Configuration-lists pattern: the count in the group label, a ghost
  * Add in that row, a ⋯ menu per entry. The raw tab edits the file itself.
  */
 export function CodexPermissionsNote() {
   const s = useConfigScope();
-  const runtime = readString(readAt(s.state.doc, FIELD_PATHS.runtime));
-  const local = runtime.ok && runtime.value === "local";
+  const runnerNamed = useRunnerNamed();
+  const runner = readString(readAt(s.state.doc, FIELD_PATHS.runner));
+  const local = unsandboxed(
+    runnerNamed(runner.ok ? runner.value : undefined, s.state.effective?.values.runner),
+  );
   return (
     <p className="text-[0.8125rem] text-muted-foreground">{local ? COPY.localNote : COPY.note}</p>
   );

@@ -66,7 +66,7 @@ export function ProfileField({
   onBlur?(e?: FocusEvent): void;
   /** Extra ids describing the trigger (the summary below it). */
   describedBy?: string;
-  /** The profiles that run locally on a harness whose Local runtime widens access: their option carries the badge. */
+  /** The profiles that run on a runner that isn't sandboxed, of a harness for which that widens access: their option carries the badge. */
   fullAccess?: ReadonlySet<string>;
   /** Below the field: the chosen profile's summary. */
   children?: ReactNode;
@@ -173,7 +173,7 @@ export function ProfileField({
 }
 
 /** What the chosen profile brings that no field shows (its description is the select's help line): its skills and
- *  secrets, then the warnings that would stop its agents starting: the validator's runtime warning and secrets that aren't set, each with "Add secret" (§7.3)
+ *  secrets, then the warnings that would stop its agents starting: the validator's runner warning and secrets that aren't set, each with "Add secret" (§7.3)
  *  when the form can stack that sheet. */
 export function ProfileSummary({
   config,
@@ -189,12 +189,12 @@ export function ProfileSummary({
   addSecret?: InlineAdd;
   secretForm?: ReactNode;
 }) {
-  const runtimeWarnings = issues
-    .filter((i) => i.severity === "warning" && i.path === "runtime")
+  const runnerWarnings = issues
+    .filter((i) => i.severity === "warning" && i.path === "runner")
     .map((i) => i.message);
   // Only names plain enough to echo (spec §6): a token pasted as a name is never shown.
   const shownSecretEnvs = Object.keys(config.secrets).filter(isStrictEnvDisplayName).sort();
-  // Runtime and model are the form's own fields; what is left is what no field shows.
+  // The runner and model are the form's own fields; what is left is what no field shows.
   const parts = [
     config.skills.length > 0 && (
       <>
@@ -213,7 +213,7 @@ export function ProfileSummary({
   // Nothing to say: no empty box, so no dead gap under the field.
   if (
     parts.length === 0 &&
-    runtimeWarnings.length === 0 &&
+    runnerWarnings.length === 0 &&
     missingSecrets.length === 0 &&
     !secretForm
   )
@@ -228,7 +228,7 @@ export function ProfileSummary({
   return (
     <div id="profile-summary" className="grid gap-1 text-[0.8125rem] leading-[1.125rem]">
       {parts.length > 0 && <p className="text-muted-foreground">{joined}</p>}
-      {runtimeWarnings.map((w) => (
+      {runnerWarnings.map((w) => (
         <Warning key={w}>{w}</Warning>
       ))}
       {missingSecrets.map((s) => (
