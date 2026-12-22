@@ -7,9 +7,11 @@ import { type Db, schema } from "@brownie/db";
 import {
   type HarnessId,
   harnessIdSchema,
+  runnerLabel,
   type SysboxSupport,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
+  type UnsupportedReason,
 } from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
@@ -41,7 +43,6 @@ import { BrowserManager } from "./browser/manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./browser/reconcile.ts";
 import { BrowserRelay } from "./browser/relay.ts";
 import { hostBrowsersNetwork, hostRunnerBrowser } from "./browser/runner-browser.ts";
-import { browserSupport } from "./browser/support.ts";
 import { ChiefOfStaffService } from "./chief-of-staff/chief-of-staff-service.ts";
 import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions.ts";
 import { OrgActions } from "./chief-of-staff/org-actions.ts";
@@ -156,13 +157,14 @@ import { signUpStateRoutes, usersRoutes } from "./routes/users.ts";
 import { ThisMachineConnection } from "./runners/connection/this-machine.ts";
 import { ContainerManager } from "./runners/isolation/docker/agent-container.ts";
 import { dbWorkloadSubnets } from "./runners/isolation/docker/networks.ts";
-import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
+import type { VolumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
+import { sshDockerIsolation } from "./runners/ssh-docker.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -481,27 +483,31 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     (err: unknown) => app.log.warn({ err }, "Docker inside: reading Sysbox at start failed"),
   );
   // The registry below needs the Docker transport, which needs this manager: the adapters are read when used.
-  const containers = new ContainerManager({
-    docker,
-    log: app.log,
-    serverId: () => settings.serverId(),
-    imageLabels: () =>
-      Object.fromEntries(harnesses.all().map((a) => [a.id, a.binary.imageLabel])) as Record<
-        HarnessId,
-        string
-      >,
-  });
+  // Each runner's Docker has its own manager (an SSH runner's on its Docker over the connection), named the same way.
+  const containerManager = (on: DockerClient) =>
+    new ContainerManager({
+      docker: on,
+      log: app.log,
+      serverId: () => settings.serverId(),
+      imageLabels: () =>
+        Object.fromEntries(harnesses.all().map((a) => [a.id, a.binary.imageLabel])) as Record<
+          HarnessId,
+          string
+        >,
+    });
+  const containers = containerManager(docker);
   // B1 (ADR 0049): the live processes of each workspace, one handle for the starts, the runtimes and the exec transport.
   // In memory only: boot's reconcile stops every leftover container before any start, so the counts start empty.
   const hosts = new WorkspaceHosts();
-  // Spec §8.1: an agent's volumes are measured through the Docker API.
+  // Spec §8.1: an agent's volumes are measured through the Docker API of its runner of record (the runtimes are built
+  // below); a runner with no volumes has none.
   const dockerVolumes = {
-    usage: async (ref: string) =>
-      volumeUsage(docker, (await containers.names(ref)).docker, app.log),
+    usage: async (ref: string): Promise<VolumeUsage> =>
+      (await runtimes.recordedRunner(ref))?.isolation.volumeUsage?.(ref) ?? null,
   };
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
-  // The Docker transport's per-harness and per-agent reads, for This machine (Docker).
+  // The Docker transport's per-harness and per-agent reads, for every Docker runner.
   const dockerTransportReads = {
     commOf: (id: HarnessId) => harnesses.get(id).binary.name,
     binOf: (id: HarnessId) => harnesses.get(id).binary.docker,
@@ -556,11 +562,23 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         serverId: await settings.serverId(),
         runnerId: await hostRunnerId(),
       }),
+      serverUid: process.getuid?.() ?? -1,
     }),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
   const awaitingConnect = new Set<string>();
+  const refOf = async (id: string) => (await principalById(deps.db, id))?.ref;
+  const subnetsOf = (runnerId: () => Promise<string>) =>
+    dbWorkloadSubnets({ db: deps.db, runnerId, pool: config.agentSubnets });
+  // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar nor relay.
+  const dockerDrive = deps.drive
+    ? undefined
+    : {
+        tokens: driveTokens,
+        generationOf: async (id: string) => (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
+        mountImage: MOUNT_IMAGE,
+      };
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
@@ -570,43 +588,57 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         connection: thisMachine,
         containers,
         hosts,
-        refOf: async (id) => (await principalById(deps.db, id))?.ref,
+        refOf,
         runnerId: dockerRunnerId,
         // This machine (Docker)'s row is upserted at boot, before any workload is ensured.
-        subnets: dbWorkloadSubnets({
-          db: deps.db,
-          runnerId: dockerRunnerId,
-          pool: config.agentSubnets,
-        }),
+        subnets: subnetsOf(dockerRunnerId),
         transport: dockerTransportReads,
         log: app.log,
         checkImage: config.defaultImage,
-        // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar.
-        ...(deps.drive
-          ? {}
-          : {
-              drive: {
-                tokens: driveTokens,
-                generationOf: async (id: string) =>
-                  (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
-                mountImage: MOUNT_IMAGE,
-              },
+        ...(dockerDrive
+          ? {
+              drive: dockerDrive,
               relay: {
                 image: config.relayImage,
-                driveSocket: config.driveSocket,
                 drivePort: Number(new URL(config.driveUrl).port) || 80,
-                agentSocket: config.agentSocket,
                 agentPort: () => config.agentPort,
-                serverUid: process.getuid?.() ?? 0,
-                serverGid: process.getgid?.() ?? 0,
+                ends: () => ({
+                  driveSocket: config.driveSocket,
+                  agentSocket: config.agentSocket,
+                  serverUid: process.getuid?.() ?? 0,
+                  serverGid: process.getgid?.() ?? 0,
+                }),
               },
-            }),
+            }
+          : {}),
       }),
     },
     allowHostRunners: () => config.allowHostRunners,
     vault,
     log: app.log,
     awaitingConnect,
+    // An SSH Docker runner (runners spec §13): the reverse tunnel ends at the agent listener's and the drive's sockets
+    // here, and its workloads are a Docker isolation on its own Docker, sharing the workspace counts and the transport's
+    // reads.
+    ssh: {
+      maxSessions: config.sshMaxSessions,
+      serverSid6,
+      tunnel: {
+        agent: () => ({ kind: "unix", path: config.agentSocket }),
+        drive: () => ({ kind: "unix", path: config.driveSocket }),
+      },
+      docker: (runner) =>
+        sshDockerIsolation(runner, {
+          containers: containerManager,
+          hosts,
+          refOf,
+          subnets: (id) => subnetsOf(async () => id),
+          transport: dockerTransportReads,
+          log: app.log,
+          checkImage: config.defaultImage,
+          ...(dockerDrive ? { drive: { ...dockerDrive, relayImage: config.relayImage } } : {}),
+        }),
+    },
   });
   app.decorate("runners", runners);
   const runnerChecks = new RunnerChecks({
@@ -712,6 +744,23 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
   });
+  // Runners spec §11: whether the browser can run is its runner's to say (its Isolation's), asked of the agent's runner
+  // by name. A runner this server doesn't know has nothing to warn about here: the browser's own start reads it as
+  // unsupported. A runner whose isolation has no browser (SSH Host) is `no_browser`; `runner` is its label (CPO cl.55).
+  const browserSupportOn = async (
+    name: string | undefined,
+  ): Promise<
+    { ok: true } | { ok: false; reason: UnsupportedReason; runner: string | undefined }
+  > => {
+    const isolation = name === undefined ? undefined : runners.get(name)?.isolation;
+    const runner = name === undefined ? undefined : runnerLabel(name);
+    if (isolation && !isolation.capabilities.browser)
+      return { ok: false, reason: "no_browser", runner };
+    const s = isolation?.browserSupport
+      ? await isolation.browserSupport()
+      : ({ ok: true } as const);
+    return s.ok ? s : { ok: false, reason: s.reason, runner };
+  };
   const prepareStart = createPrepareStart({
     db: deps.db,
     config,
@@ -723,7 +772,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     hosts,
     neighborhood,
-    browserSupported: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+    browserSupported: browserSupportOn,
     // T-11 §6.7: the agent's Docker inside setting as its agent.yaml has it, and Sysbox read fresh at each start.
     dockerSetting: async (ref) => (await configStore.dockerOf(ref)).enabled,
     sysbox: (o) => sysboxSupport({ docker }, o),
@@ -767,7 +816,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           ? started.browser?.enabled === true
           : started.docker?.enabled === true;
       },
-      browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+      browserSupport: async (ref) => browserSupportOn(await configStore.runnerOf(ref)),
       sysbox: () => sysboxSupport({ docker }),
       sandboxedOf: async (ref) => {
         const name = await configStore.runnerOf(ref);
@@ -803,6 +852,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         ref: a.ref,
         // Its runner's own Docker and Connection (runners spec §11); none on a runner without the browser.
         runner: runner.isolation.browser,
+        runnerName: runner.name,
         storage: {
           serverId: await settings.serverId(),
           ownerId: workspaceOwner(a),
@@ -894,7 +944,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Every start, stop and cleanup goes through the agent's runner (runners spec §5.3).
     runners,
     hosts,
-    images: { containers, resolver },
+    images: { resolver },
     harnesses,
   });
   // Browser spec §4.1: `live.browser` follows the manager's state on the agent's status frame.
@@ -1056,7 +1106,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     harnesses,
     secretValue: (key) => secretValue(deps.db, vault, key),
-    browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
+    browserSupport: browserSupportOn,
     sysbox: () => sysboxSupport({ docker }),
     defaultImage: config.defaultImage,
   });
@@ -1511,6 +1561,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     },
     browserOn,
     requestOpen: async (id: string) => (await handoffs.open(id)) !== undefined,
+    // The runner its workspace is recorded on: a browser left on another one is a former runner's (spec §11).
+    runnerOf: async (id: string) => {
+      const a = await store.agentByIdSystem(id);
+      if (!a) return null;
+      const [row] = await deps.db
+        .select({ runnerId: schema.agents.workloadRunnerId })
+        .from(schema.agents)
+        .where(eq(schema.agents.id, workspaceOwner(a)));
+      return row?.runnerId ?? null;
+    },
   };
   try {
     await reconcile({

@@ -10,6 +10,7 @@ import {
 } from "../runners/isolation/docker/container-spec.ts";
 import type { BrowserOwner } from "../runners/types.ts";
 import type { ContainerCreateOptions } from "../runtime/docker/client.ts";
+import { BROWSER_SECRETS_DIR } from "./forwarder-secrets.ts";
 import { SECCOMP_PROFILE, seccompHash } from "./seccomp.ts";
 
 export const LABEL_BROWSER_OF = "io.brownie.browser-of";
@@ -53,7 +54,9 @@ export const downloadsDirOf = (files: BrowserStorage["files"]): string =>
  * on `network` (a Docker agent's own network), with 9410 published on 127.0.0.1 at a random host port only when
  * `publish` (macOS, where a container's address can't be reached from the host, and this machine's Host). Labels never
  * include the agent-id label, so agent reconcile ignores it, nor the workload-of label, so the workload's reconcile
- * never takes it for a sidecar; they carry the server and the runner (`isBrowserOf`).
+ * never takes it for a sidecar; they carry the server and the runner (`isBrowserOf`). Its token, proxy config and TLS
+ * key live in a tmpfs of its own user, filled after the start by `provisionForwarder`: nothing of them is bound from a
+ * disk, of the server or the runner.
  */
 export function browserCreateOptions(i: {
   agentId: string;
@@ -63,7 +66,6 @@ export function browserCreateOptions(i: {
   publish: boolean;
   imageId: string;
   storage: BrowserStorage;
-  runDir: string;
   uid: number;
   gid: number;
   tz: string;
@@ -95,7 +97,6 @@ export function browserCreateOptions(i: {
   const mounts = [
     { Type: "volume" as const, Source: i.storage.profile, Target: "/profile", ReadOnly: false },
     ...fileMounts,
-    { Type: "bind" as const, Source: i.runDir, Target: "/run/browser", ReadOnly: true },
   ];
   const env = [`TZ=${i.tz}`, `LANG=${i.lang}`, "HOME=/tmp/home"];
   if (i.proxy) env.push("BROWSER_PROXY=1");
@@ -110,13 +111,16 @@ export function browserCreateOptions(i: {
         ? { PortBindings: { [BROWSER_PORT]: [{ HostIp: "127.0.0.1", HostPort: "0" }] } }
         : {}),
       ShmSize: 1024 ** 3,
+      Tmpfs: {
+        [BROWSER_SECRETS_DIR]: `rw,nosuid,nodev,noexec,size=1m,mode=0700,uid=${i.uid},gid=${i.gid}`,
+      },
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges", `seccomp=${SECCOMP_PROFILE}`],
       Mounts: mounts,
     },
   } satisfies ContainerCreateOptions;
   // Every option the container runs with (the name and labels are identity), the seccomp profile and the proxy type.
-  // The token changes every start and the proxy password is in proxy.conf: neither is hashed.
+  // The token changes every start and the proxy password is in proxy.conf (both written at the start): neither is hashed.
   const specHash = createHash("sha256")
     .update(stableJson({ spec, seccomp: seccompHash, proxy: i.proxy ? i.proxy.type : null }))
     .digest("hex");

@@ -11,7 +11,6 @@ const base = {
     profile: "brownie-abc123-browser-ref1",
     files: { kind: "folder" as const, path: "/home/u/brownie/ref1" },
   },
-  runDir: "/home/u/brownie/brownie-1000/browser-run/abc123",
   uid: 1000,
   gid: 1001,
   tz: "Europe/Berlin",
@@ -43,9 +42,18 @@ describe("browserCreateOptions", () => {
         t: "/home/u/brownie/ref1/downloads",
         ro: false,
       },
-      { type: "bind", s: base.runDir, t: "/run/browser", ro: true },
     ]);
     expect(options.HostConfig?.Binds ?? []).toEqual([]);
+  });
+
+  test("its token, proxy.conf and TLS key live in a tmpfs of its own user, never a bind", () => {
+    const { options } = browserCreateOptions(base);
+    expect(options.HostConfig?.Tmpfs).toEqual({
+      "/run/browser": "rw,nosuid,nodev,noexec,size=1m,mode=0700,uid=1000,gid=1001",
+    });
+    expect(options.HostConfig?.Mounts?.some((m) => m.Target.startsWith("/run/browser"))).toBe(
+      false,
+    );
   });
 
   test("a Docker agent's browser sees its home read-only and its downloads read-write", () => {
@@ -64,7 +72,6 @@ describe("browserCreateOptions", () => {
       { type: "volume", s: "brownie-abc123-browser-ref1", t: "/profile", ro: false },
       { type: "volume", s: "brownie-abc123-home-ref1", t: "/home/agent", ro: true },
       { type: "volume", s: "brownie-abc123-downloads-ref1", t: "/home/agent/downloads", ro: false },
-      { type: "bind", s: base.runDir, t: "/run/browser", ro: true },
     ]);
   });
 

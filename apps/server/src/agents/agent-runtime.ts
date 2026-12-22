@@ -77,6 +77,7 @@ import { dockerStartError } from "../runtime/docker/errors.ts";
 import { TTL_MS as SYSBOX_TTL_MS, type SysboxPort } from "../runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { SlotPort, WakeReason } from "../supervisor/slots.ts";
+import type { ImageOnRunner } from "../supervisor/supervisor.ts";
 import type { HandoffPort, OpenHandoff } from "../viewports/handoffs.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { BackgroundTasks } from "./background-tasks.ts";
@@ -197,7 +198,7 @@ export interface RuntimeDeps {
    */
   serverId?: () => Promise<string>;
   /** A workload's ensure found its image gone after the pull check: the next wake checks and pulls again. */
-  onImageMissing?: (image: string) => void;
+  onImageMissing?: (image: ImageOnRunner) => void;
   /**
    * S10 §8.2: the team default warm window in minutes, read live, for a started config that inherits `warmWindowMinutes`
    * (70 when absent); `settingsChanged()` re-arms an armed warm timer on a change.
@@ -860,6 +861,8 @@ export class AgentRuntime {
    * the pull.
    */
   nextImage: string | undefined;
+  /** The runner `nextImage` is checked and pulled on (the config's `runner`), kept with it. */
+  nextImageRunner: string | undefined;
   /**
    * I7 §9.2.1: a cut restart is under way. While set, nothing is written to the old process (`flush`), whoever calls it.
    * Cleared by every exit and by `stop()`; the fallback is its bound (`holdTimeoutMs`), cleared with it.
@@ -4275,8 +4278,12 @@ export class AgentRuntime {
     this.agent = { ...this.agent, startedCredentialId: credentialId };
     // I2 §6.2: the Supervisor checked (and pulled) `nextImage` before the grant. A start that resolved another image (a
     // disk edit no scan has seen yet) updates it and goes back through the pull, as an image found missing does.
-    if (workloadSpec.image !== undefined && workloadSpec.image !== this.nextImage) {
+    if (
+      workloadSpec.image !== undefined &&
+      (workloadSpec.image !== this.nextImage || runner.name !== this.nextImageRunner)
+    ) {
       this.nextImage = workloadSpec.image;
+      this.nextImageRunner = runner.name;
       this.leaveWorkspace(); // nothing was ensured: the workload is left as the start found it
       return false;
     }
@@ -4589,7 +4596,8 @@ export class AgentRuntime {
     } catch (err) {
       // Removed after the pull check (spec §11.2): the start fails, and the image is forgotten so the next wake
       // checks and pulls it again.
-      if (err instanceof ImageMissingError) this.d.onImageMissing?.(err.image);
+      if (err instanceof ImageMissingError)
+        this.d.onImageMissing?.({ runner: runner.name, ref: err.image });
       // A mount refused by the re-check keeps its own message ("Mount <path> isn't allowed: <reason>.").
       const startErr =
         err instanceof WorkspaceError

@@ -1,24 +1,6 @@
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { PROXY_PASSWORD_REFUSED } from "@brownie/shared";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import {
-  ProxyConfError,
-  proxyPasswordProblem,
-  removeProxyConf,
-  renderProxyConf,
-  writeProxyConf,
-} from "./proxy-conf.ts";
-
-let dir: string;
-beforeEach(async () => {
-  dir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "proxy-conf-")));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
-});
+import { expect, test } from "vitest";
+import { ProxyConfError, proxyPasswordProblem, renderProxyConf } from "./proxy-conf.ts";
 
 test("renderProxyConf writes Port 8118, Listen 127.0.0.1, and `upstream socks5 alice:s3:cr#t@p.example.com:1080`", () => {
   const conf = renderProxyConf({
@@ -80,16 +62,4 @@ test("a plain password has no problem", () => {
 test("a username or host that could break the file is refused too", () => {
   expect(() => renderProxyConf({ scheme: "http", host: "p\nX", port: 1 })).toThrow();
   expect(() => renderProxyConf({ scheme: "http", host: "p", port: 1, username: "u v" })).toThrow();
-});
-
-test("proxy.conf is written 0600 (replacing an older file's mode) and removed when there is no proxy", async () => {
-  const file = path.join(dir, "proxy.conf");
-  writeFileSync(file, "old", { mode: 0o644 });
-  await writeProxyConf(dir, "Port 8118\n");
-  expect(readFileSync(file, "utf8")).toBe("Port 8118\n");
-  expect(statSync(file).mode & 0o777).toBe(0o600);
-  expect(statSync(dir).mode & 0o777).toBe(0o700);
-  await removeProxyConf(dir);
-  expect(() => statSync(file)).toThrow();
-  await removeProxyConf(dir); // none: fine
 });

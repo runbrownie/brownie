@@ -1,5 +1,7 @@
 // A dependency-free CDP client for the smoke test (Node 24's global WebSocket).
 // Usage: node cdp.mjs <port> <token> load <url> | close
+// The forwarder serves TLS with a certificate made at its start: smoke.sh runs this on loopback with
+// NODE_TLS_REJECT_UNAUTHORIZED=0 (its curl checks verify that certificate).
 // "load" prints "loaded" once a new tab has loaded the URL; "close" sends Browser.close.
 const [port, token, cmd, url] = process.argv.slice(2);
 if (!port || !token || !["load", "close"].includes(cmd)) {
@@ -8,10 +10,11 @@ if (!port || !token || !["load", "close"].includes(cmd)) {
 }
 const auth = { Authorization: `Bearer ${token}` };
 
-const res = await fetch(`http://127.0.0.1:${port}/json/version`, { headers: auth });
+const res = await fetch(`https://127.0.0.1:${port}/json/version`, { headers: auth });
 if (!res.ok) throw new Error(`/json/version: ${res.status}`);
 const { webSocketDebuggerUrl } = await res.json();
 const wsUrl = new URL(webSocketDebuggerUrl);
+wsUrl.protocol = "wss:";
 wsUrl.hostname = "127.0.0.1";
 wsUrl.port = port;
 

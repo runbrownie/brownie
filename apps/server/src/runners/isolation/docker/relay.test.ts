@@ -422,3 +422,146 @@ describe("the agent half", () => {
     expect(docker.ops()).not.toContain("networkDisconnect");
   });
 });
+
+describe("relays of different runners", () => {
+  test("a slow runner's relay doesn't hold up another runner's", async () => {
+    // The relay's name is the same on every runner of this server; only its daemon differs.
+    const slow = new FakeDockerClient();
+    slow.images.set(IMAGE, { id: "sha256:relay1", labels: {} });
+    slow.findContainer = () => new Promise(() => undefined); // never answers
+    void ensureRelay(slow, { ...base(), chainKey: "runner-slow" });
+
+    const other = ensureRelay(docker, { ...base(), chainKey: "runner-other" });
+    const settled = await Promise.race([
+      other.then(() => "done"),
+      new Promise((r) => setTimeout(() => r("waiting"), 1000)),
+    ]);
+
+    expect(settled).toBe("done");
+  });
+});
+
+describe("on an SSH runner", () => {
+  const RELAY = "brownie-abc123-relay";
+  // The tunnel's sockets on the runner's host: not on this machine, so their identity is read there.
+  const remote = (identities: Record<string, string>) => ({
+    ...base(),
+    serverUid: 1001,
+    serverGid: 1002,
+    driveSocket: "/home/ubuntu/.brownie/run/abc123/drive.sock",
+    agentSocket: "/home/ubuntu/.brownie/run/abc123/agent.sock",
+    socketIdentity: async (p: string) => identities[p] ?? "",
+  });
+  const typed = (tls: boolean) => ({
+    kind: "typed" as const,
+    host: "brownie.example.com",
+    port: tls ? 443 : 80,
+    tls,
+  });
+  const detached = () =>
+    docker.calls
+      .filter((c) => c.op === "execDetached")
+      .map((c) => c.args[1] as { cmd: string[]; user: string });
+
+  test("the relay binds the tunnel's sockets and runs as the SSH user", async () => {
+    await docker.networkCreate("brownie-abc123-net-a", { labels: {}, subnet: "10.213.0.0/28" });
+
+    await joinRelay(docker, { ...remote({}), network: "brownie-abc123-net-a" });
+
+    const o = creates()[0] as unknown as { User: string; HostConfig: { Mounts?: unknown[] } };
+    expect(o.User).toBe("1001:1002");
+    expect(o.HostConfig.Mounts).toEqual([
+      expect.objectContaining({
+        Source: "/home/ubuntu/.brownie/run/abc123/drive.sock",
+        Target: "/run/brownie/drive.sock",
+      }),
+      expect.objectContaining({
+        Source: "/home/ubuntu/.brownie/run/abc123/agent.sock",
+        Target: "/run/brownie/agent.sock",
+      }),
+    ]);
+    expect(detached()).toEqual([
+      expect.objectContaining({
+        cmd: expect.arrayContaining(["UNIX-CONNECT:/run/brownie/agent.sock"]),
+        user: "1001:1002",
+      }),
+    ]);
+  });
+
+  test("the relay's spec hash changes when a remote socket's identity changes", async () => {
+    const ids = {
+      "/home/ubuntu/.brownie/run/abc123/drive.sock": "tunnel-1",
+      "/home/ubuntu/.brownie/run/abc123/agent.sock": "tunnel-1",
+    };
+    await ensureRelay(docker, remote(ids));
+    await ensureRelay(docker, remote(ids));
+    expect(creates()).toHaveLength(1);
+
+    // A reconnect made the tunnel's sockets again: the relay's binds of the old ones are stale.
+    await ensureRelay(
+      docker,
+      remote({ ...ids, "/home/ubuntu/.brownie/run/abc123/agent.sock": "tunnel-2" }),
+    );
+    expect(creates()).toHaveLength(2);
+  });
+
+  test("a typed address sends the relay out on its own network", async () => {
+    await docker.networkCreate("brownie-abc123-net-a", { labels: {}, subnet: "10.213.0.0/28" });
+
+    const address = await joinRelay(docker, {
+      ...remote({}),
+      agentUpstream: typed(true),
+      network: "brownie-abc123-net-a",
+    });
+
+    // Its way out is its own network, connected before it starts.
+    expect(docker.networks.get("brownie-abc123-relay-out")?.internal).toBeUndefined();
+    const connect = docker.calls.find(
+      (c) => c.op === "networkConnect" && c.args[1] === "brownie-abc123-relay-out",
+    );
+    expect(connect).toBeDefined();
+    expect(docker.ops().indexOf("networkConnect")).toBeLessThan(docker.ops().indexOf("start"));
+    expect(docker.containers.get(RELAY)?.networks).toHaveProperty("brownie-abc123-relay-out");
+    // The agent half goes to the typed address; no agent socket is bound. The drive still comes through the tunnel.
+    expect(detached().map((d) => d.cmd)).toEqual([
+      [
+        "/usr/bin/socat",
+        `TCP-LISTEN:7000,fork,reuseaddr,bind=${address},range=10.213.0.0/28`,
+        "OPENSSL:brownie.example.com:443,verify=1,cafile=/etc/ssl/certs/ca-certificates.crt",
+      ],
+    ]);
+    const o = creates()[0] as unknown as { Cmd: string[]; HostConfig: { Mounts?: unknown[] } };
+    expect(o.HostConfig.Mounts).toEqual([
+      expect.objectContaining({
+        Source: "/home/ubuntu/.brownie/run/abc123/drive.sock",
+        Target: "/run/brownie/drive.sock",
+      }),
+    ]);
+    expect(o.Cmd[1]).toBe("UNIX-CONNECT:/run/brownie/drive.sock");
+    // Every hardening is kept.
+    expect(o.HostConfig).toMatchObject({
+      CapDrop: ["ALL"],
+      ReadonlyRootfs: true,
+      SecurityOpt: ["no-new-privileges:true"],
+      Sysctls: { "net.ipv4.ip_forward": "0", "net.ipv4.conf.all.forwarding": "0" },
+    });
+  });
+
+  test("a plain http address is forwarded over TCP, and a changed address makes a new relay", async () => {
+    await docker.networkCreate("brownie-abc123-net-a", { labels: {}, subnet: "10.213.0.0/28" });
+    await joinRelay(docker, {
+      ...remote({}),
+      agentUpstream: typed(false),
+      network: "brownie-abc123-net-a",
+    });
+    expect(detached().map((d) => d.cmd[2])).toEqual(["TCP:brownie.example.com:80"]);
+    docker.calls = [];
+
+    await ensureRelay(docker, { ...remote({}), agentUpstream: typed(true) });
+
+    expect(creates()).toHaveLength(1);
+    expect(detached().map((d) => d.cmd[2])).toEqual([
+      "OPENSSL:brownie.example.com:443,verify=1,cafile=/etc/ssl/certs/ca-certificates.crt",
+    ]);
+  });
+});

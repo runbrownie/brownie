@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { browserUnsupportedLine, type UnsupportedReason } from "./access-requests.ts";
 import { secretKeySchema } from "./names.ts";
 
 /** What `browser.proxy.server` says when it is wrong: constant messages, never the value. */
@@ -17,15 +18,11 @@ export const BROWSER_PROXY_MSG = {
   passwordValue: "This secret has @, quotes or spaces",
 } as const;
 
-/** Why this setup can't run the browser (spec §4.5), as the Browser setting's note words it (spec §8.7). */
-const UNSUPPORTED_WHY = {
-  rootless: "Docker is rootless",
-  root: "it runs as root",
-} as const;
-
-/** The Browser setting's config issue on a setup that can't run it (a warning: saving it on stays allowed, §8.7). */
-export const browserUnsupportedMessage = (reason: keyof typeof UNSUPPORTED_WHY): string =>
-  `This server can't run browsers: ${UNSUPPORTED_WHY[reason]}`;
+/** The Browser setting's config issue on a runner that can't run it (a warning: saving it on stays allowed, §8.7; CPO clarification 55). */
+export const browserUnsupportedMessage = (
+  reason: UnsupportedReason,
+  runner: string | undefined,
+): string => browserUnsupportedLine(reason, runner);
 
 export const PROXY_PASSWORD_REFUSED = "The proxy password can't contain @, quotes or spaces";
 

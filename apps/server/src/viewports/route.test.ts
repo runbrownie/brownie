@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { ViewportServerMessage } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -8,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
 import { LABEL_BROWSER_OF } from "../browser/spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "../browser/testing/fake-cdp.ts";
+import { fakeForwarderExec } from "../browser/testing/fake-forwarder.ts";
+import { testForwarderCert } from "../browser/testing/forwarder-cert.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf, signUp, TEST_ORIGIN } from "../test/helpers.ts";
@@ -31,14 +31,15 @@ beforeAll(async () => {
     docker,
   });
   docker.images.set(t.app.config.browserImage, { id: "sha256:browser", labels: {} });
-  // A started browser container publishes its agent's fake browser, which accepts the token Brownie wrote.
-  docker.portFor = (c) => {
-    const b = browsers.get(c.labels[LABEL_BROWSER_OF] ?? "");
-    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
-    if (!b || !run) return undefined;
-    b.token = readFileSync(path.join(run, "token"), "utf8");
-    return b.port;
-  };
+  // A started browser container publishes its agent's fake browser, which accepts the token Brownie's exec gave it.
+  fakeForwarderExec(docker, {
+    cert: testForwarderCert(),
+    onToken: (c, token) => {
+      const b = browsers.get(c.labels[LABEL_BROWSER_OF] ?? "");
+      if (b) b.token = token;
+    },
+  });
+  docker.portFor = (c) => browsers.get(c.labels[LABEL_BROWSER_OF] ?? "")?.port;
   or = await signUp(t.app, { handle: "or", name: "Or Levi" });
   ada = await signUp(t.app, { handle: "ada", name: "Ada" });
   await t.app.listen({ port: 0, host: "127.0.0.1" });
@@ -56,7 +57,7 @@ async function agent(o: { browser?: boolean } = {}) {
     handle: `browser-${seq}`,
     yaml: { browser: { enabled: o.browser ?? true } },
   });
-  const cdp = await createFakeCdpBrowser();
+  const cdp = await createFakeCdpBrowser({ tls: testForwarderCert() });
   browsers.set(row.id, cdp);
   // Chromium is the container's main process: Browser.close makes the container exit.
   cdp.onBrowserClose(() => {

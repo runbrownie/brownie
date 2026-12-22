@@ -141,7 +141,7 @@ Docker isolation:
 |---|---|
 | Connection | "Can't connect to gpu-box." Fix: the connect error (C2). |
 | Docker | "ubuntu can't use Docker." Fix: "Add ubuntu to the docker group: `sudo usermod -aG docker ubuntu`, then reconnect." |
-| SSH forwarding | "gpu-box doesn't allow socket forwarding." Fix: "Set `AllowStreamLocalForwarding yes` in /etc/ssh/sshd_config and reload sshd, or use a typed server address." |
+| SSH forwarding | "gpu-box doesn't allow socket forwarding." Fix: "Set `AllowStreamLocalForwarding yes` in /etc/ssh/sshd_config and reload sshd. Brownie needs it for the drive, even with a typed server address." (CPO clarification 54) |
 | FUSE | "gpu-box has no /dev/fuse." Fix: "Load the fuse module: `sudo modprobe fuse`." |
 | Sysbox (warning) | "No Sysbox: agents here can't use Docker inside." Fix: a "How to install Sysbox" link (as today). |
 | Server address | "This runner can't reach Brownie." / "This runner reaches a different Brownie server." (§9.3 copy). Fix: "Check the server address below." |

@@ -25,25 +25,46 @@ fail() {
   exit 1
 }
 
+# What the factory's exec runs after the start (apps/server/src/browser/forwarder-secrets.ts): the token on stdin, the
+# key and certificate made in the tmpfs, the certificate printed.
+# Single-quoted on purpose: its $ expressions expand in the container, not here.
+# shellcheck disable=SC2016
+provision='set -eu
+umask 077
+cd /run/browser
+/usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=brownie-browser -addext subjectAltName=DNS:brownie-browser -keyout key.pem -out cert.pem 2>/dev/null
+IFS= read -r t
+printf "%s" "$t" > token.tmp
+unset t
+/bin/cat > proxy.conf.tmp
+if [ -s proxy.conf.tmp ]; then /bin/mv proxy.conf.tmp proxy.conf; else /bin/rm -f proxy.conf.tmp; fi
+/bin/mv token.tmp token
+/bin/cat cert.pem'
+
 run_as() {
-  local user="$1" token port code status
+  local user="$1" token port code status cert
   echo "== run as $user"
   token="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   mkdir -p "$tmp/${user%%:*}/profile"
   chmod 0777 "$tmp/${user%%:*}/profile"
-  printf '%s' "$token" >"$tmp/${user%%:*}/token"
-  chmod 0644 "$tmp/${user%%:*}/token"
+  cert="$tmp/${user%%:*}/cert.pem"
   c="browser-smoke-${user%%:*}-$$"
   docker run -d --name "$c" --user "$user" \
     --security-opt "seccomp=$seccomp" --cap-drop ALL --security-opt no-new-privileges \
     --init --shm-size 1g -p 127.0.0.1::9410 \
-    -v "$tmp/${user%%:*}/profile:/profile" -v "$tmp/${user%%:*}/token:/run/browser/token:ro" \
+    --tmpfs "/run/browser:rw,nosuid,nodev,noexec,size=1m,mode=0700,uid=${user%%:*},gid=${user##*:}" \
+    -v "$tmp/${user%%:*}/profile:/profile" \
     "$image" >/dev/null
+  printf '%s\n' "$token" | docker exec -i --user "$user" -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "$c" /bin/sh -c "$provision" >"$cert" ||
+    fail "provisioning the token"
   ok "run_as $user"
 
   port="$(docker port "$c" 9410/tcp | head -1 | sed 's/.*://')"
+  tls=(--cacert "$cert" --resolve "brownie-browser:$port:127.0.0.1")
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/json/version" || true)" != 401 ] ||
+    fail "the forwarder answers plain http"
   for _ in $(seq 1 100); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/json/version" || true)"
+    code="$(curl -s "${tls[@]}" -o /dev/null -w '%{http_code}' "https://brownie-browser:$port/json/version" || true)"
     [ "$code" = 401 ] && break
     sleep 0.2
   done
@@ -52,7 +73,7 @@ run_as() {
 
   # Chromium may take a moment after the forwarder is up.
   for _ in $(seq 1 100); do
-    version="$(curl -s -H "Authorization: Bearer $token" "http://127.0.0.1:$port/json/version" || true)"
+    version="$(curl -s "${tls[@]}" -H "Authorization: Bearer $token" "https://brownie-browser:$port/json/version" || true)"
     echo "$version" | grep -q webSocketDebuggerUrl && break
     sleep 0.2
   done
@@ -60,10 +81,11 @@ run_as() {
     fail "/json/version: $version"
   ok "version $(echo "$version" | jq -r .Browser)"
 
-  [ "$(node "$here/cdp.mjs" "$port" "$token" load about:blank)" = loaded ] || fail "about:blank did not load"
+  [ "$(NODE_TLS_REJECT_UNAUTHORIZED=0 node "$here/cdp.mjs" "$port" "$token" load about:blank)" = loaded ] ||
+    fail "about:blank did not load"
   ok "page load"
 
-  node "$here/cdp.mjs" "$port" "$token" close >/dev/null || fail "Browser.close"
+  NODE_TLS_REJECT_UNAUTHORIZED=0 node "$here/cdp.mjs" "$port" "$token" close >/dev/null || fail "Browser.close"
   status="$(timeout 5 docker wait "$c")" || fail "container still running 5 s after Browser.close"
   [ "$status" = 0 ] || fail "exit code $status"
   ok "Browser.close exits 0"

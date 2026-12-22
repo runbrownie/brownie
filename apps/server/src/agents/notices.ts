@@ -1,5 +1,12 @@
 import { quoteReported } from "@brownie/harness";
-import { type AccessCapability, capabilityName, type HandbackReason } from "@brownie/shared";
+import {
+  type AccessCapability,
+  browserUnsupportedLine,
+  capabilityName,
+  type HandbackReason,
+  runnerLabel,
+  type UnsupportedReason,
+} from "@brownie/shared";
 import { agentBrowserNotice } from "../browser/agent-browser-check.ts";
 import type { BrowserStartProblem } from "../browser/manager.ts";
 
@@ -249,9 +256,15 @@ export const notices = {
   /** T-12: the default image moved to a new tag (`tag` as in `0.0.5` or `main`); the workspace and tools folder are kept. */
   imageUpdated: (tag: string): string =>
     `Your image was updated to ${/^\d/.test(tag) ? `v${tag}` : tag}; your workspace and tools are kept.`,
-  /** Browser spec §4.5: passive; the setup can't run the built-in browser. */
-  browserUnsupported: () =>
-    "The built-in browser needs Docker on this computer, not rootless or remote, and Brownie not running as root.",
+  /**
+   * Browser spec §4.5: passive; the agent's runner can't run the built-in browser (CPO clarification 55). It names the
+   * runner and only the condition that failed: no browser on the runner's isolation (a Host runner), a rootless Docker,
+   * or Brownie running as root.
+   */
+  browserUnsupported: (i: { runner: string; cause: UnsupportedReason }): string =>
+    i.cause === "no_browser"
+      ? `${browserUnsupportedLine(i.cause, undefined)} Move this agent to one to use it.`
+      : browserUnsupportedLine(i.cause, runnerLabel(i.runner)),
   /**
    * `cutOff`: a turn was cut short, so `turn_cut_off` carries the nudge (and the tasks-stopped line); this notice then only
    * says the exit cause and names what was stopped. `ambient`: an ambient task was live.

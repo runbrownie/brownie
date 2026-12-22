@@ -62,7 +62,11 @@ const requestRestart = vi.fn(async () => {});
 /** The vault's secret values by key, as ConfigService reads them for the proxy password (browser spec §9). */
 const secretValues = new Map<string, string>();
 /** Whether this server can run the browser (browser spec §4.5), as ConfigService asks it. */
-let support: { ok: true } | { ok: false; reason: "rootless" | "root" } = { ok: true };
+let support:
+  | { ok: true }
+  | { ok: false; reason: "rootless" | "root" | "no_browser"; runner?: string } = { ok: true };
+/** The runners the browser's support was asked of. */
+let supportAsked: (string | undefined)[] = [];
 let sysbox: "present" | "absent" | "unknown" = "present";
 let sysboxReads = 0;
 
@@ -183,7 +187,10 @@ beforeAll(async () => {
     agents: {} as never,
     log: { error: () => {} },
     secretValue: async (key: string) => secretValues.get(key),
-    browserSupport: async () => support,
+    browserSupport: async (runner) => {
+      supportAsked.push(runner);
+      return support;
+    },
     defaultImage: "img:1",
     sysbox: async () => {
       sysboxReads += 1;
@@ -962,19 +969,25 @@ describe("the Browser setting on a setup that can't run it (browser spec §8.7)"
     support = { ok: true };
   });
 
-  test("with the setting on, the config carries a warning on browser.enabled naming why", async () => {
-    await saveYaml(`${YAML}browser:\n  enabled: true\n`, human);
-    support = { ok: false, reason: "rootless" };
-    expect((await cfg.getConfig(ref, SYSTEM)).issues).toEqual([
-      {
-        severity: "warning",
-        file: "agent.yaml",
-        path: "browser.enabled",
-        message: "This server can't run browsers: Docker is rootless",
-      },
-    ]);
-    await saveYaml(YAML, human);
-  });
+  test.each([
+    ["rootless", "The built-in browser can't run on gpu-box: its Docker is rootless."],
+    ["root", "The built-in browser can't run while Brownie runs as root."],
+    ["no_browser", "The built-in browser needs a Docker runner."],
+  ] as const)(
+    "with the setting on, the config carries a warning on browser.enabled naming why (%s)",
+    async (reason, message) => {
+      await saveYaml(`${YAML}browser:\n  enabled: true\n`, human);
+      support = { ok: false, reason, runner: "gpu-box" };
+      supportAsked = [];
+      const { issues } = await cfg.getConfig(ref, SYSTEM);
+      // The agent's runner is asked (runners spec §11).
+      expect(supportAsked).toEqual(["this-machine-docker"]);
+      expect(issues).toEqual([
+        { severity: "warning", file: "agent.yaml", path: "browser.enabled", message },
+      ]);
+      await saveYaml(YAML, human);
+    },
+  );
 
   test("with the setting off, or on a setup that can run it, there is no issue", async () => {
     support = { ok: false, reason: "root" };

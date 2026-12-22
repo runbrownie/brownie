@@ -370,6 +370,8 @@ export class RuntimeHarness {
         : {}),
     });
     this.rt.nextImage = opts.nextImage;
+    // As `AgentRuntimes` keeps it: the runner the image is pulled on, the one the start resolves.
+    if (opts.nextImage !== undefined) this.rt.nextImageRunner = runner.name;
     await opts.seed?.(this.agentId);
     await this.rt.init();
     return this.rt;

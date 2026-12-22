@@ -33,14 +33,15 @@ describe("blockerLine", () => {
     [
       "browser_unsupported",
       "rootless",
-      "This server can't run browsers because its Docker runs rootless.",
+      "The built-in browser can't run on gpu-box: its Docker is rootless.",
     ],
-    ["browser_unsupported", "root", "This server can't run browsers because it runs as root."],
+    ["browser_unsupported", "root", "The built-in browser can't run while Brownie runs as root."],
+    ["browser_unsupported", "no_browser", "The built-in browser needs a Docker runner."],
     ["no_sysbox", undefined, "This host has no Sysbox, so Docker inside can't run."],
     ["unsandboxed", undefined, "@dev runs on this machine and already has Docker."],
   ] as const)("the %s blocker reads as the spec says", (blocker, unsupported, line) => {
     expect(ACCESS_BLOCKERS).toContain(blocker);
-    expect(blockerLine(blocker, "@dev", unsupported)).toBe(line);
+    expect(blockerLine(blocker, "@dev", unsupported, "gpu-box")).toBe(line);
   });
 });
 

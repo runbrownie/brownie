@@ -1,5 +1,5 @@
 import { mkdir } from "node:fs/promises";
-import type { BrowserConfig } from "@brownie/shared";
+import { type BrowserConfig, runnerLabel } from "@brownie/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.ts";
 import {
@@ -11,19 +11,13 @@ import {
 } from "../runners/isolation/docker/container-spec.ts";
 import type { ForwarderAddress, RunnerBrowser, WorkloadRef } from "../runners/types.ts";
 import type { ContainerInfo, DockerClient } from "../runtime/docker/client.ts";
-import { ensurePrivateDir, runtimeDir } from "../runtime-dir.ts";
 import type { SessionClock } from "../viewports/sessions.ts";
 import { withTimeout } from "../with-timeout.ts";
 import { fetchJsonVersion } from "./cdp-client.ts";
 import { BrowserController } from "./controller.ts";
-import { readForwarderToken, writeForwarderToken } from "./forwarder-token.ts";
-import {
-  proxyPasswordProblem,
-  removeProxyConf,
-  renderProxyConf,
-  writeProxyConf,
-} from "./proxy-conf.ts";
-import { BROWSER_RUN, browserRunDir, browserRunRoot, removeRunDir } from "./run-dir.ts";
+import { newForwarderToken, provisionForwarder, readForwarder } from "./forwarder-secrets.ts";
+import { pinnedForwarder } from "./forwarder-tls.ts";
+import { proxyPasswordProblem, renderProxyConf } from "./proxy-conf.ts";
 import {
   type BrowserStorage,
   browserCreateOptions,
@@ -32,7 +26,7 @@ import {
   isBrowserOf,
   LABEL_BROWSER_OF,
 } from "./spec.ts";
-import { browserSupport, type Unsupported } from "./support.ts";
+import type { Unsupported } from "./support.ts";
 
 export type BrowserState =
   | "off"
@@ -41,7 +35,10 @@ export type BrowserState =
   | "starting"
   | "awake"
   | "unreachable";
-/** The forwarder of an awake browser (runners spec §11): its address as the runner sees it, reached through `connect`. */
+/**
+ * The forwarder of an awake browser (runners spec §11): its address as the runner sees it, reached through `connect`,
+ * which speaks TLS accepting only the certificate the browser made at its start.
+ */
 export type BrowserEndpoint = ForwarderAddress & {
   token: string;
   wsPath: string /* /devtools/browser/<id> */;
@@ -60,7 +57,13 @@ export interface BrowserHolds {
   takenOver(agentId: string): boolean;
   requestOpen(agentId: string): boolean;
 }
-export type BrowserChange = { state: BrowserState; pulling?: true; reason?: Unsupported };
+/** `runner` is the runner's label, with an unsupported reason (CPO cl.55). */
+export type BrowserChange = {
+  state: BrowserState;
+  pulling?: true;
+  reason?: Unsupported;
+  runner?: string;
+};
 /** What the agent runtime calls (Task 2.6): reevaluate and remove fire and forget; cut and restore in memory. */
 export type BrowserPort = Pick<
   BrowserManager,
@@ -135,6 +138,8 @@ type Entry = {
   state: BrowserState;
   pulling?: true;
   reason?: Unsupported;
+  /** The runner's label, with `reason`. */
+  label?: string;
   /** The start every concurrent caller shares (Review Focus 2). */
   start?: Promise<BrowserEndpoint>;
   /** Aborts the start in flight (its pull included): remove and shutdown never queue behind a stuck step. */
@@ -166,12 +171,12 @@ export type BrowserAgent = {
   browser: BrowserConfig;
   /** Its runner's browser (spec §11): undefined on a runner whose Isolation has none (`capabilities.browser`). */
   runner: RunnerBrowser | undefined;
+  /** Its runner's name; `runnerLabel(name)` is what an unsupported state tells the viewer. */
+  runnerName: string;
 };
 
 export type BrowserManagerDeps = {
   config: Pick<Config, "browserImage" | "teamTimezone">;
-  /** Where the run state lives; defaults to `browserRunRoot()` (a server runtime folder, 0700). */
-  runRoot?: string;
   uid: number;
   gid: number;
   holds: BrowserHolds;
@@ -358,9 +363,9 @@ export class BrowserManager {
   }
 
   /**
-   * Terminate, archive, a move or the setting turned off: graceful close, then remove the container and proxy.conf, on
-   * the agent's runner, or on `o.runner` (a move's former runner, a reconcile's listed one). The profile stays (only
-   * `deleteProfile` removes it). A start in flight is aborted, not waited for.
+   * Terminate, archive, a move or the setting turned off: graceful close, then remove the container (its tmpfs goes
+   * with it, token and proxy.conf), on the agent's runner, or on `o.runner` (a move's former runner, a reconcile's
+   * listed one). The profile stays (only `deleteProfile` removes it). A start in flight is aborted, not waited for.
    */
   remove(agentId: string, why: RemoveReason, o: { runner?: RunnerBrowser } = {}): Promise<void> {
     const e = this.entry(agentId);
@@ -386,7 +391,6 @@ export class BrowserManager {
       }
       this.dropController(e);
       e.containerId = undefined;
-      await this.dropRunState(agentId);
       // Again at the end: a drop that landed during the close never decides over it.
       e.epoch++;
       this.set(agentId, e, why === "setting_off" ? "off" : "sleeping");
@@ -402,23 +406,6 @@ export class BrowserManager {
     return this.serial(e, async () => {
       if (e.state === "off") this.set(agentId, e, "sleeping");
     });
-  }
-
-  private runDirOf(ref: string): string {
-    return browserRunDir(this.d.runRoot ?? browserRunRoot(), ref);
-  }
-
-  /** A removed browser leaves no token and no proxy password on disk (spec §10). Best effort: never fails the remove. */
-  private async dropRunState(agentId: string): Promise<void> {
-    try {
-      const agent = await this.d.agentOf(agentId);
-      if (agent) await removeRunDir(this.runDirOf(agent.ref));
-    } catch (err) {
-      this.d.log.warn(
-        { agent: agentId, code: browserErrorCode(err) },
-        "browser proxy.conf not removed",
-      );
-    }
   }
 
   /** Spec §6.5: new relay upgrades answer 423 until `restore`, and the relay closes the agent's open sockets. */
@@ -500,10 +487,15 @@ export class BrowserManager {
     state: BrowserState,
     extra: Omit<BrowserChange, "state"> = {},
   ) {
-    const same = e.state === state && e.pulling === extra.pulling && e.reason === extra.reason;
+    const same =
+      e.state === state &&
+      e.pulling === extra.pulling &&
+      e.reason === extra.reason &&
+      e.label === extra.runner;
     e.state = state;
     e.pulling = extra.pulling;
     e.reason = extra.reason;
+    e.label = extra.runner;
     if (same) return;
     const change: BrowserChange = { state, ...extra };
     for (const l of this.listeners) {
@@ -634,19 +626,21 @@ export class BrowserManager {
       throw new BrowserStartError("start_failed", "the Browser setting is off");
     }
     const { runner } = agent;
-    // The agent's runner has no browser (`capabilities.browser`): nothing to say beyond unsupported.
+    // The agent's runner has no browser (`capabilities.browser`): `no_browser`, naming the runner (CPO cl.55).
+    const label = runnerLabel(agent.runnerName);
     if (!runner) {
-      this.set(agentId, e, "unsupported");
+      this.set(agentId, e, "unsupported", { reason: "no_browser", runner: label });
       throw new BrowserStartError("unsupported", "the agent's runner has no browser");
     }
     e.runner = runner;
     // The browser's container and volumes are on the agent's runner's own Docker (runners spec §11).
     const docker = runner.docker();
 
-    const support = await browserSupport({ docker, uid: this.d.uid });
+    // Runners spec §11: the agent's runner says where its browser can run.
+    const support = await runner.support();
     step();
     if (!support.ok) {
-      this.set(agentId, e, "unsupported", { reason: support.reason });
+      this.set(agentId, e, "unsupported", { reason: support.reason, runner: label });
       throw new BrowserStartError("unsupported", support.reason);
     }
 
@@ -666,10 +660,6 @@ export class BrowserManager {
     const owner = { ownerId: storage.ownerId, ownerRef: storage.ownerRef };
     e.owner = owner;
 
-    // The run state's root is checked before anything is written there (a link or another user's folder fails).
-    if (this.d.runRoot) await ensurePrivateDir(this.d.runRoot);
-    else await runtimeDir(BROWSER_RUN);
-    const runDir = this.runDirOf(agent.ref);
     const downloadsDir = downloadsDirOf(storage.files);
     // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).
     const labels = { [LABEL_SERVER]: storage.serverId, [LABEL_WORKLOAD_OF]: storage.ownerId };
@@ -715,9 +705,13 @@ export class BrowserManager {
     // A watcher never starts the browser (P11): only a running one is attached, and no network is made for it.
     if (o.attachOnly && !existing?.running) throw new NotRunning();
 
+    // The volumes belong to the agent's own uid; a folder on this machine's drive to the server's.
+    const uid = storage.files.kind === "volumes" ? AGENT_UID : this.d.uid;
+    const gid = storage.files.kind === "volumes" ? AGENT_GID : this.d.gid;
+    const user = `${uid}:${gid}`;
     // The container starts with its network made and held (a Docker agent's own, made first when the agent is
     // stopped, runners spec §11): no stop frees it between the two.
-    const { id, token } = await runner.ensure(owner, signal, async (placement) => {
+    const { id, token, pin } = await runner.ensure(owner, signal, async (placement) => {
       step();
       const { options, specHash } = browserCreateOptions({
         agentId,
@@ -726,10 +720,8 @@ export class BrowserManager {
         publish: placement.publish,
         imageId,
         storage,
-        runDir,
-        // The volumes belong to the agent's own uid; a folder on this machine's drive to the server's.
-        uid: storage.files.kind === "volumes" ? AGENT_UID : this.d.uid,
-        gid: storage.files.kind === "volumes" ? AGENT_GID : this.d.gid,
+        uid,
+        gid,
         tz: config.teamTimezone,
         lang: LANG,
         ...(proxy ? { proxy: { type: proxy.scheme } } : {}),
@@ -741,16 +733,15 @@ export class BrowserManager {
         found = undefined;
       }
       if (found?.running) {
-        // Already up (kept across a restart): its forwarder holds the token it started with.
-        const token = await readForwarderToken(runDir);
-        if (!token) throw new BrowserStartError("start_failed", "no token for a running browser");
-        return { id: found.id, token };
+        // Already up (kept across a restart): its forwarder holds the token and certificate it started with.
+        const running = await readForwarder(docker, found.id, user);
+        if (!running) throw new BrowserStartError("start_failed", "no token for a running browser");
+        return { id: found.id, ...running };
       }
-      await this.writeProxy(agentId, runDir, proxy);
+      const proxyConf = await this.proxyConf(agentId, proxy);
       // A fresh proxy.conf: whatever change a hold put off is applied.
       e.configSleepOwed = undefined;
-      step();
-      const token = await writeForwarderToken(runDir);
+      const token = newForwarderToken();
       // A remove or shutdown that came during the lookup must not leave a container behind.
       step();
       let id: string;
@@ -763,14 +754,27 @@ export class BrowserManager {
       } else id = await this.docker("create", docker.create(options));
       step();
       await this.docker("start", docker.start(id));
-      return { id, token };
+      // The token and proxy.conf go into the container's tmpfs by an exec's stdin (runners spec §11), and the
+      // certificate the forwarder made comes back to be pinned. A browser that didn't get them never serves: it goes.
+      try {
+        const pin = await provisionForwarder(docker, id, {
+          user,
+          token,
+          ...(proxyConf !== undefined ? { proxyConf } : {}),
+        });
+        return { id, token, pin };
+      } catch (err) {
+        await this.docker("remove", docker.remove(id, { force: true })).catch(() => {});
+        throw err;
+      }
     });
     e.containerId = id;
 
     const forwarder = await this.docker("inspect", runner.forwarder(id));
     if (!forwarder) throw new BrowserStartError("start_failed", "the forwarder has no address");
-    const wsPath = await this.pollVersion({ ...forwarder, token }, READY_BOUND_MS, signal);
-    const endpoint: BrowserEndpoint = { ...forwarder, token, wsPath };
+    const pinned = pinnedForwarder(forwarder, pin);
+    const wsPath = await this.pollVersion({ ...pinned, token }, READY_BOUND_MS, signal);
+    const endpoint: BrowserEndpoint = { ...pinned, token, wsPath };
 
     const controller = await this.attachBounded(agentId, endpoint, downloadsDir);
     if (signal.aborted) {
@@ -792,15 +796,15 @@ export class BrowserManager {
   }
 
   /**
-   * Spec §10: every start rewrites `proxy.conf` from the secret's value now (a rotation applies here), or removes it
-   * with no proxy. A missing secret or a password tinyproxy can't take fails the start, and the agent is told.
+   * Spec §10: every start writes `proxy.conf` from the secret's value now (a rotation applies here); none with no
+   * proxy. A missing secret or a password tinyproxy can't take fails the start, and the agent is told. The text holds
+   * the password: never log it.
    */
-  private async writeProxy(
+  private async proxyConf(
     agentId: string,
-    runDir: string,
     proxy: BrowserConfig["proxy"],
-  ): Promise<void> {
-    if (!proxy) return removeProxyConf(runDir);
+  ): Promise<string | undefined> {
+    if (!proxy) return undefined;
     const password =
       proxy.password !== undefined ? await this.d.secrets.valueOf(proxy.password) : undefined;
     const problem: BrowserStartProblem | undefined =
@@ -809,26 +813,20 @@ export class BrowserManager {
         : password !== undefined && proxyPasswordProblem(password)
           ? "proxy_password_refused"
           : undefined;
-    if (problem) return this.proxyRefused(agentId, runDir, problem);
+    if (problem) return this.proxyRefused(agentId, problem);
     // The schema refuses a proxy the file can't hold, so a `ProxyConfError` here fails the start like any error (its
     // message is constant, never a value).
-    const text = renderProxyConf({
+    return renderProxyConf({
       scheme: proxy.scheme,
       host: proxy.host,
       port: proxy.port,
       ...(proxy.username !== undefined ? { username: proxy.username } : {}),
       ...(password !== undefined ? { password } : {}),
     });
-    await writeProxyConf(runDir, text);
   }
 
-  /** A start that fails on the proxy: the old proxy.conf goes (no old password lingers), and the agent is told. */
-  private async proxyRefused(
-    agentId: string,
-    runDir: string,
-    problem: BrowserStartProblem,
-  ): Promise<never> {
-    await removeProxyConf(runDir);
+  /** A start that fails on the proxy: the agent is told. */
+  private proxyRefused(agentId: string, problem: BrowserStartProblem): never {
     try {
       this.d.onStartProblem?.(agentId, problem);
     } catch (err) {
@@ -919,9 +917,14 @@ export class BrowserManager {
     try {
       const agent = await this.d.agentOf(agentId);
       if (!agent) return undefined;
-      const token = await readForwarderToken(this.runDirOf(agent.ref));
-      const forwarder = await this.docker("inspect", runner.forwarder(containerId));
-      if (!token || !forwarder) return undefined;
+      const files = agent.storage.files;
+      const user =
+        files.kind === "volumes" ? `${AGENT_UID}:${AGENT_GID}` : `${this.d.uid}:${this.d.gid}`;
+      const running = await readForwarder(runner.docker(), containerId, user);
+      const address = await this.docker("inspect", runner.forwarder(containerId));
+      if (!running || !address) return undefined;
+      const forwarder = pinnedForwarder(address, running.pin);
+      const { token } = running;
       const wsPath = await versionPath({ ...forwarder, token });
       if (!wsPath) return undefined;
       // Connection only: no brand setup step may cost the graceful close (the cookie flush).

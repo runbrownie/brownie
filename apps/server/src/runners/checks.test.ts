@@ -13,13 +13,15 @@ import {
   HARDENING_DOCS_URL,
   LAN_FIX,
   LAN_FIX_MAC,
+  SSH_FORWARDING_FIX,
   serverAddressCheck,
 } from "./checks.ts";
 import { ContainerManager } from "./isolation/docker/agent-container.ts";
 import { LAN_PROBE_SCRIPT } from "./isolation/docker/server-probe.ts";
 import { DockerIsolation } from "./isolation/docker.ts";
 import { HostIsolation } from "./isolation/host.ts";
-import { createFakeRunner, FakeConnection } from "./testing/fake-runner.ts";
+import { sshDockerIsolation } from "./ssh-docker.ts";
+import { createFakeRunner, FakeConnection, FakeSshConnection } from "./testing/fake-runner.ts";
 import { memoryWorkloadSubnets } from "./testing/memory-subnets.ts";
 import type { Runner } from "./types.ts";
 
@@ -74,12 +76,14 @@ function dockerRunner(platform: NodeJS.Platform = "linux"): Runner {
     log,
     relay: {
       image: "relay:test",
-      driveSocket: "/nonexistent/drive.sock",
       drivePort: 7070,
-      agentSocket: "/nonexistent/agent.sock",
       agentPort: () => 3001,
-      serverUid: 1000,
-      serverGid: 1000,
+      ends: () => ({
+        driveSocket: "/nonexistent/drive.sock",
+        agentSocket: "/nonexistent/agent.sock",
+        serverUid: 1000,
+        serverGid: 1000,
+      }),
     },
   });
   return { id: "r1", name: "this-machine-docker", connection, isolation };
@@ -504,4 +508,217 @@ test("This machine (Host) checks its server address", async () => {
   expect(await host.check()).toEqual([
     { id: "server_address", name: "Server address", status: "ok", title: "Server address" },
   ]);
+});
+
+// Runners spec §13.3: an SSH Docker runner's rows (design C4 as ruled; CPO clarification 54 for SSH forwarding).
+
+const SSH_ORDER = [
+  "connection",
+  "linux",
+  "docker",
+  "ssh_forwarding",
+  "fuse",
+  "shared_root",
+  "storage_private",
+  "sysbox",
+  "server_address",
+  "lan",
+  "plain_http",
+];
+let ssh: FakeSshConnection;
+
+/** gpu-box, reached as ubuntu, its machine answering as `machine` says and Linux to `uname -s`. */
+function sshDockerRunner(
+  serverAddress: { mode: "tunnel" } | { mode: "typed"; url: string } = { mode: "tunnel" },
+): Runner {
+  ssh = new FakeSshConnection({
+    docker,
+    onRun: (cmd) => {
+      const yes = { code: 0, stdout: "", stderr: "" };
+      const no = { code: 1, stdout: "", stderr: "" };
+      if (cmd.join(" ") === "uname -s") return { ...yes, stdout: "Linux\n" };
+      if (cmd[0] === "/usr/bin/findmnt") return { ...yes, stdout: `${machine.propagation}\n` };
+      if (cmd.join(" ") === "/usr/bin/test -c /dev/fuse") return machine.fuse ? yes : no;
+      if (cmd[0] === "/usr/bin/test" && cmd[1] === "-d")
+        return machine.roots.includes(cmd[2] ?? "") ? yes : no;
+      return no;
+    },
+    onReadFile: (path) => (path === "/proc/net/route" ? machine.routes : undefined),
+  });
+  const runner = { id: "r-gpu", name: "gpu-box", user: "ubuntu", serverAddress, connection: ssh };
+  const isolation = sshDockerIsolation(runner, {
+    containers: (on) =>
+      new ContainerManager({
+        docker: on,
+        log,
+        serverId: testServerId,
+        imageLabels: testImageLabels,
+      }),
+    hosts: new WorkspaceHosts(),
+    refOf: async () => undefined,
+    subnets: () => subnets,
+    transport: { commOf: () => "claude", binOf: () => "claude" },
+    log,
+    checkImage: IMAGE,
+    drive: {
+      tokens: { workload: () => "t" },
+      generationOf: async () => 0,
+      mountImage: "mount:test",
+      relayImage: "relay:test",
+    },
+  });
+  return { id: runner.id, name: runner.name, connection: ssh, isolation };
+}
+
+test("an SSH Docker runner's check rows run in the spec's order", async () => {
+  docker.runtimes = ["runc", "sysbox-runc"];
+  docker.helperRun = (opts) => lanRun(undefined, 30)(opts) ?? { code: 0 };
+  const gpu = sshDockerRunner();
+
+  const ok = await gpu.isolation.check();
+
+  expect(ok.map((r) => r.id)).toEqual(SSH_ORDER);
+  expect(ok.every((r) => r.status === "ok")).toBe(true);
+  expect(ok.map((r) => r.name)).toEqual([
+    "Connection",
+    "Linux",
+    "Docker",
+    "SSH forwarding",
+    "FUSE",
+    "Shared mounts",
+    "Docker storage",
+    "Sysbox",
+    "Server address",
+    "LAN",
+    "Plain http",
+  ]);
+  // The server-address probe went through the relay on the runner's Docker, bound to the tunnel's sockets and run as
+  // the SSH user's ids read on the host.
+  const relay = docker.calls.find(
+    (c) => c.op === "create" && (c.args[0] as { name?: string }).name === "brownie-abc123-relay",
+  )?.args[0] as ContainerCreateOptions & { User: string };
+  expect(relay.User).toBe("1001:1002");
+  expect(relay.HostConfig?.Mounts?.map((m) => m.Source)).toEqual([
+    "/home/ubuntu/.brownie/run/abc123/drive.sock",
+    "/home/ubuntu/.brownie/run/abc123/agent.sock",
+  ]);
+
+  // Every row that can fail or warn does, and they name the runner, in the same order.
+  machine = { fuse: false, propagation: "private", roots: ["/var/lib/docker"] };
+  docker.runtimes = ["runc"];
+  docker.helperRun = (opts) =>
+    opts.name === "brownie-abc123-probe-storage"
+      ? { stdout: "/check/0\n" }
+      : (lanRun(() => "refused")(opts) ?? { code: 7 });
+  const typed = sshDockerRunner({ mode: "typed", url: "http://brownie.lan:8080" });
+  // The drive's forward was refused: the relay can't be made, so the server can't be reached either.
+  ssh.tunnel = { ok: false, reason: "refused" };
+  const bad = await typed.isolation.check();
+  expect(bad.map((r) => r.id)).toEqual(SSH_ORDER);
+  expect(bad.map((r) => r.status)).toEqual([
+    "ok",
+    "ok",
+    "ok",
+    "failed",
+    "failed",
+    "failed",
+    "warning",
+    "warning",
+    "failed",
+    "warning",
+    "warning",
+  ]);
+  expect(bad.find((r) => r.id === "fuse")?.title).toBe("gpu-box has no /dev/fuse.");
+  expect(bad.find((r) => r.id === "shared_root")?.title).toBe(
+    "The root folder (/) on gpu-box isn't a shared mount, so agents can't see the drive.",
+  );
+  expect(bad.find((r) => r.id === "storage_private")?.title).toBe(
+    "Other users on gpu-box can open Docker's storage: /var/lib/docker.",
+  );
+});
+
+test("a user without docker.sock access fails the Docker row with the usermod fix", async () => {
+  const gpu = sshDockerRunner();
+  docker.down = new Error("(HTTP code 403) unexpected - permission denied");
+
+  const rows = await gpu.isolation.check();
+
+  expect(rows.find((r) => r.id === "docker")).toEqual({
+    id: "docker",
+    name: "Docker",
+    status: "failed",
+    title: "ubuntu can't use Docker.",
+    fix: "Add ubuntu to the docker group:",
+    command: "sudo usermod -aG docker ubuntu",
+    commandNote: ", then reconnect.",
+  });
+  // The rows that need Docker are left out; those read through the connection still run, in order.
+  expect(rows.map((r) => r.id)).toEqual([
+    "connection",
+    "linux",
+    "docker",
+    "ssh_forwarding",
+    "fuse",
+    "shared_root",
+    "plain_http",
+  ]);
+  expect(docker.ops().filter((op) => op !== "info")).toEqual([]);
+  // A socket forward that fails (no client for Docker) fails it the same way.
+  docker.down = undefined;
+  ssh.dockerNow = undefined;
+  expect((await gpu.isolation.check()).find((r) => r.id === "docker")).toMatchObject({
+    status: "failed",
+    title: "ubuntu can't use Docker.",
+  });
+});
+
+test("a host that refuses socket forwarding fails the SSH forwarding row, in typed mode too", async () => {
+  const forwarding = {
+    id: "ssh_forwarding",
+    name: "SSH forwarding",
+    status: "failed",
+    title: "gpu-box doesn't allow socket forwarding.",
+    fix: SSH_FORWARDING_FIX,
+  };
+  expect(SSH_FORWARDING_FIX).toBe(
+    "Set `AllowStreamLocalForwarding yes` in /etc/ssh/sshd_config and reload sshd. Brownie needs it for the drive, even with a typed server address.",
+  );
+  for (const address of [
+    { mode: "tunnel" as const },
+    { mode: "typed" as const, url: "https://brownie.example.com" },
+  ]) {
+    const gpu = sshDockerRunner(address);
+    // The drive's forward failed (with a typed address it is the only one made).
+    ssh.tunnel = { ok: false, reason: "streamlocal-forward refused" };
+    expect((await gpu.isolation.check()).find((r) => r.id === "ssh_forwarding")).toEqual(
+      forwarding,
+    );
+  }
+});
+
+test("a typed http server address warns plain http; https and the tunnel pass", async () => {
+  const plain = async (address: { mode: "tunnel" } | { mode: "typed"; url: string }) =>
+    (await sshDockerRunner(address).isolation.check()).find((r) => r.id === "plain_http");
+
+  expect(await plain({ mode: "typed", url: "http://10.0.0.9:8080" })).toEqual({
+    id: "plain_http",
+    name: "Plain http",
+    status: "warning",
+    title: "The server address uses http.",
+    fix: "Traffic between agents and Brownie isn't encrypted on the network. Use https, or the tunnel.",
+  });
+  expect(await plain({ mode: "typed", url: "https://brownie.example.com" })).toMatchObject({
+    status: "ok",
+    title: "Plain http",
+  });
+  expect(await plain({ mode: "tunnel" })).toMatchObject({ status: "ok" });
+});
+
+test("an SSH Docker runner that isn't connected, or isn't Linux, shows those rows alone", async () => {
+  const gpu = sshDockerRunner();
+  ssh.setState({ state: "unreachable", reason: "Can't connect to gpu-box." });
+  expect(await gpu.isolation.check()).toEqual([
+    { id: "connection", name: "Connection", status: "failed", title: "Can't connect to gpu-box." },
+  ]);
+  expect(docker.calls).toEqual([]);
 });

@@ -89,6 +89,7 @@ function nextBrowser(
     state: m.state,
     ...(m.pulling && { pulling: true }),
     ...(m.reason && { reason: m.reason }),
+    ...(m.runner && { runner: m.runner }),
     ...(since && { since }),
   };
 }

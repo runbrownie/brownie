@@ -93,8 +93,10 @@ export type AccessDeps = {
   settingOn(ref: string, c: AccessCapability): Promise<boolean>;
   /** Whether the running process started with the capability on; undefined when there is no running process. */
   startedWith(agentId: string, c: AccessCapability): boolean | undefined;
-  /** Whether this server can run the built-in browser here (spec §4.5, Q2). */
-  browserSupport(): Promise<{ ok: true } | { ok: false; reason: UnsupportedReason }>;
+  /** Whether the agent's runner can run the built-in browser (spec §4.5, Q2; runners spec §11), by the agent's ref. */
+  browserSupport(
+    ref: string,
+  ): Promise<{ ok: true } | { ok: false; reason: UnsupportedReason; runner?: string | undefined }>;
   /** Whether this host's Docker lists Sysbox (spec §4, PR 3): Docker inside needs it present. */
   sysbox(): Promise<SysboxSupport>;
   /**
@@ -268,9 +270,11 @@ export class FormService {
           );
         if (open) throw new FormRefusedError(alreadyAsked(c, open.id));
         if (c === "browser") {
-          const support = await access.browserSupport();
+          const support = await access.browserSupport(caller.ref);
           if (!support.ok)
-            throw new FormRefusedError(`${browserUnsupportedMessage(support.reason)} Ask a human.`);
+            throw new FormRefusedError(
+              `${browserUnsupportedMessage(support.reason, support.runner)} Ask a human.`,
+            );
         } else {
           const refused = await dockerBlocker(access, caller.ref);
           if (refused === "unsandboxed") throw new FormRefusedError(LOCAL_HAS_DOCKER);
@@ -495,6 +499,7 @@ export class FormService {
       ...view,
       blocker: refused?.blocker ?? null,
       ...(refused?.unsupported ? { unsupported: refused.unsupported } : {}),
+      ...(refused?.runner ? { unsupportedRunner: refused.runner } : {}),
       agentRef: row.agentRef,
     };
   }
@@ -561,7 +566,7 @@ export class FormService {
             throw new ApiError(
               409,
               "cannot_approve",
-              blockerLine(refused.blocker, `@${row.handle}`, refused.unsupported),
+              blockerLine(refused.blocker, `@${row.handle}`, refused.unsupported, refused.runner),
             );
           const turnedOn = await set(tx, { actor: user.actor, requestedBy: row.agentRef }).catch(
             (err) => {
@@ -1026,12 +1031,18 @@ async function blockerOf(
     handle: string;
   },
   settingOn = false,
-): Promise<{ blocker: AccessBlocker; unsupported?: UnsupportedReason } | null> {
+): Promise<{ blocker: AccessBlocker; unsupported?: UnsupportedReason; runner?: string } | null> {
   if (r.agentKind === "ephemeral") return { blocker: "spawned" };
   if (settingOn) return null;
   if (r.capability === "browser") {
-    const support = await access.browserSupport();
-    return support.ok ? null : { blocker: "browser_unsupported", unsupported: support.reason };
+    const support = await access.browserSupport(r.ref);
+    return support.ok
+      ? null
+      : {
+          blocker: "browser_unsupported",
+          unsupported: support.reason,
+          ...(support.runner ? { runner: support.runner } : {}),
+        };
   }
   const refused = await dockerBlocker(access, r.ref);
   return refused ? { blocker: refused } : null;

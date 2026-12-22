@@ -41,9 +41,12 @@ export const folderStorage = (
 export const thisMachineBrowser = (
   docker: DockerClient,
   owner: BrowserOwner = TEST_BROWSER_OWNER,
+  /** The server's uid, which its Host browsers run as (0: root, which has none). */
+  serverUid = 1000,
 ): RunnerBrowser =>
   hostRunnerBrowser({
     connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
     network: async () => TEST_HOST_BROWSERS,
     identity: async () => owner,
+    serverUid,
   });

@@ -1,10 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 
 const { Server, utils } = ssh2;
+/** SSH_OPEN_ADMINISTRATIVELY_PROHIBITED (RFC 4254 §5.1): the reason OpenSSH gives a session past `MaxSessions`. */
+const ADMINISTRATIVELY_PROHIBITED = 1;
 
 /** `ecdsa` is P-256; `ecdsa-p384` a type Brownie doesn't ask for. */
 export type FakeHostKeyType = "ed25519" | "ecdsa" | "ecdsa-p384";
@@ -49,6 +52,15 @@ export interface FakeSshServer {
   readonly scripts: string[];
   /** Streamlocal and TCP forwards asked for, as "unix:<path>" or "tcp:<host>:<port>". */
   readonly forwards: string[];
+  /** The reverse streamlocal forwards asked for (`streamlocal-forward@openssh.com`), by remote path, in order. */
+  readonly reverseForwards: string[];
+  /** Channels the clients opened (sessions and forwards) that are open now, and the most at once. */
+  readonly openChannels: number;
+  readonly peakChannels: number;
+  /** Channel opens refused so far (`maxSessions` or `refuseOpens`). */
+  readonly refusedOpens: number;
+  /** The next `n` channel opens are refused as OpenSSH refuses one past `MaxSessions`. */
+  refuseOpens(n: number): void;
   /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
   authorize(publicKey: string): void;
   /** How each exec request is answered; the default runs the command with `/bin/sh -c` (see `realShell`). */
@@ -90,6 +102,33 @@ function realShell(home: string, children: Set<ChildProcess>): FakeExec {
 }
 
 /**
+ * Pipes a forwarded channel to its target as OpenSSH does: the target's end sends EOF only, and the channel closes once
+ * both sides are done (the client's EOF too), so a client that never ends its side keeps the channel open.
+ */
+function forward(ch: ssh2.ServerChannel, target: Duplex): void {
+  let targetDone = false;
+  let clientDone = false;
+  const maybeClose = () => {
+    if (targetDone && clientDone) ch.close();
+  };
+  ch.pipe(target);
+  target.pipe(ch, { end: false });
+  target.on("end", () => {
+    ch.eof();
+    targetDone = true;
+    maybeClose();
+  });
+  ch.on("end", () => {
+    clientDone = true;
+    maybeClose();
+  });
+  // A target that is gone stops the pipe reading the channel: drain it, or the channel never emits its close.
+  target.on("close", () => ch.resume());
+  target.on("error", () => ch.destroy());
+  ch.on("close", () => target.destroy());
+}
+
+/**
  * An in-process SSH server for SshConnection tests: one host key, one user whose authorized key is `authorizedKey`
  * (OpenSSH public text), publickey auth only. `streamlocal` answers a direct-streamlocal (a Docker socket), `tcp` a
  * direct-tcpip; an unanswered one is refused.
@@ -105,6 +144,22 @@ export async function startFakeSshServer(o: {
   port?: number;
   streamlocal?: (path: string) => Duplex | undefined;
   tcp?: (host: string, port: number) => Duplex | undefined;
+  /**
+   * How a reverse streamlocal forward is answered: `allow` (the default, as sshd's `AllowStreamLocalForwarding yes`)
+   * binds the path as the host's sshd does, and each connection to it comes back as a `forwarded-streamlocal` channel;
+   * `refuse` says no, as a daemon with streamlocal forwarding off does.
+   */
+  streamLocalForwarding?: "allow" | "refuse";
+  /**
+   * The mode a bound reverse socket gets: sshd's `StreamLocalBindMask` 0177 makes it 0600, the default here; a test
+   * passes a looser one. A path already there is refused, as sshd without `StreamLocalBindUnlink` does.
+   */
+  socketMode?: number;
+  /**
+   * OpenSSH's `MaxSessions`: the most sessions (execs) one connection may have open; one past it is refused as OpenSSH
+   * refuses it, "administratively prohibited" with "open failed". Forwards don't count, as in OpenSSH.
+   */
+  maxSessions?: number;
 }): Promise<FakeSshServer> {
   const parse = (k: string) => {
     const parsed = utils.parseKey(k);
@@ -117,7 +172,9 @@ export async function startFakeSshServer(o: {
   const commands: string[] = [];
   const scripts: string[] = [];
   const forwards: string[] = [];
+  const reverseForwards: string[] = [];
   const state = { exec: realShell(o.home, children) };
+  const channels = { open: 0, peak: 0, refused: 0, refuseNext: 0 };
 
   const ssh = new Server({ hostKeys: [o.hostKey, ...(o.moreHostKeys ?? [])] }, (client) => {
     client.on("error", () => {});
@@ -135,9 +192,62 @@ export async function startFakeSshServer(o: {
       }
       ctx.reject(["publickey"]);
     });
+    // A refusal goes out as OpenSSH's (ssh2's server `reject` sends its own reason and no description).
+    const proto = (
+      client as unknown as {
+        _protocol: { channelOpenFail(to: number, reason: number, desc: string): void };
+      }
+    )._protocol;
+    const openFail = proto.channelOpenFail.bind(proto);
+    let asOpenSsh = false;
+    proto.channelOpenFail = (to, reason, desc) => {
+      if (!asOpenSsh) return openFail(to, reason, desc);
+      asOpenSsh = false;
+      openFail(to, ADMINISTRATIVELY_PROHIBITED, "open failed");
+    };
+    let mine = 0;
+    let sessions = 0;
+    let gone = false;
+    // A lost connection's channels close with it (a session may not say so).
+    client.on("close", () => {
+      gone = true;
+      channels.open -= mine;
+      mine = 0;
+    });
+    /** Admits one channel open (a session or a forward), counting it until it closes; undefined (refused) past the limit. */
+    const admit = (
+      reject: () => void,
+      session: boolean,
+    ): ((ch: { on(e: "close", fn: () => void): unknown }) => void) | undefined => {
+      const full = session && o.maxSessions !== undefined && sessions >= o.maxSessions;
+      if (channels.refuseNext > 0 || full) {
+        if (channels.refuseNext > 0) channels.refuseNext--;
+        channels.refused++;
+        asOpenSsh = true;
+        reject();
+        return undefined;
+      }
+      mine++;
+      if (session) sessions++;
+      channels.open++;
+      channels.peak = Math.max(channels.peak, channels.open);
+      return (ch) => {
+        let closed = false;
+        ch.on("close", () => {
+          if (closed || gone) return;
+          closed = true;
+          mine--;
+          if (session) sessions--;
+          channels.open--;
+        });
+      };
+    };
     client.on("ready", () => {
-      client.on("session", (accept) => {
+      client.on("session", (accept, reject) => {
+        const counted = admit(reject, true);
+        if (!counted) return;
         const session = accept();
+        counted(session);
         session.on("exec", (acceptExec, _reject, info) => {
           commands.push(info.command);
           scripts.push(scriptOf(info.command));
@@ -148,19 +258,60 @@ export async function startFakeSshServer(o: {
         forwards.push(`unix:${info.socketPath}`);
         const target = o.streamlocal?.(info.socketPath);
         if (!target) return reject();
+        const counted = admit(reject, false);
+        if (!counted) return void target.destroy();
         const ch = accept();
-        ch.pipe(target).pipe(ch);
-        target.on("error", () => ch.destroy());
-        ch.on("close", () => target.destroy());
+        counted(ch);
+        forward(ch, target);
       });
       client.on("tcpip", (accept, reject, info) => {
         forwards.push(`tcp:${info.destIP}:${info.destPort}`);
         const target = o.tcp?.(info.destIP, info.destPort);
         if (!target) return reject();
+        const counted = admit(reject, false);
+        if (!counted) return void target.destroy();
         const ch = accept();
-        ch.pipe(target).pipe(ch);
-        target.on("error", () => ch.destroy());
-        ch.on("close", () => target.destroy());
+        counted(ch);
+        forward(ch, target);
+      });
+      // The reverse forwards: each bound path is a listener on this machine (the host), gone with the connection.
+      const bound = new Map<string, net.Server>();
+      const accepted = new Set<net.Socket>();
+      client.on("request", (accept, reject, requestName, info) => {
+        // ssh2's types name the TCP requests alone; it passes the streamlocal ones too.
+        const name: string = requestName;
+        const socketPath = (info as { socketPath?: string }).socketPath;
+        if (name === "cancel-streamlocal-forward@openssh.com" && socketPath) {
+          bound.get(socketPath)?.close();
+          bound.delete(socketPath);
+          return accept?.();
+        }
+        if (name !== "streamlocal-forward@openssh.com" || !socketPath) return reject?.();
+        reverseForwards.push(socketPath);
+        if (o.streamLocalForwarding === "refuse") return reject?.();
+        const listener = net.createServer((sock) => {
+          accepted.add(sock);
+          sock.on("error", () => {});
+          sock.on("close", () => accepted.delete(sock));
+          client.openssh_forwardOutStreamLocal(socketPath, (err, ch) => {
+            if (err) return sock.destroy();
+            sock.pipe(ch).pipe(sock);
+            ch.on("error", () => sock.destroy());
+            ch.on("close", () => sock.destroy());
+            sock.on("close", () => ch.destroy());
+          });
+        });
+        listener.once("error", () => reject?.());
+        listener.listen(socketPath, () => {
+          fs.chmodSync(socketPath, o.socketMode ?? 0o600);
+          bound.set(socketPath, listener);
+          accept?.();
+        });
+      });
+      client.on("close", () => {
+        for (const l of bound.values()) l.close();
+        bound.clear();
+        for (const sock of accepted) sock.destroy();
       });
     });
   });
@@ -204,6 +355,19 @@ export async function startFakeSshServer(o: {
     commands,
     scripts,
     forwards,
+    reverseForwards,
+    get openChannels() {
+      return channels.open;
+    },
+    get peakChannels() {
+      return channels.peak;
+    },
+    get refusedOpens() {
+      return channels.refused;
+    },
+    refuseOpens(n) {
+      channels.refuseNext += n;
+    },
     authorize(publicKey) {
       authorized = parse(publicKey);
     },

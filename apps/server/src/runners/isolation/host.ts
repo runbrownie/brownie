@@ -25,6 +25,7 @@ import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { fuseMountsCheck, harnessChecks, mindmountCheck, serverAddressCheck } from "../checks.ts";
 import { listenerUrlOf } from "../server-url.ts";
 import type {
+  BrowserSupport,
   IsolationCapabilities,
   ProbeResult,
   ProcessTree,
@@ -85,6 +86,7 @@ export class HostIsolation implements RunnerIsolation {
   readonly capabilities: IsolationCapabilities;
   /** This machine's Host keeps today's browser container (runners spec §11); an SSH Host has no browser. */
   readonly browser?: RunnerBrowser;
+  readonly browserSupport?: () => Promise<BrowserSupport>;
   private readonly journal: Pick<ProcessJournal, "reap" | "snapshot">;
   private readonly mounts = new Map<string, HostMount>();
   private readonly starting = new Map<string, Promise<void>>();
@@ -146,7 +148,12 @@ export class HostIsolation implements RunnerIsolation {
       installs?: { harnesses: readonly { id: HarnessId; bin: string }[]; user: string };
     },
   ) {
-    if (d.browser && d.connection.kind === "this_machine") this.browser = d.browser;
+    if (d.browser && d.connection.kind === "this_machine") {
+      const browser = d.browser;
+      this.browser = browser;
+      // This machine's checks as today: the server not root, its Docker not rootless (runners spec §11).
+      this.browserSupport = () => browser.support();
+    }
     this.capabilities = {
       sandboxed: false,
       image: false,

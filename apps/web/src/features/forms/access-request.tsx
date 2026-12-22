@@ -120,6 +120,7 @@ export function AccessRequest({
           request={{ ...view, kind: "access", capability: view.capability }}
           blocker={fetched?.blocker ?? request.blocker}
           unsupported={fetched?.unsupported}
+          unsupportedRunner={fetched?.unsupportedRunner}
           agentRef={agentRef}
           place={place}
           autoFocus={autoFocus}
@@ -142,6 +143,7 @@ function OpenAccess({
   request,
   blocker,
   unsupported,
+  unsupportedRunner,
   agentRef,
   place,
   autoFocus,
@@ -152,6 +154,7 @@ function OpenAccess({
   request: AccessView;
   blocker: FormRequestView["blocker"];
   unsupported: FormRequestView["unsupported"];
+  unsupportedRunner: FormRequestView["unsupportedRunner"];
   agentRef: string;
   place: "chat" | "inbox";
   autoFocus: boolean;
@@ -194,7 +197,9 @@ function OpenAccess({
 
   // The blocker the server found before any click is not an error (nothing failed, and the person can't fix it): a
   // warning line. A 409 after a click, or a failed send, is crimson.
-  const blockerText = blocker ? blockerLine(blocker, `@${handle}`, unsupported) : null;
+  const blockerText = blocker
+    ? blockerLine(blocker, `@${handle}`, unsupported, unsupportedRunner)
+    : null;
   const held = refused ?? blockerText;
   const warn = refused === null && blockerText !== null;
   const line = held ?? failed;

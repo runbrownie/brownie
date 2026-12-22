@@ -19,6 +19,16 @@ beforeAll(async () => {
 });
 afterAll(() => db.close());
 
+/** No SSH row is booted here: its parts are never used. */
+const ssh = {
+  serverSid6: "abc123",
+  tunnel: {
+    agent: () => ({ kind: "unix" as const, path: "/nonexistent/agent.sock" }),
+    drive: () => ({ kind: "unix" as const, path: "/nonexistent/drive.sock" }),
+  },
+  docker: () => new FakeIsolation("docker"),
+};
+
 const boot = (o: { dockerDown?: boolean; allowHostRunners: boolean }) => {
   const docker = new FakeDockerClient();
   if (o.dockerDown) docker.down = new Error("connect ENOENT /var/run/docker.sock");
@@ -28,6 +38,7 @@ const boot = (o: { dockerDown?: boolean; allowHostRunners: boolean }) => {
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => o.allowHostRunners,
     vault: new Vault("t".repeat(40)),
+    ssh,
   });
 };
 
@@ -75,6 +86,7 @@ test("a Docker Engine that comes up after boot is found by the next recheck", as
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => true,
     vault: new Vault("t".repeat(40)),
+    ssh,
   });
   const changes: string[] = [];
   registry.onChange(() => changes.push(registry.status("this-machine-docker").state));

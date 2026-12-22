@@ -248,7 +248,7 @@ async function setup(o: {
       log: silentLog,
       runners,
       hosts,
-      images: { containers, resolver },
+      images: { resolver },
     });
     const rt = await runtimes.byRef(await refOfHandle(t.db, handle), SYSTEM);
     if (!rt) throw new Error("no runtime");

@@ -121,7 +121,35 @@ test.each([
   });
   expect(host.capabilities.browser).toBe(has);
   expect(host.browser).toBe(has ? browser : undefined);
+  expect(host.browserSupport !== undefined).toBe(has);
 });
+
+test.each([
+  [
+    "a server running as root has none, and its Docker isn't asked",
+    0,
+    false,
+    { ok: false, reason: "root" },
+    [],
+  ],
+  ["a rootless Docker has none", 1000, true, { ok: false, reason: "rootless" }, ["info"]],
+  ["otherwise it is supported", 1000, false, { ok: true }, ["info"]],
+] as const)(
+  "This machine's Host browser support: %s",
+  async (_, serverUid, rootless, expected, ops) => {
+    const docker = new FakeDockerClient();
+    docker.rootless = rootless;
+    const host = new HostIsolation({
+      connection: new FakeConnection(),
+      store: { agentByIdSystem: async () => undefined, listAgents: async () => [] },
+      bwnDir: "/nonexistent/bin",
+      drive: NO_MOUNT,
+      browser: thisMachineBrowser(docker, undefined, serverUid),
+    });
+    expect(await host.browserSupport?.()).toEqual(expected);
+    expect(docker.ops()).toEqual(ops);
+  },
+);
 
 test("a Host stop names the database when the journal can't be read, and signals nothing", async () => {
   const kills: number[] = [];

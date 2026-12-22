@@ -4,6 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
@@ -25,6 +26,8 @@ import {
   parseHostKey,
   SshConnection,
   type SshLog,
+  type SshServerAddress,
+  type SshTunnelTargets,
   TIMED_OUT,
 } from "./ssh.ts";
 
@@ -147,6 +150,11 @@ function connection(
     timers?: ReturnType<typeof fakeTimers>;
     log?: SshLog;
     readyTimeoutMs?: number;
+    tunnel?: SshTunnelTargets;
+    serverAddress?: SshServerAddress;
+    maxSessions?: number;
+    retryWait?: (ms: number) => Promise<void>;
+    serverSid6?: string;
   } = {},
 ) {
   const c = new SshConnection({
@@ -156,6 +164,11 @@ function connection(
     timers: o.timers ?? fakeTimers(),
     log: o.log,
     readyTimeoutMs: o.readyTimeoutMs,
+    tunnel: o.tunnel,
+    serverAddress: o.serverAddress,
+    maxSessions: o.maxSessions,
+    retryWait: o.retryWait,
+    serverSid6: o.serverSid6 ?? SID6,
   });
   connections.push(c);
   return c;
@@ -725,4 +738,753 @@ test("close ends the connection and stops reconnecting", async () => {
   await expect(c.run(["true"])).rejects.toThrow();
   expect(timers.pending).toBeUndefined();
   expect(c.docker()).toBeUndefined();
+});
+
+/** The server's sid6: its tunnel sockets are in its own folder of the user's run folder. */
+const SID6 = "abc123";
+/** A remote path under this server's run folder (the fake host's home is the scratch folder). */
+const remoteRun = (name: string, sid6 = SID6) => path.join(scratch, ".brownie", "run", sid6, name);
+
+const listenOn = (srv: net.Server, socketPath: string) =>
+  new Promise<void>((r) => srv.listen(socketPath, () => r()));
+
+/**
+ * The server's own ends of the tunnel, on this machine: an HTTP agent listener and a drive that echoes, each on a unix
+ * socket. `driveConnections` is every connection the drive has open.
+ */
+async function localEnds() {
+  const agentPath = path.join(scratch, "local-agent.sock");
+  const drivePath = path.join(scratch, "local-drive.sock");
+  const agent = http.createServer((req, res) => res.end(`agent:${req.url}`));
+  const driveConnections = new Set<net.Socket>();
+  const drive = net.createServer((sock) => {
+    driveConnections.add(sock);
+    sock.on("close", () => driveConnections.delete(sock));
+    sock.pipe(sock);
+  });
+  await listenOn(agent, agentPath);
+  await listenOn(drive, drivePath);
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        agent.closeAllConnections();
+        agent.close(() => r());
+      }),
+    () =>
+      new Promise<void>((r) => {
+        for (const sock of driveConnections) sock.destroy();
+        drive.close(() => r());
+      }),
+  );
+  const tunnel: SshTunnelTargets = {
+    agent: () => ({ kind: "unix", path: agentPath }),
+    drive: () => ({ kind: "unix", path: drivePath }),
+  };
+  return { tunnel, driveConnections };
+}
+
+/** A GET through a unix socket, as an agent's request through the relay would arrive. */
+const get = (socketPath: string, p: string) =>
+  new Promise<string>((resolve, reject) => {
+    http
+      .get({ socketPath, path: p, agent: false }, (res) => {
+        let body = "";
+        res.on("data", (d: Buffer) => {
+          body += d.toString();
+        });
+        res.on("end", () => resolve(body));
+      })
+      .on("error", reject);
+  });
+
+/** One line sent through a unix socket and what comes back. */
+const echo = (socketPath: string, msg: string) =>
+  new Promise<string>((resolve, reject) => {
+    const sock = net.connect(socketPath);
+    sock.on("error", reject);
+    sock.once("data", (d: Buffer) => {
+      resolve(d.toString());
+      sock.destroy();
+    });
+    sock.write(msg);
+  });
+
+test("a connection over the reverse socket reaches the agent listener", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(() => c.serverEndpoint()).toThrow();
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.serverEndpoint()).toEqual({ kind: "unix", path: remoteRun("agent.sock") });
+  expect(c.driveSocketPath()).toBe(remoteRun("drive.sock"));
+  expect(c.homeDir()).toBe(scratch);
+  expect(c.remoteIds()).toEqual({ uid: process.getuid?.(), gid: process.getgid?.() });
+  expect(c.tunnelState()).toEqual({ ok: true });
+  expect(s.reverseForwards).toEqual([remoteRun("agent.sock"), remoteRun("drive.sock")]);
+  // What the relay does on the host: it opens the socket, and the server's listener answers.
+  expect(await get(remoteRun("agent.sock"), "/api/status")).toBe("agent:/api/status");
+  expect(await echo(remoteRun("drive.sock"), "ping")).toBe("ping");
+});
+
+test("a typed address forwards the drive alone, and is the server endpoint", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, {
+    tunnel,
+    serverAddress: { mode: "typed", url: "https://brownie.example.com" },
+  });
+  const plain = connection(s.port, {
+    tunnel,
+    serverAddress: { mode: "typed", url: "http://10.0.0.9:8080/" },
+  });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+  expect(await plain.connect()).toEqual({ state: "ready" });
+
+  expect(c.serverEndpoint()).toEqual({ kind: "tcp", host: "brownie.example.com", port: 443 });
+  expect(plain.serverEndpoint()).toEqual({ kind: "tcp", host: "10.0.0.9", port: 8080 });
+  // The drive has no public address: it goes through the tunnel whatever the server address.
+  expect(s.reverseForwards).toEqual([remoteRun("drive.sock"), remoteRun("drive.sock")]);
+  expect(c.tunnelState()).toEqual({ ok: true });
+  expect(await echo(remoteRun("drive.sock"), "ping")).toBe("ping");
+});
+
+test("a server that refuses streamlocal forwarding leaves the connection ready and reports the tunnel failure", async () => {
+  const s = await server({ streamLocalForwarding: "refuse" });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const state = c.tunnelState();
+  expect(state.ok).toBe(false);
+  expect(state.ok ? "" : state.reason).toContain(remoteRun("agent.sock"));
+  // Docker over direct-streamlocal may still work: the connection serves its runs.
+  expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
+  expect(() => c.serverEndpoint()).toThrow();
+});
+
+test("the remote sockets are 0600 and are replaced, never followed, when a stale file is there", async () => {
+  const run = path.join(scratch, ".brownie", "run");
+  fs.mkdirSync(path.join(run, SID6), { recursive: true, mode: 0o755 });
+  fs.chmodSync(path.join(run, SID6), 0o755);
+  // A stale regular file where agent.sock goes, and a link where drive.sock goes to a file outside the folder.
+  writeFileSync(remoteRun("agent.sock"), "stale");
+  const outside = path.join(scratch, "outside.txt");
+  writeFileSync(outside, "keep");
+  fs.chmodSync(outside, 0o644);
+  fs.symlinkSync(outside, remoteRun("drive.sock"));
+  // A daemon that binds its sockets looser than sshd's default mask.
+  const s = await server({ socketMode: 0o666 });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState()).toEqual({ ok: true });
+  for (const name of ["agent.sock", "drive.sock"]) {
+    const st = fs.lstatSync(remoteRun(name));
+    expect(st.isSocket()).toBe(true);
+    expect(st.mode & 0o777).toBe(0o600);
+    expect(st.uid).toBe(process.getuid?.());
+  }
+  expect(fs.statSync(run).mode & 0o777).toBe(0o700);
+  expect(fs.statSync(path.join(run, SID6)).mode & 0o777).toBe(0o700);
+  // The link was removed, not followed: the file it pointed at is as it was.
+  expect(fs.readFileSync(outside, "utf8")).toBe("keep");
+  expect(fs.lstatSync(outside).isFile()).toBe(true);
+  expect(fs.statSync(outside).mode & 0o777).toBe(0o644);
+});
+
+test("a run folder that is a link is never used for the tunnel", async () => {
+  const elsewhere = path.join(scratch, "elsewhere");
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(path.join(scratch, ".brownie"));
+  fs.symlinkSync(elsewhere, path.join(scratch, ".brownie", "run"));
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect(s.reverseForwards).toEqual([]);
+  expect(fs.readdirSync(elsewhere)).toEqual([]);
+});
+
+test("a server's folder that is a link is never used for the tunnel", async () => {
+  const elsewhere = path.join(scratch, "elsewhere");
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(path.join(scratch, ".brownie", "run"), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(scratch, ".brownie", "run", SID6));
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect(s.reverseForwards).toEqual([]);
+  expect(fs.readdirSync(elsewhere)).toEqual([]);
+});
+
+test("two servers on one SSH account keep each other's sockets", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const one = connection(s.port, { tunnel });
+  const other = connection(s.port, { tunnel, serverSid6: "def456" });
+
+  expect(await one.connect()).toEqual({ state: "ready" });
+  expect(await other.connect()).toEqual({ state: "ready" });
+
+  expect(one.serverEndpoint()).toEqual({ kind: "unix", path: remoteRun("agent.sock") });
+  expect(other.serverEndpoint()).toEqual({
+    kind: "unix",
+    path: remoteRun("agent.sock", "def456"),
+  });
+  // The second server's connect left the first one's sockets as they were.
+  expect(await get(remoteRun("agent.sock"), "/one")).toBe("agent:/one");
+  expect(await echo(remoteRun("drive.sock"), "one")).toBe("one");
+});
+
+test("a dropped tunnel is re-made on reconnect and the relay's sockets answer again", async () => {
+  const s = await server();
+  const timers = fakeTimers();
+  const { tunnel, driveConnections } = await localEnds();
+  const c = connection(s.port, { tunnel, timers });
+  expect(await c.connect()).toEqual({ state: "ready" });
+  const first = c.tunnelId();
+
+  // A stream through the drive socket is open when the network goes.
+  const held = net.connect(remoteRun("drive.sock"));
+  held.on("error", () => {});
+  const answered = new Promise<string>((r) => held.once("data", (d: Buffer) => r(d.toString())));
+  held.write("held");
+  expect(await answered).toBe("held");
+  expect(driveConnections.size).toBe(1);
+
+  await s.stopListening();
+  s.drop();
+  await vi.waitFor(() => expect(c.state.state).toBe("unreachable"));
+  // The server's end of every piped stream is closed with it.
+  await vi.waitFor(() => expect(driveConnections.size).toBe(0));
+  expect(() => c.serverEndpoint()).toThrow();
+
+  await s.listenAgain();
+  timers.fire();
+  await vi.waitFor(() => expect(c.state).toEqual({ state: "ready" }));
+
+  expect(s.reverseForwards).toEqual([
+    remoteRun("agent.sock"),
+    remoteRun("drive.sock"),
+    remoteRun("agent.sock"),
+    remoteRun("drive.sock"),
+  ]);
+  // A new tunnel, so a relay bound to the old socket files is made again.
+  expect(c.tunnelId()).not.toBe(first);
+  expect(await get(remoteRun("agent.sock"), "/again")).toBe("agent:/again");
+  expect(await echo(remoteRun("drive.sock"), "again")).toBe("again");
+});
+
+test("close ends the tunnel's streams", async () => {
+  const s = await server();
+  const { tunnel, driveConnections } = await localEnds();
+  const c = connection(s.port, { tunnel });
+  await c.connect();
+  const held = net.connect(remoteRun("drive.sock"));
+  held.on("error", () => {});
+  const answered = new Promise<string>((r) => held.once("data", (d: Buffer) => r(d.toString())));
+  held.write("held");
+  expect(await answered).toBe("held");
+
+  await c.close();
+
+  await vi.waitFor(() => expect(driveConnections.size).toBe(0));
+});
+
+/**
+ * Holds every exec whose script names `hold` open until `release` (as a slow command would), running the rest. Each
+ * held command is recorded in arrival order.
+ */
+function holdExecs(s: FakeSshServer) {
+  const real = s.exec;
+  const held: { script: string; channel: ssh2.ServerChannel }[] = [];
+  s.exec = (command, channel, script) => {
+    if (!script.includes("hold")) return real(command, channel, script);
+    held.push({ script, channel });
+  };
+  return {
+    held,
+    /** Ends the oldest held command with exit 0. */
+    releaseOne() {
+      const h = held.shift();
+      h?.channel.exit(0);
+      h?.channel.end();
+    },
+  };
+}
+
+/** A retry wait that records each wait and returns at once. */
+function recordedWaits() {
+  const waits: number[] = [];
+  return { waits, wait: async (ms: number) => void waits.push(ms) };
+}
+
+test("exec sessions past the cap wait instead of failing", async () => {
+  // The host refuses a fourth channel, as OpenSSH past MaxSessions does; the cap keeps the connection under it.
+  const s = await server({ maxSessions: 3 });
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+
+  const runs = [1, 2, 3, 4, 5].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+  expect(c.channelStats()).toMatchObject({ open: 3, queued: 2 });
+
+  // Each closed channel lets a waiter in.
+  hold.releaseOne();
+  await vi.waitFor(() =>
+    expect(hold.held.map((h) => h.script)).toContain("exec '/bin/echo' 'hold-4'"),
+  );
+  for (let i = 0; i < 4; i++) {
+    await vi.waitFor(() => expect(hold.held.length).toBeGreaterThan(0));
+    hold.releaseOne();
+  }
+  for (const r of runs) expect((await r).code).toBe(0);
+  expect(s.refusedOpens).toBe(0);
+  expect(s.peakChannels).toBe(3);
+  expect(c.channelStats()).toMatchObject({ open: 0, peak: 3, queued: 0, peakQueued: 2 });
+});
+
+test("waiting opens are let in oldest first", async () => {
+  const s = await server();
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+  const first = [1, 2, 3].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+  const later = [4, 5, 6].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  for (let i = 0; i < 6; i++) {
+    await vi.waitFor(() => expect(hold.held.length).toBeGreaterThan(0));
+    hold.releaseOne();
+  }
+  await Promise.all([...first, ...later]);
+  expect(s.scripts.filter((x) => x.includes("hold")).map((x) => x.slice(-7))).toEqual(
+    [1, 2, 3, 4, 5, 6].map((i) => `hold-${i}'`),
+  );
+});
+
+test("a refused session is retried once", async () => {
+  const s = await server();
+  const retry = recordedWaits();
+  const c = connection(s.port, { retryWait: retry.wait });
+  await c.connect();
+
+  s.refuseOpens(1);
+  expect((await c.run(["echo", "hi"])).stdout).toBe("hi\n");
+  expect(s.refusedOpens).toBe(1);
+  expect(retry.waits).toEqual([250]);
+});
+
+test.each([
+  {
+    kind: "a TCP forward",
+    open: async (c: SshConnection) => (await c.connectTcp("10.0.0.5", 9410)).destroy(),
+  },
+  {
+    kind: "a Docker socket forward",
+    open: async (c: SshConnection) => expect(await c.docker()?.listByLabel("x")).toEqual([]),
+  },
+])("a refused forward is retried once ($kind)", async ({ open }) => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  const docker = http.createServer((_req, res) => res.end("[]"));
+  await new Promise<void>((r) => docker.listen(dockerSock, () => r()));
+  closers.push(() => new Promise<void>((r) => docker.close(() => r())));
+  const echoServer = net.createServer((sock) => sock.pipe(sock));
+  await new Promise<void>((r) => echoServer.listen(0, HOST, () => r()));
+  closers.push(() => new Promise<void>((r) => echoServer.close(() => r())));
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+    tcp: () => net.connect((echoServer.address() as net.AddressInfo).port, HOST),
+  });
+  const retry = recordedWaits();
+  const c = connection(s.port, { retryWait: retry.wait });
+  await c.connect();
+
+  s.refuseOpens(1);
+  await open(c);
+  expect(s.refusedOpens).toBe(1);
+  expect(retry.waits).toEqual([250]);
+});
+
+test("a session refused twice fails with the host's refusal", async () => {
+  const s = await server();
+  const retry = recordedWaits();
+  const c = connection(s.port, { retryWait: retry.wait });
+  await c.connect();
+
+  s.refuseOpens(2);
+  await expect(c.run(["echo", "hi"])).rejects.toThrow("open failed");
+  expect(retry.waits).toEqual([250]);
+  expect(c.channelStats()).toMatchObject({ open: 0, queued: 0 });
+  // The slot went back: the next run goes through.
+  expect((await c.run(["echo", "again"])).stdout).toBe("again\n");
+});
+
+test("a run's bound starts when it gets its channel: time waiting for one doesn't count", async () => {
+  const s = await server();
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+  const running = [1, 2, 3].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+
+  const marker = path.join(scratch, "ran");
+  const waiting = c.run(["/usr/bin/touch", marker], { timeoutMs: 300 });
+  // It waits well past its bound for a slot.
+  await new Promise((r) => setTimeout(r, 600));
+  expect(c.channelStats().queued).toBe(1);
+  hold.releaseOne();
+
+  expect(await waiting).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(fs.existsSync(marker)).toBe(true);
+  for (let i = 0; i < 2; i++) hold.releaseOne();
+  await Promise.all(running);
+});
+
+test("a run that timed out before its channel opened never runs its command", async () => {
+  const s = await server();
+  // The host refuses the first open; the retry waits until the run has timed out.
+  let retry!: () => void;
+  const retried = new Promise<void>((r) => {
+    retry = r;
+  });
+  const c = connection(s.port, { retryWait: () => retried });
+  await c.connect();
+  s.refuseOpens(1);
+
+  const marker = path.join(scratch, "ran");
+  const r = await c.run(["/usr/bin/touch", marker], { timeoutMs: 200 });
+  expect(r).toMatchObject({ code: null, timedOut: true });
+  retry();
+
+  // The slot went back and nothing was run: the next run goes through, after any late exec would have.
+  expect((await c.run(["echo", "after"])).stdout).toBe("after\n");
+  expect(s.scripts.filter((x) => x.includes("touch"))).toEqual([]);
+  expect(fs.existsSync(marker)).toBe(false);
+  expect(c.channelStats()).toMatchObject({ open: 0, queued: 0 });
+});
+
+test("a channel the host refuses for another reason isn't retried", async () => {
+  const s = await server();
+  const retry = recordedWaits();
+  const c = connection(s.port, { retryWait: retry.wait });
+  await c.connect();
+  await expect(c.connectTcp("10.0.0.6", 1)).rejects.toThrow();
+  expect(retry.waits).toEqual([]);
+});
+
+test("a drop rejects every waiting open with the connection's error, and close does too", async () => {
+  const s = await server();
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+  const running = [1, 2, 3].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  for (const r of running) r.catch(() => {});
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+  const waiting = [c.run(["echo", "waits"]), c.run(["echo", "waits too"])];
+  await vi.waitFor(() => expect(c.channelStats().queued).toBe(2));
+
+  await s.stopListening();
+  s.drop();
+  for (const w of waiting) await expect(w).rejects.toThrow(CANT_REACH(HOST, s.port));
+  expect(c.channelStats()).toMatchObject({ open: 0, queued: 0 });
+
+  // On a connection that is closed while opens wait.
+  const s2 = await server();
+  const hold2 = holdExecs(s2);
+  const c2 = connection(s2.port, { maxSessions: 3 });
+  await c2.connect();
+  for (const i of [1, 2, 3]) c2.run(["/bin/echo", `hold-${i}`]).catch(() => {});
+  await vi.waitFor(() => expect(hold2.held).toHaveLength(3));
+  const waiting2 = c2.run(["echo", "waits"]);
+  await vi.waitFor(() => expect(c2.channelStats().queued).toBe(1));
+  const rejected = expect(waiting2).rejects.toThrow("The SSH connection was closed.");
+  await c2.close();
+  await rejected;
+});
+
+test("long-lived channels leave room for short runs", async () => {
+  const s = await server({ maxSessions: 4 });
+  const c = connection(s.port, { maxSessions: 4 });
+  await c.connect();
+
+  // Two processes take the two slots long channels may hold.
+  const procs = [1, 2].map(() =>
+    c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch }),
+  );
+  for (const p of procs) {
+    await p.write("up");
+    const out = p.stdout[Symbol.asyncIterator]();
+    expect((await out.next()).value).toBe("up");
+  }
+  // A third process waits; runs still go through, two at a time.
+  const third = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  const thirdUp = third.write("up");
+  await vi.waitFor(() => expect(c.channelStats().queued).toBe(1));
+  const runs = await Promise.all([1, 2, 3].map((i) => c.run(["echo", `${i}`])));
+  expect(runs.map((r) => r.stdout)).toEqual(["1\n", "2\n", "3\n"]);
+  expect(c.channelStats().queued).toBe(1);
+
+  // A process ends: the third one starts.
+  (procs[0] as (typeof procs)[number]).endInput();
+  await (procs[0] as (typeof procs)[number]).exit;
+  await thirdUp;
+  third.endInput();
+  (procs[1] as (typeof procs)[number]).endInput();
+  await Promise.all([third.exit, (procs[1] as (typeof procs)[number]).exit]);
+  expect(s.refusedOpens).toBe(0);
+});
+
+test("the Docker socket pool keeps at most 4 channels across 10 calls at once", async () => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  let open = 0;
+  let peak = 0;
+  const fake = http.createServer((_req, res) => {
+    // Slow enough that the calls overlap.
+    setTimeout(() => res.end("[]"), 30);
+  });
+  fake.on("connection", (sock) => {
+    open++;
+    peak = Math.max(peak, open);
+    sock.on("close", () => open--);
+  });
+  await new Promise<void>((r) => fake.listen(dockerSock, () => r()));
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        fake.closeAllConnections();
+        fake.close(() => r());
+      }),
+  );
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+  });
+  const c = connection(s.port);
+  await c.connect();
+  const docker = c.docker();
+  if (!docker) throw new Error("no docker");
+
+  const all = await Promise.all(Array.from({ length: 10 }, () => docker.listByLabel("x")));
+  expect(all).toEqual(Array.from({ length: 10 }, () => []));
+  expect(peak).toBe(4);
+  expect(s.peakChannels).toBe(4);
+  // Two stay for the next calls; the rest close.
+  await vi.waitFor(() => expect(c.channelStats().open).toBe(2));
+});
+
+test("the channel counters follow sessions, forwards and the tunnel's streams", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { tunnel });
+  await c.connect();
+  c.resetChannelPeak();
+  expect(c.channelStats()).toMatchObject({ open: 0, peak: 0, tunnel: 0 });
+
+  expect(await echo(remoteRun("drive.sock"), "one")).toBe("one");
+  await Promise.all([c.run(["echo", "a"]), c.run(["echo", "b"])]);
+  await vi.waitFor(() => expect(c.channelStats()).toMatchObject({ open: 0, tunnel: 0 }));
+  expect(c.channelStats()).toMatchObject({
+    peak: 2,
+    peakSessions: 2,
+    peakTunnel: 1,
+    queued: 0,
+    peakQueued: 0,
+  });
+});
+
+test("container waits take channels of their own, so the pool still answers while they wait", async () => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  const waits: http.ServerResponse[] = [];
+  const fake = http.createServer((req, res) => {
+    if (/\/wait$/.test(new URL(req.url ?? "/", "http://docker").pathname)) {
+      waits.push(res);
+      return;
+    }
+    res.end("[]");
+  });
+  await new Promise<void>((r) => fake.listen(dockerSock, () => r()));
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        fake.closeAllConnections();
+        fake.close(() => r());
+      }),
+  );
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+  });
+  const c = connection(s.port, { maxSessions: 8 });
+  await c.connect();
+  const docker = c.docker();
+  if (!docker) throw new Error("no docker");
+
+  const waiting = [1, 2, 3, 4, 5].map((i) => docker.wait(`c${i}`, 10_000));
+  await vi.waitFor(() => expect(waits).toHaveLength(5));
+  expect(await docker.listByLabel("x")).toEqual([]);
+
+  for (const res of waits) res.end(JSON.stringify({ StatusCode: 0 }));
+  expect(await Promise.all(waiting)).toEqual(["exited", "exited", "exited", "exited", "exited"]);
+  // Each wait's channel closes with its response; the call's pooled one stays.
+  await vi.waitFor(() => expect(c.channelStats().open).toBe(1));
+});
+
+test("a hijacked exec's channel closes when the exec ends", async () => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  let open = 0;
+  const fake = http.createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://docker").pathname.replace(/^\/v[\d.]+/, "");
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && p === "/containers/c1/exec") {
+      res.statusCode = 201;
+      return res.end(JSON.stringify({ Id: "e1" }));
+    }
+    if (req.method === "GET" && p === "/exec/e1/json")
+      return res.end(JSON.stringify({ ExitCode: 0, Running: false }));
+    // A detached start: an empty answer no one reads.
+    if (req.method === "POST" && p === "/exec/e1/start") return res.end();
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  fake.on("connection", (sock) => {
+    open++;
+    sock.on("close", () => open--);
+  });
+  // A hijacked start whose process prints and ends at once (no stdin): Docker ends the stream, and waits for ours.
+  fake.on("upgrade", (_req, socket) => {
+    socket.write(
+      "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+    );
+    const body = Buffer.from("done");
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(body.length, 4);
+    socket.allowHalfOpen = true;
+    socket.end(Buffer.concat([header, body]));
+  });
+  await new Promise<void>((r) => fake.listen(dockerSock, () => r()));
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        fake.closeAllConnections();
+        fake.close(() => r());
+      }),
+  );
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+  });
+  const c = connection(s.port);
+  await c.connect();
+  const docker = c.docker();
+  if (!docker) throw new Error("no docker");
+
+  for (let i = 0; i < 10; i++) {
+    expect(await docker.execRun("c1", { cmd: ["true"], user: "1000" })).toEqual({
+      code: 0,
+      stdout: "done",
+    });
+    await docker.execDetached("c1", { cmd: ["sleep", "1"], user: "1000" });
+  }
+  // Only the pool's idle channels stay.
+  await vi.waitFor(() => expect(c.channelStats().open).toBeLessThanOrEqual(2));
+  await vi.waitFor(() => expect(open).toBeLessThanOrEqual(2));
+  await vi.waitFor(() => expect(s.openChannels).toBeLessThanOrEqual(2));
+});
+
+test("a hijacked exec's channel closes when the exec is aborted", async () => {
+  const dockerSock = path.join(scratch, "docker.sock");
+  const fake = http.createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://docker").pathname.replace(/^\/v[\d.]+/, "");
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && p === "/containers/c1/exec") {
+      res.statusCode = 201;
+      return res.end(JSON.stringify({ Id: "e1" }));
+    }
+    if (req.method === "GET" && p === "/exec/e1/json")
+      return res.end(JSON.stringify({ ExitCode: 137, Running: false }));
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  // A hijacked start whose process keeps running: the stream stays open until our side ends it.
+  const upgraded: Duplex[] = [];
+  fake.on("upgrade", (_req, socket) => {
+    upgraded.push(socket);
+    socket.write(
+      "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n",
+    );
+  });
+  await new Promise<void>((r) => fake.listen(dockerSock, () => r()));
+  closers.push(
+    () =>
+      new Promise<void>((r) => {
+        for (const u of upgraded) u.destroy();
+        fake.closeAllConnections();
+        fake.close(() => r());
+      }),
+  );
+  const s = await server({
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+  });
+  const c = connection(s.port);
+  await c.connect();
+  const docker = c.docker();
+  if (!docker) throw new Error("no docker");
+
+  const stream = await docker.execStream("c1", {
+    cmd: ["sleep", "100"],
+    user: "1000",
+    workdir: "/",
+    env: [],
+  });
+  await vi.waitFor(() => expect(c.channelStats().open).toBeGreaterThanOrEqual(1));
+  const busy = c.channelStats().open;
+
+  // The abort: this end destroys the stream; the channel must not stay open holding its slot.
+  stream.stdin.destroy();
+  await stream.exit;
+  await vi.waitFor(() => expect(c.channelStats().open).toBeLessThan(busy));
+  await vi.waitFor(() => expect(s.openChannels).toBeLessThanOrEqual(2));
+});
+
+test("forwarded streams aren't held by the session cap", async () => {
+  // The cap is at its smallest (3) and filled with held sessions (OpenSSH's MaxSessions doesn't count forwards): a
+  // Docker API call and TCP forwards still go through.
+  const dockerSock = path.join(scratch, "docker.sock");
+  const docker = http.createServer((_req, res) => res.end("[]"));
+  await new Promise<void>((r) => docker.listen(dockerSock, () => r()));
+  closers.push(() => new Promise<void>((r) => docker.close(() => r())));
+  const echoServer = net.createServer((sock) => sock.pipe(sock));
+  await new Promise<void>((r) => echoServer.listen(0, HOST, () => r()));
+  closers.push(() => new Promise<void>((r) => echoServer.close(() => r())));
+  const s = await server({
+    maxSessions: 3,
+    streamlocal: (p) => (p === "/var/run/docker.sock" ? net.connect(dockerSock) : undefined),
+    tcp: () => net.connect((echoServer.address() as net.AddressInfo).port, HOST),
+  });
+  const hold = holdExecs(s);
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+  const runs = [1, 2, 3].map((i) => c.run(["/bin/echo", `hold-${i}`]));
+  await vi.waitFor(() => expect(hold.held).toHaveLength(3));
+
+  expect(await c.docker()?.listByLabel("x")).toEqual([]);
+  const streams = await Promise.all([1, 2, 3].map(() => c.connectTcp("10.0.0.5", 9410)));
+  expect(c.channelStats()).toMatchObject({ sessions: 3, queued: 0 });
+  expect(c.channelStats().open).toBeGreaterThanOrEqual(6);
+  expect(s.refusedOpens).toBe(0);
+  for (const st of streams) st.destroy();
+  for (let i = 0; i < 3; i++) hold.releaseOne();
+  await Promise.all(runs);
 });

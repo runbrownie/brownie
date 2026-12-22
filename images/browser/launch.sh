@@ -17,11 +17,25 @@ while [ ! -e /tmp/.X11-unix/X99 ]; do
   sleep 0.05
 done
 
-# The token is read from the file into a variable; it never appears on a command line.
+# The server writes the token, the TLS key and certificate and proxy.conf into /run/browser (a tmpfs) by an exec
+# after the start; the token comes last. Wait for it: 600 x 50 ms = 30 s.
+n=0
+while [ ! -s /run/browser/token ]; do
+  n=$((n + 1))
+  if [ "$n" -gt 600 ]; then
+    echo "launch: no forwarder token" >&2
+    exit 1
+  fi
+  sleep 0.05
+done
+
+# The token is read from the file into a variable; it never appears on a command line. The config holding it stays
+# in the tmpfs.
+umask 077
 token=$(tr -d '\r\n' < /run/browser/token)
-sed "s|__TOKEN__|$token|" /etc/nginx/browser.conf.template > /tmp/nginx.conf
+sed "s|__TOKEN__|$token|" /etc/nginx/browser.conf.template > /run/browser/nginx.conf
 unset token
-nginx -c /tmp/nginx.conf
+nginx -c /run/browser/nginx.conf
 
 if [ "${BROWSER_PROXY:-}" = "1" ]; then
   tinyproxy -c /run/browser/proxy.conf

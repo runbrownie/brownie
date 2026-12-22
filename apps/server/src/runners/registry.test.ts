@@ -2,7 +2,7 @@ import type { RunnerCheckDto } from "@brownie/shared";
 import { expect, test } from "vitest";
 import { RunnerRegistry, type RunnerRow } from "./registry.ts";
 import { RunnerChecks } from "./runners-service.ts";
-import { createFakeRunner } from "./testing/fake-runner.ts";
+import { createFakeRunner, type FakeIsolation } from "./testing/fake-runner.ts";
 
 const row = (id: string, status: RunnerCheckDto["status"], title = id): RunnerCheckDto => ({
   id,
@@ -105,4 +105,49 @@ test("a reload asked for while another reads builds from the newer rows, and lea
   const live = built.find((b) => b.connection === registry.get("gpu-box")?.connection);
   expect(live?.pin).toBe("ssh-ed25519 SHA256:new");
   expect(built.filter((b) => !b.closed)).toEqual([live]);
+});
+
+test("a runner dropped or rebuilt has its isolation disposed with its Connection, as has every runner at close", async () => {
+  let rows = [
+    { id: "r1", name: "gpu-box", sshHostKey: "a" },
+    { id: "r2", name: "cpu-box", sshHostKey: "a" },
+    { id: "r3", name: "old-box", sshHostKey: "a" },
+  ] as RunnerRow[];
+  const built: { id: string; pin: string | null; isolation: FakeIsolation; closed: boolean }[] = [];
+  const registry = new RunnerRegistry({
+    load: async () => rows,
+    build: (r) => {
+      const runner = createFakeRunner({
+        isolation: "docker",
+        id: r.id,
+        name: r.name,
+        connection: { kind: "ssh" },
+      });
+      const b = { id: r.id, pin: r.sshHostKey, isolation: runner.isolation, closed: false };
+      runner.connection.close = async () => {
+        b.closed = true;
+      };
+      built.push(b);
+      return { runner, stale: (next) => next.sshHostKey !== b.pin };
+    },
+  });
+  await registry.reload();
+
+  // gpu-box's pin changes (rebuilt), old-box's row is gone (dropped), cpu-box is kept.
+  rows = [
+    { id: "r1", name: "gpu-box", sshHostKey: "b" },
+    { id: "r2", name: "cpu-box", sshHostKey: "a" },
+  ] as RunnerRow[];
+  await registry.reload();
+
+  const gone = built.filter((b) => b.closed);
+  expect(gone.map((b) => [b.id, b.pin])).toEqual([
+    ["r1", "a"],
+    ["r3", "a"],
+  ]);
+  expect(gone.map((b) => b.isolation.disposed)).toEqual([1, 1]);
+  expect(built.filter((b) => !b.closed).map((b) => b.isolation.disposed)).toEqual([0, 0]);
+
+  await registry.close();
+  expect(built.map((b) => b.isolation.disposed)).toEqual([1, 1, 1, 1]);
 });

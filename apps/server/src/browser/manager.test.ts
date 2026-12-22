@@ -1,15 +1,6 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -20,16 +11,18 @@ import { LABEL_SPEC_HASH } from "../runners/isolation/docker/container-spec.ts";
 import { FakeConnection } from "../runners/testing/fake-runner.ts";
 import type { RunnerBrowser } from "../runners/types.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
+import { PROVISION_CMD } from "./forwarder-secrets.ts";
 import {
   type BrowserHolds,
   BrowserManager,
   BrowserStartError,
   type BrowserState,
 } from "./manager.ts";
-import { browserRunDir } from "./run-dir.ts";
 import { DockerRunnerBrowser } from "./runner-browser.ts";
 import { LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser, loopback } from "./testing/fake-cdp.ts";
+import { fakeForwarderExec } from "./testing/fake-forwarder.ts";
+import { makeTestCert, testForwarderCert } from "./testing/forwarder-cert.ts";
 import {
   browserLabelsOf,
   folderStorage,
@@ -47,7 +40,6 @@ const NAME = profileOf(REF);
 const OTHER_SERVER = { ...TEST_BROWSER_OWNER, serverId: "00000000-0000-4000-8000-0000000000ff" };
 const FORMER_RUNNER = { ...TEST_BROWSER_OWNER, runnerId: "00000000-0000-4000-8000-0000000000d1" };
 
-let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let cdp: FakeCdpBrowser;
@@ -56,8 +48,10 @@ let extraCdps: FakeCdpBrowser[];
 let current: FakeCdpBrowser;
 /** Whether the container exits by itself on Browser.close (Chromium is its main process). */
 let exitOnClose: boolean;
-/** The token file's content at each start. */
+/** The token each start gave its container. */
 let tokensAtStart: string[];
+/** The browser containers' tmpfs, as the provisioning exec filled them. */
+let fwd: ReturnType<typeof fakeForwarderExec>;
 let held: { awake: Set<string>; taken: Set<string>; request: Set<string> };
 let logCalls: { level: string; args: unknown[] }[];
 let log: FastifyBaseLogger;
@@ -68,12 +62,8 @@ const holds: BrowserHolds = {
   requestOpen: (id) => held.request.has(id),
 };
 
-const runDir = () => browserRunDir(runRoot, REF);
-const tokenFile = () => path.join(runDir(), "token");
-
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
-    runRoot,
     config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
@@ -82,6 +72,7 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
       id === AGENT
         ? {
             ref: REF,
+            runnerName: "gpu-box",
             storage: folderStorage(workdir, profileOf(REF)),
             browser: { enabled: true },
             runner: thisMachineBrowser(docker),
@@ -104,22 +95,22 @@ const count = (op: string) => docker.ops().filter((o) => o === op).length;
 
 beforeEach(async () => {
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-work-")));
-  runRoot = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-run-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
-  cdp = await createFakeCdpBrowser();
+  cdp = await createFakeCdpBrowser({ tls: testForwarderCert() });
   extraCdps = [];
   current = cdp;
   exitOnClose = true;
   tokensAtStart = [];
-  docker.portFor = (c) => {
-    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
-    if (!run) throw new Error("no run dir mount");
-    const token = readFileSync(path.join(run, "token"), "utf8");
-    tokensAtStart.push(token);
-    current.token = token;
-    return current.port;
-  };
+  // The token the server writes after the start is the one the forwarder checks.
+  fwd = fakeForwarderExec(docker, {
+    cert: testForwarderCert(),
+    onToken: (_c, token) => {
+      tokensAtStart.push(token);
+      current.token = token;
+    },
+  });
+  docker.portFor = () => current.port;
   exitOnBrowserClose(cdp);
   held = { awake: new Set(), taken: new Set(), request: new Set() };
   logCalls = [];
@@ -144,19 +135,25 @@ afterEach(async () => {
   vi.useRealTimers();
   await cdp.close();
   for (const b of extraCdps) await b.close();
-  await rm(runRoot, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
 async function anotherCdp() {
-  const b = await createFakeCdpBrowser();
+  const b = await createFakeCdpBrowser({ tls: testForwarderCert() });
   extraCdps.push(b);
   exitOnBrowserClose(b);
   return b;
 }
 
-/** A browser container that exists before the manager looks (a previous run's). */
-function seedContainer(o: { running: boolean; labels: Record<string, string> }) {
+/**
+ * A browser container that exists before the manager looks (a previous run's); a running one has `token` in its
+ * tmpfs.
+ */
+function seedContainer(o: { running: boolean; labels: Record<string, string>; token?: string }) {
+  if (o.running && o.token) {
+    fwd.seed("seeded", o.token);
+    cdp.token = o.token;
+  }
   docker.containers.set(NAME, {
     id: "seeded",
     name: NAME,
@@ -166,7 +163,6 @@ function seedContainer(o: { running: boolean; labels: Record<string, string> }) 
       name: NAME,
       HostConfig: {
         PortBindings: { "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }] },
-        Mounts: [{ Type: "bind", Source: runDir(), Target: "/run/browser", ReadOnly: true }],
       },
     },
     ports: o.running ? { "9410/tcp": cdp.port } : {},
@@ -188,7 +184,7 @@ describe("ensureAwake", () => {
     expect(ep).toMatchObject({
       host: "127.0.0.1",
       port: cdp.port,
-      token: readFileSync(tokenFile(), "utf8"),
+      token: fwd.provisions[0]?.token,
       wsPath: `/devtools/browser/${cdp.browserId}`,
     });
     expect(docker.networks.get(TEST_HOST_BROWSERS)).toEqual({ iccOff: true });
@@ -269,13 +265,11 @@ describe("ensureAwake", () => {
     expect(containerOf()?.labels[LABEL_SPEC_HASH]).not.toBe("old");
   });
 
-  test("a running container whose spec hash differs is reused, with its own token", async () => {
-    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
-    cdp.token = "the-running-token";
+  test("a running container whose spec hash differs is reused, with its own token read back from it", async () => {
     seedContainer({
       running: true,
       labels: { ...browserLabelsOf(AGENT), [LABEL_SPEC_HASH]: "old" },
+      token: "the-running-token",
     });
     const m = manager();
 
@@ -290,7 +284,16 @@ describe("ensureAwake", () => {
     expect(count("create")).toBe(0);
     expect(count("start")).toBe(0);
     expect(containerOf()?.id).toBe("seeded");
-    expect(readFileSync(tokenFile(), "utf8")).toBe("the-running-token");
+    // Read back, never written again: the running forwarder keeps the token and certificate it started with.
+    expect(fwd.provisions).toEqual([]);
+  });
+
+  test("a running container that can't give its token back fails the start", async () => {
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
+    const err = await manager()
+      .ensureAwake(AGENT, "takeover")
+      .catch((e: unknown) => e);
+    expect((err as BrowserStartError).code).toBe("start_failed");
   });
 
   test.each([
@@ -353,13 +356,25 @@ describe("ensureAwake", () => {
   });
 
   test.each([
-    ["root", { uid: 0 }, []],
-    ["rootless", {}, ["info"]],
+    ["root", 0, []],
+    ["rootless", 1000, ["info"]],
   ] as const)(
     "an unsupported setup (%s) never touches Docker and reports state unsupported with the reason",
-    async (reason, over, ops) => {
+    async (reason, serverUid, ops) => {
       if (reason === "rootless") docker.rootless = true;
-      const m = manager(over as Partial<ConstructorParameters<typeof BrowserManager>[0]>);
+      // This machine's Host browser runs as the server's user: a server running as root has none.
+      const m = manager({
+        agentOf: async (id) =>
+          id === AGENT
+            ? {
+                ref: REF,
+                storage: folderStorage(workdir, profileOf(REF)),
+                runnerName: "gpu-box",
+                browser: { enabled: true },
+                runner: thisMachineBrowser(docker, TEST_BROWSER_OWNER, serverUid),
+              }
+            : undefined,
+      });
       const changes: unknown[] = [];
       m.onChange((_, s) => changes.push(s));
 
@@ -368,7 +383,8 @@ describe("ensureAwake", () => {
       expect((err as BrowserStartError).code).toBe("unsupported");
       expect(docker.ops()).toEqual(ops);
       expect(m.state(AGENT)).toBe("unsupported");
-      expect(changes.at(-1)).toEqual({ state: "unsupported", reason });
+      // Rootless names the runner; root is the server's own, with the runner's label alongside.
+      expect(changes.at(-1)).toEqual({ state: "unsupported", reason, runner: "gpu-box" });
     },
   );
 });
@@ -389,6 +405,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true },
               runner,
@@ -470,6 +487,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
     const d = new FakeDockerClient();
     d.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
     d.portFor = docker.portFor;
+    d.execHook = docker.execHook;
     // Chromium is the container's main process: Browser.close makes it exit, on this Docker.
     cdp.onBrowserClose(() => {
       const c = d.containers.get(NAME);
@@ -490,6 +508,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: { ...folderStorage(workdir, profileOf(REF)), files: homeVolumes },
               browser: { enabled: true },
               runner: thisMachineBrowser(theirs),
@@ -517,6 +536,7 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true },
               runner: thisMachineBrowser(theirs),
@@ -540,15 +560,23 @@ describe("the browser on the agent's runner (runners spec §11)", () => {
       agentOf: async () => ({
         ref: REF,
         storage: folderStorage(workdir, profileOf(REF)),
+        runnerName: "gpu-box",
         browser: { enabled: true },
         runner: undefined,
       }),
     });
+    const changes: unknown[] = [];
+    m.onChange((_, c) => changes.push(c));
 
     const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
 
     expect((err as BrowserStartError).code).toBe("unsupported");
     expect(m.state(AGENT)).toBe("unsupported");
+    expect(changes.at(-1)).toEqual({
+      state: "unsupported",
+      reason: "no_browser",
+      runner: "gpu-box",
+    });
     expect(docker.calls).toEqual([]);
   });
 });
@@ -650,6 +678,7 @@ describe("sleep, reevaluate, remove", () => {
         id === AGENT
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: { ...folderStorage(workdir, profileOf(REF)), files },
               browser: { enabled: true },
               runner: thisMachineBrowser(docker),
@@ -673,20 +702,6 @@ describe("sleep, reevaluate, remove", () => {
     expect(containerOf()?.opts.User).toBe("1000:1000");
     // Nothing of the browser's storage is a folder on the server's disk.
     expect(existsSync(path.join(workdir, "downloads"))).toBe(false);
-  });
-
-  test("a run-state root that is a link fails the start, and no token is written through it", async () => {
-    const target = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-other-")));
-    const link = path.join(workdir, "run-link");
-    symlinkSync(target, link);
-    const m = manager({ runRoot: link });
-
-    const err = await m.ensureAwake(AGENT, "agent").catch((e: unknown) => e);
-
-    expect(err).toBeInstanceOf(BrowserStartError);
-    expect(readdirSync(target)).toEqual([]);
-    expect(docker.containers.size).toBe(0);
-    await rm(target, { recursive: true, force: true });
   });
 
   test("a removed agent's browser profile volume is deleted, after its container", async () => {
@@ -811,7 +826,7 @@ describe("sleep, reevaluate, remove", () => {
 
   test("a forwarder that accepts but never upgrades the WebSocket fails the start within the bound", async () => {
     const sockets = new Set<Duplex>();
-    const hang = http.createServer((req, res) => {
+    const hang = https.createServer(testForwarderCert(), (req, res) => {
       if (req.url === "/json/version")
         res
           .writeHead(200, { "content-type": "application/json" })
@@ -848,10 +863,7 @@ describe("sleep, reevaluate, remove", () => {
   });
 
   test("after a restart, a running browser kept for an open request sleeps once the request resolves", async () => {
-    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
-    cdp.token = "the-running-token";
-    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT), token: "the-running-token" });
     const m = manager(); // a new manager: it has never seen the agent
     held.request.add(AGENT);
     await m.reevaluate(AGENT);
@@ -866,11 +878,8 @@ describe("sleep, reevaluate, remove", () => {
   });
 
   test("after a restart, the close's one-off connection runs no brand setup: a hanging setAutoAttach can't force a stop", async () => {
-    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
-    cdp.token = "the-running-token";
     cdp.neverAnswer("Target.setAutoAttach");
-    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT), token: "the-running-token" });
     const m = manager();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
 
@@ -1138,30 +1147,91 @@ describe("a dropped controller", () => {
   );
 });
 
-describe("the forwarder token", () => {
-  test("the forwarder token file is rewritten (0600) before every start and never logged", async () => {
+describe("the forwarder token and certificate (runners spec §11)", () => {
+  test("a new token goes into the container's tmpfs by an exec's stdin at every start, never a bind, the env or a command line, and is never logged", async () => {
     const m = manager();
     const first = await m.ensureAwake(AGENT, "agent");
-    expect(statSync(tokenFile()).mode & 0o777).toBe(0o600);
-    expect(statSync(runDir()).mode & 0o777).toBe(0o700);
+    const opts = containerOf()?.opts;
     await m.sleep(AGENT, "hibernated");
 
     const second = await m.ensureAwake(AGENT, "agent");
 
-    // What the container read at each start is the token the endpoint carries, new every start.
+    // What the container got at each start is the token the endpoint carries, new every start.
     expect(tokensAtStart).toEqual([first.token, second.token]);
     expect(second.token).not.toBe(first.token);
     expect(Buffer.from(first.token, "base64url")).toHaveLength(32);
-    expect(statSync(tokenFile()).mode & 0o777).toBe(0o600);
+    // The secrets folder is a tmpfs of the browser's user; nothing is bound there.
+    expect(opts?.HostConfig?.Tmpfs).toEqual({
+      "/run/browser": "rw,nosuid,nodev,noexec,size=1m,mode=0700,uid=1000,gid=1000",
+    });
+    expect(opts?.HostConfig?.Mounts?.some((x) => x.Target.startsWith("/run/browser"))).toBe(false);
+    expect(opts?.HostConfig?.Binds ?? []).toEqual([]);
+    // Each start's exec, after the container's start, as the browser's user with the fixed PATH.
+    const execs = docker.calls.filter((c) => c.op === "execRun");
+    expect(execs).toHaveLength(2);
+    for (const x of execs)
+      expect(x.args[1]).toMatchObject({
+        cmd: PROVISION_CMD,
+        user: "1000:1000",
+        env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+      });
+    const ops = docker.ops();
+    expect(ops.indexOf("start")).toBeLessThan(ops.indexOf("execRun"));
+    for (const t of [first.token, second.token]) {
+      expect(JSON.stringify(opts)).not.toContain(t);
+      expect(JSON.stringify(execs.map((x) => (x.args[1] as { cmd: string[] }).cmd))).not.toContain(
+        t,
+      );
+    }
     const logged = JSON.stringify(logCalls);
     expect(logged).not.toContain(first.token);
     expect(logged).not.toContain(second.token);
+    // Nothing of it is on the server's disk: only the agent's downloads folder was made.
+    expect(readdirSync(workdir)).toEqual(["downloads"]);
+  });
+
+  test("the endpoint speaks TLS to the forwarder and accepts only the certificate the browser made at its start", async () => {
+    const m = manager();
+    const ep = await m.ensureAwake(AGENT, "agent");
+    // The awake browser's polls and controller went through the pinned TLS.
+    expect(cdp.versionHits).toBeGreaterThan(0);
+    const s = await ep.connect();
+    s.destroy();
+    await m.sleep(AGENT, "hibernated");
+
+    // The next start's forwarder serves another certificate than the one its exec printed: refused.
+    const impostor = await createFakeCdpBrowser({ tls: makeTestCert() });
+    extraCdps.push(impostor);
+    current = impostor;
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let settled = false;
+    const start = m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
+    void start.then(() => {
+      settled = true;
+    });
+    // Polled until the ready bound (30 s): every connect is refused at the handshake.
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(settled).toBe(true);
+    });
+    expect(await start).toBeInstanceOf(BrowserStartError);
+    // The token never reached it.
+    expect(impostor.versionHits).toBe(0);
+  });
+
+  test("a browser whose exec fails gets no start: the container goes and the start fails", async () => {
+    docker.execHook = () => ({ code: 1, stdout: "" });
+    const m = manager();
+    const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
+    expect((err as BrowserStartError).code).toBe("start_failed");
+    expect(containerOf()).toBeUndefined();
   });
 });
 
 describe("the proxy (spec §10)", () => {
   const PW = "s3:cr#t-pw";
-  const proxyFile = () => path.join(runDir(), "proxy.conf");
+  /** proxy.conf as the last start's exec wrote it into the container's tmpfs. */
+  const proxyConf = () => fwd.provisions.at(-1)?.proxyConf;
   type Proxy = {
     scheme: "http" | "socks5";
     host: string;
@@ -1180,6 +1250,7 @@ describe("the proxy (spec §10)", () => {
         id === AGENT && readable
           ? {
               ref: REF,
+              runnerName: "gpu-box",
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true, ...(proxy ? { proxy } : {}) },
               runner: thisMachineBrowser(docker),
@@ -1202,49 +1273,37 @@ describe("the proxy (spec §10)", () => {
     readable = true;
   });
 
-  test("a start keeps its token and proxy.conf in the server's run folder (0700), and a remove deletes them", async () => {
+  test("a start's proxy.conf goes into the container's tmpfs with the token, by stdin, and a remove takes it away with the container", async () => {
     const m = proxied();
-    await m.ensureAwake(AGENT, "agent");
+    const ep = await m.ensureAwake(AGENT, "agent");
 
-    const mount = containerOf()?.opts.HostConfig?.Mounts?.find((x) => x.Target === "/run/browser");
-    expect(mount?.Source).toBe(path.join(runRoot, REF));
-    expect(readdirSync(runDir()).sort()).toEqual(["proxy.conf", "token"]);
-    expect(statSync(runDir()).mode & 0o777).toBe(0o700);
-    // Nothing of it lands in the agent's folder: only its downloads folder is there.
+    expect(fwd.provisions).toHaveLength(1);
+    expect(fwd.provisions[0]?.token).toBe(ep.token);
+    expect(proxyConf()).toContain(`upstream socks5 alice:${PW}@p.example.com:1080`);
+    // Nothing of it lands on the server's disk: only the agent's downloads folder is made.
     expect(readdirSync(workdir)).toEqual(["downloads"]);
 
     await m.remove(AGENT, "ended");
-    expect(existsSync(runDir())).toBe(false);
+    expect(containerOf()).toBeUndefined();
   });
 
-  test("proxy.conf is 0600 and the password appears in no log line and in no container env or Cmd", async () => {
+  test("the password appears in no log line, no container env or Cmd, and no exec's command line: only its stdin", async () => {
     const m = proxied();
     await m.ensureAwake(AGENT, "agent");
 
-    expect(readFileSync(proxyFile(), "utf8")).toContain(
-      `upstream socks5 alice:${PW}@p.example.com:1080`,
-    );
-    expect(statSync(proxyFile()).mode & 0o777).toBe(0o600);
     const opts = containerOf()?.opts;
     expect(opts?.Env).toContain("BROWSER_PROXY=1");
     expect(JSON.stringify(opts)).not.toContain(PW);
     expect(opts?.Cmd).toBeUndefined();
-    expect(JSON.stringify(docker.calls)).not.toContain(PW);
+    const withoutStdin = docker.calls.map((c) =>
+      c.op === "execRun" ? { ...c, args: [c.args[0], { ...(c.args[1] as object), stdin: "" }] } : c,
+    );
+    expect(JSON.stringify(withoutStdin)).not.toContain(PW);
+    expect(proxyConf()).toContain(PW);
     await m.sleep(AGENT, "hibernated");
     expect(JSON.stringify(logCalls)).not.toContain(PW);
     expect(JSON.stringify(logCalls)).not.toContain("proxy-pw");
   });
-
-  test.each(["setting_off", "ended"] as const)(
-    "a remove (%s) deletes proxy.conf: no password left on disk",
-    async (why) => {
-      const m = proxied();
-      await m.ensureAwake(AGENT, "agent");
-      expect(existsSync(proxyFile())).toBe(true);
-      await m.remove(AGENT, why);
-      expect(existsSync(proxyFile())).toBe(false);
-    },
-  );
 
   test("a remove whose agent can't be read any more still removes the container, on the runner it started on", async () => {
     const m = proxied();
@@ -1254,12 +1313,10 @@ describe("the proxy (spec §10)", () => {
     expect(containerOf()).toBeUndefined();
   });
 
-  test("no proxy: no BROWSER_PROXY, and a stale proxy.conf is removed before the start", async () => {
-    mkdirSync(runDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(proxyFile(), "old", { mode: 0o600 });
+  test("no proxy: no BROWSER_PROXY, and no proxy.conf in the tmpfs", async () => {
     proxy = undefined;
     await proxied().ensureAwake(AGENT, "agent");
-    expect(existsSync(proxyFile())).toBe(false);
+    expect(proxyConf()).toBe("");
     expect(containerOf()?.opts.Env).not.toContain("BROWSER_PROXY=1");
   });
 
@@ -1267,7 +1324,7 @@ describe("the proxy (spec §10)", () => {
     ["a value with @", "bad@pw", "proxy_password_refused"],
     ["a missing secret", undefined, "proxy_secret_missing"],
   ] as const)(
-    "a secret rotated to %s: the start fails start_failed with no container and no proxy.conf, and reports the problem",
+    "a secret rotated to %s: the start fails start_failed with no container and nothing written, and reports the problem",
     async (_, value, problem) => {
       if (value === undefined) secretValues.clear();
       else secretValues.set("proxy-pw", value);
@@ -1279,20 +1336,20 @@ describe("the proxy (spec §10)", () => {
       expect((err as BrowserStartError).code).toBe("start_failed");
       expect(m.state(AGENT)).toBe("unreachable");
       expect(count("create")).toBe(0);
-      expect(existsSync(proxyFile())).toBe(false);
+      expect(fwd.provisions).toEqual([]);
       expect(problems).toEqual([[AGENT, problem]]);
       if (value) expect(JSON.stringify(logCalls)).not.toContain(value);
     },
   );
 
-  test("the proxy's type changing recreates the stopped container; a new host or password only rewrites proxy.conf", async () => {
+  test("the proxy's type changing recreates the stopped container; a new host or password only changes proxy.conf", async () => {
     const m = proxied();
     await m.ensureAwake(AGENT, "agent");
     await m.sleep(AGENT, "hibernated");
     proxy = { scheme: "socks5", host: "q.example.com", port: 1081 };
     await m.ensureAwake(AGENT, "agent");
     expect(count("create")).toBe(1);
-    expect(readFileSync(proxyFile(), "utf8")).toContain("upstream socks5 q.example.com:1081");
+    expect(proxyConf()).toContain("upstream socks5 q.example.com:1081");
     await m.sleep(AGENT, "hibernated");
 
     proxy = { scheme: "http", host: "q.example.com", port: 3128 };
@@ -1337,7 +1394,7 @@ describe("the proxy (spec §10)", () => {
       expect(containerOf()?.running).toBe(false);
 
       await m.ensureAwake(AGENT, "agent");
-      expect(readFileSync(proxyFile(), "utf8")).toContain("upstream socks5 q.example.com:1081");
+      expect(proxyConf()).toContain("upstream socks5 q.example.com:1081");
       // Applied once: a later reevaluate with the agent awake keeps the browser.
       await m.reevaluate(AGENT);
       expect(m.state(AGENT)).toBe("awake");

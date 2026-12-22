@@ -35,13 +35,26 @@ export const ACCESS_BLOCKERS = [
 export type AccessBlocker = (typeof ACCESS_BLOCKERS)[number];
 
 /** Why a browser can't run here (mirrors the server's `Unsupported`). */
-export const UNSUPPORTED_REASONS = ["rootless", "root"] as const;
+export const UNSUPPORTED_REASONS = ["rootless", "root", "no_browser"] as const;
 export type UnsupportedReason = (typeof UNSUPPORTED_REASONS)[number];
 
-const UNSUPPORTED_BECAUSE = {
-  rootless: "its Docker runs rootless",
-  root: "it runs as root",
-} as const satisfies Record<UnsupportedReason, string>;
+/**
+ * Why the built-in browser can't run on an agent's runner, in a sentence (CPO clarification 55): the runner's label and
+ * only the condition that failed. `runner` is the label as people read it ("gpu-box"); the other two conditions don't name it.
+ */
+export function browserUnsupportedLine(
+  reason: UnsupportedReason,
+  runner: string | undefined,
+): string {
+  switch (reason) {
+    case "no_browser":
+      return "The built-in browser needs a Docker runner.";
+    case "root":
+      return "The built-in browser can't run while Brownie runs as root.";
+    case "rootless":
+      return `The built-in browser can't run on ${runner ?? "this runner"}: its Docker is rootless.`;
+  }
+}
 
 /** A resolved access request: granted now, or already on before the human answered. */
 export const accessOutcomeSchema = z.enum(["approved", "already_on"]);
@@ -102,12 +115,14 @@ export function blockerLine(
   blocker: AccessBlocker,
   handle: string,
   unsupported?: UnsupportedReason,
+  /** The agent's runner as people read it, for the browser line. */
+  runner?: string,
 ): string {
   switch (blocker) {
     case "spawned":
       return `${handle} is a spawned agent, so its settings can't change.`;
     case "browser_unsupported":
-      return `This server can't run browsers because ${UNSUPPORTED_BECAUSE[unsupported ?? "rootless"]}.`;
+      return browserUnsupportedLine(unsupported ?? "rootless", runner);
     case "no_sysbox":
       return "This host has no Sysbox, so Docker inside can't run.";
     case "unsandboxed":

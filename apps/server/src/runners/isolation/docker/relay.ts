@@ -21,6 +21,8 @@ const SOCKET_TARGET = "/run/brownie/drive.sock";
 const AGENT_SOCKET_TARGET = "/run/brownie/agent.sock";
 const SOCAT = "/usr/bin/socat";
 const PKILL = "/usr/bin/pkill";
+/** The relay image's CA bundle (Alpine's base has `ca-certificates-bundle`): a typed https address is checked with it. */
+const CA_FILE = "/etc/ssl/certs/ca-certificates.crt";
 
 // `prefix` is `brownie` in production; a test passes its own.
 export const relayName = (sid6: string, prefix = "brownie") => `${prefix}-${sid6}-relay`;
@@ -28,23 +30,45 @@ export const driveNetworkName = (sid6: string, prefix = "brownie") => `${prefix}
 export const relayOutNetworkName = (sid6: string, prefix = "brownie") =>
   `${prefix}-${sid6}-relay-out`;
 
+/** A typed server address (runners spec §13.4): the agent half forwards there, over `relay-out`. */
+export type RelayUpstream = { kind: "typed"; host: string; port: number; tls: boolean };
+
 export interface RelayInputs {
   sid6: string;
   serverId: string;
+  /** The uid:gid the relay runs as, which can open the sockets: the server's here, the SSH user's on an SSH runner. */
   serverUid: number;
   serverGid: number;
-  /** The server's drive socket (`BROWNIE_DRIVE_SOCKET`), bound into the relay on Linux. */
+  /**
+   * The drive socket bound into the relay on Linux: the server's (`BROWNIE_DRIVE_SOCKET`) here, the tunnel's
+   * `drive.sock` on an SSH runner's host.
+   */
   driveSocket: string;
   /** The drive's port on this machine, which the relay reaches over TCP on macOS. */
   drivePort: number;
-  /** The server's agent socket (`BROWNIE_AGENT_SOCKET`), bound into the relay on Linux. */
+  /**
+   * The agent socket bound into the relay on Linux: the server's (`BROWNIE_AGENT_SOCKET`) here, the tunnel's
+   * `agent.sock` on an SSH runner's host. Unused with a typed address.
+   */
   agentSocket: string;
+  /** An SSH runner's typed server address: the agent half forwards there instead of to `agentSocket`. */
+  agentUpstream?: RelayUpstream;
+  /**
+   * A socket's identity (part of the spec hash); by default read on this machine. An SSH runner's sockets are on its
+   * host, so the caller reads theirs there.
+   */
+  socketIdentity?: (path: string) => Promise<string>;
   /** The agent listener's port on this machine, which the relay reaches over TCP on macOS. */
   agentPort: number;
   /** `BROWNIE_RELAY_IMAGE`. */
   image: string;
   /** The name prefix, `brownie` by default. */
   prefix?: string;
+  /**
+   * The runner's id: the relay's name is the same on every runner of this server, so its operations run one at a time
+   * per runner's daemon, and a slow runner holds up no other.
+   */
+  chainKey?: string;
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   signal?: AbortSignal;
@@ -52,7 +76,7 @@ export interface RelayInputs {
 }
 
 /** The socket file's identity: a server restart makes a new file, and a bind of the old one goes stale. */
-function socketIdentity(file: string): string {
+async function localSocketIdentity(file: string): Promise<string> {
   try {
     const st = fs.statSync(file);
     return `${st.dev}:${st.ino}`;
@@ -61,7 +85,7 @@ function socketIdentity(file: string): string {
   }
 }
 
-/** The tail of each relay's ensures (`ensureRelay`); dropped once it settles with nothing after it. */
+/** The tail of each relay's ensures (`ensureRelay`), per runner; dropped once it settles with nothing after it. */
 const relayChains = new Map<string, Promise<void>>();
 
 const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.statusCode;
@@ -72,7 +96,9 @@ const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.stat
  * runner's drive network, as `drive`, it forwards port 7070 and only that port to the drive socket, bound to its address
  * there, to the drive network's own sources, and forwards no packet between its networks; the agent socket is bound in
  * for its agent half (`joinRelay`). On macOS unix sockets don't cross into Docker's
- * VM, so it forwards over TCP to `host.docker.internal` on its own `relay-out` network instead. A relay whose spec
+ * VM, so it forwards over TCP to `host.docker.internal` on its own `relay-out` network instead. On an SSH runner the
+ * sockets are the reverse tunnel's on the runner's host, and the relay runs as the SSH user; with a typed server
+ * address the agent half forwards there over `relay-out`, and only the drive socket is bound. A relay whose spec
  * differs from what's wanted is recreated, and joins the agent networks the old one was on again; one of the same spec
  * is started when it is stopped and listens on its agent networks again, at every ensure (boot's included), so a
  * listener that died comes back; one another server labelled is never touched. Ensures
@@ -80,7 +106,7 @@ const statusOf = (err: unknown) => (err as { statusCode?: number } | null)?.stat
  * container id.
  */
 export function ensureRelay(docker: DockerClient, i: RelayInputs): Promise<string> {
-  return inChain(relayName(i.sid6, i.prefix), () => ensureRelayNow(docker, i));
+  return inChain(chainOf(i), () => ensureRelayNow(docker, i));
 }
 
 /**
@@ -94,7 +120,7 @@ export function joinRelay(
   docker: DockerClient,
   i: RelayInputs & { network: string },
 ): Promise<string> {
-  return inChain(relayName(i.sid6, i.prefix), async () => {
+  return inChain(chainOf(i), async () => {
     const id = await ensureRelayNow(docker, i, i.network);
     return listenOn(docker, id, i, i.network);
   });
@@ -106,10 +132,10 @@ export function joinRelay(
  */
 export function leaveRelay(
   docker: DockerClient,
-  i: { sid6: string; prefix?: string; serverId: string; network: string },
+  i: { sid6: string; prefix?: string; serverId: string; network: string; chainKey?: string },
 ): Promise<void> {
   const name = relayName(i.sid6, i.prefix);
-  return inChain(name, async () => {
+  return inChain(chainOf(i), async () => {
     const relay = await docker.findContainer(name);
     if (!relay || relay.labels[LABEL_RELAY_SERVER] !== i.serverId) return;
     const address = (await docker.containerNetworks(relay.id))[i.network];
@@ -133,15 +159,22 @@ const agentListen = (address: string) =>
  */
 export function agentListenerCmd(
   address: string,
-  target: { darwin: boolean; agentPort: number; subnet: string },
+  target: { darwin: boolean; agentPort: number; subnet: string; upstream?: RelayUpstream },
 ): string[] {
-  return [
-    SOCAT,
-    `${agentListen(address)}range=${target.subnet}`,
-    target.darwin
-      ? `TCP:host.docker.internal:${target.agentPort}`
-      : `UNIX-CONNECT:${AGENT_SOCKET_TARGET}`,
-  ];
+  return [SOCAT, `${agentListen(address)}range=${target.subnet}`, agentTarget(target)];
+}
+
+/** Where the agent half forwards: a typed address, `host.docker.internal` on macOS, else the bound agent socket. */
+function agentTarget(t: { darwin: boolean; agentPort: number; upstream?: RelayUpstream }): string {
+  if (t.upstream) {
+    const host = t.upstream.host.includes(":") ? `[${t.upstream.host}]` : t.upstream.host;
+    return t.upstream.tls
+      ? `OPENSSL:${host}:${t.upstream.port},verify=1,cafile=${CA_FILE}`
+      : `TCP:${host}:${t.upstream.port}`;
+  }
+  return t.darwin
+    ? `TCP:host.docker.internal:${t.agentPort}`
+    : `UNIX-CONNECT:${AGENT_SOCKET_TARGET}`;
 }
 
 /** Stops the agent half's socat on one address: its exact listen argument, up to the source filter. */
@@ -172,15 +205,24 @@ async function listenOn(
   const darwin = (i.platform ?? process.platform) === "darwin";
   const subnet = await subnetOf(docker, network);
   await docker.execDetached(id, {
-    cmd: agentListenerCmd(address, { darwin, agentPort: i.agentPort, subnet }),
+    cmd: agentListenerCmd(address, {
+      darwin,
+      agentPort: i.agentPort,
+      subnet,
+      upstream: i.agentUpstream,
+    }),
     user: `${i.serverUid}:${i.serverGid}`,
   });
   return address;
 }
 
+/** A relay's chain: its runner's (`chainKey`) and its name. */
+const chainOf = (i: { sid6: string; prefix?: string; chainKey?: string }) =>
+  `${i.chainKey ?? ""}:${relayName(i.sid6, i.prefix)}`;
+
 /** Runs `fn` after every earlier operation on this relay in this process. */
 function inChain<T>(name: string, fn: () => Promise<T>): Promise<T> {
-  // One at a time per relay in this process: two workloads ensured at once would both recreate a changed relay.
+  // One at a time per relay (per runner) in this process: two workloads ensured at once would both recreate a changed relay.
   const run = (relayChains.get(name) ?? Promise.resolve()).then(fn);
   const tail = run.then(
     () => undefined,
@@ -223,6 +265,8 @@ async function ensureRelayNow(
   except?: string,
 ): Promise<string> {
   const darwin = (i.platform ?? process.platform) === "darwin";
+  // A way out of the drive network: to the host on macOS, to a typed server address on an SSH runner.
+  const needsOut = darwin || i.agentUpstream !== undefined;
   const name = relayName(i.sid6, i.prefix);
   const driveNet = driveNetworkName(i.sid6, i.prefix);
   const relayOut = relayOutNetworkName(i.sid6, i.prefix);
@@ -262,7 +306,8 @@ async function ensureRelayNow(
     }
     await docker.networkRemove(driveNet);
   }
-  // Internal: the drive network reaches nothing outside it (spec §9.4). On macOS the relay's way out is `relay-out`.
+  // Internal: the drive network reaches nothing outside it (spec §9.4). The relay's way out, when it needs one (macOS,
+  // a typed address), is `relay-out`.
   await docker.networkCreate(driveNet, { labels, internal: true });
 
   const spec = {
@@ -293,25 +338,32 @@ async function ensureRelayNow(
                 Target: SOCKET_TARGET,
                 ReadOnly: false,
               },
-              {
-                Type: "bind" as const,
-                Source: i.agentSocket,
-                Target: AGENT_SOCKET_TARGET,
-                ReadOnly: false,
-              },
+              // With a typed address the agent half goes out over `relay-out`: no agent socket is bound.
+              ...(i.agentUpstream
+                ? []
+                : [
+                    {
+                      Type: "bind" as const,
+                      Source: i.agentSocket,
+                      Target: AGENT_SOCKET_TARGET,
+                      ReadOnly: false,
+                    },
+                  ]),
             ],
           }),
     },
     NetworkingConfig: { EndpointsConfig: { [driveNet]: { Aliases: ["drive"] } } },
   } satisfies ContainerCreateOptions;
+  const identity = i.socketIdentity ?? localSocketIdentity;
   const hash = createHash("sha256")
     .update(
       stableJson({
         spec,
-        socket: darwin ? null : socketIdentity(i.driveSocket),
-        agentSocket: darwin ? null : socketIdentity(i.agentSocket),
-        // The agent listeners' target on macOS: they are execs, so a new port takes a new relay.
+        socket: darwin ? null : await identity(i.driveSocket),
+        agentSocket: darwin || i.agentUpstream ? null : await identity(i.agentSocket),
+        // The agent listeners' target on macOS, or a typed address: they are execs, so a new one takes a new relay.
         agentPort: darwin ? i.agentPort : null,
+        agentUpstream: i.agentUpstream ?? null,
       }),
     )
     .digest("hex");
@@ -322,7 +374,7 @@ async function ensureRelayNow(
     await removeRelay(existing.id);
   }
 
-  if (darwin) await docker.networkCreate(relayOut, { labels });
+  if (needsOut) await docker.networkCreate(relayOut, { labels });
   let id: string;
   try {
     id = await docker.create({
@@ -342,7 +394,7 @@ async function ensureRelayNow(
       throw err;
     return started(raced);
   }
-  if (darwin) await docker.networkConnect(id, relayOut);
+  if (needsOut) await docker.networkConnect(id, relayOut);
   await docker.start(id);
   await listenAgain(id, agentNetworks);
   return id;

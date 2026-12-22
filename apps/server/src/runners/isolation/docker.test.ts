@@ -4,8 +4,11 @@ import path from "node:path";
 import Fastify from "fastify";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
+import { PROVISION_CMD } from "../../browser/forwarder-secrets.ts";
 import { BrowserManager } from "../../browser/manager.ts";
 import { createFakeCdpBrowser, loopback } from "../../browser/testing/fake-cdp.ts";
+import { fakeForwarderExec } from "../../browser/testing/fake-forwarder.ts";
+import { testForwarderCert } from "../../browser/testing/forwarder-cert.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { ContainerCreateOptions } from "../../runtime/docker/client.ts";
 import {
@@ -282,12 +285,14 @@ function driveIsolation(
     },
     relay: {
       image: "relay:test",
-      driveSocket: "/nonexistent/drive.sock",
       drivePort: 7070,
-      agentSocket: "/nonexistent/agent.sock",
       agentPort: () => 3001,
-      serverUid: 1000,
-      serverGid: 1000,
+      ends: () => ({
+        driveSocket: "/nonexistent/drive.sock",
+        agentSocket: "/nonexistent/agent.sock",
+        serverUid: 1000,
+        serverGid: 1000,
+      }),
     },
     mountReadyMs: o.mountReadyMs ?? 1_000,
   });
@@ -420,6 +425,50 @@ test("a replaced cat inside the container doesn't change the mapped uid", async 
   const pid = await docker.containerPid(w.containerId as string);
   expect(connection.reads).toEqual([`/proc/${pid}/uid_map`, `/proc/${pid}/gid_map`]);
   expect(docker.calls.some((c) => c.op === "idMapsInContainer")).toBe(false);
+});
+
+// The machine's own processes in a user namespace (an unprivileged LXC) with a plain runc container in the same one: the
+// maps read from in there show the parent's ids, which aren't the agent's.
+const readlinkRuns = (links: { target?: string; self?: string; fail?: boolean }) =>
+  new FakeConnection({
+    docker,
+    onRun: (cmd) => {
+      if (cmd[0] !== "/usr/bin/readlink" || links.fail) return { code: 1, stdout: "", stderr: "x" };
+      const out = cmd[1] === "/proc/self/ns/user" ? links.self : links.target;
+      return { code: 0, stdout: `${out}\n`, stderr: "" };
+    },
+  });
+const sidecarIds = async (connection: FakeConnection) => {
+  const { iso } = driveIsolation({ connection });
+  docker.idMap = () => "         0     165536      65536\n";
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  return created(names.mount).Cmd;
+};
+
+test("a container in the machine's own user namespace runs the mount as the agent's own ids", async () => {
+  const connection = readlinkRuns({ target: "user:[4026531837]", self: "user:[4026531837]" });
+  expect(await sidecarIds(connection)).toEqual(
+    expect.arrayContaining(["--uid", "1000", "--gid", "1000"]),
+  );
+  const pid = await docker.containerPid(`${docker.containers.get(names.container)?.id}`);
+  expect(connection.runs).toEqual([
+    ["/usr/bin/readlink", `/proc/${pid}/ns/user`],
+    ["/usr/bin/readlink", "/proc/self/ns/user"],
+  ]);
+});
+
+test("a container in its own user namespace is mapped through its maps", async () => {
+  const connection = readlinkRuns({ target: "user:[4026532100]", self: "user:[4026531837]" });
+  expect(await sidecarIds(connection)).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
+});
+
+test("a namespace link that can't be read falls back to the maps", async () => {
+  expect(await sidecarIds(readlinkRuns({ fail: true }))).toEqual(
+    expect.arrayContaining(["--uid", "166536", "--gid", "166536"]),
+  );
 });
 
 test("on macOS the maps are read inside the container: the daemon's /proc is in Docker's VM", async () => {
@@ -766,6 +815,27 @@ test("a workload moved away gets no more tokens, with no call to its runner", as
   expect(docker.calls).toEqual([]);
 });
 
+test("a disposed isolation writes no more tokens and no longer follows its Connection", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const connection = new FakeConnection({ docker });
+  const { iso } = driveIsolation({ connection });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.calls = [];
+  expect(connection.stateListeners).toBe(1);
+
+  iso.dispose();
+
+  expect(connection.stateListeners).toBe(0);
+  // No token write or mount check, and a reconnect joins the relay again nowhere.
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  connection.setState({ state: "unreachable", reason: "dropped" });
+  connection.setState({ state: "ready" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(docker.calls).toEqual([]);
+});
+
 test("removing a workload that never ran on this runner runs no share cleanup", async () => {
   const { iso } = driveIsolation();
   docker.images.delete(MOUNT_IMAGE);
@@ -867,12 +937,14 @@ test("a server restart recreates the relay and leaves the agent container alone"
         log,
         relay: {
           image: "relay:test",
-          driveSocket,
           drivePort: 7070,
-          agentSocket,
           agentPort: () => 3001,
-          serverUid: 1000,
-          serverGid: 1000,
+          ends: () => ({
+            driveSocket,
+            agentSocket,
+            serverUid: 1000,
+            serverGid: 1000,
+          }),
         },
       });
       bootHosts.acquire(OWNER.ownerId, OWNER.ownerId);
@@ -923,7 +995,6 @@ const BROWSER_IMAGE = "browser:test";
 /** A browser manager whose every agent is this file's owner, on `iso`'s runner, with the owner's home volumes. */
 function browserOn(
   iso: DockerIsolation,
-  runRoot: string,
   holds: { agentAwake: () => boolean; takenOver: () => boolean; requestOpen: () => boolean } = {
     agentAwake: () => true,
     takenOver: () => false,
@@ -931,7 +1002,6 @@ function browserOn(
   },
 ) {
   return new BrowserManager({
-    runRoot,
     config: { browserImage: BROWSER_IMAGE, teamTimezone: "UTC" },
     uid: 1000,
     gid: 1000,
@@ -940,6 +1010,7 @@ function browserOn(
       id === OWNER.ownerId
         ? {
             ref: OWNER.ownerRef,
+            runnerName: "gpu-box",
             storage: {
               serverId: TEST_SERVER_ID,
               ownerId: OWNER.ownerId,
@@ -956,28 +1027,27 @@ function browserOn(
   });
 }
 
-/** A fake forwarder, the token the browser started with, and a run folder for its state; closed after the test. */
+/** A fake forwarder (TLS), taking the token each start's exec gives its container; closed after the test. */
 async function forwarder() {
-  const cdp = await createFakeCdpBrowser();
-  const runRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "docker-browser-run-")));
+  const cdp = await createFakeCdpBrowser({ tls: testForwarderCert() });
   docker.images.set(BROWSER_IMAGE, { id: "sha256:browser", labels: {} });
-  // The container's start reads its token; its published port (if any) stays Docker's random one.
-  docker.portFor = (c) => {
-    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
-    if (run) cdp.token = fs.readFileSync(path.join(run, "token"), "utf8");
-    return undefined;
-  };
+  // The exec after the start gives the token; its published port (if any) stays Docker's random one.
+  const fwd = fakeForwarderExec(docker, {
+    cert: testForwarderCert(),
+    onToken: (_c, token) => {
+      cdp.token = token;
+    },
+  });
   // Chromium is the container's main process: Browser.close makes the container exit.
   cdp.onBrowserClose(() => {
     const c = docker.containers.get(names.browser);
     if (c?.running) docker.exit(c.id);
   });
   const close = async () => {
-    docker.portFor = undefined;
+    docker.execHook = undefined;
     await cdp.close();
-    fs.rmSync(runRoot, { recursive: true, force: true });
   };
-  return { cdp, runRoot, close };
+  return { cdp, fwd, close };
 }
 
 test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and the server connects there", async () => {
@@ -990,7 +1060,7 @@ test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and t
     const { iso } = driveIsolation({ platform: "darwin", connection });
     hosts.acquire(OWNER.ownerId, OWNER.ownerId);
     await iso.ensure(SPEC, new AbortController().signal);
-    const m = browserOn(iso, f.runRoot);
+    const m = browserOn(iso);
 
     const ep = await m.ensureAwake(OWNER.ownerId, "agent");
 
@@ -1004,6 +1074,70 @@ test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and t
     expect(ep).toMatchObject({ host: "127.0.0.1", port: published });
     expect(new Set(connection.tcp.map((t) => `${t.host}:${t.port}`))).toEqual(
       new Set([`127.0.0.1:${published}`]),
+    );
+    await m.remove(OWNER.ownerId, "ended");
+  } finally {
+    await f.close();
+  }
+});
+
+test.each([
+  ["a rootless Docker can't run the browser", true, { ok: false, reason: "rootless" }],
+  ["a rootful one can, whatever the server's own user", false, { ok: true }],
+] as const)(
+  "browser support on a Docker runner: %s, asked of the runner's own Docker",
+  async (_, rootless, expected) => {
+    const theirs = new FakeDockerClient();
+    theirs.rootless = rootless;
+    const connection = new FakeConnection({ kind: "ssh", docker: theirs });
+    const { iso } = driveIsolation({ connection });
+    const before = docker.calls.length;
+
+    expect(await iso.browserSupport()).toEqual(expected);
+
+    expect(theirs.ops()).toEqual(["info"]);
+    expect(docker.calls.length).toBe(before);
+  },
+);
+
+test("an SSH runner's browser gets its token through stdin, not a bind", async () => {
+  const f = await forwarder();
+  try {
+    const connection = new FakeConnection({
+      kind: "ssh",
+      docker,
+      connectTcp: async () => loopback(f.cdp.port),
+    });
+    const { iso } = driveIsolation({ platform: "linux", connection });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    const m = browserOn(iso);
+
+    const ep = await m.ensureAwake(OWNER.ownerId, "agent");
+
+    const c = docker.containers.get(names.browser);
+    if (!c) throw new Error("no browser container");
+    // Nothing is bound from the server's disk (nor any disk): the secrets folder is a tmpfs of the browser's user.
+    expect(c.opts.HostConfig?.Binds ?? []).toEqual([]);
+    expect(c.opts.HostConfig?.Mounts?.filter((x) => x.Type === "bind")).toEqual([]);
+    expect(c.opts.HostConfig?.Tmpfs).toEqual({
+      "/run/browser": "rw,nosuid,nodev,noexec,size=1m,mode=0700,uid=1000,gid=1000",
+    });
+    // The token went in on the exec's stdin, as the agent's ids, and in nothing else of it or of the container.
+    expect(f.fwd.provisions).toEqual([
+      {
+        containerId: c.id,
+        user: "1000:1000",
+        cmd: PROVISION_CMD,
+        env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+        token: ep.token,
+        proxyConf: "",
+      },
+    ]);
+    expect(JSON.stringify(c.opts)).not.toContain(ep.token);
+    // Every stream to the forwarder went over the SSH connection to the container's address on its network.
+    expect(new Set(connection.tcp.map((t) => `${t.host}:${t.port}`))).toEqual(
+      new Set([`${c.networks?.[names.network]}:9410`]),
     );
     await m.remove(OWNER.ownerId, "ended");
   } finally {
@@ -1026,7 +1160,7 @@ test("moving an agent removes its browser and profile volume on the old runner",
       network: names.network,
       publish: false,
     });
-    const m = browserOn(iso, f.runRoot);
+    const m = browserOn(iso);
     await m.ensureAwake(OWNER.ownerId, "agent");
     const sessionProfile = workloadNames({ sid6: "abc123", ref: "s1" }).browser;
     docker.volumes.set(sessionProfile, {
@@ -1079,7 +1213,7 @@ async function agentWithBrowser(
   const { iso, subnets } = driveIsolation({ platform: "linux", connection });
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   await iso.ensure(SPEC, new AbortController().signal);
-  const m = browserOn(iso, f.runRoot, {
+  const m = browserOn(iso, {
     agentAwake: () => false,
     takenOver: holds.takenOver,
     requestOpen: () => false,
@@ -1330,4 +1464,40 @@ test("a browser sleep racing an agent start never removes the network under the 
   } finally {
     await f.close();
   }
+});
+
+test("ensureImage pulls on the runner's own Docker, only when the image is missing there", async () => {
+  await isolation.ensureImage("public.ecr.aws/acme/dev:1", new AbortController().signal);
+  expect(docker.ops().filter((op) => op === "pull")).toHaveLength(1);
+  expect(docker.images.has("public.ecr.aws/acme/dev:1")).toBe(true);
+  await isolation.ensureImage("public.ecr.aws/acme/dev:1", new AbortController().signal);
+  expect(docker.ops().filter((op) => op === "pull")).toHaveLength(1);
+});
+
+test("volumeUsage measures the owner's volume on the runner's own Docker", async () => {
+  const volume = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef }).docker;
+  expect(await isolation.volumeUsage(OWNER.ownerRef)).toBeNull();
+  docker.volumes.set(volume, {});
+  docker.volumeBytes.set(volume, 4096);
+  expect(await isolation.volumeUsage(OWNER.ownerRef)).toEqual({ bytes: 4096 });
+});
+
+test("a command as the agent runs with system folders and the image's tool shims, where bwn's node is", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  await iso.runAsAgent(w, ["/usr/local/bin/bwn", "status"], {
+    env: { BROWNIE_URL: "http://brownie:7000" },
+    timeoutMs: 5_000,
+  });
+  const exec = docker.calls
+    .filter(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/usr/bin/timeout",
+    )
+    .at(-1);
+  const env = ((exec as NonNullable<typeof exec>).args[1] as { env: string[] }).env;
+  const path = env.find((e) => e.startsWith("PATH=")) ?? "";
+  expect(path).toContain("/usr/local/share/mise/shims");
+  expect(path).not.toContain("/home");
+  expect(env).toContain("BROWNIE_URL=http://brownie:7000");
 });

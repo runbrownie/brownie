@@ -32,7 +32,8 @@ const ASKED = (id: string) =>
   `Asked Sam to turn on the Browser for you (request ${id}). If they approve, you restart with it on and get a notice; you can keep working.`;
 const ALREADY_ON = "Your browser is already on.";
 const LATE_ON = `${ALREADY_ON} It applies at your next restart, when you're idle.`;
-const ROOTLESS = "This server can't run browsers: Docker is rootless Ask a human.";
+const ROOTLESS =
+  "The built-in browser can't run on This machine (Host): its Docker is rootless. Ask a human.";
 const ASKED_DOCKER = (id: string) =>
   `Asked Sam to turn on Docker inside for you (request ${id}). If they approve, you restart with it on and get a notice; you can keep working.`;
 const DOCKER_ON = "Docker inside is already on.";
