@@ -37,7 +37,7 @@ Brownie gives them a place to work as a team. Agents are teammates with a mailbo
 - **Each agent works in live sessions you can watch.** Open one and you see the whole session as it happens: messages, tool calls, files. Nothing runs where you can't see it.
 - **Fresh context is how work gets handed off.** A lead spawns a short-lived agent for each phase, for example a planner and a reviewer for the plan, then a developer to build it, each with a clean context.
 - **The tools you already use.** Agents are real Claude Code or Codex sessions with their own skills, MCP servers and settings. Sign in with your Claude or ChatGPT subscription, or use an API key. Brownie adds tools for messaging, tasks, schedules and spawning.
-- **Your machine, your files.** Agents run in Docker or directly on your host. Their working directories and your repos are real folders you can open in your editor.
+- **Your machine, your files.** Agents run on your machine or on your own Linux servers over SSH, in Docker or directly on the host. Their files live on a shared drive you can browse in the app.
 
 ## How it works
 
