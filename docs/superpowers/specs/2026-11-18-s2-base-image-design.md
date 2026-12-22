@@ -28,7 +28,7 @@ Out of scope: launching agent containers (S5), the `bwn images build` command an
 
 ```
 images/base/Dockerfile
-images/base/.dockerignore          excludes test/ and README.md from the build context
+images/base/Dockerfile.dockerignore  lets only what the image needs into the build context
 images/base/entrypoint.sh          UID/GID remap, ready marker, privilege drop
 images/base/README.md              contents, runtime contract, extending, tags
 images/base/test/smoke.sh          smoke tests: smoke.sh IMAGE_REF CLAUDE_VERSION
@@ -38,7 +38,7 @@ images/base/test/smoke.sh          smoke tests: smoke.sh IMAGE_REF CLAUDE_VERSIO
 README.md                          one-line link to images/base/README.md
 ```
 
-`images/base/` is the Docker build context.
+The repo root is the Docker build context, limited by `images/base/Dockerfile.dockerignore`: the `cli` stage builds `bwn` from the workspace.
 
 ## 4. Image contents (Dockerfile)
 

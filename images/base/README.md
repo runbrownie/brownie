@@ -111,10 +111,11 @@ Every tag is a manifest list for linux/amd64 and linux/arm64. Pin a digest for f
 
 ```
 v=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)
-pnpm install --frozen-lockfile && pnpm --filter @brownie/cli build   # the image copies the built CLI
-docker build -t brownie-base:test --build-context cli=apps/cli/dist --build-arg CLAUDE_CODE_VERSION=$v --build-arg DOCKER_VERSION=$(cat images/base/docker-version) --build-arg CODEX_VERSION=$(cat images/base/codex-version) --build-arg AGENT_BROWSER_VERSION=$(cat images/base/agent-browser-version) images/base
+docker build -t brownie-base:test -f images/base/Dockerfile --build-arg CLAUDE_CODE_VERSION=$v --build-arg DOCKER_VERSION=$(cat images/base/docker-version) --build-arg CODEX_VERSION=$(cat images/base/codex-version) --build-arg AGENT_BROWSER_VERSION=$(cat images/base/agent-browser-version) .
 images/base/test/smoke.sh brownie-base:test $v   # on macOS add SMOKE_SKIP_OWNERSHIP=1
 ```
+
+Run it from the repo root, which is the build context (`Dockerfile.dockerignore` lets in only what the image needs). The `cli` stage builds `bwn` on the image's own Node and pnpm. Claude Code, Codex and agent-browser come before it in the image, so a CLI change rebuilds only the last small layers.
 
 The contract checks need GNU coreutils `timeout` on PATH (on macOS: `brew install coreutils`; `gtimeout` alone is not enough unless aliased).
 
