@@ -240,6 +240,7 @@ export class ConfigResolver {
       source: { kind: "own" },
       env: yaml.env,
       secrets: yaml.secrets,
+      git: yaml.git,
       mcpServers: doc.mcp.mcpServers,
       skills: [
         ...bundled.map((s) => ({ name: s.name, kind: "bundled" as const, dir: s.realDir })),
@@ -387,6 +388,15 @@ export class ConfigResolver {
       .then((a) => this.d.configs.parsed(a.ref))
       .catch(() => undefined);
     return parsed && "yaml" in parsed ? parsed.yaml.harness : undefined;
+  }
+
+  /** The runner the agent's workspace runs on, as `harnessOf` reads its harness (a session's is its owner's). */
+  async runnerOf(agent: AgentRecord, started: Effective | undefined): Promise<string | undefined> {
+    if (started) return started.config.runner;
+    const parsed = await this.subject(agent)
+      .then((a) => this.d.configs.parsed(a.ref))
+      .catch(() => undefined);
+    return parsed && "yaml" in parsed ? parsed.yaml.runner : undefined;
   }
 
   /**

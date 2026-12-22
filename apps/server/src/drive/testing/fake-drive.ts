@@ -152,8 +152,12 @@ export function createFakeDrive(): DriveClient & {
       const { Readable } = await import("node:stream");
       return { body: Readable.from([f.body]), size: f.body.length, etag: etagOf(f) };
     },
+    // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
-      return { etag: put(p, await readAll(body), o) };
+      const bytes = await readAll(body);
+      let to = p;
+      for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
+      return { etag: put(to, bytes, o) };
     },
     async copy(from, to) {
       const f = files.get(from);
@@ -161,17 +165,47 @@ export function createFakeDrive(): DriveClient & {
       put(to, Buffer.from(f.body));
     },
     async move(from, to) {
-      const f = files.get(from);
-      if (!f) throw notFound();
       checkName(to);
-      files.delete(from);
-      record(from, null);
-      files.set(to, f);
+      const f = files.get(from);
+      if (f) {
+        files.delete(from);
+        record(from, null);
+        files.set(to, f);
+        mkdirs(to);
+        record(to, f.body);
+        return;
+      }
+      const e = entry(from);
+      if (!e) throw notFound();
+      // A link or a folder: the folder with everything under it, its anchors and ACLs included.
+      const moved = (k: string) => `${to}${k.slice(from.length)}`;
+      const inside = (k: string) => k === from || under(k, from);
+      for (const [k, v] of [...files]) {
+        if (!inside(k)) continue;
+        files.delete(k);
+        record(k, null);
+        files.set(moved(k), v);
+        record(moved(k), v.body);
+      }
+      for (const m of [links, acls, anchors] as Map<string, unknown>[])
+        for (const [k, v] of [...m])
+          if (inside(k)) {
+            m.delete(k);
+            m.set(moved(k), v);
+          }
+      for (const k of [...dirs])
+        if (inside(k)) {
+          dirs.delete(k);
+          dirs.add(moved(k));
+        }
+      if (e.kind === "dir") dirs.add(to);
       mkdirs(to);
-      record(to, f.body);
     },
     async remove(p) {
-      if (files.delete(p)) record(p, null);
+      if (!files.delete(p)) return;
+      record(p, null);
+      // The file's own list goes with it.
+      acls.delete(p);
     },
     async removeFolder(p) {
       for (const k of [...files.keys()]) {
@@ -181,6 +215,10 @@ export function createFakeDrive(): DriveClient & {
         }
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
+      for (const k of [...dirs]) if (k === p || under(k, p)) dirs.delete(k);
+      // The folder's own anchors and ACLs go with it.
+      for (const m of [acls, anchors] as Map<string, unknown>[])
+        for (const k of [...m.keys()]) if (k === p || under(k, p)) m.delete(k);
     },
     async link(p, target) {
       checkName(p);
@@ -193,7 +231,8 @@ export function createFakeDrive(): DriveClient & {
     },
     async setAcl(p, entries) {
       checkName(p);
-      dirs.add(p);
+      // A file carries its own list; any other missing path becomes a folder.
+      if (!files.has(p)) dirs.add(p);
       mkdirs(p);
       acls.set(p, entries);
     },
@@ -203,10 +242,17 @@ export function createFakeDrive(): DriveClient & {
       mkdirs(p);
       anchors.set(p, h);
     },
+    // A file comes back as it was at `at`; a folder with every file under it that existed then. A link has no history.
     async restore(p, at) {
-      const state = (versions.get(p) ?? []).filter((v) => v.at <= at.getTime()).at(-1);
-      if (!state?.body) throw notFound();
-      put(p, Buffer.from(state.body));
+      const then = (k: string) =>
+        (versions.get(k) ?? []).filter((v) => v.at <= at.getTime()).at(-1);
+      const paths = [...versions.keys()].filter((k) => k === p || under(k, p));
+      const back = paths.flatMap((k) => {
+        const body = then(k)?.body;
+        return body ? [[k, body] as const] : [];
+      });
+      if (back.length === 0) throw notFound();
+      for (const [k, body] of back) put(k, Buffer.from(body));
     },
     acl: (p) => acls.get(p),
     anchor: (p) => anchors.get(p),

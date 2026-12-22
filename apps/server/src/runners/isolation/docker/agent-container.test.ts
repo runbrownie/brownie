@@ -1,111 +1,67 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import type { Mount } from "@brownie/harness";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { AgentStartError } from "../../agents/errors.ts";
+import { AgentStartError } from "../../../agents/errors.ts";
+import type { ContainerCreateOptions } from "../../../runtime/docker/client.ts";
 import {
-  CLI_BUNDLE_TARGET,
-  type MountCheckContext,
-  MountRefusedError,
-} from "../../workspace/mounts.ts";
-import type { ContainerCreateOptions } from "./client.ts";
+  FakeDockerClient,
+  TEST_SERVER_ID,
+  testContainerName,
+  testImageLabels,
+  testServerId,
+} from "../../../runtime/docker/testing/fake-docker.ts";
 import {
   ContainerManager,
-  containerName,
   createOptions,
   DOCKER_ENGINE_LABEL,
   DOCKER_FAILED_MARKER,
-  specHash,
-} from "./containers.ts";
-import { FakeDockerClient, testImageLabels } from "./testing/fake-docker.ts";
+} from "./agent-container.ts";
+import { specHash, workloadNames } from "./container-spec.ts";
 
 const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
-const tmp = (p: string) => realpathSync(mkdtempSync(path.join(os.tmpdir(), p)));
 
 const AGENT = "0123456789abcdef-agent";
 const IMAGE = "brownie-base:dev";
-let ctx: MountCheckContext;
-const tools = () => path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "tools");
-let mounts: Mount[];
+const names = workloadNames({ sid6: "abc123", ref: "p3dh8vcn" });
 let docker: FakeDockerClient;
 let mgr: ContainerManager;
 
 beforeEach(() => {
-  const brownieHome = tmp("bwn-t23-home-");
-  const workdir = path.join(brownieHome, "agents", "lead");
-  mkdirSync(workdir, { recursive: true });
-  const cliBundle = path.join(tmp("bwn-t23-cli-"), "bwn.js");
-  writeFileSync(cliBundle, "");
-  ctx = {
-    workdir,
-    grantedPaths: [],
-    skillPaths: [],
-    bundledSkillPaths: [],
-    configDir: path.join(brownieHome, "agents/a/config"),
-    kits: [],
-    cliBundle,
-    brownieHome,
-    home: tmp("bwn-t23-userhome-"),
-    dockerSockets: ["/var/run/docker.sock"],
-  };
-  mounts = [
-    { source: workdir, target: workdir, readOnly: false },
-    { source: cliBundle, target: CLI_BUNDLE_TARGET, readOnly: true },
-  ];
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, {
     id: "sha256:img1",
     labels: { "io.brownie.claude.version": "2.1.327" },
   });
-  mgr = new ContainerManager({ docker, log, uid: 501, gid: 20, imageLabels: testImageLabels });
+  mgr = new ContainerManager({ docker, log, imageLabels: testImageLabels, serverId: testServerId });
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Fakes only the clock and setTimeout: checkMounts does real fs I/O, so the test yields with a real setImmediate. */
+/** Fakes only the clock and setTimeout, so the test yields with a real setImmediate. */
 const fakeClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 const until = async (cond: () => boolean) => {
   while (!cond()) await new Promise((r) => setImmediate(r));
 };
 
-const inputs = {
-  name: "brownie-p3dh8vcn",
-  image: IMAGE,
-  imageId: "sha256:img1",
-  mounts: [
-    { source: "/w", target: "/w", readOnly: false },
-    { source: "/b", target: CLI_BUNDLE_TARGET, readOnly: true },
-  ],
-  uid: 501,
-  gid: 20,
-  agentId: AGENT,
-  specHash: "abc123",
-  toolsDir: "/t",
-};
-
-test("a container is named brownie-<ref>", () => {
-  expect(containerName("p3dh8vcn")).toBe("brownie-p3dh8vcn");
-});
-
-test("pinned create options and spec hash (changed? check the hardening, then update the pins)", () => {
-  expect(createOptions(inputs)).toEqual({
-    name: "brownie-p3dh8vcn",
+test("pinned create options (changed? check the hardening, then update the pin)", () => {
+  const inputs = { imageId: "sha256:img1", names, drive: true };
+  expect(
+    createOptions({
+      ...inputs,
+      name: names.container,
+      image: IMAGE,
+      agentId: AGENT,
+      serverId: TEST_SERVER_ID,
+      specHash: "abc123",
+    }),
+  ).toEqual({
+    name: "brownie-abc123-p3dh8vcn",
     Image: "sha256:img1", // the hashed id, never the (retaggable) ref
-    Env: ["HOST_UID=501", "HOST_GID=20"],
+    User: "1000:1000",
+    Entrypoint: ["/usr/bin/tini", "--", "/usr/bin/sleep", "infinity"],
+    Env: [],
     Labels: {
+      "io.brownie.server": TEST_SERVER_ID,
       "io.brownie.agent-id": AGENT,
       "io.brownie.spec-hash": "abc123",
       "io.brownie.image-id": "sha256:img1",
@@ -113,39 +69,24 @@ test("pinned create options and spec hash (changed? check the hardening, then up
     },
     HostConfig: {
       Mounts: [
-        { Type: "bind", Source: "/b", Target: CLI_BUNDLE_TARGET, ReadOnly: true },
-        { Type: "bind", Source: "/t", Target: "/opt/brownie/tools", ReadOnly: false },
-        { Type: "bind", Source: "/w", Target: "/w", ReadOnly: false },
+        { Type: "volume", Source: names.home, Target: "/home/agent", ReadOnly: false },
+        {
+          Type: "volume",
+          Source: names.downloads,
+          Target: "/home/agent/downloads",
+          ReadOnly: false,
+        },
       ],
+      Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
       Tmpfs: { "/run/brownie": "" },
       ExtraHosts: ["host.docker.internal:host-gateway"],
       SecurityOpt: ["no-new-privileges:true"],
     },
   });
-  // The hash is taken over the options themselves: any change to what a container runs with changes it.
-  expect(
-    specHash({ imageId: "sha256:img1", mounts: inputs.mounts, uid: 501, gid: 20, toolsDir: "/t" }),
-  ).toBe("825655433078cf69f92c7ef77acb8ab70b94e854deeb144acfa0c36e1bfcb9ad");
-});
-
-test("spec hash changes on image id, mounts and uid; not on anything else passed", () => {
-  const base = { imageId: "sha256:a", mounts: inputs.mounts, uid: 501, gid: 20, toolsDir: "/t" };
-  const h = specHash(base);
-  expect(h).toMatch(/^[0-9a-f]{64}$/);
-  expect(specHash({ ...base })).toBe(h);
-  expect(specHash({ ...base, mounts: [...inputs.mounts].reverse() })).toBe(h); // sorted
-  expect(specHash({ ...base, imageId: "sha256:b" })).not.toBe(h);
-  expect(specHash({ ...base, uid: 502 })).not.toBe(h);
-  expect(specHash({ ...base, gid: 21 })).not.toBe(h);
-  expect(specHash({ ...base, mounts: inputs.mounts.slice(1) })).not.toBe(h);
-  expect(
-    specHash({
-      ...base,
-      mounts: [{ ...inputs.mounts[0], readOnly: true } as Mount, ...inputs.mounts.slice(1)],
-    }),
-  ).not.toBe(h);
   // Extra properties (an agent id, a handle, an image ref) never reach the hash.
-  expect(specHash({ ...base, agentId: "x", ref: "y", image: "z" } as typeof base)).toBe(h);
+  expect(specHash({ ...inputs, agentId: "x", ref: "y", image: "z" } as typeof inputs)).toBe(
+    specHash(inputs),
+  );
 });
 
 test("pull only when missing", async () => {
@@ -168,21 +109,19 @@ test("a container reports the harness version from the image label", async () =>
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(r.harnessVersions).toEqual({ claude: "2.1.327" });
 });
 
-test("first ensure creates with the checked mounts, starts and waits for the ready marker as root", async () => {
+test("first ensure creates with the volumes and the share folder, starts and waits for an exec as the agent", async () => {
   const r = await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(r).toEqual({
     containerId: "c1",
@@ -192,37 +131,34 @@ test("first ensure creates with the checked mounts, starts and waits for the rea
     harnessVersions: { claude: "2.1.327" },
   });
   const create = docker.calls.find((c) => c.op === "create")?.args[0] as ContainerCreateOptions;
-  expect(create.name).toBe("brownie-p3dh8vcn");
+  expect(create.name).toBe("brownie-abc123-p3dh8vcn");
   expect(create.Image).toBe("sha256:img1");
-  expect(create.HostConfig?.Mounts?.map((m) => [m.Source, m.Target, m.ReadOnly]).sort()).toEqual(
-    [
-      ...mounts.map((m) => [m.source, m.target, m.readOnly]),
-      [tools(), "/opt/brownie/tools", false],
-    ].sort(),
-  );
+  expect(create.HostConfig?.Mounts?.map((m) => [m.Type, m.Source, m.Target])).toEqual([
+    ["volume", names.home, "/home/agent"],
+    ["volume", names.downloads, "/home/agent/downloads"],
+  ]);
+  expect(create.HostConfig?.Binds).toEqual([`${names.share}:/home/agent/.drive:rslave`]);
   expect(docker.calls.find((c) => c.op === "imageLabel")?.args[0]).toBe("sha256:img1");
   const ops = docker.ops();
   expect(ops.indexOf("create")).toBeLessThan(ops.indexOf("start"));
   expect(ops.indexOf("start")).toBeLessThan(ops.indexOf("execRun"));
+  // No entrypoint work to wait for (spec §8.2): an exec as the agent that answers.
   expect(docker.calls.find((c) => c.op === "execRun")?.args[1]).toEqual({
-    cmd: ["/usr/bin/test", "-f", "/run/brownie/ready"],
-    user: "root",
+    cmd: ["/usr/bin/true"],
+    user: "1000:1000",
     env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
   });
 });
 
-test("every root exec names its binary by absolute path and brings a system-only PATH", async () => {
+test("every exec of a start names its binary by absolute path and brings a system-only PATH", async () => {
   await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
-  const rootExecs = docker.calls.filter(
-    (c) => c.op === "execRun" && (c.args[1] as { user: string }).user === "root",
-  );
+  const rootExecs = docker.calls.filter((c) => c.op === "execRun");
   expect(rootExecs.length).toBeGreaterThan(0);
   for (const c of rootExecs) {
     const o = c.args[1] as { cmd: string[]; env?: string[] };
@@ -236,16 +172,13 @@ test("the Docker inside probe is a root exec with an absolute binary and a syste
     id: "sha256:img1",
     labels: { "io.brownie.claude.version": "2.1.327", [DOCKER_ENGINE_LABEL]: "27.0.1" },
   });
-  const dataDir = path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "docker");
   await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
     dockerInside: "on",
-    dockerDataDir: dataDir,
   });
   const probe = docker.calls.find(
     (c) =>
@@ -263,9 +196,8 @@ test("re-creates on hash change, starts on match", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   await mgr.stop(AGENT, "p3dh8vcn");
 
@@ -275,9 +207,8 @@ test("re-creates on hash change, starts on match", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(again).toMatchObject({ containerId: first.containerId, action: "started" });
   expect(docker.ops()).not.toContain("create");
@@ -290,9 +221,8 @@ test("re-creates on hash change, starts on match", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(re).toEqual({
     containerId: "c2",
@@ -306,19 +236,6 @@ test("re-creates on hash change, starts on match", async () => {
   expect(ops.indexOf("stop")).toBeLessThan(ops.indexOf("remove"));
   expect(ops.indexOf("remove")).toBeLessThan(ops.indexOf("create"));
   expect(docker.calls.find((c) => c.op === "stop")?.args).toEqual([first.containerId, 5]);
-
-  // A new grant changes the mounts and so the hash.
-  const proj = tmp("bwn-t23-proj-");
-  const grantCtx = { ...ctx, grantedPaths: [proj] };
-  const r3 = await mgr.ensure({
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts: [...mounts, { source: proj, target: proj, readOnly: false }],
-    mountCheck: grantCtx,
-    toolsDir: tools(),
-  });
-  expect(r3.action).toBe("recreated");
 });
 
 test("a spec-hash change while another process runs keeps the running container; the next start with no other process recreates it", async () => {
@@ -326,24 +243,21 @@ test("a spec-hash change while another process runs keeps the running container;
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   };
   const logged: string[] = [];
   mgr = new ContainerManager({
     docker,
     log: { ...log, info: (_: object, msg: string) => logged.push(msg) },
-    uid: 501,
-    gid: 20,
     imageLabels: testImageLabels,
+    serverId: testServerId,
   });
   const first = await mgr.ensure(base);
   // A rebuilt image changes the hash; another process of the workspace runs in the container.
-  docker.images.set("old-tag", {
-    ...docker.images.get(IMAGE)!,
-    labels: { ...docker.images.get(IMAGE)!.labels },
-  });
+  const current = docker.images.get(IMAGE);
+  if (!current) throw new Error("the image is seeded");
+  docker.images.set("old-tag", { ...current, labels: { ...current.labels } });
   docker.images.set(IMAGE, { id: "sha256:img2", labels: {} });
   docker.calls = [];
   const kept = await mgr.ensure({ ...base, othersLive: true });
@@ -351,7 +265,7 @@ test("a spec-hash change while another process runs keeps the running container;
   expect(docker.ops()).not.toContain("stop");
   expect(docker.ops()).not.toContain("remove");
   expect(docker.ops()).not.toContain("create");
-  expect(docker.containers.get("brownie-p3dh8vcn")?.running).toBe(true);
+  expect(docker.containers.get(testContainerName("p3dh8vcn"))?.running).toBe(true);
   expect(logged).toContain(
     "container spec changed; another process of the workspace runs, so the running container is kept",
   );
@@ -373,67 +287,21 @@ test("a spec-hash change while another process runs keeps the running container;
   expect((await mgr.ensure({ ...base, othersLive: true })).action).toBe("recreated");
 });
 
-test("checkMounts runs on every ensure, including reuse of a stopped container", async () => {
-  await mgr.ensure({
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-  });
-  await mgr.stop(AGENT, "p3dh8vcn");
-  docker.calls = [];
-  // The same inputs, but the workdir was swapped for a link to the host home after prepare: the reuse of the
-  // stopped container must fail closed, unstarted (bind sources resolve again at every start).
-  renameSync(ctx.workdir, `${ctx.workdir}.moved`);
-  symlinkSync(ctx.home, ctx.workdir);
-  await expect(
-    mgr.ensure({
-      agentId: AGENT,
-      ref: "p3dh8vcn",
-      image: IMAGE,
-      mounts,
-      mountCheck: ctx,
-      toolsDir: tools(),
-    }),
-  ).rejects.toThrow(MountRefusedError);
-  expect(docker.ops()).not.toContain("start");
-  expect(docker.ops()).not.toContain("create");
-});
-
-test("a mount that isn't allowed never reaches create", async () => {
-  const home = tmp("bwn-t23-h-");
-  await expect(
-    mgr.ensure({
-      agentId: AGENT,
-      ref: "p3dh8vcn",
-      image: IMAGE,
-      mounts: [...mounts, { source: home, target: home, readOnly: false }],
-      mountCheck: ctx,
-      toolsDir: tools(),
-    }),
-  ).rejects.toBeInstanceOf(MountRefusedError);
-  expect(docker.ops()).not.toContain("create");
-});
-
 test("a running container with the same spec is reused without a start", async () => {
   const first = await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   docker.calls = [];
   const r = await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(r).toMatchObject({ containerId: first.containerId, action: "started" });
   expect(docker.ops()).not.toContain("create");
@@ -448,9 +316,8 @@ test("ready timeout surfaces the container logs", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   const caught = p.catch((e: unknown) => e);
   await until(() => docker.ops().includes("execRun"));
@@ -478,9 +345,8 @@ test("a container that exits before it is ready fails the start with its logs", 
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   const caught = p.catch((e: unknown) => e);
   await until(() => docker.ops().includes("execRun"));
@@ -490,48 +356,14 @@ test("a container that exits before it is ready fails the start with its logs", 
   expect((err as Error).message).toContain("tini: exec failed");
 });
 
-test("root host user is refused, even when non-root ids are injected", async () => {
-  for (const id of ["getuid", "getgid"] as const) {
-    const spy = vi.spyOn(process, id).mockReturnValue(0);
-    try {
-      // `mgr` was built with injected non-root ids (501/20): they don't hide the server's own root id.
-      await expect(
-        mgr.ensure({
-          agentId: AGENT,
-          ref: "p3dh8vcn",
-          image: IMAGE,
-          mounts,
-          mountCheck: ctx,
-          toolsDir: tools(),
-        }),
-      ).rejects.toThrow("Brownie runs as root; Docker agents need a non-root host user.");
-      await expect(
-        new ContainerManager({ docker, log, imageLabels: testImageLabels }).ensure({
-          agentId: AGENT,
-          ref: "p3dh8vcn",
-          image: IMAGE,
-          mounts,
-          mountCheck: ctx,
-          toolsDir: tools(),
-        }),
-      ).rejects.toThrow("Brownie runs as root; Docker agents need a non-root host user.");
-    } finally {
-      spy.mockRestore();
-    }
-  }
-  expect(docker.ops()).not.toContain("create");
-  expect(docker.ops()).not.toContain("start");
-});
-
 test("a missing image fails the start (the pull runs before, outside ensure)", async () => {
   await expect(
     mgr.ensure({
       agentId: AGENT,
       ref: "p3dh8vcn",
       image: "nope:1",
-      mounts,
-      mountCheck: ctx,
-      toolsDir: tools(),
+      names,
+      drive: true,
     }),
   ).rejects.toBeInstanceOf(AgentStartError);
   expect(docker.ops()).not.toContain("pull");
@@ -544,9 +376,8 @@ test("stop, stopIfRunning, isRunning and listOurs", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(await mgr.isRunning(AGENT, "p3dh8vcn")).toBe(true);
   expect(await mgr.listOurs()).toEqual([{ id: containerId, agentId: AGENT, running: true }]);
@@ -555,8 +386,9 @@ test("stop, stopIfRunning, isRunning and listOurs", async () => {
   expect(await mgr.stopIfRunning(AGENT, "p3dh8vcn")).toBe(false);
   await mgr.stop(AGENT, "p3dh8vcn"); // a stopped container: no error
   await mgr.stop("ffffffff-none", "ghost"); // no container: no error
+  // This server's containers only (spec §6.5).
   expect(docker.calls.filter((c) => c.op === "listByLabel").map((c) => c.args[0])).toEqual([
-    "io.brownie.agent-id",
+    `io.brownie.server=${TEST_SERVER_ID}`,
   ]);
 });
 
@@ -565,9 +397,8 @@ test("a container stop that never answers is bounded", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   docker.stop = () => new Promise<void>(() => {});
   fakeClock();
@@ -587,9 +418,8 @@ test("a ready check the daemon never answers can't outlast the 30 s deadline", a
       agentId: AGENT,
       ref: "p3dh8vcn",
       image: IMAGE,
-      mounts,
-      mountCheck: ctx,
-      toolsDir: tools(),
+      names,
+      drive: true,
     })
     .catch((e: unknown) => e);
   await until(() => docker.ops().includes("start"));
@@ -601,7 +431,7 @@ test("a ready check the daemon never answers can't outlast the 30 s deadline", a
 });
 
 test("a container with the agent's name that Brownie didn't create is never reused, stopped or removed", async () => {
-  const name = containerName("p3dh8vcn");
+  const name = testContainerName("p3dh8vcn");
   const foreign: Record<string, string>[] = [{}, { "io.brownie.agent-id": "someone-else" }];
   for (const labels of foreign) {
     docker.containers.set(name, {
@@ -618,9 +448,8 @@ test("a container with the agent's name that Brownie didn't create is never reus
         agentId: AGENT,
         ref: "p3dh8vcn",
         image: IMAGE,
-        mounts,
-        mountCheck: ctx,
-        toolsDir: tools(),
+        names,
+        drive: true,
       }),
     ).rejects.toThrow(msg);
     await expect(mgr.stopIfRunning(AGENT, "p3dh8vcn")).rejects.toThrow(msg);
@@ -639,9 +468,8 @@ test("forceRemove removes the agent's running container with force; a missing on
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(await mgr.forceRemove(AGENT, "p3dh8vcn")).toBe(true);
   expect(docker.calls.at(-1)).toEqual({ op: "remove", args: [containerId, { force: true }] });
@@ -654,9 +482,8 @@ test("remove (termination) stops a running container, then removes it; a missing
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   docker.calls = [];
   expect(await mgr.remove(AGENT, "p3dh8vcn")).toBe(true);
@@ -672,9 +499,8 @@ test("remove of a stopped container skips the stop; removeListed removes by id w
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   await mgr.stop(AGENT, "p3dh8vcn");
   docker.calls = [];
@@ -685,9 +511,8 @@ test("remove of a stopped container skips the stop; removeListed removes by id w
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(again.containerId).not.toBe(containerId);
   docker.calls = [];
@@ -701,9 +526,8 @@ test("a removal that never answers is bounded", async () => {
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   await mgr.stop(AGENT, "p3dh8vcn");
   docker.remove = () => new Promise<void>(() => {});
@@ -750,14 +574,12 @@ test("fake ensureNetwork never recreates, wait resolves on stop or times out, in
 // ---------- Docker inside (T-11 spec §6.5, §6.7): the start mode in the container spec ----------
 
 test("turning the setting on re-creates the container (hash differs)", async () => {
-  const dataDir = path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "docker");
   const first = await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   await mgr.stop(AGENT, "p3dh8vcn");
   docker.calls = [];
@@ -765,34 +587,31 @@ test("turning the setting on re-creates the container (hash differs)", async () 
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
     dockerInside: "on",
-    dockerDataDir: dataDir,
   });
   expect(on).toMatchObject({ containerId: "c2", action: "recreated" });
   expect(docker.ops().indexOf("remove")).toBeLessThan(docker.ops().indexOf("create"));
   const create = docker.calls.find((c) => c.op === "create")?.args[0] as ContainerCreateOptions;
   expect(create.HostConfig?.Runtime).toBe("sysbox-runc");
-  expect(create.Env).toContain("DOCKER_INSIDE=1");
+  expect(create.Env).toContain("BROWNIE_DOCKER_INSIDE=1");
   expect(create.HostConfig?.Mounts).toContainEqual({
-    Type: "bind",
-    Source: dataDir,
+    Type: "volume",
+    Source: names.docker,
     Target: "/var/lib/docker",
     ReadOnly: false,
   });
   expect(first.containerId).toBe("c1");
 
-  // Turning it off again re-creates it without the runtime or the bind.
+  // Turning it off again re-creates it without the runtime or the data volume.
   docker.calls = [];
   const off = await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
   });
   expect(off.action).toBe("recreated");
   const plain = docker.calls.find((c) => c.op === "create")?.args[0] as ContainerCreateOptions;
@@ -800,106 +619,17 @@ test("turning the setting on re-creates the container (hash differs)", async () 
   expect(plain.HostConfig?.Mounts?.map((m) => m.Target)).not.toContain("/var/lib/docker");
 });
 
-test("on: the data folder is created 0700 before the create", async () => {
-  const dataDir = path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "docker");
-  let modeAtCreate: number | undefined;
-  const create = docker.create.bind(docker);
-  docker.create = async (opts) => {
-    modeAtCreate = statSync(dataDir).mode & 0o777;
-    return create(opts);
-  };
+test("unavailable:unknown: no runtime, no data volume, BROWNIE_DOCKER_INSIDE=unavailable:unknown, never Privileged", async () => {
   await mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-    dockerInside: "on",
-    dockerDataDir: dataDir,
-  });
-  expect(modeAtCreate).toBe(0o700);
-});
-
-test.each([
-  ["the data folder", "docker"],
-  ["the tools folder", "tools"],
-])("on: %s that already exists with a looser mode is tightened to 0700", async (_, which) => {
-  const dataDir = path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "docker");
-  const dir = which === "docker" ? dataDir : tools();
-  mkdirSync(dir, { recursive: true, mode: 0o755 });
-  chmodSync(dir, 0o755);
-  await mgr.ensure({
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-    dockerInside: "on",
-    dockerDataDir: dataDir,
-  });
-  expect(statSync(dir).mode & 0o777).toBe(0o700);
-});
-
-test("a created container has the tools folder, created 0700 and kept when the container is recreated", async () => {
-  let modeAtCreate: number | undefined;
-  const create = docker.create.bind(docker);
-  docker.create = async (opts) => {
-    modeAtCreate = statSync(tools()).mode & 0o777;
-    return create(opts);
-  };
-  const base = {
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-  };
-  await mgr.ensure(base);
-  expect(modeAtCreate).toBe(0o700);
-  writeFileSync(path.join(tools(), "node"), "x");
-  docker.images.set(IMAGE, { id: "sha256:img2", labels: {} });
-  expect((await mgr.ensure(base)).action).toBe("recreated");
-  const creates = docker.calls.filter((c) => c.op === "create");
-  for (const c of creates)
-    expect((c.args[0] as ContainerCreateOptions).HostConfig?.Mounts).toContainEqual({
-      Type: "bind",
-      Source: tools(),
-      Target: "/opt/brownie/tools",
-      ReadOnly: false,
-    });
-  expect(statSync(path.join(tools(), "node")).isFile()).toBe(true);
-});
-
-test("a reused container's start recreates a tools folder that went missing", async () => {
-  const base = {
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-  };
-  await mgr.ensure(base);
-  rmSync(tools(), { recursive: true });
-  expect((await mgr.ensure(base)).action).toBe("started");
-  expect(statSync(tools()).mode & 0o777).toBe(0o700);
-});
-
-test("unavailable:unknown: no runtime, no data bind, DOCKER_INSIDE=unavailable:unknown, never Privileged", async () => {
-  await mgr.ensure({
-    agentId: AGENT,
-    ref: "p3dh8vcn",
-    image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
+    names,
+    drive: true,
     dockerInside: "unavailable:unknown",
   });
   const create = docker.calls.find((c) => c.op === "create")?.args[0] as ContainerCreateOptions;
-  expect(create.Env).toContain("DOCKER_INSIDE=unavailable:unknown");
+  expect(create.Env).toContain("BROWNIE_DOCKER_INSIDE=unavailable:unknown");
   expect(create.HostConfig?.Runtime).toBeUndefined();
   expect(create.HostConfig?.Mounts?.map((m) => m.Target)).not.toContain("/var/lib/docker");
   expect(create.HostConfig?.Privileged).toBeUndefined();
@@ -908,15 +638,13 @@ test("unavailable:unknown: no runtime, no data bind, DOCKER_INSIDE=unavailable:u
 const readyWaitCase = async (dockerInside: boolean, seconds: number) => {
   fakeClock();
   docker.ready = () => false;
-  const dataDir = path.join(ctx.brownieHome, "state", "agents", "p3dh8vcn", "docker");
   const p = mgr.ensure({
     agentId: AGENT,
     ref: "p3dh8vcn",
     image: IMAGE,
-    mounts,
-    mountCheck: ctx,
-    toolsDir: tools(),
-    ...(dockerInside ? { dockerInside: "on" as const, dockerDataDir: dataDir } : {}),
+    names,
+    drive: true,
+    ...(dockerInside ? { dockerInside: "on" as const } : {}),
   });
   const caught = p.catch((e: unknown) => e);
   await until(() => docker.ops().includes("execRun"));

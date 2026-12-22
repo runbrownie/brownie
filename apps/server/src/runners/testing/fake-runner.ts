@@ -101,6 +101,8 @@ export class FakeIsolation implements RunnerIsolation {
   readonly stopCalls: (WorkloadRef & { agentId?: string })[] = [];
   /** Every `remove`, with its options. */
   readonly removeCalls: (WorkloadRef & { agentId?: string; force?: true })[] = [];
+  /** Every `forget`. */
+  readonly forgetCalls: WorkloadRef[] = [];
   readonly transports: {
     workload: Workload;
     spec: AgentRuntimeSpec;
@@ -141,6 +143,14 @@ export class FakeIsolation implements RunnerIsolation {
     if (o.snapshot) this.snapshot = o.snapshot;
   }
 
+  /** As the real isolations lay them out: Docker's home, and Host's mount point under a fake home. */
+  paths(ownerRef: string) {
+    if (this.kind === "docker")
+      return { cwd: "/home/agent", driveRoot: "/home/agent/brownie", bwn: "/usr/local/bin/bwn" };
+    const driveRoot = `/fake/${ownerRef}/brownie`;
+    return { cwd: `${driveRoot}/agents/${ownerRef}`, driveRoot, bwn: "/fake/bin/bwn" };
+  }
+
   async ensure(w: WorkloadSpec, signal: AbortSignal) {
     signal.throwIfAborted();
     this.ensureCalls.push(w);
@@ -149,8 +159,8 @@ export class FakeIsolation implements RunnerIsolation {
     const workload: Workload = existing?.workload ?? {
       ownerId: w.ownerId,
       ownerRef: w.ownerRef,
-      cwd: `/fake/${w.ownerRef}`,
-      driveRoot: `/fake/${w.ownerRef}/drive`,
+      cwd: this.paths(w.ownerRef).cwd,
+      driveRoot: this.paths(w.ownerRef).driveRoot,
       home: `/fake/${w.ownerRef}/home`,
       ...(this.kind === "docker" ? { containerId: `fake-${randomUUID()}` } : {}),
     };
@@ -180,6 +190,9 @@ export class FakeIsolation implements RunnerIsolation {
     if (this.onRemove) return this.onRemove(owner, o);
     const had = this.workloads.delete(owner.ownerId);
     return this.kind === "docker" && had ? { container: "removed" } : undefined;
+  }
+  forget(owner: WorkloadRef): void {
+    this.forgetCalls.push(owner);
   }
   async list(): Promise<WorkloadInfo[]> {
     return [...this.workloads.values()].map(({ workload, running }) => ({

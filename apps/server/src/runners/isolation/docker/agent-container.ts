@@ -1,20 +1,28 @@
-import { chmod, mkdir } from "node:fs/promises";
-import type { Mount } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
-import type { RuntimeLog } from "../../agents/agent-runtime.ts";
-import { AgentStartError } from "../../agents/errors.ts";
-import { withTimeout } from "../../with-timeout.ts";
-import { checkMounts, type MountCheckContext } from "../../workspace/mounts.ts";
-import type { ContainerCreateOptions, ContainerInfo, DockerClient } from "./client.ts";
-import { containerSpec, type DockerInsideMode, specHash } from "./spec-hash.ts";
-
-export { specHash };
-
-export const LABEL_AGENT_ID = "io.brownie.agent-id";
-export const LABEL_SPEC_HASH = "io.brownie.spec-hash";
-export const LABEL_IMAGE_ID = "io.brownie.image-id";
-/** The image reference the agent asked for; the container runs the image by id. */
-export const LABEL_IMAGE = "io.brownie.image";
+import type { RuntimeLog } from "../../../agents/agent-runtime.ts";
+import { AgentStartError } from "../../../agents/errors.ts";
+import type {
+  ContainerCreateOptions,
+  ContainerInfo,
+  DockerClient,
+} from "../../../runtime/docker/client.ts";
+import { sid6 } from "../../../settings/team-settings.ts";
+import { withTimeout } from "../../../with-timeout.ts";
+import {
+  AGENT_USER,
+  containerSpec,
+  type DockerInsideMode,
+  LABEL_AGENT_ID,
+  LABEL_IMAGE,
+  LABEL_IMAGE_ID,
+  LABEL_SERVER,
+  LABEL_SPEC_HASH,
+  ROOT_EXEC_ENV,
+  type SpecInputs,
+  specHash,
+  type WorkloadNames,
+  workloadNames,
+} from "./container-spec.ts";
 
 /** Spec §5/§11 timings. */
 export const STOP_T_SECONDS = 5;
@@ -24,29 +32,25 @@ export const READY_POLL_MS = 200;
 export const READY_TIMEOUT_MS = 30_000;
 /** An `on` container's ready wait (T-11 spec §6.3): dockerd's own wait is 45 s, and a failed dockerd still becomes ready. */
 export const DOCKER_INSIDE_READY_TIMEOUT_MS = 60_000;
+/** Docker inside's entrypoint marks this once dockerd is up or has failed (spec §8.3). */
 export const READY_MARKER = "/run/brownie/ready";
 /** The image label of an image that carries Docker Engine (T-11 spec §6.7; PR 2 writes it). */
 export const DOCKER_ENGINE_LABEL = "io.brownie.docker-engine";
 /** Written by the entrypoint when dockerd doesn't come up; the container is ready all the same (T-11 proxy C1). */
 export const DOCKER_FAILED_MARKER = "/run/brownie/docker-failed";
-/**
- * Every exec Brownie runs as root names its binary by absolute path and brings its own PATH. The image's PATH
- * starts with tool folders the agent can write, so a name looked up there could be the agent's file.
- */
-export const ROOT_EXEC_ENV = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"];
-/** The ready check (spec §11.1), as root. */
+/** Docker inside's ready check, as root: the entrypoint's marker. */
 export const READY_CHECK = {
   cmd: ["/usr/bin/test", "-f", READY_MARKER],
   user: "root",
   env: ROOT_EXEC_ENV,
 };
+/** A plain container has no entrypoint work (spec §8.2): it is ready once an exec as the agent answers. */
+export const ANSWER_CHECK = { cmd: ["/usr/bin/true"], user: AGENT_USER, env: ROOT_EXEC_ENV };
 const LOG_TAIL_LINES = 50;
 const LOGS_BOUND_MS = 5_000;
 const LIST_BOUND_MS = 10_000;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-export const ROOT_REFUSED = "Brownie runs as root; Docker agents need a non-root host user.";
 
 /** The image went missing after the pull check (removed meanwhile): the next wake must check and pull again. */
 export class ImageMissingError extends AgentStartError {
@@ -56,34 +60,26 @@ export class ImageMissingError extends AgentStartError {
   }
 }
 
-export function containerName(ref: string): string {
-  return `brownie-${ref}`;
-}
-
 /**
- * Spec §11.1: the S2 contract plus hardening. `Cmd` is the image default (`sleep infinity`), `Init` is unset (the
- * image's ENTRYPOINT runs tini), the network and pid namespaces are Docker's defaults, and the only mounts are the
- * ones passed in, which `ContainerManager.ensure` takes from `checkMounts` alone. `Image` is the image id that was
- * hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from
- * `containerSpec`, which is what the spec hash covers.
+ * Spec §8.2: the agent container. `Init` is unset (the entrypoint is tini), the network and pid namespaces are Docker's
+ * defaults, and the only mounts are the workload's volumes and its share folder. `Image` is the image id that was
+ * hashed (a tag retagged meanwhile can't swap it). Everything but the name and the labels comes from `containerSpec`,
+ * which is what the spec hash covers.
  */
-export function createOptions(i: {
-  name: string;
-  image: string;
-  imageId: string;
-  mounts: Mount[];
-  uid: number;
-  gid: number;
-  agentId: string;
-  specHash: string;
-  toolsDir: string;
-  dockerInside?: DockerInsideMode;
-  dockerDataDir?: string;
-}): ContainerCreateOptions {
+export function createOptions(
+  i: SpecInputs & {
+    name: string;
+    image: string;
+    agentId: string;
+    serverId: string;
+    specHash: string;
+  },
+): ContainerCreateOptions {
   return {
     name: i.name,
     ...containerSpec(i),
     Labels: {
+      [LABEL_SERVER]: i.serverId,
       [LABEL_AGENT_ID]: i.agentId,
       [LABEL_SPEC_HASH]: i.specHash,
       [LABEL_IMAGE_ID]: i.imageId,
@@ -109,41 +105,60 @@ export interface EnsureResult {
   dockerInside?: { engine: boolean; failed: boolean };
 }
 
-/** One container per agent, found by name and labels (no DB column). Spec §11.1–11.3. */
+/**
+ * One container per workspace owner, found by name and labels (no DB column), named and labelled for this server
+ * (spec §6.5): `<prefix>-<sid6>-<ref>`, with `io.brownie.server`.
+ */
 export class ContainerManager {
   private readonly docker: DockerClient;
   private readonly log: RuntimeLog;
   private readonly imageLabels: () => Record<HarnessId, string>;
-  private readonly uid: number | undefined;
-  private readonly gid: number | undefined;
+  private readonly serverId: () => Promise<string>;
+  private readonly prefix: string | undefined;
+  private readonly shareRoot: string | undefined;
 
-  /**
-   * `uid`/`gid` override the host ids written into the container (tests run on hosts with different ids). They can't
-   * bypass the root refusal: `ensure` refuses when either the server's own ids or the given ones are root.
-   */
   constructor(d: {
     docker: DockerClient;
     log: RuntimeLog;
-    uid?: number;
-    gid?: number;
     /** Every adapter's `binary.imageLabel` by harness id, read per `ensure` (the registry is built after this). */
     imageLabels: () => Record<HarnessId, string>;
+    /** The server id (`team_settings.server_id`): its first 6 hex characters name everything, and it labels it all. */
+    serverId: () => Promise<string>;
+    /** `brownie` in production; a test's own prefix keeps what it creates apart from a live server's. */
+    prefix?: string;
+    /** The share folders' parent on the runner; `/var/lib/brownie-share` in production. */
+    shareRoot?: string;
   }) {
     this.imageLabels = d.imageLabels;
     this.docker = d.docker;
     this.log = d.log;
-    this.uid = d.uid ?? process.getuid?.();
-    this.gid = d.gid ?? process.getgid?.();
+    this.serverId = d.serverId;
+    this.prefix = d.prefix;
+    this.shareRoot = d.shareRoot;
+  }
+
+  /** Everything this server names for the owner's workload (containers, volumes, share folder, drive network). */
+  async names(ref: string): Promise<WorkloadNames> {
+    return workloadNames({
+      sid6: sid6(await this.serverId()),
+      ref,
+      ...(this.prefix ? { prefix: this.prefix } : {}),
+      ...(this.shareRoot ? { shareRoot: this.shareRoot } : {}),
+    });
+  }
+
+  /** The name prefix and server id, for what the isolation creates beside the agent container. */
+  async identity(): Promise<{ serverId: string; sid6: string; prefix: string }> {
+    const serverId = await this.serverId();
+    return { serverId, sid6: sid6(serverId), prefix: this.prefix ?? "brownie" };
   }
 
   /**
-   * The numeric `uid:gid` every Docker exec runs as. Numeric on purpose: `docker exec -u agent` resolves the name to the
-   * build-time uid under sysbox-runc, not the id the entrypoint remapped agent to.
+   * The numeric `uid:gid` every Docker exec runs as: the agent's own ids from the first process (spec §8.2). Numeric
+   * on purpose, so no name lookup inside the image decides it.
    */
   execUser(): string {
-    if (this.uid === undefined || this.gid === undefined)
-      throw new Error("Brownie's host uid and gid are unknown.");
-    return `${this.uid}:${this.gid}`;
+    return AGENT_USER;
   }
 
   /** Pulls only when the image is missing locally, never to update a present tag (spec §11.2). */
@@ -167,33 +182,16 @@ export class ContainerManager {
   }
 
   /**
-   * A Brownie-owned folder private to the agent's state: made 0700 when missing, and an existing one is set to 0700 too
-   * (`mkdir`'s mode applies only to a folder it creates). Best effort: a failed chmod is logged and the start goes on.
-   */
-  private async privateDir(dir: string): Promise<void> {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await chmod(dir, 0o700).catch((err: unknown) =>
-      this.log.warn({ err, dir }, "setting a folder's mode to 0700 failed"),
-    );
-  }
-
-  /**
-   * Makes the agent's container exist with the current spec, running and ready. `mounts` are always re-checked here
-   * with `checkMounts` (the only source of the container's mounts): once to compute the spec hash and again
-   * immediately before the create and before the start, including when a stopped container is reused, because bind
-   * sources resolve again at every container start. The Docker inside mode (absent: `off`) and its data folder are
-   * not mounts: they are Brownie-owned, so they never pass `checkMounts`.
+   * Makes the agent's container exist with the current spec, running and ready. The volumes must exist (the isolation
+   * creates them first). With `drive`, the share folder is bound at `/home/agent/.drive` (spec §7.5).
    */
   async ensure(i: {
     agentId: string;
     ref: string;
     image: string;
-    mounts: Mount[];
-    mountCheck: MountCheckContext;
-    /** The agent's Brownie-owned tools folder, created 0700 before a create and bound read-write. */
-    toolsDir: string;
+    names: WorkloadNames;
+    drive: boolean;
     dockerInside?: DockerInsideMode;
-    dockerDataDir?: string;
     /**
      * Another process of the workspace runs in the container (B1, tech-lead ruling Q66): a spec change doesn't re-create
      * a running container under it. This start uses the container as it is; the first start with no other process
@@ -202,28 +200,12 @@ export class ContainerManager {
     othersLive?: boolean;
   }): Promise<EnsureResult> {
     const dockerInside = i.dockerInside ?? "off";
-    const { uid, gid } = this;
-    // The server's own ids too, so an injected non-root id never hides Brownie running as root (spec §11.1).
-    const root = [uid, gid, process.getuid?.(), process.getgid?.()].includes(0);
-    if (uid === undefined || gid === undefined || root) throw new AgentStartError(ROOT_REFUSED);
-
     const imageId = await this.docker.imageId(i.image);
     if (imageId === undefined) throw new ImageMissingError(i.image);
 
-    const checked = await checkMounts(i.mounts, i.mountCheck);
-    const inside = { toolsDir: i.toolsDir, dockerInside, dockerDataDir: i.dockerDataDir };
-    const hash = specHash({ imageId, mounts: checked, uid, gid, ...inside });
-    /** Re-runs `checkMounts` right before a create or start and refuses a spec that changed meanwhile. */
-    const recheck = async (): Promise<typeof checked> => {
-      const again = await checkMounts(i.mounts, i.mountCheck);
-      if (specHash({ imageId, mounts: again, uid, gid, ...inside }) !== hash)
-        throw new AgentStartError(
-          "The agent's mounts changed while its container was being prepared. Try again.",
-        );
-      return again;
-    };
-
-    const name = containerName(i.ref);
+    const inputs: SpecInputs = { imageId, names: i.names, dockerInside, drive: i.drive };
+    const hash = specHash(inputs);
+    const name = i.names.container;
     let existing = await this.ours(i.agentId, i.ref);
     let action: EnsureResult["action"] = "started";
     // What the container actually runs: the new image's, unless a running container is kept across a spec change.
@@ -246,30 +228,20 @@ export class ContainerManager {
       action = "recreated";
     }
 
-    // The tools folder is Brownie-owned: private to the agent's state, 0700. Made before every start, a reused container
-    // included: a bind source that is missing would be created by Docker as root.
-    await this.privateDir(i.toolsDir);
-
     let id: string;
     let running: boolean;
     if (existing) {
       id = existing.id;
       running = existing.running;
     } else {
-      const mounts = await recheck();
-      // The data folder is Brownie-owned and private to the agent's state: 0700, before the inner root can write to it.
-      if (dockerInside === "on" && i.dockerDataDir) await this.privateDir(i.dockerDataDir);
       id = await this.docker.create(
         createOptions({
+          ...inputs,
           name,
           image: i.image,
-          imageId,
-          mounts,
-          uid,
-          gid,
           agentId: i.agentId,
+          serverId: await this.serverId(),
           specHash: hash,
-          ...inside,
         }),
       );
       running = false;
@@ -277,14 +249,13 @@ export class ContainerManager {
       this.log.info({ container: id, ref: i.ref, imageId }, `container ${action}`);
     }
 
-    if (!running) {
-      await recheck();
-      await this.docker.start(id);
-    }
+    if (!running) await this.docker.start(id);
     await this.waitReady(
       id,
       name,
-      dockerInside === "on" ? DOCKER_INSIDE_READY_TIMEOUT_MS : READY_TIMEOUT_MS,
+      dockerInside === "on"
+        ? { check: READY_CHECK, timeoutMs: DOCKER_INSIDE_READY_TIMEOUT_MS }
+        : { check: ANSWER_CHECK, timeoutMs: READY_TIMEOUT_MS },
     );
 
     const harnessVersions: Partial<Record<HarnessId, string>> = {};
@@ -386,7 +357,7 @@ export class ContainerManager {
    * stops or removes a container it didn't create.
    */
   private async ours(agentId: string, ref: string): Promise<ContainerInfo | undefined> {
-    const name = containerName(ref);
+    const name = (await this.names(ref)).container;
     const c = await this.docker.findContainer(name);
     if (c && c.labels[LABEL_AGENT_ID] !== agentId)
       throw new AgentStartError(`A container named ${name} exists that Brownie didn't create.`);
@@ -396,10 +367,11 @@ export class ContainerManager {
   /** Every container labelled with an agent id (spec §5.7 step 2), bounded so a hung daemon can't hold up boot. */
   async listOurs(): Promise<{ id: string; agentId: string; running: boolean }[]> {
     const listed = await withTimeout(
-      this.docker.listByLabel(LABEL_AGENT_ID),
+      this.docker.listByLabel(`${LABEL_SERVER}=${await this.serverId()}`),
       LIST_BOUND_MS,
       `Listing containers didn't finish within ${LIST_BOUND_MS / 1000} s.`,
     );
+    // This server's agent containers only: its sidecars and helpers carry the server label but no agent id.
     return listed.flatMap((c) => {
       const agentId = c.labels[LABEL_AGENT_ID];
       return agentId ? [{ id: c.id, agentId, running: c.running }] : [];
@@ -423,15 +395,20 @@ export class ContainerManager {
     );
   }
 
-  /** Polls for the ready marker as root (spec §11.1); fails with the last 50 log lines on timeout or exit. */
-  private async waitReady(id: string, name: string, timeoutMs: number): Promise<void> {
+  /** Polls the ready check (an exec that answers, or Docker inside's marker); fails with the last 50 log lines on timeout or exit. */
+  private async waitReady(
+    id: string,
+    name: string,
+    o: { check: { cmd: string[]; user: string; env: string[] }; timeoutMs: number },
+  ): Promise<void> {
+    const { timeoutMs } = o;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const left = () => Math.max(0, deadline - Date.now());
       try {
         // Each call is bounded by the time left, so one exec the daemon never answers can't outlast the deadline.
         const r = await withTimeout(
-          this.docker.execRun(id, READY_CHECK),
+          this.docker.execRun(id, o.check),
           left(),
           "ready check timed out",
         );

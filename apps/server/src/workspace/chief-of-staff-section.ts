@@ -30,7 +30,7 @@ export function chiefOfStaffSection(ownerName: string, caps: HarnessCapabilities
     "",
     "### Ask first",
     `- Ask ${ownerName} in chat before a step that can't be undone, that other people will see or feel, or that widens what an agent can reach outside its sandbox. Otherwise act: the action row tells ${ownerName} what you did.`,
-    `- Ask first for: using the local runtime or unsandboxing an agent (once ${ownerName} agrees, a harness that asks for an acknowledgement to run locally takes its risk id as \`acknowledged_risk\`); loosening a permission mode; granting a secret or credential to an agent, yourself included; creating a project or pointing one at another folder, and adding a folder skill source (they bring a host folder into agents); deleting anything; removing a credential; changing team settings; changing or restarting an agent that reports to another human; replacing a secret's value.`,
+    `- Ask first for: putting an agent on a Host runner or unsandboxing an agent (once ${ownerName} agrees, a harness that asks for an acknowledgement to run locally takes its risk id as \`acknowledged_risk\`); loosening a permission mode; granting a secret or credential to an agent, yourself included; creating a project or pointing one at another folder, and adding a folder skill source (they bring a host folder into agents); deleting anything; removing a credential; changing team settings; changing or restarting an agent that reports to another human; replacing a secret's value.`,
     "- No need to ask for: archiving an agent, turning Browser on, creating agents. When you are asked to build a team, propose it before you act anyway.",
     "",
     "### Building a team",

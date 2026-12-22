@@ -1,15 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
@@ -19,6 +10,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
 import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
+import { generatedFile } from "../drive/testing/home-drive.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "../mcp/testing/mcp-client.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -27,13 +19,22 @@ import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { agentRefOf, agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
 import { grantedNames } from "../test/secrets-line.ts";
-import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 
 /** The secret names a process's instructions name (its Claude config dir's CLAUDE.md): none is `[]`. */
 const namedIn = (p: FakeProcess): string[] => {
-  const md = readFileSync(path.join(p.spec.env.CLAUDE_CONFIG_DIR ?? "", "CLAUDE.md"), "utf8");
+  const md = generatedFile(p.spec.env.CLAUDE_CONFIG_DIR ?? "", "CLAUDE.md") ?? "";
   expect(md).not.toContain("Environment variables provided to you");
   return grantedNames(md) ?? [];
+};
+
+/** The projects an agent's generated instructions grant it, in order (its Claude or Codex instruction file). */
+const projectsIn = (h: { drive: { files(): Map<string, Buffer> } }, ref: string): string[] => {
+  const files = h.drive.files();
+  const text =
+    files.get(`/agents/${ref}/.claude-config/CLAUDE.md`)?.toString("utf8") ??
+    files.get(`/agents/${ref}/.codex-home/AGENTS.md`)?.toString("utf8") ??
+    "";
+  return [...text.matchAll(/`\.\/projects\/([^`]+)`/g)].map((m) => m[1] ?? "");
 };
 
 let t: Awaited<ReturnType<typeof makeTestApp>> | undefined;
@@ -313,7 +314,6 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
   });
   await writeKitFiles(h.db, h.brownieHome, "design", {
     "kit.yaml": "description: Design.\nsecrets:\n  KIT_TOKEN: kit-key\n",
-    "skills/figma/SKILL.md": "---\nname: figma\ndescription: Figma.\n---\n",
   });
   await writeProfile(h, "designer", "kits: [design]\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n");
   await h.app.profiles.scan();
@@ -356,9 +356,7 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
   const spawnTool = (listed.json.result.tools as { name: string; description: string }[]).find(
     (x) => x.name === "spawn_agent",
   );
-  expect(spawnTool?.description).toContain(
-    "- designer (Claude Code): The designer. Skills: figma. Kits: design",
-  );
+  expect(spawnTool?.description).toContain("- designer (Claude Code): The designer. Kits: design");
   expect(spawnTool?.description).not.toContain("KIT_TOKEN");
   const r = await callTool(url, ctoProc.spec.env.BROWNIE_AGENT_TOKEN as string, "spawn_agent", {
     profile: "designer",
@@ -495,14 +493,10 @@ test("kit projects stay with the spawner: kit design lists acme-web; the CTO hol
   const childRow = await agentRowOf(h.app, out.handle);
   if (!childRow) throw new Error("no child row");
   expect(child.spec.ref).toBe(childRow.ref);
-  // The child's workdir links the projects it was granted: the spawner's only.
-  expect(readdirSync(path.join(agentWorkdir(h.brownieHome, childRow.ref), "projects"))).toEqual([
-    "acme-api",
-  ]);
+  // The child's instructions name the projects it was granted: the spawner's only.
+  expect(projectsIn(h, childRow.ref)).toEqual(["acme-api"]);
   const ctoRow = await agentRowOf(h.app, "cto");
-  expect(
-    readdirSync(path.join(agentWorkdir(h.brownieHome, ctoRow?.ref ?? ""), "projects")),
-  ).toEqual(["acme-api"]);
+  expect(projectsIn(h, ctoRow?.ref ?? "")).toEqual(["acme-api"]);
 });
 
 const cliBundle = () => {
@@ -613,10 +607,9 @@ async function startLead(
   return { proc, spawn };
 }
 
-const listTree = (dir: string): string[] =>
-  readdirSync(dir, { withFileTypes: true, recursive: true })
-    .filter((e) => e.isFile())
-    .map((e) => path.join(e.parentPath, e.name));
+/** A file a start generated in the agent's folder on the drive (the test home's fake one); "" when absent. */
+const onDrive = (h: { drive: { files(): Map<string, Buffer> } }, ref: string, rel: string) =>
+  h.drive.files().get(`/agents/${ref}/${rel}`)?.toString("utf8") ?? "";
 
 test("a Claude Code lead spawns a Codex profile and the child runs on Codex with its profile's permissions", async () => {
   const s = await crossSetup("claude", "", "this-machine-docker");
@@ -643,12 +636,13 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
   const childProc = drivers.codex.startsOf(child).at(-1);
   if (!childProc) throw new Error("child not started by the codex driver");
   expect(drivers.claude.startsOf(child)).toEqual([]);
-  const workdir = agentWorkdir(h.brownieHome, childRow?.ref ?? "");
-  expect(childProc.spec.env.CODEX_HOME).toBe(path.join(workdir, ".codex-home"));
-  expect(existsSync(path.join(workdir, ".codex-home", "config.toml"))).toBe(true);
+  const childRef = childRow?.ref ?? "";
+  // The child runs in Docker: its CODEX_HOME is its folder on the drive, as the container mounts it.
+  expect(childProc.spec.env.CODEX_HOME).toBe(`/home/agent/brownie/agents/${childRef}/.codex-home`);
+  expect(onDrive(h, childRef, ".codex-home/config.toml")).not.toBe("");
   // Each forbidden prefix also gets its `bwn run` twins (bare and absolute bwn, with and without `--`).
-  // The child runs in Docker, where bwn lives under /opt/brownie/bin.
-  const bwn = "/opt/brownie/bin/bwn";
+  // The child runs in Docker, where the image holds bwn in /usr/local/bin.
+  const bwn = "/usr/local/bin/bwn";
   const rule = (...p: string[]) =>
     `prefix_rule(pattern=[${p.map((x) => JSON.stringify(x)).join(", ")}], decision="forbidden")\n`;
   const twins = (...p: string[]) =>
@@ -657,17 +651,17 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
     rule("bwn", "run", "--", ...p) +
     rule(bwn, "run", ...p) +
     rule(bwn, "run", "--", ...p);
-  expect(readFileSync(path.join(workdir, ".codex-home", "rules", "brownie.rules"), "utf8")).toBe(
+  expect(onDrive(h, childRef, ".codex-home/rules/brownie.rules")).toBe(
     twins("git", "push") + twins("rm", "-rf"),
   );
-  // The lead's deny rule is nowhere in the child's workspace or config.
-  for (const root of [workdir, agentConfigDir(h.brownieHome, childRow?.ref ?? "")])
-    for (const f of listTree(root))
-      expect(readFileSync(f).toString("latin1"), f).not.toContain("lead-only-deny");
+  // The lead's deny rule is nowhere in the child's folder or config.
+  for (const [f, body] of h.drive.files())
+    if (f.startsWith(`/agents/${childRow?.ref}/`))
+      expect(body.toString("latin1"), f).not.toContain("lead-only-deny");
   for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
     expect(d.content ?? "", f).not.toContain("lead-only-deny");
   // The child's grants are the lead's.
-  expect(readdirSync(path.join(workdir, "projects"))).toEqual(["app"]);
+  expect(projectsIn(h, childRef)).toEqual(["app"]);
 
   // The child answers its brief; the answer reaches the lead.
   childProc.emit(ev.session("sess-child"), ev.turn(), ev.text("Hello from Codex."));
@@ -685,11 +679,9 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
   const { spawn } = await startLead(s, "codex");
   // A deny-style rule on the lead's Codex side: it must not reach the Claude child.
   const leadRow = await agentRowOf(h.app, "lead");
-  const leadWorkdir = agentWorkdir(h.brownieHome, leadRow?.ref ?? "");
-  mkdirSync(path.join(leadWorkdir, ".codex-home", "rules"), { recursive: true });
-  writeFileSync(
-    path.join(leadWorkdir, ".codex-home", "rules", "brownie.rules"),
-    'prefix_rule(pattern=["lead-only-deny"], decision="forbidden")\n',
+  await h.drive.write(
+    `/agents/${leadRow?.ref ?? ""}/.codex-home/rules/lead.rules`,
+    Buffer.from('prefix_rule(pattern=["lead-only-deny"], decision="forbidden")\n'),
   );
   const r = await spawn();
   expect(r).toMatchObject({ isError: false, out: { handle: expect.stringMatching(/^cross-x-/) } });
@@ -704,16 +696,13 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
     runner: "this-machine-docker",
     credential: "child-cred",
   });
-  const childWorkdir = agentWorkdir(h.brownieHome, childRow?.ref ?? "");
-  const settings = JSON.parse(
-    readFileSync(path.join(childWorkdir, ".claude-config", "settings.json"), "utf8"),
-  );
+  const settings = JSON.parse(onDrive(h, childRow?.ref ?? "", ".claude-config/settings.json"));
   expect(settings.permissions.defaultMode).toBe("bypassPermissions");
   // The profile's rule, then Brownie's own built-in tool denies: nothing from the lead.
   expect(settings.permissions.deny).toEqual(["WebFetch", "SendMessage", "ListAgents"]);
-  for (const root of [childWorkdir, agentConfigDir(h.brownieHome, childRow?.ref ?? "")])
-    for (const f of listTree(root))
-      expect(readFileSync(f).toString("latin1"), f).not.toContain("lead-only-deny");
+  for (const [f, body] of h.drive.files())
+    if (f.startsWith(`/agents/${childRow?.ref}/`))
+      expect(body.toString("latin1"), f).not.toContain("lead-only-deny");
   for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
     expect(d.content ?? "", f).not.toContain("lead-only-deny");
 });
@@ -732,7 +721,5 @@ test("a cross-harness child gets its spawner's projects, not its profile's kit's
   expect(r.isError).toBe(false);
   const childRow = await agentRowOf(h.app, r.out.handle);
   await (await runtimeOf(h.app, r.out.handle))?.settled();
-  expect(
-    readdirSync(path.join(agentWorkdir(h.brownieHome, childRow?.ref ?? ""), "projects")),
-  ).toEqual(["app"]);
+  expect(projectsIn(h, childRow?.ref ?? "")).toEqual(["app"]);
 });

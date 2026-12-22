@@ -1,6 +1,6 @@
 // CI only: needs Postgres (createTestDb).
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -9,6 +9,7 @@ import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { PolicyInputs } from "../agents/policy-inputs.ts";
 import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
 import { loadConfig } from "../config.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { KitIndex } from "../kits/kit-index.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -51,9 +52,16 @@ test("the database store reads live sources, live agents and indexed profiles; b
     .returning();
   const home = mkdtempSync(path.join(tmpdir(), "library-db-"));
   // The live source's fetched code, so tdd resolves and a profile listing it is valid.
-  const cache = path.join(home, "state", "library", "github", live?.id ?? "", base.commit, "tdd");
-  mkdirSync(cache, { recursive: true });
-  writeFileSync(path.join(cache, "SKILL.md"), "---\nname: tdd\n---\n# tdd\n");
+  // The same drive the profile and kit trees are written to (the one of `home`).
+  const drive = driveOfHome(home);
+  await drive.write(
+    `/library/${live?.id}/tdd/SKILL.md`,
+    Buffer.from("---\nname: tdd\n---\n# tdd\n"),
+  );
+  await drive.write(
+    `/library/${live?.id}/.brownie-install.json`,
+    Buffer.from(JSON.stringify({ commit: base.commit, exec: {} })),
+  );
   const agent = (handle: string, skills: string[], o: { archived?: boolean } = {}) =>
     seedConfigAgent(db, home, {
       handle,
@@ -83,7 +91,7 @@ test("the database store reads live sources, live agents and indexed profiles; b
     db,
     readModel: new ConfigReadModel({ db, configs }),
     hostClaudeDir: "/nonexistent",
-    brownieHome: home,
+    drive,
     profiles: () => profiles,
     kits: () => kits,
   });
@@ -91,13 +99,14 @@ test("the database store reads live sources, live agents and indexed profiles; b
   const policy = new PolicyInputs({ runners });
   const kits = new KitIndex({
     db,
-    brownieHome: home,
+    drive,
     library: idx,
     readModel: new ConfigReadModel({ db, configs }),
     policy,
   });
   const profiles = new ProfileIndex({
     db,
+    drive,
     config: loadConfig({
       DATABASE_URL: tdb.url,
       BROWNIE_SECRET_KEY: "k".repeat(40),

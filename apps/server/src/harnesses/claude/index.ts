@@ -57,6 +57,9 @@ const MODELS = [
  * Claude Code behind the adapter. `verifyDriver` runs the credential check: it has no logger, since process output can
  * echo the credential under test.
  */
+/** CPO clarification 25 (exact copy): Claude Code doesn't load a repo's own instructions by itself. */
+export const CLAUDE_REPO_NOTE = "- When you work in a repo, read its CLAUDE.md or AGENTS.md first.";
+
 export function createClaudeAdapter(o: {
   bins: { host: string; docker: string };
   driver: HarnessDriver;
@@ -101,7 +104,12 @@ export function createClaudeAdapter(o: {
     prepareWorkspace: prepareClaudeWorkspace,
     processDir: claudeConfigDirOf,
     contextFile: (processDir) => path.join(processDir, "CLAUDE.md"),
-    instructions: { workdirNote: "A CLAUDE.md you create there is not loaded." },
+    instructions: {
+      notesBy: "import",
+      workdirNote: "A CLAUDE.md you create there is not loaded.",
+      // `--setting-sources user` leaves out a repo's own CLAUDE.md too (check 1; CPO clarification 25).
+      notes: [CLAUDE_REPO_NOTE],
+    },
     isResumeUnrecoverable,
   };
 }

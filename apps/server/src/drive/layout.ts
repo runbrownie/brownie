@@ -18,6 +18,16 @@ export function codexHomeFolder(ref: string, sessionRef?: string): string {
   return `${agentFolder(ref)}/.codex-home${sessionRef ? `-${sessionRef}` : ""}`;
 }
 
+/**
+ * The files Brownie writes in a config folder (spec §7.6), relative to the agent's folder: each is read-only for the
+ * agent and its managers (`AclSync.generatedAcl`), and the file browser shows it but never saves it.
+ */
+const GENERATED =
+  /^(\.claude-config(-[^/]+)?\/(CLAUDE\.md|settings\.json|mcp\.json)|\.codex-home(-[^/]+)?\/(config\.toml|AGENTS\.md|rules\/.+))$/;
+
+/** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
+export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
+
 /** Team files: every live agent reads and writes here, and it keeps history. */
 export const TEAM = "/team";
 
@@ -34,6 +44,10 @@ export function libraryFolder(sourceId: string, skill: string): string {
   return `${LIBRARY}/${sourceId}/${skill}`;
 }
 
+export function kitFolder(kit: string): string {
+  return `${KITS}/${kit}`;
+}
+
 export function kitSkillFolder(kit: string, skill: string): string {
   return `${KITS}/${kit}/skills/${skill}`;
 }
@@ -46,7 +60,12 @@ export function avatarFile(ref: string): string {
   return `${AVATARS}/${ref}.svg`;
 }
 
+/** One ChatGPT account's folder: its ACL names the agents on the account (spec §7.3). */
+export function accountFolder(accountKey: string): string {
+  return `${ACCOUNTS}/chatgpt/${accountKey}`;
+}
+
 /** The live ChatGPT sign-in of one account. */
 export function accountFile(accountKey: string): string {
-  return `${ACCOUNTS}/chatgpt/${accountKey}/auth.json`;
+  return `${accountFolder(accountKey)}/auth.json`;
 }

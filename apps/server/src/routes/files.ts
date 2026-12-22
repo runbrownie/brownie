@@ -7,27 +7,25 @@ import {
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { ownerRef } from "../agents/workspace-owner.ts";
+import { agentFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
-import { parseWalkedPath } from "../files/walked-path.ts";
-import { WorkspaceFiles } from "../files/workspace-files.ts";
+import { DriveFiles, parseDrivePath } from "../files/drive-files.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
 import type { Viewer } from "../principals/viewer.ts";
 import { FILE_MIME } from "../uploads/sniff.ts";
 import { NO_AGENT_AT_REF, refParams } from "./ref-params.ts";
 
 /**
- * The workspace file browser (signed-in humans only). It follows links on purpose, including ones that leave the
- * workspace: the one place in the server that does.
+ * The file browser of an agent's own folder on the drive (signed-in humans only). It follows links on purpose,
+ * including ones that leave the folder: the one place in the server that does. The home volume has no route.
  */
 export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
-  const files = new WorkspaceFiles(app.config.brownieHome);
-
-  /** Any agent at the ref, terminated or not; its workspace stays readable. */
-  const agentRef = async (ref: string, viewer: Viewer): Promise<string> => {
+  /** Any agent at the ref, terminated or not; its folder stays readable. */
+  const agentFiles = async (ref: string, viewer: Viewer): Promise<DriveFiles> => {
     const agent = await app.store.agentByRef(ref, viewer);
     if (!agent) throw new ApiError(404, "agent_not_found", NO_AGENT_AT_REF);
     // The files are the workspace's: a session shows its owner's folder.
-    return ownerRef(app.db, agent);
+    return new DriveFiles(app.library.drive, agentFolder(await ownerRef(app.db, agent)));
   };
 
   app.get(
@@ -40,8 +38,8 @@ export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (req) => {
-      const ref = await agentRef(req.params.ref, req.viewer);
-      return files.list(ref, parseWalkedPath(req.query.path));
+      const files = await agentFiles(req.params.ref, req.viewer);
+      return files.list(parseDrivePath(req.query.path));
     },
   );
 
@@ -55,8 +53,8 @@ export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (req) => {
-      const ref = await agentRef(req.params.ref, req.viewer);
-      return files.open(ref, parseWalkedPath(req.query.path));
+      const files = await agentFiles(req.params.ref, req.viewer);
+      return files.open(parseDrivePath(req.query.path));
     },
   );
 
@@ -80,14 +78,13 @@ export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (req) => {
-      const ref = await agentRef(req.params.ref, req.viewer);
+      const files = await agentFiles(req.params.ref, req.viewer);
       const { baseHash } = req.query;
       // An empty file arrives as a zero-length text/plain Buffer; anything else must not become one.
       if (!Buffer.isBuffer(req.body))
         throw new ApiError(415, "unsupported_media_type", "Send the file as text/plain.");
       return files.save(
-        ref,
-        parseWalkedPath(req.query.path),
+        parseDrivePath(req.query.path),
         req.body,
         baseHash === "none" ? null : baseHash,
       );
@@ -109,8 +106,8 @@ export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (req, reply) => {
-      const ref = await agentRef(req.params.ref, req.viewer);
-      const file = await files.raw(ref, parseWalkedPath(req.query.path));
+      const files = await agentFiles(req.params.ref, req.viewer);
+      const file = await files.raw(parseDrivePath(req.query.path));
       const image = req.query.download === "1" ? undefined : file.image;
       return servedFileHeaders(reply, {
         mime: image ?? FILE_MIME,

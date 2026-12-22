@@ -1374,7 +1374,7 @@ export class AgentService {
     const manager = await this.resolveManager(b.reportsTo, viewer);
 
     // Spec §8.1: the profile is copied into the new agent's `config/`, plus the body's projects, credential, may_spawn.
-    const copy = profile ? await readProfileCopy(profile, this.d.profiles.dir) : NO_PROFILE_COPY;
+    const copy = profile ? readProfileCopy(profile, profile.name) : NO_PROFILE_COPY;
     const { profileYaml, persona } = copy;
     const files = copyFiles(
       copy,
@@ -1512,7 +1512,7 @@ export class AgentService {
           const written = Object.fromEntries(
             Object.entries(files).filter(([, c]) => c !== null),
           ) as Partial<Record<AgentConfigFile, string>>;
-          await configs.create({ id, ref: principal.ref }, written, copy.skillsFrom, copy.avatar);
+          await configs.create({ id, ref: principal.ref }, written, copy.fromProfile);
           made.config = true;
           await workspace.seedWorkspace(principal.ref, profile, prep);
         });

@@ -9,38 +9,24 @@ import type {
   ProfileIssue,
 } from "@brownie/shared";
 import type { Effective } from "../agents/config-resolver.ts";
-import type { BundledSkill } from "../workspace/links.ts";
-import type { SafeFs } from "../workspace/safe-fs.ts";
+import type { DriveClient } from "../drive/client.ts";
 
 export type VerifyResult =
   | { ok: true }
   | { ok: false; kind: "rejected" | "unreachable"; message: string };
 
-/** A credential as Brownie stores it: its kind (per harness) and its decrypted value. */
-/** `value` is absent for a ChatGPT sign-in: its tokens live in the account's auth.json, not the database. */
-/** `accountKey` names a ChatGPT account (`state/credentials/codex/<key>/auth.json`); such a credential has no `value`. */
+/**
+ * A credential as Brownie stores it: its kind (per harness) and its decrypted value. A ChatGPT sign-in has no `value`:
+ * its tokens live in the account's file on the drive (`/accounts/chatgpt/<accountKey>/auth.json`, runners spec §10.3).
+ */
 export type ResolvedCredential = { kind: string; value?: string; accountKey?: string };
 
-/** A credential file the adapter wrote on the host (outside the workspace) and where the harness expects to read it. */
-export type CredentialFile = {
-  hostPath: string;
-  mountTarget: string;
-  /** Whether the Docker bind mount is read-only (an API key is; a login the harness refreshes would not be). */
-  readOnly: boolean;
-  /** True for a host-owned ChatGPT account file shared by every agent on that credential (not written per agent):
-   *  `checkMounts` allows it only at exactly `state/credentials/codex/<account id>/auth.json`. */
-  account?: boolean;
-  /** Set for a folder of per-process key files (a Codex workspace's `keys/`, mounted once for every process):
-   *  `file` is this process's file in it, and `link` the path linked to it (Docker: through the mount; local: on the
-   *  host). `checkMounts` allows the folder only read-only at exactly `state/workspaces/<owner ref>/keys`. */
-  keys?: { file: string; link: string };
-};
-
-/** What a credential becomes in a harness process: env variables and/or files (spec §8). Claude Code: env only. */
+/**
+ * What a credential becomes in a harness process: env (runners spec §10). Nothing is written for it here: a ChatGPT
+ * sign-in reaches Codex through its account file's link, which the start's prepare keeps (`WorkspaceContext.credential`).
+ */
 export type CredentialDelivery = {
   env: Record<string, string>;
-  /** Files already written by the adapter, each bind-mounted (Docker) or symlinked (local) at `mountTarget`. */
-  files: CredentialFile[];
   /** Env names the harness must not see, whatever a secret or the yaml `env:` calls them (the other credential's variable). */
   unset?: string[];
 };
@@ -54,40 +40,42 @@ export type ModelInfo = {
   defaultEffort?: string;
 };
 
-/** What a harness needs to write its part of a workspace; the neutral steps have already run or run after. */
-export type WorkspaceContext = {
-  workdir: string;
-  /** This process's own folder in the workdir (Claude: its config dir; Codex: its `CODEX_HOME`): the instruction file sits in it. */
-  processDir: string;
-  /** The workdir's SafeFs: every write goes through it. */
-  safe: SafeFs;
-  /** The effective skills, resolved through the Library (`name`, `dir`) and the bundled ones, re-checked. */
-  skills: { name: string; dir: string }[];
-  bundled: BundledSkill[];
-  /** Where a skill link may point for the drop-unlisted pass. */
-  skillPrefixes: string[];
-} & (
-  | {
-      /** A create's check: verify what a start would link, write nothing. */
-      checkOnly: true;
-    }
-  | {
-      checkOnly?: false;
-      handle: string;
-      effective: Effective;
-      grants: { name: string; hostPath: string }[];
-      mcpUrl: string;
-      /** The absolute `bwn` path the process sees (Docker: the bundle's mount target; local: `<BROWNIE_HOME>/bin/bwn`):
-       *  a wrapped MCP server's command (spec §5.5). */
-      bwnPath: string;
-      /** What `deliverCredential` wrote for this start: mounted into a workload from an image, else linked. */
-      credentialFiles: CredentialFile[];
-      /** The workload runs from an image (the runner's `capabilities.image`): its credential files are mounts. */
-      fromImage: boolean;
-    }
-);
+/** A skill a start links (spec §7.3): the effective map's winner and its drive folder. `own` is in the agent's folder. */
+export type LinkedSkill = { name: string; dir: string; own: boolean };
 
-/** What a harness's `prepareWorkspace` returns: the env it adds to the process, and where its files are. */
+/**
+ * What a harness needs to write its part of a start's files (runners spec §7.6). Every path in it is a drive path
+ * except `driveRoot` and `cwd`, which are where the runner shows them: a drive path `p` is `<driveRoot><p>` there.
+ */
+export type WorkspaceContext = {
+  /** The drive, with the admin token: every write goes through it. */
+  drive: DriveClient;
+  /** The workspace owner's folder, `/agents/<owner ref>`. */
+  agentFolder: string;
+  /** This process's config folder (Claude: its `CLAUDE_CONFIG_DIR`; Codex: its `CODEX_HOME`), under `agentFolder`. */
+  configFolder: string;
+  /** Where the runner mounts the drive (Docker `/home/agent/brownie`, Host `~/brownie/<ref>`). */
+  driveRoot: string;
+  /** The process's cwd on the runner. */
+  cwd: string;
+  /** Writes a generated file: the agent and its managers read it, nobody but the server writes it (spec §7.3). */
+  writeGenerated(path: string, text: string): Promise<void>;
+  /** The effective skills, resolved and checked. */
+  skills: LinkedSkill[];
+  /** The credential the process runs on, without its value: a ChatGPT sign-in names its account (spec §10.3). */
+  credential: { kind: string; accountKey?: string };
+  /** Where a harness reports what a start repaired (a ChatGPT link restored). Never given a secret. */
+  log: { info(o: object, msg: string): void };
+  handle: string;
+  effective: Effective;
+  grants: { name: string; hostPath: string }[];
+  mcpUrl: string;
+  /** The absolute `bwn` path the process sees (Docker: the image's; Host: the server's launcher): a wrapped MCP
+   *  server's command (spec §5.5). */
+  bwnPath: string;
+};
+
+/** What a harness's `prepareWorkspace` returns: the env it adds to the process, and where its files are on the runner. */
 export type PreparedWorkspace = {
   env: Record<string, string>;
   skillsDir: string;
@@ -98,6 +86,12 @@ export type PreparedWorkspace = {
 
 /** The harness's own lines in the generated instructions: no builder session names a harness. */
 export type InstructionLines = {
+  /**
+   * How the agent's notes reach every session (spec §7.6): `import` names them with an `@<path>` line (Claude Code);
+   * `inline` copies them in under "Your notes" (Codex), except where the cwd is the agent's folder and the harness
+   * reads them there by itself (a Host runner).
+   */
+  notesBy: "import" | "inline";
   /** Appended to the working-directory line (Claude Code: a workdir CLAUDE.md isn't loaded). */
   workdirNote?: string;
   /** Lines added at the end of "Your workspace" (Codex: the policy and `request_user_input` notes). */
@@ -127,14 +121,9 @@ export interface HarnessAdapter {
   preStartCommands: readonly Command[];
   models(): Promise<ModelInfo[]>;
   efforts(model?: string): readonly string[];
-  /** `where` is what a file-delivering harness needs (Codex writes `state/workspaces/<ownerRef>/keys/<ref>.json`);
-   *  env-only adapters ignore it. `ownerRef` is the workspace owner's ref (the process's own in B1). */
-  deliverCredential(
-    c: ResolvedCredential,
-    where: { ref: string; ownerRef: string; workdir: string; processDir: string },
-  ): CredentialDelivery;
-  /** Takes back what `deliverCredential` wrote for this one process: `stop` empties it, `remove` (terminate, archive)
-   *  deletes it. Another process's file in the same workspace is never touched. */
+  deliverCredential(c: ResolvedCredential): CredentialDelivery;
+  /** Takes back what `deliverCredential` left behind for this one process: `stop` at a stop, `remove` at terminate
+   *  and archive. No adapter leaves anything behind since credentials became env only (runners spec §10). */
   releaseCredential?(i: { ref: string; ownerRef: string; how: "stop" | "remove" }): Promise<void>;
   /**
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).

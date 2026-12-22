@@ -222,12 +222,25 @@ export class ConfigChanges {
        * no such row.
        */
       runners?: Pick<RunnerRegistry, "get">;
+      /**
+       * Runners spec §7.3: the shared skills' and the ChatGPT accounts' ACLs follow an effective-config, Library or kit
+       * change. Run after the change is stored; a failure is logged, never the change's.
+       */
+      carriersChanged?: () => Promise<void>;
       /** Secrets' display names by key, for a grant's or a revoke's sentence (`dbSecretNames`). */
       secretNames?: (keys: string[]) => Promise<ReadonlyMap<string, string>>;
       /** Of these agents, the ones the actor's owner can't see (`dbHiddenCarriers`): a kit row neither counts nor names them. */
       hiddenCarriers?: (actor: Actor, ids: string[]) => Promise<ReadonlySet<string>>;
     },
   ) {}
+
+  private async syncSkills(): Promise<void> {
+    try {
+      await this.d.carriersChanged?.();
+    } catch (err) {
+      this.d.log.error({ ...errorClass(err) }, "writing the skills' and accounts' ACLs failed");
+    }
+  }
 
   /** A side with the `sandboxed` capability of the runner its doc names (runners spec §5.3). */
   private withRunner(side: ConfigSide): ConfigSide {
@@ -287,6 +300,7 @@ export class ConfigChanges {
     await this.record(actor, { verb: "agent_updated", subjectKind: "agent", subject: agent.ref }, [
       { agent, changes: sensitive },
     ]);
+    await this.syncSkills();
     return { changes, restartChecked };
   }
 
@@ -497,6 +511,7 @@ export class ConfigChanges {
       }
     }
     await Promise.all(done);
+    await this.syncSkills();
   }
 
   /**
@@ -584,6 +599,7 @@ export class ConfigChanges {
         this.d.log.error({ err, agent: agent.handle }, "applying a kit change failed");
       }
     }
+    await this.syncSkills();
     return result;
   }
 

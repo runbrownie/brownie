@@ -12,7 +12,7 @@ import { type AppDeps, buildApp, loggerOptions } from "../app.ts";
 import type { PasswordHasher } from "../auth/options.ts";
 import { type Config, hostSkillsDirOf, loadConfig } from "../config.ts";
 import type { Vault } from "../crypto/vault.ts";
-import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakePushSender } from "../push/sender.ts";
@@ -61,6 +61,8 @@ export interface TestAppOptions {
   pushSender?: AppDeps["pushSender"];
   /** The drive; a fresh `createFakeDrive()` when absent, so no test reaches a real mindmount. */
   drive?: AppDeps["drive"];
+  /** Runs the ChatGPT refresh sweep (off unless a test turns it on: it leaves no timer behind otherwise). */
+  chatgptRefresh?: boolean;
 }
 
 /**
@@ -123,12 +125,13 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       passwordHasher: testPasswordHasher,
       pushSender: o.pushSender ?? new FakePushSender(),
       imageProbe: noImageInfo,
-      drive: o.drive ?? createFakeDrive(),
+      drive: o.drive ?? driveOfHome(brownieHome),
       ...(o.docker ? { docker: o.docker } : {}),
       ...(o.signInSpawn ? { signInSpawn: o.signInSpawn } : {}),
       ...(o.codexReadAuth ? { codexReadAuth: o.codexReadAuth } : {}),
       ...(o.clock ? { clock: o.clock } : {}),
       ...(o.schedulerTimers ? { schedulerTimers: o.schedulerTimers } : {}),
+      chatgptRefresh: o.chatgptRefresh === true,
     }).catch(async (e) => {
       await closeDb();
       throw e;
@@ -143,6 +146,8 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
   return {
     ...first,
     brownieHome,
+    /** The drive the app was built over (the home's fake one unless the test passed its own). */
+    drive: (opts.drive ?? driveOfHome(brownieHome)) as ReturnType<typeof driveOfHome>,
     /** Where host skills are read from: `<config.hostClaudeDir>/skills`. */
     hostSkillsDir: hostSkillsDirOf(first.config),
     seedAgent: async (o?: SeedAgentOptions) => {

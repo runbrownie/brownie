@@ -1,10 +1,13 @@
 import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
-import type { ContainerManager } from "../../runtime/docker/containers.ts";
+import { AgentStartError } from "../../agents/errors.ts";
+import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
+import type { DriveTokens } from "../../drive/tokens.ts";
+import type { DockerClient } from "../../runtime/docker/client.ts";
 import { dockerTransport } from "../../runtime/docker/exec-transport.ts";
 import { peekSysbox } from "../../runtime/docker/sysbox.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
-import { agentWorkdir, dockerDataDir, toolsDir } from "../../workspace/paths.ts";
+import { withTimeout } from "../../with-timeout.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -14,29 +17,80 @@ import type {
   StopResult,
   Workload,
   WorkloadInfo,
+  WorkloadPaths,
   WorkloadRef,
   WorkloadSpec,
 } from "../types.ts";
+import type { ContainerManager } from "./docker/agent-container.ts";
+import {
+  AGENT_GID,
+  AGENT_HOME,
+  AGENT_UID,
+  AGENT_USER,
+  DRIVE_ROOT,
+  IMAGE_BWN,
+  LABEL_WORKLOAD_OF,
+  mapThrough,
+  ROOT_EXEC_ENV,
+  type WorkloadNames,
+} from "./docker/container-spec.ts";
+import { ensureRelay } from "./docker/relay.ts";
+import { cleanupShare } from "./docker/share-cleanup.ts";
+import {
+  ensureSidecar,
+  MOUNT_READY_MS,
+  mountAnswers,
+  SIDECAR_STOP_SECONDS,
+  waitMounted,
+  writeMountToken,
+} from "./docker/sidecar.ts";
+import { ensureVolumes, REMOVE_BOUND_MS, removeVolumes, volumesOf } from "./docker/volumes.ts";
 
-/** The container user's home (the entrypoint's privilege drop, images/base/entrypoint.sh). */
-const CONTAINER_HOME = "/home/agent";
 export const NO_DOCKER_CLIENT = "This runner's Docker Engine isn't reachable.";
+/** The token is rewritten this often while the workload is awake, well inside its hour (spec §7.2). */
+export const TOKEN_ROTATE_MS = 30 * 60_000;
+/** How often an awake workload's mount is checked; a failed check gets the token written again (spec §7.5). */
+export const MOUNT_HEALTH_MS = 10_000;
+/** A sidecar stop that hasn't answered within its grace and this much more is reported as failed. */
+const SIDECAR_STOP_BOUND_MS = SIDECAR_STOP_SECONDS * 1000 + 10_000;
+/** The link from the home to the drive (spec §7.3), made as the agent: relative, so it resolves in the home. */
+export const DRIVE_LINK_CMD = ["/bin/ln", "-sfn", ".drive/fs", DRIVE_ROOT];
+
+/** What a Docker runner needs to mount the drive in its workloads (spec §7.5, §9.2). */
+export interface DockerDrive {
+  tokens: Pick<DriveTokens, "workload">;
+  /** The owner's drive generation, the subject of its workload token (spec §6.6). */
+  generationOf: (ownerId: string) => Promise<number>;
+  /** The mount image (`ghcr.io/mindmount-ai/mindmount:<pinned>`): the sidecar and the cleanup helper. */
+  mountImage: string;
+  /** The relay's drive half, as `ensureRelay` takes it. */
+  relay: {
+    image: string;
+    driveSocket: string;
+    drivePort: number;
+    serverUid: number;
+    serverGid: number;
+  };
+}
+
+type Awake = { sidecarId: string; rotate: NodeJS.Timeout; health: NodeJS.Timeout };
 
 /**
- * Docker isolation (spec §5.4, §11): today's Docker runtime. One container per workspace owner (`ContainerManager`),
- * the harness through a hijacked exec (`dockerTransport`), and the workspace's live processes (`WorkspaceHosts`, B1):
- * every container operation of an owner runs in its chain (Q72).
+ * Docker isolation (spec §5.4, §7.5, §8): one workload per workspace owner, made of its volumes (home, downloads, and
+ * Docker data when inside), its container (`ContainerManager`) and the drive's mount sidecar. The harness runs
+ * through a hijacked exec (`dockerTransport`), and every container operation of an owner runs in its chain
+ * (`WorkspaceHosts`, Q72).
  */
 export class DockerIsolation implements RunnerIsolation {
   readonly kind = "docker" as const;
+  private readonly awake = new Map<string, Awake>();
 
   constructor(
     private readonly d: {
       connection: RunnerConnection;
-      /** The one ContainerManager of the server (never a second one). */
+      /** The one ContainerManager of the server (never a second one): it names and labels the workloads. */
       containers: ContainerManager;
       hosts: WorkspaceHosts;
-      brownieHome: string;
       /** A workspace owner's ref by its id; undefined for an agent this database doesn't know. */
       refOf: (ownerId: string) => Promise<string | undefined>;
       /** `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub, the owner). */
@@ -47,6 +101,14 @@ export class DockerIsolation implements RunnerIsolation {
         /** The harness binary inside the container (the adapter's `binary.docker`). */
         binOf: (harnessId: HarnessId) => string;
       };
+      /**
+       * The drive mount (spec §7.5). Absent (a test whose drive is a fake, with no server to mount), the workload is
+       * its volumes and container alone, with no share folder.
+       */
+      drive?: DockerDrive;
+      log?: { warn: (o: object, msg: string) => void };
+      /** How long a start waits for the mount's status file; default 15 s. */
+      mountReadyMs?: number;
     },
   ) {}
 
@@ -63,41 +125,220 @@ export class DockerIsolation implements RunnerIsolation {
     };
   }
 
+  private docker(): DockerClient {
+    const docker = this.d.connection.docker();
+    if (!docker) throw new Error(NO_DOCKER_CLIENT);
+    return docker;
+  }
+
+  /** Every agent works in its home, `/home/agent`, sees the drive at `/home/agent/brownie` (spec §7.3) and runs the
+   *  image's `bwn` (spec §12.4). */
+  paths(_ownerRef: string): WorkloadPaths {
+    return { cwd: AGENT_HOME, driveRoot: DRIVE_ROOT, bwn: IMAGE_BWN };
+  }
+
   /**
-   * `ContainerManager.ensure` in the owner's container chain (Q72): create or re-create by spec hash, start, ready marker.
-   * While another process of the workspace runs, a spec change keeps the running container (Q66).
+   * The workload, in the owner's container chain (Q72), in the order of spec §7.5: the volumes; the agent container
+   * (created or re-created by spec hash, started, answering); then, with the drive, the agent's ids read through the
+   * container's `uid_map`/`gid_map`, the relay and the sidecar with those ids, the token written into the sidecar,
+   * the mount's status waited for (15 s), and the `~/brownie` link made as the agent. While another process of the
+   * workspace runs, a spec change keeps the running container (Q66).
    */
   async ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload> {
     signal.throwIfAborted();
-    const { image, mounts } = w;
+    const { image } = w;
     if (!image) throw new Error("a Docker workload was ensured without its image");
-    if (!mounts) throw new Error("a Docker workload was ensured without its checked mounts");
-    const { hosts, containers, brownieHome } = this.d;
-    const container = await hosts.containerOp(w.ownerId, () =>
-      containers.ensure({
+    const { hosts, containers } = this.d;
+    const docker = this.docker();
+    const names = await containers.names(w.ownerRef);
+    const { serverId } = await containers.identity();
+    const drive = this.d.drive;
+    const container = await hosts.containerOp(w.ownerId, async () => {
+      await ensureVolumes(docker, {
+        names,
+        serverId,
+        ownerId: w.ownerId,
+        dockerInside: w.dockerInside === "on",
+      });
+      const c = await containers.ensure({
         agentId: w.ownerId,
         ref: w.ownerRef,
-        othersLive: hosts.othersLive(w.ownerId, w.agentId),
         image,
-        mounts: mounts.mounts,
-        mountCheck: mounts.check,
-        toolsDir: toolsDir(brownieHome, w.ownerRef),
+        names,
+        drive: drive !== undefined,
+        othersLive: hosts.othersLive(w.ownerId, w.agentId),
         dockerInside: w.dockerInside,
-        ...(w.dockerInside === "on"
-          ? { dockerDataDir: dockerDataDir(brownieHome, w.ownerRef) }
-          : {}),
-      }),
-    );
-    const cwd = agentWorkdir(brownieHome, w.ownerRef);
+      });
+      if (drive) await this.mountDrive(docker, drive, w, names, c.containerId, signal);
+      return c;
+    });
     return {
       ownerId: w.ownerId,
       ownerRef: w.ownerRef,
-      cwd,
-      driveRoot: cwd,
-      home: CONTAINER_HOME,
+      cwd: AGENT_HOME,
+      driveRoot: DRIVE_ROOT,
+      home: AGENT_HOME,
       containerId: container.containerId,
       container,
     };
+  }
+
+  /** Spec §7.5 steps 3-7, once the agent container runs. */
+  private async mountDrive(
+    docker: DockerClient,
+    drive: DockerDrive,
+    w: WorkloadRef,
+    names: WorkloadNames,
+    containerId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { serverId, sid6, prefix } = await this.d.containers.identity();
+    await ensureRelay(docker, { sid6, prefix, serverId, ...drive.relay, signal });
+    // The agent's 1000 as the host sees it: the same under runc, shifted under Sysbox's user namespace (check 3.4).
+    const maps = await docker.inspectContainer(containerId);
+    const uid = mapThrough(maps.uidMap, AGENT_UID);
+    const gid = mapThrough(maps.gidMap, AGENT_GID);
+    await this.d.containers.ensureImage(drive.mountImage, signal);
+    const mountImageId = await docker.imageId(drive.mountImage);
+    if (!mountImageId) throw new Error(`The mount image ${drive.mountImage} isn't available.`);
+    const sidecarId = await ensureSidecar(docker, {
+      imageId: mountImageId,
+      names,
+      uid,
+      gid,
+      configToml: mountConfigToml(),
+      serverId,
+      ownerId: w.ownerId,
+    });
+    // The generation is read once: every token this workload gets names the subject it started with, so a move's bump
+    // is never minted into a workload left on the old runner (spec §6.6).
+    const generation = await drive.generationOf(w.ownerId);
+    await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation));
+    await waitMounted(docker, sidecarId, names.mount, this.d.mountReadyMs ?? MOUNT_READY_MS);
+    this.keepAwake(docker, drive, w, sidecarId, generation);
+    const link = await docker.execRun(containerId, {
+      cmd: DRIVE_LINK_CMD,
+      user: AGENT_USER,
+      env: ROOT_EXEC_ENV,
+    });
+    if (link.code !== 0)
+      throw new AgentStartError(MOUNT_FAILED, undefined, undefined, "linking ~/brownie failed");
+  }
+
+  /**
+   * While the workload is awake: the token is rewritten every 30 min, and the mount is checked every few seconds. A
+   * failed check (a restarted sidecar has an empty tmpfs, so its mount has no token) gets the token written again.
+   * Every token is minted for `generation`, the one the workload started with.
+   */
+  private keepAwake(
+    docker: DockerClient,
+    drive: DockerDrive,
+    w: WorkloadRef,
+    sidecarId: string,
+    generation: number,
+  ): void {
+    this.sleep(w.ownerRef);
+    const write = () =>
+      Promise.resolve()
+        .then(() =>
+          writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)),
+        )
+        .catch((err: unknown) =>
+          // The next check tries again; the token in the sidecar still has the rest of its hour.
+          this.d.log?.warn({ err, ref: w.ownerRef }, "writing the drive token failed"),
+        );
+    let checking = false;
+    const rotate = setInterval(() => void write(), TOKEN_ROTATE_MS);
+    const health = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      void mountAnswers(docker, sidecarId)
+        .then((ok) => (ok ? undefined : write()))
+        .finally(() => {
+          checking = false;
+        });
+    }, MOUNT_HEALTH_MS);
+    rotate.unref();
+    health.unref();
+    this.awake.set(w.ownerRef, { sidecarId, rotate, health });
+  }
+
+  /**
+   * The workload moved to another runner while this one couldn't be reached (spec §6.6): its token writes and checks
+   * stop, with no call to the runner. Its reconcile removes the workload when the runner is back.
+   */
+  forget(owner: WorkloadRef): void {
+    this.sleep(owner.ownerRef);
+  }
+
+  /** The workload went to sleep: no more token writes or checks. */
+  private sleep(ownerRef: string): void {
+    const a = this.awake.get(ownerRef);
+    if (!a) return;
+    clearInterval(a.rotate);
+    clearInterval(a.health);
+    this.awake.delete(ownerRef);
+  }
+
+  /** The workload's sidecar, only when it is this owner's (its label says so). */
+  private async sidecarOf(docker: DockerClient, owner: WorkloadRef, names: WorkloadNames) {
+    const c = await docker.findContainer(names.mount);
+    return c && c.labels[LABEL_WORKLOAD_OF] === owner.ownerId ? c : undefined;
+  }
+
+  /** The sidecar stops gracefully (SIGTERM, 30 s), so the mount flushes and detaches (spec §7.5). */
+  private async stopSidecar(owner: WorkloadRef): Promise<void> {
+    this.sleep(owner.ownerRef);
+    if (!this.d.drive) return;
+    const docker = this.docker();
+    const c = await this.sidecarOf(docker, owner, await this.d.containers.names(owner.ownerRef));
+    if (!c?.running) return;
+    await withTimeout(
+      docker.stop(c.id, SIDECAR_STOP_SECONDS),
+      SIDECAR_STOP_BOUND_MS,
+      `Stopping the drive's mount ${c.id} didn't finish within ${SIDECAR_STOP_BOUND_MS / 1000} s.`,
+    );
+  }
+
+  /**
+   * Everything of the workload beside its container (spec §8.1, §7.5): the sidecar (stopped gracefully first, then
+   * removed, bounded), the share folder through the cleanup helper, then the volumes (with any browser container that
+   * holds them). The volumes go last, so a cleanup that failed finds them on the next try and runs again. With no
+   * sidecar and no volume, nothing of the workload was ever here: no helper runs (nor its image is pulled).
+   */
+  private async removeRest(owner: WorkloadRef): Promise<void> {
+    const docker = this.docker();
+    const names = await this.d.containers.names(owner.ownerRef);
+    this.sleep(owner.ownerRef);
+    if (this.d.drive) {
+      const c = await this.sidecarOf(docker, owner, names);
+      if (c) {
+        if (c.running)
+          await withTimeout(
+            docker.stop(c.id, SIDECAR_STOP_SECONDS),
+            SIDECAR_STOP_BOUND_MS,
+            "stopping the drive's mount timed out",
+          ).catch((err: unknown) =>
+            // Removed by force below; the cleanup unmounts what a hard kill leaves.
+            this.d.log?.warn({ err, ref: owner.ownerRef }, "stopping the drive's mount failed"),
+          );
+        await withTimeout(
+          docker.remove(c.id, { force: true }),
+          REMOVE_BOUND_MS,
+          `Removing the drive's mount ${c.id} didn't finish within ${REMOVE_BOUND_MS / 1000} s.`,
+        );
+      }
+      const volumes = await Promise.all(volumesOf(names).map((v) => docker.volumeInspect(v)));
+      if (c || volumes.some(Boolean)) {
+        const { serverId } = await this.d.containers.identity();
+        const image = this.d.drive.mountImage;
+        await this.d.containers.ensureImage(image, AbortSignal.timeout(5 * 60_000));
+        const imageId = await docker.imageId(image);
+        if (!imageId) throw new Error(`The mount image ${image} isn't available.`);
+        await cleanupShare(docker, { imageId, names, ref: owner.ownerRef, serverId });
+      }
+    }
+    await removeVolumes(docker, names);
   }
 
   /**
@@ -105,8 +346,7 @@ export class DockerIsolation implements RunnerIsolation {
    * binary. A workload with no container fails the start closed, with no exec.
    */
   transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
-    const docker = this.d.connection.docker();
-    if (!docker) throw new Error(NO_DOCKER_CLIENT);
+    const docker = this.docker();
     const { binOf, ...reads } = this.d.transport;
     return dockerTransport({
       docker,
@@ -122,22 +362,27 @@ export class DockerIsolation implements RunnerIsolation {
 
   /**
    * Spec §9.2 step 1, §9.6, §11.3: with `agentId`, that process leaves its workspace's count, and the last one out stops
-   * the owner's container (bounded `stop({t: 5})`, never removed), which kills everything in it, background shells
-   * included. While another process of the workspace runs, nothing is stopped (undefined); the stop runs in the owner's
-   * chain and is skipped if a sibling acquired between the release and the stop (Q72). Without `agentId` (a
-   * reconcile's stop, no process leaving) the container is stopped in the owner's chain only if no process of the
-   * workspace is live when it runs (a hibernated owner's session may run in it). A listed one (`listedId`) is stopped
-   * by its id. A Docker error throws: the caller makes the agent `stop_failed`, keeping its slot.
+   * the owner's container (bounded `stop({t: 5})`), which kills everything in it, background shells included, then its
+   * sidecar (30 s grace). Volumes are kept. While another process of the workspace runs, nothing is stopped
+   * (undefined); the stop runs in the owner's chain and is skipped if a sibling acquired between the release and the
+   * stop (Q72). Without `agentId` (a reconcile's stop, no process leaving) the workload is stopped in the owner's chain
+   * only if no process of the workspace is live when it runs. A listed one (`listedId`) is stopped by its id. A Docker
+   * error throws: the caller makes the agent `stop_failed`, keeping its slot.
    */
   async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
     const { hosts, containers } = this.d;
     const { listedId } = owner;
-    const stop = listedId
-      ? async () => {
-          await containers.stopListed(listedId);
-          return true;
-        }
-      : () => containers.stopIfRunning(owner.ownerId, owner.ownerRef);
+    const stop = async () => {
+      // First: a stop that fails (the caller makes the agent stop_failed) never leaves the token writes running.
+      this.sleep(owner.ownerRef);
+      let stopped: boolean;
+      if (listedId) {
+        await containers.stopListed(listedId);
+        stopped = true;
+      } else stopped = await containers.stopIfRunning(owner.ownerId, owner.ownerRef);
+      await this.stopSidecar(owner);
+      return stopped;
+    };
     let stopped: boolean | undefined;
     if (agentId === undefined)
       stopped = await hosts.containerOp(owner.ownerId, async () =>
@@ -152,13 +397,13 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * S7 §8 step 4 (termination): stops the owner's container when it runs (bounded `stop({t: 5})`, so its processes
-   * get their graceful stop), then removes it, each step bounded; `{ container: "removed" }` when there was one. This is
-   * today's termination path, kept as it was: a remove is never a force-remove unless asked. `force` (spec §9.6, the
-   * last resort after a failed stop) force-removes it (Docker kills it first), and counts as removed even when none was
-   * left. With `agentId` that process leaves the workspace's count, and the container is removed only once no other
-   * process runs in it, re-checked in the owner's chain when it runs (Q72); undefined when it was left for them. A
-   * listed one (`listedId`, boot's leftover of a terminated agent) is force-removed by its id.
+   * Terminate or move (spec §8.1): stops the owner's container when it runs (bounded `stop({t: 5})`), removes it, then
+   * removes the sidecar, the volumes and the share folder; `{ container: "removed" }` when there was a container. A
+   * remove is never a force-remove unless asked. `force` (spec §9.6, the last resort after a failed stop)
+   * force-removes the container (Docker kills it first), and counts as removed even when none was left. With `agentId`
+   * that process leaves the workspace's count, and the workload is removed only once no other process runs in it,
+   * re-checked in the owner's chain when it runs (Q72); undefined when it was left for them. A listed one (`listedId`,
+   * boot's leftover of a terminated agent) is force-removed by its id.
    */
   async remove(
     owner: WorkloadRef,
@@ -167,13 +412,18 @@ export class DockerIsolation implements RunnerIsolation {
     const { hosts, containers } = this.d;
     const { listedId } = owner;
     const remove = async () => {
+      this.sleep(owner.ownerRef);
+      let removed: boolean;
       if (listedId) {
         await containers.removeListed(listedId);
-        return true;
+        removed = true;
+      } else if (!o.force) removed = await containers.remove(owner.ownerId, owner.ownerRef);
+      else {
+        await containers.forceRemove(owner.ownerId, owner.ownerRef);
+        removed = true;
       }
-      if (!o.force) return containers.remove(owner.ownerId, owner.ownerRef);
-      await containers.forceRemove(owner.ownerId, owner.ownerRef);
-      return true;
+      await this.removeRest(owner);
+      return removed;
     };
     let removed: boolean | undefined;
     if (o.agentId === undefined) removed = await hosts.containerOp(owner.ownerId, remove);
@@ -185,8 +435,9 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * Every container labelled with an agent id this database knows (spec §5.7 step 2). A container of another server
-   * or of a deleted agent is left out, as boot leaves it alone. Throws when Docker can't be listed (bounded).
+   * This server's agent containers (label `io.brownie.server`) whose agent id this database knows (spec §6.5). A
+   * container of another server or of a deleted agent is left out, as boot leaves it alone. Throws when Docker can't
+   * be listed (bounded).
    */
   async list(): Promise<WorkloadInfo[]> {
     const listed = await this.d.containers.listOurs();
@@ -209,7 +460,7 @@ export class DockerIsolation implements RunnerIsolation {
     return known.flat();
   }
 
-  /** None: the image supplies its own PATH and HOME, where the bundle's `bwn` is already first. */
+  /** None: the image supplies its own PATH and HOME, where the baked `bwn` is already on PATH. */
   baseEnv(): Record<string, string> {
     return {};
   }

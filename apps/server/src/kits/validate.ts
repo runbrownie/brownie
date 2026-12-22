@@ -1,5 +1,3 @@
-import { lstat, readdir } from "node:fs/promises";
-import path from "node:path";
 import {
   type Actor,
   actsAsHuman,
@@ -18,6 +16,7 @@ import {
   schemaIssueMessage,
   tier1EnvIssues,
 } from "@brownie/shared";
+import type { TreeView } from "../drive/trees.ts";
 import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
 import { parseJson, parseYaml } from "../profiles/parse.ts";
 import type { SecretCheck } from "../profiles/validate.ts";
@@ -60,12 +59,12 @@ const err = (
   extra: Partial<ProfileIssue> = {},
 ): ProfileIssue => ({ severity: "error", file, message, ...extra });
 
-/** Every entry under `dir` (hidden ones too: a bundled skill is mounted whole) must be a real folder or file. */
-async function hasLink(dir: string): Promise<boolean> {
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (e.isDirectory()) {
-      if (await hasLink(path.join(dir, e.name))) return true;
-    } else if (!e.isFile()) return true;
+/** Every entry under `rel` (hidden ones too: a bundled skill is mounted whole) must be a real folder or file. */
+async function hasLink(tree: TreeView, rel: string): Promise<boolean> {
+  for (const e of await tree.list(rel)) {
+    if (e.kind === "dir") {
+      if (await hasLink(tree, `${rel}/${e.name}`)) return true;
+    } else if (e.kind !== "file") return true;
   }
   return false;
 }
@@ -74,25 +73,24 @@ async function hasLink(dir: string): Promise<boolean> {
  * `skills/` (spec §5.1, Review Focus 4): a real folder whose non-hidden entries are real folders with no link anywhere
  * inside. Constant messages, except a folder name that passes the skill name rule.
  */
-async function bundledSkills(dir: string, structure: ProfileIssue[]): Promise<string[]> {
-  const root = path.join(dir, "skills");
-  const top = await lstat(root).catch(() => undefined);
+async function bundledSkills(tree: TreeView, structure: ProfileIssue[]): Promise<string[]> {
+  const top = await tree.stat("skills");
   if (!top) return [];
   const link = (message: string) => structure.push(err("skills", message));
-  if (!top.isDirectory()) {
+  if (top.kind !== "dir") {
     link("skills/ must be a folder, not a link.");
     return [];
   }
   const names: string[] = [];
-  for (const name of (await readdir(root)).sort()) {
+  const entries = (await tree.list("skills")).sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (const { name, kind } of entries) {
     if (name.startsWith(".")) continue;
     if (!HOST_SKILL_PATTERN.test(name)) {
       link("A folder under skills/ has a name a skill can't have.");
       continue;
     }
-    const st = await lstat(path.join(root, name)).catch(() => undefined);
-    if (!st?.isDirectory()) link(`skills/${name} must be a folder, not a link.`);
-    else if (await hasLink(path.join(root, name)).catch(() => true))
+    if (kind !== "dir") link(`skills/${name} must be a folder, not a link.`);
+    else if (await hasLink(tree, `skills/${name}`).catch(() => true))
       link(`skills/${name} holds a link; a kit can't.`);
     else names.push(name);
   }
@@ -100,10 +98,10 @@ async function bundledSkills(dir: string, structure: ProfileIssue[]): Promise<st
 }
 
 /**
- * Reads a kit (spec §5.1, §5.3): its documents (`texts`), and its `skills/` tree under `dir`, which stays on disk.
+ * Reads a kit (spec §5.1, §5.3): its documents (`texts`), and its `skills/` tree.
  * Reads only.
  */
-export async function readKit(texts: KitTexts, dir: string): Promise<KitRead> {
+export async function readKit(texts: KitTexts, tree: TreeView): Promise<KitRead> {
   const parseIssues: ProfileIssue[] = [];
   let yaml: Record<string, unknown> = {};
   let mcp: KitDoc["mcp"] = { mcpServers: {} };
@@ -133,21 +131,15 @@ export async function readKit(texts: KitTexts, dir: string): Promise<KitRead> {
     else mcp = { ...m.value, mcpServers: m.value.mcpServers };
   }
 
-  return { doc: { yaml, mcp }, parseIssues, ...(await readKitTree(dir)) };
+  return { doc: { yaml, mcp }, parseIssues, ...(await readKitTree(tree)) };
 }
 
-/** A kit's `skills/` tree under `dir`, which stays on disk: its structural issues and its bundled skill names. */
+/** A kit's `skills/` tree: its structural issues and its bundled skill names. */
 export async function readKitTree(
-  dir: string,
+  tree: TreeView,
 ): Promise<{ structure: ProfileIssue[]; bundledSkills: string[] }> {
   const structure: ProfileIssue[] = [];
-  // The folder holds the tree: through a link it would be a folder anywhere on the host.
-  const own = await lstat(dir).catch(() => undefined);
-  if (own?.isSymbolicLink()) {
-    structure.push(err("skills", "The kit's folder must be a folder, not a link."));
-    return { structure, bundledSkills: [] };
-  }
-  return { structure, bundledSkills: await bundledSkills(dir, structure) };
+  return { structure, bundledSkills: await bundledSkills(tree, structure) };
 }
 
 export type KitValidation = {

@@ -848,9 +848,9 @@ test("Runner: Host runners turned off explain itself in a Why popover (distinct 
   });
   const rt = within(await section("Runner"));
   await userEvent.click(rt.getByRole("button", { name: "Why are Host runners turned off?" }));
-  const pop = await screen.findByText(/An operator has to allow unsandboxed agents/);
+  const pop = await screen.findByText(/An operator has to turn on Host runners/);
   expect(pop.textContent).toBe(
-    "An operator has to allow unsandboxed agents by setting BROWNIE_ALLOW_HOST_RUNNERS=true. Until then this agent can't start.",
+    "An operator has to turn on Host runners by setting BROWNIE_ALLOW_HOST_RUNNERS=true on the server. Until then this agent can't start.",
   );
   expect(pop.tagName).toBe("P");
   expect(pop.parentElement?.children).toHaveLength(1);

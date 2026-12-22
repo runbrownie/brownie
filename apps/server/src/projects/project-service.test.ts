@@ -6,6 +6,7 @@ import { MSG } from "@brownie/shared";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import { testKitIndex } from "../kits/testing/fake-kits.ts";
@@ -29,7 +30,7 @@ beforeAll(async () => {
   home = mkdtempSync(path.join(tmpdir(), "bwn-proj-home-"));
   const configs = testConfigStore(t.db, home, new KeyedMutex());
   readModel = new ConfigReadModel({ db: t.db, configs });
-  kits = testKitIndex({ db: t.db, brownieHome: home, library: null as never, configs });
+  kits = testKitIndex({ db: t.db, drive: driveOfHome(home), library: null as never, configs });
   const runtimes = { requestRestart: async (id: string) => void restarts.push(id) };
   svc = new ProjectService({ db: t.db, runtimes: runtimes as never, readModel, kits });
   root = mkdtempSync(path.join(tmpdir(), "bwn-proj-"));

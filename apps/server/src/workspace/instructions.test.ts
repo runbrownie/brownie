@@ -27,7 +27,7 @@ const caps: HarnessCapabilities = {
   selfStartedTurns: true,
   sessions: true,
 };
-const harness = {
+const harness: Parameters<typeof buildInstructions>[1] = {
   label: "Claude Code",
   caps,
   workdirNote: "A CLAUDE.md you create there is not loaded.",
@@ -40,7 +40,8 @@ const input: InstructionsInput = {
   description: "Owns delivery.",
   persona: null,
   manager: { kind: "agent", ...who("cto"), displayName: "CTO" },
-  workdir: "/h/of/agents/lead/workspace",
+  workdir: "/home/agent",
+  notes: { path: "/home/agent/brownie/agents/lead/AGENTS.md" },
   projects: [{ name: "app", hostPath: "/code/app" }],
   secretNames: ["GH_TOKEN"],
   peers: [],
@@ -516,7 +517,7 @@ test("a mention in a description survives, and a forged mention shape does not r
 });
 
 const NOTES =
-  "Keep notes you want to carry forward in AGENTS.md in your working directory; your role above is set by your managers.";
+  "- Your notes: `/home/agent/brownie/agents/lead/AGENTS.md`. Keep what you want to carry forward there.";
 
 test("the persona renders under Your role right after the identity block, for both kinds", () => {
   const md = build({ ...input, persona: "You review UI." });
@@ -545,8 +546,26 @@ test("no persona: no role heading and no pointer to it; the notes line stays", (
     expect(md).not.toContain('"Your role"');
     expect(md).not.toContain("AGENTS.md.");
     expect(md).toContain(
-      `- Your working directory is /h/of/agents/lead/workspace. It is yours; files you create there persist. ${NOTES} A CLAUDE.md you create there is not loaded.`,
+      `- Your working directory is /home/agent. It is yours; files you create there persist. A CLAUDE.md you create there is not loaded.\n${NOTES}\n`,
     );
+  }
+});
+
+test("the notes: imported by their path, copied in, or (read by the harness itself) left to the line", () => {
+  const path = "/home/agent/brownie/agents/lead/AGENTS.md";
+  const imported = build(input, { ...harness, notesBy: "import" as const });
+  expect(imported.endsWith(`\n## Your notes\n\n@${path}\n`)).toBe(true);
+  const inline = { ...harness, notesBy: "inline" as const };
+  const copied = build({ ...input, notes: { path, text: "Ship on Fridays.\n" } }, inline);
+  expect(copied.endsWith("\n## Your notes\n\nShip on Fridays.\n")).toBe(true);
+  expect(copied).not.toContain(`@${path}`);
+  // On a Host runner the harness reads them from its cwd: no copy, so they never load twice.
+  for (const md of [
+    build(input, inline),
+    build({ ...input, notes: { path, text: " " } }, inline),
+  ]) {
+    expect(md).not.toContain("## Your notes");
+    expect(md).toContain(NOTES);
   }
 });
 
@@ -664,7 +683,7 @@ test("the Chief of Staff's instructions say a secret in use can be deleted (it i
 test("the Chief of Staff asks first before local, and is told the risk id is the acknowledgement, not a yes/no", () => {
   const chief = build({ ...input, chiefOfStaff: { ownerName: "Or Levi" } });
   expect(chief).toContain(
-    "- Ask first for: using the local runtime or unsandboxing an agent (once Or Levi agrees, a harness that asks for an acknowledgement to run locally takes its risk id as `acknowledged_risk`);",
+    "- Ask first for: putting an agent on a Host runner or unsandboxing an agent (once Or Levi agrees, a harness that asks for an acknowledgement to run locally takes its risk id as `acknowledged_risk`);",
   );
   expect(chief).not.toContain("acknowledged_risk: true");
 });

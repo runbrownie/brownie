@@ -7,7 +7,7 @@ import {
 import { CODEX } from "@brownie/shared";
 import { codexHomeOf } from "../../workspace/paths.ts";
 import type { HarnessAdapter } from "../types.ts";
-import { deliverCodexAccount, deliverCodexKey, releaseCodexKey } from "./credential.ts";
+import { deliverCodexAccount, deliverCodexKey } from "./credential.ts";
 import { secretNamesOf, toCodexMcp } from "./mcp.ts";
 import { codexEffortsOf, codexModels } from "./models.ts";
 import { verifyCodexKey } from "./verify.ts";
@@ -55,34 +55,17 @@ export const classifyCodexCredentialError: NonNullable<
   return undefined;
 };
 
-/** The credential half of the Codex adapter. `stateDir` is `<BROWNIE_HOME>/state`. */
+/** The credential half of the Codex adapter (runners spec §10): an API key as env, a ChatGPT sign-in as its link. */
 export function codexCredentialHooks(o: {
-  stateDir: string;
   fetch?: typeof fetch;
-}): Pick<
-  HarnessAdapter,
-  "deliverCredential" | "releaseCredential" | "verifyCredential" | "classifyCredentialError"
-> {
+}): Pick<HarnessAdapter, "deliverCredential" | "verifyCredential" | "classifyCredentialError"> {
   return {
-    deliverCredential: (c, where) => {
-      if (c.kind === "chatgpt" && c.accountKey !== undefined)
-        return deliverCodexAccount({
-          stateDir: o.stateDir,
-          codexHome: where.processDir,
-          accountKey: c.accountKey,
-        });
+    deliverCredential: (c) => {
+      if (c.kind === "chatgpt" && c.accountKey !== undefined) return deliverCodexAccount();
       if (c.kind !== "api_key" || c.value === undefined)
         throw new Error(`Codex has no ${c.kind} credentials.`);
-      return deliverCodexKey({
-        stateDir: o.stateDir,
-        ownerRef: where.ownerRef,
-        ref: where.ref,
-        workdir: where.workdir,
-        codexHome: where.processDir,
-        key: c.value,
-      });
+      return deliverCodexKey(c.value);
     },
-    releaseCredential: ({ ref, ownerRef, how }) => releaseCodexKey(o.stateDir, ownerRef, ref, how),
     verifyCredential: (kind, value) =>
       kind === "api_key"
         ? verifyCodexKey(value, o.fetch)
@@ -112,11 +95,9 @@ export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e
 
 const quiet: DriverLog = { debug() {}, info() {}, warn() {}, error() {} } as unknown as DriverLog;
 
-/** Codex behind the adapter (spec §13): `codex app-server` over the agent's transport, an API key as a mounted file. */
+/** Codex behind the adapter (spec §13): `codex app-server` over the agent's transport, an API key as env. */
 export function createCodexAdapter(o: {
   bins: { host: string; docker: string };
-  /** `<BROWNIE_HOME>/state`: where the key file lives (spec §8.1). */
-  stateDir: string;
   log?: DriverLog;
   fetch?: typeof fetch;
 }): HarnessAdapter {
@@ -134,7 +115,7 @@ export function createCodexAdapter(o: {
     credentialKinds: CODEX.credentialKinds,
     configFiles: CODEX.configFiles,
     ...codexModelHooks({ bin: o.bins.host }),
-    ...codexCredentialHooks({ stateDir: o.stateDir, ...(o.fetch ? { fetch: o.fetch } : {}) }),
+    ...codexCredentialHooks(o.fetch ? { fetch: o.fetch } : {}),
     driver: createCodexDriver({ log: o.log ?? quiet }),
     prepareWorkspace: prepareCodexWorkspace,
     // The same refusal the start makes (workspace.ts), shown in Configure (spec §13.4).
@@ -155,7 +136,7 @@ export function createCodexAdapter(o: {
     },
     processDir: codexHomeOf,
     contextFile: codexContextFile,
-    instructions: { notes: codexInstructionNotes },
+    instructions: { notesBy: "inline", notes: codexInstructionNotes },
     // Codex's user-scope skills: the container's writable layer outlives a process (spec §13.2).
     dockerHomeScrub: [".agents/skills"],
     isResumeUnrecoverable,

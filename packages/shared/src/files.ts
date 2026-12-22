@@ -46,6 +46,8 @@ export const openFileSchema = z.object({
   size: z.number().int().nonnegative(),
   modifiedAt: z.iso.datetime(),
   executable: z.boolean().optional(),
+  /** Set when Brownie writes the file ("generated": shown, never saved) or it holds a credential ("credential": never opened). */
+  readOnly: z.enum(["generated", "credential"]).optional(),
   view: fileViewSchema,
 });
 export type OpenFile = z.infer<typeof openFileSchema>;
@@ -56,3 +58,27 @@ export const savedFileSchema = z.object({
   modifiedAt: z.iso.datetime(),
 });
 export type SavedFile = z.infer<typeof savedFileSchema>;
+
+/** A file put into Team files: where it is and what it came to. */
+export const uploadedFileSchema = z.object({
+  path: z.string(),
+  size: z.number().int().nonnegative(),
+  modifiedAt: z.iso.datetime(),
+});
+export type UploadedFile = z.infer<typeof uploadedFileSchema>;
+
+/** A new folder in Team files. */
+export const newFolderSchema = z.object({ path: z.string().min(1) });
+export type NewFolder = z.infer<typeof newFolderSchema>;
+
+/**
+ * A delete in Team files, answered at once. `undo.at` is the moment before it, what the undo restores to; the undo is
+ * accepted until `undo.undoUntil`. A link's delete has no undo (null): the drive keeps no history of links.
+ */
+export const deletedFileSchema = z.object({
+  undo: z.object({ undoUntil: z.iso.datetime(), at: z.iso.datetime() }).nullable(),
+});
+export type DeletedFile = z.infer<typeof deletedFileSchema>;
+
+export const undoDeleteSchema = z.object({ path: z.string().min(1), at: z.iso.datetime() });
+export type UndoDelete = z.infer<typeof undoDeleteSchema>;

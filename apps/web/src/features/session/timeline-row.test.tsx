@@ -188,7 +188,7 @@ test("timeline: a runner error has no fix link but explains the gate in its Why 
   await userEvent.click(
     within(row).getByRole("button", { name: "Why are Host runners turned off?" }),
   );
-  expect(await screen.findByText(/An operator has to allow unsandboxed agents/)).toHaveTextContent(
+  expect(await screen.findByText(/An operator has to turn on Host runners/)).toHaveTextContent(
     "BROWNIE_ALLOW_HOST_RUNNERS=true",
   );
 });

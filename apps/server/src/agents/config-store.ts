@@ -1,5 +1,3 @@
-import { lstat, mkdir, readdir, readFile, rmdir } from "node:fs/promises";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import {
   AGENT_CONFIG_FILES,
@@ -24,15 +22,14 @@ import {
 } from "@brownie/shared";
 import { eq, inArray } from "drizzle-orm";
 import type { ConfigDocuments, DocOwner } from "../config-docs/documents.ts";
-import { FieldError } from "../errors.ts";
-import { FIELD_MSG } from "../field-messages.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { agentFolder, avatarFile } from "../drive/layout.ts";
+import { removeTree } from "../drive/trees.ts";
 import { avatarStat, readAvatar } from "../profiles/avatar.ts";
 import { parseCodexToml, parseJson, parseYaml } from "../profiles/parse.ts";
 import { redactOutput } from "../redact.ts";
-import { scanBundledSkills } from "../workspace/links.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import { agentConfigDir, agentDir } from "../workspace/paths.ts";
-import { SafeFs, UnsafePathError } from "../workspace/safe-fs.ts";
+import { copyProfileTrees } from "./profile-copy.ts";
 
 export type AgentConfigFiles = Record<
   AgentConfigFile,
@@ -42,9 +39,6 @@ export type AgentConfigFiles = Record<
 export type ParsedConfig =
   | { yaml: AgentYaml; doc: ConfigDoc; persona: string | null }
   | { issues: ProfileIssue[] };
-
-/** The agent's avatar, copied from its profile at creation (spec §5.1). */
-const AVATAR_FILE = "avatar.svg";
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -75,17 +69,13 @@ export type ConfigAgent = { id: string; ref: string };
 
 /**
  * An agent's configuration: its documents (`agent.yaml`, `persona.md`, `settings.json`/`codex.toml`, `mcp.json`) in
- * `config_documents`, owned by its principal id (spec §7.8); its bundled skills and avatar stay in
- * `agents/<ref>/config/` on disk, every access through `SafeFs`. Callers name the agent by its ref.
+ * `config_documents`, owned by its principal id (spec §7.8); its bundled skills are on the drive at
+ * `/agents/<ref>/skills/` and its avatar at `/avatars/<ref>.svg`. Callers name the agent by its ref.
  */
 export class AgentConfigStore {
   constructor(
-    private readonly d: { db: Db; docs: ConfigDocuments; brownieHome: string; lock: KeyedMutex },
+    private readonly d: { db: Db; docs: ConfigDocuments; drive: DriveClient; lock: KeyedMutex },
   ) {}
-
-  private root(ref: string) {
-    return agentConfigDir(this.d.brownieHome, ref);
-  }
 
   /** The documents' owner for a ref; null when no principal holds it. */
   private async owner(ref: string): Promise<DocOwner | null> {
@@ -106,20 +96,6 @@ export class AgentConfigStore {
       out[f] = { content: doc?.content ?? null, hash: doc?.hash ?? null };
     }
     return out;
-  }
-
-  /**
-   * A SafeFs on `config/` (which checks `config/` and everything under it), once the agent's own folder is known not to
-   * be a link: through a linked `agents/<ref>`, `config/` would be a real folder outside `agents/`.
-   */
-  private async safe(ref: string): Promise<SafeFs> {
-    const own = agentDir(this.d.brownieHome, ref);
-    const st = await lstat(own).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return null;
-      throw err;
-    });
-    if (st?.isSymbolicLink()) throw new UnsafePathError(own);
-    return new SafeFs(this.root(ref));
   }
 
   /** The documents with their hashes; both null for one that doesn't exist. */
@@ -185,17 +161,25 @@ export class AgentConfigStore {
   }
 
   /**
-   * The bundled skills' names (`config/skills/<name>/`, spec §10.3), for Configure's read-only rows. A layout the start
-   * would refuse (a link, a file) lists none here: the start's own error names it.
+   * The bundled skills' names (`/agents/<ref>/skills/<name>/` on the drive, spec §10.3), for Configure's read-only
+   * rows. A layout the start would refuse (a link, a file) lists none here: the start's own error names it.
    */
   async bundledSkills(ref: string): Promise<string[]> {
     return (await this.bundledSkillDirs(ref)).map((s) => s.name);
   }
 
-  /** The bundled skills with their real folders (the own capability layer); none for a layout the start refuses. */
+  /** The bundled skills with their drive folders (the own capability layer); none for a layout the start refuses. */
   async bundledSkillDirs(ref: string): Promise<{ name: string; realDir: string }[]> {
+    const root = `${agentFolder(ref)}/skills`;
     try {
-      return await scanBundledSkills(this.root(ref));
+      const entries = await this.d.drive.list(root);
+      const out: { name: string; realDir: string }[] = [];
+      for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        if (e.name.startsWith(".")) continue;
+        if (e.kind !== "dir") return [];
+        out.push({ name: e.name, realDir: `${root}/${e.name}` });
+      }
+      return out;
     } catch {
       return [];
     }
@@ -224,61 +208,36 @@ export class AgentConfigStore {
   }
 
   /**
-   * Claims `config/` on disk (a non-recursive mkdir), writes the documents under the agent's principal id, copies
-   * `skillsFrom/<name>/` folders into `config/skills/` and writes `avatar` as `config/avatar.svg`. The principal need
-   * not be committed yet. Not transactional: a caller whose create fails afterwards calls `discard`.
+   * Writes the documents under the agent's principal id and, from a profile, copies its trees onto the drive (its
+   * `files/` and `skills/` into `/agents/<ref>/`, its avatar to `/avatars/<ref>.svg`, one server-side copy per file).
+   * The principal need not be committed yet. Not transactional: a caller whose create fails afterwards calls `discard`.
    */
   async create(
     agent: ConfigAgent,
     files: Partial<Record<AgentConfigFile, string>>,
-    skillsFrom?: string,
-    avatar?: Buffer,
+    fromProfile?: string,
   ): Promise<void> {
-    await mkdir(agentDir(this.d.brownieHome, agent.ref), { recursive: true });
-    const safe = await this.safe(agent.ref);
-    try {
-      await mkdir(this.root(agent.ref));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new FieldError("handle", FIELD_MSG.handleFolderExists, "folder_exists");
-      }
-      throw err;
-    }
     await this.d.docs.write({ kind: "agent", id: agent.id }, files);
-    if (skillsFrom) {
-      for (const e of await readdir(skillsFrom, { withFileTypes: true })) {
-        if (e.isDirectory())
-          await copyTree(safe, path.join(skillsFrom, e.name), `skills/${e.name}`);
-      }
-    }
-    if (avatar) await safe.writeFile(AVATAR_FILE, avatar);
+    if (fromProfile) await copyProfileTrees(this.d.drive, fromProfile, agent.ref);
   }
 
-  /**
-   * Removes what a failed create made: the agent's documents, and the `config/` folder (never following a link), then
-   * the agent's folder when nothing else is left in it.
-   */
+  /** Removes what a failed create made: the agent's documents, its folder on the drive and its avatar. */
   async discard(agent: ConfigAgent): Promise<void> {
     await this.d.docs.removeOwner({ kind: "agent", id: agent.id });
-    await (await this.safe(agent.ref)).removeAll();
-    await rmdir(agentDir(this.d.brownieHome, agent.ref)).catch(() => {});
+    await removeTree(this.d.drive, agentFolder(agent.ref));
+    await this.d.drive.remove(avatarFile(agent.ref));
   }
 
   /**
-   * The agent's `config/avatar.svg` version (`"<mtimeMs>-<size>"`), or null: absent, too large, or failing the link
-   * checks (`avatarStat`: a regular file whose realpath is inside `config/`, which is inside `agents/`).
+   * The agent's `/avatars/<ref>.svg` version, or null: absent, not a regular file or too large (`avatarStat`).
    */
   async avatarVersion(ref: string): Promise<string | null> {
-    return (await avatarStat(this.root(ref), this.agentsRoot())).version;
+    return (await avatarStat(this.d.drive, avatarFile(ref))).version;
   }
 
-  /** The avatar's bytes, read from the handle the link checks ran on; null when `avatarVersion` would be. */
+  /** The avatar's bytes; null when `avatarVersion` would be. */
   async avatar(ref: string): Promise<{ version: string; body: Buffer } | null> {
-    return readAvatar(this.root(ref), this.agentsRoot());
-  }
-
-  private agentsRoot() {
-    return path.join(this.d.brownieHome, "agents");
+    return readAvatar(this.d.drive, avatarFile(ref));
   }
 
   /** `parse` over the stored documents. */
@@ -399,18 +358,5 @@ export class AgentConfigStore {
       out.push({ ref: a.ref, maySpawn: maySpawnKey(text) });
     }
     return out;
-  }
-}
-
-/** Copies a trusted source folder into `dest` below the safe root; links and special files are skipped, never followed. */
-async function copyTree(safe: SafeFs, from: string, dest: string): Promise<void> {
-  await safe.mkdirp(dest);
-  for (const e of await readdir(from, { withFileTypes: true })) {
-    const src = path.join(from, e.name);
-    const to = `${dest}/${e.name}`;
-    if (e.isDirectory()) await copyTree(safe, src, to);
-    else if (e.isFile()) {
-      await safe.writeFile(to, await readFile(src));
-    }
   }
 }

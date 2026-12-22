@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   type Actor,
   acknowledgedRiskSchema,
@@ -24,14 +23,18 @@ import {
   expectKind,
   exportBundle,
   exportFileName,
+  hasMissing,
   importBundle,
   MAX_EXPORT_ZIP_BYTES,
+  missingMessage,
 } from "../config-docs/export.ts";
 import { ApiError } from "../errors.ts";
 import type { Viewer } from "../principals/viewer.ts";
-import { readAvatar } from "../profiles/avatar.ts";
 import { profileView } from "../profiles/profile-view.ts";
 import { runnerView } from "../runners/view.ts";
+
+/** The lead of the refusal for an import that names what this server lacks (CPO clarification 17). */
+export const PROFILE_IMPORT_NEEDS = "This profile needs";
 
 const params = z.object({ name: nameSchema });
 const fileParams = z.object({ name: nameSchema, file: profileFileSchema });
@@ -93,16 +96,14 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   /**
-   * U2 §15.3: the profile's `avatar.svg` (on disk in its folder), served from the handle the symlink checks ran on
-   * (`readAvatar`). The folder is the indexed profile's, never the URL's; anything absent, rejected or over 256 KB is 404. The SVG is locked down:
+   * U2 §15.3: the profile's `avatar.svg` (on the drive, in its folder), never through a link (`readAvatar`). The folder
+   * is the indexed profile's, never the URL's; anything absent, rejected or over 256 KB is 404. The SVG is locked down:
    * no sniffing, and a CSP that forbids scripts and fetches and sandboxes it even when opened directly. It's loaded by
    * signed link (spec §4.6), whose URL changes at every mint: a short private cache, never `immutable`.
    */
   app.get("/api/profiles/:name/avatar.svg", { schema: { params } }, async (req, reply) => {
     const row = await app.profiles.scanOne(req.params.name);
-    const avatar = row
-      ? await readAvatar(path.join(app.profiles.dir, row.name), app.profiles.dir)
-      : null;
+    const avatar = row ? await app.profiles.avatar(row.name) : null;
     if (!avatar) throw new ApiError(404, "avatar_not_found", "This profile has no avatar.");
     return reply
       .header("Content-Type", "image/svg+xml")
@@ -206,7 +207,16 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
         "Content-Disposition",
         `attachment; filename="${exportFileName("profile", req.params.name)}"`,
       )
-      .send(Buffer.from(exportBundle("profile", req.params.name, docs)));
+      .send(
+        Buffer.from(
+          exportBundle(
+            "profile",
+            req.params.name,
+            docs,
+            await app.profiles.exportTree(req.params.name),
+          ),
+        ),
+      );
   });
 
   // The body is the zip, so a local profile's acknowledgement (spec §13.1) rides in the query.
@@ -215,11 +225,19 @@ export const profilesRoutes: FastifyPluginAsyncZod = async (app) => {
       throw new ApiError(415, "unsupported_media_type", EXPORT_MSG.noZipBody);
     const bundle = importBundle(new Uint8Array(req.body as Buffer));
     expectKind(bundle, "profile");
+    // One message names everything this server lacks; nothing is written.
+    const missing = await app.profiles.missingReferences(bundle.documents, bundle.files);
+    if (hasMissing(missing))
+      throw new ApiError(400, "invalid_config", missingMessage(PROFILE_IMPORT_NEEDS, missing), {
+        issues: [],
+        missing,
+      });
     await app.profiles.importDocuments(
       bundle.name,
       bundle.documents,
       humanOf(req),
       req.query.acknowledgedRisk,
+      bundle.files,
     );
     return reply.code(201).send({ profile: await detailOf(bundle.name, req.viewer) });
   });

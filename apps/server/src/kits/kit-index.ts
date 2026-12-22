@@ -1,6 +1,3 @@
-import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { type Db, type KitRow, schema } from "@brownie/db";
 import {
   type Actor,
@@ -33,15 +30,31 @@ import {
   type DocOwner,
   type DocsTx,
 } from "../config-docs/documents.ts";
-import { EXPORT_MSG } from "../config-docs/export.ts";
+import {
+  bundledOf,
+  checkTree,
+  EXPORT_MSG,
+  type References,
+  readExportTree,
+  referencesOf,
+} from "../config-docs/export.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { KITS, kitFolder, kitSkillFolder } from "../drive/layout.ts";
+import {
+  driveTree,
+  plannedTree,
+  planSkillFiles,
+  removeTree,
+  removeWritten,
+  type TreeView,
+  writeNewTree,
+} from "../drive/trees.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer, viewerOfActor } from "../principals/viewer.ts";
 import { KeyLock } from "../profiles/key-lock.ts";
-import { readNoFollow } from "../profiles/profile-index.ts";
 import { copyIdentityToYaml } from "../profiles/yaml-write.ts";
-import { kitDir, kitsDir } from "../workspace/paths.ts";
 import { carriesAny, DEFAULT_KIT } from "./carries.ts";
 import {
   type KitDoc,
@@ -87,14 +100,15 @@ export type KitCarriers = {
 /**
  * The kits (spec §5.1, §5.3, §5.5, §7.8), modelled on `ProfileIndex`: each one's documents (`kit.yaml`, `mcp.json`) in
  * `config_documents`, owned by its name, and its `kits` row, the documents' latest parse, written in the same
- * transaction as every document write. Its `skills/` tree stays in `kits/<name>/` on disk. `default` is re-created
+ * transaction as every document write. Its `skills/` tree is on the drive at `/kits/<name>/`. `default` is re-created
  * whenever it is missing (boot and every scan); an invalid one is left as it is, so starts fail closed on it. Kit names
  * are permanent: there is no rename.
  */
 export class KitIndex {
-  /** `kits/`: where each kit's `skills/` tree is, under its name. */
-  readonly dir: string;
-  private readonly brownieHome: string;
+  /** `/kits`: where each kit's `skills/` tree is on the drive, under its name. */
+  readonly dir = KITS;
+  private readonly drive: DriveClient;
+  private readonly skillsChanged: (() => Promise<void>) | undefined;
   private readonly db: Db;
   private readonly docs: ConfigDocuments;
   private readonly library: Pick<LibraryIndex, "resolveSkill">;
@@ -112,7 +126,8 @@ export class KitIndex {
 
   constructor(d: {
     db: Db;
-    brownieHome: string;
+    /** The drive that holds each kit's `skills/` tree. */
+    drive: DriveClient;
     /** Listed skills are validated through the Library (spec §6.6). */
     library: Pick<LibraryIndex, "resolveSkill">;
     /** Who carries a kit: every non-terminated agent's agent.yaml (spec §14). */
@@ -126,7 +141,10 @@ export class KitIndex {
     changes?: () => Pick<ConfigChanges, "kitSaved">;
     /** Records a kit write once it is stored (spec §6.2). */
     actions?: OrgActionsPort;
+    /** Runners spec §7.3: a kit with skills was created, imported or deleted; the skills' ACLs follow. */
+    skillsChanged?: () => Promise<void>;
   }) {
+    this.skillsChanged = d.skillsChanged;
     this.actions = d.actions;
     this.db = d.db;
     this.docs = new ConfigDocuments(d.db);
@@ -134,8 +152,12 @@ export class KitIndex {
     this.library = d.library;
     this.readModel = d.readModel;
     this.policy = d.policy;
-    this.brownieHome = d.brownieHome;
-    this.dir = kitsDir(d.brownieHome);
+    this.drive = d.drive;
+  }
+
+  /** The kit is stored: a failure writing the skills' ACLs never fails it (the next sync writes them again). */
+  private async skillsChangedSafely(): Promise<void> {
+    await this.skillsChanged?.().catch(() => {});
   }
 
   /** Spec §6.2: a kit write, once it is stored (`OrgActions.emit` never throws). */
@@ -149,7 +171,11 @@ export class KitIndex {
 
   private folder(name: string) {
     if (!NAME_PATTERN.test(name)) throw notFound(name);
-    return kitDir(this.brownieHome, name);
+    return kitFolder(name);
+  }
+
+  private tree(name: string): TreeView {
+    return driveTree(this.drive, this.folder(name));
   }
 
   private owner(name: string): DocOwner {
@@ -166,7 +192,6 @@ export class KitIndex {
    * stays as it is (spec §5.1).
    */
   async ensureDefault(): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
     if ((await this.stored(DEFAULT_KIT)).has("kit.yaml")) return;
     // Without the kit's lock (callers may hold it, as `peekLayer` under `kitSaved` does): the null base makes the
     // write create-only, so a default written meanwhile stays.
@@ -203,7 +228,7 @@ export class KitIndex {
   /** The documents parsed and validated as the row records them; reads only. */
   private async parse(name: string, texts: KitTexts, refs: KitRefs) {
     const dir = this.folder(name);
-    const read = await readKit(texts, dir);
+    const read = await readKit(texts, this.tree(name));
     // The row is the index's: a missing secret key warns, so the kit stays valid and carriers fail closed at start.
     const v = await validateKit({ before: null, after: read, actor: null, refs, mode: "scan" });
     return { dir, read, v, valid: !!v.config && !v.issues.some((i) => i.severity === "error") };
@@ -358,7 +383,7 @@ export class KitIndex {
       .from(schema.kits)
       .where(eq(schema.kits.name, name));
     if (!row?.valid) return [];
-    const tree = await readKitTree(this.folder(name)).catch(() => undefined);
+    const tree = await readKitTree(this.tree(name)).catch(() => undefined);
     if (!tree || tree.structure.length) return [];
     return [...tree.bundledSkills].sort();
   }
@@ -472,9 +497,9 @@ export class KitIndex {
   }
 
   /**
-   * The kit as a capability layer (Task 2's shape). Listed skills are Library skills; a bundled skill's `dir` is the
-   * exact `realpath(kits/<name>/skills)/<skill>`, each re-checked to be a real folder there (a link planted since the
-   * scan refuses the kit).
+   * The kit as a capability layer (Task 2's shape). Listed skills are Library skills; a bundled skill's `dir` is its
+   * drive folder `/kits/<name>/skills/<skill>`, each re-checked to be a real folder there (a link placed since the scan
+   * refuses the kit).
    */
   async layerOf(name: string): Promise<Layer> {
     return this.layerFrom(name, await this.loadValid(name));
@@ -490,11 +515,10 @@ export class KitIndex {
     if (name === DEFAULT_KIT) await this.ensureDefault();
     const texts = textsOf(await this.stored(name));
     if (texts["kit.yaml"] === undefined) throw missing();
-    const { dir, read, v, valid } = await this.parse(name, texts, await this.refs());
+    const { read, v, valid } = await this.parse(name, texts, await this.refs());
     if (!valid || !v.config)
       throw new ApiError(409, "kit_invalid", `Kit ${name} has errors. Fix it in Kits.`);
     return this.layerFrom(name, {
-      dir,
       config: v.config,
       doc: read.doc,
       bundledSkills: read.bundledSkills,
@@ -509,7 +533,7 @@ export class KitIndex {
     if (!NAME_PATTERN.test(name)) return undefined;
     const texts = textsOf(await this.stored(name));
     if (texts["kit.yaml"] === undefined) return undefined;
-    return (await readKit(texts, this.folder(name)).catch(() => undefined))?.doc;
+    return (await readKit(texts, this.tree(name)).catch(() => undefined))?.doc;
   }
 
   /** Runs `fn` under the kit's lock (not re-entrant: `fn` must take no kit's lock; read kits with `peekLayer`). */
@@ -519,23 +543,17 @@ export class KitIndex {
 
   private async layerFrom(
     name: string,
-    {
-      dir,
-      config,
-      doc,
-      bundledSkills,
-    }: { dir: string; config: KitYaml; doc: KitDoc; bundledSkills: string[] },
+    { config, doc, bundledSkills }: { config: KitYaml; doc: KitDoc; bundledSkills: string[] },
   ): Promise<Layer> {
     const skills: Layer["skills"] = (config.skills ?? []).map((s) => ({
       name: s,
       kind: "library",
     }));
     if (bundledSkills.length) {
-      const root = await realpath(path.join(dir, "skills"));
       for (const s of bundledSkills) {
-        const at = path.join(root, s);
-        const st = await lstat(at).catch(() => undefined);
-        if (!st?.isDirectory() || (await realpath(at)) !== at)
+        const at = kitSkillFolder(name, s);
+        const st = await this.drive.stat(at);
+        if (st?.kind !== "dir")
           throw new ApiError(409, "kit_invalid", `Kit ${name} has errors. Fix it in Kits.`);
         skills.push({ name: s, kind: "bundled", dir: at });
       }
@@ -544,6 +562,7 @@ export class KitIndex {
       source: name === DEFAULT_KIT ? { kind: "default" } : { kind: "kit", name },
       env: config.env ?? {},
       secrets: config.secrets ?? {},
+      git: config.git ?? {},
       mcpServers: doc.mcp.mcpServers,
       skills,
       projects: config.projects ?? [],
@@ -642,9 +661,9 @@ export class KitIndex {
   /** Throws the errors a change causes: the kit validated as `was` and as `now`, both in write mode. Reads only. */
   private async refuseCaused(name: string, actor: Actor, was: KitTexts, now: KitTexts) {
     const refs = await this.refs();
-    const dir = this.folder(name);
-    const before = await readKit(was, dir);
-    const after = await readKit(now, dir);
+    const tree = this.tree(name);
+    const before = await readKit(was, tree);
+    const after = await readKit(now, tree);
     const doc = before.parseIssues.length ? null : before.doc;
     const base = { refs, mode: "write" as const };
     const had = new Set(
@@ -659,7 +678,7 @@ export class KitIndex {
   /** Whether a new kit can't take `name`: it has documents, or a folder of trees is left at it. */
   private async taken(name: string): Promise<boolean> {
     if ((await this.stored(name)).size > 0) return true;
-    return !!(await lstat(this.folder(name)).catch(() => undefined));
+    return !!(await this.drive.stat(this.folder(name)));
   }
 
   /**
@@ -692,7 +711,7 @@ export class KitIndex {
       if (b.from === b.name) throw exists();
       const src = await this.scanOneFull(b.from);
       if (!src) throw notFound(b.from);
-      srcFiles = await planSkills(srcDir);
+      srcFiles = await planSkillFiles(this.drive, srcDir, (rel) => linkInCopy(rel));
       if (!src.row.valid)
         throw new ApiError(409, "kit_invalid", `Kit ${b.from} has errors; fix it first.`, {
           issues: src.row.issues,
@@ -716,36 +735,21 @@ export class KitIndex {
 
     const done = await this.locks.run(b.name, async () => {
       if (await this.taken(b.name)) throw exists();
-      await mkdir(this.dir, { recursive: true });
-      const staging = path.join(this.dir, `.${b.name}.${randomBytes(4).toString("hex")}.new`);
-      await mkdir(staging);
       let placed = false;
       try {
-        for (const rel of srcFiles) {
-          const bytes = await readNoFollow(path.join(srcDir, rel));
-          await mkdir(path.dirname(path.join(staging, rel)), { recursive: true });
-          await writeFile(path.join(staging, rel), bytes);
-        }
         const refs = await this.refs();
+        // Validated as the copy would be (the files of the source's tree), before anything is written.
         const v = await validateKit({
           before: null,
-          after: await readKit(texts, staging),
+          after: await readKit(texts, plannedTree(srcFiles)),
           actor,
           refs,
           mode: "write",
         });
         const errors = v.issues.filter((i) => i.severity === "error");
         if (errors.length) throw invalidConfig(dedupe(errors));
-        if (srcFiles.length) {
-          try {
-            await rename(staging, dir);
-            placed = true;
-          } catch (e) {
-            const code = (e as NodeJS.ErrnoException).code;
-            if (code === "EEXIST" || code === "ENOTEMPTY") throw exists();
-            throw e;
-          }
-        }
+        placed = srcFiles.length > 0;
+        for (const rel of srcFiles) await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
         try {
           const saved = await this.save(
             b.name,
@@ -760,13 +764,12 @@ export class KitIndex {
           throw e;
         }
       } catch (e) {
-        if (placed) await rm(dir, { recursive: true, force: true });
+        if (placed) await removeTree(this.drive, dir);
         throw e;
-      } finally {
-        await rm(staging, { recursive: true, force: true });
       }
     });
     await this.emit(actor, "kit_created", b.name);
+    await this.skillsChangedSafely();
     return done;
   }
 
@@ -778,8 +781,34 @@ export class KitIndex {
     return Object.fromEntries([...docs].map(([f, d]) => [f, d.content]));
   }
 
+  /** A kit's own skills for an export: its `skills/` tree by path below the kit's folder, held to the import's limits. */
+  async exportTree(name: string): Promise<Map<string, Buffer>> {
+    return readExportTree("kit", this.drive, this.folder(name), (p) => p.startsWith("skills/"));
+  }
+
   /**
-   * An import: a new kit from an export's documents, written like a create (parse on write). `default`, a reserved
+   * What an import's documents name that this server lacks: secrets (by key) and Library skills, the kit's own bundled
+   * skills (in `files`) not counted.
+   */
+  async missingReferences(
+    documents: Record<string, string>,
+    files: Map<string, Uint8Array>,
+  ): Promise<References> {
+    const want = referencesOf("kit", documents, bundledOf(files.keys()));
+    const refs = await this.refs();
+    const skills: string[] = [];
+    for (const n of want.skills) if (!(await refs.library.resolveSkill(n)).ok) skills.push(n);
+    return {
+      secrets: want.secrets.filter((k) => !refs.secrets.has(k)),
+      kits: [],
+      skills,
+      credentials: [],
+    };
+  }
+
+  /**
+   * An import: a new kit from an export's documents and its own skills (`files`, by path below the kit's folder),
+   * written like a create (parse on write). `default`, a reserved
    * name or a taken one is a 409 or 400 as in create; a document that isn't a kit file or one with errors is refused
    * and nothing is written.
    */
@@ -787,9 +816,11 @@ export class KitIndex {
     name: string,
     documents: Record<string, string>,
     actor: Actor,
+    files: Map<string, Uint8Array> = new Map(),
   ): Promise<{ issues: ProfileIssue[] }> {
     if (!NAME_PATTERN.test(name)) throw new FieldError("name", MSG.nameChars);
     if (name === DEFAULT_KIT) throw importExists(name);
+    checkTree("kit", files);
     if (isReservedKitName(name)) throw new FieldError("name", MSG.nameReserved);
     const known = KIT_FILES as readonly string[];
     const stray = Object.keys(documents).find((f) => !known.includes(f));
@@ -801,25 +832,31 @@ export class KitIndex {
       const refs = await this.refs();
       const v = await validateKit({
         before: null,
-        after: await readKit(texts, this.folder(name)),
+        after: await readKit(texts, plannedTree([...files.keys()])),
         actor,
         refs,
         mode: "write",
       });
       const errors = v.issues.filter((i) => i.severity === "error");
       if (errors.length) throw invalidConfig(dedupe(errors));
+      // Only what this import wrote is removed on a failure: a kit of that name made meanwhile elsewhere stays.
+      const written: string[] = [];
       try {
+        await writeNewTree(this.drive, this.folder(name), files, written);
         return {
           issues: (
             await this.save(name, texts, Object.fromEntries(KIT_FILES.map((f) => [f, null])), refs)
           ).row.issues,
         };
       } catch (e) {
+        await removeWritten(this.drive, this.folder(name), written);
         if (e instanceof ApiError && e.code === "config_stale") throw importExists(name);
+        if ((e as { code?: unknown }).code === "stale") throw importExists(name);
         throw e;
       }
     });
     await this.emit(actor, "kit_created", name);
+    await this.skillsChangedSafely();
     return done;
   }
 
@@ -863,11 +900,10 @@ export class KitIndex {
       await this.docs.removeOwner(this.owner(name), async (tx) => {
         await tx.delete(schema.kits).where(eq(schema.kits.name, name));
       });
-      const st = await lstat(dir).catch(() => undefined);
-      if (st?.isSymbolicLink()) await unlink(dir);
-      else if (st) await rm(dir, { recursive: true });
+      await removeTree(this.drive, dir);
     });
     await this.emit(actor, "kit_deleted", name);
+    await this.skillsChangedSafely();
     return done;
   }
 
@@ -880,32 +916,6 @@ export class KitIndex {
 /** The kit_in_use refusal's first sentence (the agent tool adds its own "Carried by:" list). */
 export const kitInUseMessage = (name: string) =>
   `Kit ${name} is in use. Remove it from the agents and profiles that carry it first.`;
-
-/**
- * The files of a kit's `skills/` tree a copy takes, relative to the kit's folder. `lstat` on every entry: a link refuses
- * the whole copy. Hidden entries of `skills/` are skipped, like validation.
- */
-async function planSkills(srcDir: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (rel: string) => {
-    for (const e of await readdir(path.join(srcDir, rel), { withFileTypes: true })) {
-      const r = `${rel}/${e.name}`;
-      if (e.isDirectory()) await walk(r);
-      else if (e.isFile()) out.push(r);
-      else throw linkInCopy(r);
-    }
-  };
-  const skills = await lstat(path.join(srcDir, "skills")).catch(() => undefined);
-  if (!skills) return out;
-  if (!skills.isDirectory()) throw linkInCopy("skills/");
-  for (const entry of (await readdir(path.join(srcDir, "skills"))).sort()) {
-    if (entry.startsWith(".")) continue;
-    const rel = `skills/${entry}`;
-    if (!(await lstat(path.join(srcDir, rel))).isDirectory()) throw linkInCopy(rel);
-    await walk(rel);
-  }
-  return out;
-}
 
 /** One issue per `issueKey`. */
 function dedupe(issues: ProfileIssue[]): ProfileIssue[] {

@@ -1,11 +1,9 @@
-import { writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { PrincipalsResponse, VisiblePrincipalItem } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { avatarFile } from "../drive/layout.ts";
 import { makeTestApp, signUp } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 let h: Awaited<ReturnType<typeof makeTestApp>>;
 let or: Awaited<ReturnType<typeof signUp>>;
@@ -65,7 +63,7 @@ test("GET /api/principals lists every agent and human with the state a chip show
 test("an agent's avatar is its own config/avatar.svg, the same version its summary carries", async () => {
   await h.seedAgent({ handle: "dev" });
   const ref = h.seededRef("dev");
-  writeFileSync(path.join(agentConfigDir(h.brownieHome, ref), "avatar.svg"), "<svg/>");
+  await h.drive.write(avatarFile(ref), Buffer.from("<svg/>"));
   const summary = (await get(`/api/agents/${ref}`)).json() as { agent: { avatarVersion: string } };
   expect(summary.agent.avatarVersion).toEqual(expect.any(String));
   const [dev] = await list(`/api/principals?refs=${ref}`);

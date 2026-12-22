@@ -8,6 +8,8 @@ export type Layer = {
   env: Record<string, string>;
   /** ENV name -> secret key. */
   secrets: Record<string, string>;
+  /** Git host -> secret key. */
+  git: Record<string, string>;
   /** Whole entries. */
   mcpServers: Record<string, unknown>;
   skills: { name: string; kind: "library" | "bundled"; dir?: string }[];
@@ -24,6 +26,7 @@ export type EnvValue = { kind: "literal"; value: string } | { kind: "secret"; ke
 export type SkillValue = { kind: "library" | "bundled"; dir?: string };
 export type Capabilities = {
   env: Entry<EnvValue>[];
+  git: Entry<string>[];
   mcpServers: Entry<unknown>[];
   skills: Entry<SkillValue>[];
   projects: Entry<true>[];
@@ -75,6 +78,9 @@ export function resolveCapabilities(layers: Layer[]): Capabilities {
         value: { kind: "secret", key: k } as EnvValue,
       })),
     ]),
+    git: merge<string>(layers, (l) =>
+      Object.entries(l.git).map(([key, value]) => ({ key, value })),
+    ),
     mcpServers: merge<unknown>(layers, (l) =>
       Object.entries(l.mcpServers).map(([key, value]) => ({ key, value })),
     ),
@@ -107,6 +113,7 @@ function changed<V>(before: Entry<V>[], after: Entry<V>[], id: (v: V) => string)
 export function capabilityChanges(before: Capabilities, after: Capabilities): string[] {
   const names = new Set([
     ...changed(before.env, after.env, canonicalJson),
+    ...changed(before.git, after.git, canonicalJson),
     ...changed(before.mcpServers, after.mcpServers, canonicalJson),
     ...changed(before.skills, after.skills, canonicalJson),
     ...changed(before.projects, after.projects, canonicalJson),

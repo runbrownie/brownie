@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import path from "node:path";
 import { cutGraphemes } from "@brownie/shared";
 import YAML, { parse } from "yaml";
+import type { DriveClient } from "../drive/client.ts";
 
 const MAX_BYTES = 64 * 1024;
 /** A description is cut to this many graphemes (spec §5.3). */
@@ -111,5 +112,32 @@ export async function readSkillMd(dir: string): Promise<SkillMd | null> {
     return null;
   } finally {
     await fh?.close();
+  }
+}
+
+/**
+ * `readSkillMd` for a skill folder on the drive: `<dir>/SKILL.md` at most 64 KB. Null when it is absent, a link or
+ * unreadable (a link is a `link` entry on the drive and is never followed).
+ */
+export async function readDriveSkillMd(drive: DriveClient, dir: string): Promise<SkillMd | null> {
+  try {
+    const file = `${dir}/SKILL.md`;
+    if ((await drive.stat(file))?.kind !== "file") return null;
+    const s = await drive.readStream(file);
+    if (!s) return null;
+    const chunks: Buffer[] = [];
+    let n = 0;
+    for await (const c of s.body as AsyncIterable<Buffer | string>) {
+      const b = Buffer.from(c);
+      chunks.push(b);
+      n += b.length;
+      if (n >= MAX_BYTES) {
+        (s.body as { destroy?: () => void }).destroy?.();
+        break;
+      }
+    }
+    return parseSkillMd(Buffer.concat(chunks).subarray(0, MAX_BYTES).toString("utf8"));
+  } catch {
+    return null;
   }
 }

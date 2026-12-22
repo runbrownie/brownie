@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import type Docker from "dockerode";
 import { expect, test } from "vitest";
 import { dockerodeClient } from "./client.ts";
@@ -46,7 +47,11 @@ test("ensureNetwork leaves an existing network alone and treats a concurrent cre
   );
 });
 
-/** A dockerode stand-in for `runToExit`: a container that exits with `code` and prints `out`, whose removal fails. */
+/**
+ * A dockerode stand-in for `runToExit`: a container that exits with `code` and prints `out` on its attach stream, whose
+ * logs are off (reading them fails, as with the `none` log driver) and whose removal fails with `removeStatus`. What
+ * the caller wrote to stdin is in `stdin`.
+ */
 function helperStub(o: { code: number; out: string; removeStatus: number }) {
   const frame = (s: string) => {
     const body = Buffer.from(s);
@@ -55,21 +60,43 @@ function helperStub(o: { code: number; out: string; removeStatus: number }) {
     head.writeUInt32BE(body.length, 4);
     return Buffer.concat([head, body]);
   };
+  const stdin: string[] = [];
+  // The hijacked stream: what is written is the process's stdin, what is read its multiplexed stdout.
+  const stream = new PassThrough();
+  stream.end = ((chunk?: string) => {
+    if (chunk) stdin.push(chunk);
+    return stream;
+  }) as typeof stream.end;
   const container = {
-    start: async () => {},
+    attach: async () => stream,
+    start: async () => {
+      stream.push(frame(o.out));
+      stream.push(null);
+    },
     wait: async () => ({ StatusCode: o.code }),
-    logs: async () => frame(o.out),
+    logs: async () => {
+      throw Object.assign(new Error("configured logging driver does not support reading"), {
+        statusCode: 501,
+      });
+    },
     remove: async () => {
       throw Object.assign(new Error("remove failed"), { statusCode: o.removeStatus });
     },
   };
-  return { createContainer: async () => container } as unknown as Docker;
+  return { docker: { createContainer: async () => container } as unknown as Docker, stdin };
 }
+
+test("runToExit reads stdout from the attach stream, so a container without logs still answers", async () => {
+  const h = helperStub({ code: 0, out: "answer\n", removeStatus: 404 });
+  const r = await dockerodeClient(h.docker).runToExit({ Image: "i" }, 1000, { stdin: "secret\n" });
+  expect(r).toEqual({ code: 0, stdout: "answer\n" });
+  expect(h.stdin).toEqual(["secret\n"]);
+});
 
 test("runToExit keeps the helper's result when removing it fails, and reports the failure", async () => {
   const errors: unknown[] = [];
   const r = await dockerodeClient(
-    helperStub({ code: 0, out: "42\t/d\n", removeStatus: 500 }),
+    helperStub({ code: 0, out: "42\t/d\n", removeStatus: 500 }).docker,
   ).runToExit({ Image: "i" }, 1000, { onRemoveError: (err) => errors.push(err) });
   expect(r).toEqual({ code: 0, stdout: "42\t/d\n" });
   expect(errors).toHaveLength(1);
@@ -77,11 +104,9 @@ test("runToExit keeps the helper's result when removing it fails, and reports th
 
 test("runToExit treats a helper already gone (404) as removed", async () => {
   const errors: unknown[] = [];
-  const r = await dockerodeClient(helperStub({ code: 0, out: "", removeStatus: 404 })).runToExit(
-    { Image: "i" },
-    1000,
-    { onRemoveError: (err) => errors.push(err) },
-  );
+  const r = await dockerodeClient(
+    helperStub({ code: 0, out: "", removeStatus: 404 }).docker,
+  ).runToExit({ Image: "i" }, 1000, { onRemoveError: (err) => errors.push(err) });
   expect(r).toEqual({ code: 0, stdout: "" });
   expect(errors).toEqual([]);
 });

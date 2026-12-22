@@ -1,0 +1,398 @@
+import { randomUUID } from "node:crypto";
+import { schema } from "@brownie/db";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import type { Effective } from "../agents/config-resolver.ts";
+import { FakeDriver } from "../agents/testing/fake-driver.ts";
+import type { AccountCarrier } from "../drive/account-carriers.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { accountFile, codexHomeFolder } from "../drive/layout.ts";
+import { DrivePrepare, type PrepareInput } from "../drive/prepare.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { createClaudeAdapter } from "../harnesses/claude/index.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
+import { containerRefreshRunner } from "../harnesses/codex/sign-in/refresh-run.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { KeyedMutex } from "../workspace/lock.ts";
+import { CHATGPT_SIGN_IN_LOST, ChatgptRefresh } from "./chatgpt-refresh.ts";
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+beforeAll(async () => {
+  t = await createTestDb();
+});
+afterAll(() => t.close());
+
+const NOW = new Date("2026-12-19T12:00:00Z");
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+
+/** A JWT-shaped access token expiring at `exp` (unsigned: the server only schedules by it). */
+const accessToken = (exp: Date, tag = "a") =>
+  `h.${Buffer.from(JSON.stringify({ exp: Math.floor(exp.getTime() / 1000), tag })).toString("base64url")}.s`;
+
+/** An account file as Codex writes it. */
+const authFile = (account: string, o: { expires: Date; lastRefresh: Date; rt?: string }) =>
+  Buffer.from(
+    JSON.stringify({
+      OPENAI_API_KEY: null,
+      tokens: {
+        id_token: "id",
+        access_token: accessToken(o.expires),
+        refresh_token: o.rt ?? "rt-1",
+        account_id: account,
+      },
+      last_refresh: o.lastRefresh.toISOString(),
+    }),
+  );
+
+let drive: ReturnType<typeof createFakeDrive>;
+let docker: FakeDockerClient;
+let logs: { level: string; o: Record<string, unknown>; msg: string }[];
+/** What the fake Codex in the throwaway does: `refresh` hands out new tokens, `lost` can't refresh any more. */
+let codex: {
+  mode: "refresh" | "lost";
+  runs: number;
+  live: number;
+  maxLive: number;
+  /** How long one run takes (a real one takes seconds). */
+  delayMs: number;
+  during?: () => Promise<void>;
+};
+const writes: { path: string; ifMatch?: string }[] = [];
+
+beforeEach(() => {
+  drive = createFakeDrive();
+  writes.length = 0;
+  logs = [];
+  codex = { mode: "refresh", runs: 0, live: 0, maxLive: 0, delayMs: 0 };
+  docker = new FakeDockerClient();
+  // Fake Codex at the throwaway: stdin's first line is the copy, its stdout what the refresh script prints.
+  docker.helperRun = async (_opts, stdin) => {
+    codex.runs += 1;
+    codex.live += 1;
+    codex.maxLive = Math.max(codex.maxLive, codex.live);
+    try {
+      if (codex.delayMs) await new Promise((r) => setTimeout(r, codex.delayMs));
+      await codex.during?.();
+      const copy = JSON.parse((stdin ?? "").split("\n")[0] ?? "{}");
+      if (codex.mode === "lost") {
+        const answer = {
+          id: 2,
+          result: { authMethod: "chatgpt", authToken: null, requiresOpenaiAuth: true },
+        };
+        return {
+          code: 0,
+          stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(copy)}\n`,
+        };
+      }
+      const next = {
+        ...copy,
+        tokens: {
+          ...copy.tokens,
+          access_token: accessToken(new Date(NOW.getTime() + 60 * MIN), `n${codex.runs}`),
+          refresh_token: `rt-${codex.runs + 1}`,
+        },
+        last_refresh: NOW.toISOString(),
+      };
+      const answer = {
+        id: 2,
+        result: { authMethod: "chatgpt", authToken: "at-new", requiresOpenaiAuth: true },
+      };
+      return {
+        code: 0,
+        stdout: `${JSON.stringify(answer)}\n--brownie-auth-json--\n${JSON.stringify(next)}\n`,
+      };
+    } finally {
+      codex.live -= 1;
+    }
+  };
+});
+
+/** The drive, its writes recorded with their `If-Match`. */
+const recorded = (): DriveClient => ({
+  ...drive,
+  write: async (p, body, o) => {
+    writes.push({ path: p, ...(o?.ifMatch ? { ifMatch: o.ifMatch } : {}) });
+    return drive.write(p, body, o);
+  },
+});
+
+const log = (level: string) => (o: object, msg: string) =>
+  void logs.push({ level, o: o as Record<string, unknown>, msg });
+
+function refresher(carriers: AccountCarrier[] = []) {
+  return new ChatgptRefresh({
+    db: t.db,
+    drive: recorded(),
+    carriers: async () => carriers,
+    runner: () =>
+      containerRefreshRunner({
+        docker,
+        image: "brownie-base:test",
+        serverId: async () => "server-1",
+        bin: "/usr/local/bin/codex",
+      }),
+    lock: new KeyedMutex(),
+    now: () => NOW,
+    log: { info: log("info"), warn: log("warn"), error: log("error") },
+  });
+}
+
+const account = () => `acct-${randomUUID().slice(0, 8)}`;
+const tokensOf = async (a: string) =>
+  JSON.parse((await drive.read(accountFile(a)))?.body.toString("utf8") ?? "{}").tokens;
+
+test("an account is refreshed by the server an hour before its access token expires", async () => {
+  const due = account();
+  const notYet = account();
+  const recent = new Date(NOW.getTime() - DAY);
+  await drive.write(
+    accountFile(due),
+    authFile(due, { expires: new Date(NOW.getTime() + 59 * MIN), lastRefresh: recent }),
+  );
+  await drive.write(
+    accountFile(notYet),
+    authFile(notYet, { expires: new Date(NOW.getTime() + 61 * MIN), lastRefresh: recent }),
+  );
+
+  expect(await refresher().refresh(notYet)).toBe("fresh");
+  expect(codex.runs).toBe(0);
+  expect(await refresher().refresh(due)).toBe("written");
+  expect(codex.runs).toBe(1);
+  expect((await tokensOf(due)).refresh_token).toBe("rt-2");
+  expect((await tokensOf(notYet)).refresh_token).toBe("rt-1");
+});
+
+test("an account is refreshed by the server seven days after its last refresh", async () => {
+  const due = account();
+  const notYet = account();
+  const later = new Date(NOW.getTime() + 5 * DAY);
+  await drive.write(
+    accountFile(due),
+    authFile(due, { expires: later, lastRefresh: new Date(NOW.getTime() - 7 * DAY - MIN) }),
+  );
+  await drive.write(
+    accountFile(notYet),
+    authFile(notYet, { expires: later, lastRefresh: new Date(NOW.getTime() - 6 * DAY) }),
+  );
+
+  expect(await refresher().refresh(notYet)).toBe("fresh");
+  expect(await refresher().refresh(due)).toBe("written");
+  expect(codex.runs).toBe(1);
+  expect((await tokensOf(due)).refresh_token).toBe("rt-2");
+});
+
+test("the refreshed file is written in place with If-Match, so the agents' links stay", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const before = await drive.stat(accountFile(a));
+  for (const ref of ["ag1", "ag2"])
+    await drive.link(`${codexHomeFolder(ref)}/auth.json`, accountFile(a));
+
+  expect(await refresher().refresh(a)).toBe("written");
+  expect(writes).toEqual([{ path: accountFile(a), ifMatch: before?.etag }]);
+  for (const ref of ["ag1", "ag2"])
+    expect(await drive.stat(`${codexHomeFolder(ref)}/auth.json`)).toMatchObject({
+      kind: "link",
+      linkTarget: accountFile(a),
+    });
+  expect((await tokensOf(a)).refresh_token).toBe("rt-2");
+  // Nothing about the tokens is logged.
+  expect(JSON.stringify(logs)).not.toMatch(/rt-\d|at-new/);
+});
+
+test("two refreshes of one account run one at a time", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  // Two servers (or a sweep and a model list): each its own refresher, sharing only Postgres and the drive. Each
+  // Codex run takes a moment, so without the lock they would overlap.
+  codex.delayMs = 50;
+  const outcomes = await Promise.all([refresher().refresh(a), refresher().refresh(a)]);
+  expect(codex.maxLive).toBe(1);
+  // The second read the file the first wrote, under the lock, and found it fresh: one refresh token spent.
+  expect(codex.runs).toBe(1);
+  expect(outcomes.sort()).toEqual(["fresh", "written"]);
+});
+
+test("a write-back that lost the race keeps the newer file", async () => {
+  const a = account();
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const newer = authFile(a, {
+    expires: new Date(NOW.getTime() + 60 * MIN),
+    lastRefresh: NOW,
+    rt: "rt-agent",
+  });
+  // An agent's own refresh lands while the server's Codex runs.
+  codex.during = async () => {
+    await drive.write(accountFile(a), newer);
+  };
+  expect(await refresher().refresh(a)).toBe("raced");
+  expect((await drive.read(accountFile(a)))?.body).toEqual(newer);
+  expect(codex.runs).toBe(1);
+});
+
+test("a missing auth.json link is re-created at start and by the sweep, and logged", async () => {
+  const a = account();
+  await drive.write(
+    accountFile(a),
+    authFile(a, { expires: new Date(NOW.getTime() + DAY), lastRefresh: NOW }),
+  );
+  const prepare = new DrivePrepare({
+    drive,
+    library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+    harnesses: createHarnessRegistry([
+      createClaudeAdapter({
+        bins: { host: "c", docker: "c" },
+        driver: new FakeDriver(),
+        verifyDriver: new FakeDriver(),
+      }),
+      createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+    ]),
+    generatedAcl: async () => [],
+    log: { info: log("info") },
+  });
+  const link = `${codexHomeFolder("dev")}/auth.json`;
+  const start = () => prepare.prepare(codexStart("dev", a));
+
+  // The first start links it: nothing was lost, nothing is logged.
+  await start();
+  expect(await drive.stat(link)).toMatchObject({ kind: "link", linkTarget: accountFile(a) });
+  expect(logs.filter((l) => l.msg === "chatgpt.link_restored")).toEqual([]);
+
+  // An agent's own refresh renamed a file over the account file: the drive deleted the link.
+  await drive.unlink(link);
+  await start();
+  expect(await drive.stat(link)).toMatchObject({ kind: "link", linkTarget: accountFile(a) });
+  expect(logs.filter((l) => l.msg === "chatgpt.link_restored").map((l) => l.o)).toEqual([
+    { agent: "dev", account: a },
+  ]);
+
+  // Between starts, the sweep puts it back for a running agent.
+  await drive.unlink(link);
+  logs.length = 0;
+  await refresher([
+    {
+      accountKey: a,
+      credential: "ChatGPT",
+      agents: [{ id: randomUUID(), ref: "dev", handle: "dev" }],
+    },
+  ]).run();
+  expect(await drive.stat(link)).toMatchObject({ kind: "link", linkTarget: accountFile(a) });
+  expect(logs.filter((l) => l.msg === "chatgpt.link_restored").map((l) => l.o)).toEqual([
+    { agent: "dev", account: a },
+  ]);
+  // A fresh account isn't run through Codex.
+  expect(codex.runs).toBe(0);
+});
+
+test("a permanent refresh failure marks the account lost and shows nothing else", async () => {
+  const a = account();
+  const name = `chat-${a}`;
+  await t.db.insert(schema.credentials).values({
+    id: randomUUID(),
+    name,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: a,
+  });
+  const file = authFile(a, { expires: NOW, lastRefresh: NOW });
+  await drive.write(accountFile(a), file);
+  const count = async () =>
+    (
+      await t.sql`select (select count(*) from inbox_items)::int as inbox, (select count(*) from session_events)::int as events`
+    )[0];
+  const before = await count();
+  codex.mode = "lost";
+  const carriers: AccountCarrier[] = [{ accountKey: a, credential: name, agents: [] }];
+
+  await refresher(carriers).run();
+  const [row] = await t.db
+    .select()
+    .from(schema.credentials)
+    .where(eq(schema.credentials.name, name));
+  expect(row?.rejectedAt).toEqual(NOW);
+  expect(row?.lastError).toBe(CHATGPT_SIGN_IN_LOST);
+  expect(logs.filter((l) => l.msg === "chatgpt.refresh_failed").map((l) => l.o)).toEqual([
+    { account: a },
+  ]);
+  // The file is left as it was, and nobody is told anything here: no Inbox item, no notice, no timeline row.
+  expect((await drive.read(accountFile(a)))?.body).toEqual(file);
+  expect(await count()).toEqual(before);
+  // A lost sign-in isn't run through Codex again on every sweep.
+  await refresher(carriers).run();
+  expect(codex.runs).toBe(1);
+});
+
+test("a fresh sign-in written while Codex ran is never marked lost", async () => {
+  const a = account();
+  const name = `chat-${a}`;
+  await t.db.insert(schema.credentials).values({
+    id: randomUUID(),
+    name,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: a,
+  });
+  await drive.write(accountFile(a), authFile(a, { expires: NOW, lastRefresh: NOW }));
+  const fresh = authFile(a, {
+    expires: new Date(NOW.getTime() + 60 * MIN),
+    lastRefresh: NOW,
+    rt: "rt-signed-in-again",
+  });
+  // The old sign-in is dead, and a person signs in again while Codex runs on the old copy.
+  codex.mode = "lost";
+  codex.during = async () => {
+    await drive.write(accountFile(a), fresh);
+  };
+
+  expect(await refresher().refresh(a)).toBe("raced");
+
+  const [row] = await t.db
+    .select()
+    .from(schema.credentials)
+    .where(eq(schema.credentials.name, name));
+  expect(row?.rejectedAt).toBeNull();
+  expect(row?.lastError).toBeNull();
+  expect((await drive.read(accountFile(a)))?.body).toEqual(fresh);
+});
+
+/** A Codex start of `ref` on a Docker runner, on the ChatGPT account `accountKey`. */
+function codexStart(ref: string, accountKey: string): PrepareInput {
+  return {
+    ownerId: `id-${ref}`,
+    ownerRef: ref,
+    ref,
+    owner: true,
+    cwd: "/home/agent",
+    driveRoot: "/home/agent/brownie",
+    bwnPath: "/usr/local/bin/bwn",
+    handle: ref,
+    self: { ref, handle: ref },
+    displayName: "Dev",
+    description: "Builds things.",
+    effective: {
+      doc: { settings: {}, mcp: {} },
+      config: { harness: "codex", skills: [], permissionMode: "auto" },
+      persona: null,
+      capabilities: { skills: [], mcpServers: [], env: [] },
+    } as unknown as Effective,
+    fromImage: true,
+    manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
+    grants: [],
+    peers: [],
+    reports: [],
+    humans: [],
+    mcpUrl: "http://relay/mcp",
+    kind: "persistent",
+    spawner: null,
+    spawning: false,
+    secretNames: [],
+    descriptionWrittenBy: null,
+    chiefOfStaff: null,
+    credential: { kind: "chatgpt", accountKey },
+  };
+}

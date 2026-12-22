@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { type Actor, KIT_LOCAL_REFUSAL, LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
@@ -553,10 +553,10 @@ test("a session's summary carries its parent's colour and avatar version, and it
   const parentRef = await refOf("av-parent");
   const sessionRef = await refOf("av-parent-pricing");
   await h.sql`update agents set color = 5 where id = ${(await rowOf("av-parent"))?.id ?? ""}`;
-  writeFileSync(path.join(h.configDir(parentRef), "avatar.svg"), "<svg/>");
+  await h.drive.write(`/avatars/${parentRef}.svg`, Buffer.from("<svg/>"));
   const [parent, session] = await h.svc.summaries([parentRef, sessionRef], SYSTEM);
   expect(parent?.color).toBe(5);
-  expect(parent?.avatarVersion).toMatch(/^\d+-6$/);
+  expect(parent?.avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
   expect(session?.color).toBe(5);
   expect(session?.avatarVersion).toBe(parent?.avatarVersion);
   expect((await h.svc.avatar(sessionRef, SYSTEM))?.body.toString()).toBe("<svg/>");

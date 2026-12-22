@@ -1,4 +1,4 @@
-import type { ContainerManager } from "./containers.ts";
+import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 
 /** A pull of a moving tag gives up after this long. */
 const PULL_BUDGET_MS = 15 * 60_000;

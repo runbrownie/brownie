@@ -1,13 +1,21 @@
-import { beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { AgentStartError } from "../../agents/errors.ts";
+import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
+import type { ContainerCreateOptions } from "../../runtime/docker/client.ts";
 import {
-  ContainerManager,
-  containerName,
-  LABEL_AGENT_ID,
-} from "../../runtime/docker/containers.ts";
-import { FakeDockerClient, testImageLabels } from "../../runtime/docker/testing/fake-docker.ts";
+  FakeDockerClient,
+  TEST_SERVER_ID,
+  testAgentLabels,
+  testContainerName,
+  testImageLabels,
+  testServerId,
+} from "../../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
-import { DockerIsolation } from "./docker.ts";
+import type { WorkloadSpec } from "../types.ts";
+import { ContainerManager } from "./docker/agent-container.ts";
+import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
+import { DockerIsolation, MOUNT_HEALTH_MS, TOKEN_ROTATE_MS } from "./docker.ts";
 
 const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const OWNER = { ownerId: "agent-owner", ownerRef: "p3dh8vcn" };
@@ -23,30 +31,28 @@ beforeEach(() => {
   const containers = new ContainerManager({
     docker,
     log,
-    uid: 1000,
-    gid: 1000,
+    serverId: testServerId,
     imageLabels: testImageLabels,
   });
   isolation = new DockerIsolation({
     connection: new FakeConnection({ docker }),
     containers,
     hosts,
-    brownieHome: "/nonexistent",
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
     transport: { commOf: () => "claude", binOf: () => "claude" },
   });
   // The owner's container, running.
-  const name = containerName(OWNER.ownerRef);
+  const name = testContainerName(OWNER.ownerRef);
   docker.containers.set(name, {
     id: "c-owner",
     name,
     running: true,
-    labels: { [LABEL_AGENT_ID]: OWNER.ownerId },
+    labels: testAgentLabels(OWNER.ownerId),
     opts: {},
   });
 });
 
-const running = () => docker.containers.get(containerName(OWNER.ownerRef))?.running;
+const running = () => docker.containers.get(testContainerName(OWNER.ownerRef))?.running;
 
 test("a Docker base env is empty: the image supplies PATH and HOME, and nothing of the server's reaches it", () => {
   expect(isolation.baseEnv()).toEqual({});
@@ -67,7 +73,7 @@ test("a Docker stop stops the owner's container when the last process leaves", a
   expect(await isolation.stop(OWNER, OWNER.ownerId)).toEqual({ container: "stopped" });
   expect(running()).toBe(false);
   // Stopped, never removed: the home and the container are kept for the next start.
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(true);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(true);
 });
 
 test("a Docker stop is undefined when the owner's container already stopped, and a Docker error throws", async () => {
@@ -84,7 +90,7 @@ test("list names this server's known workloads; remove stops the owner's contain
     id: "c-stranger",
     name: "brownie-stranger",
     running: true,
-    labels: { [LABEL_AGENT_ID]: "agent-unknown" },
+    labels: testAgentLabels("agent-unknown"),
     opts: {},
   });
   expect(await isolation.list()).toEqual([
@@ -96,7 +102,7 @@ test("list names this server's known workloads; remove stops the owner's contain
     { op: "stop", args: ["c-owner", 5] },
     { op: "remove", args: ["c-owner", undefined] },
   ]);
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(false);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(false);
   expect(docker.containers.has("brownie-stranger")).toBe(true);
 });
 
@@ -104,11 +110,11 @@ test("a Docker remove leaves the container while another process of the workspac
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   hosts.acquire(OWNER.ownerId, SESSION);
   expect(await isolation.remove(OWNER, { agentId: SESSION })).toBeUndefined();
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(true);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(true);
   expect(await isolation.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({
     container: "removed",
   });
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(false);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(false);
 });
 
 test("a forced Docker remove force-removes the running container", async () => {
@@ -116,7 +122,7 @@ test("a forced Docker remove force-removes the running container", async () => {
   expect(docker.calls.filter((c) => c.op === "remove")).toEqual([
     { op: "remove", args: ["c-owner", { force: true }] },
   ]);
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(false);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(false);
 });
 
 test("a stop decided before a sibling's start leaves the sibling's container running", async () => {
@@ -148,7 +154,7 @@ test("a listed container is stopped, or force-removed, by its own id whatever it
     id: "c-odd",
     name: "odd-name",
     running: true,
-    labels: { [LABEL_AGENT_ID]: OWNER.ownerId },
+    labels: testAgentLabels(OWNER.ownerId),
     opts: {},
   });
   const listed = await isolation.list();
@@ -158,7 +164,7 @@ test("a listed container is stopped, or force-removed, by its own id whatever it
   expect(running()).toBe(true); // the owner's own container is another one
   expect(await isolation.remove(odd, { force: true })).toEqual({ container: "removed" });
   expect(docker.containers.has("odd-name")).toBe(false);
-  expect(docker.containers.has(containerName(OWNER.ownerRef))).toBe(true);
+  expect(docker.containers.has(testContainerName(OWNER.ownerRef))).toBe(true);
 });
 
 test("a workload stop (a reconcile's, no process leaving) leaves a container a process of the workspace runs in", async () => {
@@ -190,4 +196,448 @@ test("a workload stop (a reconcile's, no process leaving) leaves a container a p
   hosts.release(OWNER.ownerId, SESSION);
   expect(await isolation.stop(listed)).toEqual({ container: "stopped" });
   expect(running()).toBe(false);
+});
+
+test("list leaves out another server's containers, even of an agent this database knows", async () => {
+  docker.containers.set("brownie-def456-p3dh8vcn", {
+    id: "c-other-server",
+    name: "brownie-def456-p3dh8vcn",
+    running: true,
+    labels: {
+      "io.brownie.server": "def45600-0000-4000-8000-000000000002",
+      [LABEL_AGENT_ID]: OWNER.ownerId,
+    },
+    opts: {},
+  });
+  expect((await isolation.list()).map((w) => w.listedId)).toEqual(["c-owner"]);
+});
+
+// ---------- The drive: volumes, the sidecar, the token and the share folder (spec §7.5, §8.1) ----------
+
+const IMAGE = "brownie-base:dev";
+const MOUNT_IMAGE = "mindmount:test";
+const SPEC: WorkloadSpec = {
+  ...OWNER,
+  agentId: OWNER.ownerId,
+  image: IMAGE,
+  dockerInside: "off",
+  env: {},
+  driveToken: "",
+};
+const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
+
+/** A Docker isolation with the drive, over a daemon that has the images and no workload yet. */
+function driveIsolation(o: { mountReadyMs?: number; generationOf?: () => number } = {}) {
+  docker.containers.clear();
+  docker.images.set(IMAGE, { id: "sha256:img", labels: {} });
+  docker.images.set(MOUNT_IMAGE, { id: "sha256:mm", labels: {} });
+  docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
+  let minted = 0;
+  const generations: number[] = [];
+  const containers = new ContainerManager({
+    docker,
+    log,
+    serverId: testServerId,
+    imageLabels: testImageLabels,
+  });
+  const iso = new DockerIsolation({
+    connection: new FakeConnection({ docker }),
+    containers,
+    hosts,
+    refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
+    transport: { commOf: () => "claude", binOf: () => "claude" },
+    log,
+    drive: {
+      tokens: {
+        workload: (id, generation) => {
+          generations.push(generation);
+          return `token-${id}-g${generation}-${++minted}`;
+        },
+      },
+      generationOf: async () => o.generationOf?.() ?? 3,
+      mountImage: MOUNT_IMAGE,
+      relay: {
+        image: "relay:test",
+        driveSocket: "/nonexistent/drive.sock",
+        drivePort: 7070,
+        serverUid: 1000,
+        serverGid: 1000,
+      },
+    },
+    mountReadyMs: o.mountReadyMs ?? 1_000,
+  });
+  return { iso, generations };
+}
+
+const created = (name: string) =>
+  docker.calls.find((c) => c.op === "create" && (c.args[0] as { name?: string }).name === name)
+    ?.args[0] as ContainerCreateOptions;
+const sidecarId = () => docker.containers.get(names.mount)?.id as string;
+const tokenWrites = () =>
+  docker.calls.filter(
+    (c) =>
+      c.op === "execRun" &&
+      (c.args[1] as { cmd: string[] }).cmd.join(" ").includes("/run/mm/token"),
+  );
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("the sidecar starts after the agent container, with the uid mapped through its uid_map", async () => {
+  const { iso, generations } = driveIsolation();
+  docker.idMap = () => "         0     165536      65536\n"; // Sysbox's user namespace (check 3.4)
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  expect(w).toMatchObject({
+    cwd: "/home/agent",
+    driveRoot: "/home/agent/brownie",
+    home: "/home/agent",
+  });
+
+  // 1. the volumes, labelled; 2. the agent container; 3. its map; 4. the sidecar; 5. the token; 6. the status; 7. the link.
+  expect([...docker.volumes.keys()].sort()).toEqual([names.downloads, names.home].sort());
+  expect(docker.volumes.get(names.home)).toEqual({
+    "io.brownie.server": TEST_SERVER_ID,
+    "io.brownie.workload-of": OWNER.ownerId,
+  });
+  const ops = docker.calls.map((c) =>
+    c.op === "create" ? `create ${(c.args[0] as { name?: string }).name}` : c.op,
+  );
+  const at = (op: string) => ops.indexOf(op);
+  expect(at("volumeCreate")).toBeLessThan(at(`create ${names.container}`));
+  expect(at(`create ${names.container}`)).toBeLessThan(at("inspectContainer"));
+  expect(at("inspectContainer")).toBeLessThan(at(`create ${names.mount}`));
+  const tokenAt = docker.calls.indexOf(tokenWrites()[0] as (typeof docker.calls)[number]);
+  expect(at(`create ${names.mount}`)).toBeLessThan(tokenAt);
+
+  const sidecar = created(names.mount);
+  expect(sidecar.Cmd).toEqual([
+    "/usr/local/bin/mindmount",
+    "mount",
+    "/shared/fs",
+    "--server",
+    "http://drive:7070",
+    "--uid",
+    "166536",
+    "--gid",
+    "166536",
+    "--token-file",
+    "/run/mm/token",
+    "--config",
+    "/etc/brownie-mount.toml",
+  ]);
+  expect(sidecar.Image).toBe("sha256:mm");
+  expect(sidecar.HostConfig).toEqual({
+    Devices: [{ PathOnHost: "/dev/fuse", PathInContainer: "/dev/fuse", CgroupPermissions: "rwm" }],
+    CapAdd: ["SYS_ADMIN"],
+    SecurityOpt: ["apparmor:unconfined"],
+    Binds: [`${names.share}:/shared:rshared`],
+    Tmpfs: { "/run/mm": "rw,nosuid,nodev,noexec,mode=0700" },
+    NetworkMode: "brownie-abc123-drive",
+    RestartPolicy: { Name: "unless-stopped" },
+  });
+  expect(sidecar.Labels).toMatchObject({
+    "io.brownie.server": TEST_SERVER_ID,
+    "io.brownie.workload-of": OWNER.ownerId,
+  });
+  // The mount's tuning reaches it through its env, never a bind of a server file.
+  expect(sidecar.Env).toContain(`BROWNIE_MOUNT_CONFIG=${mountConfigToml()}`);
+  // The agent container binds the share folder itself (its parent), rslave, never the mount.
+  expect(created(names.container).HostConfig?.Binds).toEqual([
+    `${names.share}:/home/agent/.drive:rslave`,
+  ]);
+
+  // The token goes in over stdin, as root with the fixed root PATH, minted for the owner's drive generation.
+  expect(tokenWrites().map((c) => c.args)).toEqual([
+    [
+      sidecarId(),
+      {
+        cmd: ["/bin/sh", "-c", "/bin/cat > /run/mm/token"],
+        stdin: `token-${OWNER.ownerId}-g3-1`,
+        user: "0",
+        env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+      },
+    ],
+  ]);
+  expect(generations).toEqual([3]);
+  // Last, as the agent: the link from the home to the drive.
+  expect(docker.calls.at(-1)).toEqual({
+    op: "execRun",
+    args: [
+      w.containerId,
+      {
+        cmd: ["/bin/ln", "-sfn", ".drive/fs", "/home/agent/brownie"],
+        user: "1000:1000",
+        env: ["PATH=/usr/sbin:/usr/bin:/sbin:/bin"],
+      },
+    ],
+  });
+  // The relay is there, on the drive network, before the sidecar that reaches the drive through it.
+  expect(at("create brownie-abc123-relay")).toBeLessThan(at(`create ${names.mount}`));
+});
+
+test("the drive token reaches the sidecar's stdin only, never the agent container", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  const [minted] = [...(docker.tokens.get(sidecarId()) ?? [])];
+  expect(minted).toBe(`token-${OWNER.ownerId}-g3-1`);
+
+  // The agent container's create options (env, binds, command, anything) never carry it.
+  expect(JSON.stringify(created(names.container))).not.toContain(minted as string);
+  // Neither does anything run in it (command, env or stdin).
+  const intoAgent = docker.calls.filter(
+    (c) => c.op === "execRun" && (c.args[0] as string) === w.containerId,
+  );
+  expect(intoAgent.length).toBeGreaterThan(0);
+  expect(JSON.stringify(intoAgent)).not.toContain(minted as string);
+  // The one place it appears among all calls is the stdin write into the sidecar.
+  const carrying = docker.calls.filter((c) => JSON.stringify(c.args).includes(minted as string));
+  expect(carrying.map((c) => [c.op, c.args[0]])).toEqual([["execRun", sidecarId()]]);
+});
+
+test("a sidecar that never reports ready fails the start with the mount message", async () => {
+  const { iso } = driveIsolation({ mountReadyMs: 300 });
+  docker.mountReady = () => false;
+  docker.logs = "mindmount: cannot reach http://drive:7070\n";
+  const err = await iso.ensure(SPEC, new AbortController().signal).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(AgentStartError);
+  expect((err as AgentStartError).message).toBe(MOUNT_FAILED);
+  expect((err as AgentStartError).detail).toContain("cannot reach");
+  // No link was made into a drive that isn't there.
+  expect(
+    docker.calls.some(
+      (c) => c.op === "execRun" && (c.args[1] as { cmd: string[] }).cmd[0] === "/bin/ln",
+    ),
+  ).toBe(false);
+});
+
+test("stop gives the sidecar 30 seconds and keeps the volumes", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  docker.calls = [];
+  expect(await iso.stop(OWNER, OWNER.ownerId)).toEqual({ container: "stopped" });
+  expect(docker.calls.filter((c) => c.op === "stop")).toEqual([
+    { op: "stop", args: [w.containerId, 5] },
+    { op: "stop", args: [sidecarId(), 30] },
+  ]);
+  expect(docker.ops()).not.toContain("volumeRemove");
+  expect(docker.ops()).not.toContain("remove");
+  expect([...docker.volumes.keys()].sort()).toEqual([names.downloads, names.home].sort());
+});
+
+test("a sidecar whose status check fails gets its token written again", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  expect(tokenWrites()).toHaveLength(1);
+
+  // A healthy mount: the checks write nothing.
+  await vi.advanceTimersByTimeAsync(MOUNT_HEALTH_MS * 3);
+  expect(tokenWrites()).toHaveLength(1);
+
+  // `docker restart` of the sidecar: its tmpfs is empty, so its mount has no token and its status check fails.
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(MOUNT_HEALTH_MS);
+  expect(tokenWrites()).toHaveLength(2);
+  expect(docker.tokens.get(sidecarId())).toEqual([`token-${OWNER.ownerId}-g3-2`]);
+  await vi.advanceTimersByTimeAsync(MOUNT_HEALTH_MS * 2);
+  expect(tokenWrites()).toHaveLength(2);
+
+  // Every 30 min while awake, a fresh token; none once the workload stopped.
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  expect(tokenWrites()).toHaveLength(3);
+  await iso.stop(OWNER, OWNER.ownerId);
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(tokenWrites()).toHaveLength(3);
+});
+
+test("remove runs the share cleanup, then deletes the volumes", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  const w = await iso.ensure(SPEC, new AbortController().signal);
+  const sidecar = sidecarId();
+  docker.calls = [];
+  expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
+  const steps = docker.calls
+    .filter((c) => ["stop", "remove", "volumeRemove", "runToExit"].includes(c.op))
+    .map((c) => (c.op === "runToExit" ? "runToExit" : [c.op, c.args[0], c.args[1]]));
+  expect(steps).toEqual([
+    ["stop", w.containerId, 5],
+    ["remove", w.containerId, undefined],
+    ["stop", sidecar, 30],
+    ["remove", sidecar, { force: true }],
+    "runToExit",
+    ["volumeRemove", names.home, undefined],
+    ["volumeRemove", names.downloads, undefined],
+    ["volumeRemove", names.docker, undefined],
+  ]);
+  expect(docker.volumes.size).toBe(0);
+  expect(docker.containers.has(names.container)).toBe(false);
+  expect(docker.containers.has(names.mount)).toBe(false);
+  const helper = docker.calls.find((c) => c.op === "runToExit")?.args[0] as ContainerCreateOptions;
+  expect(helper).toMatchObject({
+    Image: "sha256:mm",
+    Cmd: [OWNER.ownerRef],
+    HostConfig: { Binds: ["/var/lib/brownie-share/abc123:/share:rshared"], NetworkMode: "none" },
+  });
+});
+
+const browserOf = (agentId: string, ref: string) => ({
+  name: `brownie-browser-${ref}`,
+  running: false,
+  labels: { "io.brownie.browser-of": agentId },
+  opts: {
+    HostConfig: {
+      Mounts: [
+        { Type: "volume" as const, Source: names.home, Target: "/home/agent", ReadOnly: true },
+        { Type: "volume" as const, Source: names.downloads, Target: "/downloads", ReadOnly: false },
+      ],
+    },
+  },
+});
+
+test("remove takes away a stopped browser container holding the workload's volumes, then deletes them", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  // The owner's and a session's browsers ran on the home and downloads volumes, and stopped.
+  docker.containers.set("brownie-browser-p3dh8vcn", {
+    id: "c-browser",
+    ...browserOf(OWNER.ownerId, OWNER.ownerRef),
+  });
+  docker.containers.set("brownie-browser-s1", { id: "c-browser-s", ...browserOf(SESSION, "s1") });
+
+  expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
+
+  expect(docker.volumes.size).toBe(0);
+  expect(docker.containers.has("brownie-browser-p3dh8vcn")).toBe(false);
+  expect(docker.containers.has("brownie-browser-s1")).toBe(false);
+});
+
+test("remove leaves a container Brownie didn't make that holds the volume, and fails", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.containers.set("someone-elses", {
+    id: "c-foreign",
+    ...browserOf(OWNER.ownerId, OWNER.ownerRef),
+    name: "someone-elses",
+    labels: {},
+  });
+
+  await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow("in use");
+  expect(docker.containers.has("someone-elses")).toBe(true);
+});
+
+test("two workloads ensured at once after a relay change share one new relay", async () => {
+  const { iso } = driveIsolation();
+  const relay = "brownie-abc123-relay";
+  // A relay an earlier version of this server made: its spec hash differs, so the next ensure recreates it.
+  docker.containers.set(relay, {
+    id: "c-old-relay",
+    name: relay,
+    running: true,
+    labels: { "io.brownie.server": TEST_SERVER_ID, "io.brownie.relay-spec": "stale" },
+    opts: {},
+  });
+  const two = { ownerId: "agent-two", ownerRef: "q4ek7x4z" };
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  hosts.acquire(two.ownerId, two.ownerId);
+
+  await Promise.all([
+    iso.ensure(SPEC, new AbortController().signal),
+    iso.ensure({ ...SPEC, ...two, agentId: two.ownerId }, new AbortController().signal),
+  ]);
+
+  const relays = docker.calls.filter(
+    (c) => c.op === "create" && (c.args[0] as { name?: string }).name === relay,
+  );
+  expect(relays).toHaveLength(1);
+  expect(docker.containers.get(relay)?.id).not.toBe("c-old-relay");
+  expect(docker.containers.get(relay)?.running).toBe(true);
+});
+
+test("the rotated token keeps the drive generation the workload started with", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let generation = 3;
+  const { iso } = driveIsolation({ generationOf: () => generation });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  // A move bumped the owner's generation: this workload's tokens never name the new subject.
+  generation = 4;
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(MOUNT_HEALTH_MS);
+  expect(tokenWrites().map((c) => (c.args[1] as { stdin: string }).stdin)).toEqual([
+    `token-${OWNER.ownerId}-g3-1`,
+    `token-${OWNER.ownerId}-g3-2`,
+    `token-${OWNER.ownerId}-g3-3`,
+  ]);
+});
+
+test("a stop that fails still ends the token writes", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.stopError = new Error("daemon hung");
+  await expect(iso.stop(OWNER, OWNER.ownerId)).rejects.toThrow("daemon hung");
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(tokenWrites()).toHaveLength(1);
+});
+
+test("a workload moved away gets no more tokens, with no call to its runner", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.calls = [];
+  iso.forget(OWNER);
+  docker.restart(sidecarId());
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(docker.calls).toEqual([]);
+});
+
+test("removing a workload that never ran on this runner runs no share cleanup", async () => {
+  const { iso } = driveIsolation();
+  docker.images.delete(MOUNT_IMAGE);
+  expect(await iso.remove(OWNER)).toBeUndefined();
+  expect(docker.ops()).not.toContain("pull");
+  expect(docker.ops()).not.toContain("runToExit");
+});
+
+test("a share cleanup that failed keeps the volumes, so the next remove runs it again", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  docker.helperRun = () => ({ code: 1 });
+  await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow(
+    "Cleaning up the share folder",
+  );
+  expect([...docker.volumes.keys()].sort()).toEqual([names.downloads, names.home].sort());
+
+  docker.helperRun = undefined;
+  docker.calls = [];
+  await iso.remove(OWNER);
+  expect(docker.ops()).toContain("runToExit");
+  expect(docker.volumes.size).toBe(0);
+});
+
+test("a sidecar remove that never answers fails the remove within its bound", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const sidecar = sidecarId();
+  docker.exit(sidecar);
+  const remove = docker.remove.bind(docker);
+  docker.remove = (id, o) => (id === sidecar ? new Promise(() => {}) : remove(id, o));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const removing = iso.remove(OWNER, { agentId: OWNER.ownerId });
+  const failed = expect(removing).rejects.toThrow("Removing the drive's mount");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await failed;
 });

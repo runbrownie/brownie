@@ -37,22 +37,11 @@ test("the Claude adapter's fixed values", async () => {
     imageLabel: "io.brownie.claude.version",
   });
   expect(a.contextFile("/w/a/.claude-config")).toBe("/w/a/.claude-config/CLAUDE.md");
-  expect(
-    a.deliverCredential(
-      { kind: "api_key", value: "k" },
-      { ref: "r", ownerRef: "r", workdir: "/w", processDir: "/w/.claude-config" },
-    ),
-  ).toMatchObject({
+  expect(a.deliverCredential({ kind: "api_key", value: "k" })).toMatchObject({
     env: { ANTHROPIC_API_KEY: "k" },
-    files: [],
     unset: ["CLAUDE_CODE_OAUTH_TOKEN"],
   });
-  expect(
-    a.deliverCredential(
-      { kind: "oauth_token", value: "t" },
-      { ref: "r", ownerRef: "r", workdir: "/w", processDir: "/w/.claude-config" },
-    ).env,
-  ).toEqual({
+  expect(a.deliverCredential({ kind: "oauth_token", value: "t" }).env).toEqual({
     CLAUDE_CODE_OAUTH_TOKEN: "t",
   });
   expect(a.efforts()).toEqual(["low", "medium", "high", "xhigh", "max"]);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -35,7 +35,7 @@ const row = async (handle: string) => {
   if (!r) throw new Error(`no agent ${handle}`);
   return r;
 };
-const dirOf = (name: string) => path.join(t.brownieHome, "profiles", name);
+const dirOf = (name: string) => `/profiles/${name}`;
 /** A profile document's stored text; absent throws. */
 const read = async (name: string, file: string) => {
   const d = await profileDoc(t.db, name, file);
@@ -257,8 +257,10 @@ test("create_profile with from copies the files and skills, rewrites the identit
   });
   expect(await read("copy-of-dev", "AGENTS.md")).toBe(await read("dev", "AGENTS.md"));
   expect(await read("copy-of-dev", "settings.json")).toBe("{}");
-  expect(existsSync(path.join(dirOf("copy-of-dev"), "skills", "helper", "SKILL.md"))).toBe(true);
-  expect(existsSync(path.join(dirOf("copy-of-dev"), "files"))).toBe(false);
+  expect(await t.drive.stat(`${dirOf("copy-of-dev")}/skills/helper/SKILL.md`)).toMatchObject({
+    kind: "file",
+  });
+  expect(await t.drive.stat(`${dirOf("copy-of-dev")}/files`)).toBeUndefined();
 });
 
 test("create_profile from_agent saves the agent as a profile without its credential, projects and may_spawn", async () => {

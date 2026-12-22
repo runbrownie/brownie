@@ -3,6 +3,7 @@ import path from "node:path";
 import { claudeProjectDirName } from "@brownie/harness";
 import { vi } from "vitest";
 import { ev, type FakeDriver } from "../agents/testing/fake-driver.ts";
+import type { DriveClient } from "../drive/client.ts";
 import { type makeTestApp, runtimeOf } from "../test/helpers.ts";
 
 type TestApp = Awaited<ReturnType<typeof makeTestApp>>;
@@ -127,9 +128,38 @@ export function codexRollout(turnId: string, contextTokens = 1200): string {
     .join("");
 }
 
-/** `<config dir>/projects/<encoded workdir>`: where Claude Code keeps a session started in `workdir`. */
-export const claudeProjectDir = (configDir: string, workdir: string) =>
-  path.join(configDir, "projects", claudeProjectDirName(workdir));
+/** `<config dir>/projects/<encoded cwd>`: where Claude Code keeps a session started in `cwd`. */
+export const claudeProjectDir = (configDir: string, cwd: string) =>
+  path.posix.join(configDir, "projects", claudeProjectDirName(cwd));
+
+/** The drive path of one of an agent's config folders (`.claude-config[-<session>]`, `.codex-home[-<session>]`). */
+export const driveConfigOf = (ownerRef: string, dir = ".claude-config") =>
+  `/agents/${ownerRef}/${dir}`;
+
+/** Writes `content` to the drive at `file`, as a harness writes it through the mount. */
+export async function putDriveFile(drive: DriveClient, file: string, content: string) {
+  await drive.write(file, Buffer.from(content));
+}
+
+/**
+ * Every entry under the drive folder `dir`, by relative path: a file's bytes (base64), a folder, or a link and its
+ * target (never followed).
+ */
+export async function driveTree(drive: DriveClient, dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const walk = async (folder: string) => {
+    for (const e of await drive.list(folder)) {
+      const rel = path.posix.relative(dir, e.path);
+      if (e.kind === "dir") {
+        out[rel] = "<dir>";
+        await walk(e.path);
+      } else if (e.kind === "link") out[rel] = `<link ${e.linkTarget}>`;
+      else out[rel] = (await drive.read(e.path))?.body.toString("base64") ?? "<gone>";
+    }
+  };
+  await walk(dir);
+  return out;
+}
 
 export function writeFile(file: string, content: string) {
   mkdirSync(path.dirname(file), { recursive: true });

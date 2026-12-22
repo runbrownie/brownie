@@ -1,15 +1,19 @@
-import { tmpdir } from "node:os";
 import type { FastifyBaseLogger } from "fastify";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { testInbox } from "../inbox/testing.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import { Router } from "../messaging/router.ts";
+import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
+import { LABEL_AGENT_ID } from "../runners/isolation/docker/container-spec.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
 import { createFakeRunner, FakeConnection, FakeIsolation } from "../runners/testing/fake-runner.ts";
 import type { Runner } from "../runners/types.ts";
-import { ContainerManager, LABEL_AGENT_ID } from "../runtime/docker/containers.ts";
-import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
+import {
+  FakeDockerClient,
+  testImageLabels,
+  testServerId,
+} from "../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { TerminateService } from "../spawning/terminate-service.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
@@ -499,8 +503,7 @@ async function world() {
   const containers = new ContainerManager({
     docker,
     log: silentLog,
-    uid: 501,
-    gid: 20,
+    serverId: testServerId,
     imageLabels: testImageLabels,
   });
   const hosts = new WorkspaceHosts();
@@ -514,7 +517,6 @@ async function world() {
       connection: dockerConnection,
       containers,
       hosts,
-      brownieHome: `${tmpdir()}/of-t12-home`, // the tools dir is made under it
       refOf: async (x) => (x === id ? testRef(id) : x === leadId ? testRef(leadId) : undefined),
       transport: { commOf: () => "claude", binOf: () => "claude" },
     }),

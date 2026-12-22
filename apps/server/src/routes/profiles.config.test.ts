@@ -1,5 +1,3 @@
-import { mkdirSync } from "node:fs";
-import path from "node:path";
 import type { ServerMessage } from "@brownie/shared";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { profileDoc, writeProfileFiles } from "../profiles/testing/profile-files.ts";
@@ -17,7 +15,6 @@ description: keep me
 
 let h: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
-const dir = () => path.join(h.brownieHome, "profiles/dev");
 /** A stored document's text; null when absent. */
 const read = async (f: string) => (await profileDoc(h.app.db, "dev", f))?.content ?? null;
 /** Another writer's save, past the index's checks (`null` deletes). */
@@ -41,7 +38,7 @@ const reset = async () => {
     "settings.json": null,
     "mcp.json": null,
   });
-  mkdirSync(path.join(dir(), "skills/mine"), { recursive: true });
+  await writeProfileFiles(h.app.db, h.brownieHome, "dev", { "skills/mine/SKILL.md": "x" });
   await h.app.profiles.scanOne("dev");
   await settle();
   frames.length = 0;

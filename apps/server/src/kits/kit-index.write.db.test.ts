@@ -198,7 +198,7 @@ test("projects must be registered; a Library skill must exist", async () => {
 test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", async () => {
   await h.secret("tok");
   await h.write("dup");
-  h.bundle("dup", "gh");
+  await h.bundle("dup", "gh");
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(

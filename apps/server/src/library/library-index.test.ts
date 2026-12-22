@@ -16,13 +16,16 @@ vi.mock("./skill-files.ts", async (orig) => {
   };
 });
 
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { LibraryIndex, type LibraryStore, type ProfilesPort } from "./library-index.ts";
 
 let tmp: string;
 let claude: string;
 let home: string;
+let drive: ReturnType<typeof createFakeDrive>;
 beforeEach(() => {
+  drive = createFakeDrive();
   tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-lib-")));
   claude = path.join(tmp, "claude");
   home = path.join(tmp, "home");
@@ -35,6 +38,11 @@ const md = (dir: string, fm: string) => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "SKILL.md"), `---\n${fm}\n---\n# x\n`);
   return dir;
+};
+/** A skill folder on the drive with a SKILL.md. */
+const dmd = async (folder: string, fm: string) => {
+  await drive.write(`${folder}/SKILL.md`, Buffer.from(`---\n${fm}\n---\n# x\n`));
+  return folder;
 };
 const host = (name: string, fm = `name: ${name}\ndescription: about ${name}`) =>
   md(path.join(claude, "skills", name), fm);
@@ -93,14 +101,20 @@ function make(
     readModel: undefined as never,
     store,
     hostClaudeDir: claude,
-    brownieHome: home,
+    drive,
     profiles: () => port,
     checkingSince: o.checkingSince,
   });
 }
 
-const githubDir = (id: string, ...rest: string[]) =>
-  path.join(home, "state", "library", "github", id, SHA, ...rest);
+/** A GitHub source's skill folder on the drive, with the install record that says its pin is written. */
+const githubDir = async (id: string, ...rest: string[]) => {
+  await drive.write(
+    `/library/${id}/.brownie-install.json`,
+    Buffer.from(JSON.stringify({ commit: SHA, exec: {} })),
+  );
+  return `/library/${id}/${rest.join("/")}`;
+};
 
 test("host discovery skips zips, folders without SKILL.md and invalid names", async () => {
   host("good");
@@ -121,14 +135,17 @@ test("a frontmatter name that differs from the folder is still usable, under the
   expect((await idx.skills(SYSTEM))[0]?.skills[0]).toMatchObject({ name: "foo", state: "ok" });
 });
 
-test("a host skill resolves to its realpath with ref host", async () => {
-  const dir = host("alpha");
+test("a host skill resolves to its drive folder with ref host", async () => {
+  host("alpha");
   expect(await make().resolveSkill("alpha")).toEqual({
     ok: true,
     name: "alpha",
-    dir,
+    dir: "/library/host/alpha",
     ref: "host",
   });
+  expect((await drive.read("/library/host/alpha/SKILL.md"))?.body.toString()).toContain(
+    "name: alpha",
+  );
 });
 
 test("an unknown name is not_added", async () => {
@@ -138,7 +155,10 @@ test("an unknown name is not_added", async () => {
 test("a top-level host symlink is followed", async () => {
   const real = md(path.join(tmp, "elsewhere"), "name: linked");
   symlinkSync(real, path.join(claude, "skills", "linked"));
-  expect(await make().resolveSkill("linked")).toMatchObject({ ok: true, dir: real });
+  expect(await make().resolveSkill("linked")).toMatchObject({
+    ok: true,
+    dir: "/library/host/linked",
+  });
 });
 
 test("a picked folder-source skill replaced by a link is unusable, and a deleted one is missing", async () => {
@@ -151,7 +171,7 @@ test("a picked folder-source skill replaced by a link is unusable, and a deleted
   expect(await idx.resolveSkill("a")).toMatchObject({
     ok: true,
     ref: "folder",
-    dir: path.join(src, "a"),
+    dir: "/library/11111111-1111-4111-8111-111111111111/a",
   });
 
   const target = md(path.join(tmp, "other"), "name: a");
@@ -172,13 +192,17 @@ test("a one-skill folder source resolves at the path itself", async () => {
   const idx = make({
     sources: [source({ kind: "folder", path: src, repo: null, skills: ["solo"] })],
   });
-  expect(await idx.resolveSkill("solo")).toMatchObject({ ok: true, dir: src, ref: "folder" });
+  expect(await idx.resolveSkill("solo")).toMatchObject({
+    ok: true,
+    dir: "/library/11111111-1111-4111-8111-111111111111/solo",
+    ref: "folder",
+  });
 });
 
 test("a registered GitHub skill hides the host skill of the same name and resolves to the cache", async () => {
   host("tdd");
   const s = source({});
-  const dir = md(githubDir(s.id, "tdd"), "name: tdd\ndescription: from github");
+  const dir = await dmd(await githubDir(s.id, "tdd"), "name: tdd\ndescription: from github");
   const idx = make({ sources: [s] });
   expect(await idx.resolveSkill("tdd")).toEqual({
     ok: true,
@@ -204,9 +228,9 @@ test("a registered GitHub skill hides the host skill of the same name and resolv
   });
 });
 
-test("a one-skill GitHub source resolves at the checkout root", async () => {
+test("a one-skill GitHub source resolves at its own skill folder", async () => {
   const s = source({ skills: ["solo"] });
-  const dir = md(githubDir(s.id), "name: solo");
+  const dir = await dmd(await githubDir(s.id, "solo"), "name: solo");
   expect(await make({ sources: [s] }).resolveSkill("solo")).toMatchObject({ ok: true, dir });
 });
 
@@ -235,7 +259,7 @@ test("a missing host skill is not flagged fetchAgain", async () => {
 });
 
 test("bundled skills form a group per profile and never resolve", async () => {
-  md(path.join(home, "profiles", "dev", "skills", "mine"), "name: mine\ndescription: local one");
+  await dmd("/profiles/dev/skills/mine", "name: mine\ndescription: local one");
   const idx = make({ profiles: { dev: { bundled: ["mine"] }, ops: {} } });
   const groups = await idx.skills(SYSTEM);
   expect(groups.map((g) => g.group)).toEqual(["host", "profile:dev"]);
@@ -250,7 +274,7 @@ test("bundled skills form a group per profile and never resolve", async () => {
 
 test("a bundled skill has no users of its own and does not take a same-named entry's", async () => {
   host("shared");
-  md(path.join(home, "profiles", "dev", "skills", "shared"), "name: shared");
+  await dmd("/profiles/dev/skills/shared", "name: shared");
   const idx = make({
     profiles: { dev: { bundled: ["shared"] }, ops: { skills: ["shared"] } },
     agents: [{ ref: "r-ann", handle: "ann", skills: ["shared"] }],
@@ -343,7 +367,7 @@ test("a host skill's detail has its row, files and SKILL.md; a link to it is fol
   ]);
   expect(d.frontmatterError).toBeNull();
   const files = await idx.skillFiles("host", "tdd", SYSTEM);
-  expect(files.dir).toBe(realpathSync(path.join(claude, "skills", "tdd")));
+  expect(files.dir).toBe("/library/host/tdd");
   expect([...files.walk.shown].sort()).toEqual(["SKILL.md", "notes.txt"]);
 });
 
@@ -376,7 +400,7 @@ test("a skill's detail carries its hooks and everyone who lists it, sorted", asy
 
 test("a skill listed by a kit, a profile and agents names them all; a bundled skill has only its profile", async () => {
   host("x");
-  md(path.join(home, "profiles", "dev", "skills", "x"), "name: x");
+  await dmd("/profiles/dev/skills/x", "name: x");
   const idx = new LibraryIndex({
     db: undefined as never,
     readModel: undefined as never,
@@ -388,7 +412,7 @@ test("a skill listed by a kit, a profile and agents names them all; a bundled sk
       ],
     },
     hostClaudeDir: claude,
-    brownieHome: home,
+    drive,
     profiles: () => ({
       names: async () => ["dev"],
       bundledSkillsOf: async () => ["x"],
@@ -423,9 +447,9 @@ test("the detail of a skill over 2,000 files counts the rest", async () => {
 
 test("a source skill and a bundled skill resolve in their own groups", async () => {
   const s = source({});
-  md(githubDir(s.id, "tdd"), "name: tdd");
-  const local = md(path.join(home, "profiles", "dev", "skills", "mine"), "name: mine");
-  writeFileSync(path.join(local, "a.txt"), "local");
+  await dmd(await githubDir(s.id, "tdd"), "name: tdd");
+  await dmd("/profiles/dev/skills/mine", "name: mine");
+  await drive.write("/profiles/dev/skills/mine/a.txt", Buffer.from("local"));
   const idx = make({ sources: [s], profiles: { dev: { bundled: ["mine"] } } });
   expect((await idx.detail(`source:${s.id}`, "tdd", SYSTEM)).files).toEqual({ shown: 1, total: 1 });
   expect([...(await idx.skillFiles("profile:dev", "mine", SYSTEM)).walk.shown].sort()).toEqual([
@@ -477,26 +501,8 @@ test("a link picked inside a folder source never exposes its target's files", as
   });
 });
 
-test("linkPrefixes: the host folder and each host skill's real folder, folder sources, and the GitHub cache root", async () => {
-  const real = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-lib-real-")));
-  writeFileSync(path.join(real, "SKILL.md"), "---\nname: linked\n---\n");
-  symlinkSync(real, path.join(claude, "skills", "linked"));
-  host("plain");
-  const folder = path.join(tmp, "src");
-  mkdirSync(folder);
-  const prefixes = await make({
-    sources: [source({ kind: "folder", path: folder, repo: null, commit: null, skills: ["a"] })],
-  }).linkPrefixes();
-  expect(prefixes).toEqual(
-    expect.arrayContaining([
-      path.join(claude, "skills"),
-      real,
-      path.join(claude, "skills", "plain"),
-      folder,
-      path.join(home, "state", "library", "github"),
-    ]),
-  );
-  expect(prefixes).not.toContain(tmp);
+test("linkPrefixes: the Library's folder on the drive", async () => {
+  expect(await make().linkPrefixes()).toEqual(["/library"]);
 });
 
 test("a source summary carries what the list needs for its state: the update, a failed check, when an add started, and a running check", async () => {
@@ -574,8 +580,8 @@ test("detail and skillDir find a row as the listing builds it, in every group", 
   const pick = path.join(tmp, "picks");
   md(path.join(pick, "shared"), "name: shared\ndescription: picked");
   md(path.join(pick, "gone-later"), "name: gone-later\ndescription: g");
-  md(path.join(home, "profiles", "dev", "skills", "mine"), "name: mine\ndescription: local");
-  md(path.join(home, "kits", "k1", "skills", "kitted"), "name: kitted\ndescription: from a kit");
+  await dmd("/profiles/dev/skills/mine", "name: mine\ndescription: local");
+  await dmd("/kits/k1/skills/kitted", "name: kitted\ndescription: from a kit");
   const folder = source({
     id: "22222222-2222-4222-8222-222222222222",
     kind: "folder",
@@ -591,7 +597,7 @@ test("detail and skillDir find a row as the listing builds it, in every group", 
       agents: async () => [{ ref: "r-ada", handle: "ada", skills: ["plain", "ghost"] }],
     },
     hostClaudeDir: claude,
-    brownieHome: home,
+    drive,
     profiles: () => ({
       names: async () => ["dev"],
       bundledSkillsOf: async (p) => (p === "dev" ? ["mine"] : []),
@@ -633,4 +639,25 @@ test("detail and skillDir find a row as the listing builds it, in every group", 
     await expect(idx.detail(group, name, SYSTEM)).rejects.toMatchObject({
       code: "skill_not_found",
     });
+});
+
+test("a folder source is mirrored to the drive at each read: an edit lands, a deleted file goes, a link and a rejected name are left out", async () => {
+  const src = path.join(tmp, "mirror");
+  const dir = md(path.join(src, "a"), "name: a\ndescription: v1");
+  writeFileSync(path.join(dir, "old.txt"), "old");
+  writeFileSync(path.join(dir, "x.swp"), "editor leftover");
+  symlinkSync(path.join(tmp, "elsewhere"), path.join(dir, "ln"));
+  const id = "11111111-1111-4111-8111-111111111111";
+  const idx = make({ sources: [source({ kind: "folder", path: src, repo: null, skills: ["a"] })] });
+  await idx.resolveSkill("a");
+  expect([...drive.files().keys()].sort()).toEqual([
+    `/library/${id}/a/SKILL.md`,
+    `/library/${id}/a/old.txt`,
+  ]);
+
+  md(dir, "name: a\ndescription: v2");
+  rmSync(path.join(dir, "old.txt"));
+  const groups = await idx.skills(SYSTEM);
+  expect(groups[1]?.skills[0]).toMatchObject({ name: "a", description: "v2" });
+  expect([...drive.files().keys()]).toEqual([`/library/${id}/a/SKILL.md`]);
 });

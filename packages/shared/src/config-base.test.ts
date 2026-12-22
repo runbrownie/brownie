@@ -4,6 +4,7 @@ import {
   CONFIG_LIMITS,
   CONFIG_MSG,
   envMapSchema,
+  gitMapSchema,
   schemaIssueMessage,
   secretsMapSchema,
   strict,
@@ -103,6 +104,26 @@ describe("config-base", () => {
       ]);
       expect(schemaIssueMessage("secrets.GH_TOKEN", MSG.secretKeySyntax)).toBe(MSG.secretKeySyntax);
       expect(secretsMapSchema.safeParse({ GH_TOKEN: "github-token" }).success).toBe(true);
+    });
+  });
+
+  describe("gitMapSchema", () => {
+    it("takes plain git hosts mapped to secret keys", () => {
+      expect(
+        gitMapSchema.safeParse({ "github.com": "github-token", "git.example.com:8443": "other" })
+          .success,
+      ).toBe(true);
+    });
+    it("refuses a key that is not a bare host, and a value that is not a secret key", () => {
+      for (const host of [
+        "https://github.com",
+        "github.com/or",
+        "user@github.com",
+        "GitHub.com",
+        "",
+      ])
+        expect(gitMapSchema.safeParse({ [host]: "github-token" }).success).toBe(false);
+      expect(gitMapSchema.safeParse({ "github.com": "GH" }).success).toBe(false);
     });
   });
 });

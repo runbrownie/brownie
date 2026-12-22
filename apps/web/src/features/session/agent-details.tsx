@@ -153,9 +153,9 @@ export function Why({ label, children }: { label: string; children: ReactNode })
 export function RunnerOffWhy() {
   return (
     <Why label="Why are Host runners turned off?">
-      An operator has to allow unsandboxed agents by setting{" "}
-      <code className="font-mono">BROWNIE_ALLOW_HOST_RUNNERS=true</code>. Until then this agent
-      can't start.
+      An operator has to turn on Host runners by setting{" "}
+      <code className="font-mono">BROWNIE_ALLOW_HOST_RUNNERS=true</code> on the server. Until then
+      this agent can't start.
     </Why>
   );
 }

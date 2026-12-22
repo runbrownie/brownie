@@ -12,17 +12,17 @@ if [ -S /var/run/docker.sock ]; then
   exec /usr/bin/docker "$@"
 fi
 
-if [ "${DOCKER_INSIDE:-}" = unavailable:no_sysbox ]; then
+if [ "${BROWNIE_DOCKER_INSIDE:-}" = unavailable:no_sysbox ]; then
   echo "Docker inside is on for this agent, but this host can't run it (no Sysbox). A human has to fix the host." >&2
   exit 1
 fi
 
-if [ "${DOCKER_INSIDE:-}" = unavailable:unknown ]; then
+if [ "${BROWNIE_DOCKER_INSIDE:-}" = unavailable:unknown ]; then
   echo "Docker inside is on for this agent, but this host can't run it right now (Docker couldn't be checked). A human has to look at the host." >&2
   exit 1
 fi
 
-if [ "${DOCKER_INSIDE:-}" = 1 ]; then
+if [ "${BROWNIE_DOCKER_INSIDE:-}" = 1 ]; then
   echo "Docker inside is on for this agent, but its daemon isn't running; see /var/log/dockerd.log." >&2
   exit 1
 fi

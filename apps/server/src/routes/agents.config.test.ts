@@ -1,16 +1,14 @@
-import { rmSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
+import { avatarFile } from "../drive/layout.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { UNKNOWN_REF } from "../test/principals.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 /** Spec §8.3, §13.3a: `GET /api/agents/:ref/config`, `PUT …/configure` and the avatar. Needs Postgres. */
 
@@ -263,8 +261,8 @@ describe("GET /api/agents/:ref/avatar.svg", () => {
   const avatarUrl = async (handle = "dev") => `/api/agents/${await t.refOf(handle)}/avatar.svg`;
 
   test("serves the agent's config/avatar.svg locked down, with its version as the ETag", async () => {
-    const file = path.join(agentConfigDir(t.brownieHome, await t.refOf("dev")), "avatar.svg");
-    writeFileSync(file, SVG);
+    const file = avatarFile(await t.refOf("dev"));
+    await t.drive.write(file, Buffer.from(SVG));
     try {
       const r = await call("GET", await avatarUrl());
       expect(r.statusCode).toBe(200);
@@ -279,7 +277,7 @@ describe("GET /api/agents/:ref/avatar.svg", () => {
       expect(r.headers.etag).toBe(`"${version}"`);
       expect(r.body).toBe(SVG);
     } finally {
-      rmSync(file, { force: true });
+      await t.drive.remove(file);
     }
   });
 

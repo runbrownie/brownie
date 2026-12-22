@@ -1,15 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserProfileDir, browserRunDir } from "../workspace/paths.ts";
 import { type BrowserHolds, BrowserManager } from "./manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./reconcile.ts";
+import { browserRunDir } from "./run-dir.ts";
 import { browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage, profileOf } from "./testing/storage.ts";
 
 /** Spec §4.6: boot reconcile and the clean shutdown, over the real manager, a fake Docker and fake browsers. */
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
@@ -17,13 +18,13 @@ const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 type Agent = {
   id: string;
   ref: string;
-  state: "live" | "ended" | "unknown";
+  state: "live" | "archived" | "terminated" | "unknown";
   browserOn: boolean;
   requestOpen: boolean;
   cdp: FakeCdpBrowser;
 };
 
-let home: string;
+let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let agents: Map<string, Agent>;
@@ -40,14 +41,19 @@ const holds: BrowserHolds = {
 function manager() {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds,
     agentOf: async (id) => {
       const a = agents.get(id);
       return a && a.state !== "unknown"
-        ? { ref: a.ref, workdir, browser: { enabled: a.browserOn } }
+        ? {
+            ref: a.ref,
+            storage: folderStorage(workdir, profileOf(a.ref)),
+            browser: { enabled: a.browserOn },
+          }
         : undefined;
     },
     secrets: { valueOf: async () => undefined },
@@ -78,11 +84,11 @@ async function seed(
     cdp,
   };
   agents.set(id, a);
-  const run = browserRunDir(home, ref);
+  const run = browserRunDir(runRoot, ref);
   mkdirSync(run, { recursive: true, mode: 0o700 });
   writeFileSync(path.join(run, "token"), `token-${id}`, { mode: 0o600 });
   cdp.token = `token-${id}`;
-  mkdirSync(browserProfileDir(home, ref), { recursive: true });
+  docker.volumes.set(profileOf(ref), { [LABEL_BROWSER_OF]: id });
   const name = browserContainerName(ref);
   docker.containers.set(name, {
     id: `c-${id}`,
@@ -112,7 +118,7 @@ const opsOn = (op: string, a: Agent) =>
   docker.calls.filter((c) => c.op === op && c.args[0] === `c-${a.id}`).length;
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-home-")));
+  runRoot = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-rec-work-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
@@ -139,17 +145,18 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   for (const a of agents.values()) await a.cdp.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(runRoot, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
 describe("reconcileBrowsers (spec §4.6)", () => {
   test.each([
-    ["ended (terminated or archived)", { state: "ended" as const }],
-    ["with the setting off", { browserOn: false }],
+    ["terminated", { state: "terminated" as const }, false],
+    ["archived", { state: "archived" as const }, true],
+    ["with the setting off", { browserOn: false }, true],
   ])(
-    "an agent %s: its running browser is closed gracefully and removed; the profile is kept",
-    async (_n, o) => {
+    "an agent %s: its running browser is closed gracefully and removed; its profile volume goes only when terminated",
+    async (_n, o, profileKept) => {
       const a = await seed("a1", { running: true, ...o, requestOpen: true });
 
       await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
@@ -157,9 +164,32 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       expect(closed(a)).toBe(true);
       expect(opsOn("stop", a)).toBe(0); // it exited by itself on Browser.close
       expect(containerOf(a)).toBeUndefined();
-      expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
+      expect(docker.volumes.has(profileOf(a.ref))).toBe(profileKept);
     },
   );
+
+  test("a terminated agent's profile volume is deleted and nothing else's", async () => {
+    const gone = await seed("a1", { running: false, state: "terminated" });
+    const kept = await seed("a2", { running: false });
+
+    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+
+    expect([...docker.volumes.keys()]).toEqual([profileOf(kept.ref)]);
+    expect(docker.volumes.has(profileOf(gone.ref))).toBe(false);
+  });
+
+  test("a terminated agent's profile volume with no container left is deleted; an archived or unknown one's stays", async () => {
+    const gone = await seed("gone", { running: false, state: "terminated" });
+    const archived = await seed("archived", { running: false, state: "archived" });
+    const other = await seed("other", { running: false, state: "unknown" });
+    for (const a of [gone, archived, other]) docker.containers.delete(browserContainerName(a.ref));
+
+    await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
+
+    expect([...docker.volumes.keys()].sort()).toEqual(
+      [profileOf(archived.ref), profileOf(other.ref)].sort(),
+    );
+  });
 
   test.each([
     ["running", true],
@@ -174,18 +204,17 @@ describe("reconcileBrowsers (spec §4.6)", () => {
       expect(closed(a)).toBe(false);
       expect(containerOf(a)?.running).toBe(running);
       expect(docker.calls.filter((c) => c.args[0] === `c-${a.id}`)).toEqual([]);
-      expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
+      expect(docker.volumes.has(profileOf(a.ref))).toBe(true);
     },
   );
 
   test("an ended agent's stopped browser is removed without a close", async () => {
-    const a = await seed("a1", { running: false, state: "ended" });
+    const a = await seed("a1", { running: false, state: "archived" });
 
     await reconcileBrowsers({ docker, manager: manager(), agents: agentsPort });
 
     expect(closed(a)).toBe(false);
     expect(containerOf(a)).toBeUndefined();
-    expect(existsSync(browserProfileDir(home, a.ref))).toBe(true);
   });
 
   test("an agent with an open handoff request: its running browser is left running", async () => {
@@ -220,7 +249,7 @@ describe("reconcileBrowsers (spec §4.6)", () => {
   });
 
   test("every session at once, and one agent's failure doesn't stop the others", async () => {
-    const gone = await seed("gone", { running: true, state: "ended" });
+    const gone = await seed("gone", { running: true, state: "terminated" });
     const kept = await seed("kept", { running: true, requestOpen: true });
     const slept = await seed("slept", { running: true });
     const broken = await seed("broken", { running: true });
@@ -303,7 +332,7 @@ describe("closeBrowsersForShutdown (spec §4.6)", () => {
     // Like the manager's tests: each start's host port is the agent's fake browser, which accepts the fresh token.
     docker.portFor = (c) => {
       const x = c.labels[LABEL_BROWSER_OF] === a.id ? a : b;
-      x.cdp.token = readFileSync(path.join(browserRunDir(home, x.ref), "token"), "utf8");
+      x.cdp.token = readFileSync(path.join(browserRunDir(runRoot, x.ref), "token"), "utf8");
       return x.cdp.port;
     };
     const start = (x: Agent) => m.ensureAwake(x.id, "takeover");

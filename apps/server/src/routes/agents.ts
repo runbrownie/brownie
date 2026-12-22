@@ -100,24 +100,25 @@ export const agentsRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }>
     },
   );
 
-  // T-11 spec §6.6: the agent's Docker data folder, measured by a helper container. Signed-in humans only: an agent token
+  // Spec §8.1: the agent's Docker data volume, measured through the Docker API. Signed-in humans only: an agent token
   // is refused by the session check, like every route here.
   app.get(
     "/api/agents/:ref/docker-usage",
     { schema: { params: refParams, response: { 200: dockerUsageSchema } } },
     async (req, reply) => {
       if (!(await app.store.agentByRef(req.params.ref, req.viewer))) return notFound(reply);
-      return (await app.dockerData.usage(req.params.ref)) ?? { folder: false as const };
+      return (await app.dockerVolumes.usage(req.params.ref)) ?? { folder: false as const };
     },
   );
 
-  // T-12: the agent's tools folder, measured the same way and open to the same viewers as `docker-usage`.
+  // T-12: the agent's tools live in its home volume now (spec §8.1): that volume, measured the same way and open to the
+  // same viewers as `docker-usage`.
   app.get(
     "/api/agents/:ref/tools-usage",
     { schema: { params: refParams, response: { 200: dockerUsageSchema } } },
     async (req, reply) => {
       if (!(await app.store.agentByRef(req.params.ref, req.viewer))) return notFound(reply);
-      return (await app.dockerData.toolsUsage(req.params.ref)) ?? { folder: false as const };
+      return (await app.dockerVolumes.homeUsage(req.params.ref)) ?? { folder: false as const };
     },
   );
 

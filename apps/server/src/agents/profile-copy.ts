@@ -1,8 +1,9 @@
-import { lstat } from "node:fs/promises";
-import path from "node:path";
 import type { AgentConfigFile } from "@brownie/shared";
 import { parseDocument } from "yaml";
-import { readAvatar } from "../profiles/avatar.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { agentFolder, avatarFile, profileFolder } from "../drive/layout.ts";
+import { copyTree } from "../drive/trees.ts";
+import { avatarStat } from "../profiles/avatar.ts";
 import type { ProfileIndex } from "../profiles/profile-index.ts";
 
 type Profile = Awaited<ReturnType<ProfileIndex["loadValid"]>>;
@@ -22,28 +23,38 @@ export type ProfileCopy = {
   mcp: string | null;
   /** A Codex profile's permissions (spec §9.3: copied as they are). */
   codexToml: string | null;
-  /** The profile's `skills/` folder, when it has one: bundled skills are always on. */
-  skillsFrom?: string;
-  avatar?: Buffer;
+  /** The profile whose trees (`files/`, `skills/`, `avatar.svg`) the agent's drive folder is seeded from. */
+  fromProfile?: string;
 };
 
-/**
- * What a copy takes of a profile: its documents (from `loadValid`), and from its folder on disk the `skills/` tree and
- * the avatar (`profilesDir` bounds the avatar's link check).
- */
-export async function readProfileCopy(p: Profile, profilesDir: string): Promise<ProfileCopy> {
-  const skills = path.join(p.dir, "skills");
-  const skillsFrom = (await lstat(skills).catch(() => null)) ? skills : undefined;
-  const avatar = (await readAvatar(p.dir, profilesDir))?.body;
+/** What a copy takes of a profile: its documents (from `loadValid`), and the name whose trees on the drive are copied. */
+export function readProfileCopy(p: Profile, name: string): ProfileCopy {
   return {
     profileYaml: p.texts["profile.yaml"] ?? "",
     persona: p.texts["AGENTS.md"] ?? null,
     settings: p.texts["settings.json"] ?? null,
     mcp: p.texts["mcp.json"] ?? null,
     codexToml: p.texts["codex.toml"] ?? null,
-    ...(skillsFrom ? { skillsFrom } : {}),
-    ...(avatar ? { avatar } : {}),
+    fromProfile: name,
   };
+}
+
+/**
+ * Creating from a profile (spec §7.6): `/profiles/<p>/files/*` goes to `/agents/<ref>/`, `/profiles/<p>/skills/*` to
+ * `/agents/<ref>/skills/` and `/profiles/<p>/avatar.svg` to `/avatars/<ref>.svg`, one server-side copy per file. A
+ * profile with none of them copies nothing.
+ */
+export async function copyProfileTrees(
+  drive: DriveClient,
+  profile: string,
+  ref: string,
+): Promise<void> {
+  const from = profileFolder(profile);
+  const to = agentFolder(ref);
+  await copyTree(drive, `${from}/files`, to);
+  await copyTree(drive, `${from}/skills`, `${to}/skills`);
+  if ((await avatarStat(drive, `${from}/avatar.svg`)).version)
+    await drive.copy(`${from}/avatar.svg`, avatarFile(ref));
 }
 
 /**

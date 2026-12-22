@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -9,20 +9,26 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
+import { DrivePrepare } from "../drive/prepare.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import { type AgentRecord, principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
-import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import {
   ContainerManager,
-  containerName,
   DOCKER_ENGINE_LABEL,
-} from "../runtime/docker/containers.ts";
+} from "../runners/isolation/docker/agent-container.ts";
+import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { sysboxPort, sysboxSupport } from "../runtime/docker/sysbox.ts";
-import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
+import {
+  FakeDockerClient,
+  testContainerName,
+  testImageLabels,
+  testServerId,
+} from "../runtime/docker/testing/fake-docker.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary } from "../test/library.ts";
@@ -34,8 +40,6 @@ import {
   testRef,
 } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { claudeConfigDir } from "../workspace/paths.ts";
-import { Workspace } from "../workspace/workspace.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import { EventBus } from "./event-bus.ts";
@@ -147,20 +151,18 @@ async function setup(o: {
   }
   const lock = new KeyedMutex();
   const fake = createFakeClaude({ scenario: "reply" });
-  const library = hostOnlyLibrary(hs, home);
-  const workspace = new Workspace({
-    brownieHome: home,
+  const library = hostOnlyLibrary(hs);
+  const prepare = new DrivePrepare({
+    drive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
-    cliBundle,
-    lock,
+    generatedAcl: async () => [],
   });
   const configs = testConfigStore(t.db, home, lock);
   await configs.create(
     { id: `0123abcd-${seq}`, ref },
     { "agent.yaml": o.yaml, "persona.md": "# Inside\n" },
   );
-  mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
@@ -186,8 +188,7 @@ async function setup(o: {
   const containers = new ContainerManager({
     docker,
     log: silentLog,
-    uid: 501,
-    gid: 20,
+    serverId: testServerId,
     imageLabels: testImageLabels,
   });
   const resolver = new ConfigResolver({
@@ -220,7 +221,7 @@ async function setup(o: {
     config: brownieConfig,
     harnesses,
     vault,
-    workspace,
+    prepare,
     resolver,
     lock,
     runners,
@@ -271,7 +272,7 @@ const send = (w: World, body = "hi") =>
   sendAs(store, w.rt, { fromUserId: "u1", fromHandle: "or", body, urgent: false });
 const until = (check: () => unknown | Promise<unknown>) =>
   vi.waitFor(check, { timeout: 10_000, interval: 20 });
-const container = (w: World) => w.docker.containers.get(containerName(w.ref));
+const container = (w: World) => w.docker.containers.get(testContainerName(w.ref));
 const execStarts = (w: World) => w.docker.calls.filter((c) => c.op === "execStream").length;
 /** Every docker-inside notice queued for the agent, in queue order (delivered or not). */
 const dockerNotices = (w: World) =>
@@ -284,13 +285,13 @@ async function runTurn(w: World) {
   await until(() => expect(w.rt.live().status).toBe("idle"));
 }
 
-test("an agent with the setting on, on a host without Sysbox, starts with DOCKER_INSIDE=unavailable:no_sysbox and gets one docker_inside_unavailable notice", async () => {
+test("an agent with the setting on, on a host without Sysbox, starts with BROWNIE_DOCKER_INSIDE=unavailable:no_sysbox and gets one docker_inside_unavailable notice", async () => {
   const w = await setup({ yaml: DOCKER_ON, sysbox: "absent" });
 
   await runTurn(w);
 
   const opts = container(w)?.opts;
-  expect(opts?.Env).toContain("DOCKER_INSIDE=unavailable:no_sysbox");
+  expect(opts?.Env).toContain("BROWNIE_DOCKER_INSIDE=unavailable:no_sysbox");
   // The fallback runs on the default runtime, with no data mount and never privileged.
   expect(opts?.HostConfig?.Runtime).toBeUndefined();
   expect(opts?.HostConfig?.Privileged).toBeFalsy();

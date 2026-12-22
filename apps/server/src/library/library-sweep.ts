@@ -1,11 +1,14 @@
 /**
- * The Library's purges (spec §9.4): previews older than an hour, soft-deleted sources past their Undo
- * window, and cache dirs nothing points at. Everything runs under `libraryLock`. A cache dir that a
- * loaded runtime's `started.library` still references is kept, and retried on the next timer.
+ * The Library's purges (spec §9.4): staged checkouts older than an hour, soft-deleted sources past their Undo
+ * window (their `/library/<id>` folder on the drive and the row), and drive folders no source row names. Everything
+ * runs under `libraryLock`.
  */
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import type { DriveClient } from "../drive/client.ts";
+import { LIBRARY } from "../drive/layout.ts";
 import { UNDO_MS } from "./common.ts";
+import { HOST_SOURCE, sourceFolder } from "./drive-sync.ts";
 import { removeTree } from "./git-fetch.ts";
 import { LIBRARY_KEY, libraryLock } from "./locks.ts";
 import type { SourcesService, SourcesStore } from "./sources-service.ts";
@@ -16,36 +19,12 @@ const HOURLY_MS = 60 * 60 * 1000;
 export interface SweepDeps {
   sources: SourcesService;
   store: SourcesStore;
-  brownieHome: string;
-  /** Directories the loaded runtimes' `started.library` reference. */
-  inUse: () => string[] | Promise<string[]>;
+  drive: DriveClient;
   now?: () => Date;
   undoMs?: number;
   /** Called after rows were purged (the `library_changed` frame). */
   publish?: () => void;
   log: (message: string, err: unknown) => void;
-}
-
-const within = (dir: string, p: string) => p === dir || p.startsWith(dir + path.sep);
-
-/**
- * The cache directories the given running processes still use (spec §9.4): `started.library` records a GitHub skill
- * as `github:<sha>`, so every `<githubRoot>/<source id>/<sha>` for those hashes is held. Holding a same-hash directory
- * of another source too only delays its purge to the next timer.
- */
-export async function skillDirsInUse(
-  githubRoot: string,
-  started: { library: { skills: Record<string, string> } }[],
-): Promise<string[]> {
-  const shas = new Set(
-    started
-      .flatMap((s) => Object.values(s.library.skills))
-      .filter((ref) => ref.startsWith("github:"))
-      .map((ref) => ref.slice("github:".length)),
-  );
-  if (shas.size === 0) return [];
-  const ids = await readdir(githubRoot).catch(() => [] as string[]);
-  return ids.flatMap((id) => [...shas].map((sha) => path.join(githubRoot, id, sha)));
 }
 
 export class LibrarySweep {
@@ -110,11 +89,9 @@ export class LibrarySweep {
       for (const s of rows) {
         if (s.deletedAt === null) continue;
         if (!o.boot && s.deletedAt.getTime() + this.undoMs > now) continue;
-        const dir = path.join(this.d.sources.githubRoot, s.id);
-        if (await this.referenced(dir)) continue;
         // One row that can't be removed doesn't stop the rest; the next timer retries it.
         try {
-          await removeTree(dir);
+          await this.d.drive.removeFolder(sourceFolder(s.id));
           await this.d.store.delete(s.id);
           any = true;
         } catch (e) {
@@ -128,10 +105,6 @@ export class LibrarySweep {
     this.d.sources.dropOldPreviewMeta();
   }
 
-  private async referenced(dir: string): Promise<boolean> {
-    return (await this.d.inUse()).some((p) => within(dir, p));
-  }
-
   private async purgePreviews(all: boolean): Promise<void> {
     const root = this.d.sources.previewRoot;
     const cutoff = this.now().getTime() - PREVIEW_MAX_AGE_MS;
@@ -143,24 +116,14 @@ export class LibrarySweep {
     }
   }
 
-  /** Cache dirs of rows that are gone, and pins an update replaced, unless a runtime still uses them. */
+  /** Drive folders of sources whose row is gone (a failed add, a purge cut short). The host mirror stays. */
   private async purgeCaches(): Promise<void> {
-    const root = this.d.sources.githubRoot;
-    const rows = new Map((await this.d.sources.rows()).map((s) => [s.id, s]));
-    for (const id of await readdir(root).catch(() => [] as string[])) {
-      const row = rows.get(id);
-      const idDir = path.join(root, id);
-      if (!row) {
-        if (!(await this.referenced(idDir))) {
-          await removeTree(idDir).catch((e) => this.d.log(`removing cache ${id} failed`, e));
-        }
-        continue;
-      }
-      for (const sha of await readdir(idDir).catch(() => [] as string[])) {
-        const dir = path.join(idDir, sha);
-        if (sha === row.commit || (await this.referenced(dir))) continue;
-        await removeTree(dir).catch((e) => this.d.log(`removing cache ${id}/${sha} failed`, e));
-      }
+    const ids = new Set((await this.d.sources.rows()).map((s) => s.id));
+    for (const e of await this.d.drive.list(LIBRARY)) {
+      if (e.kind !== "dir" || e.name === HOST_SOURCE || ids.has(e.name)) continue;
+      await this.d.drive
+        .removeFolder(e.path)
+        .catch((err) => this.d.log(`removing library folder ${e.name} failed`, err));
     }
   }
 }

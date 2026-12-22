@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { HARNESSES, MAX_FOCUS_CHARS } from "@brownie/shared";
@@ -16,12 +16,17 @@ import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { claudeProjectDir, claudeSession, completeTurn, writeFile } from "../sessions/testing.ts";
+import {
+  claudeProjectDir,
+  claudeSession,
+  completeTurn,
+  driveConfigOf,
+  putDriveFile,
+} from "../sessions/testing.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { principalSql, seedTestUser, UNKNOWN_REF } from "../test/principals.ts";
 import { png, zip } from "../uploads/fixtures.ts";
-import { dockerDataDir, toolsDir } from "../workspace/paths.ts";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
@@ -134,9 +139,12 @@ describe("POST /api/agents/:ref/sessions and GET /api/agents/:ref/session-info",
       cookie,
       sessionId: "sess-lead",
     });
-    const workdir = t.seededWorkdir("lead-b");
-    writeFile(
-      path.join(claudeProjectDir(path.join(workdir, ".claude-config"), workdir), "sess-lead.jsonl"),
+    await putDriveFile(
+      t.drive,
+      path.join(
+        claudeProjectDir(driveConfigOf(leadRef), t.seededWorkdir("lead-b")),
+        "sess-lead.jsonl",
+      ),
       claudeSession("a-1"),
     );
   });
@@ -1472,6 +1480,13 @@ describe("U3 §13.5: attachments on POST /messages", () => {
     const res = await post({ body: "look at these", attachments: [img, txt, zipId] });
     expect(res.statusCode).toBe(202);
     const messageId = res.json().results[0].item.id as string;
+    // The line names the file as the agent's runner shows the drive: `<driveRoot>/agents/<ref>/uploads/<stored>`.
+    const parsed = await s.app.configStore.parsed(s.seededRef("dev"));
+    if ("issues" in parsed) throw new Error("seed");
+    const { driveRoot } = (
+      s.app.runners.get(parsed.yaml.runner) as NonNullable<ReturnType<typeof s.app.runners.get>>
+    ).isolation.paths(s.seededRef("dev"));
+    const shown = (row?: { storedPath: string }) => `${driveRoot}${row?.storedPath}`;
     const imgRow = await uploadRow(img);
     const txtRow = await uploadRow(txt);
     const zipRow = await uploadRow(zipId);
@@ -1479,7 +1494,7 @@ describe("U3 §13.5: attachments on POST /messages", () => {
     expect(txtRow?.messageId).toBe(messageId);
     const [msg] = await s.sql`select body, attachments from messages where id = ${messageId}`;
     expect(msg?.body).toBe(
-      `look at these\n\n[attached: ${imgRow?.storedPath}]\n[attached: ${txtRow?.storedPath}]\n[attached: ${zipRow?.storedPath}]`,
+      `look at these\n\n[attached: ${shown(imgRow)}]\n[attached: ${shown(txtRow)}]\n[attached: ${shown(zipRow)}]`,
     );
     const attachments = [
       {
@@ -1498,15 +1513,11 @@ describe("U3 §13.5: attachments on POST /messages", () => {
     // The process gets the envelope with the UI list; the model's text is the body with the lines.
     const sent = drv.last.sent.flat().find((m) => m.id === messageId);
     expect(sent?.attachments).toEqual(attachments);
-    expect(sent?.body).toContain(`[attached: ${imgRow?.storedPath}]`);
-    // §22 (R3): the path is relative to the cwd the fake process was started with, and names the uploaded file.
-    const rel = /\[attached: ([^\]]+)\]/.exec(sent?.body ?? "")?.[1] ?? "";
-    expect(path.isAbsolute(rel)).toBe(false);
-    const abs = path.resolve(drv.last.spec.cwd, rel);
-    expect(readFileSync(abs)).toEqual(png(64, 32));
-    expect(statSync(abs).mode & 0o004).toBe(0o004);
-    const zipRel = /\[attached: ([^\]]+)\]$/.exec(sent?.body ?? "")?.[1] ?? "";
-    expect(readFileSync(path.resolve(drv.last.spec.cwd, zipRel))).toEqual(zip());
+    expect(sent?.body).toContain(`[attached: ${shown(imgRow)}]`);
+    expect(path.isAbsolute(shown(imgRow))).toBe(true);
+    expect(shown(imgRow)).toContain(`/agents/${s.seededRef("dev")}/uploads/`);
+    expect((await s.drive.read(imgRow?.storedPath ?? ""))?.body).toEqual(png(64, 32));
+    expect((await s.drive.read(zipRow?.storedPath ?? ""))?.body).toEqual(zip());
 
     // The stored message_in event carries the list for the UI.
     drv.last.emit(ev.session(), ev.turn(), ev.usage(), ev.end());
@@ -1617,17 +1628,17 @@ describe("GET /api/agents/:ref/docker-usage (T-11 spec §6.6)", () => {
   const usage = (ref: string, headers: Record<string, string> = { cookie: dockerCookie }) =>
     d.app.inject({ method: "GET", url: `/api/agents/${ref}/docker-usage`, headers });
 
-  test("an agent without a Docker data folder is {folder: false}", async () => {
+  test("an agent without a Docker volume is {folder: false}", async () => {
     const res = await usage(d.seededRef("dev"));
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ folder: false });
   });
 
-  test("an agent with a Docker data folder gets the bytes the helper measured", async () => {
+  test("an agent with a Docker volume gets the bytes Docker reports for it", async () => {
     const ref = d.seededRef("dev");
-    const dir = dockerDataDir(d.brownieHome, ref);
-    mkdirSync(dir, { recursive: true });
-    dockerClient.helperRun = () => ({ stdout: "4096\t/d\n" });
+    const { docker } = await d.app.containers.names(ref);
+    dockerClient.volumes.set(docker, {});
+    dockerClient.volumeBytes.set(docker, 4096);
 
     const res = await usage(ref);
 
@@ -1641,18 +1652,15 @@ describe("GET /api/agents/:ref/docker-usage (T-11 spec §6.6)", () => {
     expect(res.json().error.code).toBe("agent_not_found");
   });
 
-  test("tools-usage: no tools folder is {folder: false}, a folder gets the measured bytes, an unknown agent is 404", async () => {
+  test("tools-usage: no home volume is {folder: false}, a volume gets the bytes Docker reports, an unknown agent is 404", async () => {
     const ref = d.seededRef("dev");
     const tools = (r: string, headers: Record<string, string> = { cookie: dockerCookie }) =>
       d.app.inject({ method: "GET", url: `/api/agents/${r}/tools-usage`, headers });
     expect((await tools(ref)).json()).toEqual({ folder: false });
 
-    mkdirSync(toolsDir(d.brownieHome, ref), { recursive: true });
-    dockerClient.helperRun = (opts) => {
-      expect(opts.HostConfig?.Binds).toEqual([`${toolsDir(d.brownieHome, ref)}:/d:ro`]);
-      expect(opts.HostConfig?.NetworkMode).toBe("none");
-      return { stdout: "2048\t/d\n" };
-    };
+    const { home } = await d.app.containers.names(ref);
+    dockerClient.volumes.set(home, {});
+    dockerClient.volumeBytes.set(home, 2048);
     expect((await tools(ref)).json()).toEqual({ bytes: 2048 });
 
     expect((await tools(UNKNOWN_REF)).statusCode).toBe(404);

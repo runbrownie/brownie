@@ -1,6 +1,3 @@
-import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
@@ -81,7 +78,7 @@ test("Review Focus 5: create named new is a 400 on name, and nothing is written"
     status: 400,
     extra: { fields: { name: "That name is reserved." } },
   });
-  expect(existsSync(h.dirOf("new"))).toBe(false);
+  expect(await h.drive.stat(h.dirOf("new"))).toBeUndefined();
   expect(await hasRow("new")).toBe(false);
 });
 
@@ -114,7 +111,7 @@ test("create refuses a bad description on its field, and nothing is written", as
       status: 400,
       extra: { fields: { description: message } },
     });
-    expect(existsSync(h.dirOf("bad-desc"))).toBe(false);
+    expect(await h.drive.stat(h.dirOf("bad-desc"))).toBeUndefined();
   }
 });
 
@@ -257,21 +254,14 @@ test("detail and orgView return the profile's documents with their hashes", asyn
   expect(v.files["settings.json"]).toBeNull();
 });
 
-test("remove deletes the documents, the row and the folder of trees, and only the link for a linked folder", async () => {
+test("remove deletes the documents, the row and the folder of trees on the drive", async () => {
   await h.write("r1", { "skills/a/SKILL.md": "x" });
   await idx.scanOne("r1");
   await idx.remove("r1", human);
-  expect(existsSync(h.dirOf("r1"))).toBe(false);
+  expect(await h.drive.stat(h.dirOf("r1"))).toBeUndefined();
   expect(await profileDoc(h.db, "r1", "profile.yaml")).toBeNull();
   expect(await hasRow("r1")).toBe(false);
   await expect(idx.detail("r1", SYSTEM)).rejects.toMatchObject({ code: "profile_not_found" });
-  const outside = mkdtempSync(path.join(tmpdir(), "ext-"));
-  writeFileSync(path.join(outside, "keep"), "x");
-  await h.write("linked");
-  symlinkSync(outside, h.dirOf("linked"));
-  await idx.remove("linked", human);
-  expect(existsSync(h.dirOf("linked"))).toBe(false);
-  expect(existsSync(path.join(outside, "keep"))).toBe(true);
 });
 
 test("create round-trips special-character descriptions and display names", async () => {

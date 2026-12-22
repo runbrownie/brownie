@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { folderSource, hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
+import { folderSource, localLibrary, writeHostSkill } from "../test/library.ts";
 import {
   type BundledSkill,
   type LinkedSkill,
@@ -42,8 +42,7 @@ const tmp = (p: string) => mkdtempSync(path.join(tmpdir(), p));
 /** A Library over `<claude>/skills` for resolving the names these tests link. */
 function hostLib() {
   const claude = realpathSync(tmp("claude-"));
-  const brownie = tmp("brownie-");
-  return { claude, hs: path.join(claude, "skills"), lib: hostOnlyLibrary(claude, brownie) };
+  return { claude, hs: path.join(claude, "skills"), lib: localLibrary(claude) };
 }
 const prefixesOf = (lib: ReturnType<typeof hostLib>["lib"]) => lib.linkPrefixes();
 
@@ -101,7 +100,11 @@ test("the drop-unlisted pass removes links under every known prefix and leaves a
   writeFileSync(path.join(mine, "SKILL.md"), "---\nname: f\n---\n");
   const gh = path.join(brownie, "state/library/github/id1/abc/g");
   mkdirSync(gh, { recursive: true });
-  const lib = hostOnlyLibrary(claude, brownie, [folderSource(folder, ["f"])]);
+  const lib = localLibrary(
+    claude,
+    [folderSource(folder, ["f"])],
+    [path.join(brownie, "state/library/github")],
+  );
   const wd = tmp("wd-");
   const sk = path.join(wd, ".claude/skills");
   mkdirSync(sk, { recursive: true });

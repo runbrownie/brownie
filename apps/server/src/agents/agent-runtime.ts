@@ -61,6 +61,8 @@ import { type FactDetail, type Forward, factFor } from "../messaging/forwarder.t
 import { peerLeftOf } from "../messaging/peer-body.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { redactOutput } from "../redact.ts";
+import { ImageMissingError } from "../runners/isolation/docker/agent-container.ts";
+import type { DockerInsideMode } from "../runners/isolation/docker/container-spec.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type {
   IsolationCapabilities,
@@ -69,9 +71,7 @@ import type {
   Workload,
   WorkloadRef,
 } from "../runners/types.ts";
-import { ImageMissingError } from "../runtime/docker/containers.ts";
 import { dockerStartError } from "../runtime/docker/errors.ts";
-import type { DockerInsideMode } from "../runtime/docker/spec-hash.ts";
 import { TTL_MS as SYSBOX_TTL_MS, type SysboxPort } from "../runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { SlotPort, WakeReason } from "../supervisor/slots.ts";
@@ -152,6 +152,12 @@ export interface RuntimeDeps {
   harnesses: HarnessRegistry;
   /** Builds the spec for a process start. It takes the agent's ref lock itself: never call it while holding that lock. */
   prepareStart: PrepareStart;
+  /**
+   * Runners spec §6.6: a runner change is a restart that moves. Every start runs this first, before its token is minted
+   * (a move revokes the agent's tokens): it moves the workspace when agent.yaml names another runner than the runner of
+   * record. A throw fails the start. Absent: nothing moves (a test).
+   */
+  moveOnStart?: (agent: AgentRecord) => Promise<void>;
   /** Per-launch agent tokens (spec §5.2): minted before each start, revoked when that process exits. */
   tokens: Pick<AgentTokens, "mint" | "revoke">;
   log: RuntimeLog;
@@ -2068,7 +2074,7 @@ export class AgentRuntime {
    * failure is logged with the agent and its code only (never a message that could carry a path or a token).
    */
   private browserHook(
-    what: "reevaluate" | "remove" | "sleep" | "settingOn",
+    what: "reevaluate" | "remove" | "sleep" | "settingOn" | "deleteProfile",
     fn: (b: BrowserPort) => Promise<void>,
   ) {
     const b = this.d.browser;
@@ -2734,6 +2740,9 @@ export class AgentRuntime {
   terminateStop(by: string): Promise<void> {
     return this.run(async () => {
       await this.endTakeoverForEnd(by); // viewport spec §5.6: the hand-back comes before `terminated`
+      // Runners spec §8.1: a terminated agent's volumes go, its browser profile too (after the remove, in the
+      // manager's order). Archive keeps it: an archived agent can come back, logged in.
+      this.browserHook("deleteProfile", async (b) => void (await b.deleteProfile?.(this.agent.id)));
       await this.ensureTerminatedEvent(by);
       const proc = this.proc;
       if (proc && proc !== this.deadProc)
@@ -4116,6 +4125,12 @@ export class AgentRuntime {
    */
   private async launch(reason: WakeReason, onLaunched: () => void): Promise<boolean> {
     this.refuseBeforeLaunch();
+    if (this.d.moveOnStart)
+      try {
+        await this.d.moveOnStart(this.agent);
+      } catch (err) {
+        return this.failStart(err, "moving the workload failed");
+      }
     // One token per launch (spec §5.2), revoked when its process exits; a start that never gets a process revokes it
     // here, whatever the failure and whether or not the slot is kept. The plaintext goes only to prepareStart.
     const { token, generation } = this.d.tokens.mint(this.agent.id);

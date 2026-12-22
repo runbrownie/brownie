@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { HARNESSES } from "@brownie/shared";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -7,8 +6,9 @@ import {
   claudeProjectDir,
   claudeSession,
   completeTurn,
+  driveConfigOf,
+  putDriveFile,
   unfinishedSession,
-  writeFile,
 } from "../../sessions/testing.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../../test/helpers.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
@@ -32,9 +32,14 @@ beforeEach(async () => {
     cookie,
     sessionId: "sess-p",
   });
-  const workdir = t.seededWorkdir("cpo");
-  writeFile(
-    path.join(claudeProjectDir(path.join(workdir, ".claude-config"), workdir), "sess-p.jsonl"),
+  // The workspace's cwd on its runner, which keys Claude's project folder.
+  const cwd = t.seededWorkdir("cpo");
+  await putDriveFile(
+    t.drive,
+    path.join(
+      claudeProjectDir(driveConfigOf(t.seededRef("cpo"), ".claude-config"), cwd),
+      "sess-p.jsonl",
+    ),
     claudeSession("a-1"),
   );
 });
@@ -118,10 +123,12 @@ test("a session's start_session makes a sibling under the original and says so",
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
   await (await runtimeOf(t.app, await handleNamed("pricing")))?.settled();
   const pricing = await agentRowOf(t.app, await handleNamed("pricing"));
-  const workdir = t.seededWorkdir("cpo");
-  writeFile(
+  // The workspace's cwd on its runner, which keys Claude's project folder.
+  const cwd = t.seededWorkdir("cpo");
+  await putDriveFile(
+    t.drive,
     path.join(
-      claudeProjectDir(path.join(workdir, `.claude-config-${pricing?.ref}`), workdir),
+      claudeProjectDir(driveConfigOf(t.seededRef("cpo"), `.claude-config-${pricing?.ref}`), cwd),
       "sess-b.jsonl",
     ),
     claudeSession("b-1"),
@@ -166,11 +173,13 @@ test("start_session called from a session forks main's file, not the caller's", 
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
   await (await runtimeOf(t.app, await handleNamed("pricing")))?.settled();
   const pricing = await agentRowOf(t.app, await handleNamed("pricing"));
-  const workdir = t.seededWorkdir("cpo");
+  // The workspace's cwd on its runner, which keys Claude's project folder.
+  const cwd = t.seededWorkdir("cpo");
   // The caller's own file has a turn of its own, which the new session must not carry.
-  writeFile(
+  await putDriveFile(
+    t.drive,
     path.join(
-      claudeProjectDir(path.join(workdir, `.claude-config-${pricing?.ref}`), workdir),
+      claudeProjectDir(driveConfigOf(t.seededRef("cpo"), `.claude-config-${pricing?.ref}`), cwd),
       "sess-b.jsonl",
     ),
     claudeSession("b-1"),
@@ -180,13 +189,14 @@ test("start_session called from a session forks main's file, not the caller's", 
   const q = await procOf(await handleNamed("launch"));
   const launch = await agentRowOf(t.app, await handleNamed("launch"));
   const { snapshotId } = q.opts.fork as { snapshotId: string };
-  const copy = readFileSync(
-    path.join(
-      claudeProjectDir(path.join(workdir, `.claude-config-${launch?.ref}`), workdir),
-      `${snapshotId}.jsonl`,
-    ),
-    "utf8",
-  );
+  const copy = (
+    await t.drive.read(
+      path.join(
+        claudeProjectDir(driveConfigOf(t.seededRef("cpo"), `.claude-config-${launch?.ref}`), cwd),
+        `${snapshotId}.jsonl`,
+      ),
+    )
+  )?.body.toString("utf8");
   expect(copy).toContain('"uuid":"a-1"');
   expect(copy).not.toContain('"uuid":"b-1"');
   expect(launch).toMatchObject({ reportsTo: lead.spec.agentId, startedBy: pricing?.id });
@@ -203,9 +213,14 @@ test("start_session from main with no completed turn tells the agent to start em
 });
 
 test("start_session with an unforkable main refuses, and from: empty starts a fresh session", async () => {
-  const workdir = t.seededWorkdir("cpo");
-  writeFile(
-    path.join(claudeProjectDir(path.join(workdir, ".claude-config"), workdir), "sess-p.jsonl"),
+  // The workspace's cwd on its runner, which keys Claude's project folder.
+  const cwd = t.seededWorkdir("cpo");
+  await putDriveFile(
+    t.drive,
+    path.join(
+      claudeProjectDir(driveConfigOf(t.seededRef("cpo"), ".claude-config"), cwd),
+      "sess-p.jsonl",
+    ),
     unfinishedSession(),
   );
   const refused = await startSession(tokenOf(lead), { name: "pricing", brief: "Price it." });

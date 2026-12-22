@@ -206,7 +206,7 @@ export const agentSummarySchema = z.object({
   sessions: z.enum(["offered", "unavailable"]).optional(),
   /** S8: open and in-progress tasks assigned to it (the session strip's link). */
   openTasks: z.number().int().nonnegative().default(0),
-  /** U2: the version of the agent's `config/avatar.svg` (cache-busting), null when it has none. */
+  /** U2: the version of the agent's avatar (`/avatars/<ref>.svg` on the drive) (cache-busting), null when it has none. */
   avatarVersion: z.string().nullable().default(null),
   /** I2 §11: identity colour 1..12 (`AVATAR_HUES`), null = Auto. */
   color: avatarColorSchema.nullable().default(null),

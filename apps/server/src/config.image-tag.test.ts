@@ -13,6 +13,7 @@ describe("BROWNIE_IMAGE_TAG", () => {
     expect(c.imageTag).toBe("0.0.3");
     expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:0.0.3");
     expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:0.0.3");
+    expect(c.relayImage).toBe("ghcr.io/usebrownie/brownie/relay:0.0.3");
   });
 
   test("main: a release build tracks the :main images", () => {

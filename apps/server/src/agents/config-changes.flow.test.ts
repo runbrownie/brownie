@@ -443,11 +443,20 @@ const withKit = (kitProjects: string[], own: string[] = []): Effective["capabili
       source: { kind: "kit", name: "web" },
       env: {},
       secrets: {},
+      git: {},
       mcpServers: {},
       skills: [],
       projects: kitProjects,
     },
-    { source: { kind: "own" }, env: {}, secrets: {}, mcpServers: {}, skills: [], projects: own },
+    {
+      source: { kind: "own" },
+      env: {},
+      secrets: {},
+      git: {},
+      mcpServers: {},
+      skills: [],
+      projects: own,
+    },
   ]);
 
 test("Review I1: a spawner that drops a kit carrying a project restarts its live children", async () => {
@@ -685,12 +694,21 @@ const kitCaps = (name: string, kit: Partial<Omit<Layer, "source">>): Effective["
       source: name === "default" ? { kind: "default" } : { kind: "kit", name },
       env: {},
       secrets: {},
+      git: {},
       mcpServers: {},
       skills: [],
       projects: [],
       ...kit,
     },
-    { source: { kind: "own" }, env: {}, secrets: {}, mcpServers: {}, skills: [], projects: [] },
+    {
+      source: { kind: "own" },
+      env: {},
+      secrets: {},
+      git: {},
+      mcpServers: {},
+      skills: [],
+      projects: [],
+    },
   ]);
 
 describe("kitSaved (plan Task 6: kit edits restart carriers, one rule)", () => {

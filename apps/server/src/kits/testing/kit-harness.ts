@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -9,6 +9,8 @@ import { ConfigReadModel } from "../../agents/config-read-model.ts";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
 import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-agents.ts";
 import { loadConfig } from "../../config.ts";
+import { kitFolder } from "../../drive/layout.ts";
+import { driveOfHome } from "../../drive/testing/home-drive.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
 import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
@@ -43,11 +45,12 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
   const runners = thisMachineTestRunners();
   const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(t.db, home, new KeyedMutex());
-  const library = hostOnlyLibrary(hostClaude, home);
+  const library = hostOnlyLibrary(hostClaude);
   const readModel = new ConfigReadModel({ db: t.db, configs });
+  const drive = driveOfHome(home);
   const idx = new KitIndex({
     db: t.db,
-    brownieHome: home,
+    drive,
     library,
     readModel,
     policy,
@@ -55,6 +58,7 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
   });
   const profiles = new ProfileIndex({
     db: t.db,
+    drive,
     config,
     library,
     policy,
@@ -63,11 +67,12 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
     kits: idx,
   });
   await idx.ensureDefault();
-  const dirOf = (n: string) => path.join(home, "kits", n);
+  const dirOf = (n: string) => kitFolder(n);
   return {
     t,
     db: t.db,
     home,
+    drive,
     idx,
     configs,
     library,
@@ -92,11 +97,10 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
       });
       return dirOf(name);
     },
-    /** A bundled skill `kits/<kit>/skills/<skill>/SKILL.md`. */
-    bundle(kit: string, skill: string) {
-      const d = path.join(dirOf(kit), "skills", skill);
-      mkdirSync(d, { recursive: true });
-      writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${skill}\ndescription: x\n---\n`);
+    /** A bundled skill `/kits/<kit>/skills/<skill>/SKILL.md` on the drive. */
+    async bundle(kit: string, skill: string) {
+      const d = `${dirOf(kit)}/skills/${skill}`;
+      await drive.write(`${d}/SKILL.md`, Buffer.from(`---\nname: ${skill}\ndescription: x\n---\n`));
       return d;
     },
     /** A profile (indexed), e.g. one that carries a kit. */

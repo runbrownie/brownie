@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { capabilityChanges, describeChanges } from "@brownie/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
-import { skillDirsInUse } from "../library/library-sweep.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { ConfigResolver, effectiveHash } from "./config-resolver.ts";
@@ -353,15 +353,14 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     expect(capabilityChanges(before.capabilities, after.capabilities)).toEqual(["GH_TOKEN"]);
   });
 
-  test("the own layer: agent.yaml env, secrets, skills and projects, mcp.json and config/skills/", async () => {
+  test("the own layer: agent.yaml env, secrets, skills and projects, mcp.json and the skills on the drive", async () => {
     await create("ana", {
       "agent.yaml":
         "harness: claude\nrunner: this-machine-docker\ncredential: team\nenv:\n  LOG: debug\nsecrets:\n  GH_TOKEN: gh-work\nskills: [tdd]\nprojects: [app]\n",
       "mcp.json": JSON.stringify({ mcpServers: { figma: { command: "figma" } } }),
     });
-    const skillDir = path.join(home, "agents", "ana", "config", "skills", "mine");
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(path.join(skillDir, "SKILL.md"), "x");
+    const skillDir = `/agents/ana/skills/mine`;
+    await driveOfHome(home).write(`${skillDir}/SKILL.md`, Buffer.from("x"));
     const kits = fakeKits({
       default: { projects: ["shared"], mcpServers: { linear: { command: "linear" } } },
     });
@@ -385,9 +384,8 @@ describe("ConfigResolver.effective: capabilities (default kit, kits in order, ow
     const parentFiles =
       "harness: claude\nrunner: this-machine-docker\ncredential: boss-cred\nprojects: [p1]\nenv:\n  LOG: debug\nskills: [tdd]\nmodel: sonnet\n";
     await create("boss", { "agent.yaml": parentFiles });
-    const skillDir = path.join(home, "agents", "boss", "config", "skills", "mine");
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(path.join(skillDir, "SKILL.md"), "x");
+    const skillDir = `/agents/boss/skills/mine`;
+    await driveOfHome(home).write(`${skillDir}/SKILL.md`, Buffer.from("x"));
     const session = rec("br-1", { kind: "session", reportsTo: SESSION_PARENT });
     const r = sessionResolver();
     const own = await r.effective(rec("boss"));
@@ -507,9 +505,8 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
     await create("ana", {
       "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
-    const skillDir = path.join(home, "agents", "ana", "config", "skills", "tdd");
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(path.join(skillDir, "SKILL.md"), "x");
+    const skillDir = `/agents/ana/skills/tdd`;
+    await driveOfHome(home).write(`${skillDir}/SKILL.md`, Buffer.from("x"));
     await create("bo", {
       "agent.yaml": "harness: claude\nrunner: this-machine-docker\ncredential: team\n",
     });
@@ -520,7 +517,7 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
     expect((await resolver(kits).effective(rec("ana"))).library.skills).toEqual({});
   });
 
-  test("a Library update to a kit-only skill is a change line, and its cache dir stays in use", async () => {
+  test("a Library update to a kit-only skill is a change line", async () => {
     await create("ana", {
       "agent.yaml":
         "harness: claude\nrunner: this-machine-docker\ncredential: team\nkits: [tools]\n",
@@ -544,9 +541,6 @@ describe("ConfigResolver.effective: the Library over the effective winners", () 
     const before = await at("aaaaaaa1").effective(rec("ana"));
     const after = await at("bbbbbbb2").effective(rec("ana"));
     expect(describeChanges(before, after)).toEqual(["skill tdd updated aaaaaaa → bbbbbbb"]);
-    const root = path.join(home, "gh");
-    mkdirSync(path.join(root, "src1"), { recursive: true });
-    expect(await skillDirsInUse(root, [before])).toEqual([path.join(root, "src1", "aaaaaaa1")]);
   });
 
   test("a kit adding a Library skill gives one added line, not two", async () => {

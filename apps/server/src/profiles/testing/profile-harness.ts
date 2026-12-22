@@ -7,6 +7,8 @@ import { eq } from "drizzle-orm";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
 import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-agents.ts";
 import { loadConfig } from "../../config.ts";
+import { profileFolder } from "../../drive/layout.ts";
+import { driveOfHome } from "../../drive/testing/home-drive.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import { agentActor } from "../../principals/agent-actor.ts";
 import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
@@ -59,12 +61,14 @@ export async function makeProfileHarness() {
   const runners = thisMachineTestRunners();
   const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(t.db, home, new KeyedMutex());
-  const library = hostOnlyLibrary(hostClaude, home);
-  const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
+  const library = hostOnlyLibrary(hostClaude);
+  const kits = testKitIndex({ db: t.db, drive: driveOfHome(home), library, configs, policy });
   /** The vault's secret values by key, as the proxy password's value check reads them (browser spec §8.7). */
   const secretValues = new Map<string, string>();
+  const drive = driveOfHome(home);
   const idx = new ProfileIndex({
     db: t.db,
+    drive,
     config,
     library,
     policy,
@@ -73,11 +77,12 @@ export async function makeProfileHarness() {
     kits,
     secretValue: async (key) => secretValues.get(key),
   });
-  const dirOf = (n: string) => path.join(home, "profiles", n);
+  const dirOf = (n: string) => profileFolder(n);
   return {
     t,
     db: t.db,
     home,
+    drive,
     idx,
     kits,
     configs,

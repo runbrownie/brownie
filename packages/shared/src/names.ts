@@ -16,6 +16,14 @@ const charRules = (schema: z.ZodString, pattern: RegExp) =>
 export const nameSchema = charRules(lengthRules(2, 40, MSG.nameLength), NAME_PATTERN);
 /** A secret's permanent key: the same rule as any name, but one constant message for every failure. */
 export const secretKeySchema = z.string().regex(NAME_PATTERN, MSG.secretKeySyntax);
+/**
+ * A git host as git names it to a credential helper: a lowercase DNS name, with a port when it isn't the default.
+ * A key of the `git:` map, so it can never carry a path, a scheme or userinfo.
+ */
+export const hostSchema = z
+  .string()
+  .max(260)
+  .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/, "Not a valid git host.");
 export const hostSkillSchema = z
   .string()
   .regex(HOST_SKILL_PATTERN, "Not a valid skill folder name.");

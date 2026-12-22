@@ -646,6 +646,27 @@ describe("the end of access", () => {
     w.ws.close();
   });
 
+  test("terminating the agent deletes its browser profile volume; archiving keeps it", async () => {
+    const gone = await agent();
+    const kept = await agent();
+    await t.db
+      .update(schema.agents)
+      .set({ kind: "ephemeral" })
+      .where(eq(schema.agents.id, gone.id));
+    for (const a of [gone, kept]) await t.app.browsers.ensureAwake(a.id, "takeover");
+    const profiles = (id: string) =>
+      [...docker.volumes.entries()].filter(([, l]) => l[LABEL_BROWSER_OF] === id).map(([n]) => n);
+    expect(profiles(gone.id)).toHaveLength(1);
+    expect(profiles(kept.id)).toHaveLength(1);
+
+    await t.app.terminator.terminate(gone.id, null);
+    await t.app.agents.archive(kept.ref, orActor(), { confirm: true });
+
+    await expect.poll(() => profiles(gone.id)).toEqual([]);
+    await expect.poll(() => t.app.browsers.state(kept.id)).toBe("sleeping");
+    expect(profiles(kept.id)).toHaveLength(1);
+  });
+
   test("terminating the agent closes its viewers", async () => {
     const a = await agent();
     await t.db.update(schema.agents).set({ kind: "ephemeral" }).where(eq(schema.agents.id, a.id));

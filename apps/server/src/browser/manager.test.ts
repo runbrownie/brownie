@@ -1,9 +1,11 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -14,24 +16,25 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { LABEL_SPEC_HASH } from "../runtime/docker/containers.ts";
+import { LABEL_SPEC_HASH } from "../runners/isolation/docker/container-spec.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
-import { browserProfileDir, browserRunDir } from "../workspace/paths.ts";
 import {
   type BrowserHolds,
   BrowserManager,
   BrowserStartError,
   type BrowserState,
 } from "./manager.ts";
+import { browserRunDir } from "./run-dir.ts";
 import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage, profileOf } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
 const NAME = browserContainerName(REF);
 
-let home: string;
+let runRoot: string;
 let workdir: string;
 let docker: FakeDockerClient;
 let cdp: FakeCdpBrowser;
@@ -52,18 +55,21 @@ const holds: BrowserHolds = {
   requestOpen: (id) => held.request.has(id),
 };
 
-const runDir = () => browserRunDir(home, REF);
+const runDir = () => browserRunDir(runRoot, REF);
 const tokenFile = () => path.join(runDir(), "token");
 
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds,
     agentOf: async (id) =>
-      id === AGENT ? { ref: REF, workdir, browser: { enabled: true } } : undefined,
+      id === AGENT
+        ? { ref: REF, storage: folderStorage(workdir, profileOf(REF)), browser: { enabled: true } }
+        : undefined,
     secrets: { valueOf: async () => undefined },
     log,
     env: {},
@@ -81,8 +87,8 @@ const exitOnBrowserClose = (b: FakeCdpBrowser) =>
 const count = (op: string) => docker.ops().filter((o) => o === op).length;
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-home-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-work-")));
+  runRoot = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-run-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
   cdp = await createFakeCdpBrowser();
@@ -122,7 +128,7 @@ afterEach(async () => {
   vi.useRealTimers();
   await cdp.close();
   for (const b of extraCdps) await b.close();
-  await rm(home, { recursive: true, force: true });
+  await rm(runRoot, { recursive: true, force: true });
   await rm(workdir, { recursive: true, force: true });
 });
 
@@ -176,7 +182,7 @@ describe("ensureAwake", () => {
     expect(containerOf()?.labels[LABEL_BROWSER_OF]).toBe(AGENT);
     expect(containerOf()?.running).toBe(true);
     expect(statSync(path.join(workdir, "downloads")).isDirectory()).toBe(true);
-    expect(statSync(browserProfileDir(home, REF)).isDirectory()).toBe(true);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
     // Polled through the 502s until the forwarder answered (every 50 ms: a few times in 200 ms).
     expect(cdp.versionHits).toBeGreaterThan(1);
     expect(m.state(AGENT)).toBe("awake");
@@ -441,12 +447,66 @@ describe("sleep, reevaluate, remove", () => {
     expect(m.state(AGENT)).toBe("sleeping");
   });
 
-  test("remove closes gracefully, removes the container and leaves the profile folder", async () => {
+  test("a Docker agent's browser starts as the agent's uid with its home, downloads and profile volumes created and labelled", async () => {
+    const files = { kind: "volumes" as const, home: "tl-test-home-r", downloads: "tl-test-dl-r" };
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: { ...folderStorage(workdir, profileOf(REF)), files },
+              browser: { enabled: true },
+            }
+          : undefined,
+    });
+
+    await m.ensureAwake(AGENT, "agent");
+
+    const labels = {
+      "io.brownie.server": "00000000-0000-4000-8000-000000000000",
+      "io.brownie.workload-of": "owner-1",
+    };
+    expect([...docker.volumes.entries()].sort()).toEqual(
+      [
+        [profileOf(REF), { ...labels, "io.brownie.browser-of": AGENT }],
+        [files.home, labels],
+        [files.downloads, labels],
+      ].sort(),
+    );
+    expect(containerOf()?.opts.User).toBe("1000:1000");
+    // Nothing of the browser's storage is a folder on the server's disk.
+    expect(existsSync(path.join(workdir, "downloads"))).toBe(false);
+  });
+
+  test("a run-state root that is a link fails the start, and no token is written through it", async () => {
+    const target = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-mgr-other-")));
+    const link = path.join(workdir, "run-link");
+    symlinkSync(target, link);
+    const m = manager({ runRoot: link });
+
+    const err = await m.ensureAwake(AGENT, "agent").catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(BrowserStartError);
+    expect(readdirSync(target)).toEqual([]);
+    expect(docker.containers.size).toBe(0);
+    await rm(target, { recursive: true, force: true });
+  });
+
+  test("a removed agent's browser profile volume is deleted, after its container", async () => {
     const m = manager();
     await m.ensureAwake(AGENT, "agent");
-    const cookies = path.join(browserProfileDir(home, REF), "Default", "Cookies");
-    mkdirSync(path.dirname(cookies), { recursive: true });
-    writeFileSync(cookies, "x");
+    await m.remove(AGENT, "ended");
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
+
+    await m.deleteProfile(AGENT);
+
+    expect(docker.volumes.has(profileOf(REF))).toBe(false);
+    expect(docker.containers.size).toBe(0);
+  });
+
+  test("remove closes gracefully, removes the container and leaves the profile volume", async () => {
+    const m = manager();
+    await m.ensureAwake(AGENT, "agent");
     held.awake.add(AGENT); // remove doesn't ask the holds
 
     await m.remove(AGENT, "ended");
@@ -455,7 +515,7 @@ describe("sleep, reevaluate, remove", () => {
     const ops = docker.ops();
     expect(ops.indexOf("wait")).toBeLessThan(ops.indexOf("remove"));
     expect(docker.containers.size).toBe(0);
-    expect(existsSync(cookies)).toBe(true);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
     expect(m.state(AGENT)).toBe("sleeping");
   });
 
@@ -870,7 +930,11 @@ describe("the proxy (spec §10)", () => {
     manager({
       agentOf: async (id) =>
         id === AGENT
-          ? { ref: REF, workdir, browser: { enabled: true, ...(proxy ? { proxy } : {}) } }
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir, profileOf(REF)),
+              browser: { enabled: true, ...(proxy ? { proxy } : {}) },
+            }
           : undefined,
       secrets: { valueOf: async (k) => secretValues.get(k) },
       onStartProblem: (id, problem) => void problems.push([id, problem]),
@@ -886,6 +950,21 @@ describe("the proxy (spec §10)", () => {
     };
     secretValues = new Map([["proxy-pw", PW]]);
     problems = [];
+  });
+
+  test("a start keeps its token and proxy.conf in the server's run folder (0700), and a remove deletes them", async () => {
+    const m = proxied();
+    await m.ensureAwake(AGENT, "agent");
+
+    const mount = containerOf()?.opts.HostConfig?.Mounts?.find((x) => x.Target === "/run/browser");
+    expect(mount?.Source).toBe(path.join(runRoot, REF));
+    expect(readdirSync(runDir()).sort()).toEqual(["proxy.conf", "token"]);
+    expect(statSync(runDir()).mode & 0o777).toBe(0o700);
+    // Nothing of it lands in the agent's folder: only its downloads folder is there.
+    expect(readdirSync(workdir)).toEqual(["downloads"]);
+
+    await m.remove(AGENT, "ended");
+    expect(existsSync(runDir())).toBe(false);
   });
 
   test("proxy.conf is 0600 and the password appears in no log line and in no container env or Cmd", async () => {

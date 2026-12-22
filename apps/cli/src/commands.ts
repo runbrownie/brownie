@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Writable } from "node:stream";
+import { gitCredential } from "./commands/git-credential.ts";
 import { help } from "./commands/help.ts";
 import { login } from "./commands/login.ts";
 import { logout } from "./commands/logout.ts";
@@ -24,6 +25,8 @@ export interface Io {
   ask(q: string, def?: string): Promise<string>;
   askHidden(q: string): Promise<string>;
   env: Record<string, string | undefined>;
+  /** Everything the process's stdin holds, read to its end: git's credential helper input. */
+  stdin?: () => Promise<string>;
   fetch: typeof fetch;
   /** The process's own streams and signals, for `bwn run`. */
   proc?: {
@@ -55,6 +58,11 @@ export const COMMANDS: Command[] = [
     summary:
       "Run a command with this agent's secrets: bwn run [--env TARGET=NAME]... [--] <command> [args...]",
     run: runCommand,
+  },
+  {
+    name: "git-credential",
+    summary: "Git's credential helper: bwn git-credential get|store|erase",
+    run: gitCredential,
   },
   { name: "help", summary: "Show this help", run: async (_a, io) => help(io) },
 ];

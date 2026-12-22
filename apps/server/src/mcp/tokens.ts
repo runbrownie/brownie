@@ -43,6 +43,20 @@ export class AgentTokens {
     if (found) this.revoked(agentId);
   }
 
+  /**
+   * Every token of the agent, whatever its launch (runners spec §6.6): a move revokes them, so a process of the old
+   * workload that comes back can't call the server.
+   */
+  revokeAgent(agentId: string): void {
+    let found = false;
+    for (const [k, v] of this.byHash)
+      if (v.agentId === agentId) {
+        this.byHash.delete(k);
+        found = true;
+      }
+    if (found) this.revoked(agentId);
+  }
+
   revokeAll(): void {
     const agents = new Set([...this.byHash.values()].map((v) => v.agentId));
     this.byHash.clear();

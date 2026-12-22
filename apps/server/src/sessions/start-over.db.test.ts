@@ -1,11 +1,10 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
+import { DriveFs } from "../drive/drive-fs.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
-import { SafeFs } from "../workspace/safe-fs.ts";
-import { claudeProjectDir, codexRollout, completeTurn, writeFile } from "./testing.ts";
+import { claudeProjectDir, codexRollout, completeTurn } from "./testing.ts";
 
 // Spec §6.2: Start over keeps the broken conversation as an ended session, against real Postgres and the fake driver.
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -29,30 +28,37 @@ const post = (ref: string, headers: Record<string, string> = { cookie }) =>
   t.app.inject({ method: "POST", url: `/api/agents/${ref}/start-over`, headers });
 
 const SID = "sess-old";
+const put = async (file: string, content: string) => {
+  await t.drive.write(file, Buffer.from(content));
+};
+const read = async (file: string) => (await t.drive.read(file))?.body.toString("utf8");
+const exists = async (p: string) => (await t.drive.stat(p)) !== undefined;
 
 /**
- * An agent that ran a turn on `SID` (its session file, and a sidecar, on disk), was messaged "again", and then failed
- * to resume it: errored `resume_unrecoverable`, "again" still pending.
+ * An agent that ran a turn on `SID` (its session file, and a sidecar, in its drive folder), was messaged "again", and
+ * then failed to resume it: errored `resume_unrecoverable`, "again" still pending. `file` is relative to `folder`.
  */
 async function brokenMain(o: { handle?: string; codex?: boolean; keepProcess?: boolean } = {}) {
   const handle = o.handle ?? "dev";
   await t.seedAgent({ handle, ...(o.codex ? { harness: "codex" as const } : {}) });
   const main = (await agentRowOf(t.app, handle)) as AgentRecord;
-  const workdir = t.seededWorkdir(handle);
+  // The agent's drive folder; its cwd on its runner keys Claude's project folder.
+  const folder = `/agents/${main.ref}`;
+  const cwd = t.seededWorkdir(handle);
   await completeTurn(t, driver, { handle, ref: main.ref, cookie, sessionId: SID });
   const rt = await runtimeOf(t.app, handle);
   if (!rt) throw new Error("no runtime");
   let file: string;
   if (o.codex) {
     file = path.join(".codex-home", "sessions", "2026", "12", "10", `rollout-x-${SID}.jsonl`);
-    writeFile(path.join(workdir, file), codexRollout("turn-1"));
+    await put(path.join(folder, file), codexRollout("turn-1"));
   } else {
     file = path.join(
-      path.relative(workdir, claudeProjectDir(path.join(workdir, ".claude-config"), workdir)),
+      path.relative(folder, claudeProjectDir(path.join(folder, ".claude-config"), cwd)),
       `${SID}.jsonl`,
     );
-    writeFile(path.join(workdir, file), '{"type":"user"}\n');
-    writeFile(path.join(workdir, file.replace(/\.jsonl$/, ""), "subagents", "a.jsonl"), "sub\n");
+    await put(path.join(folder, file), '{"type":"user"}\n');
+    await put(path.join(folder, file.replace(/\.jsonl$/, ""), "subagents", "a.jsonl"), "sub\n");
   }
   await rt.hibernate("apply_changes");
   await rt.settled();
@@ -71,7 +77,7 @@ async function brokenMain(o: { handle?: string; codex?: boolean; keepProcess?: b
   await rt.settled();
   expect(rt.live().status).toBe("errored");
   expect(rt.live().errorKind).toMatch(/^resume/); // Codex words the loss differently
-  return { main, rt, workdir, file, p, handle };
+  return { main, rt, folder, file, p, handle };
 }
 
 const exOf = async (mainId: string) => {
@@ -170,34 +176,41 @@ test("the ex-main is ended by the human, was main until now, and holds the old s
   expect(m).toMatchObject({ session_id: null, error_kind: null });
 });
 
-test("the Claude session file and its sidecar move to the ex-main's config dir, with the memory link", async () => {
-  const { main, workdir, file } = await brokenMain();
+test("Start over moves main's transcript to the ended session atomically", async () => {
+  const { main, folder, file } = await brokenMain();
+  const move = vi.spyOn(t.drive, "move");
   expect((await post(main.ref)).statusCode).toBe(202);
   const ex = await exOf(main.id);
   const moved = path.join(
-    workdir,
+    folder,
     `.claude-config-${ex.ref}`,
     file.replace(/^\.claude-config\//, ""),
   );
-  expect(existsSync(path.join(workdir, file))).toBe(false);
-  expect(existsSync(path.join(workdir, file.replace(/\.jsonl$/, "")))).toBe(false);
-  expect(readFileSync(moved, "utf8")).toBe('{"type":"user"}\n');
-  expect(
-    readFileSync(path.join(moved.replace(/\.jsonl$/, ""), "subagents", "a.jsonl"), "utf8"),
-  ).toBe("sub\n");
-  expect(lstatSync(path.join(path.dirname(moved), "memory")).isSymbolicLink()).toBe(true);
+  // One server-side move each for the transcript and its sidecar folder, never a copy and a delete.
+  expect(move.mock.calls).toEqual([
+    [path.join(folder, file), moved],
+    [path.join(folder, file.replace(/\.jsonl$/, "")), moved.replace(/\.jsonl$/, "")],
+  ]);
+  expect(await exists(path.join(folder, file))).toBe(false);
+  expect(await exists(path.join(folder, file.replace(/\.jsonl$/, "")))).toBe(false);
+  expect(await read(moved)).toBe('{"type":"user"}\n');
+  expect(await read(path.join(moved.replace(/\.jsonl$/, ""), "subagents", "a.jsonl"))).toBe(
+    "sub\n",
+  );
+  // The ended session shares main's memory folder, as any session does.
+  expect(await t.drive.stat(path.join(path.dirname(moved), "memory"))).toMatchObject({
+    kind: "link",
+    linkTarget: path.join(folder, path.dirname(file), "memory"),
+  });
 });
 
 test("the Codex rollout moves to the ex-main's CODEX_HOME", async () => {
-  const { main, workdir, file } = await brokenMain({ handle: "cx", codex: true });
+  const { main, folder, file } = await brokenMain({ handle: "cx", codex: true });
   expect((await post(main.ref)).statusCode).toBe(202);
   const ex = await exOf(main.id);
-  expect(existsSync(path.join(workdir, file))).toBe(false);
+  expect(await exists(path.join(folder, file))).toBe(false);
   expect(
-    readFileSync(
-      path.join(workdir, file.replace(/^\.codex-home\//, `.codex-home-${ex.ref}/`)),
-      "utf8",
-    ),
+    await read(path.join(folder, file.replace(/^\.codex-home\//, `.codex-home-${ex.ref}/`))),
   ).toBe(codexRollout("turn-1"));
 });
 
@@ -214,7 +227,7 @@ test("pending messages become main's first turn of a fresh conversation (no resu
 
 test("a failed file move is logged and leaves main started over", async () => {
   const { main, rt, handle } = await brokenMain();
-  vi.spyOn(SafeFs.prototype, "move").mockRejectedValue(new Error("disk says no"));
+  vi.spyOn(DriveFs.prototype, "move").mockRejectedValue(new Error("disk says no"));
   const warn = vi.spyOn(t.app.log, "warn");
   const before = driver.startsOf(handle).length;
   expect((await post(main.ref)).statusCode).toBe(202);
@@ -257,21 +270,21 @@ test("Start over on a healthy main, on a session or by an agent is refused", asy
 });
 
 test("Start over while the failed process is still exiting moves the file only after it exited", async () => {
-  const { main, rt, workdir, file, p } = await brokenMain({ keepProcess: true });
+  const { main, rt, folder, file, p } = await brokenMain({ keepProcess: true });
   p.holdStop = true;
   const pending = post(main.ref);
   // The request waits for the exit: nothing moved, no ex-main yet.
   await new Promise((r) => setTimeout(r, 100));
-  expect(existsSync(path.join(workdir, file))).toBe(true);
+  expect(await exists(path.join(folder, file))).toBe(true);
   expect(await t.sql`select id from agents where was_main_until is not null`).toHaveLength(0);
   p.releaseStop();
   p.exit(0);
   const res = await pending;
   expect(res.statusCode).toBe(202);
   await rt.settled();
-  expect(existsSync(path.join(workdir, file))).toBe(false);
+  expect(await exists(path.join(folder, file))).toBe(false);
   const ex = await exOf(main.id);
-  expect(existsSync(path.join(workdir, `.claude-config-${ex.ref}`))).toBe(true);
+  expect(await exists(path.join(folder, `.claude-config-${ex.ref}`))).toBe(true);
 });
 
 test("after Start over, a message to the ex-main is redirected to main with the ended note; main's pending messages and tasks stay main's", async () => {

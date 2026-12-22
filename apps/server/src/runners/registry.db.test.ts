@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { insertAgent } from "../agents/testing/rows.ts";
 import { HOST_RUNNERS_OFF } from "../config.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";
@@ -7,6 +10,7 @@ import { ThisMachineConnection } from "./connection/this-machine.ts";
 import { NO_DOCKER_ENGINE, UNKNOWN_RUNNER } from "./registry.ts";
 import { bootRunners } from "./runners-service.ts";
 import { FakeIsolation } from "./testing/fake-runner.ts";
+import type { WorkloadSpec } from "./types.ts";
 
 let db: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -83,4 +87,38 @@ test("a name with no runner is unavailable with the unknown-runner reason", asyn
     state: "unavailable",
     reason: UNKNOWN_RUNNER("gpu-box"),
   });
+});
+
+test("the first ensure writes workload_runner_id, on Host and Docker alike", async () => {
+  const registry = await boot({ allowHostRunners: true });
+  const docker = registry.get("this-machine-docker");
+  const host = registry.get("this-machine-host");
+  if (!docker || !host) throw new Error("no this-machine runners");
+  const ensureOn = async (runner: typeof docker, id: string) =>
+    runner.isolation.ensure(
+      { ownerId: id, ownerRef: `ref-${id.slice(0, 6)}`, agentId: id } as WorkloadSpec,
+      new AbortController().signal,
+    );
+  const recorded = async (id: string) =>
+    (
+      await db.db
+        .select({ on: schema.agents.workloadRunnerId })
+        .from(schema.agents)
+        .where(eq(schema.agents.id, id))
+    )[0]?.on;
+
+  const a = randomUUID();
+  const b = randomUUID();
+  await insertAgent(db.sql, { id: a, handle: `a-${a.slice(0, 8)}` });
+  await insertAgent(db.sql, { id: b, handle: `b-${b.slice(0, 8)}` });
+  expect(await recorded(a)).toBeNull();
+  await ensureOn(docker, a);
+  await ensureOn(host, b);
+  expect(await recorded(a)).toBe(docker.id);
+  expect(await recorded(b)).toBe(host.id);
+  // The isolation behind the runner is the one ensured, and reads through as itself.
+  expect(docker.isolation.kind).toBe("docker");
+  expect(
+    (docker.isolation as unknown as FakeIsolation).ensureCalls.map((w) => w.ownerId),
+  ).toContain(a);
 });

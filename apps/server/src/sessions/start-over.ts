@@ -1,6 +1,5 @@
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
-import { claudeProjectDirName } from "@brownie/harness";
 import type { HarnessId, SessionEvent } from "@brownie/shared";
 import { and, eq, lt, sql } from "drizzle-orm";
 import type { RuntimeLog } from "../agents/agent-runtime.ts";
@@ -8,26 +7,23 @@ import type { ConfigResolver } from "../agents/config-resolver.ts";
 import type { EventStore } from "../agents/event-store.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
 import { ownerRef } from "../agents/workspace-owner.ts";
-import type { HarnessRegistry } from "../harnesses/types.ts";
 import { type AgentRecord, createPrincipal } from "../principals/principal-store.ts";
-import { agentWorkdir } from "../workspace/paths.ts";
-import { SafeFs } from "../workspace/safe-fs.ts";
 import { claimSessionHandle, sessionDisplayName } from "./handle.ts";
-import { findRollout, linkSessionMemory } from "./session-service.ts";
+import {
+  findRollout,
+  linkSessionMemory,
+  type SessionFiles,
+  workspaceFiles,
+} from "./session-service.ts";
 
-export type StartOverDeps = {
+export type StartOverDeps = SessionFiles & {
   db: Db;
   store: Pick<EventStore, "append" | "agentByIdSystem">;
   workspace: { lock: { run<T>(key: string, fn: () => Promise<T>): Promise<T> } };
-  harnesses: HarnessRegistry;
   resolver: Pick<ConfigResolver, "harnessOf">;
   runtimes: Pick<AgentRuntimes, "startedOf">;
-  brownieHome: string;
   log: RuntimeLog;
 };
-
-/** `abs` relative to `root`, for `SafeFs`. */
-const rel = (root: string, abs: string) => path.relative(root, abs);
 
 /**
  * Spec §6.2 steps 1 and 2: main's broken conversation becomes an ended session of its own (the "ex-main"), kept whole.
@@ -36,7 +32,8 @@ const rel = (root: string, abs: string) => path.relative(root, abs);
  * Step 1 is one transaction: the ex-main's principal and row first, then main's `session_reset` marker (its seq is the
  * boundary), then main's earlier events and all its turns re-keyed to the ex-main, and main's `session_id` cleared. A
  * failure leaves main exactly as it was. Step 2, after the commit and inside the owner's workspace lock, moves the
- * harness file host-side through `SafeFs` (hardening #362); a failure is logged and left, never moved back.
+ * harness file on the drive through a `DriveFs` (one server-side, atomic move each); a failure is logged and left,
+ * never moved back.
  */
 export async function moveToEndedSession(
   d: StartOverDeps,
@@ -156,25 +153,22 @@ async function moveFiles(
   harness: HarnessId,
   sessionId: string,
 ): Promise<boolean> {
-  const adapter = d.harnesses.get(harness);
-  const workdir = agentWorkdir(d.brownieHome, main.ref);
-  const safe = new SafeFs(workdir);
-  const from = adapter.processDir(workdir, main.ref, true);
-  const to = adapter.processDir(workdir, ex.ref, false);
+  const { fs, configOf, project } = await workspaceFiles(d, main, harness);
+  const from = configOf(main.ref, true);
+  const to = configOf(ex.ref, false);
   if (harness === "codex") {
-    const found = await findRollout(safe, rel(workdir, path.join(from, "sessions")), sessionId);
+    const found = await findRollout(fs, path.posix.join(from, "sessions"), sessionId);
     if (!found) return false;
-    return safe.move(
-      rel(workdir, path.join(from, "sessions", found)),
-      rel(workdir, path.join(to, "sessions", found)),
+    return fs.move(
+      path.posix.join(from, "sessions", found),
+      path.posix.join(to, "sessions", found),
     );
   }
-  const project = path.join("projects", claudeProjectDirName(workdir));
   const move = async (name: string, what: string) => {
     try {
-      return await safe.move(
-        rel(workdir, path.join(from, project, name)),
-        rel(workdir, path.join(to, project, name)),
+      return await fs.move(
+        path.posix.join(from, project, name),
+        path.posix.join(to, project, name),
       );
     } catch (err) {
       d.log.warn(

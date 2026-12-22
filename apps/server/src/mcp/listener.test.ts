@@ -41,6 +41,7 @@ async function start(over: Partial<Parameters<typeof startAgentListener>[0]> = {
       return new Response("{}", { status: 200 });
     },
     secrets: async () => ({ ok: true, secrets: [] }),
+    gitCredential: async () => undefined,
     log,
     ...over,
   });
@@ -255,6 +256,7 @@ test("close() resolves while an SSE stream is open, and the stream is cancelled"
     isEnded: async () => false,
     mcp: h.mcp,
     secrets: async () => ({ ok: true, secrets: [] }),
+    gitCredential: async () => undefined,
     log,
   });
   const { reader, first } = await openStream(
@@ -319,6 +321,7 @@ test("an optional host that is not a local address warns once; the listener stay
     isEnded: async () => false,
     mcp: async () => new Response("{}"),
     secrets: async () => ({ ok: true, secrets: [] }),
+    gitCredential: async () => undefined,
     log: capture,
   });
   closers.push(l.close);
@@ -338,6 +341,7 @@ test("a required host that can't be bound fails the start", async () => {
       isEnded: async () => false,
       mcp: async () => new Response("{}"),
       secrets: async () => ({ ok: true, secrets: [] }),
+      gitCredential: async () => undefined,
       log,
     }),
   ).rejects.toThrow(/could not bind 192\.0\.2\.1/);
@@ -360,6 +364,7 @@ test("C2: every listener route is classified with its auth; a new one fails unti
   expect(LISTENER_ROUTES.filter((r) => r.auth !== "source only").map((r) => r.url)).toEqual([
     "/mcp",
     "/api/secrets",
+    "/api/git-credential",
   ]);
   expect(LISTENER_UPGRADES.map((u) => [u.path, u.auth])).toEqual([["/browser", "agent token"]]);
 });
@@ -463,4 +468,64 @@ test("C2: the source-only routes answer the same with or without a token, and ru
     serverId: "11111111-2222-4333-8444-555555555555",
   });
   expect(seen).toEqual([]);
+});
+
+// ---------- POST /api/git-credential (runners spec §10.4) ----------
+
+const gitPost = (url: string, token: string | undefined, body: unknown) =>
+  fetch(`${url}/api/git-credential`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+test("POST /api/git-credential without a token is 401 and the provider is never called", async () => {
+  let calls = 0;
+  const { url } = await start({
+    gitCredential: async () => {
+      calls++;
+      return undefined;
+    },
+  });
+  expect((await gitPost(url, undefined, { protocol: "https", host: "github.com" })).status).toBe(
+    401,
+  );
+  expect((await gitPost(url, "bad-token", { protocol: "https", host: "github.com" })).status).toBe(
+    401,
+  );
+  expect(calls).toBe(0);
+});
+
+test("a token's agent gets the credential for the host it asks about, uncached", async () => {
+  const asked: unknown[] = [];
+  const { url, tokens } = await start({
+    gitCredential: async (id, input) => {
+      asked.push([id, input]);
+      return { username: "x-access-token", password: GH };
+    },
+  });
+  const r = await gitPost(url, tokens.mint("agent-1").token, {
+    protocol: "https",
+    host: "github.com",
+    path: "or/repo.git",
+  });
+  expect(r.status).toBe(200);
+  expect(r.headers.get("cache-control")).toBe("no-store");
+  expect(await r.json()).toEqual({ username: "x-access-token", password: GH });
+  expect(asked).toEqual([
+    ["agent-1", { protocol: "https", host: "github.com", path: "or/repo.git" }],
+  ]);
+});
+
+test("a refusal is 404 and a malformed body is 400, neither echoing anything", async () => {
+  const { url, tokens } = await start({ gitCredential: async () => undefined });
+  const token = tokens.mint("agent-1").token;
+  const refused = await gitPost(url, token, { protocol: "https", host: "example.com" });
+  expect(refused.status).toBe(404);
+  expect(JSON.stringify(await refused.json())).not.toContain("example.com");
+  expect((await gitPost(url, token, "not json")).status).toBe(400);
+  expect((await gitPost(url, token, { protocol: "https" })).status).toBe(400);
 });

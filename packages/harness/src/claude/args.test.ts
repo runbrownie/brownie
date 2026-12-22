@@ -26,6 +26,9 @@ test("auto mode", () => {
     "stream-json",
     "--verbose",
     "--include-partial-messages",
+    "--setting-sources",
+    "user",
+    "--strict-mcp-config",
     "--permission-mode",
     "auto",
     "--resume",
@@ -44,9 +47,22 @@ test("auto mode", () => {
     "stream-json",
     "--verbose",
     "--include-partial-messages",
+    "--setting-sources",
+    "user",
+    "--strict-mcp-config",
     "--permission-mode",
     "auto",
   ]);
+});
+
+test("Claude is started with user settings only and the strict MCP config", () => {
+  const dir = "/home/agent/brownie/agents/a/.claude-config";
+  const a = buildClaudeArgs(spec({ env: { CLAUDE_CONFIG_DIR: dir } }), {});
+  const at = (flag: string) => a.slice(a.indexOf(flag), a.indexOf(flag) + 2);
+  expect(at("--setting-sources")).toEqual(["--setting-sources", "user"]);
+  expect(at("--mcp-config")).toEqual(["--mcp-config", `${dir}/mcp.json`]);
+  expect(a).toContain("--strict-mcp-config");
+  expect(a.filter((x) => x === "--mcp-config")).toHaveLength(1);
 });
 
 test("bypass uses --dangerously-skip-permissions and no --permission-mode", () => {

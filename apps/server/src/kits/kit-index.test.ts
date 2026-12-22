@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -38,6 +36,7 @@ test("a missing default is re-created on the next scan and loads valid (an agent
     source: { kind: "default" },
     env: {},
     secrets: {},
+    git: {},
     mcpServers: {},
     skills: [],
     projects: [],
@@ -93,14 +92,16 @@ test("create from an existing kit copies kit.yaml, mcp.json and skills/, with th
     "kit.yaml": "display_name: Source\ndescription: The src kit.\nenv:\n  GH_HOST: github.com\n",
     "mcp.json": '{"mcpServers":{"gh":{"command":"gh-mcp"}}}\n',
   });
-  h.bundle("src", "notes");
+  await h.bundle("src", "notes");
   await idx.scan();
   await idx.create({ name: "copy", description: "A copy.", from: "src" }, human);
   expect(await h.read("copy", "kit.yaml")).toBe(
     "description: A copy.\nenv:\n  GH_HOST: github.com\n",
   );
   expect(await h.read("copy", "mcp.json")).toBe('{"mcpServers":{"gh":{"command":"gh-mcp"}}}\n');
-  expect(existsSync(path.join(h.dirOf("copy"), "skills/notes/SKILL.md"))).toBe(true);
+  expect(await h.drive.stat(`${h.dirOf("copy")}/skills/notes/SKILL.md`)).toMatchObject({
+    kind: "file",
+  });
   await expect(idx.create({ name: "copy2", from: "ghost" }, human)).rejects.toMatchObject({
     status: 404,
   });
@@ -108,9 +109,8 @@ test("create from an existing kit copies kit.yaml, mcp.json and skills/, with th
 
 test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf refuses it", async () => {
   await h.write("linked");
-  const real = h.bundle("src", "planted");
-  mkdirSync(path.join(h.dirOf("linked"), "skills"), { recursive: true });
-  symlinkSync(real, path.join(h.dirOf("linked"), "skills", "x"));
+  const real = await h.bundle("src", "placed");
+  await h.drive.link(`${h.dirOf("linked")}/skills/x`, real);
   await idx.scan();
   const row = await rowOf("linked");
   expect(row?.valid).toBe(false);
@@ -120,14 +120,14 @@ test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf ref
   await expect(idx.layerOf("linked")).rejects.toMatchObject({ status: 409, code: "kit_invalid" });
   // A link deeper inside a bundled skill is refused too.
   await h.write("deep");
-  const d = h.bundle("deep", "inner");
-  symlinkSync("/etc/passwd", path.join(d, "passwd"));
+  const d = await h.bundle("deep", "inner");
+  await h.drive.link(`${d}/passwd`, `${real}/SKILL.md`);
   await idx.scan();
   expect((await rowOf("deep"))?.valid).toBe(false);
   await expect(idx.layerOf("deep")).rejects.toMatchObject({ code: "kit_invalid" });
 });
 
-test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and bundled skills (exact realpath)", async () => {
+test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and bundled skills (their drive folders)", async () => {
   await h.secret("acme-bot-token");
   await h.project("acme-api");
   await h.write("acme", {
@@ -143,20 +143,21 @@ test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and 
     ].join("\n"),
     "mcp.json": '{"mcpServers":{"acme":{"command":"acme-mcp"}}}\n',
   });
-  h.bundle("acme", "release-notes");
+  await h.bundle("acme", "release-notes");
   await idx.scan();
   expect((await rowOf("acme"))?.issues).toEqual([]);
   expect(await idx.layerOf("acme")).toEqual({
     source: { kind: "kit", name: "acme" },
     env: { GH_HOST: "github.com" },
     secrets: { GH_TOKEN: "acme-bot-token" },
+    git: {},
     mcpServers: { acme: { command: "acme-mcp" } },
     skills: [
       { name: "gh", kind: "library" },
       {
         name: "release-notes",
         kind: "bundled",
-        dir: path.join(realpathSync(path.join(h.dirOf("acme"), "skills")), "release-notes"),
+        dir: "/kits/acme/skills/release-notes",
       },
     ],
     projects: ["acme-api"],
@@ -166,7 +167,7 @@ test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and 
 
 test("a hidden entry under skills/ is no skill", async () => {
   await h.write("hid");
-  mkdirSync(path.join(h.dirOf("hid"), "skills/.cache"), { recursive: true });
+  await h.drive.write(`${h.dirOf("hid")}/skills/.cache/x`, Buffer.from("x"));
   await idx.scan();
   expect(await rowOf("hid")).toMatchObject({ valid: true });
   expect((await idx.detail("hid", SYSTEM)).bundledSkills).toEqual([]);
@@ -201,11 +202,11 @@ test("deleting default is a 400 and keeps it", async () => {
 
 test("remove a kit nobody carries deletes its documents, its folder of trees and the row", async () => {
   await h.write("free");
-  h.bundle("free", "notes");
+  await h.bundle("free", "notes");
   await idx.scan();
   await idx.remove("free", human);
   expect(await kitDoc(h.db, "free", "kit.yaml")).toBeNull();
-  expect(existsSync(h.dirOf("free"))).toBe(false);
+  expect(await h.drive.stat(h.dirOf("free"))).toBeUndefined();
   expect(await rowOf("free")).toBeUndefined();
   await expect(idx.remove("free", human)).rejects.toMatchObject({ status: 404 });
 });
@@ -256,7 +257,7 @@ test("detail: files with hashes, issues, the parsed config, bundled skills and c
     "kit.yaml": "description: Shown.\n",
     "mcp.json": '{"mcpServers":{}}\n',
   });
-  h.bundle("shown", "b1");
+  await h.bundle("shown", "b1");
   await h.agentWith({
     handle: "shower",
     yaml: "harness: claude\nrunner: this-machine-docker\nkits: [shown]\n",

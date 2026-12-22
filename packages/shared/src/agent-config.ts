@@ -4,6 +4,7 @@ import {
   addInLayerEnvIssues,
   CONFIG_LIMITS,
   envMapSchema,
+  gitMapSchema,
   isRecord,
   strict,
 } from "./config-base.ts";
@@ -66,6 +67,8 @@ export const agentYamlSchema = strict(
     kits: profileYamlShape.kits.default([]),
     env: envMapSchema.default({}),
     secrets: profileYamlShape.secrets.default({}),
+    /** Git host -> secret key: the token `bwn git-credential` hands git for that host (runners spec §10.4). */
+    git: gitMapSchema.default({}),
     browser: profileYamlShape.browser,
     docker: profileYamlShape.docker,
   },
@@ -87,6 +90,7 @@ export const agentYamlSchema = strict(
     kits: y.kits,
     env: y.env,
     secrets: y.secrets,
+    git: y.git,
     ...(y.browser ? { browser: toBrowserConfig(y.browser) } : {}),
     ...(y.docker ? { docker: toDockerConfig(y.docker) } : {}),
   }));

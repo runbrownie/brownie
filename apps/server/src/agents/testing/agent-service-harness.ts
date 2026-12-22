@@ -8,7 +8,7 @@ import { vi } from "vitest";
 import { OrgActions } from "../../chief-of-staff/org-actions.ts";
 import { loadConfig } from "../../config.ts";
 import { AclSync } from "../../drive/acl-sync.ts";
-import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
+import { driveOfHome } from "../../drive/testing/home-drive.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import type { PeerChange } from "../../messaging/router.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
@@ -42,7 +42,7 @@ export async function makeAgentServiceHarness() {
     BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
-  const library = hostOnlyLibrary(hostClaude, home);
+  const library = hostOnlyLibrary(hostClaude);
   const lock = new KeyedMutex();
   const defaults = {
     /** Brownie's Host runner gate. */
@@ -56,17 +56,21 @@ export async function makeAgentServiceHarness() {
   };
   const runners = thisMachineTestRunners({ allowHostRunners: () => defaults.allowLocal });
   const policy = new PolicyInputs({ runners });
-  const configs = testConfigStore(t.db, home, lock);
-  const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
-  const profiles = new ProfileIndex({ db: t.db, config, library, policy, runners, configs, kits });
-  const claude = testHarnesses(new FakeDriver());
-  const workspace = new Workspace({
-    brownieHome: home,
+  const drive = driveOfHome(home);
+  const configs = testConfigStore(t.db, home, lock, drive);
+  const kits = testKitIndex({ db: t.db, drive, library, configs, policy });
+  const profiles = new ProfileIndex({
+    db: t.db,
+    drive,
+    config,
     library,
-    harnesses: claude,
-    cliBundle: home,
-    lock,
+    policy,
+    runners,
+    configs,
+    kits,
   });
+  const claude = testHarnesses(new FakeDriver());
+  const workspace = new Workspace({ brownieHome: home, drive, library, lock });
   const runtimes = {
     get: vi.fn(async (_id: string) => undefined),
     refresh: vi.fn(async (_id: string) => {}),
@@ -89,7 +93,6 @@ export async function makeAgentServiceHarness() {
   };
   const bus = { publishAll: vi.fn(), publishToUser: vi.fn() };
   const publishPrincipal = vi.fn(async (_id: string) => {});
-  const drive = createFakeDrive();
   const svc = new AgentService({
     db: t.db,
     acl: new AclSync({ db: t.db, drive }),

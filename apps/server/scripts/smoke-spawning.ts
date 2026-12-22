@@ -36,7 +36,7 @@ import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
-import { LABEL_AGENT_ID } from "../src/runtime/docker/containers.ts";
+import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
 import { A_HUMAN } from "../src/test/principals.ts";
 import { byHandle } from "./by-handle.ts";
 

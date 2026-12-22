@@ -260,6 +260,8 @@ export class RuntimeHarness {
       log?: RuntimeDeps["log"];
       /** Start over's move to an ended session (default: a stub that moves nothing and names `ended-<ref>`). */
       moveToEndedSession?: RuntimeDeps["moveToEndedSession"];
+      /** The move every start runs first (runners spec §6.6); absent: nothing moves. */
+      moveOnStart?: RuntimeDeps["moveOnStart"];
     } = {},
   ) {
     // The previous test's runtime stops first: a timer it left (an interrupt hold, a retry) must not write into the
@@ -358,6 +360,7 @@ export class RuntimeHarness {
         })),
       slots: opts.slots ?? new RecordingSlots(),
       runners,
+      ...(opts.moveOnStart ? { moveOnStart: opts.moveOnStart } : {}),
       ...(opts.handoffs ? { handoffs: opts.handoffs } : {}),
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.defaultWarmWindowMinutes

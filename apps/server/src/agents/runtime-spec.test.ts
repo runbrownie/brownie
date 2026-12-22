@@ -287,22 +287,6 @@ test.each([
     expect(isBrownieEnvName(k), k).toBe(true);
 });
 
-test("a credential delivery's files never reach the env: the workspace prepare mounts or links them", () => {
-  const env = buildAgentEnv(serverEnv, {
-    harnessEnv: {},
-    credential: {
-      env: {},
-      files: [
-        { hostPath: "/fh/state/agents/x/k.json", mountTarget: "/w/.h/auth.json", readOnly: true },
-      ],
-    },
-    env: {},
-    agentToken: "t",
-    listenerUrl: "http://127.0.0.1:3001",
-  });
-  expect(JSON.stringify(env)).not.toContain("k.json");
-});
-
 const browserExtra = {
   harnessEnv: {},
   credential: cred("oauth_token", "agent-token"),

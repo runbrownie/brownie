@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import {
   type AgentRuntimeSpec,
   AsyncQueue,
@@ -12,6 +10,7 @@ import {
   ProcessNotRunningError,
 } from "@brownie/harness";
 import type { Command, HarnessEvent, TaskKind, ToolArgs } from "@brownie/shared";
+import { generatedFile } from "../../drive/testing/home-drive.ts";
 
 const REMINDER_PREFIX = "Before you go idle:";
 
@@ -22,19 +21,15 @@ export type Write =
 
 /**
  * The handle a start's instruction file (CLAUDE.md or AGENTS.md in its config dir) gives the agent: its own mention,
- * `<@ref|handle>`. Read when the process starts, since the next start rewrites the file. A Docker workdir is mounted
- * at its host path, so the dir reads the same on both runtimes.
+ * `<@ref|handle>`. Read when the process starts, since the next start rewrites the file. The config dir is on the
+ * drive (the test home's fake one), named as the runner shows it.
  */
 function handleAtStart(spec: AgentRuntimeSpec): string | undefined {
   const dir = spec.env.CLAUDE_CONFIG_DIR ?? spec.env.CODEX_HOME;
   if (!dir) return undefined;
   for (const file of ["CLAUDE.md", "AGENTS.md"]) {
-    let text: string;
-    try {
-      text = readFileSync(path.join(dir, file), "utf8");
-    } catch {
-      continue;
-    }
+    const text = generatedFile(dir, file);
+    if (text === undefined) continue;
     const self = text.match(new RegExp(`<@${spec.ref}\\|([^>]+)>`));
     if (self) return self[1];
   }

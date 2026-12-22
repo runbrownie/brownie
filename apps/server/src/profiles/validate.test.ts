@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: MCP files reference secrets as ${NAME}.
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
   type ProfileFile,
 } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
+import { plannedTree, type TreeView } from "../drive/trees.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import {
@@ -31,33 +32,46 @@ const ctx: ValidationContext & { mode: SecretCheck } = {
     ["team-max", "claude"],
   ]),
   kits: new Set(["github"]),
-  library: hostOnlyLibrary(claude, claude),
+  library: hostOnlyLibrary(claude),
   runners: thisMachineTestRunners(),
   mode: "write",
 };
 /** The same, with This machine (Host) turned off on the server. */
 const hostOff = { ...ctx, runners: thisMachineTestRunners({ allowHostRunners: () => false }) };
 
-/** A profile: its documents, and its trees (`skills/`, `files/`) in a folder on disk. */
-type Fixture = { texts: ProfileTexts; dir: string };
+/** A profile: its documents, and its trees (`skills/`, `files/`) as a drive folder would show them. */
+type Fixture = { texts: ProfileTexts; tree: TreeView };
 
-function dirWith(files: Record<string, string>, name = "tech-lead"): Fixture {
-  const root = mkdtempSync(path.join(tmpdir(), "profile-"));
-  const dir = path.join(root, name);
-  mkdirSync(dir, { recursive: true });
+function dirWith(files: Record<string, string>): Fixture {
   const texts: ProfileTexts = {};
+  const paths: string[] = [];
   for (const [f, c] of Object.entries(files)) {
     if ((PROFILE_FILES as readonly string[]).includes(f)) texts[f as ProfileFile] = c;
-    else {
-      mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
-      writeFileSync(path.join(dir, f), c);
-    }
+    else paths.push(f);
   }
-  return { texts, dir };
+  return { texts, tree: plannedTree(paths) };
+}
+
+/** A tree where `links` are links (a drive shows them as kind "link") over the files of `files`. */
+function withLinks(f: Fixture, links: string[]): Fixture {
+  const kindOf = (rel: string) => (links.includes(rel) ? ("link" as const) : undefined);
+  return {
+    texts: f.texts,
+    tree: {
+      stat: async (rel) => (kindOf(rel) ? { kind: "link" } : f.tree.stat(rel)),
+      list: async (rel) => {
+        const own = await f.tree.list(rel);
+        const extra = links
+          .filter((l) => l.slice(0, Math.max(l.lastIndexOf("/"), 0)) === rel)
+          .map((l) => ({ name: l.slice(l.lastIndexOf("/") + 1), kind: "link" as const }));
+        return [...own, ...extra];
+      },
+    },
+  };
 }
 
 const check = (f: Fixture, name: string, c: ValidationContext & { mode: SecretCheck }) =>
-  validateProfile(f.texts, f.dir, name, c);
+  validateProfile(f.texts, f.tree, name, c);
 const base = {
   "profile.yaml":
     "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nrunner: this-machine-host\n",
@@ -350,10 +364,7 @@ test("validateProfile returns the parsed profile.yaml object", async () => {
 });
 
 test("a symlinked skill folder is an error", async () => {
-  const dir = dirWith(base);
-  const target = mkdtempSync(path.join(tmpdir(), "elsewhere-"));
-  mkdirSync(path.join(dir.dir, "skills"));
-  symlinkSync(target, path.join(dir.dir, "skills", "x"));
+  const dir = withLinks(dirWith({ ...base, "skills/keep/SKILL.md": "x" }), ["skills/x"]);
   const r = await check(dir, "tech-lead", ctx);
   expect(r.issues).toEqual([
     expect.objectContaining({
@@ -365,8 +376,7 @@ test("a symlinked skill folder is an error", async () => {
 });
 
 test("a symlinked skills folder is an error", async () => {
-  const dir = dirWith(base);
-  symlinkSync(mkdtempSync(path.join(tmpdir(), "elsewhere-")), path.join(dir.dir, "skills"));
+  const dir = withLinks(dirWith(base), ["skills"]);
   const r = await check(dir, "tech-lead", ctx);
   expect(r.issues).toEqual([
     expect.objectContaining({
@@ -453,7 +463,7 @@ test("a skill both listed and bundled is the in-layer pick-one issue (§7.2), an
         skills: ["grilling", "mine", "nope"],
       },
     },
-    { ...ctx, profileDir: dir.dir },
+    { ...ctx, profileTree: dir.tree },
   );
   expect(issues.map((i) => [i.file, i.path, i.message])).toEqual([
     [

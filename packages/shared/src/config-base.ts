@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ENV_NAME } from "./env-names.ts";
 import { MSG } from "./messages.ts";
-import { secretKeySchema } from "./names.ts";
+import { hostSchema, secretKeySchema } from "./names.ts";
 
 /** Limits on config files (spec §5.1). Profiles and agents share them. */
 export const CONFIG_LIMITS = {
@@ -116,6 +116,11 @@ export const secretsMapSchema = envNameMap(
   },
   MSG.secretKeySyntax,
 );
+
+/** `git:` of agent.yaml and kit.yaml: git host -> secret key, at most 200 entries. */
+export const gitMapSchema = z
+  .record(hostSchema, secretKeySchema)
+  .refine((m) => Object.keys(m).length <= CONFIG_LIMITS.listItems, CONFIG_MSG.tooManyItems);
 
 /** A name set in both `env:` and `secrets:` of one layer: one issue at `secrets.<NAME>`. */
 export function inLayerEnvIssues(yaml: {

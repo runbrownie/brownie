@@ -1,19 +1,13 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, utimesSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SkillSourceRow } from "@brownie/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { LibrarySweep, skillDirsInUse } from "./library-sweep.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { SYSTEM } from "../principals/viewer.ts";
+import { A_HUMAN } from "../test/principals.ts";
+import { LibrarySweep } from "./library-sweep.ts";
 import { SourcesService, type SourcesStore } from "./sources-service.ts";
 import { memorySourcesStore } from "./testing/memory-sources-store.ts";
 
@@ -21,7 +15,7 @@ let tmp: string;
 let fh: string;
 let nowMs: number;
 let store: SourcesStore;
-let inUse: string[];
+let drive: ReturnType<typeof createFakeDrive>;
 let sweep: LibrarySweep;
 let logged: string[];
 let svc: SourcesService;
@@ -32,14 +26,15 @@ beforeEach(() => {
   fh = path.join(tmp, "fh");
   mkdirSync(fh);
   nowMs = T0;
-  inUse = [];
   logged = [];
   store = memorySourcesStore();
+  drive = createFakeDrive();
   svc = new SourcesService({
     store,
     usedByAny: async () => ({ kits: [], profiles: [], agents: [] }),
     usersForRefusal: async () => ({ kits: [], profiles: [], agents: [], chiefsOfStaff: [] }),
-    brownieHome: fh,
+    drive,
+    tmpRoot: fh,
     hostClaudeDir: path.join(tmp, "claude"),
     forbidden: { home: tmp, brownieHome: fh, dockerSockets: [] },
     githubUrl: `file://${tmp}/gh`,
@@ -49,29 +44,19 @@ beforeEach(() => {
   sweep = new LibrarySweep({
     sources: svc,
     store,
-    brownieHome: fh,
-    inUse: () => inUse,
+    drive,
     now: () => new Date(nowMs),
     log: (m) => logged.push(m),
   });
 });
 afterEach(async () => {
   await sweep.stop();
-  const fix = (d: string) => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      if (e.isDirectory()) {
-        chmodSync(path.join(d, e.name), 0o755);
-        fix(path.join(d, e.name));
-      }
-    }
-  };
-  fix(tmp);
   await rm(tmp, { recursive: true, force: true });
   vi.useRealTimers();
 });
 
 const SHA = "a".repeat(40);
-const NEW = "b".repeat(40);
+const _NEW = "b".repeat(40);
 const row = (id: string, o: Partial<SkillSourceRow> = {}): SkillSourceRow => ({
   id,
   kind: "github",
@@ -96,14 +81,18 @@ const row = (id: string, o: Partial<SkillSourceRow> = {}): SkillSourceRow => ({
   deletedAt: null,
   ...o,
 });
-const cache = (id: string, sha = SHA) => {
-  const dir = path.join(fh, "state/library/github", id, sha);
-  mkdirSync(path.join(dir, "tdd"), { recursive: true });
-  writeFileSync(path.join(dir, "tdd/SKILL.md"), "x");
-  return dir;
+/** A source's skill on the drive, with its install record. */
+const cache = async (id: string) => {
+  await drive.write(`/library/${id}/tdd/SKILL.md`, Buffer.from("x"));
+  await drive.write(
+    `/library/${id}/.brownie-install.json`,
+    Buffer.from(JSON.stringify({ commit: SHA, exec: {} })),
+  );
+  return `/library/${id}`;
 };
+const has = (folder: string) => [...drive.files().keys()].some((k) => k.startsWith(`${folder}/`));
 const preview = (name: string, ageMs: number) => {
-  const dir = path.join(fh, "state/library/preview", name);
+  const dir = path.join(fh, "preview", name);
   mkdirSync(dir, { recursive: true });
   const t = new Date(nowMs - ageMs);
   utimesSync(dir, t, t);
@@ -118,74 +107,61 @@ test("previews older than an hour are removed and newer ones kept", async () => 
   expect([existsSync(old), existsSync(fresh)]).toEqual([false, true]);
 });
 
-test("a crashed install's temp copy beside the current pin is swept, the pin itself kept", async () => {
-  await store.insert(row("live"));
-  const pin = cache("live");
-  const leftover = cache("live", `${SHA}.tmp-1234`);
-  const stagedUpdate = preview(`upd-live-${NEW}.tmp-1234`, 61 * 60_000);
-  await sweep.purge();
-  expect([existsSync(pin), existsSync(leftover), existsSync(stagedUpdate)]).toEqual([
-    true,
-    false,
-    false,
-  ]);
-});
-
-test("a source past its Undo window is purged with its cache, one inside it is kept", async () => {
+test("a source past its Undo window is purged with its drive folder, one inside it is kept", async () => {
   await store.insert(row("gone", { deletedAt: new Date(T0 - 31_000) }));
   await store.insert(row("undoable", { deletedAt: new Date(T0 - 29_000) }));
-  const goneDir = cache("gone");
-  const undoDir = cache("undoable");
+  const goneDir = await cache("gone");
+  const undoDir = await cache("undoable");
   await sweep.purge();
   expect(await ids()).toEqual(["undoable"]);
-  expect([existsSync(goneDir), existsSync(undoDir)]).toEqual([false, true]);
+  expect([has(goneDir), has(undoDir)]).toEqual([false, true]);
 });
 
-test("a purge skips a cache a loaded runtime references and retries once it doesn't", async () => {
-  await store.insert(row("busy", { deletedAt: new Date(T0 - 60_000) }));
-  const dir = cache("busy");
-  inUse = [path.join(dir, "tdd")];
-  await sweep.purge();
-  expect(await ids()).toEqual(["busy"]);
-  expect(existsSync(dir)).toBe(true);
-  inUse = [];
-  await sweep.purge();
+test("removing a Library source deletes its drive folder after the undo window", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+  await store.insert(row("src"));
+  const folder = await cache("src");
+  const timed = new SourcesService({
+    store,
+    usedByAny: async () => ({ kits: [], profiles: [], agents: [] }),
+    usersForRefusal: async () => ({ kits: [], profiles: [], agents: [], chiefsOfStaff: [] }),
+    drive,
+    tmpRoot: fh,
+    hostClaudeDir: path.join(tmp, "claude"),
+    forbidden: { home: tmp, brownieHome: fh, dockerSockets: [] },
+    githubUrl: `file://${tmp}/gh`,
+    now: () => new Date(nowMs),
+    purgeAfter: (ms) => sweep.purgeAfter(ms),
+    log: (m) => logged.push(m),
+  });
+  await timed.remove("src", SYSTEM, A_HUMAN);
+  // Inside the window the folder is still there, and Undo could bring it back.
+  expect(has(folder)).toBe(true);
+  nowMs += 31_000;
+  await vi.advanceTimersByTimeAsync(30_250);
+  await sweep.stop();
   expect(await ids()).toEqual([]);
-  expect(existsSync(dir)).toBe(false);
+  expect(has(folder)).toBe(false);
 });
 
 test("boot purge removes every soft-deleted row, whatever its window, and every preview", async () => {
   await store.insert(row("recent", { deletedAt: new Date(T0 - 1000) }));
   await store.insert(row("live"));
-  const liveDir = cache("live");
-  const recentDir = cache("recent");
+  const liveDir = await cache("live");
+  const recentDir = await cache("recent");
   const p = preview("p", 1000);
   await sweep.bootPurge();
   expect(await ids()).toEqual(["live"]);
-  expect([existsSync(liveDir), existsSync(recentDir), existsSync(p)]).toEqual([true, false, false]);
+  expect([has(liveDir), has(recentDir), existsSync(p)]).toEqual([true, false, false]);
 });
 
-test("boot purge keeps a row whose cache a loaded runtime references", async () => {
-  await store.insert(row("busy", { deletedAt: new Date(T0 - 1000) }));
-  inUse = [cache("busy")];
-  await sweep.bootPurge();
-  expect(await ids()).toEqual(["busy"]);
-});
-
-test("a pin an update replaced and the cache of a vanished row are removed, the live pin stays", async () => {
-  await store.insert(row("a", { commit: NEW }));
-  const live = cache("a", NEW);
-  const stale = cache("a", SHA);
-  const orphan = cache("nobody");
-  const pinned = cache("a", "c".repeat(40));
-  inUse = [path.join(pinned, "tdd")];
+test("the drive folder of a vanished row is removed, a live one and the host mirror stay", async () => {
+  await store.insert(row("a"));
+  const live = await cache("a");
+  const orphan = await cache("nobody");
+  await drive.write("/library/host/x/SKILL.md", Buffer.from("h"));
   await sweep.purge();
-  expect([existsSync(live), existsSync(stale), existsSync(orphan), existsSync(pinned)]).toEqual([
-    true,
-    false,
-    false,
-    true,
-  ]);
+  expect([has(live), has(orphan), has("/library/host")]).toEqual([true, false, true]);
 });
 
 test("the one-shot purge fires after the Undo window", async () => {
@@ -216,17 +192,6 @@ test("the hourly timer purges", async () => {
   expect(await ids()).toEqual([]);
 });
 
-test("a purge removes a read-only cache tree like an installed pin", async () => {
-  await store.insert(row("ro", { deletedAt: new Date(T0 - 60_000) }));
-  const dir = cache("ro");
-  chmodSync(path.join(dir, "tdd/SKILL.md"), 0o444);
-  chmodSync(path.join(dir, "tdd"), 0o555);
-  chmodSync(dir, 0o555);
-  await sweep.purge();
-  expect(existsSync(dir)).toBe(false);
-  expect(await ids()).toEqual([]);
-});
-
 test("one source that can't be purged doesn't stop the others, and the rest are announced", async () => {
   const published: number[] = [];
   await store.insert(row("bad", { deletedAt: new Date(T0 - 60_000) }));
@@ -241,8 +206,7 @@ test("one source that can't be purged doesn't stop the others, and the rest are 
   const s = new LibrarySweep({
     sources: svc,
     store: failing,
-    brownieHome: fh,
-    inUse: () => [],
+    drive,
     now: () => new Date(nowMs),
     publish: () => published.push(1),
     log: (m) => logged.push(m),
@@ -259,20 +223,4 @@ test("boot purge starts the repair of interrupted adds without waiting for it", 
   await svc.idle();
   // Its repo can't be fetched, so the repair removed it.
   expect(await ids()).toEqual([]);
-});
-
-test("skillDirsInUse holds every source's directory for the hashes the running processes started with", async () => {
-  const root = path.join(fh, "state", "library", "github");
-  mkdirSync(path.join(root, "src1"), { recursive: true });
-  mkdirSync(path.join(root, "src2"), { recursive: true });
-  const started: { library: { skills: Record<string, string> } }[] = [
-    { library: { skills: { tdd: `github:${"a".repeat(40)}`, mine: "host", dir: "folder" } } },
-    { library: { skills: { x: "missing" } } },
-  ];
-  expect((await skillDirsInUse(root, started)).sort()).toEqual([
-    path.join(root, "src1", "a".repeat(40)),
-    path.join(root, "src2", "a".repeat(40)),
-  ]);
-  expect(await skillDirsInUse(root, [{ library: { skills: { x: "host" } } }])).toEqual([]);
-  expect(await skillDirsInUse(path.join(fh, "nothing-here"), started)).toEqual([]);
 });

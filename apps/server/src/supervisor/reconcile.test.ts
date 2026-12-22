@@ -23,12 +23,18 @@ import {
 } from "../agents/testing/runtime-harness.ts";
 import type { Forward } from "../messaging/forwarder.ts";
 import { ThisMachineConnection } from "../runners/connection/this-machine.ts";
+import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { HostIsolation } from "../runners/isolation/host.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
 import type { Runner } from "../runners/types.ts";
-import { ContainerManager, containerName, LABEL_AGENT_ID } from "../runtime/docker/containers.ts";
-import { FakeDockerClient, testImageLabels } from "../runtime/docker/testing/fake-docker.ts";
+import {
+  FakeDockerClient,
+  testAgentLabels,
+  testContainerName,
+  testImageLabels,
+  testServerId,
+} from "../runtime/docker/testing/fake-docker.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { ScheduleStore } from "../scheduling/schedule-store.ts";
@@ -74,8 +80,7 @@ class Boot {
   readonly containers = new ContainerManager({
     docker: this.docker,
     log: silentLog,
-    uid: 501,
-    gid: 20,
+    serverId: testServerId,
     imageLabels: testImageLabels,
   });
   readonly runtimes: AgentRuntimes;
@@ -120,7 +125,6 @@ class Boot {
         connection,
         containers: this.containers,
         hosts: this.hosts,
-        brownieHome: home,
         refOf: async (id) => (await store.agentByIdSystem(id))?.ref,
         transport: { commOf: () => "claude", binOf: () => "claude" },
       }),
@@ -289,7 +293,7 @@ test("running labelled containers of our agents are stopped; others' are left al
       id: name,
       name,
       running,
-      labels: { [LABEL_AGENT_ID]: agentId },
+      labels: testAgentLabels(agentId),
       opts: {},
     });
   put("ours", id, true);
@@ -442,9 +446,9 @@ test("boot reconcile stops leftover containers before the first start", async ()
   boot = new Boot();
   boot.docker.containers.set("left", {
     id: "left",
-    name: containerName(testRef(id)),
+    name: testContainerName(testRef(id)),
     running: true,
-    labels: { [LABEL_AGENT_ID]: id },
+    labels: testAgentLabels(id),
     opts: {},
   });
   const stopListed = vi.spyOn(boot.containers, "stopListed");
@@ -619,7 +623,7 @@ const putContainer = (b: Boot, name: string, agentId: string, running: boolean) 
     id: name,
     name,
     running,
-    labels: { [LABEL_AGENT_ID]: agentId },
+    labels: testAgentLabels(agentId),
     opts: {},
   });
 
@@ -710,7 +714,7 @@ test("S7 §8: a failed removal of a terminated agent's container makes it stop_f
 /** A terminated Docker agent's leftover container, under the name the runtime's removal looks it up by. */
 async function dockerLeftover(b: Boot, id: string, running: boolean): Promise<string> {
   dockerIds.add(id);
-  const name = containerName(testRef(id));
+  const name = testContainerName(testRef(id));
   putContainer(b, name, id, running);
   return name;
 }

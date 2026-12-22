@@ -21,6 +21,8 @@ import { RecordingSlots } from "../src/agents/testing/slots.ts";
 import { loadConfig } from "../src/config.ts";
 import { ConfigDocuments } from "../src/config-docs/documents.ts";
 import { Vault } from "../src/crypto/vault.ts";
+import { DrivePrepare } from "../src/drive/prepare.ts";
+import { createFakeDrive } from "../src/drive/testing/fake-drive.ts";
 import { createClaudeAdapter } from "../src/harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../src/harnesses/registry.ts";
 import { KitIndex } from "../src/kits/kit-index.ts";
@@ -32,7 +34,6 @@ import { thisMachineTestRunners } from "../src/runners/testing/this-machine.ts";
 import { seedTestAgent } from "../src/test/helpers.ts";
 import { principalSql } from "../src/test/principals.ts";
 import { KeyedMutex } from "../src/workspace/lock.ts";
-import { Workspace } from "../src/workspace/workspace.ts";
 
 const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 if (!token) {
@@ -59,17 +60,19 @@ await sql.unsafe(principalSql("smoke", "human", "smoke"));
 await sql`insert into users (id, name, email) values ('smoke', 'Smoke', 'smoke@example.invalid')`;
 const vault = new Vault(config.secretKey);
 const lock = new KeyedMutex();
+// The smoke run has no mindmount: the trees go to an in-memory drive.
+const drive = createFakeDrive();
 const configs = new AgentConfigStore({
   db,
   docs: new ConfigDocuments(db),
-  brownieHome: config.brownieHome,
+  drive,
   lock,
 });
 const library = new LibraryIndex({
   db,
   readModel: new ConfigReadModel({ db, configs }),
   hostClaudeDir: config.hostClaudeDir,
-  brownieHome: config.brownieHome,
+  drive,
   profiles: () => profiles,
 });
 // This machine's two runners, ready (the start reads the agent's runner and its status).
@@ -77,7 +80,7 @@ const runners = thisMachineTestRunners();
 const policy = new PolicyInputs({ runners });
 const kits = new KitIndex({
   db,
-  brownieHome: config.brownieHome,
+  drive,
   library,
   readModel: new ConfigReadModel({ db, configs }),
   policy,
@@ -85,6 +88,7 @@ const kits = new KitIndex({
 await kits.ensureDefault();
 const profiles: ProfileIndex = new ProfileIndex({
   db,
+  drive,
   config,
   library,
   policy,
@@ -116,19 +120,14 @@ const harnesses = createHarnessRegistry([
     verifyDriver: claudeDriver,
   }),
 ]);
-const workspace = new Workspace({
-  brownieHome: config.brownieHome,
-  library,
-  harnesses,
-  cliBundle: config.cliBundle,
-  lock,
-});
+// The start's generated files go to the same in-memory drive: a real Claude run needs a mounted drive to read them.
+const prepare = new DrivePrepare({ drive, library, harnesses, generatedAcl: async () => [] });
 const prepareStart = createPrepareStart({
   db,
   config,
   harnesses,
   vault,
-  workspace,
+  prepare,
   runners,
   resolver: new ConfigResolver({
     configs,

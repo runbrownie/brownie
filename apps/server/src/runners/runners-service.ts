@@ -1,6 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 import { storedRunner } from "../agents/config-store.ts";
 import { HOST_RUNNERS_OFF } from "../config.ts";
 import {
@@ -55,7 +55,10 @@ export async function bootRunners(d: {
   const build = (row: RunnerRow): RegisteredRunner | undefined => {
     // SSH runners are built from Stack 2 on.
     if (row.connection !== "this_machine") return undefined;
-    const isolation = row.isolation === "host" ? d.isolations.host : d.isolations.docker;
+    const isolation = recordingRunnerOfRecord(
+      row.isolation === "host" ? d.isolations.host : d.isolations.docker,
+      (ownerId) => recordWorkloadRunner(d.db, ownerId, row.id),
+    );
     return {
       runner: { id: row.id, name: row.name, connection: d.connection, isolation },
       unavailable: () =>
@@ -79,6 +82,48 @@ export async function bootRunners(d: {
   });
   await registry.reload();
   return registry;
+}
+
+/**
+ * The agent's runner of record (`agents.workload_runner_id`, the runner its workload lives on) becomes this runner,
+ * unless it already is. Reconcile reads it (spec §6.5); a move writes it too (spec §6.6).
+ */
+export async function recordWorkloadRunner(
+  db: Pick<Db, "update">,
+  ownerId: string,
+  runnerId: string,
+): Promise<void> {
+  await db
+    .update(schema.agents)
+    .set({ workloadRunnerId: runnerId })
+    .where(
+      and(
+        eq(schema.agents.id, ownerId),
+        or(isNull(schema.agents.workloadRunnerId), ne(schema.agents.workloadRunnerId, runnerId)),
+      ),
+    );
+}
+
+/**
+ * The isolation as a registry runner holds it: every `ensure` first records the runner as the owner's runner of
+ * record, before anything is created there, so a workload never exists on a runner its agent doesn't name. Everything
+ * else is the isolation's own.
+ */
+export function recordingRunnerOfRecord(
+  isolation: RunnerIsolation,
+  record: (ownerId: string) => Promise<void>,
+): RunnerIsolation {
+  return new Proxy(isolation, {
+    get(target, prop) {
+      if (prop === "ensure")
+        return async (...[w, signal]: Parameters<RunnerIsolation["ensure"]>) => {
+          await record(w.ownerId);
+          return target.ensure(w, signal);
+        };
+      const v = Reflect.get(target, prop, target);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
 }
 
 /**

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MCP_SECRET_MSG } from "@brownie/shared";
 import { expect, test } from "vitest";
+import { plannedTree } from "../drive/trees.ts";
 import { hostOnlyLibrary } from "../test/library.ts";
 import { type KitTexts, readKit, validateKit } from "./validate.ts";
 
@@ -11,15 +12,12 @@ const claude = mkdtempSync(path.join(tmpdir(), "claude-"));
 const refs = {
   secrets: new Set<string>(),
   projects: new Set<string>(),
-  library: hostOnlyLibrary(claude, claude),
+  library: hostOnlyLibrary(claude),
 };
 
 /** A kit read from its documents, with an empty folder of trees. */
 const kitWith = (files: KitTexts) =>
-  readKit(
-    { "kit.yaml": "description: GitHub.\n", ...files },
-    mkdtempSync(path.join(tmpdir(), "kit-")),
-  );
+  readKit({ "kit.yaml": "description: GitHub.\n", ...files }, plannedTree([]));
 
 const errorsOf = async (mcp: string) => {
   const after = await kitWith({ "mcp.json": mcp });

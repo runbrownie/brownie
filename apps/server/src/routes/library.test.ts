@@ -155,9 +155,9 @@ test("list at the root answers 200 with a FolderListing", async () => {
   expect(l.entries).toContainEqual(expect.objectContaining({ name: "SKILL.md", kind: "file" }));
 });
 
-test("list at the root marks executables", async () => {
+test("list at the root never marks executables: the drive's API carries no mode", async () => {
   const l = (await call("GET", skillUrl("list", ""))).json();
-  expect(l.entries).toContainEqual(expect.objectContaining({ name: "run.sh", executable: true }));
+  expect(l.entries).toContainEqual(expect.objectContaining({ name: "run.sh", executable: false }));
   expect(l.entries).toContainEqual(
     expect.objectContaining({ name: "SKILL.md", executable: false }),
   );
@@ -562,10 +562,7 @@ test("a failed background GitHub add removes the row and the frame names the rep
   const p = await call("POST", "/api/library/sources/preview", { kind: "github", repo: "acme/y" });
   const previewId = p.json().previewId as string;
   // A swept preview makes the add re-fetch in the background; the repo is gone by then.
-  await rm(path.join(h.brownieHome, "state", "library", "preview", previewId), {
-    recursive: true,
-    force: true,
-  });
+  await rm(path.join(h.app.skillSources.previewRoot, previewId), { recursive: true, force: true });
   await rm(repo, { recursive: true, force: true });
   const added = await call("POST", "/api/library/sources", {
     kind: "github",

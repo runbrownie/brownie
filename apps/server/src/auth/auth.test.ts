@@ -1,14 +1,12 @@
-import { writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { refOf } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { avatarFile } from "../drive/layout.ts";
 import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { makeTestApp, signUp, TEST_ORIGIN, testInvite } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 import { signLink } from "./signed-link.ts";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -408,7 +406,7 @@ describe("signed links (spec §4.6)", () => {
     owner = await signUp(t.app);
     const agent = await t.seedAgent({ handle: "linked", reportsTo: owner.user.id });
     agentRef = agent.ref;
-    writeFileSync(path.join(agentConfigDir(t.brownieHome, agentRef), "avatar.svg"), SVG);
+    await t.drive.write(avatarFile(agentRef), Buffer.from(SVG));
     avatarPath = `/api/agents/${agentRef}/avatar.svg`;
   });
   const sessionIdOf = async (userId: string) => {

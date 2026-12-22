@@ -30,8 +30,8 @@ import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
 import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
+import { LABEL_AGENT_ID } from "../src/runners/isolation/docker/container-spec.ts";
 import { dockerodeClient } from "../src/runtime/docker/client.ts";
-import { containerName, LABEL_AGENT_ID } from "../src/runtime/docker/containers.ts";
 import { A_HUMAN, principalSql, testRef } from "../src/test/principals.ts";
 import { agentConfigDir, agentWorkdir } from "../src/workspace/paths.ts";
 import { byHandle } from "./by-handle.ts";
@@ -277,7 +277,15 @@ async function turn(body: string, ms = 240_000): Promise<{ from: number; events:
   return { from, events: got };
 }
 
-const inspect = () => dk.getContainer(containerName(refOf(agentId))).inspect();
+/** The agent's container, found by its agent-id label (its name carries the server id). */
+const inspect = async () => {
+  const [c] = await dk.listContainers({
+    all: true,
+    filters: { label: [`${LABEL_AGENT_ID}=${agentId}`] },
+  });
+  if (!c) throw new Error("the agent has no container");
+  return dk.getContainer(c.Id).inspect();
+};
 const exec = async (cmd: string[], user = "agent") =>
   client.execRun((await inspect()).Id, { cmd, user });
 /** pid, comm, start time (clock ticks since boot: shared with the host kernel) and command line. */

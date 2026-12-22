@@ -19,6 +19,7 @@ import { type BrowserEndpoint, BrowserManager } from "./manager.ts";
 import { PageRead } from "./page-read.ts";
 import { BrowserRelay } from "./relay.ts";
 import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
+import { folderStorage } from "./testing/storage.ts";
 import {
   DOWNLOAD_BODY,
   DOWNLOAD_NAME,
@@ -107,7 +108,7 @@ async function containersOf(agentId: string) {
 
 suite("the built-in browser with a real Chromium and stock agent-browser", () => {
   beforeAll(async () => {
-    home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-int-home-")));
+    home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-int-run-")));
     networkCreated = !(await dk.listNetworks({ filters: { name: [BROWSER_NETWORK] } })).some(
       (n) => n.Name === BROWSER_NETWORK,
     );
@@ -117,7 +118,8 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
     tokens = new AgentTokens();
     manager = new BrowserManager({
       docker,
-      config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "UTC" },
+      runRoot: home,
+      config: { browserImage: IMAGE, teamTimezone: "UTC" },
       uid: process.getuid?.() ?? 1000,
       gid: process.getgid?.() ?? 1000,
       // Nothing holds a browser up here: a test sleeps it when it wants to.
@@ -127,7 +129,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         return (
           a && {
             ref: a.ref,
-            workdir: a.workdir,
+            storage: folderStorage(a.workdir, `tl-runners-pr4a-${a.ref}`),
             browser: { enabled: true, ...(a.proxy ? { proxy: a.proxy } : {}) },
           }
         );
@@ -152,6 +154,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       isEnded: async () => false,
       mcp: async () => new Response("{}", { status: 200 }),
       secrets: async () => ({ ok: true, secrets: [] }),
+      gitCredential: async () => undefined,
       log,
       relay,
     });
@@ -205,6 +208,10 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
         .getContainer(c.Id)
         .remove({ force: true })
         .catch(() => undefined);
+    await dk
+      .getVolume(`tl-runners-pr4a-${a.ref}`)
+      .remove({ force: true })
+      .catch(() => undefined);
     await rm(a.workdir, { recursive: true, force: true });
     await rm(a.abHome, { recursive: true, force: true });
   }

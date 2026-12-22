@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
-import type { HarnessId, SysboxSupport } from "@brownie/shared";
+import { type HarnessId, type SysboxSupport, THIS_MACHINE_DOCKER } from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -40,28 +40,38 @@ import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions
 import { OrgActions } from "./chief-of-staff/org-actions.ts";
 import type { Config } from "./config.ts";
 import { ConfigDocuments } from "./config-docs/documents.ts";
+import { ChatgptRefresh } from "./credentials/chatgpt-refresh.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
 import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { Vault } from "./crypto/vault.ts";
-import { AclSync } from "./drive/acl-sync.ts";
+import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
+import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient } from "./drive/client.ts";
 import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
+import { MOUNT_IMAGE } from "./drive/mount-config.ts";
+import { DrivePrepare } from "./drive/prepare.ts";
+import { skillCarriers } from "./drive/skill-carriers.ts";
 import { DriveTokens } from "./drive/tokens.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
 import { readAuthFile } from "./harnesses/codex/sign-in/read-auth.ts";
+import {
+  containerRefreshRunner,
+  hostRefreshRunner,
+} from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
+import { sweepThrowaways } from "./harnesses/throwaway.ts";
 import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses/types.ts";
 import { corsHook } from "./http/cors.ts";
 import { InboxStore } from "./inbox/inbox-store.ts";
 import { KitIndex } from "./kits/kit-index.ts";
 import { LibraryIndex } from "./library/library-index.ts";
-import { LibrarySweep, skillDirsInUse } from "./library/library-sweep.ts";
+import { LibrarySweep } from "./library/library-sweep.ts";
 import { dbSourcesStore, SourcesService } from "./library/sources-service.ts";
 import { bridgeInfo, resolveAgentBindHosts } from "./mcp/bind-hosts.ts";
 import { startAgentListener } from "./mcp/listener.ts";
@@ -89,7 +99,7 @@ import { Router } from "./messaging/router.ts";
 import { agentActor } from "./principals/agent-actor.ts";
 import { managerChain } from "./principals/manager-chain.ts";
 import { type PublishPrincipal, publishPrincipal } from "./principals/principal-events.ts";
-import { agentRecords, principalById } from "./principals/principal-store.ts";
+import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
 import { ProjectService } from "./projects/project-service.ts";
@@ -128,24 +138,28 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { shellRoutes } from "./routes/shell.ts";
 import { statusRoutes } from "./routes/status.ts";
 import { tasksRoutes } from "./routes/tasks.ts";
+import { teamFilesRoutes } from "./routes/team-files.ts";
 import { teamIconRoutes } from "./routes/team-icon.ts";
 import { uploadsRoutes } from "./routes/uploads.ts";
 import { usageRoutes } from "./routes/usage.ts";
 import { signUpStateRoutes, usersRoutes } from "./routes/users.ts";
 import { ThisMachineConnection } from "./runners/connection/this-machine.ts";
+import { ContainerManager } from "./runners/isolation/docker/agent-container.ts";
+import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
+import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
-import { ContainerManager } from "./runtime/docker/containers.ts";
-import { DockerData } from "./runtime/docker/docker-data.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
+import { runtimeRootPath } from "./runtime-dir.ts";
 import { ScheduleService } from "./scheduling/schedule-service.ts";
 import { ScheduleStore } from "./scheduling/schedule-store.ts";
 import { Scheduler } from "./scheduling/scheduler.ts";
 import { createSecretsFetch } from "./secrets/agent-fetch.ts";
+import { createGitCredentialFetch } from "./secrets/git-credentials.ts";
 import { SecretService, secretValue } from "./secrets/secret-service.ts";
 import { SessionService } from "./sessions/session-service.ts";
 import { moveToEndedSession } from "./sessions/start-over.ts";
@@ -169,7 +183,6 @@ import { viewportRoutes } from "./viewports/route.ts";
 import { ensureHostBin } from "./workspace/host-bin.ts";
 import { KeyedMutex } from "./workspace/lock.ts";
 import { dockerSocketPaths } from "./workspace/mounts.ts";
-import { agentWorkdir } from "./workspace/paths.ts";
 import { Workspace } from "./workspace/workspace.ts";
 import { MAX_FRAME_BYTES, wsRoutes } from "./ws/route.ts";
 
@@ -193,7 +206,11 @@ declare module "fastify" {
     chat: ChatStore;
     vault: Vault;
     workspace: Workspace;
-    dockerData: DockerData;
+    /** The Docker agents' volumes, measured for the Docker data and tools usage routes. */
+    dockerVolumes: {
+      usage: (ref: string) => Promise<VolumeUsage>;
+      homeUsage: (ref: string) => Promise<VolumeUsage>;
+    };
     /** The agents' containers: `index.ts` refreshes the `:main` images through it at boot. */
     containers: ContainerManager;
     /** Named workspaceLock because `lock` is a Fastify (websocket plugin) route method. */
@@ -285,6 +302,8 @@ export interface AppDeps {
   /** The drive (mindmount) with the server's admin token; the HTTP client at `BROWNIE_DRIVE_URL` unless a test
    *  injects a fake. */
   drive?: DriveClient;
+  /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
+  chatgptRefresh?: boolean;
 }
 
 export function loggerOptions(config: Config) {
@@ -315,6 +334,9 @@ export function loggerOptions(config: Config) {
         "*.ANTHROPIC_API_KEY",
         "*.env.ANTHROPIC_API_KEY",
         "*.*.ANTHROPIC_API_KEY",
+        "*.OPENAI_API_KEY",
+        "*.env.OPENAI_API_KEY",
+        "*.*.OPENAI_API_KEY",
         "*.value",
         "*.*.value",
         // A form answer (Chief of Staff spec §9.4): one level per wildcard, so the paths above don't reach it.
@@ -350,13 +372,21 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     deps.drive ?? httpDriveClient({ url: config.driveUrl, token: () => driveTokens.admin() });
   await checkDriveIssuer(drive, config.driveUrl);
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
-  const acl = new AclSync({ db: deps.db, drive });
+  // The skills' carriers read the config store, the kits and the Library, which exist further down.
+  let carriers: (() => Promise<SkillCarrier[]>) | undefined;
+  let accounts: (() => Promise<AccountCarrier[]>) | undefined;
+  const acl = new AclSync({
+    db: deps.db,
+    drive,
+    skillCarriers: async () => (carriers ? carriers() : []),
+    // Unknown until the read model exists: no account's list is written before then.
+    accountCarriers: async () => (accounts ? accounts() : null),
+  });
   await acl.syncAll();
 
   await mkdir(config.brownieHome, { recursive: true });
   config.brownieHome = await realpath(config.brownieHome);
   await mkdir(path.join(config.brownieHome, "agents"), { recursive: true });
-  await mkdir(path.join(config.brownieHome, "profiles"), { recursive: true });
   // A host agent finds `bwn` on its PATH through this link (Docker's image has its own).
   if (config.allowHostRunners) await ensureHostBin(config.brownieHome, config.cliBundle);
 
@@ -364,11 +394,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const configStore = new AgentConfigStore({
     db: deps.db,
     docs: new ConfigDocuments(deps.db),
-    brownieHome: config.brownieHome,
+    drive,
     lock,
   });
   // Who uses a credential, secret, project or skill: read from the agents' config files.
   const readModel = new ConfigReadModel({ db: deps.db, configs: configStore });
+  accounts = accountCarriers({ db: deps.db, readModel });
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
   const settings = await TeamSettings.load(deps.db, app.log, () => orgActions);
   app.decorate("teamSettings", settings);
@@ -391,7 +422,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     readModel,
     hostClaudeDir: config.hostClaudeDir,
-    brownieHome: config.brownieHome,
+    drive,
     profiles: () => profiles,
     kits: () => kits,
     checkingSince: (id) => skillSources.checkingSince(id),
@@ -407,6 +438,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const containers = new ContainerManager({
     docker,
     log: app.log,
+    serverId: () => settings.serverId(),
     imageLabels: () =>
       Object.fromEntries(harnesses.all().map((a) => [a.id, a.binary.imageLabel])) as Record<
         HarnessId,
@@ -416,14 +448,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // B1 (ADR 0049): the live processes of each workspace, one handle for the starts, the runtimes and the exec transport.
   // In memory only: boot's reconcile stops every leftover container before any start, so the counts start empty.
   const hosts = new WorkspaceHosts();
-  // T-11 spec §6.6: an agent's Docker data folder is measured and emptied by a helper container, never by Brownie.
-  const dockerData = new DockerData({
-    docker,
-    containers,
-    brownieHome: config.brownieHome,
-    image: config.defaultImage,
-    log: app.log,
-  });
+  // Spec §8.1: an agent's volumes are measured through the Docker API.
+  const dockerVolumes = {
+    usage: async (ref: string) =>
+      volumeUsage(docker, (await containers.names(ref)).docker, app.log),
+    homeUsage: async (ref: string) =>
+      volumeUsage(docker, (await containers.names(ref)).home, app.log),
+  };
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
   // The Docker transport's per-harness and per-agent reads, for This machine (Docker).
@@ -452,6 +483,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         connection: thisMachine,
         store,
         brownieHome: config.brownieHome,
+        hosts,
+        // An injected drive (a test's fake) has no server to mount: that Host keeps the local workdir.
+        ...(deps.drive
+          ? {}
+          : {
+              drive: {
+                url: config.driveUrl,
+                tokens: driveTokens,
+                mindmountBin: config.mindmountBin,
+              },
+            }),
         // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
         trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
       }),
@@ -459,9 +501,27 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         connection: thisMachine,
         containers,
         hosts,
-        brownieHome: config.brownieHome,
         refOf: async (id) => (await principalById(deps.db, id))?.ref,
         transport: dockerTransportReads,
+        log: app.log,
+        // As for Host: an injected drive (a test's fake) has no server to mount, so the workload has no sidecar.
+        ...(deps.drive
+          ? {}
+          : {
+              drive: {
+                tokens: driveTokens,
+                generationOf: async (id: string) =>
+                  (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
+                mountImage: MOUNT_IMAGE,
+                relay: {
+                  image: config.relayImage,
+                  driveSocket: config.driveSocket,
+                  drivePort: Number(new URL(config.driveUrl).port) || 80,
+                  serverUid: process.getuid?.() ?? 0,
+                  serverGid: process.getgid?.() ?? 0,
+                },
+              },
+            }),
       }),
     },
     allowHostRunners: () => config.allowHostRunners,
@@ -471,10 +531,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §5.1: `default` exists from the first boot; a missing one is re-created, an invalid one left as is.
   const kits = new KitIndex({
     db: deps.db,
-    brownieHome: config.brownieHome,
+    drive,
     library,
     readModel,
     policy,
+    skillsChanged: () => acl.syncSkills(),
     changes: () => configChanges,
     actions: orgActions,
   });
@@ -483,13 +544,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     bins: config.harnessBins,
     image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
     log: app.log,
-    stateDir: path.join(config.brownieHome, "state"),
     ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
   const profiles: ProfileIndex = new ProfileIndex({
     db: deps.db,
+    drive,
     config,
     library,
     policy,
@@ -511,13 +572,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     parentOf: async (session) =>
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
-  const workspace = new Workspace({
-    brownieHome: config.brownieHome,
+  const workspace = new Workspace({ brownieHome: config.brownieHome, drive, library, lock });
+  // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
+  const drivePrepare = new DrivePrepare({
+    drive,
     library,
     harnesses,
-    cliBundle: config.cliBundle,
-    dockerData,
-    lock,
+    generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
     log: app.log,
   });
   const prepareStart = createPrepareStart({
@@ -525,7 +586,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     config,
     harnesses,
     vault,
-    workspace,
+    prepare: drivePrepare,
     resolver,
     lock,
     runners,
@@ -601,9 +662,26 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     agentOf: async (id) => {
       const a = await store.agentByIdSystem(id);
       if (!a) return undefined;
+      // Runners spec §11: the profile is always a volume; the files the browser sees are the owner's home and
+      // downloads volumes on a Docker runner, the owner's drive folder on this machine's Host.
+      const owner = await ownerRef(deps.db, a);
+      const names = await containers.names(a.ref);
+      const runner = runners.get(
+        (await resolver.runnerOf(a, runtimes.startedOf(workspaceOwner(a)))) ?? "",
+      );
+      if (!runner) throw new Error("the agent's runner isn't known");
+      const ownerNames = await containers.names(owner);
       return {
         ref: a.ref,
-        workdir: agentWorkdir(config.brownieHome, await ownerRef(deps.db, a)),
+        storage: {
+          serverId: await settings.serverId(),
+          ownerId: workspaceOwner(a),
+          profile: names.browser,
+          files:
+            runner.isolation.kind === "docker"
+              ? { kind: "volumes", home: ownerNames.home, downloads: ownerNames.downloads }
+              : { kind: "folder", path: runner.isolation.paths(owner).cwd },
+        },
         browser: await configStore.browserOf(a.ref),
       };
     },
@@ -620,6 +698,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     },
     log: app.log,
   });
+  // Runners spec §7.7: a workspace's cwd on its runner keys Claude's transcript folders, which the session code reads
+  // and writes on the drive.
+  const cwdOf = async (owner: AgentRecord): Promise<string | undefined> => {
+    const name = await resolver.runnerOf(owner, runtimes.startedOf(owner.id));
+    return name ? runners.get(name)?.isolation.paths(owner.ref).cwd : undefined;
+  };
   const runtimes = new AgentRuntimes({
     store,
     handoffs,
@@ -628,6 +712,19 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     sysbox: sysboxPort({ docker }),
     bus,
     prepareStart,
+    // Runners spec §6.6: a start whose agent names another runner than its runner of record moves its workspace first.
+    moveOnStart: createMoveOnStart({
+      db: deps.db,
+      runners,
+      lock,
+      hosts,
+      configs: configStore,
+      drive,
+      acl,
+      tokens,
+      browsers,
+      log: app.log,
+    }),
     tokens,
     log: app.log,
     // S10 §8.2: read live; `settingsChanged()` below re-arms the runtimes' timers on a change.
@@ -647,7 +744,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           harnesses,
           resolver,
           runtimes,
-          brownieHome: config.brownieHome,
+          drive,
+          cwdOf,
           log: app.log,
         },
         main,
@@ -685,6 +783,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     neighborhood,
     loopGuard,
+    attachedPaths: (agentId, rows) => app.uploads.attachedPaths(agentId, rows),
   });
   const configChanges = new ConfigChanges({
     agents: dbConfigChangeAgents(deps.db, resolver, configStore),
@@ -699,10 +798,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     secretNames: dbSecretNames(deps.db),
     hiddenCarriers: dbHiddenCarriers(deps.db),
+    carriersChanged: async () => {
+      await acl.syncSkills();
+      await acl.syncAccounts();
+    },
     // Docker inside spec §5.4: a capability turned on resolves the agent's open request for it.
     onCapabilityOn: (agentId, capability, actor) =>
       forms.resolveAlreadyOn(agentId, capability, actor),
   });
+  carriers = skillCarriers({ configs: configStore, kits, library });
+  await acl.syncSkills();
+  await acl.syncAccounts();
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.
   const clock = deps.clock ?? (() => new Date());
   const scheduleStore = new ScheduleStore();
@@ -824,7 +930,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ brownieHome: config.brownieHome }),
+    accounts: new ChatgptAccounts({ drive }),
     harnesses,
     readModel,
     runtimes,
@@ -934,7 +1040,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   );
   app.decorate("workspaceLock", lock);
   app.decorate("workspace", workspace);
-  app.decorate("dockerData", dockerData);
+  app.decorate("dockerVolumes", dockerVolumes);
   app.decorate("containers", containers);
   app.decorate("store", store);
   app.decorate("inbox", inbox);
@@ -990,7 +1096,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runtimes,
     router,
     actions: orgActions,
-    brownieHome: config.brownieHome,
+    drive,
+    cwdOf,
     log: app.log,
     publishPrincipal: publishPrincipalFrame,
     closing: () => runtimes.supervisor.closing(),
@@ -1036,15 +1143,38 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // U3 §13.5: uploads into agent workspaces, and the 24h sweep of unsent ones (started after boot, stopped first).
   const uploads = new UploadService({
     db: deps.db,
-    brownieHome: config.brownieHome,
+    drive,
     lock,
     log: app.log,
-    configs: configStore,
-    resolver,
+    // As `cwdOf`: the running process's runner, else agent.yaml's.
+    runnerOf: async (id) => {
+      const a = await store.agentByIdSystem(id);
+      return a ? resolver.runnerOf(a, runtimes.startedOf(workspaceOwner(a))) : undefined;
+    },
+    runners,
     now: clock,
   });
   app.decorate("uploads", uploads);
   const uploadSweep = new UploadSweep({ uploads, log: app.log, now: clock });
+  // Runners spec §10.3: the server refreshes every ChatGPT sign-in before Codex would, every 10 minutes and at boot.
+  const chatgptRefresh = new ChatgptRefresh({
+    db: deps.db,
+    drive,
+    carriers: async () => (accounts ? accounts() : []),
+    runner: () =>
+      runners.status(THIS_MACHINE_DOCKER).state === "ready"
+        ? containerRefreshRunner({
+            docker,
+            image: config.defaultImage,
+            serverId: () => settings.serverId(),
+            bin: config.harnessBins.codex.docker,
+            log: app.log,
+          })
+        : hostRefreshRunner({ bin: config.harnessBins.codex.host }),
+    lock,
+    now: clock,
+    log: app.log,
+  });
   const expiryCheck = new ExpiryCheck({
     db: deps.db,
     inbox,
@@ -1061,11 +1191,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       ...(e?.addFailed ? { addFailed: e.addFailed } : {}),
     });
   };
+  // One staging folder per running app, so another server of this user (or a test app) never sweeps this one's previews.
+  // Previews live in memory only, so nothing in it outlives the app.
+  const libraryStaging = path.join(runtimeRootPath(), `library-${randomUUID()}`);
   const skillSources: SourcesService = new SourcesService({
     store: sourcesStore,
     usedByAny: (names, viewer) => library.usedByAny(names, viewer),
     usersForRefusal: (names, viewer) => library.usersForRefusal(names, viewer),
-    brownieHome: config.brownieHome,
+    drive,
+    tmpRoot: libraryStaging,
     hostClaudeDir: config.hostClaudeDir,
     forbidden: {
       home: os.homedir(),
@@ -1081,15 +1215,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: (message, err) => app.log.error({ err }, message),
     actions: orgActions,
   });
-  // The directories a loaded runtime's `started.library` still references: GitHub skill caches (spec §9.4). Purge
-  // keeps them and retries on the next timer.
-  const libraryDirsInUse = async (): Promise<string[]> =>
-    skillDirsInUse(skillSources.githubRoot, runtimes.allStarted());
   const librarySweep = new LibrarySweep({
     sources: skillSources,
     store: sourcesStore,
-    brownieHome: config.brownieHome,
-    inUse: libraryDirsInUse,
+    drive,
     publish: libraryChanged,
     log: (message, err) => app.log.error({ err }, message),
   });
@@ -1104,6 +1233,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     unwatchRunners?.();
     await push.stop();
     expiryCheck.stop();
+    chatgptRefresh.stop();
+    await rm(libraryStaging, { recursive: true, force: true });
     reaper.stop();
     uploadSweep.stop();
     scheduler.stop();
@@ -1126,6 +1257,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await reaper.idle();
     await uploadSweep.idle();
     await expiryCheck.idle();
+    await chatgptRefresh.idle();
     await scheduler.idle();
     await skillSources.idle();
   });
@@ -1177,6 +1309,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(messagesRoutes);
   await app.register(uploadsRoutes);
   await app.register(filesRoutes);
+  await app.register(teamFilesRoutes);
   await registerStatic(app, deps.webRoot, frameAncestors(clientOrigins(config)));
   // The agent listener (spec §5.3) starts before boot reconciliation: step 6 can start agents, and Claude connects to
   // its MCP servers only at startup. A bind failure fails the boot.
@@ -1229,8 +1362,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Boot reconciliation (spec §5.7): after the migrations, before the server listens. Leftovers of the previous run
   // are reaped and stopped through each runner's isolation.
   try {
-    // T-11 §6.6: helper containers a crash left behind, before any helper runs. Never throws.
-    await dockerData.removeLeftovers();
     await reconcile({
       store,
       runners,
@@ -1247,7 +1378,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
             stateOf: async (id) => {
               const a = await store.agentByIdSystem(id);
               if (!a) return "unknown";
-              return a.archivedAt || a.terminatedAt ? "ended" : "live";
+              return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
             },
             browserOn,
             requestOpen: async (id) => (await handoffs.open(id)) !== undefined,
@@ -1278,6 +1409,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     uploadSweep.start();
     void expiryCheck.run();
     expiryCheck.start();
+    if (deps.chatgptRefresh !== false) {
+      // Runners spec §12.3: a throwaway a crash left may hold an account file; it goes before the first refresh runs.
+      void settings
+        .serverId()
+        .then((id) => sweepThrowaways(docker, id, app.log))
+        .catch((err: unknown) => app.log.warn({ err }, "sweeping leftover throwaways failed"))
+        .then(() => chatgptRefresh.run());
+      chatgptRefresh.start();
+    }
     scheduler.start();
     // I5 §9.4: no Undo survives a restart; interrupted GitHub adds finish in the background. A failed purge is logged, not fatal.
     await librarySweep
@@ -1485,6 +1625,12 @@ async function listenForAgents(
     isEnded,
     mcp,
     secrets: createSecretsFetch({ db: d.db, vault: d.vault, resolver: d.resolver, log: d.log }),
+    gitCredential: createGitCredentialFetch({
+      db: d.db,
+      vault: d.vault,
+      resolver: d.resolver,
+      log: d.log,
+    }),
     log: d.log,
     relay: new BrowserRelay({
       tokens: d.tokens,

@@ -1,6 +1,3 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { ConfigDocuments } from "../config-docs/documents.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
@@ -30,7 +27,7 @@ test("list rescans; summaries carry counts and optional fields for unparseable p
   await seedProfile("broken", { "profile.yaml": "name: [" });
   const r = await get("/api/profiles");
   expect(r.statusCode).toBe(200);
-  expect(r.json().dir).toBe(path.join(h.brownieHome, "profiles"));
+  expect(r.json().dir).toBe("/profiles");
   expect(r.json().profiles.find((t: { name: string }) => t.name === "broken")).toMatchObject({
     errors: 2,
     warnings: 0,
@@ -229,16 +226,16 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
       })
     ).statusCode,
   ).toBe(201);
-  const profileDir = path.join(h.brownieHome, "profiles/test");
   expect((await get("/api/profiles/test/avatar.svg")).statusCode).toBe(404);
   expect((await get("/api/profiles/test")).json().profile.avatar).toEqual({
     version: null,
     tooLarge: false,
   });
 
-  // The avatar is in the profile's folder of trees on disk.
-  mkdirSync(profileDir, { recursive: true });
-  writeFileSync(path.join(profileDir, "avatar.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+  // The avatar is in the profile's folder of trees on the drive.
+  await writeProfileFiles(h.app.db, h.brownieHome, "test", {
+    "avatar.svg": "<svg xmlns='http://www.w3.org/2000/svg'/>",
+  });
   const r = await get("/api/profiles/test/avatar.svg");
   expect(r.statusCode).toBe(200);
   expect(r.headers["content-type"]).toMatch(/^image\/svg\+xml/);
@@ -248,7 +245,7 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
   );
   expect(r.headers["cache-control"]).toBe("private, max-age=60");
   const version = (await get("/api/profiles/test")).json().profile.avatar.version;
-  expect(version).toMatch(/^\d+-\d+$/);
+  expect(version).toMatch(/^[0-9a-f]{12}-\d+$/);
   expect(r.headers.etag).toBe(`"${version}"`);
   expect(r.body).toBe("<svg xmlns='http://www.w3.org/2000/svg'/>");
 
@@ -264,13 +261,14 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
     (await h.app.inject({ method: "GET", url: "/api/profiles/test/avatar.svg" })).statusCode,
   ).toBe(401);
 
-  // A symlink, inside or outside the folder, is absent: 404, and the detail's version is null.
-  const outside = mkdtempSync(path.join(tmpdir(), "out-"));
-  writeFileSync(path.join(outside, "secret.svg"), "<svg>secret</svg>");
-  writeFileSync(path.join(profileDir, "inside.svg"), "<svg>secret</svg>");
-  for (const target of [path.join(outside, "secret.svg"), path.join(profileDir, "inside.svg")]) {
-    rmSync(path.join(profileDir, "avatar.svg"));
-    symlinkSync(target, path.join(profileDir, "avatar.svg"));
+  // A link, whatever it points at, is absent: 404, and the detail's version is null.
+  const avatar = "/profiles/test/avatar.svg";
+  await h.drive.write("/profiles/test/inside.svg", Buffer.from("<svg>secret</svg>"));
+  await h.drive.write("/elsewhere/secret.svg", Buffer.from("<svg>secret</svg>"));
+  for (const target of ["/elsewhere/secret.svg", "/profiles/test/inside.svg"]) {
+    await h.drive.remove(avatar);
+    await h.drive.unlink(avatar).catch(() => {});
+    await h.drive.link(avatar, target);
     const s = await get("/api/profiles/test/avatar.svg");
     expect(s.statusCode).toBe(404);
     expect(s.body).not.toContain("secret");
@@ -278,8 +276,8 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
   }
 
   // Too large: 404, version null, tooLarge on the detail.
-  rmSync(path.join(profileDir, "avatar.svg"));
-  writeFileSync(path.join(profileDir, "avatar.svg"), "x".repeat(256 * 1024 + 1));
+  await h.drive.unlink(avatar);
+  await h.drive.write(avatar, Buffer.from("x".repeat(256 * 1024 + 1)));
   expect((await get("/api/profiles/test/avatar.svg")).statusCode).toBe(404);
   expect((await get("/api/profiles/test")).json().profile.avatar).toEqual({
     version: null,

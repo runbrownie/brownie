@@ -1,13 +1,18 @@
 import { mkdir } from "node:fs/promises";
-import path from "node:path";
 import type { BrowserConfig } from "@brownie/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.ts";
+import {
+  AGENT_GID,
+  AGENT_UID,
+  LABEL_SERVER,
+  LABEL_SPEC_HASH,
+  LABEL_WORKLOAD_OF,
+} from "../runners/isolation/docker/container-spec.ts";
 import type { ContainerInfo, DockerClient } from "../runtime/docker/client.ts";
-import { LABEL_SPEC_HASH } from "../runtime/docker/containers.ts";
+import { ensurePrivateDir, runtimeDir } from "../runtime-dir.ts";
 import type { SessionClock } from "../viewports/sessions.ts";
 import { withTimeout } from "../with-timeout.ts";
-import { browserProfileDir, browserRunDir } from "../workspace/paths.ts";
 import { fetchJsonVersion } from "./cdp-client.ts";
 import { BrowserController } from "./controller.ts";
 import { readForwarderToken, writeForwarderToken } from "./forwarder-token.ts";
@@ -17,11 +22,14 @@ import {
   renderProxyConf,
   writeProxyConf,
 } from "./proxy-conf.ts";
+import { BROWSER_RUN, browserRunDir, browserRunRoot, removeRunDir } from "./run-dir.ts";
 import {
   BROWSER_NETWORK,
   BROWSER_PORT,
+  type BrowserStorage,
   browserContainerName,
   browserCreateOptions,
+  downloadsDirOf,
   LABEL_BROWSER_OF,
 } from "./spec.ts";
 import { browserSupport, type Unsupported } from "./support.ts";
@@ -60,6 +68,8 @@ export type BrowserPort = Pick<
 > &
   /** The Browser setting is on (again): an `off` left by its last remove reads sleeping. */
   Partial<Pick<BrowserManager, "settingOn">> &
+  /** A terminated agent's profile volume goes with it. */
+  Partial<Pick<BrowserManager, "deleteProfile">> &
   /** The status frame's `live.browser` (spec §4.1). */
   Partial<Pick<BrowserManager, "state">>;
 /** Why a start failed on the agent's proxy (spec §10): the agent gets a `browser_start_failed` notice naming it. */
@@ -147,13 +157,20 @@ type Entry = {
 
 export type BrowserManagerDeps = {
   docker: DockerClient;
-  config: Pick<Config, "brownieHome" | "browserImage" | "teamTimezone">;
+  config: Pick<Config, "browserImage" | "teamTimezone">;
+  /** Where the run state lives; defaults to `browserRunRoot()` (a server runtime folder, 0700). */
+  runRoot?: string;
   uid: number;
   gid: number;
   holds: BrowserHolds;
-  agentOf(
-    agentId: string,
-  ): Promise<{ ref: string; workdir: string; browser: BrowserConfig } | undefined>;
+  agentOf(agentId: string): Promise<
+    | {
+        ref: string;
+        storage: BrowserStorage & { serverId: string; ownerId: string };
+        browser: BrowserConfig;
+      }
+    | undefined
+  >;
   /** A secret's value by key (the proxy password, spec §10); undefined when there is none. Never logged. */
   secrets: { valueOf(name: string): Promise<string | undefined> };
   /** A start failed on the agent's proxy: the runtime queues the passive notice (spec §10). */
@@ -299,8 +316,31 @@ export class BrowserManager {
   }
 
   /**
+   * A terminated agent's profile volume is deleted (after `remove`, which took the container away): every volume
+   * labelled as this agent's browser profile, so a runner gone since or an unreadable agent never keeps it. Best
+   * effort: a failure is logged and the volume stays for the next boot's reconcile.
+   */
+  deleteProfile(agentId: string): Promise<void> {
+    const e = this.entry(agentId);
+    return this.serial(e, async () => {
+      try {
+        const left = await this.docker(
+          "volume",
+          this.d.docker.listVolumesByLabel(`${LABEL_BROWSER_OF}=${agentId}`),
+        );
+        for (const v of left) await this.docker("volume", this.d.docker.volumeRemove(v.name));
+      } catch (err) {
+        this.d.log.warn(
+          { agent: agentId, code: browserErrorCode(err) },
+          "browser profile volume not removed",
+        );
+      }
+    });
+  }
+
+  /**
    * Terminate, archive or the setting turned off: graceful close, then remove the container and proxy.conf. The profile
-   * stays. A start in flight is aborted, not waited for.
+   * stays (only `deleteProfile` removes it, for a terminated agent). A start in flight is aborted, not waited for.
    */
   remove(agentId: string, why: RemoveReason): Promise<void> {
     const e = this.entry(agentId);
@@ -318,7 +358,7 @@ export class BrowserManager {
       }
       this.dropController(e);
       e.containerId = undefined;
-      await this.dropProxyConf(agentId);
+      await this.dropRunState(agentId);
       // Again at the end: a drop that landed during the close never decides over it.
       e.epoch++;
       this.set(agentId, e, why === "setting_off" ? "off" : "sleeping");
@@ -336,11 +376,15 @@ export class BrowserManager {
     });
   }
 
-  /** A removed browser leaves no proxy password on disk (spec §10). Best effort: never fails the remove. */
-  private async dropProxyConf(agentId: string): Promise<void> {
+  private runDirOf(ref: string): string {
+    return browserRunDir(this.d.runRoot ?? browserRunRoot(), ref);
+  }
+
+  /** A removed browser leaves no token and no proxy password on disk (spec §10). Best effort: never fails the remove. */
+  private async dropRunState(agentId: string): Promise<void> {
     try {
       const agent = await this.d.agentOf(agentId);
-      if (agent) await removeProxyConf(browserRunDir(this.d.config.brownieHome, agent.ref));
+      if (agent) await removeRunDir(this.runDirOf(agent.ref));
     } catch (err) {
       this.d.log.warn(
         { agent: agentId, code: browserErrorCode(err) },
@@ -547,22 +591,36 @@ export class BrowserManager {
     step();
     await this.docker("network", docker.ensureNetwork(BROWSER_NETWORK, { iccOff: true }));
 
-    const profileDir = browserProfileDir(config.brownieHome, agent.ref);
-    const runDir = browserRunDir(config.brownieHome, agent.ref);
-    const downloadsDir = path.join(agent.workdir, "downloads");
-    await mkdir(profileDir, { recursive: true, mode: 0o700 });
-    await mkdir(downloadsDir, { recursive: true });
+    const { storage } = agent;
+    // The run state's root is checked before anything is written there (a link or another user's folder fails).
+    if (this.d.runRoot) await ensurePrivateDir(this.d.runRoot);
+    else await runtimeDir(BROWSER_RUN);
+    const runDir = this.runDirOf(agent.ref);
+    const downloadsDir = downloadsDirOf(storage.files);
+    // The volumes are the runner's; an existing one is kept, contents and all (spec §8.1).
+    const labels = { [LABEL_SERVER]: storage.serverId, [LABEL_WORKLOAD_OF]: storage.ownerId };
+    // The profile is the agent's own: its label finds it when the agent is terminated (`deleteProfile`).
+    await this.docker(
+      "volume",
+      docker.volumeCreate(storage.profile, { ...labels, [LABEL_BROWSER_OF]: agentId }),
+    );
+    if (storage.files.kind === "volumes") {
+      await this.docker("volume", docker.volumeCreate(storage.files.home, labels));
+      await this.docker("volume", docker.volumeCreate(storage.files.downloads, labels));
+    } else {
+      await mkdir(downloadsDir, { recursive: true });
+    }
 
     const proxy = agent.browser.proxy;
     const { options, specHash } = browserCreateOptions({
       ref: agent.ref,
       agentId,
       imageId,
-      workdir: agent.workdir,
-      profileDir,
+      storage,
       runDir,
-      uid: this.d.uid,
-      gid: this.d.gid,
+      // The volumes belong to the agent's own uid; a folder on this machine's drive to the server's.
+      uid: storage.files.kind === "volumes" ? AGENT_UID : this.d.uid,
+      gid: storage.files.kind === "volumes" ? AGENT_GID : this.d.gid,
       tz: config.teamTimezone,
       lang: LANG,
       ...(proxy ? { proxy: { type: proxy.scheme } } : {}),
@@ -742,7 +800,7 @@ export class BrowserManager {
     try {
       const agent = await this.d.agentOf(agentId);
       if (!agent) return undefined;
-      const token = await readForwarderToken(browserRunDir(this.d.config.brownieHome, agent.ref));
+      const token = await readForwarderToken(this.runDirOf(agent.ref));
       const port = await this.docker("inspect", this.d.docker.hostPort(containerId, BROWSER_PORT));
       if (!token || port === undefined) return undefined;
       const wsPath = await versionPath(port, token);
@@ -751,7 +809,7 @@ export class BrowserManager {
       return await this.attachBounded(
         agentId,
         { port, token, wsPath },
-        path.join(agent.workdir, "downloads"),
+        downloadsDirOf(agent.storage.files),
         { closeOnly: true },
       );
     } catch {

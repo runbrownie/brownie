@@ -1,8 +1,10 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
+import { z } from "zod";
 import type { BrowserRelay } from "../browser/relay.ts";
 import { SECRETS_UNAUTHORIZED, type SecretsFetch } from "../secrets/agent-fetch.ts";
+import type { GitCredential, GitCredentialInput } from "../secrets/git-credentials.ts";
 import { BRIDGE_WARNING, inCidr } from "./bind-hosts.ts";
 import type { AgentTokens } from "./tokens.ts";
 
@@ -22,6 +24,8 @@ export interface AgentListenerInput {
   mcp: (req: Request, agentId: string) => Promise<Response>;
   /** `POST /api/secrets`: the token's agent's granted secrets, grant-checked against its current config. */
   secrets: (agentId: string) => Promise<SecretsFetch>;
+  /** `POST /api/git-credential`: the token's agent's credential for a git host, or undefined (fails closed). */
+  gitCredential: (agentId: string, input: GitCredentialInput) => Promise<GitCredential | undefined>;
   log: FastifyBaseLogger;
   /** The `/browser` WebSocket relay (browser spec §6.4); without it the listener answers no upgrade. */
   relay?: BrowserRelay;
@@ -42,6 +46,8 @@ export const LISTENER_ROUTES: readonly { method: string; url: string; auth: stri
   { method: "POST", url: "/mcp", auth: "agent token" },
   // The agent's granted secret values for `bwn run` (secret blast radius spec): never cached, never logged.
   { method: "POST", url: "/api/secrets", auth: "agent token" },
+  // git's credential for one https host, from the agent's `git:` map: never cached, never logged (runners spec §10.4).
+  { method: "POST", url: "/api/git-credential", auth: "agent token" },
   // Answers 405 and runs nothing: the MCP transport is POST only.
   { method: "GET", url: "/mcp", auth: "source only" },
   { method: "DELETE", url: "/mcp", auth: "source only" },
@@ -53,9 +59,15 @@ export const LISTENER_UPGRADES: readonly { path: string; auth: string }[] = [
   { path: "/browser", auth: "agent token" },
 ];
 
+const gitCredentialInput = z.object({
+  protocol: z.string().max(20),
+  host: z.string().min(1).max(300),
+  path: z.string().max(2000).optional(),
+});
+
 const unauthorized = { error: { code: "unauthorized", message: "Unauthorized" } };
 /** The POST routes that take the agent token (the `onRequest` token hook). */
-const TOKEN_ROUTES = new Set(["/mcp", "/api/secrets"]);
+const TOKEN_ROUTES = new Set(["/mcp", "/api/secrets", "/api/git-credential"]);
 
 function bearer(header: string | undefined): string | undefined {
   const m = /^Bearer (\S+)$/i.exec(header ?? "");
@@ -105,7 +117,7 @@ function buildInstance(i: AgentListenerInput, allowed: (addr: string | undefined
         .send({ error: { code: "forbidden_origin", message: "Origin not allowed" } });
     }
   });
-  // 3. Token, on POST /mcp and POST /api/secrets.
+  // 3. Token, on POST /mcp, /api/secrets and /api/git-credential.
   app.addHook("onRequest", async (req, reply) => {
     if (req.method !== "POST" || !TOKEN_ROUTES.has(req.routeOptions.url ?? "")) return;
     const id = i.tokens.verify(bearer(req.headers.authorization));
@@ -137,6 +149,35 @@ function buildInstance(i: AgentListenerInput, allowed: (addr: string | undefined
     if (r.ok) return reply.send({ secrets: r.secrets });
     if (r.message === SECRETS_UNAUTHORIZED) return reply.code(401).send(unauthorized);
     return reply.code(409).send({ error: { code: "secret_unavailable", message: r.message } });
+  });
+  // The body is `{protocol, host, path?}` and the answer carries a token: no cache keeps it, no log line has it.
+  app.post("/api/git-credential", async (req, reply) => {
+    reply.header("cache-control", "no-store");
+    const agentId = req.agentId;
+    if (!agentId) return reply.code(401).send(unauthorized);
+    let input: GitCredentialInput | undefined;
+    try {
+      const parsed = gitCredentialInput.safeParse(JSON.parse(String(req.body ?? "")));
+      if (parsed.success) input = parsed.data;
+    } catch {
+      // Not JSON: refused below.
+    }
+    if (!input)
+      return reply
+        .code(400)
+        .send({ error: { code: "invalid_request", message: "Invalid request" } });
+    let cred: GitCredential | undefined;
+    try {
+      cred = await i.gitCredential(agentId, input);
+    } catch (err) {
+      req.log.error({ err: { name: (err as Error)?.name } }, "git credential failed");
+      return reply.code(500).send({ error: { code: "internal_error", message: "Internal error" } });
+    }
+    if (!cred)
+      return reply
+        .code(404)
+        .send({ error: { code: "no_credential", message: "No credential for this host" } });
+    return reply.send(cred);
   });
   app.post("/mcp", async (req, reply) => {
     const agentId = req.agentId;

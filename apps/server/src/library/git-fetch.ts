@@ -2,11 +2,12 @@
  * Pinned GitHub fetch into a read-only cache (spec §6.2, §6.3). Everything git runs through the
  * hardened `runGit`; the only bound on the download itself is the 180 s operation budget.
  */
-import { randomUUID } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { checkBranchName } from "@brownie/shared";
+import type { DriveClient } from "../drive/client.ts";
 import { CHECKOUT_MAX_ENTRIES, COMMIT_PATTERN as SHA } from "./common.ts";
+import { readInstall, writeInstall, writeLocalFolder } from "./drive-sync.ts";
 import { GitError, runGit } from "./git.ts";
 
 const OPERATION_BUDGET_MS = 180_000;
@@ -176,12 +177,21 @@ export async function checkoutSize(
 const inside = (root: string, p: string) => p === root || p.startsWith(root + path.sep);
 
 /**
- * Copies the subtree at `subpath` (no `.git`) to `dest` through a temp name and a rename, read-only:
- * dirs 0555, files 0444, executables 0555. The subpath must stay inside `co`, lexically and by realpath,
- * and may not name `.git`. Not idempotent: an existing non-empty `dest` fails, so callers check for a
- * cache hit first.
+ * Writes the picked skills of the subtree at `subpath` (no `.git`) of a checkout to the source's folder on the drive,
+ * `<into>/<skill>/…`, then records the commit and the executables beside them. The subpath must stay inside `co`,
+ * lexically and by realpath, and may not name `.git`. A subtree that holds a `SKILL.md` is one skill, whatever its
+ * name. `keepExisting` adds to what the folder holds (a later pick); without it the folder is replaced.
  */
-export async function installCheckout(co: string, subpath: string, dest: string): Promise<void> {
+export async function installSkills(
+  drive: DriveClient,
+  co: string,
+  subpath: string,
+  into: string,
+  sourceId: string,
+  skills: string[],
+  commit: string,
+  o: { keepExisting?: boolean } = {},
+): Promise<void> {
   if (subpath.split(/[\\/]/).some((seg) => seg.toLowerCase() === ".git")) {
     throw new Error("The path must stay inside the repository.");
   }
@@ -195,35 +205,24 @@ export async function installCheckout(co: string, subpath: string, dest: string)
   if (!inside(realRoot, realSrc)) throw new Error("The path must stay inside the repository.");
   if (!(await lstat(realSrc)).isDirectory()) throw new Error("The path must be a folder.");
 
-  await mkdir(path.dirname(dest), { recursive: true });
-  // Shares dest's parent, which is what lets a 0555 dir be renamed (only a parent change needs write).
-  const tmp = `${dest}.tmp-${randomUUID()}`;
-  const copy = async (from: string, to: string): Promise<void> => {
-    await mkdir(to);
-    for (const e of await readdir(from, { withFileTypes: true })) {
-      if (e.name === ".git") continue;
-      const f = path.join(from, e.name);
-      const t = path.join(to, e.name);
-      if (e.isDirectory()) await copy(f, t);
-      else if (e.isFile()) {
-        const st = await lstat(f);
-        await copyFile(f, t);
-        await chmod(t, st.mode & 0o111 ? 0o555 : 0o444);
-      } else throw new Error(`${path.relative(realSrc, f)} is not a file or folder.`);
-    }
-    await chmod(to, 0o555);
-  };
-  try {
-    await copy(realSrc, tmp);
-    await rename(tmp, dest);
-  } catch (e) {
-    // A failed copy may leave 0555 dirs a plain rm can't empty.
-    await removeTree(tmp).catch(() => {});
-    throw e;
+  const one = await lstat(path.join(realSrc, "SKILL.md")).then(
+    (st) => st.isFile(),
+    () => false,
+  );
+  const kept = o.keepExisting ? await readInstall(drive, sourceId) : null;
+  const exec: Record<string, string> = { ...(kept?.exec ?? {}) };
+  if (!o.keepExisting) await drive.removeFolder(into);
+  for (const n of skills) {
+    const from = one ? realSrc : path.join(realSrc, n);
+    if (!(await lstat(from)).isDirectory()) throw new Error(`${n} is not a folder.`);
+    await drive.removeFolder(`${into}/${n}`);
+    const r = await writeLocalFolder(drive, from, `${into}/${n}`, true);
+    for (const [rel, h] of Object.entries(r.exec)) exec[`${n}/${rel}`] = h;
   }
+  await writeInstall(drive, sourceId, { commit, exec });
 }
 
-/** Removes a tree `installCheckout` made read-only (0555 dirs a plain `rm` can't empty). Missing is fine. */
+/** Removes a local tree, making folders writable first. Missing is fine. */
 export async function removeTree(dir: string): Promise<void> {
   await makeWritable(dir).catch(() => {});
   await rm(dir, { recursive: true, force: true });

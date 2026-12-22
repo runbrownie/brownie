@@ -1,13 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import {
@@ -95,10 +87,10 @@ beforeEach(() => {
   h.runtimes.requestRestart.mockClear();
 });
 
-test("create copies the profile: its four files into the agent's documents, skills/ and avatar.svg into config/; files/ into the workspace", async () => {
+test("create copies the profile: its four files into the agent's documents, skills/ and avatar.svg onto the drive; files/ into its drive folder", async () => {
   const a = await h.svc.create(body("dev-a", { profile: "dev" }), human);
   const ref = await refFor("dev-a");
-  const config = h.configDir(ref);
+  const onDrive = async (p: string) => (await h.drive.read(p))?.body.toString("utf8");
   const doc = (name: AgentConfigFile) => h.doc(h.docAt(ref, name));
   // profile.yaml minus display_name and description, plus the runner resolved at creation; comments survive.
   const text = await doc("agent.yaml");
@@ -113,18 +105,19 @@ test("create copies the profile: its four files into the agent's documents, skil
   expect(await doc("persona.md")).toBe("# dev\n");
   expect(await doc("settings.json")).toBe('{ "permissions": { "allow": ["Bash(ls)"] } }\n');
   expect(await doc("mcp.json")).toBe('{ "mcpServers": { "docs": { "command": "docs-mcp" } } }\n');
-  expect(readFileSync(path.join(config, "skills/release/SKILL.md"), "utf8")).toContain("release");
-  expect(readFileSync(path.join(config, "avatar.svg"), "utf8")).toBe("<svg/>");
-  // The workspace: files/ copied in, and an empty notes file (the persona is persona.md).
-  expect(readFileSync(path.join(h.workdir(ref), "notes/start.md"), "utf8")).toBe("read me\n");
+  expect(await onDrive(`/agents/${ref}/skills/release/SKILL.md`)).toContain("release");
+  expect(await onDrive(`/avatars/${ref}.svg`)).toBe("<svg/>");
+  // The profile's files/ land in the agent's drive folder, at the same paths.
+  expect(await onDrive(`/agents/${ref}/notes/start.md`)).toBe("read me\n");
+  expect(await h.drive.stat(`/agents/${ref}/files`)).toBeUndefined();
+  // The workspace on disk (until the home volume replaces it): an empty notes file (the persona is persona.md).
   expect(readFileSync(path.join(h.workdir(ref), "AGENTS.md"), "utf8")).toBe("");
-  expect(existsSync(path.join(h.workdir(ref), "files"))).toBe(false);
   expect(a).toMatchObject({
     runner: { name: "this-machine-docker" },
     credential: "work",
     projects: [],
   });
-  expect(a.avatarVersion).toMatch(/^\d+-6$/);
+  expect(a.avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
   // Spec §5.2: the profile's display name labels the profile; the agent's is its handle. The description is the profile's.
   expect(a).toMatchObject({ displayName: "dev-a", description: "Builds things." });
 });
@@ -187,14 +180,14 @@ test("create from profile designer: the description is the profile's; editing it
   expect((await h.svc.summary(ref, SYSTEM)).description).toBe("Reviews UI.");
 });
 
-test("the agent's avatar is its own config/avatar.svg, still served after the profile's is deleted", async () => {
+test("the agent's avatar is its own /avatars/<ref>.svg, still served after the profile's is deleted", async () => {
   await h.svc.create(body("dev-av", { profile: "dev" }), human);
   const ref = await refFor("dev-av");
-  rmSync(path.join(h.home, "profiles", "dev", "avatar.svg"), { force: true });
+  await h.drive.remove("/profiles/dev/avatar.svg");
   await h.profiles.scanOne("dev");
-  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^\d+-6$/);
+  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
   expect((await h.svc.avatar(ref, SYSTEM))?.body.toString()).toBe("<svg/>");
-  writeFileSync(path.join(h.home, "profiles", "dev", "avatar.svg"), "<svg/>");
+  await h.drive.write("/profiles/dev/avatar.svg", Buffer.from("<svg/>"));
   await h.profiles.scanOne("dev");
 });
 
@@ -214,7 +207,7 @@ test("editing the profile afterwards changes nothing in the agent's config/ and 
   const ref = await refFor("dev-b");
   const docs = ["agent.yaml", "persona.md", "settings.json", "mcp.json"] as const;
   const before = await Promise.all(docs.map((f) => h.doc(h.docAt(ref, f))));
-  const avatar = readFileSync(path.join(h.configDir(ref), "avatar.svg"), "utf8");
+  const avatar = (await h.drive.read(`/avatars/${ref}.svg`))?.body.toString("utf8");
   await writeProfileFiles(h.db, h.home, "dev", {
     "AGENTS.md": "# a new persona\n",
     "profile.yaml":
@@ -224,10 +217,10 @@ test("editing the profile afterwards changes nothing in the agent's config/ and 
   await h.profiles.scan();
   await h.profiles.scanOne("dev");
   expect(await Promise.all(docs.map((f) => h.doc(h.docAt(ref, f))))).toEqual(before);
-  expect(readFileSync(path.join(h.configDir(ref), "avatar.svg"), "utf8")).toBe(avatar);
+  expect((await h.drive.read(`/avatars/${ref}.svg`))?.body.toString("utf8")).toBe(avatar);
   expect(h.runtimes.requestRestart).not.toHaveBeenCalled();
   // The avatar shown is the agent's own copy.
-  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^\d+-6$/);
+  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
 });
 
 test.each([
@@ -399,11 +392,15 @@ test("picking This machine (Host) needs the server's gate, and a sandboxed runne
   expect(await agentRows("gate-1")).toEqual([]);
 });
 
-test("a create that fails after config/ was written removes the agent's folder", async () => {
+test("a create that fails after the config was written removes the agent's folder", async () => {
   vi.spyOn(h.workspace, "seedWorkspace").mockRejectedValueOnce(new Error("disk full"));
   const before = readdirSync(path.join(h.home, "agents")).sort();
-  await expect(h.svc.create(body("half-built"), human)).rejects.toThrow("disk full");
+  const driveBefore = [...h.drive.files().keys()].sort();
+  await expect(h.svc.create(body("half-built", { profile: "dev" }), human)).rejects.toThrow(
+    "disk full",
+  );
   expect(readdirSync(path.join(h.home, "agents")).sort()).toEqual(before);
+  expect([...h.drive.files().keys()].sort()).toEqual(driveBefore);
   expect(await agentRows("half-built")).toEqual([]);
 });
 
@@ -432,18 +429,17 @@ test("create: layout on disk, rows, projects from the body; then summary in tree
   expect(live.indexOf("dev-1")).toBe(live.indexOf("lead") + 1);
 });
 
-test("summaries read the avatar from config/avatar.svg, never through a link", async () => {
+test("summaries read the avatar from /avatars/<ref>.svg, never through a link", async () => {
   const ref = await refFor("lead");
-  const avatar = path.join(h.configDir(ref), "avatar.svg");
+  const avatar = `/avatars/${ref}.svg`;
   expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toBeNull();
-  writeFileSync(avatar, "<svg/>");
-  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^\d+-6$/);
-  const elsewhere = path.join(h.home, "secret.svg");
-  writeFileSync(elsewhere, "<svg/>");
-  rmSync(avatar);
-  symlinkSync(elsewhere, avatar);
+  await h.drive.write(avatar, Buffer.from("<svg/>"));
+  expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
+  await h.drive.write("/elsewhere/secret.svg", Buffer.from("<svg/>"));
+  await h.drive.remove(avatar);
+  await h.drive.link(avatar, "/elsewhere/secret.svg");
   expect((await h.svc.summary(ref, SYSTEM)).avatarVersion).toBeNull();
-  rmSync(avatar);
+  await h.drive.unlink(avatar);
 });
 
 test.each([
@@ -878,7 +874,7 @@ test("create without a profile: agent.yaml is the runner and credential, an empt
   expect(
     Object.entries(await h.configs.read(ref)).flatMap(([f, d]) => (d.content === null ? [] : [f])),
   ).toEqual(["agent.yaml"]);
-  expect(readdirSync(h.configDir(ref))).toEqual([]);
+  expect(await h.drive.stat(`/agents/${ref}/skills`)).toBeUndefined();
   expect(h.runtimes.requestRestart).not.toHaveBeenCalled();
 });
 

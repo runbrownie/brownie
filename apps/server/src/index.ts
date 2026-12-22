@@ -3,6 +3,7 @@ import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { buildApp } from "./app.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
 import { driveIssuer } from "./drive/issuer.ts";
+import { startDriveSocket } from "./drive/socket-pipe.ts";
 import { refreshMainImages } from "./runtime/docker/refresh-main.ts";
 import { createShutdown, listenOrClose } from "./shutdown.ts";
 
@@ -33,8 +34,14 @@ async function main() {
   }
   await migrate(config.databaseUrl, migrationsDir);
   const { db, sql, close } = createDb(config.databaseUrl);
+  // The drive socket the Docker relay forwards to (spec §7.1), up before boot can start any Docker runner.
+  const driveSocket = await startDriveSocket({
+    socketPath: config.driveSocket,
+    driveUrl: config.driveUrl,
+    log: (message, err) => console.error(message, err instanceof Error ? err.message : ""),
+  });
   const app = await buildApp(config, { db, sql, webRoot });
-  const shutdown = createShutdown([() => app.close(), () => close()], {
+  const shutdown = createShutdown([() => app.close(), () => driveSocket.close(), () => close()], {
     exit: (code) => process.exit(code),
     log: (message) => console.error(message),
   });
@@ -47,6 +54,7 @@ async function main() {
       try {
         await app.close();
       } finally {
+        await driveSocket.close();
         await close();
       }
     },

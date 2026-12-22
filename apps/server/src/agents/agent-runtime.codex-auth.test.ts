@@ -16,13 +16,10 @@ import { okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
  */
 const h = new RuntimeHarness();
 let starts = 0;
-let stateDir: string;
 const tmpDirs: string[] = [];
 
 beforeAll(async () => {
   await h.setup();
-  stateDir = mkdtempSync(path.join(tmpdir(), "codex-auth-state-"));
-  tmpDirs.push(stateDir);
 });
 afterAll(async () => {
   await h.close();
@@ -46,7 +43,6 @@ async function runWith(kind: "chatgpt" | "api_key", scenarios: (string | FakeCod
   }
   const real = createCodexAdapter({
     bins: { host: fakes[0]?.bin ?? "", docker: fakes[0]?.bin ?? "" },
-    stateDir,
   });
   const codex: HarnessAdapter = {
     ...real,

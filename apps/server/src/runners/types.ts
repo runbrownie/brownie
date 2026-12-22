@@ -1,10 +1,9 @@
 import type { Duplex } from "node:stream";
-import type { AgentRuntimeSpec, Mount, Transport } from "@brownie/harness";
+import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId, IsolationCapabilities } from "@brownie/shared";
 import type { DockerClient } from "../runtime/docker/client.ts";
-import type { EnsureResult } from "../runtime/docker/containers.ts";
-import type { DockerInsideMode } from "../runtime/docker/spec-hash.ts";
-import type { MountCheckContext } from "../workspace/mounts.ts";
+import type { EnsureResult } from "./isolation/docker/agent-container.ts";
+import type { DockerInsideMode } from "./isolation/docker/container-spec.ts";
 
 export type ConnectionState =
   | { state: "ready" }
@@ -30,12 +29,8 @@ export type WorkloadSpec = WorkloadRef & {
   dockerInside: DockerInsideMode;
   env: Record<string, string>;
   driveToken: string;
-  /**
-   * Docker, until the file model (PR4): the binds `prepare` returned and the context they were checked with, so the
-   * container's create or start re-checks them.
-   */
-  mounts?: { mounts: Mount[]; check: MountCheckContext };
 };
+export type WorkloadPaths = { cwd: string; driveRoot: string; bwn: string };
 export type Workload = WorkloadRef & {
   cwd: string;
   driveRoot: string;
@@ -93,6 +88,12 @@ export type { IsolationCapabilities };
 export interface RunnerIsolation {
   readonly kind: "host" | "docker";
   readonly capabilities: IsolationCapabilities;
+  /**
+   * Where an owner's workload works and sees the drive, known before `ensure` (the start writes the instructions and
+   * config with these paths first): the same values `ensure` returns as `cwd` and `driveRoot`. `bwn` is the absolute
+   * `bwn` its processes run (spec §12.4: the image's, or the host's launcher).
+   */
+  paths(ownerRef: string): WorkloadPaths;
   /** Home, network, drive mount and container (or folder and mount process); idempotent; ready to exec. */
   ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload>;
   /** The harness process in a ready workload (Docker: hijacked exec; Host: a spawned process). */
@@ -110,6 +111,11 @@ export interface RunnerIsolation {
    * returns undefined (nothing removed).
    */
   remove(owner: WorkloadRef, o?: { agentId?: string; force?: true }): Promise<StopResult>;
+  /**
+   * The workload moved to another runner while this one couldn't be reached (spec §6.6): whatever the server still
+   * does for it here (Docker: its token writes) stops, with no call to the runner. Absent where nothing runs for it.
+   */
+  forget?(owner: WorkloadRef): void;
   /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
    * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't

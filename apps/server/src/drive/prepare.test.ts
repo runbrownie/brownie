@@ -1,0 +1,287 @@
+import { randomUUID } from "node:crypto";
+import type { Entry } from "@brownie/shared";
+import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import type { Effective } from "../agents/config-resolver.ts";
+import { FakeDriver } from "../agents/testing/fake-driver.ts";
+import { insertAgent } from "../agents/testing/rows.ts";
+import { createClaudeAdapter } from "../harnesses/claude/index.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { testRef } from "../test/principals.ts";
+import { WorkspaceError } from "../workspace/safe-fs.ts";
+import { AclSync } from "./acl-sync.ts";
+import type { AclEntry } from "./client.ts";
+import { DrivePrepare, type PrepareInput } from "./prepare.ts";
+import { createFakeDrive } from "./testing/fake-drive.ts";
+import { subjectOf } from "./tokens.ts";
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+let drive: ReturnType<typeof createFakeDrive>;
+
+beforeAll(async () => {
+  t = await createTestDb();
+});
+afterAll(() => t.close());
+
+const LIB = "/library/src1/review";
+const KIT = "/kits/tools/skills/lint";
+
+beforeEach(async () => {
+  drive = createFakeDrive();
+  await drive.write(`${LIB}/SKILL.md`, Buffer.from("---\nname: review\n---\nReview.\n"));
+  await drive.write(`${KIT}/SKILL.md`, Buffer.from("---\nname: lint\n---\nLint.\n"));
+});
+
+const harnesses = createHarnessRegistry([
+  createClaudeAdapter({
+    bins: { host: "claude", docker: "claude" },
+    driver: new FakeDriver(),
+    verifyDriver: new FakeDriver(),
+  }),
+  createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+]);
+
+/** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
+const prepareOf = (generatedAcl?: (id: string) => Promise<AclEntry[]>) =>
+  new DrivePrepare({
+    drive,
+    library: {
+      resolveSkill: async (name) =>
+        name === "review"
+          ? { ok: true, name, dir: LIB, ref: "src1" }
+          : { ok: false, reason: "not_added" },
+    },
+    harnesses,
+    generatedAcl: generatedAcl ?? (async () => []),
+  });
+
+const own = { kind: "own" } as const;
+const skill = (
+  key: string,
+  value: Entry<unknown>["value"],
+  source: Entry<unknown>["source"] = own,
+) =>
+  ({ key, value, source, overridden: [] }) as Entry<{ kind: "library" | "bundled"; dir?: string }>;
+
+/** A start of `ref` on a Docker runner unless `driveRoot` and `cwd` say otherwise. */
+function input(
+  ref: string,
+  o: {
+    harness?: "claude" | "codex";
+    skills?: ReturnType<typeof skill>[];
+    driveRoot?: string;
+    cwd?: string;
+    ownerId?: string;
+    session?: string;
+  } = {},
+): PrepareInput {
+  const harness = o.harness ?? "claude";
+  return {
+    ownerId: o.ownerId ?? `id-${ref}`,
+    ownerRef: ref,
+    ref: o.session ?? ref,
+    owner: !o.session,
+    cwd: o.cwd ?? "/home/agent",
+    driveRoot: o.driveRoot ?? "/home/agent/brownie",
+    bwnPath: "/usr/local/bin/bwn",
+    handle: ref,
+    self: { ref, handle: ref },
+    displayName: "Dev",
+    description: "Builds things.",
+    effective: {
+      doc: { settings: {}, mcp: {} },
+      config: { harness, skills: [], permissionMode: "auto" },
+      persona: null,
+      capabilities: { skills: o.skills ?? [], mcpServers: [], env: [] },
+    } as unknown as Effective,
+    fromImage: true,
+    manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
+    grants: [],
+    peers: [],
+    reports: [],
+    humans: [],
+    mcpUrl: "http://relay/mcp",
+    kind: "persistent",
+    spawner: null,
+    spawning: false,
+    secretNames: [],
+    descriptionWrittenBy: null,
+    chiefOfStaff: null,
+    credential: { kind: "api_key" },
+  };
+}
+
+const text = async (p: string) => (await drive.read(p))?.body.toString("utf8");
+
+test("generated files are read-only for the agent and readable by its managers", async () => {
+  const mgr = randomUUID();
+  const id = randomUUID();
+  await insertAgent(t.sql, { id: mgr, handle: `mgr-${mgr.slice(0, 8)}` });
+  await insertAgent(t.sql, { id, handle: `dev-${id.slice(0, 8)}`, reportsTo: mgr });
+  const acl = new AclSync({ db: t.db, drive });
+  const ref = testRef(id);
+  const r = (who: string): AclEntry => ({ principal: `user:${subjectOf(who, 0)}`, write: false });
+  const expected = [r(id), r(mgr)];
+  const prepare = prepareOf((owner) => acl.generatedAcl(owner));
+
+  await prepare.prepare(input(ref, { ownerId: id }));
+  const claude = `/agents/${ref}/.claude-config`;
+  for (const f of ["CLAUDE.md", "settings.json", "mcp.json"])
+    expect(drive.acl(`${claude}/${f}`)).toEqual(expected);
+  expect(drive.anchor(claude)).toBe("off");
+
+  await prepare.prepare(input(ref, { ownerId: id, harness: "codex" }));
+  const codex = `/agents/${ref}/.codex-home`;
+  for (const f of ["AGENTS.md", "config.toml", "rules/brownie.rules"])
+    expect(drive.acl(`${codex}/${f}`)).toEqual(expected);
+  expect(drive.anchor(codex)).toBe("off");
+  // The agent's own notes are its own: no carrier, so its folder's `rw` applies.
+  expect(drive.acl(`/agents/${ref}/AGENTS.md`)).toBeUndefined();
+});
+
+test("a link in a generated file's place is replaced by the file, and its target is untouched", async () => {
+  const claude = "/agents/lnk1/.claude-config";
+  await drive.write("/agents/lnk1/notes.md", Buffer.from("mine"));
+  await drive.link(`${claude}/settings.json`, "/agents/lnk1/notes.md");
+  const r: AclEntry = { principal: "user:lnk1.g0", write: false };
+  await prepareOf(async () => [r]).prepare(input("lnk1"));
+  expect(await text("/agents/lnk1/notes.md")).toBe("mine");
+  expect(drive.acl("/agents/lnk1/notes.md")).toBeUndefined();
+  expect((await drive.stat(`${claude}/settings.json`))?.kind).toBe("file");
+  expect(JSON.parse((await text(`${claude}/settings.json`)) ?? "")).toBeTypeOf("object");
+  expect(drive.acl(`${claude}/settings.json`)).toEqual([r]);
+});
+
+test("a folder in a generated file's place fails the start and is left alone", async () => {
+  const claude = "/agents/dir1/.claude-config";
+  await drive.write(`${claude}/CLAUDE.md/keep.txt`, Buffer.from("k"));
+  const err = await prepareOf()
+    .prepare(input("dir1"))
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(WorkspaceError);
+  expect((err as Error).message).toContain(".claude-config/CLAUDE.md");
+  expect(await text(`${claude}/CLAUDE.md/keep.txt`)).toBe("k");
+});
+
+test("a session's config folder has history off from its first start", async () => {
+  await prepareOf().prepare(input("own1", { session: "ses1" }));
+  expect(drive.anchor("/agents/own1/.claude-config-ses1")).toBe("off");
+  expect(await text("/agents/own1/.claude-config-ses1/settings.json")).toBeDefined();
+});
+
+test("an agent's skills are server links in its config folder, never copies", async () => {
+  await drive.write("/agents/dev/skills/mine/SKILL.md", Buffer.from("---\nname: mine\n---\n"));
+  // Left by the agent: a copied skill and a link of its own, both gone at the start.
+  await drive.write("/agents/dev/.claude-config/skills/placed/SKILL.md", Buffer.from("x"));
+  await drive.link("/agents/dev/.claude-config/skills/stale", LIB);
+  await drive.write("/agents/dev/.claude-config/agents/sub.md", Buffer.from("x"));
+  const skills = [
+    skill("review", { kind: "library" }),
+    skill("lint", { kind: "bundled", dir: KIT }, { kind: "kit", name: "tools" }),
+    skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" }),
+  ];
+  const p = await prepareOf().prepare(input("dev", { skills }));
+  const folder = "/agents/dev/.claude-config/skills";
+  const entries = await drive.list(folder);
+  expect(entries.map((e) => [e.name, e.kind, e.linkTarget])).toEqual([
+    ["lint", "link", KIT],
+    ["mine", "link", "/agents/dev/skills/mine"],
+    ["review", "link", LIB],
+  ]);
+  expect([...drive.files().keys()].filter((k) => k.startsWith(`${folder}/`))).toEqual([]);
+  expect(await drive.list("/agents/dev/.claude-config/agents")).toEqual([]);
+  expect(p.skillsDir).toBe("/home/agent/brownie/agents/dev/.claude-config/skills");
+  expect(p.env.CLAUDE_CONFIG_DIR).toBe("/home/agent/brownie/agents/dev/.claude-config");
+
+  // Codex: the same links in CODEX_HOME/skills.
+  const c = await prepareOf().prepare(input("dev", { skills, harness: "codex" }));
+  expect((await drive.list("/agents/dev/.codex-home/skills")).map((e) => e.linkTarget)).toEqual([
+    KIT,
+    "/agents/dev/skills/mine",
+    LIB,
+  ]);
+  expect(c.env.CODEX_HOME).toBe("/home/agent/brownie/agents/dev/.codex-home");
+});
+
+test("a bundled skill that isn't a folder where its layer keeps it fails the start", async () => {
+  const moved = [
+    skill("lint", { kind: "bundled", dir: "/elsewhere/lint" }, { kind: "kit", name: "tools" }),
+  ];
+  await expect(prepareOf().prepare(input("dev", { skills: moved }))).rejects.toBeInstanceOf(
+    WorkspaceError,
+  );
+  const missing = [skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" })];
+  await expect(prepareOf().prepare(input("dev", { skills: missing }))).rejects.toThrow(
+    "skills/mine must be a folder, not a link. Fix it in Configure.",
+  );
+});
+
+test("Claude's instructions import the notes by their real path on this runner", async () => {
+  await prepareOf().prepare(input("dev"));
+  const docker = (await text("/agents/dev/.claude-config/CLAUDE.md")) ?? "";
+  expect(docker).toContain("\n@/home/agent/brownie/agents/dev/AGENTS.md\n");
+  expect(docker).toContain(
+    "- Your notes: `/home/agent/brownie/agents/dev/AGENTS.md`. Keep what you want to carry forward there.",
+  );
+  expect(docker).toContain("- Your working directory is /home/agent.");
+
+  const host = { driveRoot: "/home/u/brownie/dev", cwd: "/home/u/brownie/dev/agents/dev" };
+  await prepareOf().prepare(input("dev", host));
+  const md = (await text("/agents/dev/.claude-config/CLAUDE.md")) ?? "";
+  expect(md).toContain("\n@/home/u/brownie/dev/agents/dev/AGENTS.md\n");
+  expect(md).toContain("- Your working directory is /home/u/brownie/dev/agents/dev.");
+  // The notes file exists, empty, so the import resolves; the agent's own text is never overwritten.
+  expect(await text("/agents/dev/AGENTS.md")).toBe("");
+  await drive.write("/agents/dev/AGENTS.md", Buffer.from("Ship on Fridays.\n"));
+  await prepareOf().prepare(input("dev", host));
+  expect(await text("/agents/dev/AGENTS.md")).toBe("Ship on Fridays.\n");
+});
+
+test("Codex carries the notes inline, except on a Host runner", async () => {
+  await drive.write("/agents/dev/AGENTS.md", Buffer.from("Ship on Fridays.\n"));
+  await prepareOf().prepare(input("dev", { harness: "codex" }));
+  const docker = (await text("/agents/dev/.codex-home/AGENTS.md")) ?? "";
+  expect(docker).toContain("\n## Your notes\n\nShip on Fridays.\n");
+  expect(docker).toContain("- Your notes: `/home/agent/brownie/agents/dev/AGENTS.md`.");
+  expect(docker).not.toContain("@/home/agent");
+
+  await prepareOf().prepare(
+    input("dev", {
+      harness: "codex",
+      driveRoot: "/home/u/brownie/dev",
+      cwd: "/home/u/brownie/dev/agents/dev",
+    }),
+  );
+  const host = (await text("/agents/dev/.codex-home/AGENTS.md")) ?? "";
+  expect(host).not.toContain("Ship on Fridays.");
+  expect(host).not.toContain("## Your notes");
+  expect(host).toContain("- Your notes: `/home/u/brownie/dev/agents/dev/AGENTS.md`.");
+});
+
+test("Claude's generated CLAUDE.md tells it to read a repo's CLAUDE.md or AGENTS.md first", async () => {
+  await prepareOf().prepare(input("dev"));
+  expect(await text("/agents/dev/.claude-config/CLAUDE.md")).toContain(
+    "\n- When you work in a repo, read its CLAUDE.md or AGENTS.md first.\n",
+  );
+  await prepareOf().prepare(input("dev", { harness: "codex" }));
+  expect(await text("/agents/dev/.codex-home/AGENTS.md")).not.toContain("read its CLAUDE.md");
+});
+
+test("a skill frontmatter hook is still refused, read through the drive", async () => {
+  const hooks = "---\nname: mine\nhooks:\n  PreToolUse: []\n---\n";
+  await drive.write("/agents/dev/skills/mine/SKILL.md", Buffer.from(hooks));
+  const mine = [skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" })];
+  const err = await prepareOf()
+    .prepare(input("dev", { skills: mine }))
+    .catch((e) => e);
+  expect(err).toBeInstanceOf(WorkspaceError);
+  expect(err.message).toBe("skills/mine declares hooks, which agents can't set; remove them.");
+  expect(await drive.stat("/agents/dev/.claude-config/settings.json")).toBeUndefined();
+  // A Library skill is registered by a human and admin-only on the drive: its hooks are allowed.
+  await drive.write(`${LIB}/SKILL.md`, Buffer.from(hooks.replace("mine", "review")));
+  await prepareOf().prepare(input("dev", { skills: [skill("review", { kind: "library" })] }));
+  expect(await drive.stat("/agents/dev/.claude-config/skills/review")).toMatchObject({
+    kind: "link",
+  });
+});

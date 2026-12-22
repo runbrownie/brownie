@@ -1,8 +1,8 @@
 import os from "node:os";
 import Docker from "dockerode";
 import { expect, test } from "vitest";
+import { EXTRA_HOSTS, SECURITY_OPT } from "../runners/isolation/docker/container-spec.ts";
 import { dockerodeClient } from "../runtime/docker/client.ts";
-import { EXTRA_HOSTS, SECURITY_OPT } from "../runtime/docker/spec-hash.ts";
 import { bridgeInfo, resolveAgentBindHosts } from "./bind-hosts.ts";
 import { startAgentListener } from "./listener.ts";
 import { AgentTokens } from "./tokens.ts";
@@ -83,6 +83,7 @@ run(
       isEnded: async () => false,
       mcp: async () => new Response("{}"),
       secrets: async () => ({ ok: true, secrets: [] }),
+      gitCredential: async () => undefined,
       log,
     });
     try {

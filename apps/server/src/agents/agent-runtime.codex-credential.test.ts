@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { localTransport } from "@brownie/harness";
@@ -7,22 +7,17 @@ import { afterAll, beforeAll, expect, onTestFinished, test, vi } from "vitest";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
-import { specHash } from "../runtime/docker/spec-hash.ts";
 import { okSpec, RuntimeHarness } from "./testing/runtime-harness.ts";
 
 /**
  * Spec §8.3: the Codex API-key failures, end to end through the Codex adapter Brownie registers (its driver, mapper
- * and credential hooks) over the fake app-server. Only the start count and the release calls are observed.
+ * and credential hooks) over the fake app-server. Only the start count is observed.
  */
 const h = new RuntimeHarness();
-const released: { ref: string; how: string }[] = [];
 let starts = 0;
-let stateDir: string;
 
 beforeAll(async () => {
   await h.setup();
-  // `<BROWNIE_HOME>/state`: the keys sit at `<BROWNIE_HOME>/state/workspaces/<owner>/keys`.
-  stateDir = path.join(mkdtempSync(path.join(tmpdir(), "codex-rt-home-")), "state");
 });
 afterAll(() => h.close());
 
@@ -36,7 +31,6 @@ async function runWith(scenario: string | FakeCodexScenario) {
   const cwd = mkdtempSync(path.join(tmpdir(), "codex-rt-"));
   const real = createCodexAdapter({
     bins: { host: fake.bin, docker: fake.bin },
-    stateDir,
   });
   const codex: HarnessAdapter = {
     ...real,
@@ -45,10 +39,6 @@ async function runWith(scenario: string | FakeCodexScenario) {
         starts += 1;
         return real.driver.start(spec, opts);
       },
-    },
-    releaseCredential: async (i) => {
-      released.push(i);
-      await real.releaseCredential?.(i);
     },
   };
   await h.makeRuntime({
@@ -63,8 +53,7 @@ async function runWith(scenario: string | FakeCodexScenario) {
     }),
   });
   await h.rt.settled();
-  // makeRuntime stopped the previous test's runtime first: whatever it released and started is not this test's.
-  released.length = 0;
+  // makeRuntime stopped the previous test's runtime first: whatever it started is not this test's.
   starts = 0;
   await h.send("Say hello.");
 }
@@ -89,7 +78,6 @@ test("spend-limit: the agent goes Errored with the spend-limit copy, and nothing
   expect(r?.last_error).toBe(
     `OpenAI spend limit reached for this key. Raise it on platform.openai.com, then restart @dev${h.agentId.slice(1)}.`,
   );
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["stop"]), { timeout: 15_000 });
   expect(starts).toBe(1);
   expect((await credRow())?.rejected_at).toBeNull();
 });
@@ -118,73 +106,4 @@ test("rateLimitExceeded: rate_limited and the credential pause with the 30-minut
   expect(until).toBeGreaterThan(before + 29 * 60_000);
   expect(until).toBeLessThan(Date.now() + 31 * 60_000);
   expect((await agentRow())?.status).not.toBe("errored");
-});
-
-test("a stop empties the credential file; an archive's exit removes it", async () => {
-  await runWith("reply");
-  await vi.waitFor(async () => expect(starts).toBe(1), { timeout: 15_000 });
-  await vi.waitFor(
-    async () =>
-      expect(
-        (
-          await h.t
-            .sql`select 1 from session_events where agent_id = ${h.agentId} and type = 'turn_end'`
-        ).length,
-      ).toBe(2), // the turn, then the end-of-loop reminder's
-    { timeout: 15_000 },
-  );
-  await h.rt.stop();
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["stop"]), { timeout: 15_000 });
-  released.length = 0;
-  await h.send("again");
-  await vi.waitFor(() => expect(starts).toBe(2), { timeout: 15_000 });
-  h.rt.markArchived();
-  await h.rt.stop();
-  await vi.waitFor(() => expect(released.map((r) => r.how)).toEqual(["remove"]), {
-    timeout: 15_000,
-  });
-});
-
-test("the container's mounts don't change when a second Codex process starts", async () => {
-  // Two processes of one workspace (B2's owner and a session), each with its own key: the owner's keys/ folder is the
-  // one mount, so the container spec (and its hash) is the same whichever process starts it.
-  const adapter = createCodexAdapter({
-    bins: { host: "x", docker: "x" },
-    stateDir,
-  });
-  const workdir = "/fh/agents/own/workspace";
-  const deliver = (ref: string, key: string) =>
-    adapter.deliverCredential(
-      { kind: "api_key", value: key },
-      {
-        ref,
-        ownerRef: "own",
-        workdir,
-        processDir: adapter.processDir(workdir, ref, ref === "own"),
-      },
-    );
-  const hashOf = (d: ReturnType<typeof deliver>) =>
-    specHash({
-      imageId: "sha256:img",
-      mounts: [
-        { source: workdir, target: workdir, readOnly: false },
-        ...d.files.map((f) => ({
-          source: f.hostPath,
-          target: f.mountTarget,
-          readOnly: f.readOnly,
-        })),
-      ],
-      uid: 1000,
-      gid: 1000,
-      toolsDir: "/fh/state/agents/own/tools",
-    });
-  const first = deliver("own", "sk-test-FAKE-owner");
-  const second = deliver("own-session", "sk-test-FAKE-session");
-  expect(hashOf(second)).toBe(hashOf(first));
-  // Each process still reads its own key, from its own file in that folder.
-  const keys = path.join(stateDir, "workspaces", "own", "keys");
-  expect(readFileSync(path.join(keys, "own.json"), "utf8")).toContain("sk-test-FAKE-owner");
-  expect(readFileSync(path.join(keys, "own-session.json"), "utf8")).toContain(
-    "sk-test-FAKE-session",
-  );
 });

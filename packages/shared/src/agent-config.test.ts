@@ -16,6 +16,7 @@ describe("agentYamlSchema", () => {
       maySpawn: [],
       env: {},
       secrets: {},
+      git: {},
     });
   });
   it("keeps the optional keys when set", () => {

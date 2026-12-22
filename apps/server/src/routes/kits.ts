@@ -15,11 +15,16 @@ import {
   expectKind,
   exportBundle,
   exportFileName,
+  hasMissing,
   importBundle,
   MAX_EXPORT_ZIP_BYTES,
+  missingMessage,
 } from "../config-docs/export.ts";
 import { ApiError } from "../errors.ts";
 import { DEFAULT_KIT, type KitCarriers } from "../kits/kit-index.ts";
+
+/** The lead of the refusal for an import that names what this server lacks (CPO clarification 17). */
+export const KIT_IMPORT_NEEDS = "This kit needs";
 
 const params = z.object({ name: nameSchema });
 
@@ -101,7 +106,11 @@ export const kitsRoutes: FastifyPluginAsyncZod = async (app) => {
         "Content-Disposition",
         `attachment; filename="${exportFileName("kit", req.params.name)}"`,
       )
-      .send(Buffer.from(exportBundle("kit", req.params.name, docs)));
+      .send(
+        Buffer.from(
+          exportBundle("kit", req.params.name, docs, await app.kits.exportTree(req.params.name)),
+        ),
+      );
   });
 
   app.post("/api/kits/import", {}, async (req, reply) => {
@@ -109,7 +118,14 @@ export const kitsRoutes: FastifyPluginAsyncZod = async (app) => {
       throw new ApiError(415, "unsupported_media_type", EXPORT_MSG.noZipBody);
     const bundle = importBundle(new Uint8Array(req.body as Buffer));
     expectKind(bundle, "kit");
-    await app.kits.importDocuments(bundle.name, bundle.documents, humanOf(req));
+    // One message names everything this server lacks; nothing is written.
+    const missing = await app.kits.missingReferences(bundle.documents, bundle.files);
+    if (hasMissing(missing))
+      throw new ApiError(400, "invalid_config", missingMessage(KIT_IMPORT_NEEDS, missing), {
+        issues: [],
+        missing,
+      });
+    await app.kits.importDocuments(bundle.name, bundle.documents, humanOf(req), bundle.files);
     return reply.code(201).send({ kit: await app.kits.detail(bundle.name, req.viewer) });
   });
 

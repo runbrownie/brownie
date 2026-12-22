@@ -1,13 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -17,11 +15,11 @@ import path from "node:path";
 import type { SkillSourceRow } from "@brownie/db";
 import { MSG } from "@brownie/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { A_HUMAN, testRef } from "../test/principals.ts";
 import { runGit } from "./git.ts";
-import { removeTree } from "./git-fetch.ts";
 import { libraryLock } from "./locks.ts";
 import { SourcesService, type SourcesStore } from "./sources-service.ts";
 import { makeFixtureRepo } from "./testing/fixture-repo.ts";
@@ -67,7 +65,9 @@ let fh: string;
 let claude: string;
 let home: string;
 let nowMs: number;
+let drive: ReturnType<typeof createFakeDrive>;
 beforeEach(() => {
+  drive = createFakeDrive();
   tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-src-")));
   fh = path.join(tmp, "fh");
   claude = path.join(tmp, "claude");
@@ -141,7 +141,8 @@ function setup(o: { users?: Users; fileWalkCap?: number } = {}): Setup {
       agents: [...new Set(names.flatMap((n) => users[n]?.agents ?? []))].sort(),
       chiefsOfStaff: [...new Set(names.flatMap((n) => users[n]?.chiefsOfStaff ?? []))].sort(),
     }),
-    brownieHome: fh,
+    drive,
+    tmpRoot: fh,
     hostClaudeDir: claude,
     home,
     forbidden: { home, brownieHome: fh, dockerSockets: [] },
@@ -166,6 +167,15 @@ function setup(o: { users?: Users; fileWalkCap?: number } = {}): Setup {
   });
   return { svc, store, users, changed, captured, lockFreeInCallback, publishDepth, frames, logged };
 }
+
+const onDrive = async (p: string) => (await drive.read(p)) !== undefined;
+/** The commit a source's install on the drive records. */
+const pinOf = async (id: string) =>
+  (
+    JSON.parse(
+      (await drive.read(`/library/${id}/.brownie-install.json`))?.body.toString() ?? "{}",
+    ) as { commit?: string }
+  ).commit;
 
 const repoDir = () => path.join(tmp, "gh", "acme", "x.git");
 const ghBody = (previewId: string, skills: string[]) =>
@@ -321,7 +331,7 @@ describe("add", () => {
     );
   });
 
-  test("a live preview installs the pin read-only and records the trees", async () => {
+  test("a live preview writes the picked skills and the pin to the drive and records the trees", async () => {
     await makeFixtureRepo(repoDir(), {
       commits: [{ "tdd/SKILL.md": md("tdd"), "other/SKILL.md": md("other") }],
     });
@@ -337,9 +347,10 @@ describe("add", () => {
     const row = (await s.store.all())[0] as SkillSourceRow;
     expect(row.addedById).toBe(ANA.id);
     expect(Object.keys(row.trees ?? {})).toEqual(["tdd"]);
-    const dest = path.join(fh, "state/library/github", row.id, p.commit as string);
-    expect(existsSync(path.join(dest, "tdd/SKILL.md"))).toBe(true);
-    expect(statSync(path.join(dest, "tdd/SKILL.md")).mode & 0o222).toBe(0);
+    expect(await onDrive(`/library/${row.id}/tdd/SKILL.md`)).toBe(true);
+    // Only the picked skill is written, and the install records the pin.
+    expect(await onDrive(`/library/${row.id}/other/SKILL.md`)).toBe(false);
+    expect(await pinOf(row.id)).toBe(p.commit);
     // The preview was consumed.
     await expect(
       s.svc.add(ghBody(p.previewId as string, ["tdd"]), ANA, A_HUMAN),
@@ -352,7 +363,7 @@ describe("add", () => {
     await makeFixtureRepo(repoDir(), { commits: [{ "tdd/SKILL.md": md("tdd") }] });
     const s = setup();
     const p = await preview(s);
-    rmSync(path.join(fh, "state/library/preview", p.previewId as string), {
+    rmSync(path.join(fh, "preview", p.previewId as string), {
       recursive: true,
       force: true,
     });
@@ -361,9 +372,8 @@ describe("add", () => {
     await s.svc.idle();
     const row = (await s.store.all())[0] as SkillSourceRow;
     expect(row.state).toBe("ready");
-    expect(
-      existsSync(path.join(fh, "state/library/github", row.id, p.commit as string, "tdd/SKILL.md")),
-    ).toBe(true);
+    expect(await onDrive(`/library/${row.id}/tdd/SKILL.md`)).toBe(true);
+    expect(await pinOf(row.id)).toBe(p.commit);
     expect(Object.keys(row.trees ?? {})).toEqual(["tdd"]);
     expect(s.frames).toHaveLength(2);
     expect(s.frames.some((f) => f?.addFailed !== undefined)).toBe(false);
@@ -373,7 +383,7 @@ describe("add", () => {
     await makeFixtureRepo(repoDir(), { commits: [{ "tdd/SKILL.md": md("tdd") }] });
     const s = setup();
     const p = await preview(s);
-    rmSync(path.join(fh, "state/library/preview", p.previewId as string), {
+    rmSync(path.join(fh, "preview", p.previewId as string), {
       recursive: true,
       force: true,
     });
@@ -464,11 +474,8 @@ describe("check and update", () => {
     expect(upd).toMatchObject({ pin: r.shas[1], skills: ["lint", "tdd"], updateCommit: null });
     const row = (await s.store.all())[0] as SkillSourceRow;
     expect(Object.keys(row.trees ?? {})).toEqual(["lint", "tdd"]);
-    expect(
-      existsSync(
-        path.join(fh, "state/library/github", row.id, r.shas[1] as string, "tdd/SKILL.md"),
-      ),
-    ).toBe(true);
+    expect(await onDrive(`/library/${row.id}/tdd/SKILL.md`)).toBe(true);
+    expect(await pinOf(row.id)).toBe(r.shas[1]);
     expect(s.changed).toEqual([
       {
         skills: ["gone", "lint", "tdd"],
@@ -535,11 +542,11 @@ describe("check and update", () => {
     const s = setup();
     const p = await preview(s);
     const { source } = await s.svc.add(ghBody(p.previewId as string, ["tdd"]), OR, A_HUMAN);
-    const dest = path.join(fh, "state/library/github", source.id, p.commit as string);
-    await removeTree(dest);
-    expect(existsSync(dest)).toBe(false);
+    await drive.removeFolder(`/library/${source.id}`);
+    expect(await onDrive(`/library/${source.id}/tdd/SKILL.md`)).toBe(false);
     await s.svc.refetch(source.id, SYSTEM);
-    expect(existsSync(path.join(dest, "tdd/SKILL.md"))).toBe(true);
+    expect(await onDrive(`/library/${source.id}/tdd/SKILL.md`)).toBe(true);
+    expect(await pinOf(source.id)).toBe(p.commit);
   });
 
   test("checkAll never runs more than four checks at once", async () => {
@@ -732,7 +739,7 @@ describe("races", () => {
     await makeFixtureRepo(repoDir(), { commits: [A] });
     const s = setup();
     const p = await preview(s);
-    rmSync(path.join(fh, "state/library/preview", p.previewId as string), {
+    rmSync(path.join(fh, "preview", p.previewId as string), {
       recursive: true,
       force: true,
     });
@@ -845,7 +852,7 @@ describe("update view and update edge cases", () => {
     await s.svc.check(src.id, SYSTEM);
     expect((await s.svc.updateView(src.id)).changed[0]).toMatchObject({ runsCodeChanged: false });
     const row = (await s.store.all())[0] as SkillSourceRow;
-    await removeTree(path.join(fh, "state/library/github", row.id, row.commit as string));
+    await drive.removeFolder(`/library/${row.id}`);
     expect((await s.svc.updateView(src.id)).changed[0]).toMatchObject({
       runsCodeChanged: true,
       execFiles: ["run.sh"],
@@ -908,11 +915,8 @@ describe("boot repair", () => {
     await s.svc.idle();
     const row = (await s.store.all())[0] as SkillSourceRow;
     expect([row.state, Object.keys(row.trees ?? {})]).toEqual(["ready", ["tdd"]]);
-    expect(
-      existsSync(
-        path.join(fh, "state/library/github", row.id, r.shas[0] as string, "tdd/SKILL.md"),
-      ),
-    ).toBe(true);
+    expect(await onDrive(`/library/${row.id}/tdd/SKILL.md`)).toBe(true);
+    expect(await pinOf(row.id)).toBe(r.shas[0]);
   });
 
   test("removes an add that can't finish", async () => {

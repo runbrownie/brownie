@@ -47,3 +47,16 @@ describe("the fake's inspection helpers", () => {
     expect([...drive.files().keys()]).toEqual(["/t/team/a"]);
   });
 });
+
+describe("the fake's folders", () => {
+  test("removeFolder takes the folder's anchors and ACLs with it, so it no longer exists", async () => {
+    const drive = createFakeDrive();
+    await drive.setAnchor("/t/cfg", "off");
+    await drive.setAcl("/t/cfg/sub", [{ principal: "user:u", write: false }]);
+    await drive.write("/t/cfg/a", Buffer.from("x"));
+    await drive.removeFolder("/t/cfg");
+    expect(await drive.stat("/t/cfg")).toBeUndefined();
+    expect(drive.anchor("/t/cfg")).toBeUndefined();
+    expect(drive.acl("/t/cfg/sub")).toBeUndefined();
+  });
+});

@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { AgentSummary, PrincipalsResponse } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -9,11 +7,11 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
 import { sendAs } from "../agents/testing/runtime-harness.ts";
+import { avatarFile } from "../drive/layout.ts";
 import { factFor } from "../messaging/forwarder.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { makeTestApp, runtimeOf, type signUp, TEST_ORIGIN } from "../test/helpers.ts";
 import { A_HUMAN } from "../test/principals.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 /**
  * Vis rows 1-4, 24 and 25: the REST lists, the principal directory and the agent pages, as the Chief of Staff's owner
@@ -38,7 +36,7 @@ beforeAll(async () => {
   await t.db.update(schema.agents).set({ chiefOfStaff: true }).where(eq(schema.agents.id, c.id));
   cRef = c.ref;
   // The owner's avatar request finds a file (an absent one is 404 for anyone).
-  writeFileSync(path.join(agentConfigDir(t.brownieHome, cRef), "avatar.svg"), "<svg/>");
+  await t.drive.write(avatarFile(cRef), Buffer.from("<svg/>"));
   const bAgent = await t.seedAgent({ handle: "bea-dev", reportsTo: b.user.id });
   bAgentRef = bAgent.ref;
 });

@@ -1,12 +1,10 @@
 import {
   chmodSync,
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,12 +12,14 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { readInstall } from "./drive-sync.ts";
 import { GitError, runGit } from "./git.ts";
 import {
   CommitMismatchError,
   checkoutSize,
   fetchCommit,
-  installCheckout,
+  installSkills,
   joinRepoPath,
   repoUrl,
   resolveRef,
@@ -37,17 +37,6 @@ beforeEach(() => {
   tmp = mkdtempSync(path.join(tmpdir(), "bwn-fetch-"));
 });
 afterEach(async () => {
-  // installCheckout leaves read-only trees behind.
-  const fix = (d: string) => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) {
-        chmodSync(p, 0o755);
-        fix(p);
-      }
-    }
-  };
-  fix(tmp);
   await rm(tmp, { recursive: true, force: true });
 });
 
@@ -150,37 +139,46 @@ test("checkoutSize counts the working tree and throws over_cap past the cap", as
   expect(await checkoutSize(co, 100 * 1024 * 1024)).toBe(51 * 1024 * 1024 + 3);
 });
 
-test("installCheckout copies the subtree read-only without .git", async () => {
+test("installSkills writes the picked skills to the drive without .git and records the executables", async () => {
   const f = await makeFixtureRepo(path.join(tmp, "r"), {
-    commits: [{ "skills/a/SKILL.md": "hi", "skills/a/run.sh": "#!/bin/sh\n", other: "no" }],
+    commits: [
+      {
+        "skills/a/SKILL.md": "hi",
+        "skills/a/run.sh": "#!/bin/sh\n",
+        "skills/b/SKILL.md": "not picked",
+        other: "no",
+      },
+    ],
   });
   const co = path.join(tmp, "co");
   await fetchCommit(f.url, f.shas[0] as string, co, o);
   chmodSync(path.join(co, "skills/a/run.sh"), 0o755);
-  const dest = path.join(tmp, "cache/src1/sha");
-  await installCheckout(co, "skills", dest);
-  expect(readdirSync(dest)).toEqual(["a"]);
-  expect(existsSync(path.join(dest, ".git"))).toBe(false);
-  expect(statSync(dest).mode & 0o777).toBe(0o555);
-  expect(statSync(path.join(dest, "a")).mode & 0o777).toBe(0o555);
-  expect(statSync(path.join(dest, "a/SKILL.md")).mode & 0o777).toBe(0o444);
-  expect(statSync(path.join(dest, "a/run.sh")).mode & 0o777).toBe(0o555);
-  expect(readFileSync(path.join(dest, "a/SKILL.md"), "utf8")).toBe("hi");
-  chmodSync(dest, 0o755);
+  const drive = createFakeDrive();
+  await installSkills(drive, co, "skills", "/library/src1", "src1", ["a"], "sha1");
+  expect([...drive.files().keys()].sort()).toEqual([
+    "/library/src1/.brownie-install.json",
+    "/library/src1/a/SKILL.md",
+    "/library/src1/a/run.sh",
+  ]);
+  expect((await drive.read("/library/src1/a/SKILL.md"))?.body.toString()).toBe("hi");
+  const install = await readInstall(drive, "src1");
+  expect(install?.commit).toBe("sha1");
+  expect(Object.keys(install?.exec ?? {})).toEqual(["a/run.sh"]);
 });
 
-test("installCheckout refuses a subpath that escapes, lexically or by realpath", async () => {
+test("installSkills refuses a subpath that escapes, lexically or by realpath", async () => {
   const co = path.join(tmp, "co");
   mkdirSync(co);
   mkdirSync(path.join(tmp, "outside"));
   writeFileSync(path.join(tmp, "outside/secret"), "s");
-  await import("node:fs").then((fs) =>
-    fs.symlinkSync(path.join(tmp, "outside"), path.join(co, "esc")),
-  );
+  symlinkSync(path.join(tmp, "outside"), path.join(co, "esc"));
+  const drive = createFakeDrive();
   for (const sub of ["../outside", "a/../../outside", "/etc", "esc"]) {
-    await expect(installCheckout(co, sub, path.join(tmp, "dest"))).rejects.toThrow(/inside/);
+    await expect(installSkills(drive, co, sub, "/library/x", "x", [], "c")).rejects.toThrow(
+      /inside/,
+    );
   }
-  expect(existsSync(path.join(tmp, "dest"))).toBe(false);
+  expect(drive.files().size).toBe(0);
 });
 
 test("treeShas joins an empty subpath without a leading slash", async () => {
@@ -244,35 +242,49 @@ test.each(["..", "-x", "a.lock", "a b"])(
   },
 );
 
-test("installCheckout rejects a symlink in the subtree and leaves nothing behind", async () => {
+test("installSkills rejects a symlink in a picked skill and writes nothing of it", async () => {
   const co = path.join(tmp, "co");
   mkdirSync(path.join(co, "skills/d"), { recursive: true });
   writeFileSync(path.join(co, "skills/d/ok"), "x");
   symlinkSync("ok", path.join(co, "skills/d/link"));
-  const dest = path.join(tmp, "cache/dest");
-  await expect(installCheckout(co, "skills", dest)).rejects.toThrow(/not a file or folder/);
-  expect(readdirSync(path.join(tmp, "cache"))).toEqual([]);
+  const drive = createFakeDrive();
+  await expect(installSkills(drive, co, "skills", "/library/s", "s", ["d"], "c")).rejects.toThrow(
+    /not a file or folder/,
+  );
+  expect(drive.files().size).toBe(0);
 });
 
-test("installCheckout leaves no temp dir after success and fails on an existing dest", async () => {
+test("installSkills replaces the folder, and keepExisting adds to it", async () => {
   const co = path.join(tmp, "co");
-  mkdirSync(path.join(co, "s"), { recursive: true });
-  writeFileSync(path.join(co, "s/a"), "x");
-  const dest = path.join(tmp, "cache/dest");
-  await installCheckout(co, "s", dest);
-  expect(readdirSync(path.join(tmp, "cache"))).toEqual(["dest"]);
-  await expect(installCheckout(co, "s", dest)).rejects.toThrow();
-  expect(readdirSync(path.join(tmp, "cache"))).toEqual(["dest"]);
-  expect(readFileSync(path.join(dest, "a"), "utf8")).toBe("x");
+  mkdirSync(path.join(co, "s/a"), { recursive: true });
+  mkdirSync(path.join(co, "s/b"), { recursive: true });
+  writeFileSync(path.join(co, "s/a/SKILL.md"), "a1");
+  writeFileSync(path.join(co, "s/b/SKILL.md"), "b1");
+  const drive = createFakeDrive();
+  await installSkills(drive, co, "s", "/library/x", "x", ["a"], "c1");
+  await installSkills(drive, co, "s", "/library/x", "x", ["b"], "c1", { keepExisting: true });
+  expect([...drive.files().keys()].filter((k) => k.endsWith("SKILL.md")).sort()).toEqual([
+    "/library/x/a/SKILL.md",
+    "/library/x/b/SKILL.md",
+  ]);
+  writeFileSync(path.join(co, "s/a/SKILL.md"), "a2");
+  await installSkills(drive, co, "s", "/library/x", "x", ["a"], "c2");
+  expect([...drive.files().keys()].filter((k) => k.endsWith("SKILL.md"))).toEqual([
+    "/library/x/a/SKILL.md",
+  ]);
+  expect((await drive.read("/library/x/a/SKILL.md"))?.body.toString()).toBe("a2");
 });
 
 test.each([".git", "x/.GIT", "a/../.Git/objects"])(
-  "installCheckout refuses subpath %s",
+  "installSkills refuses subpath %s",
   async (sub) => {
     const co = path.join(tmp, "co");
     mkdirSync(path.join(co, ".git"), { recursive: true });
     mkdirSync(path.join(co, "x/.GIT"), { recursive: true });
-    await expect(installCheckout(co, sub, path.join(tmp, "dest"))).rejects.toThrow(/inside/);
-    expect(existsSync(path.join(tmp, "dest"))).toBe(false);
+    const drive = createFakeDrive();
+    await expect(installSkills(drive, co, sub, "/library/d", "d", [], "c")).rejects.toThrow(
+      /inside/,
+    );
+    expect(drive.files().size).toBe(0);
   },
 );

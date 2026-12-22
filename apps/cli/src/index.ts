@@ -8,6 +8,11 @@ const code = await run(process.argv.slice(2), {
   ask,
   askHidden,
   env: process.env,
+  stdin: async () => {
+    const chunks: Buffer[] = [];
+    for await (const c of process.stdin) chunks.push(c as Buffer);
+    return Buffer.concat(chunks).toString("utf8");
+  },
   fetch,
   proc: {
     stdout: process.stdout,

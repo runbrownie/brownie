@@ -1,12 +1,3 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { LOCAL_RUNTIME_REFUSAL, PROFILE_FILES } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -14,9 +5,9 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { localRefusalFor } from "../agents/config-validate.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { agentDoc, docAt, seedConfigAgent, setAgentDocs } from "../agents/testing/config-agents.ts";
+import { agentFolder, avatarFile, profileFolder } from "../drive/layout.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { seedTestUser } from "../test/principals.ts";
-import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 import type { ProfileIndex } from "./profile-index.ts";
 import { profileDoc, writeProfileFiles } from "./testing/profile-files.ts";
 import {
@@ -34,18 +25,18 @@ let home: string;
 const hr = agent;
 let actors: Awaited<ReturnType<typeof seedAgentActors>>;
 
-const dirOf = (n: string) => path.join(home, "profiles", n);
-const fileOf = (n: string, f: string) => path.join(dirOf(n), f);
-/** A document's text, or a tree file's from disk. */
+const dirOf = (n: string) => profileFolder(n);
+const fileOf = (n: string, f: string) => `${dirOf(n)}/${f}`;
+/** A document's text, or a tree file's from the drive. */
 const read = async (n: string, f: string) =>
   (PROFILE_FILES as readonly string[]).includes(f)
     ? ((await profileDoc(h.db, n, f))?.content ?? null)
-    : readFileSync(fileOf(n, f), "utf8");
+    : ((await h.drive.read(fileOf(n, f)))?.body.toString("utf8") ?? null);
 /** Whether anything of profile `n` exists: a document, a row or its folder. */
 const exists = async (n: string) =>
   (await profileDoc(h.db, n, "profile.yaml")) !== null ||
   (await h.db.select().from(schema.profiles).where(eq(schema.profiles.name, n))).length > 0 ||
-  existsSync(dirOf(n));
+  (await h.drive.stat(dirOf(n))) !== undefined;
 const b = (from: string, name: string) => ({
   from,
   name,
@@ -118,8 +109,8 @@ test("settings.json, mcp.json and AGENTS.md are copied byte for byte; files/ and
     expect(await read("copy2", f)).toBe(await read("src2", f));
   expect(await read("copy2", "skills/a/SKILL.md")).toBe(await read("src2", "skills/a/SKILL.md"));
   expect(await read("copy2", "skills/a/sub/extra.txt")).toBe("deep");
-  expect(existsSync(fileOf("copy2", "files"))).toBe(false);
-  expect(existsSync(fileOf("copy2", "avatar.svg"))).toBe(false);
+  expect(await h.drive.stat(fileOf("copy2", "files"))).toBeUndefined();
+  expect(await h.drive.stat(fileOf("copy2", "avatar.svg"))).toBeUndefined();
 });
 
 test.each([
@@ -129,22 +120,21 @@ test.each([
 ])("%s refuses the whole copy and leaves no folder behind", async (_n, kind, message) => {
   const name = `lnk-${kind}`;
   await source(name);
-  const outside = path.join(home, "outside");
-  mkdirSync(path.join(outside, "x"), { recursive: true });
-  writeFileSync(path.join(outside, "f.md"), "secret");
-  mkdirSync(dirOf(name), { recursive: true });
-  if (kind === "root") symlinkSync(outside, fileOf(name, "skills"));
+  await h.drive.write("/outside/x/f.md", Buffer.from("secret"));
+  if (kind === "root") await h.drive.link(fileOf(name, "skills"), "/outside/x");
   else {
-    mkdirSync(fileOf(name, "skills/a"), { recursive: true });
-    writeFileSync(fileOf(name, "skills/a/SKILL.md"), "---\nname: a\ndescription: d\n---\n");
-    if (kind === "entry") symlinkSync(path.join(outside, "x"), fileOf(name, "skills/b"));
-    else symlinkSync(path.join(outside, "f.md"), fileOf(name, "skills/a/link.md"));
+    await h.drive.write(
+      fileOf(name, "skills/a/SKILL.md"),
+      Buffer.from("---\nname: a\ndescription: d\n---\n"),
+    );
+    if (kind === "entry") await h.drive.link(fileOf(name, "skills/b"), "/outside/x");
+    else await h.drive.link(fileOf(name, "skills/a/link.md"), "/outside/x/f.md");
   }
   await idx.scan();
   const to = `to-${kind}`;
   await expect(idx.copyFrom(b(name, to), human)).rejects.toThrow(message);
   expect(await exists(to)).toBe(false);
-  expect(readdirSync(path.join(home, "profiles"))).not.toContain(to);
+  expect((await h.drive.list("/profiles")).map((e) => e.name)).not.toContain(to);
   expect(await h.db.select().from(schema.profiles).where(eq(schema.profiles.name, to))).toEqual([]);
 });
 
@@ -247,28 +237,25 @@ may_spawn: [designer]
 skills: [tdd]
 `;
 
-/** An agent with a full config/ (yaml, persona, settings, mcp, avatar, a bundled skill) and a workspace file. */
+/** An agent with a full config (yaml, persona, settings, mcp), its avatar and a bundled skill on the drive, and a file of its own. */
 async function sourceAgent(handle: string, yaml = AGENT_YAML) {
   const a = await seedConfigAgent(h.db, home, { handle, yaml });
-  const cfg = agentConfigDir(home, a.ref);
-  const put = (rel: string, c: string) => {
-    mkdirSync(path.dirname(path.join(cfg, rel)), { recursive: true });
-    writeFileSync(path.join(cfg, rel), c);
-  };
+  const put = (file: string, c: string) => h.drive.write(file, Buffer.from(c));
   await setAgentDocs(h.db, a.ref, {
     "persona.md": "# agent persona\n",
     "settings.json": '{ "hooks": {} }\n',
     "mcp.json": '{"mcpServers":{}}',
   });
-  put("avatar.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>");
-  put("skills/mine/SKILL.md", "---\nname: mine\ndescription: d\n---\nbody\n");
-  const ws = agentWorkdir(home, a.ref);
-  mkdirSync(ws, { recursive: true });
-  writeFileSync(path.join(ws, "notes.txt"), "private");
-  return { ...a, cfg };
+  await put(avatarFile(a.ref), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+  await put(
+    `${agentFolder(a.ref)}/skills/mine/SKILL.md`,
+    "---\nname: mine\ndescription: d\n---\nbody\n",
+  );
+  await put(`${agentFolder(a.ref)}/notes.txt`, "private");
+  return a;
 }
 
-test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets the description, and never copies workspace/", async () => {
+test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets the description, and never copies the agent's other files", async () => {
   const a = await sourceAgent("saver");
   const { issues } = await idx.fromAgent(
     { name: "saved", description: "Saved from an agent.", agentRef: a.ref },
@@ -290,11 +277,13 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
     ["mcp.json", "mcp.json"],
   ] as const)
     expect(await read("saved", f)).toBe(await agentDoc(docAt(h.db, a.ref, doc)));
-  for (const f of ["avatar.svg", "skills/mine/SKILL.md"])
-    expect(await read("saved", f)).toBe(readFileSync(path.join(a.cfg, f), "utf8"));
+  expect(await read("saved", "avatar.svg")).toBe("<svg xmlns='http://www.w3.org/2000/svg'/>");
+  expect(await read("saved", "skills/mine/SKILL.md")).toBe(
+    "---\nname: mine\ndescription: d\n---\nbody\n",
+  );
   expect(await profileDoc(h.db, "saved", "agent.yaml")).toBeNull();
-  expect(existsSync(fileOf("saved", "workspace"))).toBe(false);
-  expect(existsSync(fileOf("saved", "notes.txt"))).toBe(false);
+  expect(await h.drive.stat(fileOf("saved", "workspace"))).toBeUndefined();
+  expect(await h.drive.stat(fileOf("saved", "notes.txt"))).toBeUndefined();
   const row = await idx.scanOne("saved");
   expect(row?.valid).toBe(true);
   expect(row?.config?.bundledSkills).toEqual(["mine"]);
@@ -415,9 +404,9 @@ test("Host + bypass can't result: an agent is refused (rule 7), a human gets a 4
     },
   });
   expect(await exists("saved-lb-h")).toBe(false);
-  expect(readdirSync(path.join(home, "profiles")).filter((n) => n.includes("saved-lb"))).toEqual(
-    [],
-  );
+  expect(
+    (await h.drive.list("/profiles")).map((e) => e.name).filter((n) => n.includes("saved-lb")),
+  ).toEqual([]);
   expect(
     await h.db.select().from(schema.profiles).where(eq(schema.profiles.name, "saved-lb-h")),
   ).toEqual([]);
@@ -429,9 +418,8 @@ const CODEX_TOML =
 
 async function codexAgent(handle: string) {
   const a = await seedConfigAgent(h.db, home, { handle, yaml: CODEX_YAML });
-  const cfg = agentConfigDir(home, a.ref);
   await setAgentDocs(h.db, a.ref, { "persona.md": "# codex persona\n", "codex.toml": CODEX_TOML });
-  return { ...a, cfg };
+  return a;
 }
 
 test("Save as profile carries a Codex agent's codex.toml, and a copy of that profile does too", async () => {

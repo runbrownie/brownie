@@ -106,13 +106,16 @@ test("a message: message_in, turn_started, assistant_text, turn_end; session_id 
   expect(threadStart).not.toHaveProperty("model");
   const turn = rpcs("turn/start")[0]?.params as { input: { text: string }[] }; // the second is the end-of-loop reminder
   expect(turn.input[0]?.text).toMatch(/^<brownie-message from=.*>\nhello\n<\/brownie-message>$/);
-  // The key reached Codex only as the mounted file: never in its env.
+  // The key never reaches Codex's env.
   const start = fake
     .log()
     .filter((e) => e.kind === "start")
     .at(-1);
+  // CODEX_HOME is the agent's folder on the drive; with the app's fake drive nothing is mounted, so its root is
+  // `<BROWNIE_HOME>/drive/<ref>` (`HostIsolation.paths`).
+  const ref = t.seededRef("cx-msg");
   expect(start?.kind === "start" && start.env.CODEX_HOME).toBe(
-    path.join(t.seededWorkdir("cx-msg"), ".codex-home"),
+    path.join(t.brownieHome, "drive", ref, "agents", ref, ".codex-home"),
   );
   expect(JSON.stringify(start)).not.toContain("sk-test-FAKE");
 });

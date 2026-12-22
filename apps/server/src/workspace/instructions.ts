@@ -90,7 +90,13 @@ export interface InstructionsInput {
   /** The persona (the agent's `persona.md`, spec §8.4), rendered under "Your role"; null (or blank) when there is none. */
   persona: string | null;
   manager: ManagerRef;
+  /** The process's cwd as its runner shows it. */
   workdir: string;
+  /**
+   * The agent's notes (runners spec §7.6): `path` is `$BROWNIE_DRIVE/agents/<ref>/AGENTS.md` as the runner shows it;
+   * `text`, when set, is copied in under "Your notes" by a harness that inlines them.
+   */
+  notes: { path: string; text?: string };
   projects: { name: string; hostPath: string }[];
   secretNames: string[];
   peers: OrgEntry[];
@@ -300,9 +306,19 @@ function roleSection(persona: string | null): string[] {
   return persona ? ["## Your role", "", persona, ""] : [];
 }
 
-/** Spec §8.4 (exact copy): where the agent keeps its own notes, as opposed to its role. */
-const NOTES_LINE =
-  "Keep notes you want to carry forward in AGENTS.md in your working directory; your role above is set by your managers.";
+/** Runners spec §7.6 (exact copy): where the agent keeps its own notes, by their real path on its runner. */
+const notesLine = (path: string) =>
+  `- Your notes: \`${path}\`. Keep what you want to carry forward there.`;
+
+/**
+ * The notes themselves, last (spec §7.6): imported by their path, or copied in. Nothing when the harness reads them by
+ * itself (Codex on a Host runner, whose cwd is the agent's folder) or a copy would be empty.
+ */
+function notesSection(notes: InstructionsInput["notes"], by?: "import" | "inline"): string[] {
+  if (by === "import") return ["", "## Your notes", "", `@${notes.path}`];
+  if (by === "inline" && notes.text?.trim()) return ["", "## Your notes", "", notes.text.trimEnd()];
+  return [];
+}
 
 export function buildInstructions(
   i: InstructionsInput,
@@ -313,6 +329,8 @@ export function buildInstructions(
     notes?: readonly string[];
     /** The harness's sentence after the working-directory line (Claude Code: a CLAUDE.md there isn't loaded). */
     workdirNote?: string;
+    /** How the notes reach the harness (`InstructionLines.notesBy`); absent: only the notes line. */
+    notesBy?: "import" | "inline";
   },
 ): string {
   const secretNames = i.secretNames.filter(isStrictEnvDisplayName);
@@ -378,7 +396,8 @@ export function buildInstructions(
     ...(i.kind !== "ephemeral" && i.reports.length ? restartingReportsSection(h.caps) : []),
     ...(i.chiefOfStaff ? chiefOfStaffSection(i.chiefOfStaff.ownerName, h.caps) : []),
     "## Your workspace",
-    `- Your working directory is ${i.workdir}. It is yours; files you create there persist. ${NOTES_LINE}${h.workdirNote ? ` ${h.workdirNote}` : ""}`,
+    `- Your working directory is ${i.workdir}. It is yours; files you create there persist.${h.workdirNote ? ` ${h.workdirNote}` : ""}`,
+    notesLine(i.notes.path),
     ...(i.projects.length
       ? [
           "- Granted projects (read and write):",
@@ -396,6 +415,7 @@ export function buildInstructions(
         ]
       : []),
     ...(h.notes ?? []),
+    ...notesSection(i.notes, h.notesBy),
   ];
   return `${lines.join("\n")}\n`;
 }

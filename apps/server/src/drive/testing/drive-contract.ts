@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
-import { DRIVE_NAME_REFUSED, type DriveClient, DriveError } from "../client.ts";
+import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE, type DriveClient, DriveError } from "../client.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,7 +24,6 @@ export function driveContract(make: () => DriveClient) {
 
     test("a stream write reads back and readStream reports its size", async () => {
       const { drive, root } = fresh();
-      const { Readable } = await import("node:stream");
       await drive.write(`${root}/s.bin`, Readable.from([Buffer.from("ab"), Buffer.from("cde")]));
       const s = await drive.readStream(`${root}/s.bin`);
       const chunks: Buffer[] = [];
@@ -69,6 +69,16 @@ export function driveContract(make: () => DriveClient) {
       await drive.move(`${root}/from.txt`, `${root}/deep/er/to.txt`);
       expect(await drive.stat(`${root}/from.txt`)).toBeUndefined();
       expect((await drive.read(`${root}/deep/er/to.txt`))?.body.toString()).toBe("m");
+    });
+
+    test("move of a folder carries everything under it", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/a/x.jsonl`, Buffer.from("x"));
+      await drive.write(`${root}/a/sub/y.jsonl`, Buffer.from("y"));
+      await drive.move(`${root}/a`, `${root}/b/a`);
+      expect(await drive.stat(`${root}/a`)).toBeUndefined();
+      expect((await drive.read(`${root}/b/a/x.jsonl`))?.body.toString()).toBe("x");
+      expect((await drive.read(`${root}/b/a/sub/y.jsonl`))?.body.toString()).toBe("y");
     });
 
     test("copy of one file leaves the source", async () => {
@@ -130,6 +140,66 @@ export function driveContract(make: () => DriveClient) {
       expect(await drive.stat(`${root}/r.txt`)).toBeUndefined();
       await drive.restore(`${root}/r.txt`, at);
       expect((await drive.read(`${root}/r.txt`))?.body.toString()).toBe("before");
+    });
+
+    test("restore of a deleted folder brings back every file under it", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      await drive.write(`${root}/d/a.txt`, Buffer.from("A"));
+      await drive.write(`${root}/d/sub/b.txt`, Buffer.from("B"));
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.removeFolder(`${root}/d`);
+      await drive.restore(`${root}/d`, at);
+      expect((await drive.read(`${root}/d/a.txt`))?.body.toString()).toBe("A");
+      expect((await drive.read(`${root}/d/sub/b.txt`))?.body.toString()).toBe("B");
+    });
+
+    test("restore of a deleted link rejects: a link keeps no history", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      await drive.write(`${root}/t.txt`, Buffer.from("T"));
+      await drive.link(`${root}/l`, `${root}/t.txt`);
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.unlink(`${root}/l`);
+      await expect(drive.restore(`${root}/l`, at)).rejects.toMatchObject({ status: 404 });
+      expect(await drive.stat(`${root}/l`)).toBeUndefined();
+    });
+
+    test("a write to a link writes its target, and the link stays", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/t.txt`, Buffer.from("T"));
+      await drive.link(`${root}/l`, `${root}/t.txt`);
+      await drive.write(`${root}/l`, Buffer.from("X"));
+      expect((await drive.read(`${root}/t.txt`))?.body.toString()).toBe("X");
+      expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+    });
+
+    test("a stream that fails mid-write rejects with its own error and leaves no file", async () => {
+      const { drive, root } = fresh();
+      async function* refusing() {
+        yield Buffer.alloc(1024 * 1024, 1);
+        throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+      }
+      await expect(drive.write(`${root}/cut.bin`, Readable.from(refusing()))).rejects.toMatchObject(
+        {
+          status: 413,
+          code: "too_large",
+        },
+      );
+      expect(await drive.stat(`${root}/cut.bin`)).toBeUndefined();
+    });
+
+    test("setAcl on a file keeps it the same file", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/f.txt`, Buffer.from("f"));
+      await drive.setAcl(`${root}/f.txt`, []);
+      expect(await drive.stat(`${root}/f.txt`)).toMatchObject({ kind: "file", size: 1 });
+      await drive.remove(`${root}/f.txt`);
+      expect(await drive.stat(`${root}/f.txt`)).toBeUndefined();
     });
 
     test("restore of a path with no history rejects", async () => {

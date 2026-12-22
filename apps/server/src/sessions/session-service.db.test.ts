@@ -1,14 +1,3 @@
-import {
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  unlinkSync,
-} from "node:fs";
 import path from "node:path";
 import { HARNESSES } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
@@ -16,7 +5,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
-import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 import { compactThreshold } from "./session-service.ts";
 import {
   claudeProjectDir,
@@ -24,9 +12,9 @@ import {
   codexRollout,
   compactedSession,
   completeTurn,
+  driveTree,
   sessionTranscript,
   unfinishedSession,
-  writeFile,
 } from "./testing.ts";
 
 // B2 §7.3: SessionService.start, against real Postgres and the scripted harness driver.
@@ -52,8 +40,21 @@ beforeEach(async () => {
 });
 afterEach(() => t.close());
 
-const cfgOf = (dir = ".claude-config") => path.join(workdir, dir);
-/** The parent ran one completed turn on session `sess-p`, whose JSONL is on disk. */
+/** One of the parent's config folders on the drive, where every process of its workspace keeps its files. */
+const cfgOf = (dir = ".claude-config") => `/agents/${cpo.ref}/${dir}`;
+const put = async (file: string, content: string) => {
+  await t.drive.write(file, Buffer.from(content));
+};
+const read = async (file: string) => (await t.drive.read(file))?.body.toString("utf8");
+const tree = (dir: string) => driveTree(t.drive, dir);
+/** The files a start generated in one of the parent's config folders on the drive, by path. */
+const driveFilesOf = (ref: string, dir: string) =>
+  Object.fromEntries(
+    [...t.drive.files()]
+      .filter(([f]) => f.startsWith(`/agents/${ref}/${dir}/`))
+      .map(([f, body]) => [f, body.toString("base64")]),
+  );
+/** The parent ran one completed turn on session `sess-p`, whose JSONL is on the drive. */
 async function parentRan(
   o: { anchor?: string; contextTokens?: number; recorded?: string; unfinished?: true } = {},
 ) {
@@ -63,7 +64,7 @@ async function parentRan(
     cookie,
     sessionId: "sess-p",
   });
-  writeFile(
+  await put(
     path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"),
     o.unfinished ? unfinishedSession() : claudeSession(o.anchor ?? ANCHOR, o.contextTokens),
   );
@@ -95,23 +96,6 @@ const procOf = async (handle: string): Promise<FakeProcess> => {
 const rows = (sql: typeof t.sql, toId: string) =>
   sql<{ kind: string; notice: string | null; body: string; subject_agent_id: string | null }[]>`
     select kind, notice, body, subject_agent_id from messages where to_id = ${toId} order by created_at`;
-/** Every entry under `dir`, by relative path: a file's bytes, a folder, or a link and its target (never followed). */
-function tree(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of readdirSync(dir, { recursive: true }) as string[]) {
-    const abs = path.join(dir, name);
-    const st = lstatSync(abs);
-    out[name] = st.isFile()
-      ? readFileSync(abs, "base64")
-      : st.isDirectory()
-        ? "<dir>"
-        : st.isSymbolicLink()
-          ? `<link ${readlinkSync(abs)}>`
-          : "<other>";
-  }
-  return out;
-}
-
 test("a human's Session request makes a session forked at the parent's last completed turn and delivers the brief as that human's message", async () => {
   await parentRan();
   const { session, started } = await start();
@@ -129,12 +113,12 @@ test("a human's Session request makes a session forked at the parent's last comp
   // The snapshot is the cut copy (bookkeeping after the anchor dropped), in the session's own config dir.
   const sessionCfg = cfgOf(`.claude-config-${session.ref}`);
   expect(
-    readFileSync(
-      path.join(claudeProjectDir(sessionCfg, workdir), `${fork.snapshotId}.jsonl`),
-      "utf8",
-    ),
+    await read(path.join(claudeProjectDir(sessionCfg, workdir), `${fork.snapshotId}.jsonl`)),
   ).toBe(`${claudeSession(ANCHOR).split("\n").slice(0, 2).join("\n")}\n`);
-  expect(p.spec.env.CLAUDE_CONFIG_DIR).toBe(sessionCfg);
+  // The process runs with that config folder, as its runner shows the drive: it finds the copy there.
+  expect(p.spec.env.CLAUDE_CONFIG_DIR).toBe(
+    path.join(t.brownieHome, "drive", cpo.ref, "agents", cpo.ref, `.claude-config-${session.ref}`),
+  );
   p.emit(ev.session("sess-b"));
   await vi.waitFor(async () =>
     expect((await agentRowOf(t.app, await handleNamed("pricing")))?.sessionId).toBe("sess-b"),
@@ -215,10 +199,10 @@ test("a session start sends peer_joined to the parent only, and a session_starte
 
 test("the parent's instruction file, config dirs and config documents are unchanged by a session start", async () => {
   await parentRan();
-  const own = tree(cfgOf());
-  const config = tree(agentConfigDir(t.brownieHome, t.seededRef("cpo")));
+  const own = await tree(cfgOf());
+  const generated = driveFilesOf(cpo.ref, ".claude-config");
   const docs = await t.app.configStore.read(t.seededRef("cpo"));
-  expect(Object.keys(own)).toContain("CLAUDE.md");
+  expect(Object.keys(generated)).toContain(`/agents/${cpo.ref}/.claude-config/CLAUDE.md`);
   await (await start()).started;
   const p = await procOf(await handleNamed("pricing"));
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
@@ -226,28 +210,56 @@ test("the parent's instruction file, config dirs and config documents are unchan
   // The one addition: the shared memory folder the session links to, created (empty) in the parent's project folder.
   const memory = path.relative(cfgOf(), path.join(claudeProjectDir(cfgOf(), workdir), "memory"));
   expect(own).not.toHaveProperty(memory);
-  expect(tree(cfgOf())).toEqual({ ...own, [memory]: "<dir>" });
-  expect(tree(agentConfigDir(t.brownieHome, t.seededRef("cpo")))).toEqual(config);
+  expect(await tree(cfgOf())).toEqual({ ...own, [memory]: "<dir>" });
+  expect(driveFilesOf(cpo.ref, ".claude-config")).toEqual(generated);
   expect(await t.app.configStore.read(t.seededRef("cpo"))).toEqual(docs);
 });
 
-test("the session shares the parent's memory folder, and gets a copy of the session's sidecar folder", async () => {
+test("a fork cuts main's transcript and writes the copy under the session's config folder", async () => {
   await parentRan();
   const project = claudeProjectDir(cfgOf(), workdir);
-  writeFile(path.join(project, "sess-p", "subagents", "agent-1.jsonl"), '{"uuid":"s"}\n');
+  // Main's transcript runs on past its last clean point, and has a sidecar folder (its subagents' transcripts).
+  await put(
+    path.join(project, "sess-p.jsonl"),
+    `${claudeSession(ANCHOR)}${JSON.stringify({ type: "user", uuid: "p-2", sessionId: "sess-p" })}\n`,
+  );
+  await put(path.join(project, "sess-p", "subagents", "agent-1.jsonl"), '{"uuid":"s"}\n');
   const { session, started } = await start();
   await started;
   const sessionProject = claudeProjectDir(cfgOf(`.claude-config-${session.ref}`), workdir);
-  const memory = path.join(sessionProject, "memory");
-  expect(lstatSync(memory).isSymbolicLink()).toBe(true);
-  expect(path.resolve(sessionProject, readlinkSync(memory))).toBe(path.join(project, "memory"));
-  expect(statSync(path.join(project, "memory")).isDirectory()).toBe(true);
-  const { snapshotId } = (await procOf(await handleNamed("pricing"))).opts.fork as {
-    snapshotId: string;
-  };
-  expect(
-    readFileSync(path.join(sessionProject, snapshotId, "subagents", "agent-1.jsonl"), "utf8"),
-  ).toBe('{"uuid":"s"}\n');
+  expect(await tree(sessionProject)).toEqual({
+    [`${session.id}.jsonl`]: Buffer.from(
+      `${claudeSession(ANCHOR).split("\n").slice(0, 2).join("\n")}\n`,
+    ).toString("base64"),
+    [session.id]: "<dir>",
+    [`${session.id}/subagents`]: "<dir>",
+    [`${session.id}/subagents/agent-1.jsonl`]: Buffer.from('{"uuid":"s"}\n').toString("base64"),
+    memory: `<link ${path.join(project, "memory")}>`,
+  });
+  // Main's own files are left as they were.
+  expect(await read(path.join(project, "sess-p.jsonl"))).toContain('"uuid":"p-2"');
+  expect(await read(path.join(project, "sess-p", "subagents", "agent-1.jsonl"))).toBe(
+    '{"uuid":"s"}\n',
+  );
+});
+
+test("a fork's memory folder is a link to main's", async () => {
+  await parentRan();
+  const project = claudeProjectDir(cfgOf(), workdir);
+  const { session, started } = await start();
+  await started;
+  const sessionProject = claudeProjectDir(cfgOf(`.claude-config-${session.ref}`), workdir);
+  // A server link, to main's memory folder, made (empty) for it: a link's target must exist.
+  expect(await t.drive.stat(path.join(sessionProject, "memory"))).toMatchObject({
+    kind: "link",
+    linkTarget: path.join(project, "memory"),
+  });
+  expect((await t.drive.stat(path.join(project, "memory")))?.kind).toBe("dir");
+  // What the session writes there is main's.
+  await put(path.join(project, "memory", "MEMORY.md"), "shared");
+  expect(await t.drive.list(path.join(project, "memory"))).toEqual([
+    expect.objectContaining({ name: "MEMORY.md", kind: "file" }),
+  ]);
 });
 
 test("a From-main start with no completed turn is refused for a person and an agent, with no row; an Empty one needs none", async () => {
@@ -274,14 +286,16 @@ test("a session file with no finished turn refuses the start (422 fork_failed) a
   expect(await t.sql`select id from principals where handle like 'cpo-pricing%'`).toEqual([]);
   expect((await rows(t.sql, cpo.id)).filter((r) => r.kind.startsWith("peer_"))).toEqual([]);
   expect(
-    readdirSync(workdir).filter((n) => n.startsWith(".claude-config-") && n !== ".claude-config"),
+    (await t.drive.list(`/agents/${cpo.ref}`))
+      .map((e) => e.name)
+      .filter((n) => n.startsWith(".claude-config-")),
   ).toEqual([]);
 });
 
 test("a session started right after a manual compact is cut at the compaction's summary, not at the turn before it (Claude)", async () => {
   // The compact's turn records no anchor: the last recorded one is the turn before the compaction.
   await parentRan();
-  writeFile(
+  await put(
     path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"),
     compactedSession(ANCHOR, "summary-1"),
   );
@@ -289,10 +303,7 @@ test("a session started right after a manual compact is cut at the compaction's 
   await started;
   const p = await procOf(await handleNamed("pricing"));
   const fork = p.opts.fork as { snapshotId: string };
-  const copy = readFileSync(
-    path.join(sessionProjectOf(session), `${fork.snapshotId}.jsonl`),
-    "utf8",
-  );
+  const copy = await read(path.join(sessionProjectOf(session), `${fork.snapshotId}.jsonl`));
   // Up to and including the summary: the boundary is kept, the parent's running turn isn't.
   expect(copy).toBe(
     `${compactedSession(ANCHOR, "summary-1").split("\n").slice(0, 5).join("\n")}\n`,
@@ -328,7 +339,7 @@ test("a large context starts with a compact around the brief; a small one doesn'
   await vi.waitFor(() => expect(p.sent.length).toBe(1));
   expect(p.sent[0]?.[0]).toMatchObject({ fromKind: "human" });
   // Small: one token under the threshold, no compaction.
-  writeFile(
+  await put(
     path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"),
     claudeSession(ANCHOR, COMPACT_THRESHOLD - 1),
   );
@@ -345,7 +356,7 @@ test("a session's start makes a sibling under the original, forked from main's f
   const p = await procOf(await handleNamed("pricing"));
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
   await (await runtimeOf(t.app, await handleNamed("pricing")))?.settled();
-  writeFile(
+  await put(
     path.join(
       claudeProjectDir(cfgOf(`.claude-config-${first.session.ref}`), workdir),
       "sess-b.jsonl",
@@ -368,10 +379,10 @@ test("a session's start makes a sibling under the original, forked from main's f
   const sessionCfg = cfgOf(`.claude-config-${sib.session.ref}`);
   const { snapshotId } = q.opts.fork as { snapshotId: string };
   expect(
-    readFileSync(path.join(claudeProjectDir(sessionCfg, workdir), `${snapshotId}.jsonl`), "utf8"),
+    await read(path.join(claudeProjectDir(sessionCfg, workdir), `${snapshotId}.jsonl`)),
   ).toContain(`"uuid":"${ANCHOR}"`);
   expect(
-    readFileSync(path.join(claudeProjectDir(sessionCfg, workdir), `${snapshotId}.jsonl`), "utf8"),
+    await read(path.join(claudeProjectDir(sessionCfg, workdir), `${snapshotId}.jsonl`)),
   ).not.toContain('"uuid":"b-1"');
   const added = (await rows(t.sql, cpo.id)).slice(before);
   expect(added.filter((r) => r.kind === "peer_joined")).toEqual([
@@ -457,7 +468,7 @@ test("a Chief of Staff, a spawned agent, or a Codex agent with sessions off can'
 test("a Codex session copies the rollout into its own CODEX_HOME and forks the source thread at the cut turn", async () => {
   await t.seedAgent({ handle: "cx", harness: "codex" });
   const cx = (await agentRowOf(t.app, "cx")) as AgentRecord;
-  const cxDir = agentWorkdir(t.brownieHome, cx.ref);
+  const cxDir = `/agents/${cx.ref}`;
   await completeTurn(t, driver, {
     handle: "cx",
     ref: cx.ref,
@@ -471,7 +482,7 @@ test("a Codex session copies the rollout into its own CODEX_HOME and forks the s
     "10",
     "rollout-2026-12-10T10-00-00-thread-1.jsonl",
   );
-  writeFile(path.join(cxDir, ".codex-home", rel), codexRollout("turn-1"));
+  await put(path.join(cxDir, ".codex-home", rel), codexRollout("turn-1"));
   const run = await t.app.sessions.start({
     agent: cx,
     from: "main",
@@ -482,7 +493,7 @@ test("a Codex session copies the rollout into its own CODEX_HOME and forks the s
   await run.started;
   const p = await procOf(await handleNamed("pricing"));
   expect(p.opts.fork).toEqual({ threadId: "thread-1", lastTurnId: "turn-1" });
-  expect(readFileSync(path.join(cxDir, `.codex-home-${run.session.ref}`, rel), "utf8")).toBe(
+  expect(await read(path.join(cxDir, `.codex-home-${run.session.ref}`, rel))).toBe(
     codexRollout("turn-1"),
   );
 });
@@ -498,9 +509,9 @@ test("a Codex session started right after a compact forks at the compaction's tu
   });
   // The rollout went on after the last recorded turn: a compaction (its own turn, completed) and a running turn.
   const line = (payload: object) => JSON.stringify({ type: "event_msg", payload });
-  writeFile(
+  await put(
     path.join(
-      agentWorkdir(t.brownieHome, cx.ref),
+      `/agents/${cx.ref}`,
       ".codex-home",
       "sessions",
       "2026",
@@ -540,9 +551,9 @@ test("a rollout with no completed turn refuses the start and leaves no session (
     cookie,
     sessionId: "thread-1",
   });
-  writeFile(
+  await put(
     path.join(
-      agentWorkdir(t.brownieHome, cx.ref),
+      `/agents/${cx.ref}`,
       ".codex-home",
       "sessions",
       "2026",
@@ -571,23 +582,22 @@ test("a rollout with no completed turn refuses the start and leaves no session (
 test("a Codex rollout is found only through real folders: a sessions folder or level that is a link isn't listed (I1)", async () => {
   await t.seedAgent({ handle: "cx", harness: "codex" });
   const cx = (await agentRowOf(t.app, "cx")) as AgentRecord;
-  const cxDir = agentWorkdir(t.brownieHome, cx.ref);
+  const cxDir = `/agents/${cx.ref}`;
   await completeTurn(t, driver, {
     handle: "cx",
     ref: cx.ref,
     cookie,
     sessionId: "thread-1",
   });
-  // The rollout sits in a tree outside the workdir; the agent links its sessions folder (then a level) to it.
-  const outside = path.join(t.brownieHome, "planted");
-  writeFile(
+  // The rollout sits in a tree outside the agent's folder; the agent links its sessions folder (then a level) to it.
+  const outside = "/agents/someone-else/.codex-home/sessions";
+  await put(
     path.join(outside, "2026", "12", "10", "rollout-2026-12-10T10-00-00-thread-1.jsonl"),
     codexRollout("turn-1"),
   );
   const sessions = path.join(cxDir, ".codex-home", "sessions");
-  rmSync(sessions, { recursive: true, force: true });
-  mkdirSync(path.dirname(sessions), { recursive: true });
-  symlinkSync(outside, sessions);
+  await t.drive.removeFolder(sessions);
+  await t.drive.link(sessions, outside);
   const go = (name: string) =>
     t.app.sessions.start({
       agent: cx,
@@ -597,9 +607,8 @@ test("a Codex rollout is found only through real folders: a sessions folder or l
       firstMessage: "Price it.",
     });
   await expect(go("one")).rejects.toMatchObject({ code: "fork_failed" });
-  unlinkSync(sessions);
-  mkdirSync(sessions);
-  symlinkSync(path.join(outside, "2026"), path.join(sessions, "2026"));
+  await t.drive.unlink(sessions);
+  await t.drive.link(path.join(sessions, "2026"), path.join(outside, "2026"));
   await expect(go("two")).rejects.toMatchObject({ code: "fork_failed" });
   expect(await t.sql`select id from agents where kind = 'session'`).toEqual([]);
 });
@@ -684,7 +693,7 @@ test("a restart whose fork still fails keeps the session errored fork_failed and
   await forkCarried(session);
   const before = driver.startsOf(session.handle).length;
   // The parent's file has no clean point to cut at any more.
-  writeFile(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), unfinishedSession());
+  await put(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), unfinishedSession());
   const res = await restart(session);
   expect(res.statusCode).toBe(409);
   expect(res.json().error).toMatchObject({ code: "fork_failed", message: missing("cpo") });
@@ -702,7 +711,7 @@ async function parentMovedOn(anchor: string) {
   await t.sql`
     insert into turns (id, agent_id, started_at, ended_at)
     values (${`turn-${anchor}`}, ${cpo.id}, now() + ${`${moved} minutes`}::interval, now() + ${`${moved} minutes`}::interval)`;
-  writeFile(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), claudeSession(anchor));
+  await put(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), claudeSession(anchor));
 }
 const BRIEF = "Work out the pricing.\nThen tell me.";
 const CARRIED = "The fork carried the parent's in-flight turn.";
@@ -718,7 +727,7 @@ test("a fork that carried the parent's in-flight turn errors the session after i
   await started;
   const p = await procOf(await handleNamed("pricing"));
   const project = sessionProjectOf(session);
-  writeFile(
+  await put(
     path.join(project, "sess-b.jsonl"),
     sessionTranscript(ANCHOR, "sess-b", { foreign: true }),
   );
@@ -731,7 +740,8 @@ test("a fork that carried the parent's in-flight turn errors the session after i
       lastError: CARRIED,
     }),
   );
-  expect(p.stopped).toBe(true);
+  // The errored status is published before the process is told to stop.
+  await vi.waitFor(() => expect(p.stopped).toBe(true));
   await rt?.settled();
   // D62: the failure drops the bad session, so the Restart forks again instead of resuming it.
   expect((await agentRowOf(t.app, await handleNamed("pricing")))?.sessionId).toBeNull();
@@ -742,7 +752,7 @@ test("a fork that carried the parent's in-flight turn errors the session after i
   await vi.waitFor(() => expect(driver.startsOf(pricingHandle)).toHaveLength(2));
   const q = driver.startsOf(await handleNamed("pricing")).at(-1) as FakeProcess;
   expect(q.opts).toEqual({ fork: { snapshotId: session.id }, transport: expect.any(Function) });
-  expect(readFileSync(path.join(project, `${session.id}.jsonl`), "utf8")).toContain('"uuid":"a-2"');
+  expect(await read(path.join(project, `${session.id}.jsonl`))).toContain('"uuid":"a-2"');
   // D59: the brief went to the dropped session, so the re-fork sends it again, once, from the human who started it.
   q.emit(ev.session("sess-b2"));
   await vi.waitFor(() => expect(q.sent.length).toBe(1));
@@ -763,7 +773,7 @@ test("each successful re-fork resends the brief once; a re-fork whose brief stil
   const rt = await runtimeOf(t.app, await handleNamed("pricing"));
   for (const n of [1, 2]) {
     const p = await procOf(await handleNamed("pricing"));
-    writeFile(
+    await put(
       path.join(sessionProjectOf(session), `sess-b${n}.jsonl`),
       sessionTranscript(n === 1 ? ANCHOR : "a-2", `sess-b${n}`, { foreign: true }),
     );
@@ -787,11 +797,11 @@ test("a carried turn whose lines took the session's own session id is caught by 
   await started;
   const p = await procOf(await handleNamed("pricing"));
   // The parent kept going after the cut: its in-flight prompt `p-2` follows the anchor in its own file.
-  writeFile(
+  await put(
     path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"),
     `${claudeSession(ANCHOR)}${JSON.stringify({ type: "user", uuid: "p-2", sessionId: "sess-p" })}\n`,
   );
-  writeFile(
+  await put(
     path.join(sessionProjectOf(session), "sess-b.jsonl"),
     sessionTranscript(ANCHOR, "sess-b", { foreign: "rewritten" }),
   );
@@ -805,13 +815,13 @@ test("a carried turn whose lines took the session's own session id is caught by 
 test("after a compact, the fork check still reads the source's own file: a carried line with the session's session id is caught (D61)", async () => {
   await parentRan();
   const compacted = compactedSession(ANCHOR, "summary-1");
-  writeFile(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), compacted);
+  await put(path.join(claudeProjectDir(cfgOf(), workdir), "sess-p.jsonl"), compacted);
   const { session, started } = await start();
   await started;
   const p = await procOf(await handleNamed("pricing"));
   // The copy up to the summary, then the parent's running prompt carried in under the session's own session id.
   const copy = compacted.split("\n").slice(0, 5);
-  writeFile(
+  await put(
     path.join(sessionProjectOf(session), "sess-b.jsonl"),
     `${[
       ...copy,
@@ -842,14 +852,14 @@ test("a restart of a session with a session of its own resumes it and never fork
   await started;
   const p = await procOf(await handleNamed("pricing"));
   const snapshot = path.join(sessionProjectOf(session), `${session.id}.jsonl`);
-  writeFile(
+  await put(
     path.join(sessionProjectOf(session), "sess-b.jsonl"),
     sessionTranscript(ANCHOR, "sess-b"),
   );
   p.emit(ev.session("sess-b"), ev.turn(), ev.usage(), ev.end());
   const rt = await runtimeOf(t.app, await handleNamed("pricing"));
   await rt?.settled();
-  const kept = readFileSync(snapshot, "utf8");
+  const kept = await read(snapshot);
   await parentMovedOn("a-2");
   // An idle session's Restart hibernates it; the next message starts it again.
   expect((await restart(session)).statusCode).toBe(202);
@@ -861,7 +871,7 @@ test("a restart of a session with a session of its own resumes it and never fork
     resumeSessionId: "sess-b",
     transport: expect.any(Function),
   });
-  expect(readFileSync(snapshot, "utf8")).toBe(kept);
+  expect(await read(snapshot)).toBe(kept);
   expect(await briefsTo(session.id)).toEqual([or.id]);
 });
 
@@ -886,7 +896,7 @@ test("a clean first turn passes the fork check", async () => {
   const { session, started } = await start();
   await started;
   const p = await procOf(await handleNamed("pricing"));
-  writeFile(
+  await put(
     path.join(sessionProjectOf(session), "sess-b.jsonl"),
     sessionTranscript(ANCHOR, "sess-b"),
   );
@@ -900,7 +910,7 @@ test("a clean first turn passes the fork check", async () => {
 /** The carried fork of the session's first turn: it errors, stops and drops its session; the parent then moves on. */
 async function forkCarried(session: AgentRecord) {
   const p = await procOf(session.handle);
-  writeFile(
+  await put(
     path.join(sessionProjectOf(session), "sess-b.jsonl"),
     sessionTranscript(ANCHOR, "sess-b", { foreign: true }),
   );
@@ -988,9 +998,9 @@ test("a carried fork that later fails with FORK_LOST still cuts again on Restart
   const pricingHandle = await handleNamed("pricing");
   await vi.waitFor(() => expect(driver.startsOf(pricingHandle)).toHaveLength(2));
   // Cut again at the parent's current turn, not the kept snapshot that carried its turn.
-  expect(
-    readFileSync(path.join(sessionProjectOf(session), `${session.id}.jsonl`), "utf8"),
-  ).toContain('"uuid":"a-2"');
+  expect(await read(path.join(sessionProjectOf(session), `${session.id}.jsonl`))).toContain(
+    '"uuid":"a-2"',
+  );
 });
 
 test("two Restarts at once send the brief once", async () => {
@@ -1015,12 +1025,9 @@ test("an Empty session has no snapshot, gets the memory link and its first messa
   expect(session).toMatchObject({ startedFrom: "empty", startedBy: cpo.id });
   const sessionProject = sessionProjectOf(session);
   // No snapshot: nothing is copied; only the memory link to main's memory folder exists.
-  expect(readdirSync(sessionProject)).toEqual(["memory"]);
-  const memory = path.join(sessionProject, "memory");
-  expect(lstatSync(memory).isSymbolicLink()).toBe(true);
-  expect(path.resolve(sessionProject, readlinkSync(memory))).toBe(
-    path.join(claudeProjectDir(cfgOf(), workdir), "memory"),
-  );
+  expect(await tree(sessionProject)).toEqual({
+    memory: `<link ${path.join(claudeProjectDir(cfgOf(), workdir), "memory")}>`,
+  });
   const p = await procOf(await handleNamed("pricing"));
   expect(p.opts.fork).toBeUndefined(); // a fresh conversation
   p.emit(ev.session("sess-e"));
@@ -1049,9 +1056,10 @@ test("an Empty Codex session starts a fresh thread", async () => {
   const p = await procOf(await handleNamed("pricing"));
   expect(p.opts.fork).toBeUndefined();
   // Nothing was copied from main: no rollout in the session's own CODEX_HOME.
-  const home = path.join(agentWorkdir(t.brownieHome, cx.ref), `.codex-home-${run.session.ref}`);
   expect(
-    (readdirSync(home, { recursive: true }) as string[]).filter((n) => n.includes("rollout-")),
+    Object.keys(driveFilesOf(cx.ref, `.codex-home-${run.session.ref}`)).filter((n) =>
+      n.includes("rollout-"),
+    ),
   ).toEqual([]);
 });
 
@@ -1067,7 +1075,7 @@ test("a session with no first message starts no process; the first message writt
   }
   // The From-main fork was cut at Start, so it holds main's context as of then.
   expect(
-    readFileSync(path.join(sessionProjectOf(main.session), `${main.session.id}.jsonl`), "utf8"),
+    await read(path.join(sessionProjectOf(main.session), `${main.session.id}.jsonl`)),
   ).toContain(`"uuid":"${ANCHOR}"`);
   await messageSession(main.session, "first!");
   await messageSession(empty.session, "first!");

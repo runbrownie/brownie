@@ -3,9 +3,10 @@ import type { AgentRuntimeSpec } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { expect, test, vi } from "vitest";
 import { buildHarnessRegistry } from "../../harnesses/index.ts";
+import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
+import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
 import { WorkspaceHosts } from "../workspace-host.ts";
 import type { DockerClient, ExecStream } from "./client.ts";
-import { type ContainerManager, ROOT_EXEC_ENV } from "./containers.ts";
 import {
   dockerTransport,
   HARNESS_WRAPPER,
@@ -164,7 +165,6 @@ test("a Codex agent: terminate signals a `codex` pid and refuses any other, by t
       claude: { host: "claude", docker: "claude" },
       codex: { host: "codex", docker: "codex" },
     },
-    stateDir: "/nonexistent/state",
     image: {
       docker: { imageId: async () => undefined, imageLabel: async () => undefined },
       ref: "i",

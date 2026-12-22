@@ -1,4 +1,4 @@
-import { type Db, schema } from "@brownie/db";
+import { type Db, schema, type UploadRow } from "@brownie/db";
 import {
   type AgentStatus,
   type FactCode,
@@ -169,6 +169,14 @@ export class Router {
       log: FastifyBaseLogger;
       neighborhood: Neighborhood;
       loopGuard: LoopGuard;
+      /**
+       * The uploads' paths as the agent's runner shows them (runners spec §7.7), or the reason it can't. Left out, a
+       * file's drive path is used as it is.
+       */
+      attachedPaths?: (
+        agentId: string,
+        rows: UploadRow[],
+      ) => Promise<string[] | { refused: string }>;
     },
   ) {}
 
@@ -381,7 +389,15 @@ export class Router {
           results: targets.map((t) => t.refused ?? refusal(t.to, "invalid_attachment", reason)),
         };
       }
-      fullBody = bodyWithAttachments(body, files);
+      const paths =
+        (await this.d.attachedPaths?.(only.id, files)) ?? files.map((r) => r.storedPath);
+      if ("refused" in paths)
+        return {
+          results: targets.map(
+            (t) => t.refused ?? refusal(t.to, "invalid_attachment", paths.refused),
+          ),
+        };
+      fullBody = bodyWithAttachments(body, paths);
       attachments = files.map(attachmentOf);
     }
     if (Buffer.byteLength(fullBody, "utf8") > MAX_BODY_BYTES)

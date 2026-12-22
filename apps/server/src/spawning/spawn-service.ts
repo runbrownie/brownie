@@ -201,7 +201,7 @@ export class SpawnService {
   private async copyOf(name: string, runner: string): Promise<Copy | null> {
     try {
       const profile = await this.d.profiles.loadValid(name);
-      const copy = await readProfileCopy(profile, this.d.profiles.dir);
+      const copy = readProfileCopy(profile, name);
       const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runner }, ["projects"]));
       const parsed = this.d.configs.parse(
         Object.fromEntries(Object.entries(files).map(([k, content]) => [k, { content }])) as Record<
@@ -307,7 +307,7 @@ export class SpawnService {
       const spawner = await principalById(this.d.db, caller.id);
       if (!spawner) throw new Error(`No principal ${caller.id}`);
       await workspace.lock.run(ref, async () => {
-        await configs.create(agent, copy.files, copy.copy.skillsFrom, copy.copy.avatar);
+        await configs.create(agent, copy.files, copy.copy.fromProfile);
         made.config = true;
         await workspace.seedWorkspace(ref, copy.profile, {
           handle,

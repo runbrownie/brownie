@@ -11,6 +11,7 @@ import { secretStartError } from "../agents/errors.ts";
 import { PolicyInputs } from "../agents/policy-inputs.ts";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { Vault } from "../crypto/vault.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { KitIndex } from "../kits/kit-index.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
@@ -66,11 +67,11 @@ beforeEach(async () => {
     { id: "s3", key: "figma", displayName: "figma", valueEnc: vault.seal(FIGMA, "secrets:s3") },
   ]);
   lock = new KeyedMutex();
-  const library = hostOnlyLibrary(hs, home);
+  const library = hostOnlyLibrary(hs);
   configs = testConfigStore(t.db, home, lock);
   kits = new KitIndex({
     db: t.db,
-    brownieHome: home,
+    drive: driveOfHome(home),
     library,
     readModel: new ConfigReadModel({ db: t.db, configs }),
     policy: new PolicyInputs({ runners: thisMachineTestRunners() }),

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { type BrownieMessage, renderEnvelopes } from "@brownie/harness";
 import type { Actor, ChatPage } from "@brownie/shared";
@@ -13,7 +13,15 @@ import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { workspaceKeysDir } from "../workspace/paths.ts";
-import { claudeProjectDir, claudeSession, completeTurn, writeFile } from "./testing.ts";
+import {
+  claudeProjectDir,
+  claudeSession,
+  completeTurn,
+  driveConfigOf,
+  driveTree,
+  putDriveFile,
+  writeFile,
+} from "./testing.ts";
 
 // B3 §8.1: ending a session (archive), the confirm protocol and the parent cascade, against real Postgres and the
 // scripted harness driver.
@@ -41,9 +49,9 @@ beforeEach(async () => {
     cookie,
     sessionId: "sess-p",
   });
-  const workdir = t.seededWorkdir("cpo");
-  writeFile(
-    path.join(claudeProjectDir(path.join(workdir, ".claude-config"), workdir), "sess-p.jsonl"),
+  await putDriveFile(
+    t.drive,
+    path.join(claudeProjectDir(driveConfigOf(cpo.ref), t.seededWorkdir("cpo")), "sess-p.jsonl"),
     claudeSession("a-1"),
   );
 });
@@ -996,6 +1004,30 @@ async function renamedParent() {
   cpo = (await agentRowOf(t.app, "cpo")) as AgentRecord;
 }
 
+test("deleting a session removes its config folder and nothing else", async () => {
+  const { session } = await startSession("pricing");
+  const other = await startSession("launch");
+  const folder = `/agents/${cpo.ref}`;
+  // The session's own folders: Claude's with its snapshot and memory link, and a Codex home with a file in it.
+  await putDriveFile(t.drive, path.join(folder, `.codex-home-${session.ref}`, "x.json"), "{}");
+  const mine = [`.claude-config-${session.ref}`, `.codex-home-${session.ref}`];
+  const before = await driveTree(t.drive, folder);
+  expect(Object.keys(before).filter((k) => mine.includes(k))).toEqual(mine);
+  await t.app.agents.archive(session.ref, human());
+  expect((await del(session.ref)).statusCode).toBe(204);
+  const kept = Object.fromEntries(
+    Object.entries(before).filter(([k]) => !mine.some((m) => k === m || k.startsWith(`${m}/`))),
+  );
+  expect(await driveTree(t.drive, folder)).toEqual(kept);
+  // The other session's folder, and main's memory folder the deleted one linked to, are still there.
+  expect(kept).toHaveProperty(`.claude-config-${other.session.ref}`, "<dir>");
+  expect(
+    Object.keys(kept).some(
+      (k) => k.startsWith(".claude-config/projects/") && k.endsWith("/memory"),
+    ),
+  ).toBe(true);
+});
+
 test("a human deletes an archived session: its own data and config dir go, every workspace file stays, and the tasks and messages it wrote still show it as 'Factory CPO · pricing' with deleted: true; the agent envelope still says '(deleted)'", async () => {
   await renamedParent();
   const { session } = await startSession("pricing");
@@ -1013,20 +1045,19 @@ test("a human deletes an archived session: its own data and config dir go, every
   const keys = workspaceKeysDir(t.brownieHome, cpo.ref);
   writeFile(path.join(keys, `${session.ref}.json`), "{}");
   writeFile(path.join(keys, `${cpo.ref}.json`), "{}");
-  const workdir = t.seededWorkdir("cpo");
-  writeFile(path.join(workdir, "notes.md"), "shared work");
-  const sessionCfg = path.join(workdir, `.claude-config-${session.ref}`);
-  const ownerSession = path.join(
-    claudeProjectDir(path.join(workdir, ".claude-config"), workdir),
-    "sess-p.jsonl",
-  );
-  expect(existsSync(sessionCfg)).toBe(true); // its snapshot lives there
-  // Its `memory` entry is a link into the owner's memory folder; a file written there is the owner's.
+  const cwd = t.seededWorkdir("cpo");
+  const folder = `/agents/${cpo.ref}`;
+  await putDriveFile(t.drive, path.join(folder, "notes.md"), "shared work");
+  const sessionCfg = driveConfigOf(cpo.ref, `.claude-config-${session.ref}`);
+  const ownerSession = path.join(claudeProjectDir(driveConfigOf(cpo.ref), cwd), "sess-p.jsonl");
+  const exists = async (p: string) => (await t.drive.stat(p)) !== undefined;
+  const readText = async (p: string) => (await t.drive.read(p))?.body.toString("utf8");
+  expect(await exists(sessionCfg)).toBe(true); // its snapshot lives there
+  // Its `memory` entry is a link to the owner's memory folder; a file written there is the owner's.
   const ownerMemory = path.join(path.dirname(ownerSession), "memory");
-  const sessionMemory = path.join(claudeProjectDir(sessionCfg, workdir), "memory");
-  expect(lstatSync(sessionMemory).isSymbolicLink()).toBe(true);
-  expect(realpathSync(sessionMemory)).toBe(realpathSync(ownerMemory));
-  writeFile(path.join(ownerMemory, "kept.md"), "owner memory");
+  const sessionMemory = path.join(claudeProjectDir(sessionCfg, cwd), "memory");
+  expect((await t.drive.stat(sessionMemory))?.linkTarget).toBe(ownerMemory);
+  await putDriveFile(t.drive, path.join(ownerMemory, "kept.md"), "owner memory");
   const counts = async () => {
     const [c] = await t.sql<
       { turns: number; events: number; to_it: number; holds: number; from_it: number }[]
@@ -1062,14 +1093,13 @@ test("a human deletes an archived session: its own data and config dir go, every
     holds: 0,
     from_it: before?.from_it,
   });
-  expect(existsSync(sessionCfg)).toBe(false);
+  expect(await exists(sessionCfg)).toBe(false);
   expect(existsSync(path.join(keys, `${session.ref}.json`))).toBe(false);
   expect(existsSync(path.join(keys, `${cpo.ref}.json`))).toBe(true);
-  expect(readFileSync(path.join(workdir, "notes.md"), "utf8")).toBe("shared work");
-  expect(readFileSync(ownerSession, "utf8")).toBe(claudeSession("a-1"));
+  expect(await readText(path.join(folder, "notes.md"))).toBe("shared work");
+  expect(await readText(ownerSession)).toBe(claudeSession("a-1"));
   // The owner's memory folder, which the session's project linked to, is untouched.
-  expect(existsSync(ownerMemory)).toBe(true);
-  expect(readFileSync(path.join(ownerMemory, "kept.md"), "utf8")).toBe("owner memory");
+  expect(await readText(path.join(ownerMemory, "kept.md"))).toBe("owner memory");
   expect(await tombstoneOf(session.id)).toEqual({
     handle: `~${session.ref}`,
     ref: session.ref,

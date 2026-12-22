@@ -47,6 +47,7 @@ export async function profileView(
     source: { kind: "own" },
     env: config.env,
     secrets: config.secrets,
+    git: {},
     mcpServers,
     skills: [
       ...bundled.map((name) => ({ name, kind: "bundled" as const })),

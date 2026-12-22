@@ -1362,12 +1362,10 @@ test("a command written before the takeover whose turn opens once held is interr
 test("Codex: take over with an open turn sends turn interrupt", async () => {
   const fake = createFakeCodex({ scenario: "interrupt" });
   onTestFinished(() => fake.cleanup());
-  const stateDir = mkdtempSync(path.join(tmpdir(), "takeover-codex-state-"));
   const cwd = mkdtempSync(path.join(tmpdir(), "takeover-codex-"));
-  tmpDirs.push(stateDir, cwd);
+  tmpDirs.push(cwd);
   const codex = createCodexAdapter({
     bins: { host: fake.bin, docker: fake.bin },
-    stateDir,
   });
   try {
     await h.makeRuntime({

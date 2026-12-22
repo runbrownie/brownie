@@ -21,6 +21,7 @@ import {
 } from "./relay.ts";
 import { browserContainerName } from "./spec.ts";
 import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { folderStorage } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -38,7 +39,7 @@ let log: FastifyBaseLogger;
 const closers: (() => Promise<void>)[] = [];
 
 beforeEach(async () => {
-  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-home-")));
+  home = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-run-")));
   workdir = realpathSync(await mkdtemp(path.join(os.tmpdir(), "browser-relay-work-")));
   docker = new FakeDockerClient();
   docker.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
@@ -80,12 +81,15 @@ afterEach(async () => {
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
     docker,
-    config: { brownieHome: home, browserImage: IMAGE, teamTimezone: "Europe/Paris" },
+    runRoot: home,
+    config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
     gid: 1000,
     holds: { agentAwake: () => false, takenOver: () => false, requestOpen: () => false },
     agentOf: async (id) =>
-      id === AGENT ? { ref: REF, workdir, browser: { enabled: true } } : undefined,
+      id === AGENT
+        ? { ref: REF, storage: folderStorage(workdir), browser: { enabled: true } }
+        : undefined,
     secrets: { valueOf: async () => undefined },
     log,
     env: {},
@@ -112,6 +116,7 @@ async function setup(m: BrowserManager = manager()) {
     isEnded,
     mcp: async () => new Response("{}", { status: 200 }),
     secrets: async () => ({ ok: true, secrets: [] }),
+    gitCredential: async () => undefined,
     log,
     relay,
   });
@@ -599,7 +604,7 @@ test("a secret rotated to a value with @ after saving: the next start fails with
       id === AGENT
         ? {
             ref: REF,
-            workdir,
+            storage: folderStorage(workdir),
             browser: {
               enabled: true,
               proxy: { scheme: "socks5", host: "p.example.com", port: 1080, password: "pw-key" },

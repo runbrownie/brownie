@@ -394,6 +394,7 @@ describe("describeChanges with capabilities (what kits add)", () => {
     source: name === "default" ? { kind: "default" } : { kind: "kit", name },
     env: {},
     secrets: {},
+    git: {},
     mcpServers: {},
     skills: [],
     projects: [],

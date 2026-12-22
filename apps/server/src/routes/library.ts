@@ -72,7 +72,7 @@ export const libraryRoutes: FastifyPluginAsyncZod = async (app) => {
         req.params.name,
         req.viewer,
       );
-      return listSkillFolder(dir, req.query.path, walk);
+      return listSkillFolder(app.library.drive, dir, req.query.path, walk);
     },
   );
 
@@ -87,7 +87,7 @@ export const libraryRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (req) => {
       const dir = await app.library.skillDir(req.params.group, req.params.name, req.viewer);
-      return openSkillFile(dir, req.query.path);
+      return openSkillFile(app.library.drive, dir, req.query.path);
     },
   );
 
@@ -101,7 +101,7 @@ export const libraryRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (req, reply) => {
       const dir = await app.library.skillDir(req.params.group, req.params.name, req.viewer);
-      const file = await rawSkillFile(dir, req.query.path);
+      const file = await rawSkillFile(app.library.drive, dir, req.query.path);
       const inlineOk = req.query.download !== "1";
       const mime = inlineOk ? (file.image ?? (file.svg ? SVG_MIME : undefined)) : undefined;
       return servedFileHeaders(reply, {

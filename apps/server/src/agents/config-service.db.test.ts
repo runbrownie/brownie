@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { HOST_RUNNERS_OFF } from "../config.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { ApiError } from "../errors.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
@@ -21,7 +22,6 @@ import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestPrincipal, seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import { ConfigResolver, type Effective } from "./config-resolver.ts";
 import { ConfigService } from "./config-service.ts";
@@ -122,7 +122,7 @@ beforeAll(async () => {
   home = mkdtempSync(path.join(tmpdir(), "cfg-svc-"));
   const lock = new KeyedMutex();
   store = testConfigStore(t.db, home, lock);
-  kits = testKitIndex({ db: t.db, brownieHome: home, library, configs: store });
+  kits = testKitIndex({ db: t.db, drive: driveOfHome(home), library, configs: store });
   resolver = new ConfigResolver({
     configs: store,
     library,
@@ -541,17 +541,18 @@ test("getConfig on a hand-edited yaml env with a Brownie-owned name shows the is
   );
 });
 
-test("getConfig lists the bundled skills (config/skills folders), sorted; hidden entries and none read as []", async () => {
+test("getConfig lists the bundled skills (the agent's skills folder on the drive), sorted; hidden entries and none read as []", async () => {
   expect((await cfg.getConfig(ref, SYSTEM)).bundledSkills).toEqual([]);
-  const skills = path.join(agentConfigDir(home, ref), "skills");
-  for (const n of ["review", "figma", ".git"]) mkdirSync(path.join(skills, n), { recursive: true });
+  const drive = driveOfHome(home);
+  for (const n of ["review", "figma", ".git"])
+    await drive.write(`/agents/${ref}/skills/${n}/SKILL.md`, Buffer.from("x"));
   try {
     expect((await cfg.getConfig(ref, SYSTEM)).bundledSkills).toEqual(["figma", "review"]);
     // Shown with a broken agent.yaml too: the rows don't depend on it.
     await putDoc("agent.yaml", "runtime: [docker\n");
     expect((await cfg.getConfig(ref, SYSTEM)).bundledSkills).toEqual(["figma", "review"]);
   } finally {
-    rmSync(skills, { recursive: true, force: true });
+    await drive.removeFolder(`/agents/${ref}/skills`);
   }
 });
 
@@ -846,7 +847,6 @@ describe("the harness's own config issues (spec §13.4)", () => {
       harnesses: createHarnessRegistry([
         createCodexAdapter({
           bins: { host: "codex", docker: "codex" },
-          stateDir: home,
         }),
         createClaudeAdapter({
           bins: { host: "claude", docker: "claude" },

@@ -151,7 +151,16 @@ A container stands in for that host, made from the mount image: Debian, fuse3, `
 
 ## Check 4: one ChatGPT sign-in refreshed by several agents
 
-Pending: waits for Or's OK on a fresh device-code sign-in made for the test.
+**Fail on the drive, so the server owns the refresh** (source and a stand-in token service, not live; Codex 0.172.0, mindmount rc.1). There was no ChatGPT account for the test. No real credentials or paid usage were involved.
+
+| Question | Result |
+|---|---|
+| Does Codex keep `CODEX_HOME/auth.json` as a link when it saves a refresh? | Yes. It resolves the link and saves at the target, under a lock beside the target that every linked home shares. |
+| Does Codex re-read the file before refreshing? | Yes. If another agent already refreshed, it adopts that result and sends nothing. |
+| Two agents refreshing at the same moment | One wins and saves; the other is refused and saves nothing, then adopts the winner's tokens from the file. If the token service revoked the whole token family on reuse, both would lose the sign-in. Which it does can't be seen without a live account. |
+| The links on the drive after one refresh | **Deleted.** Codex saves by renaming a new file over the account file, and mindmount rc.1 deletes every link to a file that is renamed over. A write in place, including through the drive API, keeps them. |
+
+**Resolution** (CPO clarification 28, D53): the server refreshes each sign-in well before Codex would. It writes the result into the account file in place, and re-creates a missing link at each start (spec §10.3). Keeping a file's links, ACL and history when another file is renamed over it is a mindmount item.
 
 ## Check 5: a Docker-inside agent can't leave privileged files reachable from the host
 

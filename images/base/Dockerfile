@@ -10,19 +10,19 @@ FROM public.ecr.aws/docker/library/ubuntu:24.04 AS base
 ARG DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Agent-writable folders live only under /opt/brownie/tools: the per-agent tools folder the factory mounts there.
+# Agent-writable folders live only in the agent's home, /home/agent, which the factory mounts as the agent's home volume.
 # Everything else the image ships is root-owned and read-only. The image's defaults (Node, Python, pnpm) are mise
-# system installs under /usr/local/share/mise; a repo that pins another version gets it installed into the tools folder.
-ENV PATH=/opt/brownie/bin:/opt/brownie/tools/mise/shims:/usr/local/share/mise/shims:/opt/brownie/tools/bin:/opt/brownie/tools/npm/bin:/opt/brownie/tools/pnpm:/opt/brownie/tools/cargo/bin:/opt/brownie/tools/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    MISE_DATA_DIR=/opt/brownie/tools/mise MISE_CACHE_DIR=/opt/brownie/tools/cache/mise \
-    MISE_STATE_DIR=/opt/brownie/tools/state/mise MISE_YES=1 \
-    UV_CACHE_DIR=/opt/brownie/tools/cache/uv UV_TOOL_DIR=/opt/brownie/tools/uv/tools \
-    UV_TOOL_BIN_DIR=/opt/brownie/tools/bin UV_PYTHON_INSTALL_DIR=/opt/brownie/tools/uv/python UV_LINK_MODE=copy \
-    PIP_CACHE_DIR=/opt/brownie/tools/cache/pip POETRY_CACHE_DIR=/opt/brownie/tools/cache/poetry \
-    npm_config_cache=/opt/brownie/tools/cache/npm npm_config_prefix=/opt/brownie/tools/npm \
-    PNPM_HOME=/opt/brownie/tools/pnpm \
-    COREPACK_HOME=/opt/brownie/tools/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-    CARGO_HOME=/opt/brownie/tools/cargo RUSTUP_HOME=/opt/brownie/tools/rustup GOPATH=/opt/brownie/tools/go \
+# system installs under /usr/local/share/mise; a repo that pins another version gets it installed into the home.
+ENV PATH=/opt/brownie/bin:/home/agent/.local/share/mise/shims:/usr/local/share/mise/shims:/home/agent/.local/bin:/home/agent/.local/npm/bin:/home/agent/.local/share/pnpm:/home/agent/.local/cargo/bin:/home/agent/.local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    MISE_DATA_DIR=/home/agent/.local/share/mise MISE_CACHE_DIR=/home/agent/.cache/mise \
+    MISE_STATE_DIR=/home/agent/.local/state/mise MISE_YES=1 \
+    UV_CACHE_DIR=/home/agent/.cache/uv UV_TOOL_DIR=/home/agent/.local/share/uv/tools \
+    UV_TOOL_BIN_DIR=/home/agent/.local/bin UV_PYTHON_INSTALL_DIR=/home/agent/.local/share/uv/python UV_LINK_MODE=copy \
+    PIP_CACHE_DIR=/home/agent/.cache/pip POETRY_CACHE_DIR=/home/agent/.cache/poetry \
+    npm_config_cache=/home/agent/.cache/npm npm_config_prefix=/home/agent/.local/npm \
+    PNPM_HOME=/home/agent/.local/share/pnpm \
+    COREPACK_HOME=/home/agent/.cache/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    CARGO_HOME=/home/agent/.local/cargo RUSTUP_HOME=/home/agent/.local/rustup GOPATH=/home/agent/.local/go \
     DISABLE_AUTOUPDATER=1 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 
 # 2. apt packages, locale, timezone
@@ -105,8 +105,7 @@ done
 echo 'agent ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/agent
 chmod 0440 /etc/sudoers.d/agent
 visudo -cf /etc/sudoers.d/agent
-# /opt/brownie/tools is the tools folder's mount point; the entrypoint hands it to the agent when nothing is mounted.
-install -d -m 0755 /opt/brownie/bin /opt/brownie/tools /run/brownie
+install -d -m 0755 /opt/brownie/bin /run/brownie
 EOF
 
 # 6. mise, checksum-verified against the committed mise.sha256
@@ -133,7 +132,7 @@ EOF
 # 7. The image's default tools: mise system installs (root-owned, under /usr/local/share/mise), selected by the system
 # config with exact versions, so a shim outside a pinned repo runs them without a download. Node 24 and Python 3.12
 # take the latest patch at build time; pnpm is pinned. Repos pick other versions with mise.toml, .tool-versions,
-# .nvmrc, .node-version or .python-version, installed on first use into the tools folder (MISE_DATA_DIR).
+# .nvmrc, .node-version or .python-version, installed on first use into the agent's home (MISE_DATA_DIR).
 COPY --from=uv /uv /uvx /usr/local/bin/
 ARG PNPM_VERSION=12.19.0
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN <<'EOF'
@@ -171,9 +170,13 @@ EOF
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/brownie-entrypoint
 COPY --chmod=0755 docker-standin.sh /opt/brownie/bin/docker
 
-# 10b. The bwn CLI, a root-owned copy from the named build context `cli` (apps/cli/dist; see README). The server's
-# read-only bind mount at /opt/brownie/bin/bwn comes first on PATH and takes precedence.
+# 10b. The bwn CLI, a root-owned copy from the named build context `cli` (apps/cli/dist; see README). The image tag
+# pins the CLI version: the server mounts no copy of its own.
 COPY --from=cli --chmod=0755 bwn.js /usr/local/bin/bwn
+
+# 10c. git's credential helper: bwn asks the agent listener for the token the agent's `git:` map names for the host.
+# Written by root at build time with the absolute path (never the agent's PATH).
+RUN printf '[credential]\n\thelper = !/usr/local/bin/bwn git-credential\n' > /etc/gitconfig && chmod 0644 /etc/gitconfig
 
 # 11. Claude Code: exact pinned binary, verified against the release manifest's sha256
 ARG CLAUDE_CODE_VERSION
@@ -261,9 +264,13 @@ test -x "$root/agent-browser/node_modules/@agent-browser/$pkg/bin/agent-browser"
 rm -rf /tmp/npm-cache /root/.npm /root/.cache
 EOF2
 
-# The build must leave the tools folder's mount point empty: anything in it would be root-owned under the agent's
-# own folder when nothing is mounted.
-RUN [ -z "$(ls -A /opt/brownie/tools)" ] || { ls -laR /opt/brownie/tools >&2; exit 1; }
+# The downloads volume's mount point (spec §8.1): a new volume takes its owner from the image's folder.
+RUN install -d -o 1000 -g 1000 -m 0755 /home/agent/downloads
+
+# The build must leave nothing root-owned in the agent's home: the home volume is created from it, and the agent must
+# own all of it.
+RUN [ -z "$(find /home/agent \( ! -uid 1000 -o ! -gid 1000 \) -print -quit)" ] \
+ || { find /home/agent \( ! -uid 1000 -o ! -gid 1000 \) -ls >&2; exit 1; }
 
 # 14. metadata
 LABEL org.opencontainers.image.source="https://github.com/usebrownie/brownie" \
@@ -278,7 +285,9 @@ LABEL org.opencontainers.image.source="https://github.com/usebrownie/brownie" \
 # tini signals the whole process group on stop (dockerd, started by the entrypoint, shares the agent process's group), so dockerd gets SIGTERM too.
 ENV TINI_KILL_PROCESS_GROUP=1
 
-USER root
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/brownie-entrypoint"]
-CMD ["sleep", "infinity"]
+# The agent from the first process, with no entrypoint work (spec §8.2). Docker inside starts as root through
+# /usr/local/bin/brownie-entrypoint instead (the server sets it with BROWNIE_DOCKER_INSIDE=1, spec §8.3).
+USER 1000:1000
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/bin/sleep", "infinity"]
 

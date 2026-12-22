@@ -1,12 +1,10 @@
-import { writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { MintLinksResponse } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { signLink, verifyLink } from "../auth/signed-link.ts";
+import { avatarFile } from "../drive/layout.ts";
 import { makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 // Spec §4.6: POST /api/links signs same-origin /api paths, in batches, for the caller's own session.
 const SVG = "<svg xmlns='http://www.w3.org/2000/svg'/>";
@@ -27,7 +25,7 @@ beforeAll(async () => {
   sessionId = row.id;
   const agent = await t.seedAgent({ handle: "linked", reportsTo: owner.user.id });
   agentRef = agent.ref;
-  writeFileSync(path.join(agentConfigDir(t.brownieHome, agentRef), "avatar.svg"), SVG);
+  await t.drive.write(avatarFile(agentRef), Buffer.from(SVG));
   avatarPath = `/api/agents/${agentRef}/avatar.svg`;
 });
 afterAll(async () => {

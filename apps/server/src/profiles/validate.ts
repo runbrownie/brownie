@@ -1,5 +1,3 @@
-import { lstat, readdir } from "node:fs/promises";
-import path from "node:path";
 import {
   CONFIG_MSG,
   type ConfigDoc,
@@ -23,6 +21,7 @@ import {
   tier1EnvIssues,
 } from "@brownie/shared";
 import { credentialHarnessIssue } from "../agents/config-validate.ts";
+import type { TreeView } from "../drive/trees.ts";
 import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
 import { redactOutput } from "../redact.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
@@ -51,8 +50,8 @@ export interface ValidationContext {
 export type SecretCheck = "write" | "scan";
 
 export interface EffectiveContext extends ValidationContext {
-  /** The profile folder, for the `skills/` link checks and the bundled skill names. */
-  profileDir?: string;
+  /** The profile's trees, for the `skills/` link checks and the bundled skill names. */
+  profileTree?: TreeView;
   /** The profile's folder name, for the credential refusal. */
   profileName?: string;
   mode: SecretCheck;
@@ -83,23 +82,21 @@ type Root = keyof typeof FILE_OF;
 const plainRefs = (v: string): string[] =>
   [...v.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((m) => m[1] as string);
 
-/** Names of the entries of `<dir>/skills` (the bundled skills), and the errors for links and non-folders. */
-async function bundledSkillNames(dir: string | undefined, issues: ProfileIssue[]) {
+/** Names of the entries of `skills/` (the bundled skills), and the errors for links and non-folders. */
+async function bundledSkillNames(tree: TreeView | undefined, issues: ProfileIssue[]) {
   const names = new Set<string>();
-  if (!dir) return names;
-  const root = path.join(dir, "skills");
+  if (!tree) return names;
   const link = (message: string) => issues.push({ severity: "error", file: "skills", message });
-  const top = await lstat(root).catch(() => undefined);
+  const top = await tree.stat("skills");
   if (!top) return names;
-  if (!top.isDirectory()) {
+  if (top.kind !== "dir") {
     link("skills/ must be a folder, not a link.");
     return names;
   }
-  for (const name of await readdir(root).catch(() => [] as string[])) {
-    if (name.startsWith(".")) continue;
-    const st = await lstat(path.join(root, name)).catch(() => undefined);
-    if (st?.isDirectory()) names.add(name);
-    else link(`skills/${name} must be a folder, not a link.`);
+  for (const e of await tree.list("skills")) {
+    if (e.name.startsWith(".")) continue;
+    if (e.kind === "dir") names.add(e.name);
+    else link(`skills/${e.name} must be a folder, not a link.`);
   }
   return names;
 }
@@ -139,7 +136,7 @@ export async function validateEffective(
     const t = (severity: ProfileIssue["severity"], at: (string | number)[], message: string) =>
       add(severity, "profile", at, message);
 
-    const bundled = await bundledSkillNames(ctx.profileDir, issues);
+    const bundled = await bundledSkillNames(ctx.profileTree, issues);
     for (const [i, n] of config.skills.entries()) {
       // The §7.2 in-layer rule: a skill is defined once per layer, whether or not the Library has it.
       if (bundled.has(n)) {
@@ -254,12 +251,12 @@ export async function validateEffective(
 }
 
 /**
- * A profile: its documents (`texts`), and under `dir` the trees that stay on disk (`skills/`, `files/`). `name` is the
+ * A profile: its documents (`texts`), and its `tree` (`skills/`, `files/`). `name` is the
  * profile's name.
  */
 export async function validateProfile(
   texts: ProfileTexts,
-  dir: string,
+  tree: TreeView,
   folderName: string,
   ctx: ValidationContext & { mode: SecretCheck },
 ): Promise<{
@@ -344,7 +341,7 @@ export async function validateProfile(
     { yaml, settings, mcp },
     {
       ...ctx,
-      profileDir: dir,
+      profileTree: tree,
       profileName: folderName,
     },
   );
@@ -355,14 +352,14 @@ export async function validateProfile(
         : i,
     );
 
-  for (const entry of await readdir(path.join(dir, "files")).catch(() => [] as string[]))
+  for (const { name: entry } of await tree.list("files").catch(() => []))
     if (RESERVED_FILES.includes(entry.toLowerCase()))
       err("files", `files/${entry} would overwrite a file Brownie manages.`, {
         path: `files/${entry}`,
       });
 
   // Link and non-folder entries are reported by validateEffective above; here only the names.
-  const bundledSkills = [...(await bundledSkillNames(dir, []))].sort();
+  const bundledSkills = [...(await bundledSkillNames(tree, []))].sort();
   return { ...(config ? { config } : {}), issues, yaml, settings, mcp, bundledSkills };
 }
 

@@ -1,6 +1,6 @@
 # Brownie base image
 
-`ghcr.io/usebrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code and Codex, for linux/amd64 and linux/arm64. It holds only the `bwn` CLI (a root-owned copy in `/usr/local/bin`); the factory bind-mounts its own CLI at `/opt/brownie/bin/bwn`, which comes first on `PATH`, and reaches its MCP server over HTTP. Upgrading Claude Code or Codex means rebuilding the image.
+`ghcr.io/usebrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code and Codex, for linux/amd64 and linux/arm64. It holds the `bwn` CLI (a root-owned copy in `/usr/local/bin`; the image tag pins its version, and the factory mounts no copy of its own), and reaches its MCP server over HTTP. Upgrading Claude Code or Codex means rebuilding the image.
 
 ## Contents
 
@@ -9,56 +9,58 @@
 - **Default tools:** Node 24 with pnpm, and Python 3.12 with uv and poetry. Node, Python and pnpm are mise system installs under `/usr/local/share/mise`, selected by `/etc/mise/config.toml`; they run offline
 - **Claude Code:** `/usr/local/bin/claude`, auto-updater disabled. The version is the `io.brownie.claude.version` label
 - **Codex:** `/usr/local/bin/codex` and its code-mode host `/usr/local/bin/codex-code-mode-host` (Codex runs every tool through it), pinned release tarballs verified against `codex.sha256` and `codex-code-mode-host.sha256`. The version is the `io.brownie.codex.version` label
-- **User:** non-root `agent` (bash). Everything the image ships is root-owned and read-only; the agent writes only its tools folder, its home and its mounts. `agent` has passwordless `sudo`, but the factory runs containers with `no-new-privileges`, so it doesn't work there
+- **User:** non-root `agent`, `1000:1000` (bash), the image's `USER`. Everything the image ships outside `/home/agent` is root-owned and read-only; the agent writes only its home and its mounts. `agent` has passwordless `sudo`, but the factory runs containers with `no-new-privileges`, so it doesn't work there
 
 ## Tools and mise
 
-`/opt/brownie/tools` is the tools folder. The factory mounts a per-agent host folder there that survives restarts, recreates and image upgrades; without a mount, the entrypoint gives the image's empty folder to `agent`. It holds:
+Everything the agent installs lives in its home, `/home/agent`. The factory mounts a per-agent Docker volume there (the home volume), created from the image's `/home/agent` on first start, which survives restarts, recreates and image upgrades until the agent is terminated or moved. It holds:
 
-- mise's installs, shims, cache and state (`MISE_DATA_DIR`, `MISE_CACHE_DIR`, `MISE_STATE_DIR`);
+- mise's installs, shims, cache and state (`MISE_DATA_DIR`, `MISE_CACHE_DIR`, `MISE_STATE_DIR`, under `~/.local` and `~/.cache`);
 - the uv, pip, poetry and npm caches, and the pnpm store (`$PNPM_HOME/store`);
 - global installs: `npm i -g` (`npm_config_prefix`), `uv tool install` (`UV_TOOL_DIR`, `UV_TOOL_BIN_DIR`), `pnpm add -g` (`PNPM_HOME`), `cargo install` (`CARGO_HOME`), `go install` (`GOPATH`), plus `RUSTUP_HOME` and `COREPACK_HOME`. Their `bin` folders are on `PATH`.
 
-uv copies instead of hardlinking (`UV_LINK_MODE=copy`): its cache and the projects are on different mounts.
+uv copies instead of hardlinking (`UV_LINK_MODE=copy`): its cache and the projects may be on different mounts.
 
-mise's shims come first on the agent's `PATH`, with auto-install on. A repo's `mise.toml`, `.tool-versions`, `.nvmrc`, `.node-version` or `.python-version` picks the version of a tool that has a shim (the image's defaults, or anything installed before) on first use, and mise installs it into the tools folder; outside a pinned repo the image's defaults run. A tool the image doesn't have yet (Go, Rust…) has no shim until it is installed: `mise use <tool>@<version>` adds it, and `mise install` installs everything a repo's config asks for. Every mise config is trusted (`trusted_config_paths = ["/"]`): the agent runs the repo's code anyway.
+mise's shims come first on the agent's `PATH`, with auto-install on. A repo's `mise.toml`, `.tool-versions`, `.nvmrc`, `.node-version` or `.python-version` picks the version of a tool that has a shim (the image's defaults, or anything installed before) on first use, and mise installs it into the home; outside a pinned repo the image's defaults run. A tool the image doesn't have yet (Go, Rust…) has no shim until it is installed: `mise use <tool>@<version>` adds it, and `mise install` installs everything a repo's config asks for. Every mise config is trusted (`trusted_config_paths = ["/"]`): the agent runs the repo's code anyway.
 
-The folders on `PATH` that the agent can write (the tools folder's shims and bin folders) are on the agent's `PATH` only: the entrypoint runs as root with a system-only `PATH`, and the smoke test checks that no command planted there ever runs as root.
+The folders on `PATH` that the agent can write (the shims and bin folders in its home) are never used by root: the Docker-inside entrypoint and every root exec of the factory use a system-only `PATH` and absolute paths, and the smoke test checks that root never runs a command from those folders.
 
 
 ## Runtime contract
 
-> **Do not end a user image with `USER agent`.** The entrypoint must start as root to remap `agent`; it drops privileges itself. With `HOST_UID`/`HOST_GID` set and a non-root start, the container exits with code 64.
+> **End a user image with `USER 1000:1000`** (the factory also sets the user explicitly on plain agent containers). There is no uid remap: the agent is `1000:1000` from the first process.
 
-| Item                   | Contract                                                                                                                                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `HOST_UID`, `HOST_GID` | Both or neither, integers ≥ 1. `agent` is remapped to them at start, so files written through bind mounts are owned by the host user. Unset: runs as `1000:1000` with a warning. `0`, partial or invalid values: exit 64 |
-| PID 1                  | `tini`                                                                                                                                                                                                                   |
-| Default command        | `sleep infinity` (keeps the container alive for `docker exec`)                                                                                                                                                           |
-| Ready marker           | `/run/brownie/ready` appears once the remap for this start has finished. Launchers mount a tmpfs at `/run/brownie` so a stop clears it                                                                         |
-| Running commands       | `docker exec -u agent -w <dir> <container> <cmd>`. A plain `docker exec` without `-u` runs as **root**                                                                                                                   |
-| CLI mount              | The factory mounts the CLI read-only at `/opt/brownie/bin/bwn` (already on `PATH`)                                                                                                                              |
+| Item             | Contract                                                                                                                                                                                                                                |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| User             | `1000:1000` (`agent`) from the first process. No entrypoint work, no remap                                                                                                                                                              |
+| PID 1            | `tini`                                                                                                                                                                                                                                  |
+| Default command  | `/usr/bin/sleep infinity` (keeps the container alive for `docker exec`)                                                                                                                                                                 |
+| Docker inside    | Under Sysbox the factory starts the container as root with `BROWNIE_DOCKER_INSIDE=1` and the entrypoint `/usr/local/bin/brownie-entrypoint`: it starts `dockerd`, gives its socket to group 1000, writes `/run/brownie/ready` (and `/run/brownie/docker-failed` when dockerd didn't start), then drops to `1000:1000` with `setpriv` |
+| Running commands | `docker exec -u 1000:1000 -w <dir> <container> <cmd>`                                                                                                                                                                                   |
 
 Interactive use:
 
 ```
-docker run --rm -it -e HOST_UID=$(id -u) -e HOST_GID=$(id -g) ghcr.io/usebrownie/brownie/base:main bash
+docker run --rm -it ghcr.io/usebrownie/brownie/base:main bash
 ```
 
 ## Extending
 
-Build custom images `FROM ghcr.io/usebrownie/brownie/base:<version>` (the version of the factory that runs them) and rebuild them after each factory upgrade. The image's `USER` is root, so `apt-get` works directly. Leave `USER` as root at the end.
+Build custom images `FROM ghcr.io/usebrownie/brownie/base:<version>` (the version of the factory that runs them) and rebuild them after each factory upgrade. The image's `USER` is `1000:1000`: switch to `USER root` for `apt-get`, and end with `USER 1000:1000`.
 
 ```dockerfile
 FROM ghcr.io/usebrownie/brownie/base:<version>
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
  && rm -rf /var/lib/apt/lists/*
+USER 1000:1000
 ```
 
-The image's environment points every tool's installs and caches at the tools folder, and the factory mounts each agent's own folder over it. Anything a `RUN` step leaves in `/opt/brownie/tools` is hidden at runtime, and without a mount it leaves root-owned files the agent can't write. Install system-wide instead, and keep caches out of the image:
+The image's environment points every tool's installs and caches at the agent's home. Its home volume is created from the image's `/home/agent`, so a root `RUN` step that leaves files there gives every agent root-owned files it can't write. Install system-wide instead, and keep caches out of the image:
 
 ```dockerfile
 FROM ghcr.io/usebrownie/brownie/base:<version>
+USER root
 # A mise tool for every agent: a system install, then select it in the system config.
 RUN export MISE_DATA_DIR=/usr/local/share/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state \
  && mise install --system go@1.25 && mise reshim \
@@ -69,23 +71,27 @@ RUN export MISE_DATA_DIR=/usr/local/share/mise MISE_CACHE_DIR=/tmp/mise-cache MI
 RUN npm i -g --prefix /usr/local --cache /tmp/npm-cache some-cli && rm -rf /tmp/npm-cache
 RUN UV_TOOL_DIR=/usr/local/share/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_CACHE_DIR=/tmp/uv-cache \
       uv tool install ruff && rm -rf /tmp/uv-cache
+USER 1000:1000
 ```
 
 mise reads every `/etc/mise/conf.d/*.toml` after `/etc/mise/config.toml`. A Playwright browser goes to a root-owned folder:
 
 ```dockerfile
 FROM ghcr.io/usebrownie/brownie/base:<version>
+USER root
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN npm_config_cache=/tmp/npm-cache npx -y playwright install --with-deps chromium && rm -rf /tmp/npm-cache
+USER 1000:1000
 ```
 
-A `RUN` step that runs `node`, `npm`, `python` or `pnpm` goes through mise's shims, and mise keeps its own state in the tools folder. End the Dockerfile by emptying it:
+A root `RUN` step that runs `node`, `npm`, `python` or `pnpm` goes through mise's shims, and mise keeps its own state in the home. End the root steps by handing the home back to the agent:
 
 ```dockerfile
-RUN find /opt/brownie/tools -mindepth 1 -delete
+RUN chown -R 1000:1000 /home/agent
+USER 1000:1000
 ```
 
-Check with `docker run --rm --entrypoint ls <image> -A /opt/brownie/tools`, which should print nothing.
+Check with `docker run --rm <image> find /home/agent ! -uid 1000`, which should print nothing.
 
 ## agent-browser
 

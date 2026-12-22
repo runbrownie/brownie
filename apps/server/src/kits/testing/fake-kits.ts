@@ -3,6 +3,7 @@ import type { Layer } from "@brownie/shared";
 import { ConfigReadModel } from "../../agents/config-read-model.ts";
 import type { AgentConfigStore } from "../../agents/config-store.ts";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
+import type { DriveClient } from "../../drive/client.ts";
 import { ApiError } from "../../errors.ts";
 import type { LibraryIndex } from "../../library/library-index.ts";
 import { thisMachineTestRunners } from "../../runners/testing/this-machine.ts";
@@ -26,6 +27,7 @@ export function fakeKits(kits: Record<string, KitSpec> = {}): Pick<KitIndex, "la
         source: name === "default" ? { kind: "default" } : { kind: "kit", name },
         env: {},
         secrets: {},
+        git: {},
         mcpServers: {},
         skills: [],
         projects: [],
@@ -58,17 +60,17 @@ export function fakeKitRefs(
   };
 }
 
-/** A real `KitIndex` over a test database and `BROWNIE_HOME` (no kits but `default`, created on its first read). */
+/** A real `KitIndex` over a test database and a drive (no kits but `default`, created on its first read). */
 export function testKitIndex(d: {
   db: Db;
-  brownieHome: string;
+  drive: DriveClient;
   library: Pick<LibraryIndex, "resolveSkill">;
   configs: Pick<AgentConfigStore, "all">;
   policy?: Pick<PolicyInputs, "sandboxedOf">;
 }): KitIndex {
   return new KitIndex({
     db: d.db,
-    brownieHome: d.brownieHome,
+    drive: d.drive,
     library: d.library,
     readModel: new ConfigReadModel({ db: d.db, configs: d.configs }),
     policy: d.policy ?? new PolicyInputs({ runners: thisMachineTestRunners() }),

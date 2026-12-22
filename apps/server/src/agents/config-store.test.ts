@@ -1,22 +1,13 @@
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { CONFIG_STALE, ConfigDocuments } from "../config-docs/documents.ts";
-import { ApiError, FieldError } from "../errors.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
+import { ApiError } from "../errors.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestPrincipal } from "../test/principals.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
-import { WorkspaceError } from "../workspace/safe-fs.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { storedRunner } from "./config-store.ts";
 import { testConfigStore } from "./testing/config-agents.ts";
@@ -26,7 +17,7 @@ let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
 let store: AgentConfigStore;
 let seq = 0;
-const dir = (ref: string) => agentConfigDir(home, ref);
+let drive: ReturnType<typeof driveOfHome>;
 /** A fresh agent principal: its id owns the documents, its ref names its folder. */
 const agent = async () => {
   seq += 1;
@@ -40,6 +31,7 @@ beforeAll(async () => {
 afterAll(() => t.close());
 beforeEach(async () => {
   home = mkdtempSync(path.join(tmpdir(), "cfg-store-"));
+  drive = driveOfHome(home);
   store = testConfigStore(t.db, home);
   await t.sql`delete from config_documents`;
 });
@@ -130,52 +122,38 @@ test.each([
   expect("issues" in r && r.issues.map((i) => i.file)).toEqual([name]);
 });
 
-test("create refuses a linked config/ or agent folder and writes nothing through it", async () => {
-  const outside = mkdtempSync(path.join(tmpdir(), "out-"));
-  try {
-    const a = await agent();
-    mkdirSync(path.dirname(dir(a.ref)), { recursive: true });
-    symlinkSync(outside, dir(a.ref));
-    await expect(
-      store.create(a, { "agent.yaml": "harness: claude\nrunner: this-machine-host\n" }),
-    ).rejects.toBeInstanceOf(FieldError);
-    expect((await store.read(a.ref))["agent.yaml"].content).toBeNull();
-
-    // The agent's folder itself a link: config/ would land outside agents/.
-    const b = await agent();
-    mkdirSync(path.join(home, "agents"), { recursive: true });
-    symlinkSync(outside, path.join(home, "agents", b.ref));
-    await expect(
-      store.create(b, { "agent.yaml": "harness: claude\nrunner: this-machine-host\n" }),
-    ).rejects.toBeInstanceOf(WorkspaceError);
-    expect(existsSync(path.join(outside, "config"))).toBe(false);
-    expect((await store.read(b.ref))["agent.yaml"].content).toBeNull();
-  } finally {
-    rmSync(outside, { recursive: true, force: true });
-  }
-});
-
-test("discard removes the agent's documents and its config/ folder", async () => {
+test("discard removes the agent's documents, its folder on the drive and its avatar", async () => {
   const a = await agent();
   await store.create(a, { "agent.yaml": "harness: claude\nrunner: this-machine-host\n" });
+  await drive.write(`/agents/${a.ref}/skills/s/SKILL.md`, Buffer.from("s"));
+  await drive.write(`/avatars/${a.ref}.svg`, Buffer.from("<svg/>"));
+  const other = await agent();
+  await drive.write(`/agents/${other.ref}/keep.txt`, Buffer.from("k"));
   await store.discard(a);
   expect((await store.read(a.ref))["agent.yaml"].content).toBeNull();
-  expect(existsSync(dir(a.ref))).toBe(false);
+  expect(await drive.stat(`/agents/${a.ref}`)).toBeUndefined();
+  expect(await drive.stat(`/avatars/${a.ref}.svg`)).toBeUndefined();
+  expect(await drive.stat(`/agents/${other.ref}/keep.txt`)).toBeDefined();
 });
 
-test("discard refuses a linked agent folder and removes nothing outside agents/", async () => {
-  const outside = mkdtempSync(path.join(tmpdir(), "out-"));
-  try {
-    const b = await agent();
-    mkdirSync(path.join(outside, "config", "skills"), { recursive: true });
-    writeFileSync(path.join(outside, "config", "skills", "SKILL.md"), "s");
-    mkdirSync(path.join(home, "agents"), { recursive: true });
-    symlinkSync(outside, path.join(home, "agents", b.ref));
-    await expect(store.discard(b)).rejects.toBeInstanceOf(WorkspaceError);
-    expect(existsSync(path.join(outside, "config", "skills", "SKILL.md"))).toBe(true);
-  } finally {
-    rmSync(outside, { recursive: true, force: true });
-  }
+test("the bundled skills and the avatar are read from the agent's drive folder", async () => {
+  const a = await agent();
+  expect(await store.bundledSkills(a.ref)).toEqual([]);
+  expect(await store.avatarVersion(a.ref)).toBeNull();
+  await drive.write(`/agents/${a.ref}/skills/zeta/SKILL.md`, Buffer.from("z"));
+  await drive.write(`/agents/${a.ref}/skills/alpha/SKILL.md`, Buffer.from("a"));
+  await drive.write(`/agents/${a.ref}/skills/.hidden/x`, Buffer.from("h"));
+  expect(await store.bundledSkillDirs(a.ref)).toEqual([
+    { name: "alpha", realDir: `/agents/${a.ref}/skills/alpha` },
+    { name: "zeta", realDir: `/agents/${a.ref}/skills/zeta` },
+  ]);
+  await drive.write(`/avatars/${a.ref}.svg`, Buffer.from("<svg/>"));
+  const avatar = await store.avatar(a.ref);
+  expect(avatar?.body.toString()).toBe("<svg/>");
+  expect(await store.avatarVersion(a.ref)).toBe(avatar?.version);
+  // A link in place of a skill folder is a layout the start refuses: none are listed.
+  await drive.link(`/agents/${a.ref}/skills/linked`, `/agents/${a.ref}/skills/alpha`);
+  expect(await store.bundledSkills(a.ref)).toEqual([]);
 });
 
 test("parsed returns issues for broken yaml, never throws", async () => {
@@ -302,21 +280,21 @@ test("all lists every agent with documents by ref, an invalid one as yaml null; 
   );
 });
 
-test("create claims the folder (folder_exists) and copies skills without following links", async () => {
+test("create from a profile copies its files, skills and avatar to the drive, never a link", async () => {
   const a = await agent();
-  const src = mkdtempSync(path.join(tmpdir(), "skills-"));
-  mkdirSync(path.join(src, "s1/sub"), { recursive: true });
-  writeFileSync(path.join(src, "s1/SKILL.md"), "skill");
-  writeFileSync(path.join(src, "s1/sub/x.txt"), "x");
-  writeFileSync(path.join(home, "secret"), "PRIVATE");
-  symlinkSync(path.join(home, "secret"), path.join(src, "s1/link"));
-  await store.create(a, { "persona.md": "p" }, src);
-  expect(readFileSync(path.join(dir(a.ref), "skills/s1/SKILL.md"), "utf8")).toBe("skill");
-  expect(readFileSync(path.join(dir(a.ref), "skills/s1/sub/x.txt"), "utf8")).toBe("x");
-  expect(existsSync(path.join(dir(a.ref), "skills/s1/link"))).toBe(false);
-  const err = await store.create(a, {}).catch((e) => e);
-  expect(err).toBeInstanceOf(FieldError);
-  expect(err).toMatchObject({ status: 409, code: "folder_exists" });
+  await drive.write("/profiles/pro/skills/s1/SKILL.md", Buffer.from("skill"));
+  await drive.write("/profiles/pro/skills/s1/sub/x.txt", Buffer.from("x"));
+  await drive.write("/profiles/pro/files/docs/readme.md", Buffer.from("read me"));
+  await drive.write("/profiles/pro/avatar.svg", Buffer.from("<svg/>"));
+  await drive.write("/private/secret", Buffer.from("PRIVATE"));
+  await drive.link("/profiles/pro/skills/s1/link", "/private/secret");
+  await store.create(a, { "persona.md": "p" }, "pro");
+  const at = (rel: string) => drive.read(`/agents/${a.ref}/${rel}`).then((f) => f?.body.toString());
+  expect(await at("skills/s1/SKILL.md")).toBe("skill");
+  expect(await at("skills/s1/sub/x.txt")).toBe("x");
+  expect(await at("docs/readme.md")).toBe("read me");
+  expect(await at("skills/s1/link")).toBeUndefined();
+  expect((await store.avatar(a.ref))?.body.toString()).toBe("<svg/>");
 });
 
 const files = (over: Partial<Record<string, string>>) =>

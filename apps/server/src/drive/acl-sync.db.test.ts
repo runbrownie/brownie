@@ -1,17 +1,30 @@
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { schema } from "@brownie/db";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { ConfigReadModel } from "../agents/config-read-model.ts";
+import { setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { testKitIndex } from "../kits/testing/fake-kits.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { createTestDb } from "../test/helpers.ts";
+import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import { testRef } from "../test/principals.ts";
+import { accountCarriers } from "./account-carriers.ts";
 import { AclSync } from "./acl-sync.ts";
 import type { AclEntry } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
+  accountFile,
+  accountFolder,
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
   TEAM,
 } from "./layout.ts";
+import { skillCarriers } from "./skill-carriers.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { subjectOf } from "./tokens.ts";
 
@@ -89,6 +102,37 @@ test("re-parenting rewrites the moved subtree", async () => {
   expect(drive.acl(agentFolder(c.ref))).toEqual([rw(c), r(b), r(x)]);
 });
 
+test("re-parenting rewrites the generated files' lists in every config folder, read-only, and nothing else's", async () => {
+  const { drive, acl } = setup();
+  const a = await agent("a");
+  const b = await agent("b", { reportsTo: a.id });
+  const s = await agent("s", { reportsTo: b.id, kind: "session" });
+  const x = await agent("x");
+  const generated = [
+    `${claudeConfigFolder(b.ref)}/CLAUDE.md`,
+    `${claudeConfigFolder(b.ref, s.ref)}/settings.json`,
+    `${codexHomeFolder(b.ref)}/config.toml`,
+    `${codexHomeFolder(b.ref)}/rules/default.rules`,
+  ];
+  const own = [
+    `${claudeConfigFolder(b.ref)}/projects/p/session.jsonl`,
+    `${codexHomeFolder(b.ref)}/notes.md`,
+  ];
+  for (const f of [...generated, ...own]) await drive.write(f, Buffer.from("x"));
+  await drive.write(accountFile("acct"), Buffer.from("{}"));
+  await drive.link(`${codexHomeFolder(b.ref)}/auth.json`, accountFile("acct"));
+  await acl.syncAll();
+  for (const f of generated) expect(drive.acl(f), f).toEqual([r(b), r(a)]);
+
+  await t.sql`update agents set reports_to = ${x.id} where id = ${b.id}`;
+  await acl.syncAgent(b.id);
+
+  for (const f of generated) expect(drive.acl(f), f).toEqual([r(b), r(x)]);
+  for (const f of own) expect(drive.acl(f), f).toBeUndefined();
+  expect(drive.acl(`${codexHomeFolder(b.ref)}/auth.json`)).toBeUndefined();
+  expect((await drive.read(accountFile("acct")))?.body.toString()).toBe("{}");
+});
+
 test("a terminated agent's folder keeps no entry for it", async () => {
   const { drive, acl } = setup();
   const a = await agent("a");
@@ -131,6 +175,9 @@ test("/team lists every live agent's current subject with history on; config fol
   const ended = await agent("t", { reportsTo: a.id, terminated: true });
   const archived = await agent("z", { archived: true });
 
+  // A start made the Claude folders (the owner's and the session's); no Codex folder exists.
+  await drive.write(`${claudeConfigFolder(a.ref)}/settings.json`, Buffer.from("{}"));
+  await drive.write(`${claudeConfigFolder(a.ref, session.ref)}/settings.json`, Buffer.from("{}"));
   await acl.syncAll();
 
   const team = drive.acl(TEAM) ?? [];
@@ -140,13 +187,11 @@ test("/team lists every live agent's current subject with history on; config fol
   for (const e of team)
     expect(e).toEqual({ principal: expect.stringMatching(/^user:.+\.g\d+$/), write: true });
   expect(drive.anchor(TEAM)).toBe("on");
-  for (const folder of [
-    claudeConfigFolder(a.ref),
-    codexHomeFolder(a.ref),
-    claudeConfigFolder(a.ref, session.ref),
-    codexHomeFolder(a.ref, session.ref),
-  ])
+  for (const folder of [claudeConfigFolder(a.ref), claudeConfigFolder(a.ref, session.ref)])
     expect(drive.anchor(folder)).toBe("off");
+  // The other harness's folder is not made empty for an agent that never uses it.
+  for (const folder of [codexHomeFolder(a.ref), codexHomeFolder(a.ref, session.ref)])
+    expect(await drive.stat(folder)).toBeUndefined();
   // A session works in its owner's folder: it has none of its own.
   expect(drive.acl(agentFolder(session.ref))).toBeUndefined();
   for (const root of ADMIN_ONLY_ROOTS) expect(drive.acl(root)).toEqual([]);
@@ -174,4 +219,146 @@ test("syncAll is idempotent", async () => {
 
   expect(snapshot()).toEqual(first);
   expect(first.find((x) => x.p === agentFolder(b.ref))?.acl).toEqual([rw(b), r(a)]);
+});
+
+test("a Library skill is readable only by the agents that have it", async () => {
+  const drive = createFakeDrive();
+  const home = mkdtempSync(path.join(tmpdir(), "acl-skills-"));
+  const hostClaude = mkdtempSync(path.join(tmpdir(), "acl-host-"));
+  writeHostSkill(hostClaude, "tdd");
+  writeHostSkill(hostClaude, "release");
+  const library = hostOnlyLibrary(hostClaude, [], drive);
+  const configs = testConfigStore(t.db, home, undefined, drive);
+  const kits = testKitIndex({ db: t.db, drive, library, configs });
+  await kits.ensureDefault();
+  const a = await agent("skilled");
+  const b = await agent("plain");
+  const ended = await agent("gone", { terminated: true, reportsTo: a.id });
+  // `a` gets tdd through its kit; `b` has nothing; an ended agent that lists it is no reader.
+  await writeKitFiles(t.db, home, "research", { "kit.yaml": "description: R.\nskills: [tdd]\n" });
+  await setAgentDocs(t.db, a.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\nkits: [research]\n",
+  });
+  await setAgentDocs(t.db, b.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+  });
+  await setAgentDocs(t.db, ended.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\nskills: [tdd]\n",
+  });
+  const tdd = await library.resolveSkill("tdd");
+  const release = await library.resolveSkill("release");
+  if (!tdd.ok || !release.ok) throw new Error("the host skills should resolve");
+
+  const sync = new AclSync({
+    db: t.db,
+    drive,
+    skillCarriers: skillCarriers({ configs, kits, library }),
+  });
+  await sync.syncSkills();
+  expect(drive.acl(tdd.dir)).toEqual([r(a)]);
+  expect(drive.acl(release.dir)).toEqual([]);
+
+  // `b` adds the skill to its own list: the next sync names both, in a fixed order.
+  await setAgentDocs(t.db, b.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\nskills: [tdd]\n",
+  });
+  await sync.syncSkills();
+  expect(
+    drive
+      .acl(tdd.dir)
+      ?.map((e) => e.principal)
+      .sort(),
+  ).toEqual([r(a), r(b)].map((e) => e.principal).sort());
+
+  // Dropping the kit takes `a` off the list again.
+  await setAgentDocs(t.db, a.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+  });
+  await sync.syncSkills();
+  expect(drive.acl(tdd.dir)).toEqual([r(b)]);
+});
+
+test("the boot sync leaves an agent whose workspace is deleted out, so its folder isn't brought back", async () => {
+  const { drive, acl } = setup();
+  const kept = await agent("kept");
+  const gone = await agent("deleted");
+  await t.sql`update agents set workspace_deleted_at = now() where id = ${gone.id}`;
+  await acl.syncAll();
+  expect(drive.acl(agentFolder(kept.ref))).toBeDefined();
+  expect(drive.acl(agentFolder(gone.ref))).toBeUndefined();
+  expect(await drive.stat(agentFolder(gone.ref))).toBeUndefined();
+  // A change to that agent doesn't write it either.
+  await acl.syncAgent(gone.id);
+  expect(await drive.stat(agentFolder(gone.ref))).toBeUndefined();
+});
+
+/** A ChatGPT credential on a fresh account, and an AclSync whose account carriers read the agents' agent.yaml. */
+async function chatgptSetup() {
+  const drive = createFakeDrive();
+  const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "acl-accounts-")));
+  const readModel = new ConfigReadModel({ db: t.db, configs });
+  const suffix = randomUUID().slice(0, 8);
+  const credential = async (name: string) => {
+    const account = `acct-${name}-${suffix}`;
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: `${name}-${suffix}`,
+      harness: "codex",
+      kind: "chatgpt",
+      valueEnc: null,
+      accountKey: account,
+    });
+    await drive.write(accountFile(account), Buffer.from("{}"));
+    return { name: `${name}-${suffix}`, folder: accountFolder(account) };
+  };
+  const onCredential = (a: Agent, name: string) =>
+    setAgentDocs(t.db, a.ref, {
+      "agent.yaml": `harness: codex\nrunner: this-machine-docker\ncredential: ${name}\n`,
+    });
+  const acl = new AclSync({
+    db: t.db,
+    drive,
+    accountCarriers: accountCarriers({ db: t.db, readModel }),
+  });
+  return { drive, acl, credential, onCredential };
+}
+
+test("only the agents on an account can read its file; managers can't", async () => {
+  const { drive, acl, credential, onCredential } = await chatgptSetup();
+  const work = await credential("work");
+  const mgr = await agent("mgr");
+  const a = await agent("on-acct", { reportsTo: mgr.id });
+  const b = await agent("also-on", { reportsTo: mgr.id });
+  const other = await agent("elsewhere");
+  const archived = await agent("archived", { archived: true });
+  for (const x of [a, b, archived]) await onCredential(x, work.name);
+  await onCredential(other, "some-key");
+  await onCredential(mgr, "some-key");
+
+  await acl.syncAll();
+
+  const list = drive.acl(work.folder) ?? [];
+  expect(list.map((e) => e.principal).sort()).toEqual(
+    [rw(a), rw(b)].map((e) => e.principal).sort(),
+  );
+  expect(list.every((e) => e.write)).toBe(true);
+  for (const x of [mgr, other, archived]) expect(names(list, x), x.ref).toBe(false);
+  expect(drive.acl("/accounts")).toEqual([]);
+  expect(drive.anchor("/accounts")).toBe("off");
+});
+
+test("changing an agent's credential moves its account ACL", async () => {
+  const { drive, acl, credential, onCredential } = await chatgptSetup();
+  const one = await credential("one");
+  const two = await credential("two");
+  const a = await agent("mover");
+  await onCredential(a, one.name);
+  await acl.syncAccounts();
+  expect(drive.acl(one.folder)).toEqual([rw(a)]);
+  expect(drive.acl(two.folder)).toEqual([]);
+
+  await onCredential(a, two.name);
+  await acl.syncAccounts();
+  expect(drive.acl(one.folder)).toEqual([]);
+  expect(drive.acl(two.folder)).toEqual([rw(a)]);
 });

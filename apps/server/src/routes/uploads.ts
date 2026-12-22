@@ -2,19 +2,17 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { signedInUser } from "../auth/scope.ts";
+import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE, DriveError } from "../drive/client.ts";
 import { servedFileHeaders } from "../http/served-file.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { UploadAgentEndedError, UploadLimitError } from "../uploads/service.ts";
 import { MAX_UPLOAD_BYTES, UploadExistsError, UploadTooLargeError } from "../uploads/store.ts";
-import { WorkspaceError } from "../workspace/safe-fs.ts";
 import { NO_AGENT_AT_REF, refParams, refSchema } from "./ref-params.ts";
 
 const uploadParams = z.object({ ref: refSchema, id: z.string().min(1).max(64) });
 const err = (reply: FastifyReply, status: number, code: string, message: string) =>
   reply.code(status).send({ error: { code, message } });
-const TOO_LARGE = "The file is larger than 20 MB.";
-const UNSAFE_WORKSPACE =
-  "The agent's .brownie folder is a link or isn't a folder; Brownie won't write through it.";
+const TOO_LARGE = DRIVE_TOO_LARGE;
 const WORKSPACE_GONE = "This agent's workspace no longer exists.";
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -22,7 +20,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const MAX_NAME_CHARS = 255;
 
 /**
- * U3 §13.5: uploads into an agent's workspace (D4: a raw body, the name in a header, no multipart dependency). Access
+ * U3 §13.5: uploads into an agent's workspace (D4: a raw body, the name in a header, no multipart dependency), stored on the drive. Access
  * is the access to send that agent a message: a signed-in human, an agent that exists and hasn't ended. An unsent
  * upload is visible to its uploader only; a sent one is part of the session (any signed-in human may preview it).
  */
@@ -90,15 +88,13 @@ export const uploadsRoutes: FastifyPluginAsyncZod = async (app) => {
       if (e instanceof UploadTooLargeError) return err(reply, 413, "too_large", TOO_LARGE);
       if (e instanceof UploadLimitError) return err(reply, 429, "too_many_uploads", e.message);
       if (e instanceof UploadIdleError) return err(reply, 408, "upload_stalled", e.message);
-      if ((e as NodeJS.ErrnoException).code === "ENOENT")
-        return err(reply, 410, "workspace_gone", WORKSPACE_GONE);
       if (e instanceof UploadAgentEndedError) return err(reply, 409, e.code, e.message);
       if (e instanceof UploadExistsError) return err(reply, 409, "upload_exists", e.message);
-      if (e instanceof WorkspaceError) {
-        // The message reaches the chip: the server's absolute paths stay in the log (finding D16).
-        req.log.warn({ err: e, agent: req.params.ref }, "upload refused: unsafe workspace");
-        return err(reply, 409, "unsafe_workspace", UNSAFE_WORKSPACE);
-      }
+      // The drive's own answers reach the person as its messages, never a 500.
+      if (e instanceof DriveError && e.code === "too_large")
+        return err(reply, 413, "too_large", TOO_LARGE);
+      if (e instanceof DriveError && e.code === "name_refused")
+        return err(reply, 422, "name_refused", DRIVE_NAME_REFUSED);
       throw e;
     }
   });

@@ -19,7 +19,7 @@ function layersOf(view: CapabilityView): Map<string, Layer> {
     const k = sourceKey(source);
     let l = layers.get(k);
     if (!l) {
-      l = { source, env: {}, secrets: {}, mcpServers: {}, skills: [], projects: [] };
+      l = { source, env: {}, secrets: {}, git: {}, mcpServers: {}, skills: [], projects: [] };
       layers.set(k, l);
     }
     return l;
@@ -46,6 +46,7 @@ const EMPTY = (source: LayerSource): Layer => ({
   source,
   env: {},
   secrets: {},
+  git: {},
   mcpServers: {},
   skills: [],
   projects: [],

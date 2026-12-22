@@ -1,7 +1,7 @@
 import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import { HOST_RUNNERS_OFF } from "../../config.ts";
+import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import type { DockerClient } from "../../runtime/docker/client.ts";
-import type { ContainerManager } from "../../runtime/docker/containers.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
@@ -59,7 +59,6 @@ export function thisMachineRealRunners(o: {
           connection,
           containers: o.containers,
           hosts: o.hosts,
-          brownieHome: o.brownieHome,
           refOf: o.refOf,
           transport: {
             commOf: () => "claude",

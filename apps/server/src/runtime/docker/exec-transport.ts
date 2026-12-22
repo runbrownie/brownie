@@ -8,9 +8,10 @@ import {
   type TransportExit,
 } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
+import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
+import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
 import type { WorkspaceHosts } from "../workspace-host.ts";
 import type { DockerClient, ExecStream } from "./client.ts";
-import { type ContainerManager, ROOT_EXEC_ENV } from "./containers.ts";
 
 /** A ref that is safe in a path and inside the wrapper's single quotes. */
 const PLAIN_REF = /^[A-Za-z0-9_-]+$/;

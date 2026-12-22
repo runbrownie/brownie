@@ -1,0 +1,55 @@
+import type { AgentConfigStore } from "../agents/config-store.ts";
+import { DEFAULT_KIT } from "../kits/carries.ts";
+import type { KitIndex } from "../kits/kit-index.ts";
+import type { LibraryIndex } from "../library/library-index.ts";
+import type { SkillCarrier } from "./acl-sync.ts";
+
+/**
+ * Who has each shared skill (runners spec §7.3): for every agent with a config, the skills its effective config reads
+ * from the drive. A Library skill (listed by the agent or by one of its kits, `default` first) resolves to its folder
+ * under `/library/<source id>/`; a skill a kit bundles is its folder under `/kits/<kit>/skills/`. An agent's own
+ * bundled skills are inside its own folder, so they need no entry here. A kit or skill that doesn't resolve is skipped:
+ * nobody gets access to a folder it can't start with.
+ */
+export function skillCarriers(d: {
+  configs: Pick<AgentConfigStore, "all" | "bundledSkills">;
+  kits: Pick<KitIndex, "peekLayer">;
+  library: Pick<LibraryIndex, "resolveSkill">;
+}): () => Promise<SkillCarrier[]> {
+  return async () => {
+    const byFolder = new Map<string, Set<string>>();
+    const add = (folder: string, ref: string) => {
+      const set = byFolder.get(folder) ?? new Set<string>();
+      set.add(ref);
+      byFolder.set(folder, set);
+    };
+    const layers = new Map<string, Awaited<ReturnType<KitIndex["peekLayer"]>> | null>();
+    const layerOf = async (kit: string) => {
+      if (!layers.has(kit)) layers.set(kit, await d.kits.peekLayer(kit).catch(() => null));
+      return layers.get(kit) ?? null;
+    };
+    const resolved = new Map<string, string | null>();
+    const folderOf = async (skill: string) => {
+      if (!resolved.has(skill)) {
+        const r = await d.library.resolveSkill(skill);
+        resolved.set(skill, r.ok ? r.dir : null);
+      }
+      return resolved.get(skill) ?? null;
+    };
+    for (const { ref, yaml } of await d.configs.all()) {
+      if (!yaml) continue;
+      // The last layer to define a name wins (spec §7.2): `default`, the kits as listed, then the agent's own.
+      const winners = new Map<string, string | null>();
+      for (const kit of [DEFAULT_KIT, ...yaml.kits]) {
+        const layer = await layerOf(kit);
+        if (!layer) continue;
+        for (const s of layer.skills)
+          winners.set(s.name, s.kind === "bundled" ? (s.dir ?? null) : await folderOf(s.name));
+      }
+      for (const name of await d.configs.bundledSkills(ref)) winners.set(name, null);
+      for (const name of yaml.skills) winners.set(name, await folderOf(name));
+      for (const folder of winners.values()) if (folder) add(folder, ref);
+    }
+    return [...byFolder].map(([folder, refs]) => ({ folder, refs: [...refs].sort() }));
+  };
+}

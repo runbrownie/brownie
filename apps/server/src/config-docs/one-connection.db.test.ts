@@ -9,6 +9,8 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { PolicyInputs } from "../agents/policy-inputs.ts";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { loadConfig } from "../config.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { testKitIndex } from "../kits/testing/fake-kits.ts";
 import { kitDoc } from "../kits/testing/kit-files.ts";
 import { LibraryIndex } from "../library/library-index.ts";
@@ -49,7 +51,7 @@ beforeAll(async () => {
       agents: async () => [],
     },
     hostClaudeDir: hostClaude,
-    brownieHome: home,
+    drive: createFakeDrive(),
     profiles: () => ({
       names: async () => [],
       bundledSkillsOf: async () => [],
@@ -59,14 +61,23 @@ beforeAll(async () => {
   const runners = thisMachineTestRunners();
   const policy = new PolicyInputs({ runners });
   const configs = testConfigStore(db, home);
-  kits = testKitIndex({ db, brownieHome: home, library, configs, policy });
+  kits = testKitIndex({ db, drive: driveOfHome(home), library, configs, policy });
   const config = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: "k".repeat(40),
     BROWNIE_HOME: home,
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
-  profiles = new ProfileIndex({ db, config, library, policy, runners, configs, kits });
+  profiles = new ProfileIndex({
+    db,
+    drive: driveOfHome(home),
+    config,
+    library,
+    policy,
+    runners,
+    configs,
+    kits,
+  });
   await kits.ensureDefault();
 });
 afterAll(async () => {

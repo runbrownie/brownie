@@ -2,7 +2,7 @@
  * The Library's skills, discovered live on every call (spec §5.2, §5.3): host, registered sources,
  * profiles' and kits' bundled skill folders, and names that resolve nowhere. No cache, no watcher.
  */
-import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { type Db, type SkillSourceRow, schema } from "@brownie/db";
 import { HOST_SKILL_PATTERN, type skillDetailSchema, type skillGroupSchema } from "@brownie/shared";
@@ -10,11 +10,20 @@ import { asc, isNull } from "drizzle-orm";
 import type { z } from "zod";
 import type { ConfigReadModel } from "../agents/config-read-model.ts";
 import { hostSkillsDirOf } from "../config.ts";
+import type { DriveClient } from "../drive/client.ts";
+import { kitSkillFolder, LIBRARY, profileFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
 import { hiddenOwnerLabelsByRef, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
+import {
+  folderSignature,
+  HOST_SOURCE,
+  mirrorFolder,
+  readInstall,
+  sourceFolder,
+} from "./drive-sync.ts";
 import { readSkillMdText, type SkillWalk, walkSkill } from "./skill-files.ts";
-import { frontmatterRows, readSkillMd } from "./skill-md.ts";
+import { frontmatterRows, readDriveSkillMd, readSkillMd } from "./skill-md.ts";
 
 export type SkillGroup = z.infer<typeof skillGroupSchema>;
 export type SkillDetail = z.infer<typeof skillDetailSchema>;
@@ -108,10 +117,19 @@ export type Found = {
   description: string;
 };
 
-const isDir = async (p: string) => (await stat(p).catch(() => undefined))?.isDirectory() ?? false;
+/** `inspect` for a skill folder on the drive. */
+export async function inspectDrive(
+  drive: DriveClient,
+  dir: string,
+  missing = "Missing",
+): Promise<Found> {
+  const md = await readDriveSkillMd(drive, dir);
+  if (!md) return { state: "missing", detail: missing, dir, description: "" };
+  return { state: "ok", dir, description: md.description ?? "" };
+}
 
 /** The rule every live skill folder meets: SKILL.md present. The folder's name is the skill's name; a frontmatter `name` is not checked. */
-export async function inspect(name: string, dir: string, missing = "Missing"): Promise<Found> {
+export async function inspect(_name: string, dir: string, missing = "Missing"): Promise<Found> {
   const md = await readSkillMd(dir);
   if (!md) return { state: "missing", detail: missing, dir, description: "" };
   const description = md.description ?? "";
@@ -149,7 +167,10 @@ export class LibraryIndex {
   private readonly walks = new Map<string, { at: number; walk: Promise<SkillWalk> }>();
   private readonly store: LibraryStore;
   private readonly hostSkillsDir: string;
-  private readonly brownieHome: string;
+  /** The drive the skills are read from: every `dir` this class returns is a folder on it. */
+  readonly drive: DriveClient;
+  /** What was last mirrored to the drive from the server's disk, by drive folder (a fingerprint of the local files). */
+  private readonly mirrored = new Map<string, string>();
   private readonly profiles: () => ProfilesPort;
   private readonly kits: () => KitsPort;
   private readonly checkingSince: (id: string) => string | undefined;
@@ -162,7 +183,7 @@ export class LibraryIndex {
     /** Test seam: the database reads; `dbStore(db, readModel)` when absent. */
     store?: LibraryStore;
     hostClaudeDir: string;
-    brownieHome: string;
+    drive: DriveClient;
     profiles: () => ProfilesPort;
     /** The kits that list or bundle skills; none when absent (tests of the Library alone). */
     kits?: () => KitsPort;
@@ -172,20 +193,28 @@ export class LibraryIndex {
     this.db = d.db;
     this.store = d.store ?? dbStore(d.db, d.readModel);
     this.hostSkillsDir = hostSkillsDirOf(d);
-    this.brownieHome = d.brownieHome;
+    this.drive = d.drive;
     this.profiles = d.profiles;
     this.kits = d.kits ?? (() => noKits);
     this.checkingSince = d.checkingSince ?? (() => undefined);
   }
 
-  /** Where profile `profile` bundles skill `name`. */
+  /** Where profile `profile` bundles skill `name` on the drive. */
   private bundledDir(profile: string, name: string): string {
-    return path.join(this.brownieHome, "profiles", profile, "skills", name);
+    return `${profileFolder(profile)}/skills/${name}`;
   }
 
-  /** Where kit `kit` bundles skill `name`. */
+  /** Where kit `kit` bundles skill `name` on the drive. */
   private kitBundledDir(kit: string, name: string): string {
-    return path.join(this.brownieHome, "kits", kit, "skills", name);
+    return kitSkillFolder(kit, name);
+  }
+
+  /** Mirrors a local skill folder to `folder` on the drive, unless it is unchanged since the last time. */
+  private async mirror(local: string, folder: string): Promise<void> {
+    const sig = await folderSignature(local);
+    if (this.mirrored.get(folder) === sig && (await this.drive.stat(`${folder}/SKILL.md`))) return;
+    await mirrorFolder(this.drive, local, folder);
+    this.mirrored.set(folder, sig);
   }
 
   /** The host skills: directories (links followed) with a SKILL.md and a valid name, sorted. */
@@ -199,10 +228,11 @@ export class LibraryIndex {
   }
 
   private async host(name: string): Promise<Found> {
-    const dir = await realpath(path.join(this.hostSkillsDir, name)).catch(() => undefined);
-    return dir
-      ? inspect(name, dir)
-      : { state: "missing", detail: "Missing", dir: "", description: "" };
+    const local = await realpath(path.join(this.hostSkillsDir, name)).catch(() => undefined);
+    if (!local) return { state: "missing", detail: "Missing", dir: "", description: "" };
+    const folder = `${sourceFolder(HOST_SOURCE)}/${name}`;
+    await this.mirror(local, folder);
+    return inspectDrive(this.drive, folder);
   }
 
   /** One picked skill of a registered source, with its ref. */
@@ -211,29 +241,31 @@ export class LibraryIndex {
       const root = s.path ?? "";
       const oneSkill = (await readSkillMd(root)) !== null;
       const dir = oneSkill ? root : path.join(root, name);
-      // Edits inside a picked skill are live, but the pick itself must still be a real folder.
+      // Edits inside a picked skill are picked up at each read (the folder is mirrored to the drive then), but the
+      // pick itself must still be a real folder.
       const st = await lstat(dir).catch(() => undefined);
       if (!st) return { state: "missing", detail: "Missing", dir, description: "", ref: "folder" };
       if (st.isSymbolicLink()) {
         return { state: "unusable", detail: "It's a link", dir, description: "", ref: "folder" };
       }
-      return { ...(await inspect(name, dir)), ref: "folder" };
+      const folder = `${sourceFolder(s.id)}/${name}`;
+      await this.mirror(dir, folder);
+      return { ...(await inspectDrive(this.drive, folder)), ref: "folder" };
     }
     const sha = s.commit ?? "";
-    const root = path.join(this.brownieHome, "state", "library", "github", s.id, sha);
+    const folder = `${sourceFolder(s.id)}/${name}`;
     const ref = `github:${sha}`;
-    if (!(await isDir(root))) {
+    if ((await readInstall(this.drive, s.id))?.commit !== sha) {
       return {
         state: "missing",
         detail: "Fetch again",
         fetchAgain: true,
-        dir: root,
+        dir: folder,
         description: "",
         ref,
       };
     }
-    const dir = (await readSkillMd(root)) ? root : path.join(root, name);
-    return { ...(await inspect(name, dir, "Fetch again")), ref };
+    return { ...(await inspectDrive(this.drive, folder, "Fetch again")), ref };
   }
 
   async resolveSkill(name: string): Promise<Resolved> {
@@ -241,9 +273,7 @@ export class LibraryIndex {
       if (s.state !== "ready" || !s.skills.includes(name)) continue;
       const f = await this.registered(s, name);
       if (f.state !== "ok") return { ok: false, reason: f.state, detail: f.detail };
-      const dir = await realpath(f.dir).catch(() => undefined);
-      if (!dir) return { ok: false, reason: "missing", detail: f.detail };
-      return { ok: true, name, dir, ref: f.ref };
+      return { ok: true, name, dir: f.dir, ref: f.ref };
     }
     if (
       !(HOST_SKILL_PATTERN.test(name) && (await readSkillMd(path.join(this.hostSkillsDir, name))))
@@ -256,23 +286,11 @@ export class LibraryIndex {
   }
 
   /**
-   * Where a Brownie link to a Library skill can point (spec §6.4): the host skills folder and the real folder of each
-   * host skill (a host entry may itself be a link), every folder source (as configured and as resolved), and the GitHub
-   * cache root. The drop-unlisted pass of the link sync removes only links that point at or under one of these.
+   * Where a Brownie link to a Library skill can point (spec §6.4): the Library's folder on the drive. The
+   * drop-unlisted pass of the link sync removes only links that point at or under one of these.
    */
   async linkPrefixes(): Promise<string[]> {
-    const out = new Set<string>([this.hostSkillsDir]);
-    const add = async (p: string) => {
-      out.add(p);
-      const real = await realpath(p).catch(() => undefined);
-      if (real) out.add(real);
-    };
-    await add(this.hostSkillsDir);
-    for (const n of await this.hostNames()) await add(path.join(this.hostSkillsDir, n));
-    for (const s of await this.store.sources())
-      if (s.kind === "folder" && s.path) await add(s.path);
-    out.add(path.join(this.brownieHome, "state", "library", "github"));
-    return [...out];
+    return [LIBRARY];
   }
 
   /**
@@ -412,7 +430,7 @@ export class LibraryIndex {
     for (const p of await port.names()) {
       const rows: SkillRow[] = [];
       for (const n of [...(await port.bundledSkillsOf(p))].sort()) {
-        rows.push(row(n, await inspect(n, this.bundledDir(p, n)), undefined, true));
+        rows.push(row(n, await inspectDrive(this.drive, this.bundledDir(p, n)), undefined, true));
       }
       if (rows.length > 0) {
         groups.push({ group: `profile:${p}`, kind: "profile", profile: p, skills: rows });
@@ -424,7 +442,9 @@ export class LibraryIndex {
     for (const { name: k } of await kits.indexed()) {
       const rows: SkillRow[] = [];
       for (const n of await kits.bundledSkillsOf(k)) {
-        rows.push(row(n, await inspect(n, this.kitBundledDir(k, n)), undefined, true));
+        rows.push(
+          row(n, await inspectDrive(this.drive, this.kitBundledDir(k, n)), undefined, true),
+        );
       }
       if (rows.length > 0) groups.push({ group: `kit:${k}`, kind: "kit", kit: k, skills: rows });
     }
@@ -476,7 +496,7 @@ export class LibraryIndex {
       const port = this.profiles();
       if (!(await port.names()).includes(p) || !(await port.bundledSkillsOf(p)).includes(name))
         return undefined;
-      return bundled(await inspect(name, this.bundledDir(p, name)));
+      return bundled(await inspectDrive(this.drive, this.bundledDir(p, name)));
     }
     if (group.startsWith("kit:")) {
       const k = group.slice("kit:".length);
@@ -486,7 +506,7 @@ export class LibraryIndex {
         !(await kits.bundledSkillsOf(k)).includes(name)
       )
         return undefined;
-      return bundled(await inspect(name, this.kitBundledDir(k, name)));
+      return bundled(await inspectDrive(this.drive, this.kitBundledDir(k, name)));
     }
     if (group === "unknown") {
       if (!(await usage()).has(name)) return undefined;
@@ -497,10 +517,9 @@ export class LibraryIndex {
     return undefined;
   }
 
-  /** The real folder of a found skill, only when it is usable: a missing or unusable one's files are never read. */
+  /** The drive folder of a found skill, only when it is usable: a missing or unusable one's files are never read. */
   private async dirOf(found: Found): Promise<string | undefined> {
-    if (found.state !== "ok") return undefined;
-    return realpath(found.dir).catch(() => undefined);
+    return found.state === "ok" ? found.dir : undefined;
   }
 
   /** One skill's row, hooks, users, frontmatter and file counts (spec §9.1); a 404 when the group has no such skill. */
@@ -522,12 +541,12 @@ export class LibraryIndex {
     };
     if (group.startsWith("profile:")) users.profiles = [group.slice("profile:".length)];
     if (group.startsWith("kit:")) users.kits = [group.slice("kit:".length)];
-    const fm = frontmatterRows(dir ? (await readSkillMdText(dir)).text : "");
+    const fm = frontmatterRows(dir ? (await readSkillMdText(this.drive, dir)).text : "");
     const walk = dir ? await this.walkOf(dir) : undefined;
     return {
       ...row,
       group,
-      hooks: dir ? ((await readSkillMd(dir))?.hooks ?? []) : [],
+      hooks: dir ? ((await readDriveSkillMd(this.drive, dir))?.hooks ?? []) : [],
       users,
       frontmatter: fm.rows,
       frontmatterError: fm.error,
@@ -583,7 +602,7 @@ export class LibraryIndex {
     const hit = this.walks.get(dir);
     if (hit && now - hit.at < WALK_TTL_MS) return hit.walk;
     for (const [k, v] of this.walks) if (now - v.at >= WALK_TTL_MS) this.walks.delete(k);
-    const walk = walkSkill(dir);
+    const walk = walkSkill(this.drive, dir);
     this.walks.set(dir, { at: now, walk });
     // A failed walk must not be served again.
     walk.catch(() => {

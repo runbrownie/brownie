@@ -345,8 +345,7 @@ export class CredentialService {
 
   /**
    * A finished ChatGPT device sign-in (it proves itself, so nothing is verified here). The account's
-   * file is written first (atomic the first time, in place after: running containers mount it), then
-   * the row: the account's own row is updated, `replace` names the row to update, otherwise a new
+   * file is written to the drive first (in place after the first time: agents link to it), then the row: the account's own row is updated, `replace` names the row to update, otherwise a new
    * credential is added under `name`.
    */
   async fromChatgptSignIn(b: {

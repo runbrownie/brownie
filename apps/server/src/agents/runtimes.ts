@@ -13,9 +13,9 @@ import type { AgentTokens } from "../mcp/tokens.ts";
 import type { Forward } from "../messaging/forwarder.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import type { Viewer } from "../principals/viewer.ts";
+import type { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { Runner } from "../runners/types.ts";
-import type { ContainerManager } from "../runtime/docker/containers.ts";
 import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
@@ -41,6 +41,8 @@ import type { PrepareStart } from "./start.ts";
 
 export interface RuntimesDeps {
   store: EventStore;
+  /** The move every start runs first (runners spec §6.6), passed to every runtime. */
+  moveOnStart?: RuntimeDeps["moveOnStart"];
   /** Viewport spec §6 (D38): each runtime reads its open handoff request at load, and resolves it. */
   handoffs?: HandoffPort;
   /** The built-in browser's hooks (browser spec §4), passed to every runtime. */
@@ -308,6 +310,7 @@ export class AgentRuntimes {
       bus: this.d.bus,
       harnesses: this.d.harnesses,
       prepareStart: this.d.prepareStart,
+      ...(this.d.moveOnStart ? { moveOnStart: this.d.moveOnStart } : {}),
       tokens: this.d.tokens,
       log: this.d.log,
       holdTimeoutMs: this.d.holdTimeoutMs,

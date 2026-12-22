@@ -22,9 +22,11 @@ import { mentionOf } from "@brownie/shared/mentions";
 import { eq } from "drizzle-orm";
 import type { z } from "zod";
 import { type OrgAction, type OrgActionsPort, sourceName } from "../chief-of-staff/org-actions.ts";
+import type { DriveClient } from "../drive/client.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { resolveHostFolder } from "../host-path.ts";
 import type { Viewer } from "../principals/viewer.ts";
+import { ensurePrivateDir, runtimeDir, runtimeRootPath } from "../runtime-dir.ts";
 import {
   CHECKOUT_CAP_BYTES,
   checkErrorText,
@@ -35,6 +37,7 @@ import {
   UNDO_MS,
   usersLine,
 } from "./common.ts";
+import { readInstall, sourceFolder } from "./drive-sync.ts";
 import { checkSkillFolder, type ForbiddenContext } from "./forbidden.ts";
 import { GitError, runGit } from "./git.ts";
 import {
@@ -42,7 +45,7 @@ import {
   checkoutSize,
   fetchCommit,
   type GitFetchOptions,
-  installCheckout,
+  installSkills,
   joinRepoPath,
   removeTree,
   repoUrl,
@@ -51,7 +54,7 @@ import {
 } from "./git-fetch.ts";
 import { inspect } from "./library-index.ts";
 import { LIBRARY_KEY, libraryLock } from "./locks.ts";
-import { type HookDecl, readSkillMd } from "./skill-md.ts";
+import { type HookDecl, readDriveSkillMd, readSkillMd } from "./skill-md.ts";
 
 export type SkillSourcePreviewBody = z.infer<typeof skillSourcePreviewBodySchema>;
 export type SkillSourceAddBody = z.infer<typeof skillSourceAddBodySchema>;
@@ -73,6 +76,8 @@ export const SOURCE_MSG = {
 } as const;
 
 const CHECK_CONCURRENCY = 4;
+/** The staging folder's name in the server's runtime folder. */
+const LIBRARY_RUN = "library";
 const FILE_WALK_CAP = 2000;
 const BAD_NAME = "Name has characters skills can't use.";
 
@@ -164,7 +169,10 @@ export interface SourcesDeps {
     names: string[],
     viewer: Viewer,
   ): Promise<{ kits: string[]; profiles: string[]; agents: string[]; chiefsOfStaff: string[] }>;
-  brownieHome: string;
+  /** The drive: an added GitHub skill is written to `/library/<source id>/<skill>` (spec §7.4). */
+  drive: DriveClient;
+  /** Where previews and fetches are staged, deleted after use; defaults to `<runtime root>/library` (`runtimeDir`). */
+  tmpRoot?: string;
   hostClaudeDir: string;
   /** For `resolveHostFolder`; defaults to `os.homedir()`. */
   home?: string;
@@ -255,6 +263,21 @@ async function codeSurface(
   return { hooks, exec, capped };
 }
 
+/** The surface of an installed skill: its hooks from the drive, its executables from the install record. */
+async function installedSurface(
+  drive: DriveClient,
+  root: string,
+  name: string,
+  exec: Record<string, string>,
+): Promise<{ hooks: HookDecl[]; exec: Map<string, string>; capped: boolean }> {
+  const hooks = (await readDriveSkillMd(drive, `${root}/${name}`))?.hooks ?? [];
+  const prefix = `${name}/`;
+  const own = new Map<string, string>();
+  for (const [p, h] of Object.entries(exec))
+    if (p.startsWith(prefix)) own.set(p.slice(prefix.length), h);
+  return { hooks, exec: own, capped: false };
+}
+
 interface Candidate {
   name: string;
   description: string;
@@ -307,16 +330,17 @@ export class SourcesService {
 
   // Paths ---------------------------------------------------------------------------------
 
+  /** Staged checkouts (0700, in the server's runtime folder): a fetch is written to the drive and the folder deleted. */
   get previewRoot(): string {
-    return path.join(this.d.brownieHome, "state", "library", "preview");
+    return path.join(this.d.tmpRoot ?? path.join(runtimeRootPath(), LIBRARY_RUN), "preview");
   }
 
-  get githubRoot(): string {
-    return path.join(this.d.brownieHome, "state", "library", "github");
-  }
-
-  private cacheDir(id: string, commit: string): string {
-    return path.join(this.githubRoot, id, commit);
+  /** The staging folder for `name`, every folder above it checked first (a link or another user's fails closed). */
+  private async stage(name: string): Promise<string> {
+    const root = this.d.tmpRoot
+      ? await ensurePrivateDir(this.d.tmpRoot)
+      : await runtimeDir(LIBRARY_RUN);
+    return path.join(await ensurePrivateDir(path.join(root, "preview")), name);
   }
 
   private fetchOpts(label: string, signal?: AbortSignal): GitFetchOptions {
@@ -476,7 +500,7 @@ export class SourcesService {
     const url = repoUrl(this.d.githubUrl, norm);
     const o = this.fetchOpts(repo);
     const previewId = randomUUID();
-    const dir = path.join(this.previewRoot, previewId);
+    const dir = await this.stage(previewId);
     try {
       const ref = await resolveRef(url, b.branch ?? null, o).catch((e) => {
         throw e instanceof GitError && b.branch !== undefined && e.message.startsWith("No branch")
@@ -666,8 +690,15 @@ export class SourcesService {
       await this.checkPicks(b.skills, meta.found, await this.live());
       const now = this.now();
       if (await isDir(dir)) {
-        const dest = this.cacheDir(id, meta.commit);
-        await installCheckout(dir, meta.subpath, dest);
+        await installSkills(
+          this.d.drive,
+          dir,
+          meta.subpath,
+          sourceFolder(id),
+          id,
+          b.skills,
+          meta.commit,
+        );
         const trees = await this.treesOf(dir, meta.commit, meta.subpath, b.skills);
         const row = this.newRow({
           kind: "github",
@@ -705,7 +736,7 @@ export class SourcesService {
     const row = await this.get(id).catch(() => undefined);
     if (row?.state !== "adding" || row.commit === null) return;
     const subpath = row.subpath ?? "";
-    const tmp = path.join(this.previewRoot, `add-${id}`);
+    const tmp = await this.stage(`add-${id}`);
     let failed = false;
     try {
       await fetchCommit(
@@ -719,7 +750,15 @@ export class SourcesService {
       await libraryLock.run(LIBRARY_KEY, async () => {
         const now = await this.get(id).catch(() => undefined);
         if (now?.state !== "adding") return;
-        await installCheckout(tmp, subpath, this.cacheDir(id, row.commit as string));
+        await installSkills(
+          this.d.drive,
+          tmp,
+          subpath,
+          sourceFolder(id),
+          id,
+          row.skills,
+          row.commit as string,
+        );
         await this.d.store.update(id, { state: "ready", trees });
       });
     } catch (e) {
@@ -729,7 +768,7 @@ export class SourcesService {
         if ((await this.get(id).catch(() => undefined))?.state !== "adding") return;
         await this.d.store.delete(id);
         failed = true;
-        await removeTree(path.join(this.githubRoot, id)).catch(() => {});
+        await this.d.drive.removeFolder(sourceFolder(id)).catch(() => {});
       });
     } finally {
       await removeTree(tmp).catch(() => {});
@@ -751,63 +790,84 @@ export class SourcesService {
 
   // Find more skills ----------------------------------------------------------------------
 
+  /**
+   * Runs `fn` over the source's skills on disk: a folder source in place, a GitHub source in a staged checkout of its
+   * pin (only the picked skills are kept on the drive), deleted after.
+   */
+  private async withRoot<T>(
+    row: SkillSourceRow,
+    fn: (r: { root: string; one: string; checkout?: string }) => Promise<T>,
+  ): Promise<T> {
+    if (row.kind === "folder") {
+      const root = row.path ?? "";
+      return fn({ root, one: path.basename(root) });
+    }
+    const tmp = await this.stage(`find-${randomUUID()}`);
+    try {
+      await fetchCommit(
+        this.urlOf(row.repo ?? ""),
+        row.commit ?? "",
+        tmp,
+        this.fetchOpts(row.repo ?? ""),
+      ).catch((e) => {
+        throw this.fieldFor(e);
+      });
+      await this.checkCheckout(tmp, row.subpath ?? "");
+      return await fn({
+        root: path.join(tmp, row.subpath ?? ""),
+        one: path.basename(row.subpath ?? "") || path.basename(row.repo ?? ""),
+        checkout: tmp,
+      });
+    } finally {
+      await removeTree(tmp).catch(() => {});
+    }
+  }
+
   /** The skills at the source's current pin or folder, with the picked ones marked as taken by it. */
   async find(id: string): Promise<SourcePreview> {
     const row = await this.get(id);
-    const { root, one } = await this.rootOf(row);
-    const found = await this.found(await candidates(root, one), await this.live());
+    const found = await this.withRoot(row, async ({ root, one }) =>
+      this.found(await candidates(root, one), await this.live()),
+    );
     return { found, ...(row.commit ? { commit: row.commit } : {}) };
-  }
-
-  private async rootOf(row: SkillSourceRow): Promise<{ root: string; one: string }> {
-    if (row.kind === "folder") {
-      const root = row.path ?? "";
-      return { root, one: path.basename(root) };
-    }
-    const root = this.cacheDir(row.id, row.commit ?? "");
-    if (!(await isDir(root))) {
-      throw new ApiError(409, "missing_cache", SOURCE_MSG.noCache);
-    }
-    return { root, one: path.basename(row.subpath ?? "") || path.basename(row.repo ?? "") };
   }
 
   async addSkills(id: string, skills: string[], by: Who): Promise<SourceDetail> {
     const first = await this.get(id);
-    const { root, one } = await this.rootOf(first);
     const fresh = skills.filter((n) => !first.skills.includes(n));
-    const notPickable = async (rows: SkillSourceRow[]) => {
-      const found = await this.found(await candidates(root, one), rows, id);
-      if (fresh.some((n) => !found.find((x) => x.name === n)?.pickable)) {
-        throw new ApiError(400, "validation_error", SOURCE_MSG.pickNotAllowed, {
-          fields: { skills: SOURCE_MSG.pickNotAllowed },
-        });
-      }
-    };
-    // Names are checked before the fetch, so an absent one is a 400 and not a git failure.
-    await notPickable(await this.live());
-    // The tree shas of new skills need git, which the installed cache (no .git) can't answer.
-    let trees: Record<string, string> = {};
-    let tmp: string | undefined;
-    if (first.kind === "github" && fresh.length > 0) {
-      tmp = path.join(this.previewRoot, `find-${randomUUID()}`);
-    }
-    try {
-      if (tmp && first.commit) {
-        await fetchCommit(
-          this.urlOf(first.repo ?? ""),
-          first.commit,
-          tmp,
-          this.fetchOpts(first.repo ?? ""),
-        ).catch((e) => {
-          throw this.fieldFor(e);
-        });
-        trees = await this.treesOf(tmp, first.commit, first.subpath ?? "", fresh);
-      }
-      const row = await libraryLock.run(LIBRARY_KEY, async () => {
+    const row = await this.withRoot(first, async ({ root, one, checkout }) => {
+      const notPickable = async (rows: SkillSourceRow[]) => {
+        const found = await this.found(await candidates(root, one), rows, id);
+        if (fresh.some((n) => !found.find((x) => x.name === n)?.pickable)) {
+          throw new ApiError(400, "validation_error", SOURCE_MSG.pickNotAllowed, {
+            fields: { skills: SOURCE_MSG.pickNotAllowed },
+          });
+        }
+      };
+      // Names are checked before the install, so an absent one is a 400 and not a git failure.
+      await notPickable(await this.live());
+      // The tree shas of new skills need git, which the checkout (with its .git) answers.
+      const trees =
+        checkout && first.commit && fresh.length > 0
+          ? await this.treesOf(checkout, first.commit, first.subpath ?? "", fresh)
+          : {};
+      return libraryLock.run(LIBRARY_KEY, async () => {
         const cur = await this.get(id);
         // An update or refetch that moved the pin since the read makes the trees and the picks stale.
         if (cur.commit !== first.commit) throw new ApiError(409, "pin_moved", SOURCE_MSG.pinMoved);
         await notPickable(await this.live());
+        if (checkout && cur.commit && fresh.length > 0) {
+          await installSkills(
+            this.d.drive,
+            checkout,
+            cur.subpath ?? "",
+            sourceFolder(id),
+            id,
+            fresh,
+            cur.commit,
+            { keepExisting: true },
+          );
+        }
         const merged = [...new Set([...cur.skills, ...fresh])].sort();
         const next = await this.d.store.update(id, {
           skills: merged,
@@ -815,18 +875,16 @@ export class SourcesService {
         });
         return next as SkillSourceRow;
       });
-      await this.after(undefined, undefined);
-      return this.detail(row, viewerOf(by));
-    } finally {
-      if (tmp) await removeTree(tmp).catch(() => {});
-    }
+    });
+    await this.after(undefined, undefined);
+    return this.detail(row, viewerOf(by));
   }
 
   // Check ---------------------------------------------------------------------------------
 
   /** The staged copy of an update commit, fetched if it isn't there (or was swept). */
   private async updatePreview(row: SkillSourceRow, commit: string): Promise<string> {
-    const final = path.join(this.previewRoot, `upd-${row.id}-${commit}`);
+    const final = await this.stage(`upd-${row.id}-${commit}`);
     if (await isDir(final)) {
       await touchDir(final);
       return final;
@@ -965,8 +1023,10 @@ export class SourcesService {
     const subpath = row.subpath ?? "";
     const co = await this.updatePreview(row, row.updateCommit);
     const newRoot = path.join(co, subpath);
-    const oldRoot = this.cacheDir(row.id, row.commit);
-    const oldKnown = await isDir(oldRoot);
+    // What is installed on the drive, when it is the pin being replaced: its hooks are read from the drive's SKILL.md,
+    // its executables from the install record (the drive's API carries no mode).
+    const install = await readInstall(this.d.drive, row.id);
+    const oldKnown = install?.commit === row.commit;
     const view: UpdateView = {
       from: row.commit,
       to: row.updateCommit,
@@ -992,9 +1052,10 @@ export class SourcesService {
       if (row.trees?.[n] === tree) continue;
       const cap = this.d.fileWalkCap ?? FILE_WALK_CAP;
       const after = await codeSurface(dir, cap);
-      const before = oldKnown
-        ? await codeSurface(await this.skillDirIn(oldRoot, n), cap)
-        : { hooks: [], exec: new Map<string, string>(), capped: false };
+      const before =
+        oldKnown && install
+          ? await installedSurface(this.d.drive, sourceFolder(row.id), n, install.exec)
+          : { hooks: [], exec: new Map<string, string>(), capped: false };
       const had = new Set(before.hooks.map(hookKey));
       const has = new Set(after.hooks.map(hookKey));
       const hooks = {
@@ -1066,8 +1127,7 @@ export class SourcesService {
       if (keep.length === 0) throw new ApiError(409, "empties_source", SOURCE_MSG.emptiesSource);
       const trees = await this.treesOf(co, commit, subpath, keep);
       const before = await this.capture(row.skills);
-      const dest = this.cacheDir(id, commit);
-      if (!(await isDir(dest))) await installCheckout(co, subpath, dest);
+      await installSkills(this.d.drive, co, subpath, sourceFolder(id), id, keep, commit);
       const log = await this.logOf(co);
       const next = await this.d.store.update(id, {
         commit,
@@ -1093,9 +1153,10 @@ export class SourcesService {
     if (row.kind !== "github" || row.state !== "ready" || row.commit === null) {
       throw new ApiError(409, "not_github", SOURCE_MSG.noCache);
     }
-    const dest = this.cacheDir(id, row.commit);
-    if (!(await isDir(dest))) {
-      const tmp = path.join(this.previewRoot, `refetch-${randomUUID()}`);
+    const rowCommit = row.commit;
+    const installed = (await readInstall(this.d.drive, id))?.commit === rowCommit;
+    if (!installed) {
+      const tmp = await this.stage(`refetch-${randomUUID()}`);
       try {
         await fetchCommit(
           this.urlOf(row.repo ?? ""),
@@ -1107,7 +1168,15 @@ export class SourcesService {
         });
         await this.checkCheckout(tmp, row.subpath ?? "");
         await libraryLock.run(LIBRARY_KEY, async () => {
-          if (!(await isDir(dest))) await installCheckout(tmp, row.subpath ?? "", dest);
+          await installSkills(
+            this.d.drive,
+            tmp,
+            row.subpath ?? "",
+            sourceFolder(id),
+            id,
+            row.skills,
+            rowCommit,
+          );
         });
       } finally {
         await removeTree(tmp).catch(() => {});

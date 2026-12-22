@@ -9,12 +9,12 @@ export const DUPLICATE_ATTACHMENT = "The same file is attached twice.";
 export const INVALID_ATTACHMENT =
   "An attached file isn't available any more; remove it and try again.";
 
-/** The line the model reads for one file (U3 §13.5); the path is relative to the agent's cwd. */
-export const attachedLine = (storedPath: string) => `[attached: ${storedPath}]`;
+/** The line the model reads for one file (U3 §13.5); the path is the file's real path on the agent's runner. */
+export const attachedLine = (runnerPath: string) => `[attached: ${runnerPath}]`;
 
 /** The body the agent receives: the typed text, a blank line, then one `[attached: …]` line per file. */
-export const bodyWithAttachments = (body: string, rows: UploadRow[]) =>
-  rows.length ? `${body}\n\n${rows.map((r) => attachedLine(r.storedPath)).join("\n")}` : body;
+export const bodyWithAttachments = (body: string, runnerPaths: string[]) =>
+  runnerPaths.length ? `${body}\n\n${runnerPaths.map(attachedLine).join("\n")}` : body;
 
 /** The envelope's UI entry for one upload. */
 export const attachmentOf = (r: UploadRow): MessageAttachment => ({

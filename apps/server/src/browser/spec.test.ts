@@ -5,9 +5,11 @@ const base = {
   ref: "abc123",
   agentId: "agent-1",
   imageId: "sha256:aaa",
-  workdir: "/home/u/brownie/agents/abc123/workspace",
-  profileDir: "/home/u/brownie/state/agents/abc123/browser-profile",
-  runDir: "/home/u/brownie/state/agents/abc123/browser-run",
+  storage: {
+    profile: "brownie-abc123-browser-ref1",
+    files: { kind: "folder" as const, path: "/home/u/brownie/ref1" },
+  },
+  runDir: "/home/u/brownie/brownie-1000/browser-run/abc123",
   uid: 1000,
   gid: 1001,
   tz: "Europe/Berlin",
@@ -20,20 +22,48 @@ afterEach(() => {
 });
 
 describe("browserCreateOptions", () => {
-  test("the spec mounts the profile rw at /profile, the workdir ro at its own path, workdir/downloads rw, the run dir ro at /run/browser, and nothing else", () => {
-    const { options } = browserCreateOptions(base);
-    const mounts = (options.HostConfig?.Mounts ?? []).map((m) => ({
+  const mountsOf = (o: ReturnType<typeof browserCreateOptions>["options"]) =>
+    (o.HostConfig?.Mounts ?? []).map((m) => ({
+      type: m.Type,
       s: m.Source,
       t: m.Target,
       ro: m.ReadOnly ?? false,
     }));
-    expect(mounts).toEqual([
-      { s: base.profileDir, t: "/profile", ro: false },
-      { s: base.workdir, t: base.workdir, ro: true },
-      { s: `${base.workdir}/downloads`, t: `${base.workdir}/downloads`, ro: false },
-      { s: base.runDir, t: "/run/browser", ro: true },
+
+  test("a Host agent's browser binds its drive folder read-only at its own path, with the downloads folder read-write, and keeps the profile in its volume", () => {
+    const { options } = browserCreateOptions(base);
+    expect(mountsOf(options)).toEqual([
+      { type: "volume", s: "brownie-abc123-browser-ref1", t: "/profile", ro: false },
+      { type: "bind", s: "/home/u/brownie/ref1", t: "/home/u/brownie/ref1", ro: true },
+      {
+        type: "bind",
+        s: "/home/u/brownie/ref1/downloads",
+        t: "/home/u/brownie/ref1/downloads",
+        ro: false,
+      },
+      { type: "bind", s: base.runDir, t: "/run/browser", ro: true },
     ]);
     expect(options.HostConfig?.Binds ?? []).toEqual([]);
+  });
+
+  test("a Docker agent's browser sees its home read-only and its downloads read-write", () => {
+    const { options } = browserCreateOptions({
+      ...base,
+      storage: {
+        profile: "brownie-abc123-browser-ref1",
+        files: {
+          kind: "volumes",
+          home: "brownie-abc123-home-ref1",
+          downloads: "brownie-abc123-downloads-ref1",
+        },
+      },
+    });
+    expect(mountsOf(options)).toEqual([
+      { type: "volume", s: "brownie-abc123-browser-ref1", t: "/profile", ro: false },
+      { type: "volume", s: "brownie-abc123-home-ref1", t: "/home/agent", ro: true },
+      { type: "volume", s: "brownie-abc123-downloads-ref1", t: "/home/agent/downloads", ro: false },
+      { type: "bind", s: base.runDir, t: "/run/browser", ro: true },
+    ]);
   });
 
   test("it runs as uid:gid with CapDrop ALL, no-new-privileges and the chromium seccomp JSON", () => {

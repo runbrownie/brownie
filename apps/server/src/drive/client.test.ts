@@ -25,6 +25,31 @@ describe("httpDriveClient with an injected fetch", () => {
     expect(err).toMatchObject({ status: 413, code: "too_large", message: DRIVE_TOO_LARGE });
   });
 
+  test("a connection the drive drops during a write is a drive error, never a bare TypeError", async () => {
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async () => {
+        throw new TypeError("fetch failed", { cause: new Error("other side closed") });
+      },
+    });
+    const err = await drive.write("/d/big", Buffer.from("x")).catch((e) => e);
+    expect(err).toBeInstanceOf(DriveError);
+    expect(err).toMatchObject({ status: 502, code: "drive_error" });
+  });
+
+  test.each([
+    ["+02:00 offset", "2026-01-01T02:00:00+02:00", "2026-01-01T00:00:00.000Z"],
+    ["microseconds", "2026-01-01T00:00:00.123456Z", "2026-01-01T00:00:00.123Z"],
+  ])("a modified time with %s reads as ISO in UTC", async (_, raw, iso) => {
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async () => jsonRes({ ...meta("a"), modified_at: raw }),
+    });
+    expect((await drive.stat("/d/a"))?.modifiedAt).toBe(iso);
+  });
+
   test("list follows next_cursor across three pages", async () => {
     const cursors: (string | null)[] = [];
     const pages: Record<string, unknown> = {

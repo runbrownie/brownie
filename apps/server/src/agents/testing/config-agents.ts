@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import { type Db, schema } from "@brownie/db";
 import type { AgentConfigFile } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { ConfigDocuments } from "../../config-docs/documents.ts";
+import type { DriveClient } from "../../drive/client.ts";
+import { driveOfHome } from "../../drive/testing/home-drive.ts";
 import { seedTestPrincipal, testManagerUserId } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
-import { agentConfigDir } from "../../workspace/paths.ts";
 import { AgentConfigStore } from "../config-store.ts";
 
-/** An `AgentConfigStore` on this database's documents and this home's agent folders. */
-export const testConfigStore = (db: Db, brownieHome: string, lock = new KeyedMutex()) =>
-  new AgentConfigStore({ db, docs: new ConfigDocuments(db), brownieHome, lock });
+/** An `AgentConfigStore` on this database's documents and a drive (the home's fake one when none is given). */
+export const testConfigStore = (
+  db: Db,
+  brownieHome: string,
+  lock = new KeyedMutex(),
+  drive: DriveClient = driveOfHome(brownieHome),
+) => new AgentConfigStore({ db, docs: new ConfigDocuments(db), drive, lock });
 
 /**
  * Writes (or, with null, deletes) the agent's config documents as they are, past the store's checks: for a test that
@@ -53,12 +57,12 @@ export const setAgentDoc = (at: DocAt & { db: Db }, content: string | null) =>
   setAgentDocs(at.db, at.ref, { [at.name]: content });
 
 /**
- * An agent row and its `agent.yaml` document (and its `config/` folder under `brownieHome`), for tests of what reads
+ * An agent row and its `agent.yaml` document, for tests of what reads
  * agent config. Given a `reportsTo` (its spawner) or terminated, the agent is a spawned one.
  */
 export async function seedConfigAgent(
   db: Db,
-  brownieHome: string,
+  _brownieHome: string,
   a: {
     handle: string;
     /** The agent.yaml text (default `harness: claude\nrunner: this-machine-host`); `null` writes no document. */
@@ -82,7 +86,6 @@ export async function seedConfigAgent(
     terminatedAt: a.terminated ? new Date() : null,
   });
   const yaml = a.yaml === undefined ? "harness: claude\nrunner: this-machine-host\n" : a.yaml;
-  mkdirSync(agentConfigDir(brownieHome, ref), { recursive: true });
   if (yaml !== null)
     await new ConfigDocuments(db).write({ kind: "agent", id }, { "agent.yaml": yaml });
   return { id, ref, handle: a.handle };
