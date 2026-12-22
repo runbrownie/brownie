@@ -44,7 +44,13 @@ import {
   waitMounted,
   writeMountToken,
 } from "./docker/sidecar.ts";
-import { ensureVolumes, REMOVE_BOUND_MS, removeVolumes, volumesOf } from "./docker/volumes.ts";
+import {
+  ensureVolumes,
+  listPieceOwners,
+  REMOVE_BOUND_MS,
+  removeVolumes,
+  volumesOf,
+} from "./docker/volumes.ts";
 
 export const NO_DOCKER_CLIENT = "This runner's Docker Engine isn't reachable.";
 /** The token is rewritten this often while the workload is awake, well inside its hour (spec §7.2). */
@@ -435,26 +441,31 @@ export class DockerIsolation implements RunnerIsolation {
   }
 
   /**
-   * This server's agent containers (label `io.brownie.server`) whose agent id this database knows (spec §6.5). A
-   * container of another server or of a deleted agent is left out, as boot leaves it alone. Throws when Docker can't
-   * be listed (bounded).
+   * This server's workloads (label `io.brownie.server`) whose owner this database knows (spec §6.5): each agent
+   * container, by its id; and each owner with no agent container left but a sidecar or a volume of its workload (a
+   * removal that failed after the container went), with no `listedId` and not running, so a reconcile or a terminate
+   * sweep removes the rest again (`remove` with `force` finds no container and goes on to the sidecar, the share folder
+   * and the volumes). Anything of another server or of a deleted agent is left out, as boot leaves it alone. Throws
+   * when any of the listings fails (bounded): a partial listing names nothing.
    */
   async list(): Promise<WorkloadInfo[]> {
-    const listed = await this.d.containers.listOurs();
+    const { serverId } = await this.d.containers.identity();
+    const [containers, pieceOwners] = await Promise.all([
+      // Each inside an async function: an argument that throws at once must not leave the other's rejection unhandled.
+      (async () => this.d.containers.listOurs())(),
+      (async () => listPieceOwners(this.docker(), serverId))(),
+    ]);
+    const withContainer = new Set(containers.map((c) => c.agentId));
+    const listed: { ownerId: string; listedId?: string; running: boolean }[] = [
+      ...containers.map((c) => ({ ownerId: c.agentId, listedId: c.id, running: c.running })),
+      ...pieceOwners
+        .filter((id) => !withContainer.has(id))
+        .map((ownerId) => ({ ownerId, running: false })),
+    ];
     const known = await Promise.all(
-      listed.map(async (c) => {
-        const ownerRef = await this.d.refOf(c.agentId);
-        return ownerRef === undefined
-          ? []
-          : [
-              {
-                ownerId: c.agentId,
-                ownerRef,
-                listedId: c.id,
-                running: c.running,
-                complete: true as const,
-              },
-            ];
+      listed.map(async (w): Promise<WorkloadInfo[]> => {
+        const ownerRef = await this.d.refOf(w.ownerId);
+        return ownerRef === undefined ? [] : [{ ...w, ownerRef, complete: true }];
       }),
     );
     return known.flat();

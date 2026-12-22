@@ -36,7 +36,7 @@ const local = (d: number, h: number, m: number) => new Date(2026, 10, d, h, m).t
 const HANDLE = "tech-lead-ab12";
 const REF = refFor(HANDLE);
 const BODY =
-  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its workspace is deleted 3 days later unless you pin it; worktrees it made in projects stay.";
+  "It stops now, ending any work in progress, and its session can't continue. Messages waiting for it are dropped. Its workspace is deleted 3 days later unless you pin it.";
 
 const spawned = (over: Partial<AgentSummary> = {}): AgentSummary =>
   agentSummary({
@@ -325,7 +325,7 @@ test("Agent details: What's kept? explains in a popover", async () => {
   await userEvent.click(screen.getByRole("button", { name: "What's kept?" }));
   expect(
     await screen.findByText(
-      "The session history stays here for good. The workspace (its files and agent config) is deleted 3 days after it was terminated, unless you pin it. Worktrees and branches it made in projects are never deleted.",
+      "The session history stays here for good. The workspace (its files and agent config) is deleted 3 days after it was terminated, unless you pin it.",
     ),
   ).toBeInTheDocument();
 });

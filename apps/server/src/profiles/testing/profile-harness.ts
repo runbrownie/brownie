@@ -45,7 +45,7 @@ export async function seedAgentActors(db: Db, home: string) {
 }
 
 /**
- * A `ProfileIndex` over a fresh test database and a tmp `BROWNIE_HOME`, with host skills `tdd` and `release`.
+ * A `ProfileIndex` over a fresh test database and a tmp home, with host skills `tdd` and `release`.
  */
 export async function makeProfileHarness() {
   const t = await createTestDb();

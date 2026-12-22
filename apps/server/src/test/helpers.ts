@@ -10,16 +10,21 @@ import type { FastifyInstance } from "fastify";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { type AppDeps, buildApp, loggerOptions } from "../app.ts";
 import type { PasswordHasher } from "../auth/options.ts";
-import { type Config, hostSkillsDirOf, loadConfig } from "../config.ts";
+import { hostSkillsDirOf, loadConfig } from "../config.ts";
 import type { Vault } from "../crypto/vault.ts";
+import { hostMountPoint } from "../drive/mount-config.ts";
 import { driveOfHome } from "../drive/testing/home-drive.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakePushSender } from "../push/sender.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import type { TeamSettingsValues } from "../settings/team-settings.ts";
 import { hashToken } from "../users/invites.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import { agentWorkdir, claudeConfigDir } from "../workspace/paths.ts";
 import { refOfHandle, seedTestPrincipal, testManagerUserId, testRef } from "./principals.ts";
 
 export const TEST_ORIGIN = "http://localhost:3000";
@@ -85,7 +90,9 @@ export const testPasswordHasher: PasswordHasher = {
 
 export async function makeTestApp(opts: TestAppOptions = {}) {
   const tdb = await createMigratedTestDatabase();
-  const brownieHome = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-home-")));
+  // The test's home: the key of its fake drive, and the Host user's home its Host runner mounts the drive in.
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-home-")));
+  const mindmountBin = fakeMindmount(mkdtempSync(path.join(tmpdir(), "bwn-mm-")));
   const hostClaudeDir = mkdtempSync(path.join(tmpdir(), "bwn-claude-"));
   mkdirSync(path.join(hostClaudeDir, "skills"));
   const build = async (o: TestAppOptions) => {
@@ -94,14 +101,14 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       BROWNIE_SECRET_KEY: "t".repeat(40),
       PORT: "3000",
       LOG_LEVEL: "silent",
-      BROWNIE_HOME: brownieHome,
+      BROWNIE_MINDMOUNT_BIN: mindmountBin,
       BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
       BROWNIE_ALLOW_HOST_RUNNERS: "true",
       // Every app binds a real agent listener: let the OS pick the port so test files can run in parallel.
       BROWNIE_AGENT_PORT: "0",
       BROWNIE_CLAUDE_BIN: versionOnlyClaude(),
       // Never the host's own `codex`: Codex is not installed unless a test points this at a fake.
-      BROWNIE_CODEX_BIN: path.join(brownieHome, "no-codex", "codex"),
+      BROWNIE_CODEX_BIN: path.join(home, "no-codex", "codex"),
       ...o.env,
     });
     const { db, sql, close: closeDb } = createDb(tdb.url);
@@ -125,7 +132,10 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       passwordHasher: testPasswordHasher,
       pushSender: o.pushSender ?? new FakePushSender(),
       imageProbe: noImageInfo,
-      drive: o.drive ?? driveOfHome(brownieHome),
+      drive: o.drive ?? driveOfHome(home),
+      hostHome: home,
+      hostMountState: fakeMountState(mindmountBin),
+      hostFusermountBin: fakeFusermount(mindmountBin),
       ...(o.docker ? { docker: o.docker } : {}),
       ...(o.signInSpawn ? { signInSpawn: o.signInSpawn } : {}),
       ...(o.codexReadAuth ? { codexReadAuth: o.codexReadAuth } : {}),
@@ -145,22 +155,23 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
   const seededRefs = new Map<string, string>();
   return {
     ...first,
-    brownieHome,
+    home,
     /** The drive the app was built over (the home's fake one unless the test passed its own). */
-    drive: (opts.drive ?? driveOfHome(brownieHome)) as ReturnType<typeof driveOfHome>,
+    drive: (opts.drive ?? driveOfHome(home)) as ReturnType<typeof driveOfHome>,
     /** Where host skills are read from: `<config.hostClaudeDir>/skills`. */
     hostSkillsDir: hostSkillsDirOf(first.config),
     seedAgent: async (o?: SeedAgentOptions) => {
       const row = await seedTestAgent(
         {
           db: first.db,
-          config: first.config,
           vault: first.app.vault,
           lock: first.app.workspaceLock,
+          home,
         },
         o,
       );
-      seeded.set(row.handle, agentWorkdir(brownieHome, testRef(row.id)));
+      const ref = testRef(row.id);
+      seeded.set(row.handle, path.join(hostMountPoint(ref, home), "agents", ref));
       seededRefs.set(row.handle, testRef(row.id));
       return row;
     },
@@ -170,7 +181,8 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       if (!ref) throw new Error(`no seeded agent ${handle}`);
       return ref;
     },
-    /** The workdir of an agent made by `seedAgent`: named by its ref, not its handle. */
+    /** The workdir of an agent made by `seedAgent` on This machine (Host): its folder on the drive mounted in the
+     *  test's home. */
     seededWorkdir(handle: string): string {
       const dir = seeded.get(handle);
       if (!dir) throw new Error(`no seeded agent ${handle}`);
@@ -179,7 +191,7 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
     signUpUser: (input?: Partial<SignUpInput>) => signUp(first.app, input),
     /** The ref of the agent or person with this handle: what routes and services address an agent by. */
     refOf: (handle: string) => refOfHandle(first.db, handle),
-    /** A second app on the same DB and BROWNIE_HOME (the first should be closed first). */
+    /** A second app on the same DB and home (the first should be closed first). */
     /** Reopens over the same database; `teamSettings` is not re-applied (a PATCH before the restart persists). */
     async reopen(o: TestAppOptions = { ...opts, teamSettings: undefined }) {
       const next = await build(o);
@@ -217,10 +229,10 @@ export const TEST_PROFILE_YAML =
 
 /**
  * A persistent agent that never started (no `started_credential_id`), with its own credential named in its agent.yaml
- * (`config/`), a minimal `AGENTS.md` persona and an empty workdir.
+ * and a minimal persona, its documents written through the store over the test home's fake drive.
  */
 export async function seedTestAgent(
-  app: { db: Db; config: Config; vault: Vault; lock: KeyedMutex },
+  app: { db: Db; vault: Vault; lock: KeyedMutex; home: string },
   opts: SeedAgentOptions = {},
 ): Promise<AgentRecord> {
   const handle = opts.handle ?? "dev";
@@ -252,11 +264,8 @@ export async function seedTestAgent(
     credential: credentialName,
     ...opts.yaml,
   });
-  const configs = testConfigStore(app.db, app.config.brownieHome, app.lock);
+  const configs = testConfigStore(app.db, app.home, app.lock);
   await configs.create(principal, { "agent.yaml": yaml, "persona.md": "# Test agent\n" });
-  mkdirSync(claudeConfigDir(agentWorkdir(app.config.brownieHome, principal.ref)), {
-    recursive: true,
-  });
   return { ...row, handle, ref: principal.ref };
 }
 

@@ -71,7 +71,6 @@ function setup(over: Record<string, (body: unknown) => Response> = {}, d = detai
     "GET /api/kits": () => json({ kits: [] }),
     "GET /api/library/skills": () => json({ hostDir: "/s", groups: [] }),
     "GET /api/secrets": () => json({ secrets: [] }),
-    "GET /api/projects": () => json({ projects: [] }),
     ...over,
   });
 }

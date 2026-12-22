@@ -38,7 +38,7 @@ Turning the setting on or off re-creates the agent's container when it is idle, 
 
 ## What the agent gets
 
-The agent runs `docker` as usual, and its inner containers, images and volumes are kept in a folder Brownie manages for that agent, under `${BROWNIE_HOME}/state/agents/<ref>/docker`. It is mounted into the container at `/var/lib/docker`. The agent's workspace never contains it.
+The agent runs `docker` as usual, and its inner containers, images and volumes are kept in a Docker volume of that agent's own, mounted into the container at `/var/lib/docker`. The agent's home never contains it.
 
 If the agent can't have Docker inside at start, it still starts without it. These are the cases:
 
@@ -66,7 +66,7 @@ Then the agent runs the login through `bwn run`, which gives the command the sec
 bwn run -- sh -c 'printf %s "$DOCKERHUB_TOKEN" | docker login -u <user> --password-stdin'
 ```
 
-The login is stored in `/home/agent`, which a container re-creation clears (see [Docker runtime](../docker-runtime/)). Log in again after a re-creation.
+The login is stored in `/home/agent`, the agent's home volume, so it is kept across re-creations (see [Docker runtime](../docker-runtime/)).
 
 ## Known limits
 

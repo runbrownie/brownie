@@ -19,7 +19,6 @@
     "lint:fix": "biome check --write .",
     "lint:ci": "biome ci .",
     "smoke:harness": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-harness.ts",
-    "smoke:workspace": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-workspace.ts",
     "smoke:docker": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-docker.ts",
     "smoke:messaging": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-messaging.ts",
     "smoke:spawning": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-spawning.ts",

@@ -76,7 +76,7 @@ import { TTL_MS as SYSBOX_TTL_MS, type SysboxPort } from "../runtime/docker/sysb
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { SlotPort, WakeReason } from "../supervisor/slots.ts";
 import type { HandoffPort, OpenHandoff } from "../viewports/handoffs.ts";
-import { WorkspaceError } from "../workspace/links.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import { BackgroundTasks } from "./background-tasks.ts";
 import type { Effective } from "./config-resolver.ts";
 import {
@@ -2816,10 +2816,11 @@ export class AgentRuntime {
    * S7 §8 step 5 and §10.3 step 2, as a job: the sweep's pass over a terminated agent. First a missing `terminated`
    * event is appended (a crash after the commit). A stop still under way (a live process, a start, a `stop()`) is never
    * stuck: "still", nothing done. A process a failed stop left gets one more escalation (its exit cleans up). With no
-   * process, a `stop_failed` agent, a journal that names processes, or (Docker) a container still listed for it gets
-   * the cleanup again: the journal reap or the container removal; on success the slot goes back. "none": nothing was
+   * process, a `stop_failed` agent, a journal that names processes, or (Docker) a workload still listed for it gets
+   * the cleanup again: the journal reap or the workload removal; on success the slot goes back. "none": nothing was
    * left. `listedOn`: the runners whose listing this sweep shows a workload of this agent on (a container labelled
-   * for it), so it is removed there whatever runner the agent last ran on (the row may have changed since).
+   * for it, or the sidecar or volumes a failed removal left), so it is removed there whatever runner the agent last
+   * ran on (the row may have changed since).
    */
   sweepStuck(o: { listedOn?: Runner[] } = {}): Promise<"none" | "cleared" | "still"> {
     return this.run(async () => {
@@ -2903,7 +2904,6 @@ export class AgentRuntime {
       await this.setErrored(stopFailedMessage(undefined), "stop_failed");
       return false;
     }
-    await this.releaseCredential("remove");
     this.journalProc = undefined;
     this.carriedPids = [];
     this.journalWork = { tasks: [], crons: [] };
@@ -3418,9 +3418,6 @@ export class AgentRuntime {
         if (this.proc && this.openTurnId && !this.archived) await this.markTurnCut();
         // After the stop begins, so no write slips in between: `stopping` holds them from here.
         this.beginHibernate(this.archived ? "archived" : "shutdown", opts);
-        // No process (never started since a server restart, a paused start): no exit will remove the key an earlier
-        // run left, so an archive removes it here.
-        if (!this.proc && this.archived) await this.releaseCredential("remove");
         this.clearRestartNow();
         this.publishStatus();
         // The stop under way is the one to wait for: this one, or a Restart's or a failed start's (each with its own
@@ -4176,8 +4173,6 @@ export class AgentRuntime {
       prepared = await this.d.prepareStart(this.agent, { agentToken });
     } catch (err) {
       if (err instanceof AgentArchivedError) this.archived = true;
-      // The prepare may have written the key before it failed: nothing launches, so nothing else releases it.
-      await this.releaseUnlaunchedCredential();
       if (err instanceof AgentArchivedError) throw err;
       // Terminated during prepare: not a start failure to record (and nothing to forward).
       if (this.terminated) throw new AgentStartError(TERMINATED_START);
@@ -4202,7 +4197,6 @@ export class AgentRuntime {
     if (workloadSpec.image !== undefined && workloadSpec.image !== this.nextImage) {
       this.nextImage = workloadSpec.image;
       this.leaveWorkspace(); // nothing was ensured: the workload is left as the start found it
-      await this.releaseUnlaunchedCredential();
       return false;
     }
     const spec: AgentRuntimeSpec = prepSpec;
@@ -4215,7 +4209,6 @@ export class AgentRuntime {
       );
     } catch (err) {
       this.leaveWorkspace(); // nothing was ensured: no process of it runs
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     // The workload (spec §10 step 4; Docker: the container), outside the workspace lock; any throw from here to the
@@ -4226,7 +4219,6 @@ export class AgentRuntime {
     } catch (err) {
       // A failed ensure already stopped (or left, for another process) the workload; an invariant's throw didn't.
       this.leaveWorkspace();
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     const container = workload.container
@@ -4244,12 +4236,10 @@ export class AgentRuntime {
       this.refuseBeforeLaunch();
     } catch (err) {
       await this.stopUnlaunchedWorkload(runner);
-      await this.releaseUnlaunchedCredential();
       throw err;
     }
     if (this.held()) {
       await this.stopUnlaunchedWorkload(runner);
-      await this.releaseUnlaunchedCredential();
       return false;
     }
     // Browser spec §6.1 (T19): a passive notice for a missing or mismatched agent-browser; it never fails the start.
@@ -5153,26 +5143,6 @@ export class AgentRuntime {
     return true;
   }
 
-  /** Spec §8.1: what the adapter wrote for the credential is emptied at stop and removed at terminate and archive. */
-  private async releaseCredential(how: "stop" | "remove") {
-    // Every adapter's hook, not just the last process's: the hooks are idempotent and touch only this process's own
-    // file (never a sibling's in the same workspace), and after a server restart (or a start that never launched) no
-    // process says which harness wrote it.
-    try {
-      const ref = await this.ref();
-      const ownerRef = (await this.owner()).ref;
-      for (const adapter of this.d.harnesses.all())
-        await adapter.releaseCredential?.({ ref, ownerRef, how });
-    } catch (err) {
-      this.d.log.error({ err, agent: this.agent.handle }, "releasing the credential file failed");
-    }
-  }
-
-  /** A start whose prepare wrote the key but launched no process: nothing will exit to release it later. */
-  private releaseUnlaunchedCredential() {
-    return this.releaseCredential(this.archived ? "remove" : "stop");
-  }
-
   /**
    * I1 §6.3: an exit closes the open turn, stamping the written batch it started with (a message-started turn). A
    * written batch with no turn opened gets a zero-length errored turn, so the message still has an outcome.
@@ -5315,10 +5285,6 @@ export class AgentRuntime {
       else if (reap || stopsEveryExit) keepSlot = !(await this.cleanUpLeftovers(crash, forced));
       else this.journalProc = undefined; // a clean exit: nothing of it is left to reap
       this.leaveWorkspace(); // the process is gone from its workspace's count (the Docker stop already took it out)
-      // The process is gone and its container stopped: its credential file is emptied (removed for a terminated or
-      // archived agent). A failed cleanup keeps it (the container may still run).
-      if (!keepSlot && !terminating)
-        await this.releaseCredential(this.archived ? "remove" : "stop");
       if (!terminating) await this.oweNoticeIfCutOff(); // the exit ended a turn the rate limit cut off
       for (const batch of rolledBack) {
         const ids = batch.map((m) => m.row.id);

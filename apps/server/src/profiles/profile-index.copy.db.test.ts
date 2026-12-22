@@ -1,11 +1,12 @@
 import { schema } from "@brownie/db";
 import { LOCAL_RUNTIME_REFUSAL, PROFILE_FILES } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { localRefusalFor } from "../agents/config-validate.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { agentDoc, docAt, seedConfigAgent, setAgentDocs } from "../agents/testing/config-agents.ts";
 import { agentFolder, avatarFile, profileFolder } from "../drive/layout.ts";
+import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { seedTestUser } from "../test/principals.ts";
 import type { ProfileIndex } from "./profile-index.ts";
@@ -232,7 +233,6 @@ harness: claude
 runner: this-machine-docker
 model: opus
 credential: team
-projects: [factory]
 may_spawn: [designer]
 skills: [tdd]
 `;
@@ -255,7 +255,7 @@ async function sourceAgent(handle: string, yaml = AGENT_YAML) {
   return a;
 }
 
-test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets the description, and never copies the agent's other files", async () => {
+test("fromAgent drops credential and may_spawn, keeps runtime, sets the description, and never copies the agent's other files", async () => {
   const a = await sourceAgent("saver");
   const { issues } = await idx.fromAgent(
     { name: "saved", description: "Saved from an agent.", agentRef: a.ref },
@@ -263,7 +263,7 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
   const text = await read("saved", "profile.yaml");
-  expect(text).not.toMatch(/^(credential|projects|may_spawn):/m);
+  expect(text).not.toMatch(/^(credential|may_spawn):/m);
   expect(text).toMatch(/^runner: this-machine-docker$/m);
   expect(text).toMatch(/^model: opus$/m);
   expect(text).toMatch(/^description: Saved from an agent\.$/m);
@@ -541,4 +541,89 @@ test.each(kinds)("copy of a local profile: %s", async (_n, who, allowed) => {
     await expect(copy).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
     expect(await exists(name)).toBe(false);
   }
+});
+
+/** Makes the nth `drive.copy` call (1-based) fail, the others go through. */
+function failCopyAt(n: number, before: () => Promise<void> = async () => {}) {
+  const real = h.drive.copy.bind(h.drive);
+  let calls = 0;
+  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to, o) => {
+    if (++calls === n) {
+      await before();
+      throw new Error("copy failed");
+    }
+    await real(from, to, o);
+  });
+}
+const FA_YAML = "harness: claude\nrunner: this-machine-docker\n";
+const skill = (n: string) => `skills/${n}/SKILL.md`;
+const SKILL = "---\nname: x\ndescription: d\n---\nbody\n";
+
+test("a profile copy that fails halfway removes only its own files and keeps what was in the folder", async () => {
+  await source("src-half", { [skill("one")]: SKILL, [skill("two")]: SKILL });
+  await idx.scan();
+  // Someone else puts a file into the target folder after the name check, while the copy runs.
+  const spy = failCopyAt(2, () =>
+    h.drive.write(fileOf("dst-half", skill("other")), Buffer.from("mine")).then(() => undefined),
+  );
+  await expect(idx.copyFrom(b("src-half", "dst-half"), human)).rejects.toThrow("copy failed");
+  spy.mockRestore();
+  expect(await read("dst-half", skill("other"))).toBe("mine");
+  expect((await h.drive.list(`${dirOf("dst-half")}/skills`)).map((e) => e.name)).toEqual(["other"]);
+});
+
+test("a profile copy that fails removes the folder it created", async () => {
+  await source("src-own", { [skill("one")]: SKILL, [skill("two")]: SKILL });
+  await idx.scan();
+  const spy = failCopyAt(2);
+  await expect(idx.copyFrom(b("src-own", "dst-own"), human)).rejects.toThrow("copy failed");
+  spy.mockRestore();
+  expect(await h.drive.stat(dirOf("dst-own"))).toBeUndefined();
+});
+
+test("fromAgent that fails halfway removes only its own files and keeps what was in the folder", async () => {
+  const a = await sourceAgent("fa-half", FA_YAML);
+  const spy = failCopyAt(2, () =>
+    h.drive.write(fileOf("fa-dst", skill("other")), Buffer.from("mine")).then(() => undefined),
+  );
+  await expect(
+    idx.fromAgent({ name: "fa-dst", description: "D.", agentRef: a.ref }, human),
+  ).rejects.toThrow("copy failed");
+  spy.mockRestore();
+  expect(await read("fa-dst", skill("other"))).toBe("mine");
+  expect((await h.drive.list(`${dirOf("fa-dst")}/skills`)).map((e) => e.name)).toEqual(["other"]);
+  expect(await read("fa-dst", "avatar.svg")).toBeNull();
+});
+
+test("fromAgent that fails removes the folder it created", async () => {
+  const a = await sourceAgent("fa-own", FA_YAML);
+  const spy = failCopyAt(2);
+  await expect(
+    idx.fromAgent({ name: "fa-own-dst", description: "D.", agentRef: a.ref }, human),
+  ).rejects.toThrow("copy failed");
+  spy.mockRestore();
+  expect(await h.drive.stat(dirOf("fa-own-dst"))).toBeUndefined();
+});
+
+test("a profile copy whose name was taken meanwhile (a stale save) removes nothing: the folder is the other process's", async () => {
+  await source("src-race", { [skill("one")]: SKILL });
+  await idx.scan();
+  const spy = vi
+    .spyOn(idx as unknown as { saveNewRaw: () => Promise<never> }, "saveNewRaw")
+    .mockRejectedValue(new ApiError(409, "config_stale", "stale"));
+  await expect(idx.copyFrom(b("src-race", "dst-race"), human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  spy.mockRestore();
+  expect(await read("dst-race", skill("one"))).toBe(SKILL);
+});
+
+test("a profile copy onto a file that is already there fails as the name taken and never replaces it", async () => {
+  await source("src-over", { [skill("one")]: SKILL });
+  await idx.scan();
+  await h.drive.write(fileOf("dst-over", skill("one")), Buffer.from("mine"));
+  await expect(idx.copyFrom(b("src-over", "dst-over"), human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect(await read("dst-over", skill("one"))).toBe("mine");
 });

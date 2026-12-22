@@ -1,6 +1,7 @@
 import { type Effective, KIT_INVALID_START } from "../agents/config-resolver.ts";
 import type { HarnessRegistry, LinkedSkill } from "../harnesses/types.ts";
-import type { LibraryIndex } from "../library/library-index.ts";
+import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import {
   buildInstructions,
   type ManagerRef,
@@ -9,7 +10,6 @@ import {
   type OrgHuman,
   type Writer,
 } from "../workspace/instructions.ts";
-import { resolveSkills, WorkspaceError } from "../workspace/links.ts";
 import type { AclEntry, DriveClient } from "./client.ts";
 import { onRunner } from "./folders.ts";
 import { agentFolder, kitSkillFolder } from "./layout.ts";
@@ -37,7 +37,6 @@ export interface PrepareInput {
   /** The workload runs from an image (the runner's `capabilities.image`): the instructions' tools line. */
   fromImage: boolean;
   manager: ManagerRef;
-  grants: { name: string; hostPath: string }[];
   peers: OrgEntry[];
   reports: OrgEntry[];
   humans: OrgHuman[];
@@ -70,6 +69,26 @@ export type Prepared = {
   /** The MCP servers the harness's config left out for a secret reference (spec §5.5). */
   mcpLeftOut: { server: string; message: string }[];
 };
+
+/**
+ * Resolves the listed Library skills to their recorded real folders (spec §6.4). A name that doesn't resolve fails the
+ * start with §6.6's message for the reason, fixed in Configure.
+ */
+export async function resolveSkills(
+  lib: Pick<LibraryIndex, "resolveSkill">,
+  names: string[],
+): Promise<{ name: string; dir: string }[]> {
+  const out: { name: string; dir: string }[] = [];
+  for (const name of names) {
+    const r = await lib.resolveSkill(name);
+    if (!r.ok) {
+      const diagnosis = skillProblem(name, r);
+      throw new WorkspaceError(`${diagnosis} Fix it in Configure.`, "config", diagnosis);
+    }
+    out.push({ name, dir: r.dir });
+  }
+  return out;
+}
 
 /** A carried kit's bundled skill that isn't where the kit's scan found it: the start fails closed. */
 const KIT_SKILL_CHANGED = "A kit this agent carries has errors.";
@@ -138,7 +157,6 @@ export class DrivePrepare {
       log: this.d.log ?? { info() {} },
       handle: i.handle,
       effective: i.effective,
-      grants: i.grants,
       mcpUrl: i.mcpUrl,
       bwnPath: i.bwnPath,
     });
@@ -167,7 +185,6 @@ export class DrivePrepare {
             path: notesPath,
             ...(inline ? { text: notes?.body.toString("utf8") ?? "" } : {}),
           },
-          projects: i.grants,
           secretNames: i.secretNames,
           peers: i.peers,
           reports: i.reports,

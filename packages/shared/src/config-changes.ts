@@ -4,7 +4,7 @@ import { canonicalJson } from "./config-merge.ts";
 
 /**
  * Secret-safe change lines (spec §7.2). Values appear only for model, effort, image, permission mode, the Browser setting's on/off, the
- * credential's name, numbers, project, profile and secret names, and permission rules; env vars, MCP servers and unknown settings keys show a name and a kind.
+ * credential's name, numbers, profile and secret names, and permission rules; env vars, MCP servers and unknown settings keys show a name and a kind.
  */
 
 type Rec = Record<string, unknown>;
@@ -181,7 +181,6 @@ export function describeDocChanges(a: ConfigDoc, b: ConfigDoc): string[] {
   out.push(...dockerLines(rec(ta.docker), rec(tb.docker)));
   out.push(...listLines(ta.skills, tb.skills, "skill"));
   out.push(...secretLines(rec(ta.secrets), rec(tb.secrets)));
-  out.push(...listLines(ta.projects, tb.projects, "project"));
   out.push(...listLines(ta.may_spawn, tb.may_spawn, "may spawn", { prefix: true }));
 
   const sa = rec(a.settings);
@@ -258,15 +257,14 @@ const listLine = (label: string) => (k: string, x: unknown, y: unknown) =>
       : `${label} ${k} now from another source`;
 
 /**
- * What the kits change of what a running agent gets (spec §7.2): env and secret names, MCP servers, skills and
- * projects whose winning value isn't the agent's own on either side. A change of winning source alone is no line.
+ * What the kits change of what a running agent gets (spec §7.2): env and secret names, MCP servers and skills whose
+ * winning value isn't the agent's own on either side. A change of winning source alone is no line.
  */
 function capabilityChangeLines(a: Capabilities, b: Capabilities): string[] {
   return [
     ...capabilityLines(a.env, b.env, envLine),
     ...capabilityLines(a.mcpServers, b.mcpServers, namedLine("MCP server")),
     ...capabilityLines(a.skills, b.skills, listLine("skill")),
-    ...capabilityLines(a.projects, b.projects, listLine("project")),
   ];
 }
 
@@ -387,7 +385,6 @@ const KINDS: readonly Kind[] = [
   { test: /^(added|removed) (allow|deny) rule/, label: "rule", plural: "rules" },
   { test: /^(added|removed) trust note/, label: "trust note", plural: "trust notes" },
   { test: /^(added|removed) bundled skill /, label: "bundled skill", plural: "bundled skills" },
-  { test: /^(added|removed) project /, label: "project", plural: "projects" },
   { test: /^may spawn: /, label: "may spawn" },
   { test: /^persona changed$/, label: "persona" },
   { test: /^env /, label: "env var", plural: "env vars" },

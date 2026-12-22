@@ -84,7 +84,7 @@ export class ConfigReadModel {
 
   /**
    * The persistent agents whose agent.yaml satisfies `pred`, plus their live spawned children: a spawned agent's
-   * projects follow its spawner (spec §9), so its own file is never asked. With `ownCredential`, a spawned agent
+   * credential follows its spawner (spec §9), so its own file is never asked. With `ownCredential`, a spawned agent
    * whose own agent.yaml satisfies `pred` is a user in its own right (its profile's copied credential), and a child
    * is listed under its spawner only when its file names no credential of its own (the follower rule of
    * config-changes `liveChildren`; a file that can't be read counts as following). Sorted by handle. A caller that asks

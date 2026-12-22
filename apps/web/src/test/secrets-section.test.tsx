@@ -41,7 +41,6 @@ function world(secrets: SecretSummary[], extra: Record<string, Handler> = {}) {
   const api = mockApi({
     "GET /api/credentials": () => json({ credentials: [] }),
     "GET /api/secrets": () => json({ secrets: state.secrets }),
-    "GET /api/projects": () => json({ projects: [] }),
     "GET /api/principals": () => json({ principals: [] }),
     ...extra,
   });

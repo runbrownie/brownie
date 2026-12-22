@@ -59,8 +59,8 @@ export async function copyProfileTrees(
 
 /**
  * agent.yaml from profile.yaml (spec §8.1): `display_name` and `description` removed (comments kept), the runner
- * resolved now (runners spec §6.3), and the given projects, credential and may_spawn. `drop` removes more keys: a spawned agent's copy has
- * no `projects` or `credential`, since both follow its spawner live (spec §9).
+ * resolved now (runners spec §6.3), and the given credential and may_spawn. A credential in the profile is kept
+ * unless `set.credential` replaces it.
  */
 export function agentYamlText(
   profileYaml: string,
@@ -68,7 +68,6 @@ export function agentYamlText(
     /** Written when given (a blank agent); a profile's copy already carries its own, which is never replaced. */
     harness?: string;
     runner: string;
-    projects?: string[];
     credential?: string;
     /** A string sets the key, `null` deletes the profile's own, `undefined` keeps it. */
     image?: string | null;
@@ -77,14 +76,12 @@ export function agentYamlText(
     kits?: string[];
     maySpawn?: string[];
   },
-  drop: string[] = [],
 ): string {
   const doc = parseDocument(profileYaml);
   // No profile (or an empty file) parses to no document: nothing to delete, and `set` starts a mapping.
-  if (doc.contents) for (const key of [...NOT_COPIED, ...drop]) doc.delete(key);
+  if (doc.contents) for (const key of NOT_COPIED) doc.delete(key);
   if (set.harness) doc.set("harness", set.harness);
   doc.set("runner", set.runner);
-  if (set.projects) doc.set("projects", [...new Set(set.projects)]);
   if (set.credential) doc.set("credential", set.credential);
   for (const key of ["image", "model", "effort"] as const) {
     const v = set[key];

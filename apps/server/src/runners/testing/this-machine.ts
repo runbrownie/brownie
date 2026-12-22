@@ -1,3 +1,4 @@
+import path from "node:path";
 import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import { HOST_RUNNERS_OFF } from "../../config.ts";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
@@ -7,6 +8,7 @@ import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { DockerIsolation } from "../isolation/docker.ts";
 import { HostIsolation } from "../isolation/host.ts";
 import { NO_DOCKER_ENGINE, RunnerRegistry } from "../registry.ts";
+import { fakeFusermount, fakeMindmount, fakeMountState } from "./fake-mindmount.ts";
 import { createFakeRunner, type FakeRunner } from "./fake-runner.ts";
 
 /**
@@ -35,20 +37,22 @@ export function thisMachineTestRunners(
 /**
  * This machine's two runners as `buildApp` makes them, over a test's Docker client (a fake daemon): the real Docker
  * isolation over the given ContainerManager and workspace counts, and the real Host isolation, which journals no
- * process (a test's harness pids aren't ours to signal).
+ * process (a test's harness pids aren't ours to signal) and mounts the drive with a fake `mindmount` in the test's home.
  */
 export function thisMachineRealRunners(o: {
   docker: DockerClient;
   containers: ContainerManager;
   hosts: WorkspaceHosts;
   store: ConstructorParameters<typeof HostIsolation>[0]["store"];
-  brownieHome: string;
+  /** The test's home: the Host user's home its runner mounts the drive in (with a fake `mindmount`). */
+  home: string;
   refOf: (ownerId: string) => Promise<string | undefined>;
   /** The harness binary inside the image. */
   dockerBin: string;
   ownerOf?: (agentId: string) => { id: string; ref: string } | undefined;
 }): RunnerRegistry {
   const connection = new ThisMachineConnection({ docker: o.docker, agentPort: 0 });
+  const mm = fakeMindmount(path.join(o.home, ".fake-mindmount"));
   return RunnerRegistry.fixed([
     {
       runner: {
@@ -76,7 +80,15 @@ export function thisMachineRealRunners(o: {
         isolation: new HostIsolation({
           connection,
           store: o.store,
-          brownieHome: o.brownieHome,
+          home: o.home,
+          bwnDir: path.join(o.home, "bin"),
+          drive: {
+            url: "http://127.0.0.1:7070",
+            tokens: { workload: (id) => `tok:${id}` },
+            mindmountBin: mm,
+          },
+          mountState: fakeMountState(mm),
+          fusermountBin: fakeFusermount(mm),
           trackProcesses: false,
         }),
       },

@@ -18,7 +18,7 @@ export const SECRETS_UNAUTHORIZED = "Unauthorized";
 /**
  * `POST /api/secrets` (secret blast radius spec): the agent's granted secrets, checked against its current effective
  * config at every fetch (a grant removed after start is not returned). A spawned agent resolves with its spawner only
- * for what the resolver inherits (credential, projects): its secrets are its own kits' and its own config's, never the
+ * for what the resolver inherits (credential): its secrets are its own kits' and its own config's, never the
  * spawner's. All or nothing: a missing or undecryptable secret refuses the whole fetch with the start sentence.
  * One log line per fetch with the agent's ref and the env names; never a value.
  */

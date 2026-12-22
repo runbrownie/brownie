@@ -10,7 +10,6 @@ import { agentsListQueryOptions } from "@/features/session/api";
 import { NEW_SESSION } from "@/features/sessions/copy";
 import {
   credentialsQueryOptions,
-  projectsQueryOptions,
   secretsQueryOptions,
   usersQueryOptions,
 } from "@/features/settings/api";
@@ -55,13 +54,10 @@ export const sheetBodies: { [K in SheetKind]?: Entry } = {
       warm(qc, profilesQueryOptions);
       warm(qc, kitsQueryOptions);
       warm(qc, credentialsQueryOptions);
-      warm(qc, projectsQueryOptions);
       warm(qc, secretsQueryOptions);
       warm(qc, agentsListQueryOptions("exclude"));
       warm(qc, agentsListQueryOptions("only"));
       warm(qc, usersQueryOptions);
-      // The inline Add project reads host info: constant, so direct (`warm` would cap its staleTime at 10s).
-      void qc.prefetchQuery(hostQueryOptions);
       if (spec.profile) warm(qc, { ...profileQueryOptions(spec.profile), retry: false });
     },
     title: "New agent",

@@ -3,11 +3,7 @@ import { focusManager, QueryObserver } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { profilesQueryOptions } from "@/features/profiles/api";
-import {
-  credentialsQueryOptions,
-  projectsQueryOptions,
-  secretsQueryOptions,
-} from "@/features/settings/api";
+import { credentialsQueryOptions, secretsQueryOptions } from "@/features/settings/api";
 import { createQueryClient, shouldRetry } from "./query-client";
 
 const zodError = (() => {
@@ -52,7 +48,6 @@ afterEach(() => {
 test.each([
   ["credentials", credentialsQueryOptions, { credentials: [] }],
   ["secrets", secretsQueryOptions, { secrets: [] }],
-  ["projects", projectsQueryOptions, { projects: [] }],
   ["profiles", profilesQueryOptions, { dir: "/p", profiles: [] }],
 ])(
   "%s refetch on window focus even inside the 30 s default (no WebSocket event covers them)",

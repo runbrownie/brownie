@@ -12,7 +12,7 @@ import {
   writeProfileFileToolSchema,
 } from "./org-tools.ts";
 
-test("update_agent: identity fields pass; credential, projects, config and base_hash are refused", () => {
+test("update_agent: identity fields pass; credential, config and base_hash are refused", () => {
   expect(updateAgentToolSchema.safeParse({ target: "dev", display_name: "Dev" }).success).toBe(
     true,
   );

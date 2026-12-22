@@ -54,7 +54,7 @@ export type WorkspaceContext = {
   agentFolder: string;
   /** This process's config folder (Claude: its `CLAUDE_CONFIG_DIR`; Codex: its `CODEX_HOME`), under `agentFolder`. */
   configFolder: string;
-  /** Where the runner mounts the drive (Docker `/home/agent/brownie`, Host `~/brownie/<ref>`). */
+  /** Where the runner mounts the drive (Docker `/home/agent/brownie`, Host `~/.brownie/drive/<ref>`). */
   driveRoot: string;
   /** The process's cwd on the runner. */
   cwd: string;
@@ -68,7 +68,6 @@ export type WorkspaceContext = {
   log: { info(o: object, msg: string): void };
   handle: string;
   effective: Effective;
-  grants: { name: string; hostPath: string }[];
   mcpUrl: string;
   /** The absolute `bwn` path the process sees (Docker: the image's; Host: the server's launcher): a wrapped MCP
    *  server's command (spec §5.5). */
@@ -122,9 +121,6 @@ export interface HarnessAdapter {
   models(): Promise<ModelInfo[]>;
   efforts(model?: string): readonly string[];
   deliverCredential(c: ResolvedCredential): CredentialDelivery;
-  /** Takes back what `deliverCredential` left behind for this one process: `stop` at a stop, `remove` at terminate
-   *  and archive. No adapter leaves anything behind since credentials became env only (runners spec §10). */
-  releaseCredential?(i: { ref: string; ownerRef: string; how: "stop" | "remove" }): Promise<void>;
   /**
    * Whether a final `error` event is the credential's fault, in the words the agent's Errored state shows (spec §8.3).
    * Undefined: an ordinary error. `rejected`: the credential is marked rejected. `retryOnce`: the first such failure

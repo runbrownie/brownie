@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
@@ -55,6 +55,7 @@ import { MOUNT_IMAGE } from "./drive/mount-config.ts";
 import { DrivePrepare } from "./drive/prepare.ts";
 import { skillCarriers } from "./drive/skill-carriers.ts";
 import { DriveTokens } from "./drive/tokens.ts";
+import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
@@ -70,6 +71,7 @@ import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses
 import { corsHook } from "./http/cors.ts";
 import { InboxStore } from "./inbox/inbox-store.ts";
 import { KitIndex } from "./kits/kit-index.ts";
+import { dockerSocketPaths } from "./library/forbidden.ts";
 import { LibraryIndex } from "./library/library-index.ts";
 import { LibrarySweep } from "./library/library-sweep.ts";
 import { dbSourcesStore, SourcesService } from "./library/sources-service.ts";
@@ -102,7 +104,6 @@ import { type PublishPrincipal, publishPrincipal } from "./principals/principal-
 import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
-import { ProjectService } from "./projects/project-service.ts";
 import { Presence } from "./push/presence.ts";
 import { PushService } from "./push/push-service.ts";
 import { type PushSender, vapidSubject, webPushSender } from "./push/sender.ts";
@@ -129,7 +130,6 @@ import { messagesRoutes } from "./routes/messages.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { principalsRoutes } from "./routes/principals.ts";
 import { profilesRoutes } from "./routes/profiles.ts";
-import { projectsRoutes } from "./routes/projects.ts";
 import { pushRoutes } from "./routes/push.ts";
 import { runnerRoutes } from "./routes/runners.ts";
 import { schedulesRoutes } from "./routes/schedules.ts";
@@ -148,13 +148,14 @@ import { ContainerManager } from "./runners/isolation/docker/agent-container.ts"
 import { type VolumeUsage, volumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
+import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
-import { runtimeRootPath } from "./runtime-dir.ts";
+import { runtimeDir, runtimeRootPath } from "./runtime-dir.ts";
 import { ScheduleService } from "./scheduling/schedule-service.ts";
 import { ScheduleStore } from "./scheduling/schedule-store.ts";
 import { Scheduler } from "./scheduling/scheduler.ts";
@@ -163,7 +164,7 @@ import { createGitCredentialFetch } from "./secrets/git-credentials.ts";
 import { SecretService, secretValue } from "./secrets/secret-service.ts";
 import { SessionService } from "./sessions/session-service.ts";
 import { moveToEndedSession } from "./sessions/start-over.ts";
-import { TeamSettings } from "./settings/team-settings.ts";
+import { sid6, TeamSettings } from "./settings/team-settings.ts";
 import { maySpawn } from "./spawning/may-spawn.ts";
 import { Reaper } from "./spawning/reaper.ts";
 import { SpawnService } from "./spawning/spawn-service.ts";
@@ -180,10 +181,7 @@ import { UserAdminService } from "./users/user-admin.ts";
 import { BROWNIE_VERSION } from "./version.ts";
 import { HandoffService } from "./viewports/handoffs.ts";
 import { viewportRoutes } from "./viewports/route.ts";
-import { ensureHostBin } from "./workspace/host-bin.ts";
 import { KeyedMutex } from "./workspace/lock.ts";
-import { dockerSocketPaths } from "./workspace/mounts.ts";
-import { Workspace } from "./workspace/workspace.ts";
 import { MAX_FRAME_BYTES, wsRoutes } from "./ws/route.ts";
 
 declare module "fastify" {
@@ -206,10 +204,9 @@ declare module "fastify" {
     chat: ChatStore;
     vault: Vault;
     workspace: Workspace;
-    /** The Docker agents' volumes, measured for the Docker data and tools usage routes. */
+    /** The Docker agents' volumes, measured for the Docker data usage route. */
     dockerVolumes: {
       usage: (ref: string) => Promise<VolumeUsage>;
-      homeUsage: (ref: string) => Promise<VolumeUsage>;
     };
     /** The agents' containers: `index.ts` refreshes the `:main` images through it at boot. */
     containers: ContainerManager;
@@ -239,7 +236,6 @@ declare module "fastify" {
     secrets: SecretService;
     /** Chief of Staff spec §9: form requests. */
     forms: FormService;
-    projects: ProjectService;
     router: Router;
     neighborhood: Neighborhood;
     agentTokens: AgentTokens;
@@ -302,6 +298,12 @@ export interface AppDeps {
   /** The drive (mindmount) with the server's admin token; the HTTP client at `BROWNIE_DRIVE_URL` unless a test
    *  injects a fake. */
   drive?: DriveClient;
+  /** The Host user's home, where a Host runner mounts the drive; `os.homedir()` unless a test injects its own. */
+  hostHome?: string;
+  /** A Host mount point's state when a test's fake mindmount can't show it (`HostIsolation`'s `mountState`). */
+  hostMountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
+  /** The `fusermount3` that unmounts what a test's fake mindmount left (`HostIsolation`'s `fusermountBin`). */
+  hostFusermountBin?: string;
   /** The server's ChatGPT refresh sweep (runners spec §10.3): on unless a test turns it off. */
   chatgptRefresh?: boolean;
 }
@@ -384,12 +386,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   await acl.syncAll();
 
-  await mkdir(config.brownieHome, { recursive: true });
-  config.brownieHome = await realpath(config.brownieHome);
-  await mkdir(path.join(config.brownieHome, "agents"), { recursive: true });
-  // A host agent finds `bwn` on its PATH through this link (Docker's image has its own).
-  if (config.allowHostRunners) await ensureHostBin(config.brownieHome, config.cliBundle);
-
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
     db: deps.db,
@@ -403,6 +399,14 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
   const settings = await TeamSettings.load(deps.db, app.log, () => orgActions);
   app.decorate("teamSettings", settings);
+
+  // A Host agent finds `bwn` on its PATH through this server's own launcher (Docker's image has its own), written now
+  // and again before every Host start.
+  const serverSid6 = sid6(await settings.serverId());
+  const ensureHostBwn = config.allowHostRunners
+    ? () => writeHostBwn(config.cliBundle, serverSid6)
+    : undefined;
+  await ensureHostBwn?.();
 
   const store = new EventStore(deps.db);
   const bus = new EventBus();
@@ -452,8 +456,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const dockerVolumes = {
     usage: async (ref: string) =>
       volumeUsage(docker, (await containers.names(ref)).docker, app.log),
-    homeUsage: async (ref: string) =>
-      volumeUsage(docker, (await containers.names(ref)).home, app.log),
   };
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
@@ -475,28 +477,25 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // the workspace counts and the exec transport's reads; the Host one the process journal, whose reap is real whatever
   // the driver (it only ever signals a pid whose start time matches).
   const thisMachine = new ThisMachineConnection({ docker, agentPort: config.agentPort });
+  const hostIsolation = new HostIsolation({
+    connection: thisMachine,
+    store,
+    bwnDir: hostBwnDir(serverSid6),
+    ...(ensureHostBwn ? { ensureBwn: ensureHostBwn } : {}),
+    hosts,
+    log: app.log,
+    ...(deps.hostHome ? { home: deps.hostHome } : {}),
+    ...(deps.hostMountState ? { mountState: deps.hostMountState } : {}),
+    ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
+    drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
+    // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
+    trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
+  });
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
     isolations: {
-      host: new HostIsolation({
-        connection: thisMachine,
-        store,
-        brownieHome: config.brownieHome,
-        hosts,
-        // An injected drive (a test's fake) has no server to mount: that Host keeps the local workdir.
-        ...(deps.drive
-          ? {}
-          : {
-              drive: {
-                url: config.driveUrl,
-                tokens: driveTokens,
-                mindmountBin: config.mindmountBin,
-              },
-            }),
-        // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
-        trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
-      }),
+      host: hostIsolation,
       docker: new DockerIsolation({
         connection: thisMachine,
         containers,
@@ -572,7 +571,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     parentOf: async (session) =>
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
-  const workspace = new Workspace({ brownieHome: config.brownieHome, drive, library, lock });
+  const workspace = new Workspace({ drive, library, lock });
   // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
@@ -942,7 +941,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("credentials", credentials);
   // I3 §5.4: before UserAdminService, which ends a disabled user's attempt.
   const signInSpawn = deps.signInSpawn ?? spawn;
-  const signInDirs = path.join(config.brownieHome, "state", "sign-in");
+  // Sign-in temp folders (0700, removed after use) live in the server's private runtime folder.
+  const signInDirs = await runtimeDir("sign-in");
   app.decorate(
     "signIn",
     new SignInAttempts({
@@ -968,7 +968,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     "codexSignIn",
     new CodexDeviceLogin({
       bin: config.harnessBins.codex.host,
-      loginDir: path.join(config.brownieHome, "state", "codex-login"),
+      loginDir: await realpath(await runtimeDir("codex-login")),
       readAuthFile: deps.codexReadAuth ?? readAuthFile,
       store: async (r) => {
         const saved = await credentials.fromChatgptSignIn(r);
@@ -1006,17 +1006,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       profiles,
       kits,
       runtimes,
-      log: app.log,
-      actions: orgActions,
-    }),
-  );
-  app.decorate(
-    "projects",
-    new ProjectService({
-      db: deps.db,
-      runtimes,
-      readModel,
-      kits,
       log: app.log,
       actions: orgActions,
     }),
@@ -1074,13 +1063,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     store,
     profiles,
-    kits,
     workspace,
     configs: configStore,
     router,
     runtimes,
     runners,
-    resolver,
     log: app.log,
     closing: () => runtimes.supervisor.closing(),
     publishPrincipal: publishPrincipalFrame,
@@ -1203,7 +1190,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     hostClaudeDir: config.hostClaudeDir,
     forbidden: {
       home: os.homedir(),
-      brownieHome: config.brownieHome,
       dockerSockets: dockerSocketPaths(process.env, os.homedir()),
     },
     githubUrl: config.githubUrl,
@@ -1241,6 +1227,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await librarySweep.stop();
     // The closing latch first (spec §5.6): nothing may start once shutdown has begun. Then hibernate("shutdown").
     await runtimes.close();
+    // The Host drive mounts are the server's children: none outlives it.
+    await hostIsolation.close();
     // Browser spec §4.6: then every awake browser closes gracefully, except one with an open handoff request.
     await closeBrowsersForShutdown(
       browsers,
@@ -1293,7 +1281,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(settingsRoutes, { db: deps.db });
   await app.register(secretsRoutes);
   await app.register(formRequestsRoutes);
-  await app.register(projectsRoutes);
   await app.register(profilesRoutes);
   await app.register(kitsRoutes);
   await app.register(inboxRoutes);
@@ -1343,7 +1330,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         sources: skillSources,
         credentials,
         secrets: app.secrets,
-        projects: app.projects,
         settings,
         bus,
         actions: orgActions,

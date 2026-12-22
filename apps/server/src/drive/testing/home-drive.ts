@@ -5,7 +5,7 @@ import { createFakeDrive } from "./fake-drive.ts";
 const drives = new Map<string, ReturnType<typeof createFakeDrive>>();
 
 /**
- * The fake drive of a test's `BROWNIE_HOME`: the same one for every helper that is given the same home, so a store, an
+ * The fake drive of a test's home: the same one for every helper that is given the same home, so a store, an
  * index and an app built over one home share their trees without passing the drive around.
  */
 export function driveOfHome(home: string): DriveClient & ReturnType<typeof createFakeDrive> {

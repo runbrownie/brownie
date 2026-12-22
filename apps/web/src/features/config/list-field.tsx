@@ -7,7 +7,7 @@ import { WrongType } from "./section";
 import { readAt, readList } from "./tolerant";
 
 /** The list fields: each binds one list of agent.yaml to a `ConfigList`. */
-export type ListFieldId = Extract<ConfigField, "skills" | "maySpawn" | "projects">;
+export type ListFieldId = Extract<ConfigField, "skills" | "maySpawn">;
 
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const NO_ROWS: ReadonlyMap<number, RowNote> = new Map();

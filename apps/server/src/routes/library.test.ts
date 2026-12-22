@@ -394,15 +394,6 @@ test("adding a folder source lists it, publishes library_changed and survives a 
   expect(again.statusCode).toBe(409);
 });
 
-test("a folder that is Brownie's own is refused with a field error", async () => {
-  const r = await call("POST", "/api/library/sources/preview", {
-    kind: "folder",
-    path: h.brownieHome,
-  });
-  expect(r.statusCode).toBe(400);
-  expect(r.json().error.fields.path).toEqual(expect.any(String));
-});
-
 test("removing a source answers undoUntil and publishes; Undo restores it, then it expires", async () => {
   const root = folderOfSkills();
   const id = (

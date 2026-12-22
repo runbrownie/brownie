@@ -16,8 +16,7 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 
 /**
  * A profile's effective view (plan Task 10): what a child spawned from it carries, `default` first (a child carries it
- * too), then the profile's kits in order, then its own env, secrets, MCP servers and skills. Kit projects are left out:
- * a spawned child's projects are its spawner's. A missing or invalid kit is marked, never thrown. Undefined while
+ * too), then the profile's kits in order, then its own env, secrets, MCP servers and skills. A missing or invalid kit is marked, never thrown. Undefined while
  * profile.yaml doesn't parse.
  */
 export async function profileView(
@@ -53,8 +52,7 @@ export async function profileView(
       ...bundled.map((name) => ({ name, kind: "bundled" as const })),
       ...config.skills.map((name) => ({ name, kind: "library" as const })),
     ],
-    projects: [],
   };
-  const layers = [...view.layers.map((l) => ({ ...l, projects: [] })), own];
+  const layers = [...view.layers, own];
   return capabilityView(resolveCapabilities(layers), view.kits, await secretDisplayNames(db));
 }

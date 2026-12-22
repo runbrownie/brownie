@@ -4,7 +4,6 @@ import { type ConfigFormProps, ConfigFormShell } from "@/features/config/config-
 import { EnvironmentSection } from "@/features/config/environment-section";
 import { McpSection } from "@/features/config/mcp-section";
 import { CONFIG_COPY } from "@/features/config/messages";
-import { ProjectsSection } from "@/features/config/projects-section";
 import { useFieldNote } from "@/features/config/scope";
 import { Section, WrongType } from "@/features/config/section";
 import { SkillsSection } from "@/features/config/skills-section";
@@ -24,7 +23,7 @@ export const KIT_IDENTITY_COPY = {
 
 /**
  * A kit's Configuration form (spec §13.6): its identity, then the capability sections a kit holds (env and secrets,
- * MCP servers, skills, projects), each over kit.yaml and mcp.json with "This kit" as the one group. A kit has no run
+ * MCP servers, skills), each over kit.yaml and mcp.json with "This kit" as the one group. A kit has no run
  * settings, credential, permissions, persona or spawning, and its rows have no source lines (every row is this kit).
  * An explicit variant beside `AgentConfigForm` and `ProfileConfigForm`, not a mode flag on either.
  */
@@ -35,7 +34,6 @@ export function KitCapabilities({ name, ...props }: ConfigFormProps & { name: st
       <EnvironmentSection />
       <McpSection />
       <SkillsSection />
-      <ProjectsSection />
     </ConfigFormShell>
   );
 }

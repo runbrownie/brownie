@@ -1,12 +1,11 @@
 import { useEffect, useRef } from "react";
 import { arrive, useArrivalTint } from "@/lib/use-arrival";
 
-/** What a link into the kit editor names (`?env=NAME`, `?mcp=NAME`, `?skill=NAME`, `?project=NAME`): the row it arrives at. */
+/** What a link into the kit editor names (`?env=NAME`, `?mcp=NAME`, `?skill=NAME`): the row it arrives at. */
 export type RowTarget = {
   env?: string | undefined;
   mcp?: string | undefined;
   skill?: string | undefined;
-  project?: string | undefined;
 };
 
 /** The capability row a target names, as the sections mark them. */
@@ -14,7 +13,6 @@ export function rowSelector(t: RowTarget): string | undefined {
   if (t.env) return `[data-env-row="${CSS.escape(t.env)}"]`;
   if (t.mcp) return `[data-mcp-row="${CSS.escape(t.mcp)}"]`;
   if (t.skill) return `[data-list="skills"] [data-row-value="${CSS.escape(t.skill)}"]`;
-  if (t.project) return `[data-list="projects"] [data-row-value="${CSS.escape(t.project)}"]`;
   return undefined;
 }
 

@@ -13,7 +13,7 @@ let frames: ServerMessage[];
 beforeEach(async () => {
   h = await makeTestApp();
   or = await signUp(h.app, { handle: "or" });
-  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+  await writeProfileFiles(h.db, h.home, "lead", {
     "profile.yaml":
       "display_name: Lead\ndescription: Leads.\nharness: claude\nrunner: this-machine-host\n",
     "AGENTS.md": "# Lead\n",

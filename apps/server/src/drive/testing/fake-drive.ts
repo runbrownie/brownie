@@ -43,8 +43,11 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
   return Buffer.concat(chunks);
 };
 
-/** An in-memory drive that holds the same contract as the real one (see drive-contract.ts). */
-export function createFakeDrive(): DriveClient & {
+/**
+ * An in-memory drive that holds the same contract as the real one (see drive-contract.ts). `missingFolder: "404"`
+ * answers a delete of a missing folder as the real drive does (404, `DriveError`); by default it is a no-op.
+ */
+export function createFakeDrive(o: { missingFolder?: "404" } = {}): DriveClient & {
   acl(path: string): AclEntry[] | undefined;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
@@ -159,10 +162,10 @@ export function createFakeDrive(): DriveClient & {
       for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
       return { etag: put(to, bytes, o) };
     },
-    async copy(from, to) {
+    async copy(from, to, o) {
       const f = files.get(from);
       if (!f) throw notFound();
-      put(to, Buffer.from(f.body));
+      put(to, Buffer.from(f.body), o);
     },
     async move(from, to) {
       checkName(to);
@@ -208,6 +211,7 @@ export function createFakeDrive(): DriveClient & {
       acls.delete(p);
     },
     async removeFolder(p) {
+      if (o.missingFolder === "404" && entry(p)?.kind !== "dir") throw notFound();
       for (const k of [...files.keys()]) {
         if (under(k, p)) {
           files.delete(k);

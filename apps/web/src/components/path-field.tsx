@@ -17,7 +17,7 @@ type Props = Omit<ComponentProps<typeof FormField>, "action" | "help"> & { help:
 /** Hoisted: a prop-less element reused on every render, so a keystroke in the field never re-renders the popover. */
 const PATH_HELP = <PathHelp />;
 
-/** A field for a folder on this server (Projects now; I5's local folders later). */
+/** A field for a folder on this server (a Library folder source). */
 export function PathField({ className, ...props }: Props) {
   return (
     <FormField

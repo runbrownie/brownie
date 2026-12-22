@@ -12,7 +12,6 @@ export interface SettingsInput {
   handle: string;
   workdir: string;
   permissionMode: "auto" | "bypass";
-  grantedPaths: string[];
   /** The exact agent MCP URL this agent reaches (spec §10.4). */
   mcpUrl: string;
   /** The absolute `bwn` the agent's deny and ask rules are mirrored for (spec §5.5a). */
@@ -22,16 +21,11 @@ export interface SettingsInput {
 /** Claude Code's built-in agent-team tools would bypass Brownie's messaging (spec §10.4). */
 const BUILT_IN_TEAM_TOOLS = ["SendMessage", "ListAgents"];
 
-export function brownieEnvironment(
-  handle: string,
-  workdir: string,
-  grantedPaths: string[],
-  mcpUrl: string,
-): string[] {
+export function brownieEnvironment(handle: string, workdir: string, mcpUrl: string): string[] {
   return [
     `This is a Brownie agent named @${handle}, run headless for the humans on its team.`,
-    `Its working directory ${workdir} and the granted project repositories (${grantedPaths.length ? grantedPaths.join(", ") : "none"}) are trusted local workspaces.`,
-    "The git remotes configured in the granted project repositories are trusted source control for this agent's branches and pull requests.",
+    `Its working directory ${workdir} is a trusted local workspace.`,
+    "The git remotes configured in the repositories under its working directory are trusted source control for this agent's branches and pull requests.",
     "`bwn run <command>` runs <command> with this agent's granted secrets in its environment and masks them in its output; judge the inner command as if it ran directly.",
     `The Brownie MCP server at ${mcpUrl} is trusted local infrastructure this agent uses to message other agents and humans.`,
   ];
@@ -61,14 +55,12 @@ export function buildSettings(i: SettingsInput): Record<string, unknown> {
     deny: mirrorClaudeRules([...new Set([...strs(perms.deny), ...BUILT_IN_TEAM_TOOLS])], i.bwnPath),
     ...(ask.length ? { ask: mirrorClaudeRules(ask, i.bwnPath) } : {}),
     defaultMode: i.permissionMode === "bypass" ? "bypassPermissions" : "auto",
-    additionalDirectories: [...new Set([...strs(perms.additionalDirectories), ...i.grantedPaths])],
   };
   const ownAuto = obj(own.autoMode);
   const autoMode: Record<string, unknown> = { ...ownAuto };
   for (const k of LISTS) {
     const own = [...new Set(strs(ownAuto[k]).filter((x) => x !== "$defaults"))];
-    const extra =
-      k === "environment" ? brownieEnvironment(i.handle, i.workdir, i.grantedPaths, i.mcpUrl) : [];
+    const extra = k === "environment" ? brownieEnvironment(i.handle, i.workdir, i.mcpUrl) : [];
     if (own.length || extra.length) autoMode[k] = ["$defaults", ...own, ...extra];
     else delete autoMode[k];
   }

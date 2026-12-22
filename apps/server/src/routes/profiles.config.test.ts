@@ -19,7 +19,7 @@ let cookie: string;
 const read = async (f: string) => (await profileDoc(h.app.db, "dev", f))?.content ?? null;
 /** Another writer's save, past the index's checks (`null` deletes). */
 const setDocs = (files: Record<string, string | null>) =>
-  writeProfileFiles(h.app.db, h.brownieHome, "dev", files);
+  writeProfileFiles(h.app.db, h.home, "dev", files);
 const frames: ServerMessage[] = [];
 
 beforeAll(async () => {
@@ -38,7 +38,7 @@ const reset = async () => {
     "settings.json": null,
     "mcp.json": null,
   });
-  await writeProfileFiles(h.app.db, h.brownieHome, "dev", { "skills/mine/SKILL.md": "x" });
+  await writeProfileFiles(h.app.db, h.home, "dev", { "skills/mine/SKILL.md": "x" });
   await h.app.profiles.scanOne("dev");
   await settle();
   frames.length = 0;

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -16,7 +16,7 @@ import { agentRecords } from "../../principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "../../principals/viewer.ts";
 import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../../test/helpers.ts";
-import { A_HUMAN, seedTestUser } from "../../test/principals.ts";
+import { seedTestUser } from "../../test/principals.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
 
 // A secret reference as a config holds it, never expanded.
@@ -42,9 +42,6 @@ const ORG_TOOLS = [
   "delete_kit",
   "list_library",
   "list_org_resources",
-  "create_project",
-  "update_project",
-  "delete_project",
   "get_team_settings",
   "update_team_settings",
   "delete_credential",
@@ -65,7 +62,7 @@ const row = async (handle: string) => {
   return r;
 };
 const writeProfile = (name: string, extra = "") =>
-  writeProfileFiles(t.db, t.brownieHome, name, {
+  writeProfileFiles(t.db, t.home, name, {
     "profile.yaml": `description: The ${name} profile\nharness: claude\nrunner: this-machine-docker\n${extra}`,
     "AGENTS.md": `# ${name}\n`,
   });
@@ -115,8 +112,6 @@ beforeAll(async () => {
     valueEnc: Buffer.from("x"),
   });
   await t.app.secrets.create({ key: "gh-key", displayName: "GitHub bot", value: SECRET }, SYSTEM);
-  const repo = mkdtempSync(path.join(tmpdir(), "repo-"));
-  await t.app.projects.create({ name: "site", hostPath: repo }, SYSTEM, A_HUMAN);
   await writeProfile("dev", `secrets:\n  GH_TOKEN: gh-key\n`);
   await writeProfile("lead");
   await t.app.profiles.scan();
@@ -195,7 +190,6 @@ test("a handler reached with a revoked caller row refuses with the sentence", as
     sources: t.app.skillSources,
     credentials: t.app.credentials,
     secrets: t.app.secrets,
-    projects: t.app.projects,
     settings: t.app.teamSettings,
     bus: t.app.bus,
   });
@@ -291,7 +285,7 @@ const runnerOf = async (handle: string) =>
     ) as { runner?: string }
   ).runner;
 const localProfile = (name: string, harness: string) =>
-  writeProfileFiles(t.db, t.brownieHome, name, {
+  writeProfileFiles(t.db, t.home, name, {
     "profile.yaml": `description: The ${name} profile\nharness: ${harness}\nrunner: this-machine-host\n`,
     "AGENTS.md": `# ${name}\n`,
   });
@@ -903,8 +897,7 @@ test("create_agent with only handle and reports_to creates a blank agent on dock
     reports_to: "@or",
   });
   expect(r.err, r.text).toBe(false);
-  for (const bad of [SECRET, TOKEN, t.brownieHome, homedir])
-    expect(r.text).not.toContain(String(bad));
+  for (const bad of [SECRET, TOKEN, t.home, homedir]) expect(r.text).not.toContain(String(bad));
   const created = await row("bare");
   expect(created.displayName).toBe("bare");
   const cfg = await filesOf("bare");
@@ -950,7 +943,7 @@ test("get_profile returns the documents with hashes, an absent one as null", asy
     hash: expect.any(String),
   });
   expect(r.json.files["mcp.json"]).toBeNull();
-  expect(r.text).not.toContain(t.brownieHome);
+  expect(r.text).not.toContain(t.home);
 });
 
 test("list_profiles lists name, display name, description and validity", async () => {
@@ -1006,7 +999,7 @@ test("list_library: sources are kinds, host paths are not, 201 skills set more",
   expect(many.text).not.toContain(t.hostSkillsDir);
 });
 
-test("list_org_resources lists credentials by name and kind only, with secrets, projects and no host paths", async () => {
+test("list_org_resources lists credentials by name and kind only, with secrets and no host paths", async () => {
   const r = await call("hr-bot", "list_org_resources", {});
   // Expected from the fixture: the profiles naming the key plus every agent whose effective config uses it, of those
   // the caller may see (vis row 17: hr-bot, a Chief of Staff, doesn't see chief-ok).
@@ -1030,7 +1023,6 @@ test("list_org_resources lists credentials by name and kind only, with secrets, 
       { name: "work", kind: "oauth_token" },
     ],
     secrets: [{ display_name: "GitHub bot", key: "gh-key", used_by: usedBy }],
-    projects: [{ name: "site" }],
   });
   expect(r.text).not.toContain("hostPath");
   expect(r.text).not.toContain(tmpdir());
@@ -1076,7 +1068,6 @@ test("no tool result holds a secret value, a credential token or a host path (AC
         description: "",
         reports_to: "@or",
         credential: "work",
-        projects: ["site"],
       },
       false,
     ],
@@ -1107,13 +1098,12 @@ test("no tool result holds a secret value, a credential token or a host path (AC
       true,
     ],
   ];
-  const repo = (await t.sql`select host_path from projects`)[0]?.host_path as string;
   for (const [name, args, expectError] of calls) {
     const r = await call("hr-bot", name, args);
     expect(r.err, `${name} ${expectError ? "should have failed" : `failed: ${r.text}`}`).toBe(
       expectError,
     );
-    for (const bad of [SECRET, TOKEN, t.brownieHome, t.config.hostClaudeDir, homedir(), repo])
+    for (const bad of [SECRET, TOKEN, t.home, t.config.hostClaudeDir, homedir()])
       expect(r.text, `${name} leaked ${bad}`).not.toContain(bad);
   }
   // A successful file write, and the read after it, with a secret reference in the file.
@@ -1127,25 +1117,10 @@ test("no tool result holds a secret value, a credential token or a host path (AC
   const after = await call("hr-bot", "get_agent", { target: "scan-1" });
   for (const r of [written, after]) {
     expect(r.err, r.text).toBe(false);
-    for (const bad of [SECRET, TOKEN, t.brownieHome, t.config.hostClaudeDir, homedir(), repo])
+    for (const bad of [SECRET, TOKEN, t.home, t.config.hostClaudeDir, homedir()])
       expect(r.text, `leaked ${bad}`).not.toContain(bad);
   }
   expect(after.text).toContain(REF);
-  // A project whose folder is gone: the materialize failure names no host path to the agent.
-  rmSync(repo, { recursive: true, force: true });
-  const gone = await call("hr-bot", "create_agent", {
-    harness: "claude",
-    profile: "dev",
-    handle: "scan-2",
-    display_name: "S",
-    description: "",
-    reports_to: "@or",
-    credential: "work",
-    projects: ["site"],
-  });
-  expect(gone.err).toBe(true);
-  for (const bad of [t.brownieHome, homedir(), repo, tmpdir()])
-    expect(gone.text, `missing folder leaked ${bad}`).not.toContain(bad);
 });
 
 test("create_agent refuses an unknown ref as the manager with the fix-it sentence and creates nothing", async () => {
@@ -1181,11 +1156,8 @@ test("create_agent and get_agent warn on a plain handle and stay quiet for a men
 });
 
 // A Chief of Staff whose owner is disabled is a plain agent actor: it lists the org tools, but none of the new ones
-// (projects, settings, credentials, skill sources, secrets) works for it, and nothing changes.
+// (settings, credentials, skill sources, secrets) works for it, and nothing changes.
 test.each([
-  ["create_project", { name: "fresh", host_path: "/tmp" }],
-  ["update_project", { name: "site", host_path: "/tmp" }],
-  ["delete_project", { name: "site" }],
   ["get_team_settings", {}],
   ["update_team_settings", { patch: { warmWindowMinutes: 7 } }],
   ["delete_credential", { name: "openai" }],
@@ -1196,7 +1168,6 @@ test.each([
   ["delete_secret", { key: "gh-key" }],
 ])("a Chief of Staff of a disabled owner can't use %s", async (name, args) => {
   const snapshot = async () => ({
-    projects: await t.sql`select name, host_path from projects order by name`,
     credentials: await t.sql`select name from credentials order by name`,
     secrets: await t.sql`select key, display_name from secrets order by key`,
     sources: await t.sql`select id from skill_sources order by id`,

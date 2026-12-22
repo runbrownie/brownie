@@ -6,7 +6,6 @@ import { FieldError } from "../errors.ts";
 
 export interface ForbiddenContext {
   home: string;
-  brownieHome: string;
   dockerSockets: string[];
 }
 
@@ -42,9 +41,16 @@ function userDbHome(): string | undefined {
   }
 }
 
-/** Spec §6.1 and §6.5, one list for the skill folder check and `checkMounts` so they can't drift:
- *  the host home (`$HOME` and the user-db home), BROWNIE_HOME, its state directory and each Docker
- *  socket. A source may be none of them, and may contain none of them. */
+/** `/var/run/docker.sock`, `~/.docker/run/docker.sock`, and the unix path of `DOCKER_HOST` when set. */
+export function dockerSocketPaths(env: NodeJS.ProcessEnv, home: string): string[] {
+  const sockets = ["/var/run/docker.sock", path.join(home, ".docker/run/docker.sock")];
+  const host = env.DOCKER_HOST;
+  if (host?.startsWith("unix://")) sockets.push(host.slice("unix://".length));
+  return sockets;
+}
+
+/** Spec §6.1: what a skill folder source may not be or contain: the host home (`$HOME` and the user-db home) and
+ *  each Docker socket. */
 export async function forbiddenSet(ctx: ForbiddenContext): Promise<Forbidden[]> {
   const forbidden: Forbidden[] = [];
   const forbid = async (p: string, name: string) => {
@@ -53,29 +59,19 @@ export async function forbiddenSet(ctx: ForbiddenContext): Promise<Forbidden[]> 
   };
   for (const h of new Set([ctx.home, userDbHome()]))
     if (h) await forbid(h, "the host home directory");
-  await forbid(ctx.brownieHome, "BROWNIE_HOME");
-  await forbid(path.join(ctx.brownieHome, "state"), "Brownie's state directory");
   for (const s of ctx.dockerSockets) await forbid(s, "a Docker socket");
   return forbidden;
 }
 
-/** Spec §6.1: refuses `/`, the home and its ancestors, BROWNIE_HOME, anything under it and its
- *  ancestors, and a Docker socket and its ancestors. `real` is the realpath of an existing folder. */
+/** Spec §6.1: refuses `/`, the home and its ancestors, and a Docker socket and its ancestors. `real` is the
+ *  realpath of an existing folder. */
 export async function checkSkillFolder(real: string, ctx: ForbiddenContext): Promise<void> {
   if (real === path.parse(real).root) throw new FieldError("path", MSG.folderShare);
   for (const f of await forbiddenSet(ctx)) {
-    const hit =
-      real === f.path ||
-      isUnder(f.path, real) ||
-      (f.name === "BROWNIE_HOME" && isUnder(real, f.path));
-    if (!hit) continue;
+    if (real !== f.path && !isUnder(f.path, real)) continue;
     throw new FieldError(
       "path",
-      f.name === "the host home directory"
-        ? MSG.folderHome
-        : f.name === "a Docker socket"
-          ? MSG.folderShare
-          : MSG.folderFactory,
+      f.name === "the host home directory" ? MSG.folderHome : MSG.folderShare,
     );
   }
 }

@@ -24,7 +24,6 @@ test("kit.yaml: a valid kit parses", () => {
     skills: ["review"],
     env: { GH_HOST: "github.com" },
     secrets: { GH_TOKEN: "gh-token" },
-    projects: ["brownie"],
   });
   expect(r.success).toBe(true);
   expect(kitYamlSchema.safeParse({}).success).toBe(true);
@@ -44,7 +43,6 @@ test("kit.yaml: bad entries are errors that never echo the value", () => {
   expect(JSON.stringify(messages(r))).not.toContain("Not A Key");
   expect(kitYamlSchema.safeParse({ display_name: "" }).success).toBe(false);
   expect(kitYamlSchema.safeParse({ display_name: "a".repeat(81) }).success).toBe(false);
-  expect(kitYamlSchema.safeParse({ projects: ["A"] }).success).toBe(false);
   expect(kitYamlSchema.safeParse({ runner: "Not A Runner" }).success).toBe(false);
   expect(kitYamlSchema.safeParse({ runner: "this-machine-host" }).success).toBe(true);
 });
@@ -94,7 +92,6 @@ test("an agent may edit every kit.yaml key; the policy judges kit.yaml and mcp.j
     "skills",
     "env",
     "secrets",
-    "projects",
   ]);
   const doc = (yaml: Record<string, unknown>, other: number) => ({
     yaml,

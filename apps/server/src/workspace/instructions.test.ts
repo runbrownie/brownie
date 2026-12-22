@@ -42,7 +42,6 @@ const input: InstructionsInput = {
   manager: { kind: "agent", ...who("cto"), displayName: "CTO" },
   workdir: "/home/agent",
   notes: { path: "/home/agent/brownie/agents/lead/AGENTS.md" },
-  projects: [{ name: "app", hostPath: "/code/app" }],
   secretNames: ["GH_TOKEN"],
   peers: [],
   reports: [],
@@ -74,7 +73,6 @@ test("structure with everything present", () => {
   ]);
   expect(md).toContain(T("lead"));
   expect(md).toContain(T("cto"));
-  expect(md).toContain("./projects/app");
   expect(md).toContain("GH_TOKEN");
 });
 test("the operator rule: un-enveloped input comes from an operator, answered in the session", () => {
@@ -92,15 +90,13 @@ test("only strict env display names are listed", () => {
   expect(md).not.toContain("Environment variables provided to you");
   expect(md).not.toContain("bad name");
 });
-test("a human manager is named with how to reach them; no projects, no secrets", () => {
+test("a human manager is named with how to reach them; no secrets", () => {
   const md = build({
     ...input,
     manager: { kind: "human", ...who("or"), name: "Or Levi" },
-    projects: [],
     secretNames: [],
   });
   expect(md).toContain(`- Manager: ${T("or")} (Or Levi, a human)`);
-  expect(md).toContain("No projects are granted to you.");
   expect(md).not.toContain("Environment variables provided to you");
   expect(md).not.toContain("Secrets granted to you");
   expect(md).not.toContain("bwn run");
@@ -371,7 +367,7 @@ test("spawned agent: identity, quoted description, lifecycle, no Spawning", () =
     `- Your first message is your brief from ${T("lead")}.`,
     `- When the work is done, send the result to ${T("lead")} with \`send_message\`; your text isn't forwarded.`,
     `- ${T("lead")} (or a human) terminates you when the work is done, and idle agents are terminated after 3 days; terminating ends this session for good.`,
-    "- Put durable results in a granted project or send them in a message: your working directory is deleted 3 days after you are terminated.",
+    "- Before you are terminated, push your branches and send durable results in a message: a Docker agent's home volume is deleted at termination, and only your drive folder is kept 3 days.",
     "- You can't spawn agents.",
   ])
     expect(md).toContain(line);
@@ -569,6 +565,12 @@ test("the notes: imported by their path, copied in, or (read by the harness itse
   }
 });
 
+test("a Host agent's notes are at ~/.brownie/drive/<ref>/agents/<ref>/AGENTS.md", () => {
+  const path = "/home/u/.brownie/drive/lead/agents/lead/AGENTS.md";
+  const md = build({ ...input, notes: { path } }, { ...harness, notesBy: "import" as const });
+  expect(md.endsWith(`\n## Your notes\n\n@${path}\n`)).toBe(true);
+});
+
 test("the scheduling section teaches CronCreate only when the harness has crons", () => {
   const md = build(input, { ...harness, caps: { ...caps, crons: false } });
   expect(md).not.toContain("CronCreate");
@@ -671,9 +673,7 @@ test.each([
 
 test("the Chief of Staff's instructions say a secret in use can be deleted (it is taken from every user)", () => {
   const chief = build({ ...input, chiefOfStaff: { ownerName: "Or Levi" } });
-  expect(chief).toContain(
-    "A project or credential in use can't be deleted; the refusal says what uses it.",
-  );
+  expect(chief).toContain("A credential in use can't be deleted; the refusal says what uses it.");
   expect(chief).not.toContain("or secret in use can't be deleted");
   expect(chief).toContain(
     "Deleting one takes the value from every agent that uses it, which restarts them.",
@@ -688,11 +688,9 @@ test("the Chief of Staff asks first before local, and is told the risk id is the
   expect(chief).not.toContain("acknowledged_risk: true");
 });
 
-test("the Chief of Staff asks first before creating or repointing a project or adding a folder skill source", () => {
+test("the Chief of Staff asks first before adding a folder skill source", () => {
   const chief = build({ ...input, chiefOfStaff: { ownerName: "Or Levi" } });
-  expect(chief).toContain(
-    "creating a project or pointing one at another folder, and adding a folder skill source (they bring a host folder into agents);",
-  );
+  expect(chief).toContain("adding a folder skill source (it brings a host folder into agents);");
 });
 
 const sessionInput: InstructionsInput = {

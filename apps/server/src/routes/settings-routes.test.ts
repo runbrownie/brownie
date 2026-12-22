@@ -26,10 +26,6 @@ test("every route requires a signed-in user (401 before validation)", async () =
     ["PATCH", "/api/secrets/gh-token"],
     ["PUT", "/api/secrets/gh-token/value"],
     ["DELETE", "/api/secrets/gh-token"],
-    ["GET", "/api/projects"],
-    ["POST", "/api/projects"],
-    ["PATCH", "/api/projects/app"],
-    ["DELETE", "/api/projects/app"],
   ] as const)
     expect((await t.app.inject({ method, url, payload: {} })).statusCode).toBe(401);
 });
@@ -88,44 +84,4 @@ test("secrets: a malformed key or empty value or display name is 400 validation_
   expect(empty.json().error.fields.value).toEqual(expect.any(String));
   const noName = await call("POST", "/api/secrets", { key: "ok-key", displayName: "", value: "v" });
   expect(noName.statusCode).toBe(400);
-});
-
-test("projects: create 201, list, patch, conflicts, delete 204 or 409", async () => {
-  const dirA = mkdtempSync(path.join(tmpdir(), "bwn-rp-a-"));
-  const dirB = mkdtempSync(path.join(tmpdir(), "bwn-rp-b-"));
-  const created = await call("POST", "/api/projects", { name: "app", hostPath: dirA });
-  expect(created.statusCode).toBe(201);
-  expect(created.json().project).toMatchObject({ name: "app", grantedTo: [] });
-  expect((await call("GET", "/api/projects")).json().projects).toHaveLength(1);
-
-  const dup = await call("POST", "/api/projects", { name: "app", hostPath: dirB });
-  expect(dup.statusCode).toBe(409);
-  expect(dup.json().error.code).toBe("project_exists");
-  const missing = await call("POST", "/api/projects", { name: "nope", hostPath: "/x" });
-  expect(missing.statusCode).toBe(400);
-  expect(missing.json().error.fields.hostPath).toBe(FIELD_MSG.noFolder);
-  expect(
-    (await call("POST", "/api/projects", { name: "Bad Name", hostPath: dirB })).statusCode,
-  ).toBe(400);
-
-  const patched = await call("PATCH", "/api/projects/app", { hostPath: dirB });
-  expect(patched.statusCode).toBe(200);
-  expect(patched.json().project.hostPath).toContain(path.basename(dirB));
-  expect((await call("PATCH", "/api/projects/ghost", { hostPath: dirB })).statusCode).toBe(404);
-
-  // An agent uses a project its agent.yaml lists.
-  const agent = await t.seedAgent({ handle: "dev", yaml: { projects: ["app"] } });
-  const busy = await call("DELETE", "/api/projects/app");
-  expect(busy.statusCode).toBe(409);
-  expect(busy.json().error).toMatchObject({
-    code: "project_in_use",
-    grantedTo: ["dev"],
-    archivedGrantedTo: [],
-  });
-  // Dropped from agent.yaml (a hand edit): no longer in use.
-  await setAgentDoc(
-    docAt(t.db, agent.ref, "agent.yaml"),
-    "harness: claude\nrunner: this-machine-host\n",
-  );
-  expect((await call("DELETE", "/api/projects/app")).statusCode).toBe(204);
 });

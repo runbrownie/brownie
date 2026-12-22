@@ -1,7 +1,7 @@
 import type { DriveClient } from "../../drive/client.ts";
 import { removeEntry } from "../../drive/folders.ts";
 import { accountFile } from "../../drive/layout.ts";
-import { WorkspaceError } from "../../workspace/safe-fs.ts";
+import { WorkspaceError } from "../../workspace/errors.ts";
 import type { CredentialDelivery } from "../types.ts";
 import { ACCOUNT_FILE_MISSING } from "./sign-in/accounts.ts";
 

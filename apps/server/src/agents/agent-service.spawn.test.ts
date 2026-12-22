@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterEach, expect, test, vi } from "vitest";
@@ -28,29 +25,23 @@ afterEach(async () => {
 
 const HUMAN = { kind: "human", ref: "k7x2m9qd", handle: "or" } as const;
 const writeProfile = (
-  app: { db: Db; brownieHome: string },
+  app: { db: Db; home: string },
   name: string,
   y: string,
   files: Record<string, string> = {},
 ) =>
-  writeProfileFiles(app.db, app.brownieHome, name, {
+  writeProfileFiles(app.db, app.home, name, {
     "profile.yaml": y,
     "AGENTS.md": `# ${name}\n`,
     ...files,
   });
 
-/** Projects app and docs, credentials `work` and `spare`, profiles lead, dev, designer (bundles frontend-design) and ghost. */
+/** Credentials `work` and `spare`, profiles lead, dev, designer (bundles frontend-design) and ghost. */
 async function setup() {
   const driver = new FakeDriver();
   t = await makeTestApp({ harnesses: { claude: { driver } } });
   await seedTestUser(t.db, "or");
   const app = t;
-  for (const name of ["app", "docs"])
-    await app.db.insert(schema.projects).values({
-      id: randomUUID(),
-      name,
-      hostPath: mkdtempSync(path.join(tmpdir(), `bwn-${name}-`)),
-    });
   for (const name of ["work", "spare"]) {
     const id = randomUUID();
     await app.db.insert(schema.credentials).values({
@@ -204,7 +195,7 @@ test("Review Focus 4: may_spawn names a profile that is deleted by hand: the enu
   });
 });
 
-test("a spawned child's agent.yaml is a profile copy without projects or credential; both follow its spawner live", async () => {
+test("a spawned child's agent.yaml is a profile copy without a credential; the credential follows its spawner live", async () => {
   const { t } = await setup();
   await t.app.agents.create(
     {
@@ -214,7 +205,6 @@ test("a spawned child's agent.yaml is a profile copy without projects or credent
       description: "",
       reportsTo: "or",
       credential: "work",
-      projects: ["app", "docs"],
       maySpawn: ["dev"],
     },
     HUMAN,
@@ -233,18 +223,13 @@ test("a spawned child's agent.yaml is a profile copy without projects or credent
   expect(await agentDoc(docAt(t.db, child.ref, "persona.md"))).toBe("# dev\n");
 
   const effective = () => t.app.resolver.effective(child, lead);
-  expect((await effective()).config).toMatchObject({
-    credential: "work",
-    projects: ["app", "docs"],
-  });
+  expect((await effective()).config).toMatchObject({ credential: "work" });
   // The spawner's own save reaches the child's next start: nothing was copied into the child.
-  await saveYaml(t, "lead", (y) =>
-    y.replace("credential: work", "credential: spare").replace(/projects:\n(\s+- \w+\n)+/, ""),
-  );
-  expect((await effective()).config).toMatchObject({ credential: "spare", projects: [] });
+  await saveYaml(t, "lead", (y) => y.replace("credential: work", "credential: spare"));
+  expect((await effective()).config).toMatchObject({ credential: "spare" });
 });
 
-test("an agent a session spawned shows, and follows, the session's parent's credential and projects (I3)", async () => {
+test("an agent a session spawned shows, and follows, the session's parent's credential (I3)", async () => {
   const { t } = await setup();
   await t.app.agents.create(
     {
@@ -254,7 +239,6 @@ test("an agent a session spawned shows, and follows, the session's parent's cred
       description: "",
       reportsTo: "or",
       credential: "work",
-      projects: ["app", "docs"],
       maySpawn: ["dev"],
     },
     HUMAN,
@@ -275,11 +259,8 @@ test("an agent a session spawned shows, and follows, the session's parent's cred
   await t.sql`update agents set kind = 'session', started_by = ${lead.id} where id = ${session.id}`;
   const child = await spawn("c1");
   await t.sql`update agents set reports_to = ${session.id} where id = ${child.id}`;
-  expect(await t.app.agents.summary(child.ref, SYSTEM)).toMatchObject({
-    credential: "work",
-    projects: ["app", "docs"],
-  });
-  // A change to lead's credential or projects reaches it like lead's own children.
+  expect(await t.app.agents.summary(child.ref, SYSTEM)).toMatchObject({ credential: "work" });
+  // A change to lead's credential reaches it like lead's own children.
   const changes = dbConfigChangeAgents(t.db, t.app.resolver, t.app.configStore);
   expect(await changes.liveChildren(lead.id)).toContain(child.id);
   expect(await changes.liveChildren(lead.id, { followingCredential: true })).toContain(child.id);

@@ -12,9 +12,9 @@ import { AgentConfigStore } from "../config-store.ts";
 /** An `AgentConfigStore` on this database's documents and a drive (the home's fake one when none is given). */
 export const testConfigStore = (
   db: Db,
-  brownieHome: string,
+  home: string,
   lock = new KeyedMutex(),
-  drive: DriveClient = driveOfHome(brownieHome),
+  drive: DriveClient = driveOfHome(home),
 ) => new AgentConfigStore({ db, docs: new ConfigDocuments(db), drive, lock });
 
 /**
@@ -62,7 +62,7 @@ export const setAgentDoc = (at: DocAt & { db: Db }, content: string | null) =>
  */
 export async function seedConfigAgent(
   db: Db,
-  _brownieHome: string,
+  _home: string,
   a: {
     handle: string;
     /** The agent.yaml text (default `harness: claude\nrunner: this-machine-host`); `null` writes no document. */

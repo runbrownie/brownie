@@ -174,8 +174,6 @@ export default {
   async seed(s) {
     const lib = (await s.api("GET", "/api/library/skills")).json;
     const hostSkills = path.join(lib.hostDir, "skills");
-    // The runner's home holds the host dir and the Brownie home side by side.
-    const brownieHome = path.join(path.dirname(lib.hostDir), "brownie");
 
     // Host skills.
     const tdd = path.join(hostSkills, "tdd");
@@ -257,10 +255,7 @@ export default {
         },
       },
     });
-    // A workspace file: the files API can't make a folder, so notes/ is made on disk; it saves the text as text/plain.
-    mkdirSync(path.join(brownieHome, "agents", s.refs.ada, "workspace", "notes"), {
-      recursive: true,
-    });
+    // A workspace file, saved through the files API (the drive makes the folder) as text/plain.
     const put = await fetch(
       `${s.base}/api/agents/${s.refs.ada}/files/file?path=${encodeURIComponent("notes/plan.md")}&baseHash=none`,
       {
@@ -276,10 +271,6 @@ export default {
       harness: "claude",
       description: "Everyday development.",
     });
-    writeFile(
-      path.join(brownieHome, "profiles/dev/skills/lint/SKILL.md"),
-      "---\nname: lint\ndescription: Run the linter and fix what it reports.\n---\n\n# Lint\n",
-    );
     const pc = (await s.api("GET", "/api/profiles/dev/config")).json;
     pc.doc.yaml.skills = ["tdd"];
     await s.api("PUT", "/api/profiles/dev/config", { doc: pc.doc, baseHashes: pc.hashes });
@@ -353,7 +344,6 @@ export default {
     // Expected 404: the page asks the API for a skill / file that isn't there; the runner counts the 404.
     { name: "skill-gone", route: "/skills/host/nope", waitFor: "main" },
     { name: "skill-missing-path", route: "/skills/host/tdd/nope.md", waitFor: "main" },
-    { name: "skill-bundled", route: "/skills/profile:dev/lint", waitFor: "main" },
     {
       name: "palette-skills",
       route: "/agents",

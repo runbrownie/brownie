@@ -31,7 +31,7 @@ type Field = "displayName" | "name" | "description";
 const FIELDS: readonly Field[] = ["displayName", "name", "description"];
 
 const SAVED_NOTE =
-  "Saved: persona, settings, MCP, skills, env, secrets, kits. Not saved: credential, projects, spawning, notes.";
+  "Saved: persona, settings, MCP, skills, env, secrets, kits. Not saved: credential, spawning, notes.";
 const DIRTY_NOTE = "Saves the last saved version, not your unsaved changes.";
 /** The counter shows from here; the description's own limit is the shared schema's (200). */
 const COUNTER_FROM = 160;

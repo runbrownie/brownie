@@ -29,16 +29,14 @@ const doc = (yaml: Record<string, unknown> = {}, more: Partial<ConfigDoc> = {}):
   ...more,
 });
 /**
- * An effective config over `d`: its skills resolve to `skills` ("host" for a name not listed); its capabilities are its
- * own layer's projects, or `capabilities` when given (what its kits add).
+ * An effective config over `d`: its skills resolve to `skills` ("host" for a name not listed); its capabilities are an
+ * empty own layer, or `capabilities` when given (what its kits add).
  */
 const eff = (
   d: ConfigDoc,
   skills: Record<string, string> = {},
   persona: string | null = null,
-  capabilities: Effective["capabilities"] = ownCapabilities({
-    projects: Array.isArray(d.yaml.projects) ? (d.yaml.projects as string[]) : [],
-  }),
+  capabilities: Effective["capabilities"] = ownCapabilities(),
 ): Effective =>
   ({
     doc: d,
@@ -367,11 +365,11 @@ test("a spawner's new deny rule doesn't restart its children; a new credential d
   expect(w.restarts.every((r) => !("current" in r))).toBe(true);
 });
 
-test("a spawner whose credential or projects changed restarts its live children, each told what it inherits now", async () => {
+test("a spawner whose credential changed restarts its live children, each told what it inherits now", async () => {
   const lead = row();
   const w = world({ agents: [lead], children: { [lead.id]: ["kid-1", "kid-2"] } });
   const cfg = (y: Record<string, unknown>) =>
-    eff(doc({ may_spawn: ["dev"], credential: "work", projects: ["site"], ...y }));
+    eff(doc({ may_spawn: ["dev"], credential: "work", ...y }));
 
   await w.changes.configSaved(lead, human, cfg({}), cfg({ credential: "home" }));
   await new Promise((r) => setImmediate(r));
@@ -380,16 +378,6 @@ test("a spawner whose credential or projects changed restarts its live children,
   expect(kidNotices()).toEqual([
     { id: "kid-1", lines: ["credential: work → home"] },
     { id: "kid-2", lines: ["credential: work → home"] },
-  ]);
-
-  w.restarts.length = 0;
-  w.notices.length = 0;
-  await w.changes.configSaved(lead, human, cfg({}), cfg({ projects: ["site", "docs"] }));
-  await new Promise((r) => setImmediate(r));
-  expect(w.restarts.map((r) => r.id).sort()).toEqual(["kid-1", "kid-2"]);
-  expect(kidNotices().map((n) => n.lines)).toEqual([
-    ["added project docs"],
-    ["added project docs"],
   ]);
 
   // What the children don't take from it (a model) restarts only the spawner's own process.
@@ -409,7 +397,7 @@ test("a spawner's credential change restarts only the children that follow it", 
     ownCredential: ["own-key"],
   });
   const cfg = (y: Record<string, unknown>) =>
-    eff(doc({ may_spawn: ["dev"], credential: "work", projects: ["site"], ...y }));
+    eff(doc({ may_spawn: ["dev"], credential: "work", ...y }));
   const kids = () => w.restarts.filter((r) => ["follows", "own-key"].includes(r.id));
   const kidNotices = () => w.notices.filter((n) => ["follows", "own-key"].includes(n.id));
 
@@ -417,107 +405,6 @@ test("a spawner's credential change restarts only the children that follow it", 
   await new Promise((r) => setImmediate(r));
   expect(kids().map((r) => r.id)).toEqual(["follows"]);
   expect(kidNotices()).toEqual([{ id: "follows", lines: ["credential: work → home"] }]);
-
-  // Projects are the spawner's for every child: both restart, and the credential line only reaches the follower.
-  w.restarts.length = 0;
-  w.notices.length = 0;
-  await w.changes.configSaved(
-    lead,
-    human,
-    cfg({}),
-    cfg({ credential: "home", projects: ["site", "docs"] }),
-  );
-  await new Promise((r) => setImmediate(r));
-  expect(
-    kids()
-      .map((r) => r.id)
-      .sort(),
-  ).toEqual(["follows", "own-key"]);
-  expect(kidNotices().find((n) => n.id === "own-key")?.lines).toEqual(["added project docs"]);
-});
-
-/** Capabilities with a kit layer (`kitProjects`) before the agent's own projects. */
-const withKit = (kitProjects: string[], own: string[] = []): Effective["capabilities"] =>
-  resolveCapabilities([
-    {
-      source: { kind: "kit", name: "web" },
-      env: {},
-      secrets: {},
-      git: {},
-      mcpServers: {},
-      skills: [],
-      projects: kitProjects,
-    },
-    {
-      source: { kind: "own" },
-      env: {},
-      secrets: {},
-      git: {},
-      mcpServers: {},
-      skills: [],
-      projects: own,
-    },
-  ]);
-
-test("Review I1: a spawner that drops a kit carrying a project restarts its live children", async () => {
-  const lead = row();
-  const w = world({ agents: [lead], children: { [lead.id]: ["kid-1"] } });
-  const before = eff(doc({ may_spawn: ["dev"], kits: ["web"] }), {}, null, withKit(["acme-web"]));
-  const after = eff(doc({ may_spawn: ["dev"], kits: [] }), {}, null, withKit([]));
-  await w.changes.configSaved(lead, human, before, after);
-  await new Promise((r) => setImmediate(r));
-  expect(w.restarts.map((r) => r.id)).toEqual(["kid-1"]);
-  expect(w.notices.filter((n) => n.id === "kid-1")).toEqual([
-    { id: "kid-1", lines: ["removed project acme-web"] },
-  ]);
-});
-
-test("Review I1: a kit edit that adds or removes a project restarts the spawner's live children; one that keeps them doesn't", async () => {
-  const lead = row();
-  const w = world({ agents: [lead], children: { [lead.id]: ["kid-1", "kid-2"] } });
-  const d = doc({ may_spawn: ["dev"], kits: ["web"], projects: ["site"] });
-  const kidNotices = () => w.notices.filter((n) => n.id.startsWith("kid-"));
-
-  await w.changes.configSaved(
-    lead,
-    human,
-    eff(d, {}, null, withKit([], ["site"])),
-    eff(d, {}, null, withKit(["acme-web"], ["site"])),
-  );
-  await new Promise((r) => setImmediate(r));
-  expect(w.restarts.map((r) => r.id).sort()).toEqual(["kid-1", "kid-2"]);
-  expect(kidNotices().map((n) => n.lines)).toEqual([
-    ["added project acme-web"],
-    ["added project acme-web"],
-  ]);
-
-  w.restarts.length = 0;
-  w.notices.length = 0;
-  await w.changes.configSaved(
-    lead,
-    human,
-    eff(d, {}, null, withKit(["acme-web"], ["site"])),
-    eff(d, {}, null, withKit([], ["site"])),
-  );
-  await new Promise((r) => setImmediate(r));
-  expect(w.restarts.map((r) => r.id).sort()).toEqual(["kid-1", "kid-2"]);
-  expect(kidNotices().map((n) => n.lines)).toEqual([
-    ["removed project acme-web"],
-    ["removed project acme-web"],
-  ]);
-
-  // The same project moving from the kit to the agent's own config: the effective set is unchanged.
-  w.restarts.length = 0;
-  w.notices.length = 0;
-  await w.changes.configSaved(
-    lead,
-    human,
-    eff(d, {}, null, withKit(["acme-web"], ["site"])),
-    eff(doc({ may_spawn: ["dev"], kits: [], projects: ["site", "acme-web"] })),
-  );
-  await new Promise((r) => setImmediate(r));
-  expect(w.restarts.filter((r) => r.id.startsWith("kid-"))).toEqual([]);
-  expect(kidNotices()).toEqual([]);
 });
 
 test("a save on an archived agent writes the event only", async () => {
@@ -697,7 +584,6 @@ const kitCaps = (name: string, kit: Partial<Omit<Layer, "source">>): Effective["
       git: {},
       mcpServers: {},
       skills: [],
-      projects: [],
       ...kit,
     },
     {
@@ -707,7 +593,6 @@ const kitCaps = (name: string, kit: Partial<Omit<Layer, "source">>): Effective["
       git: {},
       mcpServers: {},
       skills: [],
-      projects: [],
     },
   ]);
 

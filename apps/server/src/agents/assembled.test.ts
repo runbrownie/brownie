@@ -1,33 +1,30 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
 import { createFakeClaude, type FakeClaude } from "@brownie/harness/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import WebSocket from "ws";
-import { driveOfHome } from "../drive/testing/home-drive.ts";
+import { hostMountPoint } from "../drive/mount-config.ts";
+import { generatedFile } from "../drive/testing/home-drive.ts";
 import { listenOrClose } from "../shutdown.ts";
 import { agentRefOf, makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
 import { grantedNames } from "../test/secrets-line.ts";
-import { agentWorkdir } from "../workspace/paths.ts";
 import { TURN_CUT_OFF } from "./notices.ts";
 import { agentDoc, docAt, setAgentDocs } from "./testing/config-agents.ts";
 
 /**
- * A Host agent's `CLAUDE_CONFIG_DIR` as the start names it: these apps inject a fake drive, so nothing is mounted and
- * the drive root is `<BROWNIE_HOME>/drive/<ref>` (`HostIsolation.paths`).
+ * A Host agent's `CLAUDE_CONFIG_DIR` as the start names it: the drive is mounted (by the test app's fake `mindmount`)
+ * in the test's home (`HostIsolation.paths`).
  */
 const configDirOf = (home: string, ref: string) =>
-  path.join(home, "drive", ref, "agents", ref, ".claude-config");
+  path.join(hostMountPoint(ref, home), "agents", ref, ".claude-config");
 /** The `CLAUDE.md` the start wrote for that config folder, read back from the app's fake drive. */
 const generatedClaudeMd = (configDir: string) => {
-  const home = configDir.slice(0, configDir.lastIndexOf("/drive/"));
-  const file = `${configDir.slice(configDir.lastIndexOf("/agents/"))}/CLAUDE.md`;
-  const body = driveOfHome(home).files().get(file);
-  if (!body) throw new Error(`no ${file} on the drive`);
-  return body.toString("utf8");
+  const body = generatedFile(configDir, "CLAUDE.md");
+  if (body === undefined) throw new Error(`no CLAUDE.md for ${configDir} on the drive`);
+  return body;
 };
 
 const fake = createFakeClaude({ scenario: "reply" });
@@ -100,7 +97,7 @@ test("message API → envelope on stdin → persisted events with seq → WS fra
   expect(start?.kind === "start" && start.env.DATABASE_URL).toBeUndefined();
   expect(start?.kind === "start" && start.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("test-token");
   expect(start?.kind === "start" && start.env.CLAUDE_CONFIG_DIR).toBe(
-    configDirOf(t.brownieHome, t.seededRef("dev")),
+    configDirOf(t.home, t.seededRef("dev")),
   );
 
   const page = (
@@ -499,7 +496,7 @@ test("assembled kits: kit secret reaches carriers by name: a human adds NEW_TOKE
     expect(archived.statusCode).toBe(200);
 
     const startsFor = (handle: string) => {
-      const dir = configDirOf(w.brownieHome, w.seededRef(handle));
+      const dir = configDirOf(w.home, w.seededRef(handle));
       return startsOf(f).filter((s) => s.env.CLAUDE_CONFIG_DIR === dir);
     };
     const statusFor = async (handle: string) =>
@@ -639,7 +636,7 @@ test("fast create answers: a handle and a manager make an agent that starts with
     });
     expect(sent.statusCode).toBe(202);
     // The credential's own verification also ran the fake (`--model haiku`): pick the agent's session by its config dir.
-    const dir = configDirOf(w.brownieHome, ref);
+    const dir = configDirOf(w.home, ref);
     const sessionStart = () => startsOf(f).find((s) => s.env.CLAUDE_CONFIG_DIR === dir);
     await until(async () => sessionStart() !== undefined);
     const start = sessionStart();
@@ -666,7 +663,7 @@ test("fast create answers: a handle and a manager make an agent that starts with
   }
 }, 30_000);
 
-test("save as profile and re-create: the copy keeps persona, settings, kits and secrets, and drops credential, projects, may_spawn and workspace files; it starts", async () => {
+test("save as profile and re-create: the copy keeps persona, settings, kits and secrets, and drops credential, may_spawn and the agent's own files; it starts", async () => {
   const f = createFakeClaude({ scenario: "reply" });
   const w = await makeTestApp({
     env: { BROWNIE_CLAUDE_BIN: f.bin },
@@ -680,7 +677,6 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
       yaml: {
         kits: ["github"],
         secrets: { GH_TOKEN: "bot" },
-        projects: ["site"],
         may_spawn: ["helper"],
         model: "opus",
       },
@@ -694,9 +690,7 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
       "persona.md": "# Lead\nYou lead a team.\n",
       "settings.json": '{"permissions":{"allow":["Read"]}}\n',
     });
-    const leadWork = w.seededWorkdir("lead");
-    mkdirSync(leadWork, { recursive: true });
-    writeFileSync(path.join(leadWork, "notes.txt"), "lead's private notes");
+    await w.drive.write(`/agents/${lead.ref}/notes.txt`, Buffer.from("lead's private notes"));
 
     const saved = await w.app.inject({
       method: "POST",
@@ -725,15 +719,14 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
         string,
         unknown
       >;
-    const { credential, projects, may_spawn, ...kept } = await yamlOf(lead.ref);
-    expect([credential, projects, may_spawn].every((v) => v !== undefined)).toBe(true);
+    const { credential, may_spawn, ...kept } = await yamlOf(lead.ref);
+    expect([credential, may_spawn].every((v) => v !== undefined)).toBe(true);
     const { credential: cred2, ...copy } = await yamlOf(ref2);
     expect(cred2).toBeTruthy();
     expect(copy).toEqual(kept);
     expect(copy).toMatchObject({ kits: ["github"], secrets: { GH_TOKEN: "bot" } });
 
-    const work2 = agentWorkdir(w.brownieHome, ref2);
-    expect(readdirSync(work2)).not.toContain("notes.txt");
+    expect(await w.drive.read(`/agents/${ref2}/notes.txt`)).toBeUndefined();
 
     const sent = await w.app.inject({
       method: "POST",
@@ -742,7 +735,7 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
       payload: { to: [ref2], body: "hello", urgent: false },
     });
     expect(sent.statusCode).toBe(202);
-    const dir2 = configDirOf(w.brownieHome, ref2);
+    const dir2 = configDirOf(w.home, ref2);
     const start2 = () => startsOf(f).find((s) => s.env.CLAUDE_CONFIG_DIR === dir2);
     await until(async () => start2() !== undefined);
     expect(start2()?.env).not.toHaveProperty("GH_TOKEN");

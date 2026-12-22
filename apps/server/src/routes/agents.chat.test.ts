@@ -692,8 +692,6 @@ describe("I1 §6.3: the chat thread", () => {
     });
 
     test("an action on a deleted subject has subjectExists false", async () => {
-      const project = `site-${randomUUID().slice(0, 8)}`;
-      await s.sql`insert into projects (id, name, host_path) values (${randomUUID()}, ${project}, ${`/tmp/${project}`})`;
       // A source is its repo, or its folder's name; a removed one is gone.
       const tag = randomUUID().slice(0, 8);
       const [repo, folder, removed] = [`acme/kit-${tag}`, `skills-${tag}`, `old-${tag}`];
@@ -720,11 +718,6 @@ describe("I1 §6.3: the chat thread", () => {
         live: await action(2, t1),
         gone: await action(2.1, t1, { subject: UNKNOWN_REF }),
         hidden: await action(2.2, t1, { subject: hidden.ref }),
-        project: await action(2.3, t1, {
-          verb: "project_created",
-          subjectKind: "project",
-          subject: project,
-        }),
         task: await action(2.4, t1, {
           verb: "task_created",
           subjectKind: "task",
@@ -778,7 +771,6 @@ describe("I1 §6.3: the chat thread", () => {
         gone: false,
         // Another human's Chief of Staff is gone as far as this owner can see.
         hidden: false,
-        project: true,
         task: false,
         settings: true,
         settingsUnnamed: true,
@@ -789,8 +781,6 @@ describe("I1 §6.3: the chat thread", () => {
         folder: true,
         removedSource: false,
       });
-      await s.sql`delete from projects where name = ${project}`;
-      expect((await exists()).project).toBe(false);
       await s.sql`delete from credentials where name = ${credential}`;
       expect((await exists()).credential).toBe(false);
     });

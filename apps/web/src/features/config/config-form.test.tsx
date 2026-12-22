@@ -56,14 +56,13 @@ test("the agent's form: Run settings first, then its sections; no Runner or Mode
     "Environment and secrets",
     "MCP servers",
     "Skills",
-    "Projects",
     "Permissions and harness settings",
     "Persona",
     "Spawning",
   ]);
 });
 
-test("the profile's form: its identity, then Run settings without a credential (an unset model reads Claude Code default); no projects, persona or spawning", async () => {
+test("the profile's form: its identity, then Run settings without a credential (an unset model reads Claude Code default); no persona or spawning", async () => {
   renderInRouter(
     <DraftHarness yaml={{ harness: "claude", description: "Reviews designs." }}>
       {(d) => <ProfileConfigForm {...d} name="designer" harness="claude" />}
@@ -169,7 +168,7 @@ test("a hand-edited agent.yaml that doesn't parse: the form renders, its issue l
   expect(await screen.findByText("agent.yaml isn't valid YAML.")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 2, name: "Run settings" })).toBeInTheDocument();
   // The issues block and every section render over the unparsed file (its lists read empty); none throws.
-  expect(headings()).toHaveLength(10);
+  expect(headings()).toHaveLength(9);
   expect(screen.getByText("Off")).toBeInTheDocument();
 });
 

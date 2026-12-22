@@ -48,7 +48,11 @@ export type ProcessTree = {
   proc: { pid: number; start: string };
   descendants: { pid: number; start: string }[];
 };
-export type WorkloadInfo = WorkloadRef & { listedId: string; running: boolean; complete: true };
+/**
+ * A workload `list` returned. `listedId` names what was listed of it (Docker: its agent container); absent, only the
+ * leftover pieces of a removal that stopped part-way were (Docker: a sidecar or a volume), and `remove` takes them.
+ */
+export type WorkloadInfo = WorkloadRef & { running: boolean; complete: true };
 export type RunnerCheck = {
   id: string;
   status: "ok" | "warning" | "failed";
@@ -122,7 +126,10 @@ export interface RunnerIsolation {
    * Brownie's to track (a test's fake driver).
    */
   readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
-  /** This server's workloads as the runner has them (boot and reconnect reconcile). */
+  /**
+   * This server's workloads as the runner has them (boot and reconnect reconcile, the terminate sweep), a workload a
+   * removal left part of included. Throws unless the listing is complete.
+   */
   list(): Promise<WorkloadInfo[]>;
   /** The harness binary's version on this runner. */
   probeHarness(h: HarnessId, image?: string): Promise<ProbeResult>;

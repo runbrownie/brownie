@@ -30,7 +30,6 @@ export function fakeKits(kits: Record<string, KitSpec> = {}): Pick<KitIndex, "la
         git: {},
         mcpServers: {},
         skills: [],
-        projects: [],
         ...spec,
       };
     },

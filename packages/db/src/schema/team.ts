@@ -50,17 +50,6 @@ export const kits = pgTable("kits", {
     .$onUpdate(() => new Date()),
 });
 
-export const projects = pgTable("projects", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull().unique(),
-  hostPath: text("host_path").notNull().unique(),
-  createdAt: ts("created_at").notNull().defaultNow(),
-  updatedAt: ts("updated_at")
-    .notNull()
-    .defaultNow()
-    .$onUpdate(() => new Date()),
-});
-
 export const credentials = pgTable(
   "credentials",
   {
@@ -131,7 +120,6 @@ export const secrets = pgTable("secrets", {
 
 export type ProfileRow = typeof profiles.$inferSelect;
 export type KitRow = typeof kits.$inferSelect;
-export type ProjectRow = typeof projects.$inferSelect;
 export type CredentialRow = typeof credentials.$inferSelect;
 export type SecretRow = typeof secrets.$inferSelect;
 

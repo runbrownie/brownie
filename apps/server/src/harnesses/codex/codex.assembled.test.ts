@@ -6,6 +6,7 @@ import {
   type FakeCodexScenario,
 } from "@brownie/harness/testing";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { hostMountPoint } from "../../drive/mount-config.ts";
 import { makeTestApp, runtimeOf } from "../../test/helpers.ts";
 
 /**
@@ -115,7 +116,7 @@ test("a message: message_in, turn_started, assistant_text, turn_end; session_id 
   // `<BROWNIE_HOME>/drive/<ref>` (`HostIsolation.paths`).
   const ref = t.seededRef("cx-msg");
   expect(start?.kind === "start" && start.env.CODEX_HOME).toBe(
-    path.join(t.brownieHome, "drive", ref, "agents", ref, ".codex-home"),
+    path.join(hostMountPoint(ref, t.home), "agents", ref, ".codex-home"),
   );
   expect(JSON.stringify(start)).not.toContain("sk-test-FAKE");
 });

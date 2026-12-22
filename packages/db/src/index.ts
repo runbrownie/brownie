@@ -19,4 +19,4 @@ export type {
   TaskLinkRow,
   TaskRow,
 } from "./schema/tasks.ts";
-export type { CredentialRow, KitRow, ProfileRow, ProjectRow, SecretRow } from "./schema/team.ts";
+export type { CredentialRow, KitRow, ProfileRow, SecretRow } from "./schema/team.ts";

@@ -26,8 +26,8 @@ export const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 export const agent: Actor = { kind: "agent", id: "id-hr", ref: "h4r7b0tq", handle: "hr-bot" };
 
 /**
- * A `KitIndex` over a fresh test database and a tmp `BROWNIE_HOME`, with host skills `tdd` and `gh`, a `ProfileIndex`
- * (profile carriers) and helpers to seed agents, secrets and projects. `default` is ensured, as at boot. Given
+ * A `KitIndex` over a fresh test database and a tmp home, with host skills `tdd` and `gh`, a `ProfileIndex`
+ * (profile carriers) and helpers to seed agents and secrets. `default` is ensured, as at boot. Given
  * `changes`, kit writes go through its `kitSaved`, as in the app.
  */
 export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "kitSaved"> } = {}) {
@@ -116,10 +116,6 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
       await t.db
         .insert(schema.secrets)
         .values({ id: randomUUID(), key, displayName: key, valueEnc: Buffer.from("x") });
-    },
-    async project(name: string) {
-      const dir = mkdtempSync(path.join(tmpdir(), `kits-proj-${name}-`));
-      await t.db.insert(schema.projects).values({ id: randomUUID(), name, hostPath: dir });
     },
     close: () => t.close(),
   };

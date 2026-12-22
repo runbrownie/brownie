@@ -1,9 +1,9 @@
 ---
 title: Kits
-description: Shared, live bundles of MCP servers, skills, secrets and projects.
+description: Shared, live bundles of MCP servers, skills and secrets.
 ---
 
-A kit is a shared bundle of capabilities: MCP servers, skills, environment variables, secrets and projects. A kit's secrets are granted to agents, not put in their environment: agents use them with `bwn run` (see [Secrets](../../self-hosting/secrets/)). It holds no persona, permissions or run settings.
+A kit is a shared bundle of capabilities: MCP servers, skills, environment variables and secrets. A kit's secrets are granted to agents, not put in their environment: agents use them with `bwn run` (see [Secrets](../../self-hosting/secrets/)). It holds no persona, permissions or run settings.
 
 - **Kits are live.** Agents carry kits by name, and editing a kit changes every agent that carries it. That differs from a [profile](../profiles/), which is copied once.
 - **Layers.** An agent's effective tools are the built-in `default` kit, then its kits in order, then its own settings. The last layer wins for each key, and the Configure page shows where every value comes from.

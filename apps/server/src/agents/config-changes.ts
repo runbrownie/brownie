@@ -30,28 +30,26 @@ import { type AgentRecord, agentRecords } from "../principals/principal-store.ts
 import { SYSTEM } from "../principals/viewer.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import type { RuntimeLog } from "./agent-runtime.ts";
-import { type ConfigResolver, type Effective, effectiveProjects } from "./config-resolver.ts";
+import type { ConfigResolver, Effective } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
 import type { EventBus } from "./event-bus.ts";
 import type { EventStore } from "./event-store.ts";
 import type { AgentRuntimes } from "./runtimes.ts";
 
-/** A config to compare, with the capabilities it resolved to (its kits' projects are among them). */
+/** A config to compare, with the capabilities it resolved to. */
 type Compared = ConfigSnapshot & Pick<Effective, "capabilities">;
 
 /**
- * What a spawner passes on to its children at their start (spec §9): its effective credential and its effective
- * projects (its own and its kits', `effectiveProjects`, never `doc.yaml.projects`). A change to either restarts its
- * live children (spec §8.3), so a kit dropped or edited restarts them too. Secrets and permissions aren't inherited: a
- * spawned child's are its own, from its profile (spec §9.3).
+ * What a spawner passes on to its children at their start (spec §9): its effective credential. A change to it restarts
+ * its live children (spec §8.3). Secrets and permissions aren't inherited: a spawned child's are its own, from its
+ * profile (spec §9.3).
  */
-function inheritedPart(s: Compared, withCredential = true): ConfigDoc {
+function inheritedPart(s: Compared): ConfigDoc {
   const d = s.doc;
   return {
     yaml: {
-      ...(withCredential ? { credential: d.yaml.credential } : {}),
-      projects: [...effectiveProjects(s)].sort(),
+      credential: d.yaml.credential,
     },
     settings: {},
     mcp: { mcpServers: {} },
@@ -179,7 +177,7 @@ export function dbConfigChangeAgents(
 /**
  * Spec §8.3: the one path for config saves and Library changes. For one agent: the change lines (`describeChanges`,
  * secret-safe) go into a `config_changed` event and the passive notice, `nextImage` is refreshed, a running process is
- * asked to restart when idle if what it started with differs, and a spawner whose credential, or projects
+ * asked to restart when idle if what it started with differs, and a spawner whose credential
  * changed restarts its live children. Everything on a runtime's queue is scheduled, never awaited by `configSaved`.
  */
 export class ConfigChanges {
@@ -645,16 +643,10 @@ export class ConfigChanges {
     // What a spawner's children inherit, against the previous config or what its process started with. A kit edit can
     // change it while the spawner's own files (and so `changes`) stay the same.
     let inherited: string[] = [];
-    // The same without the credential: what reaches a child that has its own (a profile's credential, spec §9.4).
-    let inheritedProjects: string[] = [];
     if (agent.kind === "persistent") {
       const was = before ?? runtimes.startedOf(agent.id);
       if (was) {
         inherited = describeDocChanges(inheritedPart(was), inheritedPart(after));
-        inheritedProjects = describeDocChanges(
-          inheritedPart(was, false),
-          inheritedPart(after, false),
-        );
       }
     }
     if (before && !changes.length && !inherited.length)
@@ -739,29 +731,19 @@ export class ConfigChanges {
           changes.some(isBrowserProxyChange),
         ),
       );
-    if (inherited.length) work.push(this.restartChildren(agent.id, inherited, inheritedProjects));
+    if (inherited.length) work.push(this.restartChildren(agent.id, inherited));
     return { changes, restartChecked, done: this.settle(agent, work) };
   }
 
   /**
-   * A child derives its projects from its spawner at each start, and its credential too unless its own agent.yaml
-   * names one (spec §9, §9.4), so live children are told what changed and restart when idle: every child for a
-   * projects change, only the followers for a credential change.
+   * A child derives its credential from its spawner at each start unless its own agent.yaml names one (spec §9, §9.4),
+   * so the live children that follow it are told what changed and restart when idle.
    */
-  private async restartChildren(
-    spawnerId: string,
-    changes: string[],
-    projectChanges: string[],
-  ): Promise<void> {
-    const followers = new Set(
-      await this.d.agents.liveChildren(spawnerId, { followingCredential: true }),
-    );
-    const kids = projectChanges.length
-      ? await this.d.agents.liveChildren(spawnerId)
-      : [...followers];
+  private async restartChildren(spawnerId: string, changes: string[]): Promise<void> {
+    const kids = await this.d.agents.liveChildren(spawnerId, { followingCredential: true });
     await Promise.all(
       kids.map(async (id) => {
-        await this.d.runtimes.recordConfigNotice(id, followers.has(id) ? changes : projectChanges);
+        await this.d.runtimes.recordConfigNotice(id, changes);
         // No lines (a kit newly applying or broken): a restart check alone, as a carrier of its own would get.
         await this.d.runtimes.requestRestart(
           id,

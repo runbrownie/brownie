@@ -6,7 +6,7 @@
 import type { DriveClient } from "../drive/client.ts";
 import type { LinkedSkill } from "../harnesses/types.ts";
 import { parseFrontmatter } from "../library/skill-md.ts";
-import { WorkspaceError } from "./safe-fs.ts";
+import { WorkspaceError } from "./errors.ts";
 
 /** Larger than any real frontmatter; a bigger file can't be checked, so it fails. */
 const MAX_BYTES = 256 * 1024;

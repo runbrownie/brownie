@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import {
   type Actor,
@@ -53,12 +51,12 @@ const body = (handle: string, extra: Record<string, unknown> = {}) => ({
   credential: "work",
   ...extra,
 });
+const driveKeys = () => [...h.drive.files().keys()].sort();
 const agentRows = async (handle: string) =>
   agentRecords(h.db, SYSTEM, eq(schema.principals.handle, handle));
 
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
-  await h.addProject("app");
   await h.addCredential("work");
   await h.writeProfile("lead", leadYaml);
   await h.writeProfile("broken", "harness: claude\ndescription: Broken.\nrunner: Not-A-Name\n");
@@ -110,12 +108,9 @@ test("create copies the profile: its four files into the agent's documents, skil
   // The profile's files/ land in the agent's drive folder, at the same paths.
   expect(await onDrive(`/agents/${ref}/notes/start.md`)).toBe("read me\n");
   expect(await h.drive.stat(`/agents/${ref}/files`)).toBeUndefined();
-  // The workspace on disk (until the home volume replaces it): an empty notes file (the persona is persona.md).
-  expect(readFileSync(path.join(h.workdir(ref), "AGENTS.md"), "utf8")).toBe("");
   expect(a).toMatchObject({
     runner: { name: "this-machine-docker" },
     credential: "work",
-    projects: [],
   });
   expect(a.avatarVersion).toMatch(/^[0-9a-f]{12}-6$/);
   // Spec §5.2: the profile's display name labels the profile; the agent's is its handle. The description is the profile's.
@@ -353,19 +348,15 @@ test("a kit's runner is a creation seed, not a runtime layer", async () => {
   expect(await runnerOf("kit-carried")).toBe("this-machine-docker");
 });
 
-test("the runner: the body's, else the profile's; projects and may_spawn from the body", async () => {
+test("the runner: the body's, else the profile's; may_spawn from the body", async () => {
   await h.writeProfile("helper", "harness: claude\ndescription: Helps.\n");
   await h.profiles.scan();
   await h.svc.create(body("rt-body", { profile: "lead", runner: "this-machine-docker" }), human);
   expect(await agentYamlOf("rt-body")).toMatchObject({ runner: "this-machine-docker" });
-  await h.svc.create(
-    body("rt-tpl", { profile: "lead", projects: [], maySpawn: ["helper"] }),
-    human,
-  );
+  await h.svc.create(body("rt-tpl", { profile: "lead", maySpawn: ["helper"] }), human);
   expect(await agentYamlOf("rt-tpl")).toEqual({
     harness: "claude",
     runner: "this-machine-host",
-    projects: [],
     credential: "work",
     may_spawn: ["helper"],
   });
@@ -393,38 +384,32 @@ test("picking This machine (Host) needs the server's gate, and a sandboxed runne
 });
 
 test("a create that fails after the config was written removes the agent's folder", async () => {
-  vi.spyOn(h.workspace, "seedWorkspace").mockRejectedValueOnce(new Error("disk full"));
-  const before = readdirSync(path.join(h.home, "agents")).sort();
+  vi.spyOn(h.workspace, "checkCreate").mockRejectedValueOnce(new Error("disk full"));
   const driveBefore = [...h.drive.files().keys()].sort();
   await expect(h.svc.create(body("half-built", { profile: "dev" }), human)).rejects.toThrow(
     "disk full",
   );
-  expect(readdirSync(path.join(h.home, "agents")).sort()).toEqual(before);
   expect([...h.drive.files().keys()].sort()).toEqual(driveBefore);
   expect(await agentRows("half-built")).toEqual([]);
 });
 
-test("create: layout on disk, rows, projects from the body; then summary in tree order", async () => {
-  const a = await h.svc.create(body("lead", { projects: ["app"] }), human);
+test("create: config, rows; then summary in tree order", async () => {
+  const a = await h.svc.create(body("lead"), human);
   expect(a).toMatchObject({
     ref: await refFor("lead"),
     handle: "lead",
     runner: { name: "this-machine-host" },
     credential: "work",
-    projects: ["app"],
     depth: 0,
     archivedAt: null,
   });
   expect(await agentYamlOf("lead")).toEqual({
     harness: "claude",
     runner: "this-machine-host",
-    projects: ["app"],
     credential: "work",
   });
-  expect(existsSync(path.join(h.workdir(await refFor("lead")), "AGENTS.md"))).toBe(true);
-  expect(existsSync(path.join(h.home, "agents", "lead"))).toBe(false);
-  const b = await h.svc.create(body("dev-1", { reportsTo: "lead", projects: [] }), human);
-  expect(b).toMatchObject({ projects: [], depth: 1 });
+  const b = await h.svc.create(body("dev-1", { reportsTo: "lead" }), human);
+  expect(b).toMatchObject({ depth: 1 });
   const live = (await h.svc.list("exclude", SYSTEM)).agents.map((x) => x.handle);
   expect(live.indexOf("dev-1")).toBe(live.indexOf("lead") + 1);
 });
@@ -450,14 +435,6 @@ test.each([
     { code: "validation_error", extra: { fields: { credential: expect.any(String) } } },
   ],
   [
-    "unknown project",
-    { projects: ["web"] },
-    {
-      code: "config_invalid",
-      extra: { issues: [expect.objectContaining({ message: "Project web isn't registered." })] },
-    },
-  ],
-  [
     "unknown may_spawn profile",
     { maySpawn: ["ghost"] },
     {
@@ -470,10 +447,10 @@ test.each([
   ["unknown manager", { reportsTo: "ghost" }, { code: "validation_error" }],
   ["invalid profile", { profile: "broken" }, { code: "profile_invalid" }],
 ])("create rejects: %s, and leaves nothing behind", async (_n, patch, err) => {
-  const before = readdirSync(path.join(h.home, "agents")).sort();
+  const before = driveKeys();
   await expect(h.svc.create(body("x-new", patch), human)).rejects.toMatchObject(err);
   expect(await agentRows("x-new")).toEqual([]);
-  expect(readdirSync(path.join(h.home, "agents")).sort()).toEqual(before);
+  expect(driveKeys()).toEqual(before);
 });
 
 test("create with a reserved handle is refused and creates no principal", async () => {
@@ -483,21 +460,6 @@ test("create with a reserved handle is refused and creates no principal", async 
       code: "validation_error",
     });
   expect((await principalsByHandles(h.db, handles, SYSTEM)).size).toBe(0);
-});
-
-test("create: a folder that carries the handle's name is no collision and stays untouched", async () => {
-  const named = path.join(h.home, "agents", "occupied");
-  mkdirSync(named, { recursive: true });
-  writeFileSync(path.join(named, "keep.txt"), "k");
-  await h.svc.create(body("occupied"), human);
-  expect(existsSync(path.join(named, "keep.txt"))).toBe(true);
-  expect(existsSync(path.join(h.workdir(await refFor("occupied")), "AGENTS.md"))).toBe(true);
-});
-
-test("projects: duplicate names are deduped (order kept) at create", async () => {
-  const made = await h.svc.create(body("dupe", { projects: ["app", "app"] }), human);
-  expect(made.projects).toEqual(["app"]);
-  expect((await agentYamlOf("dupe")).projects).toEqual(["app"]);
 });
 
 test("PATCH takes identity fields only: any other key is refused as unknown", () => {
@@ -577,12 +539,12 @@ test("create refuses a handle that is a human handle", async () => {
 
 test("create refuses a handle held by a human principal that has no user row yet", async () => {
   await seedTestPrincipal(h.db, "human", "inflight");
-  const folders = readdirSync(path.join(h.home, "agents"));
+  const folders = driveKeys();
   await expect(h.svc.create(body("inflight"), human)).rejects.toMatchObject({
     code: "handle_taken",
   });
   expect(await agentRows("inflight")).toEqual([]);
-  expect(readdirSync(path.join(h.home, "agents"))).toEqual(folders);
+  expect(driveKeys()).toEqual(folders);
 });
 
 test("creating an agent with a taken handle is refused on the handle field", async () => {
@@ -613,12 +575,11 @@ test("two concurrent creates of one handle: one succeeds, the other is handle_ta
     reason: { code: "handle_taken" },
   });
   expect(await agentRows("dup-race")).toHaveLength(1);
-  expect(existsSync(path.join(h.workdir(await refFor("dup-race")), "AGENTS.md"))).toBe(true);
   expect(await h.doc(h.docAt(await refFor("dup-race"), "agent.yaml"))).toBeTruthy();
 });
 
 async function createSpawner(handle: string) {
-  await h.svc.create(body(handle, { projects: ["app"] }), human);
+  await h.svc.create(body(handle), human);
   return idOf(handle);
 }
 /** A spawned child of `spawnerId` (a row only: its config follows its spawner), inserted with `q`. */
@@ -744,13 +705,12 @@ test("an agent with no model or effort has them null in its summary", async () =
   });
 });
 
-test("a spawned agent's summary shows its spawner's credential and projects", async () => {
+test("a spawned agent's summary shows its spawner's credential", async () => {
   const id = await createSpawner("spawner-8");
   await insertChild(h.sql, id, "spawner-8-aa11");
   expect(await h.svc.summary(await refFor("spawner-8-aa11"), SYSTEM)).toMatchObject({
     kind: "ephemeral",
     credential: "work",
-    projects: ["app"],
   });
 });
 
@@ -781,7 +741,7 @@ test("a display-name change on a spawner restarts its live spawned agents, never
 });
 
 test("a human-managed agent reports its manager as a human", async () => {
-  const created = await h.svc.create(body("human-led", { projects: [] }), human);
+  const created = await h.svc.create(body("human-led"), human);
   const or = (await principalsByHandles(h.db, ["or"], SYSTEM)).get("or");
   expect(created.reportsTo).toEqual({ kind: "human", ref: or?.ref, handle: "or" });
   expect((await h.svc.summary(await refFor("human-led"), SYSTEM)).reportsTo).toEqual({
@@ -826,7 +786,7 @@ test.each([
     if ("error" in want) {
       await expect(make).rejects.toMatchObject(want.error);
       expect(await principalsByHandles(c.db, ["newbie"], SYSTEM)).toEqual(new Map());
-      expect(existsSync(path.join(c.home, "agents"))).toBe(false);
+      expect([...c.drive.files().keys()].some((k) => k.startsWith("/agents/"))).toBe(false);
       return;
     }
     await make;
@@ -857,7 +817,7 @@ const noProfile = (handle: string, extra: Record<string, unknown> = {}) => ({
 const writeKit = (name: string, yaml = "description: A kit.\n") =>
   writeKitFiles(h.db, h.home, name, { "kit.yaml": yaml });
 
-test("create without a profile: agent.yaml is the runner and credential, an empty workspace AGENTS.md, the handle as display name", async () => {
+test("create without a profile: agent.yaml is the runner and credential, the handle as display name", async () => {
   const a = await h.svc.create(noProfile("blank-1", { credential: "work" }), human);
   expect(a).toMatchObject({
     handle: "blank-1",
@@ -870,7 +830,6 @@ test("create without a profile: agent.yaml is the runner and credential, an empt
     runner: "this-machine-docker",
     credential: "work",
   });
-  expect(readFileSync(path.join(h.workdir(ref), "AGENTS.md"), "utf8")).toBe("");
   expect(
     Object.entries(await h.configs.read(ref)).flatMap(([f, d]) => (d.content === null ? [] : [f])),
   ).toEqual(["agent.yaml"]);
@@ -907,7 +866,7 @@ test("create without a profile writes the given kits and may_spawn; an unknown k
     kits: ["github"],
     may_spawn: ["lead"],
   });
-  const before = readdirSync(path.join(h.home, "agents")).sort();
+  const before = driveKeys();
   await expect(
     h.svc.create(noProfile("blank-3", { kits: ["ghost"] }), human),
   ).rejects.toMatchObject({
@@ -915,7 +874,7 @@ test("create without a profile writes the given kits and may_spawn; an unknown k
     extra: { issues: [expect.objectContaining({ path: "kits.0" })] },
   });
   expect(await agentRows("blank-3")).toEqual([]);
-  expect(readdirSync(path.join(h.home, "agents")).sort()).toEqual(before);
+  expect(driveKeys()).toEqual(before);
 });
 
 test("create without a profile: the only credential is written into agent.yaml", async () => {

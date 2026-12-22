@@ -359,7 +359,10 @@ describe("CodexDeviceLogin", () => {
     writeFileSync(path.join(outside, "keep.txt"), "keep");
     symlinkSync(outside, path.join(loginDir, "link"));
     const { login } = make("codex-login-silent");
+    // A fresh entry may belong to another server's live attempt; only ones older than 15 minutes go.
     await login.sweep();
+    expect(existsSync(stale)).toBe(true);
+    await login.sweep(Date.now() + 16 * 60_000);
     expect(existsSync(stale)).toBe(false);
     expect(existsSync(path.join(loginDir, "link"))).toBe(false);
     expect(existsSync(path.join(outside, "keep.txt"))).toBe(true);

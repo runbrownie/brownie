@@ -8,8 +8,6 @@ import {
   harnessModelsSchema,
   inviteItemSchema,
   type PatchTeamSettings,
-  projectResponseSchema,
-  projectsListSchema,
   secretSummarySchema,
   secretsListSchema,
   teamSettingsSchema,
@@ -124,25 +122,6 @@ export function useDeleteSecret() {
   const refresh = useRefreshSecrets();
   return useMutation({ mutationFn: deleteSecret, onSuccess: () => void refresh() });
 }
-
-export const projectsQueryOptions = queryOptions({
-  queryKey: ["projects"],
-  // No WebSocket event invalidates it: refetch on focus and mount.
-  staleTime: 0,
-  queryFn: () => apiFetch("/api/projects", { schema: projectsListSchema }).then((r) => r.projects),
-});
-export const createProject = (body: { name: string; hostPath: string }) =>
-  apiFetch("/api/projects", { method: "POST", body, schema: projectResponseSchema }).then(
-    (r) => r.project,
-  );
-export const updateProject = (name: string, hostPath: string) =>
-  apiFetch(`/api/projects/${enc(name)}`, {
-    method: "PATCH",
-    body: { hostPath },
-    schema: projectResponseSchema,
-  }).then((r) => r.project);
-export const deleteProject = (name: string) =>
-  apiFetch(`/api/projects/${enc(name)}`, { method: "DELETE", schema: none });
 
 export const teamSettingsQueryOptions = queryOptions({
   queryKey: ["team-settings"],

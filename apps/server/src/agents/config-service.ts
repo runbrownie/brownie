@@ -117,8 +117,7 @@ export async function configRefs(
   use: "read" | "write",
 ): Promise<ConfigWrite["refs"]> {
   const names = (rows: { name: string }[]) => new Set(rows.map((r) => r.name));
-  const [projects, credentials, profiles, secrets, validKits] = await Promise.all([
-    db.select({ name: schema.projects.name }).from(schema.projects),
+  const [credentials, profiles, secrets, validKits] = await Promise.all([
     db
       .select({ name: schema.credentials.name, harness: schema.credentials.harness })
       .from(schema.credentials),
@@ -130,7 +129,6 @@ export async function configRefs(
     use === "write" ? kits.validNames() : kits.indexedValidNames(),
   ]);
   return {
-    projects: names(projects),
     credentials: new Map(credentials.map((c) => [c.name, c.harness])),
     profiles: names(profiles),
     secrets: new Set(secrets.map((s) => s.key)),
@@ -240,7 +238,7 @@ export class ConfigService {
     return owner?.kind === "human" && owner.ref === actor.ref;
   }
 
-  /** A spawned agent's spawner (its credential and projects come from there, spec §9); undefined for a persistent one. */
+  /** A spawned agent's spawner (its credential comes from there, spec §9); undefined for a persistent one. */
   private async spawnerOf(row: AgentRecord): Promise<AgentRecord | undefined> {
     if (row.kind !== "ephemeral") return undefined;
     // The spawner of a row the caller already found: the system's read of an id the row holds.
@@ -420,7 +418,7 @@ export class ConfigService {
    * marked rather than failing it (Review Focus 3). Secrets by key and display name, never values.
    */
   private async view(row: AgentRecord): Promise<CapabilityView | null> {
-    const v = await this.d.resolver.viewOf(row, await this.spawnerOf(row));
+    const v = await this.d.resolver.viewOf(row);
     return v ? capabilityView(v.capabilities, v.kits, await secretDisplayNames(this.d.db)) : null;
   }
 

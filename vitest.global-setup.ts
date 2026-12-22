@@ -46,6 +46,9 @@ export default function setup() {
   }
   const dir = mkdtempSync(path.join(root, `${PREFIX}${process.pid}-`));
   process.env.TMPDIR = dir;
+  // The server's runtime folder (`runtimeRootPath`) is then `<this run's folder>/brownie-<uid>`: a test app never
+  // writes into the user's real `$XDG_RUNTIME_DIR` (the Host `bwn` launcher, sign-in folders, the drive socket).
+  delete process.env.XDG_RUNTIME_DIR;
   return () => {
     // #249: a fake Codex's wrapper holds the test env in plaintext, and runs outside this folder (a vitest run from a
     // package directory, without this setup) leave it in the OS temp dir: every test removes its own (`cleanup()`).

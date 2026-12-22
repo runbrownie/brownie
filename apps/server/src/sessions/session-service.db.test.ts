@@ -3,6 +3,7 @@ import { HARNESSES } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
+import { hostMountPoint } from "../drive/mount-config.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { compactThreshold } from "./session-service.ts";
@@ -117,7 +118,7 @@ test("a human's Session request makes a session forked at the parent's last comp
   ).toBe(`${claudeSession(ANCHOR).split("\n").slice(0, 2).join("\n")}\n`);
   // The process runs with that config folder, as its runner shows the drive: it finds the copy there.
   expect(p.spec.env.CLAUDE_CONFIG_DIR).toBe(
-    path.join(t.brownieHome, "drive", cpo.ref, "agents", cpo.ref, `.claude-config-${session.ref}`),
+    path.join(hostMountPoint(cpo.ref, t.home), "agents", cpo.ref, `.claude-config-${session.ref}`),
   );
   p.emit(ev.session("sess-b"));
   await vi.waitFor(async () =>

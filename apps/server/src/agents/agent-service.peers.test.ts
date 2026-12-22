@@ -14,7 +14,7 @@ beforeEach(async () => {
     harnesses: { claude: { driver: new FakeDriver() } },
     env: { BROWNIE_AGENT_PORT: "0" },
   });
-  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+  await writeProfileFiles(h.db, h.home, "lead", {
     "profile.yaml": "description: Leads.\nharness: claude\nrunner: this-machine-host\n",
     "AGENTS.md": "# lead\n",
   });

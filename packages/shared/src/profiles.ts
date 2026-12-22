@@ -197,8 +197,8 @@ export const profileDetailSchema = z.object({
   /** The folder's `avatar.svg` version (null when absent or rejected) and whether it is over 256 KB. */
   avatar: z.object({ version: z.string().nullable(), tooLarge: z.boolean() }),
   /**
-   * What a child spawned from it carries (spec §7.2): `default`, its kits in order, its own. Kit projects are left
-   * out (a child's projects are its spawner's). Absent while profile.yaml doesn't parse.
+   * What a child spawned from it carries (spec §7.2): `default`, its kits in order, its own. Absent while
+   * profile.yaml doesn't parse.
    */
   capabilities: capabilityViewSchema.optional(),
 });

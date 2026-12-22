@@ -26,7 +26,7 @@ No agents or profiles are created in advance. The agents it creates report to yo
 
 Your Chief of Staff can do anything you can do in your team, except manage users. For example, it can:
 
-- create and configure agents, [profiles](../profiles/), [kits](../kits/), projects and skill sources;
+- create and configure agents, [profiles](../profiles/), [kits](../kits/) and skill sources;
 - assign [tasks](../tasks/), set up [schedules](../schedules/) and change settings;
 - message agents and hand them work.
 

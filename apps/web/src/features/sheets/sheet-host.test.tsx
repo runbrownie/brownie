@@ -243,17 +243,6 @@ test("edit-schedule prefetches the detail and the live agents only (edit mode ne
   ]);
 });
 
-test("New agent prefetch requests host info with the never-stale options", () => {
-  const prefetchQuery = vi.fn(() => Promise.resolve());
-  restoreBodies["new-agent"]?.prefetch({ prefetchQuery } as never, { kind: "new-agent" });
-  const opts = (
-    prefetchQuery.mock.calls as unknown as [{ queryKey: unknown; staleTime?: number }][]
-  ).map((c) => c[0]);
-  expect(opts.find((o) => (o.queryKey as string[])[0] === "host")?.staleTime).toBe(
-    Number.POSITIVE_INFINITY,
-  );
-});
-
 test("intent prefetch has its own freshness window: hover, press and open fetch each list once", async () => {
   const api = mockApi({
     "GET /api/agents?": () => json({ agents: [], more: false, running: { count: 0 } }),

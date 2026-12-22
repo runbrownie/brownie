@@ -492,7 +492,7 @@ test("Go to includes Skills, Usage and each Settings page", async () => {
       "Usage",
       "Settings: Credentials",
       "Settings: Secrets",
-      "Settings: Projects",
+      "Settings: Runners",
       "Settings: Users",
       "Settings: Team",
     ]),

@@ -11,7 +11,7 @@
 // (BROWNIE_ALLOW_HOST_RUNNERS=true for this run only). The token is read from that file at run time into a Brownie
 // credential and is never printed: everything this script prints goes through `redact`.
 // It drives only real REST routes (signed in as @or) and the real MCP endpoint (through the agents): no service calls,
-// no test hooks, no bypass of limits. A throwaway database and a temp BROWNIE_HOME; the profile sets
+// no test hooks, no bypass of limits. A throwaway database and a temp folder; the profile sets
 // `warm_window_minutes: 1` (normal configuration). Model: haiku. Org: `ceo` (can spawn) and `dev` (both top level).
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -85,7 +85,7 @@ async function step<T>(name: string, fn: () => Promise<T>): Promise<T> {
 // ---------- temp dirs ----------
 // realpath: macOS tmpdir is a /var symlink; Brownie works with canonical paths.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-sched-")));
-const brownieHome = path.join(root, "home");
+const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
 const WORD = `KESTREL-${randomBytes(3).toString("hex").toUpperCase()}`;
@@ -326,7 +326,7 @@ async function quiet(handles: Handle[]) {
 
 /** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  return writeProfileFiles(app.db, brownieHome, name, files);
+  return writeProfileFiles(app.db, home, name, files);
 }
 
 /** S10 §9.3: sign-up is invite-only once a user exists, so a later user signs up with an invite the inviter creates. */
@@ -408,7 +408,6 @@ function makeConfig(ports: { port: number; agentPort: number }) {
     ...process.env,
     DATABASE_URL: tdb.url,
     BROWNIE_SECRET_KEY: "s".repeat(40),
-    BROWNIE_HOME: brownieHome,
     BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
     BROWNIE_ALLOW_HOST_RUNNERS: LOCAL ? "true" : "false",

@@ -28,7 +28,7 @@ import { Route as AppProfilesNameRouteImport } from './routes/_app/profiles.$nam
 import { Route as AppSchedulesIndexRouteImport } from './routes/_app/schedules.index'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings.index'
 import { Route as AppSettingsCredentialsRouteImport } from './routes/_app/settings.credentials'
-import { Route as AppSettingsProjectsRouteImport } from './routes/_app/settings.projects'
+import { Route as AppSettingsRunnersRouteImport } from './routes/_app/settings.runners'
 import { Route as AppSettingsSecretsRouteImport } from './routes/_app/settings.secrets'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings.team'
 import { Route as AppSettingsUsersRouteImport } from './routes/_app/settings.users'
@@ -139,9 +139,9 @@ const AppSettingsCredentialsRoute = AppSettingsCredentialsRouteImport.update({
   path: '/credentials',
   getParentRoute: () => AppSettingsRoute,
 } as any)
-const AppSettingsProjectsRoute = AppSettingsProjectsRouteImport.update({
-  id: '/projects',
-  path: '/projects',
+const AppSettingsRunnersRoute = AppSettingsRunnersRouteImport.update({
+  id: '/runners',
+  path: '/runners',
   getParentRoute: () => AppSettingsRoute,
 } as any)
 const AppSettingsSecretsRoute = AppSettingsSecretsRouteImport.update({
@@ -234,7 +234,7 @@ export interface FileRoutesByFullPath {
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/settings/projects': typeof AppSettingsProjectsRoute
+  '/settings/runners': typeof AppSettingsRunnersRoute
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings/users': typeof AppSettingsUsersRoute
@@ -267,7 +267,7 @@ export interface FileRoutesByTo {
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/settings/projects': typeof AppSettingsProjectsRoute
+  '/settings/runners': typeof AppSettingsRunnersRoute
   '/settings/secrets': typeof AppSettingsSecretsRoute
   '/settings/team': typeof AppSettingsTeamRoute
   '/settings/users': typeof AppSettingsUsersRoute
@@ -305,7 +305,7 @@ export interface FileRoutesById {
   '/_app/kits/$name': typeof AppKitsNameRoute
   '/_app/profiles/$name': typeof AppProfilesNameRoute
   '/_app/settings/credentials': typeof AppSettingsCredentialsRoute
-  '/_app/settings/projects': typeof AppSettingsProjectsRoute
+  '/_app/settings/runners': typeof AppSettingsRunnersRoute
   '/_app/settings/secrets': typeof AppSettingsSecretsRoute
   '/_app/settings/team': typeof AppSettingsTeamRoute
   '/_app/settings/users': typeof AppSettingsUsersRoute
@@ -343,7 +343,7 @@ export interface FileRouteTypes {
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
-    | '/settings/projects'
+    | '/settings/runners'
     | '/settings/secrets'
     | '/settings/team'
     | '/settings/users'
@@ -376,7 +376,7 @@ export interface FileRouteTypes {
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
-    | '/settings/projects'
+    | '/settings/runners'
     | '/settings/secrets'
     | '/settings/team'
     | '/settings/users'
@@ -413,7 +413,7 @@ export interface FileRouteTypes {
     | '/_app/kits/$name'
     | '/_app/profiles/$name'
     | '/_app/settings/credentials'
-    | '/_app/settings/projects'
+    | '/_app/settings/runners'
     | '/_app/settings/secrets'
     | '/_app/settings/team'
     | '/_app/settings/users'
@@ -579,11 +579,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsCredentialsRouteImport
       parentRoute: typeof AppSettingsRoute
     }
-    '/_app/settings/projects': {
-      id: '/_app/settings/projects'
-      path: '/projects'
-      fullPath: '/settings/projects'
-      preLoaderRoute: typeof AppSettingsProjectsRouteImport
+    '/_app/settings/runners': {
+      id: '/_app/settings/runners'
+      path: '/runners'
+      fullPath: '/settings/runners'
+      preLoaderRoute: typeof AppSettingsRunnersRouteImport
       parentRoute: typeof AppSettingsRoute
     }
     '/_app/settings/secrets': {
@@ -696,7 +696,7 @@ declare module '@tanstack/react-router' {
 
 interface AppSettingsRouteChildren {
   AppSettingsCredentialsRoute: typeof AppSettingsCredentialsRoute
-  AppSettingsProjectsRoute: typeof AppSettingsProjectsRoute
+  AppSettingsRunnersRoute: typeof AppSettingsRunnersRoute
   AppSettingsSecretsRoute: typeof AppSettingsSecretsRoute
   AppSettingsTeamRoute: typeof AppSettingsTeamRoute
   AppSettingsUsersRoute: typeof AppSettingsUsersRoute
@@ -705,7 +705,7 @@ interface AppSettingsRouteChildren {
 
 const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsCredentialsRoute: AppSettingsCredentialsRoute,
-  AppSettingsProjectsRoute: AppSettingsProjectsRoute,
+  AppSettingsRunnersRoute: AppSettingsRunnersRoute,
   AppSettingsSecretsRoute: AppSettingsSecretsRoute,
   AppSettingsTeamRoute: AppSettingsTeamRoute,
   AppSettingsUsersRoute: AppSettingsUsersRoute,

@@ -214,13 +214,9 @@ export class KitIndex {
 
   /** What a kit's references must name, read now. */
   async refs(): Promise<KitRefs> {
-    const [secrets, projects] = await Promise.all([
-      this.db.select({ key: schema.secrets.key }).from(schema.secrets),
-      this.db.select({ name: schema.projects.name }).from(schema.projects),
-    ]);
+    const secrets = await this.db.select({ key: schema.secrets.key }).from(schema.secrets);
     return {
       secrets: new Set(secrets.map((s) => s.key)),
-      projects: new Set(projects.map((p) => p.name)),
       library: this.library,
     };
   }
@@ -360,8 +356,8 @@ export class KitIndex {
 
   /**
    * Every indexed kit whose kit.yaml parsed, valid or not, sorted by name: a lock-free read of the `kits` rows for the
-   * used-by and in-use checks (secrets, projects, the Library), which may run while their own locks are held. A kit
-   * listing a key, project or skill that went missing still lists it.
+   * used-by and in-use checks (secrets, the Library), which may run while their own locks are held. A kit
+   * listing a key or skill that went missing still lists it.
    */
   async indexed(): Promise<{ name: string; valid: boolean; config: KitYaml }[]> {
     const rows = await this.db
@@ -565,7 +561,6 @@ export class KitIndex {
       git: config.git ?? {},
       mcpServers: doc.mcp.mcpServers,
       skills,
-      projects: config.projects ?? [],
     };
   }
 
@@ -735,7 +730,9 @@ export class KitIndex {
 
     const done = await this.locks.run(b.name, async () => {
       if (await this.taken(b.name)) throw exists();
-      let placed = false;
+      // Only what this copy wrote is removed on a failure: the folder may hold other content by then.
+      const written: string[] = [];
+      let lostRace = false;
       try {
         const refs = await this.refs();
         // Validated as the copy would be (the files of the source's tree), before anything is written.
@@ -748,8 +745,10 @@ export class KitIndex {
         });
         const errors = v.issues.filter((i) => i.severity === "error");
         if (errors.length) throw invalidConfig(dedupe(errors));
-        placed = srcFiles.length > 0;
-        for (const rel of srcFiles) await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`);
+        for (const rel of srcFiles) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
+          written.push(rel);
+        }
         try {
           const saved = await this.save(
             b.name,
@@ -759,12 +758,18 @@ export class KitIndex {
           );
           return { issues: saved.row.issues };
         } catch (e) {
-          // A name taken meanwhile (by another server process) is the 409 on `name`.
-          if (e instanceof ApiError && e.code === "config_stale") throw exists();
+          // A name taken meanwhile (by another server process) is the 409 on `name`; the folder is that
+          // process's now, so nothing is removed.
+          if (e instanceof ApiError && e.code === "config_stale") {
+            lostRace = true;
+            throw exists();
+          }
           throw e;
         }
       } catch (e) {
-        if (placed) await removeTree(this.drive, dir);
+        if (!lostRace) await removeWritten(this.drive, dir, written);
+        // A file there already (`If-None-Match: *`) is a folder made meanwhile elsewhere: the same 409.
+        if ((e as { code?: unknown }).code === "stale") throw exists();
         throw e;
       }
     });

@@ -51,9 +51,8 @@ export type ConfigWrite = {
   handle?: string;
   /** The profile's folder name, for its refusals (a profile target). */
   name?: string;
-  /** What the references must name: registered projects, credentials, valid profiles, secret keys and valid kits. */
+  /** What the references must name: credentials, valid profiles, secret keys and valid kits. */
   refs: {
-    projects: Set<string>;
     /** Each credential's name with the harness it is for. */
     credentials: Map<string, HarnessId>;
     profiles: Set<string>;
@@ -253,8 +252,6 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
   }
 
   // 4. References.
-  for (const [n, p] of strs(yaml.projects).entries())
-    if (!i.refs.projects.has(p)) issue(yamlFile, `Project ${p} isn't registered.`, `projects.${n}`);
   if (i.target === "agent" && i.persistent && yaml.credential === undefined)
     issue(yamlFile, "Pick a credential.", "credential");
   if (typeof yaml.credential === "string") {

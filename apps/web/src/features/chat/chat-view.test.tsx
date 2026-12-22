@@ -745,16 +745,6 @@ test.each([
   ["profile_updated", "profile", "dev", null, "Updated profile dev", "dev", "/profiles/dev"],
   ["kit_created", "kit", "github", null, "Created kit github", "github", "/kits/github"],
   ["kit_updated", "kit", "github", null, "Updated kit github", "github", "/kits/github"],
-  ["project_created", "project", "site", null, "Added project site", "site", "/settings/projects"],
-  [
-    "project_updated",
-    "project",
-    "site",
-    null,
-    "Changed project site",
-    "site",
-    "/settings/projects",
-  ],
   ["source_added", "source", "o/r", null, "Added skills from o/r", "o/r", "/skills"],
   ["source_updated", "source", "o/r", null, "Updated skills from o/r", "o/r", "/skills"],
   [
@@ -803,7 +793,6 @@ test.each([
 test.each([
   ["deleted", "profile_deleted", "profile", "dev", "Deleted profile dev"],
   ["deleted", "kit_deleted", "kit", "github", "Deleted kit github"],
-  ["removed", "project_deleted", "project", "site", "Removed project site"],
   ["removed", "source_removed", "source", "o/r", "Removed skills from o/r"],
   ["deleted", "secret_deleted", "secret", "GitHub token", "Deleted secret GitHub token"],
   ["removed", "credential_removed", "credential", "work-claude", "Removed credential work-claude"],

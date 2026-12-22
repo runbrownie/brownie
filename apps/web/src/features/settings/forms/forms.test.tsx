@@ -1,4 +1,3 @@
-import { MSG } from "@brownie/shared";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,13 +8,12 @@ import { createQueryClient } from "@/lib/query-client";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json, mockApi } from "@/test/mock-api";
 import { AddCredentialForm } from "./add-credential-form";
-import { AddProjectForm } from "./add-project-form";
 import { AddSecretForm } from "./add-secret-form";
 
 beforeEach(() => fakeMatchMedia.install(false));
 afterEach(() => vi.unstubAllGlobals());
 
-/** A stub Sheet around a form in its `sheet` frame; the query client serves the path help's host query. */
+/** A stub Sheet around a form in its `sheet` frame, inside a query client. */
 function inSheet(title: string, form: ReactNode) {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -149,130 +147,6 @@ test("secret: a prefilled display name focuses Value in the sheet frame", async 
   await waitFor(() => expect(within(dialog).getByLabelText("Value")).toHaveFocus());
 });
 
-test("project: validates, submits once on Enter, maps a duplicate under Name", async () => {
-  let posts = 0;
-  let release: (r: Response) => void = () => {};
-  const api = mockApi({
-    "GET /api/host": () => json({ platform: "linux", hostname: "box", home: "/home/or" }),
-    "POST /api/projects": () => {
-      posts++;
-      return new Promise<Response>((r) => {
-        release = r;
-      });
-    },
-  });
-  inSheet(
-    "Add project",
-    <AddProjectForm frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-  );
-  const dialog = screen.getByRole("dialog", { name: "Add project" });
-  await userEvent.type(within(dialog).getByLabelText("Name"), "app");
-  await userEvent.type(within(dialog).getByLabelText("Path"), "rel{Enter}");
-  expect(describedText(within(dialog).getByLabelText("Path"))).toContain(MSG.hostPathStart);
-  expect(api.calls).toHaveLength(0);
-  const path = within(dialog).getByLabelText("Path");
-  await userEvent.clear(path);
-  await userEvent.type(path, "/code/app{Enter}");
-  await userEvent.type(path, "{Enter}");
-  expect(await within(dialog).findByRole("button", { name: /Adding…/ })).toBeInTheDocument();
-  expect(posts).toBe(1);
-  release(json({ error: { code: "project_exists", message: "A project named app exists." } }, 409));
-  const name = within(dialog).getByLabelText("Name");
-  await waitFor(() => expect(name).toHaveAttribute("aria-invalid", "true"));
-  expect(describedText(name)).toBe("That name is taken.");
-  expect(name).toHaveFocus();
-  expect(posts).toBe(1);
-  expect(api.calls.find((c) => c.method === "POST")?.body).toEqual({
-    name: "app",
-    hostPath: "/code/app",
-  });
-});
-
-test("project: ~ paths post unexpanded; Path has the help line and the find-path button", async () => {
-  const api = mockApi({
-    "GET /api/host": () => json({ platform: "linux", hostname: "box", home: "/home/or" }),
-    "POST /api/projects": () =>
-      json({ project: { name: "web", hostPath: "/home/or/code/web", grantedTo: [] } }, 201),
-  });
-  inSheet(
-    "Add project",
-    <AddProjectForm frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-  );
-  const dialog = screen.getByRole("dialog", { name: "Add project" });
-  const path = within(dialog).getByLabelText("Path");
-  expect(describedText(path)).toContain("A folder on this server, like ~/code/web.");
-  const find = within(dialog).getByRole("button", { name: "How do I find this path?" });
-  expect(find.parentElement).toHaveTextContent("Path");
-  await userEvent.type(within(dialog).getByLabelText("Name"), "web");
-  await userEvent.type(path, "~/code/web{Enter}");
-  await waitFor(() => expect(api.calls.some((c) => c.method === "POST")).toBe(true));
-  expect(api.calls.find((c) => c.method === "POST")?.body).toEqual({
-    name: "web",
-    hostPath: "~/code/web",
-  });
-});
-
-test("project: a relative path shows the start message on blur; a server hostPath error focuses Path", async () => {
-  mockApi({
-    "GET /api/host": () => json({ platform: "linux", hostname: "box", home: "/home/or" }),
-    "POST /api/projects": () =>
-      json(
-        {
-          error: {
-            code: "validation_error",
-            message: "Not here.",
-            fields: { hostPath: "Not here." },
-          },
-        },
-        400,
-      ),
-  });
-  inSheet(
-    "Add project",
-    <AddProjectForm frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-  );
-  const dialog = screen.getByRole("dialog", { name: "Add project" });
-  const path = within(dialog).getByLabelText("Path");
-  await userEvent.type(path, "code/web");
-  await userEvent.click(within(dialog).getByLabelText("Name")); // Tab would land on Cancel, which skips the check
-  expect(describedText(path)).toContain("Start with / or ~/.");
-  await userEvent.clear(path);
-  await userEvent.type(within(dialog).getByLabelText("Name"), "web");
-  await userEvent.type(path, "/code/web{Enter}");
-  await waitFor(() => expect(path).toHaveAttribute("aria-invalid", "true"));
-  expect(describedText(path)).toContain("Not here.");
-  expect(path).toHaveFocus();
-});
-
-test.each([
-  ["Shift+Tab", () => userEvent.keyboard("{Shift>}{Tab}{/Shift}")],
-  [
-    "a click",
-    () => userEvent.click(screen.getByRole("button", { name: "How do I find this path?" })),
-  ],
-])(
-  "project (AC6): moving from a half-typed Path to the help by %s flags nothing",
-  async (_, toHelp) => {
-    mockApi({
-      "GET /api/host": () => json({ platform: "linux", hostname: "box", home: "/home/or" }),
-    });
-    inSheet(
-      "Add project",
-      <AddProjectForm frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-    );
-    const dialog = screen.getByRole("dialog", { name: "Add project" });
-    const path = within(dialog).getByLabelText("Path");
-    await userEvent.type(path, "code");
-    await toHelp();
-    expect(path).not.toHaveAttribute("aria-invalid");
-    expect(describedText(path)).not.toContain(MSG.hostPathStart);
-    // Control: leaving Path for another field does flag it.
-    await userEvent.click(path);
-    await userEvent.click(within(dialog).getByLabelText("Name"));
-    expect(path).toHaveAttribute("aria-invalid", "true");
-  },
-);
-
 test("secret: the inline frame shows a form-level error through the outcome line, above the buttons", async () => {
   mockApi({
     "POST /api/secrets": () =>
@@ -362,10 +236,6 @@ test("every add form: empty submit focuses the first field, and an untouched blu
     [
       "Add credential",
       <AddCredentialForm key="c" frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-    ],
-    [
-      "Add project",
-      <AddProjectForm key="p" frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
     ],
     [
       "Add secret",
@@ -478,12 +348,11 @@ test("credential: a duplicate-name code shows the short copy under Name with foc
   expect(describedText(within(dialog).getByLabelText("Name"))).toBe("That name is taken.");
 });
 
-test("a validation_error with no mapped fields falls to the form-level alert in all three forms", async () => {
+test("a validation_error with no mapped fields falls to the form-level alert in both forms", async () => {
   const bad = () =>
     json({ error: { code: "validation_error", message: "Something is off.", fields: {} } }, 400);
   mockApi({
     "POST /api/credentials": bad,
-    "POST /api/projects": bad,
     "POST /api/secrets": bad,
   });
   const alertText = async (dialog: HTMLElement) => {
@@ -500,15 +369,6 @@ test("a validation_error with no mapped fields falls to the form-level alert in 
   await userEvent.type(within(dialog).getByLabelText("Token"), "t{Enter}");
   await alertText(dialog);
   c.unmount();
-  const p = inSheet(
-    "Add project",
-    <AddProjectForm frame="sheet" existing={[]} onDone={vi.fn()} onCancel={vi.fn()} />,
-  );
-  dialog = screen.getByRole("dialog", { name: "Add project" });
-  await userEvent.type(within(dialog).getByLabelText("Name"), "app");
-  await userEvent.type(within(dialog).getByLabelText("Path"), "/code/app{Enter}");
-  await alertText(dialog);
-  p.unmount();
   inSheet(
     "Add secret",
     <AddSecretForm

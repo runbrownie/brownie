@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
-// `pnpm shots <capture-file>`: starts the real app (server + web build) on its own port, a throwaway BROWNIE_HOME and
+// `pnpm shots <capture-file>`: starts the real app (server + web build) on its own port, a throwaway folder and
 // database, with the fake claude/codex from the tests, seeds it through the API, then screenshots every capture entry
-// in light/dark x 1280/375. See docs/shots.md. Never touches :5432, :3000/:3001 or the real BROWNIE_HOME.
+// in light/dark x 1280/375. See docs/shots.md. Never touches :5432 or :3000/:3001.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -191,13 +191,12 @@ async function main() {
 
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
-    // The real HOME stays: shims like pyenv (the sign-in needs python3) resolve through it. State is isolated by BROWNIE_HOME and the dirs below.
+    // The real HOME stays: shims like pyenv (the sign-in needs python3) resolve through it. State is isolated by the dirs below.
     HOME: process.env.HOME ?? home,
     TZ: "UTC",
     NODE_ENV: "production",
     DATABASE_URL: dbUrl,
     BROWNIE_SECRET_KEY: randomBytes(32).toString("base64"),
-    BROWNIE_HOME: path.join(home, "brownie"),
     PORT: String(port),
     BROWNIE_AGENT_PORT: String(agentPort),
     PUBLIC_URL: base,

@@ -18,6 +18,14 @@ export function codexHomeFolder(ref: string, sessionRef?: string): string {
   return `${agentFolder(ref)}/.codex-home${sessionRef ? `-${sessionRef}` : ""}`;
 }
 
+/** One process's Claude config folder in its owner's folder: the owner's is `.claude-config`, a session's `.claude-config-<ref>`. */
+export const claudeConfigDirOf = (folder: string, ref: string, owner: boolean): string =>
+  `${folder}/${owner ? ".claude-config" : `.claude-config-${ref}`}`;
+
+/** One process's `CODEX_HOME` in its owner's folder: the owner's is `.codex-home`, a session's `.codex-home-<ref>`. */
+export const codexHomeOf = (folder: string, ref: string, owner: boolean): string =>
+  `${folder}/${owner ? ".codex-home" : `.codex-home-${ref}`}`;
+
 /**
  * The files Brownie writes in a config folder (spec §7.6), relative to the agent's folder: each is read-only for the
  * agent and its managers (`AclSync.generatedAcl`), and the file browser shows it but never saves it.

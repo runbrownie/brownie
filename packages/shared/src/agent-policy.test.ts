@@ -384,13 +384,12 @@ describe("agent target (agent.yaml)", () => {
       "settings.env can only be changed by a human.",
     ]));
 
-  test("changing may_spawn, credential, env and projects passes", () =>
+  test("changing may_spawn, credential and env passes", () =>
     expect(
       agent((d) => {
         d.yaml.may_spawn = ["b"];
         d.yaml.credential = "c";
         d.yaml.env = { LOG_LEVEL: "1" };
-        d.yaml.projects = ["p"];
       }),
     ).toEqual([]));
 

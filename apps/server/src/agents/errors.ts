@@ -1,7 +1,7 @@
 import { isStrictEnvDisplayName, type TaskKind } from "@brownie/shared";
 import { ApiError } from "../errors.ts";
 
-export type StartFix = "credentials" | "secrets" | "projects" | "credential" | "runner" | "config";
+export type StartFix = "credentials" | "secrets" | "credential" | "runner" | "config";
 
 export class AgentStartError extends Error {
   /** The message without its advice (what is wrong, not what to do): a spawned agent's variant ends differently. */

@@ -10,11 +10,14 @@ import {
   MSG,
 } from "@brownie/shared";
 import { ApiError } from "../../../errors.ts";
+import { ensurePrivateDir } from "../../../runtime-dir.ts";
 
 // Spec §14. Nothing here logs or returns the user code or any auth content (the code goes only to the owner's view):
 // log lines are `{ userId, attemptId, reason }` with a fixed reason, and every refusal is a fixed constant.
 
 export const CODEX_LOGIN_TTL_MS = 5 * 60_000;
+/** Older than any attempt can live (its TTL, then the keep): a home this old is a crash's leftover. */
+const STALE_MS = 15 * 60_000;
 const CAP = 3;
 const WAIT_MS = 50_000;
 const KEEP_MS = 60_000;
@@ -89,7 +92,8 @@ export class CodexDeviceLogin {
     private readonly d: {
       /** `config.harnessBins.codex.host`. */
       bin: string;
-      /** `<brownieHome>/state/codex-login`: each attempt gets a 0700 home under it. */
+      /** `codex-login` in the server's private runtime folder, realpath-resolved: each attempt gets a 0700 home under it.
+       *  Other servers of the same user share it, so the boot sweep takes only what no live attempt can still use. */
       loginDir: string;
       /** Task 2: reads and checks the file Codex wrote. */
       readAuthFile(file: string, owner: { uid: number }): Promise<AuthRead>;
@@ -118,9 +122,10 @@ export class CodexDeviceLogin {
 
   /**
    * Removes throwaway homes a crash left under the login dir (one may hold a finished auth.json). Run once at boot.
-   * Only direct child directories are removed, never followed through a symlink, never outside the login dir.
+   * Only direct children older than any attempt can live (`STALE_MS`) are removed, never followed through a symlink,
+   * never outside the login dir.
    */
-  async sweep(): Promise<void> {
+  async sweep(now = Date.now()): Promise<void> {
     const live = new Set([...this.attempts.values()].map((a) => path.basename(a.home)));
     let names: string[];
     try {
@@ -133,6 +138,7 @@ export class CodexDeviceLogin {
       const p = path.join(this.d.loginDir, n);
       try {
         const st = await lstat(p);
+        if (now - st.mtimeMs <= STALE_MS) continue;
         if (st.isSymbolicLink()) await rm(p, { force: true });
         else if (st.isDirectory()) await rm(p, { recursive: true, force: true });
       } catch {
@@ -177,7 +183,10 @@ export class CodexDeviceLogin {
     this.log(a, "sign-in started", "started");
 
     a.setup = (async () => {
-      await mkdir(a.home, { recursive: true, mode: 0o700 });
+      // Made again if a temp cleaner removed it, and checked (never a link, never another user's).
+      await ensurePrivateDir(this.d.loginDir);
+      // Never an existing folder: a home is this attempt's own.
+      await mkdir(a.home, { mode: 0o700 });
       await chmod(a.home, 0o700);
       await writeFile(path.join(a.home, "config.toml"), CONFIG_TOML, { mode: 0o600 });
     })();
@@ -212,7 +221,7 @@ export class CodexDeviceLogin {
         a.halted,
       ]);
       return this.presented(a, res);
-    } catch (e) {
+    } catch {
       if (a.cleanup) throw err.notFound();
       await this.end(a, "start_failed");
       throw err.startFailed();

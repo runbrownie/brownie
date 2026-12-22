@@ -13,7 +13,6 @@ import { McpSection } from "./mcp-section";
 import { CONFIG_COPY } from "./messages";
 import { PermissionsSection } from "./permissions-section";
 import { PersonaSection } from "./persona-section";
-import { ProjectsSection } from "./projects-section";
 import { RunSettingsSection } from "./run-settings-section";
 import { type ConfigFormProps, ConfigFormScope, issueOwner, type RawTarget } from "./scope";
 import { SkillsSection } from "./skills-section";
@@ -77,9 +76,6 @@ export function AgentConfigForm({
         </Locked>
         <Locked>
           <SkillsSection />
-        </Locked>
-        <Locked>
-          <ProjectsSection />
         </Locked>
         <Locked>
           <BrowserSection />

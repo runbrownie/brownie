@@ -265,7 +265,7 @@ test("the save bar shows only once the page has changes, with Save enabled", asy
 
 test("capability sections: the heading carries the count, the group row says This agent, no repeated sub-label", async () => {
   await open();
-  for (const id of ["env", "mcp", "skills", "projects"]) {
+  for (const id of ["env", "mcp", "skills"]) {
     const section = document.getElementById(id) as HTMLElement;
     expect(within(section).getByText(/^This agent · \d+$/)).toBeInTheDocument();
     for (const legend of section.querySelectorAll("legend"))
@@ -485,7 +485,6 @@ const FULL_YAML = [
   "env: { LOG: debug }",
   "secrets: { GH_TOKEN: gh-token }",
   "skills: [review]",
-  "projects: [app]",
   "may_spawn: [dev]",
   "",
 ].join("\n");

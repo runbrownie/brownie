@@ -323,7 +323,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /**
  * The muted line under More options: the defaults it hides, and never a grant (DR2). Derived, never stored. The runner
- * and projects are not in it.
+ * is not in it.
  */
 export function moreSummary(d: CreateDraft): string {
   const shownKits = d.kits.slice(0, 3).join(", ");
@@ -343,7 +343,7 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
  * The create body. Without a profile it sends what the user set. With one, the server reads an omitted field as the
  * profile's, so each of model, effort, image and description is sent only when it differs from the profile's, and an
  * emptied one is sent as `null` (`""` for description). `kits` is sent when it isn't the profile's list. A runner that
- * takes no image gets none (a profile's is cleared with `null`). Projects are never sent (they live in Configure).
+ * takes no image gets none (a profile's is cleared with `null`).
  *
  * `runner` is the runner the form shows (the draft's, else the default, else the first usable one) and `defaultRunner`
  * the one the server gives an agent that names none. The runner is sent unless the server would pick it anyway: the

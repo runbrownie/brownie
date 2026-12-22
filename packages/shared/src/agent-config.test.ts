@@ -12,7 +12,6 @@ describe("agentYamlSchema", () => {
       permissionMode: "auto",
       skills: [],
       kits: [],
-      projects: [],
       maySpawn: [],
       env: {},
       secrets: {},

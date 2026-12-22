@@ -29,7 +29,6 @@ const doc = (yaml: Record<string, unknown>, over: Partial<ConfigDoc> = {}): Conf
   ...over,
 });
 const refs = () => ({
-  projects: new Set(["acme"]),
   credentials: new Map<string, HarnessId>([
     ["work", "claude"],
     ["openai-key", "codex"],
@@ -83,7 +82,6 @@ describe("validateConfigWrite", () => {
         doc({
           model: "opus",
           credential: "work",
-          projects: ["acme"],
           may_spawn: ["designer"],
           secrets: { GH_TOKEN: "github-token" },
           env: { LOG_LEVEL: "debug" },
@@ -253,10 +251,15 @@ describe("validateConfigWrite", () => {
     ]);
   });
 
-  test("references: an unregistered project, a missing credential and a missing secret", () => {
-    expect(
-      messages(doc({ projects: ["nope"], credential: "gone", secrets: { NOPE_TOKEN: "nope" } })),
-    ).toEqual(["Project nope isn't registered.", "No such credential.", "No such secret."]);
+  test("projects is an unknown field", () => {
+    expect(messages(doc({ projects: ["acme"] }))).toEqual(["Unknown field."]);
+  });
+
+  test("references: a missing credential and a missing secret", () => {
+    expect(messages(doc({ credential: "gone", secrets: { NOPE_TOKEN: "nope" } }))).toEqual([
+      "No such credential.",
+      "No such secret.",
+    ]);
   });
 
   describe("a token pasted as a secrets env name reaches no issue", () => {

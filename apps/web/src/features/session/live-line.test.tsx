@@ -26,7 +26,6 @@ function agent(over: Partial<AgentSummary> = {}): AgentSummary {
     model: null,
     effort: null,
     credential: null,
-    projects: [],
     depth: 0,
     archivedAt: null,
     restartPending: false,

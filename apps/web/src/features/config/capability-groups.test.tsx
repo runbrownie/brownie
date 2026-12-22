@@ -14,7 +14,6 @@ import { EnvironmentSection } from "./environment-section";
 import { KitsSection } from "./kits-section";
 import { McpSection } from "./mcp-section";
 import { CAPABILITY_COPY } from "./messages";
-import { ProjectsSection } from "./projects-section";
 import { SkillsSection } from "./skills-section";
 
 type Src = CapabilityView["env"][number]["source"];
@@ -35,7 +34,6 @@ const view = (v: Partial<CapabilityView>): CapabilityView => ({
   env: [],
   mcpServers: [],
   skills: [],
-  projects: [],
   ...v,
 });
 
@@ -72,7 +70,6 @@ beforeEach(() => {
     "GET /api/secrets": () =>
       json({ secrets: [summary("acme-bot-token", "Acme bot"), summary("npm-token", "NPM")] }),
     "GET /api/me": () => json(alice.user),
-    "GET /api/projects": () => json({ projects: [] }),
   });
 });
 afterEach(() => off());
@@ -393,7 +390,6 @@ describe("From kits follows the draft's kit order", () => {
     mockApi({
       "GET /api/secrets": () => json({ secrets: [] }),
       "GET /api/me": () => json(alice.user),
-      "GET /api/projects": () => json({ projects: [] }),
       "GET /api/kits": () =>
         json({
           kits: ["default", "github", "acme"].map((name) => ({
@@ -421,7 +417,7 @@ describe("From kits follows the draft's kit order", () => {
   });
 });
 
-describe("MCP servers, skills and projects: the same two groups", () => {
+describe("MCP servers and skills: the same two groups", () => {
   test("a kit's server keeps Runs code and its command; the disclosure lists what it overrides", async () => {
     const user = userEvent.setup();
     show(<McpSection />, {
@@ -560,22 +556,5 @@ describe("MCP servers, skills and projects: the same two groups", () => {
     expect(await items("lint")).toEqual(["Override in this agent", "Edit kit"]);
     await user.click(screen.getByRole("menuitem", { name: "Override in this agent" }));
     expect(yamls.at(-1)).toEqual({ skills: ["lint"] });
-  });
-
-  test("projects from kits are names only; Override in this agent adds the project", async () => {
-    const user = userEvent.setup();
-    const yamls: unknown[] = [];
-    show(<ProjectsSection />, {
-      onYaml: (v) => yamls.push(v),
-      capabilities: view({
-        projects: [{ key: "web", value: true, source: kit("github"), overridden: [] }],
-      }),
-    });
-    const row = await kitRow("web");
-    expect(row.querySelector("[data-source-line]")).toHaveTextContent(/^kit github$/);
-    await user.click(screen.getByRole("button", { name: "Actions for web" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Override in this agent" }));
-    expect(yamls.at(-1)).toEqual({ projects: ["web"] });
-    expect(screen.queryByRole("list", { name: /^From kits/ })).toBeNull();
   });
 });

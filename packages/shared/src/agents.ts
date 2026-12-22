@@ -212,8 +212,6 @@ export const agentSummarySchema = z.object({
   color: avatarColorSchema.nullable().default(null),
   /** The credential its next start would use (its own, else its spawner's); null when none resolves. */
   credential: z.string().nullable(),
-  /** The projects in its agent.yaml (a spawned agent's are its spawner's). */
-  projects: z.array(z.string()),
   depth: z.number().int().nonnegative(),
   archivedAt: z.string().nullable(),
   terminatedAt: z.string().optional(),
@@ -431,7 +429,6 @@ export const createAgentBodySchema = z.object({
   image: imageRefSchema.nullable().optional(),
   model: modelSchema.nullable().optional(),
   effort: effortSchema.nullable().optional(),
-  projects: z.array(nameSchema).optional(),
   kits: z.array(nameSchema).optional(),
   maySpawn: z.array(nameSchema).optional(),
   runner: nameSchema.optional(),

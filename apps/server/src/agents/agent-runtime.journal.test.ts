@@ -4,6 +4,11 @@ import { join } from "node:path";
 import type { RuntimeJournal } from "@brownie/db";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { HostIsolation } from "../runners/isolation/host.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import { createFakeRunner, FakeConnection } from "../runners/testing/fake-runner.ts";
 import type { Runner } from "../runners/types.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
@@ -62,6 +67,7 @@ function fakeJournal() {
 /** This machine (Host) with the real isolation over the fake journal: its snapshots and its verified reap. */
 function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
   const connection = new FakeConnection();
+  const mm = fakeMindmount(join(home, "mm"));
   return {
     id: "00000000-0000-4000-8000-0000000000a1",
     name: "this-machine-host",
@@ -69,7 +75,15 @@ function hostRunner(f: ReturnType<typeof fakeJournal>): Runner {
     isolation: new HostIsolation({
       connection,
       store: h.store,
-      brownieHome: home,
+      bwnDir: join(home, "bin"),
+      drive: {
+        url: "http://127.0.0.1:7070",
+        tokens: { workload: () => "tok" },
+        mindmountBin: mm,
+      },
+      mountState: fakeMountState(mm),
+      fusermountBin: fakeFusermount(mm),
+      home,
       journal: { reap: (j) => f.reaper.reap(j), snapshot: f.snapshot },
     }),
   };
@@ -123,25 +137,27 @@ test("snapshots every 10 s only while a turn is open or a task is live", async (
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const f = await makeRuntime();
   await idle();
-  expect(f.snapshot).toHaveBeenCalledTimes(1);
+  // The start's snapshot of the process, and the Host mount's own (the drive's `mindmount mount` child).
+  const base = 1;
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 1);
   await vi.advanceTimersByTimeAsync(30_000); // idle: none
   await h.rt.settled();
-  expect(f.snapshot).toHaveBeenCalledTimes(1);
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 1);
   h.driver.last.emit(ev.turn());
   await h.rt.settled();
   await vi.advanceTimersByTimeAsync(9_999);
-  expect(f.snapshot).toHaveBeenCalledTimes(1);
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 1);
   await vi.advanceTimersByTimeAsync(1);
   await h.rt.settled();
-  expect(f.snapshot).toHaveBeenCalledTimes(2);
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 2);
   await vi.advanceTimersByTimeAsync(10_000);
   await h.rt.settled();
-  expect(f.snapshot).toHaveBeenCalledTimes(3);
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 3);
   h.driver.last.emit(ev.end());
   await h.rt.settled();
   await vi.advanceTimersByTimeAsync(30_000);
   await h.rt.settled();
-  expect(f.snapshot).toHaveBeenCalledTimes(3);
+  expect(f.snapshot).toHaveBeenCalledTimes(base + 3);
 });
 
 test("descendants are a union over the process's lifetime: one reparented away is still reaped", async () => {

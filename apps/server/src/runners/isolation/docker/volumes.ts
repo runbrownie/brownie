@@ -1,7 +1,12 @@
 import { LABEL_BROWSER_OF } from "../../../browser/spec.ts";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
 import { withTimeout } from "../../../with-timeout.ts";
-import { LABEL_SERVER, LABEL_WORKLOAD_OF, type WorkloadNames } from "./container-spec.ts";
+import {
+  LABEL_AGENT_ID,
+  LABEL_SERVER,
+  LABEL_WORKLOAD_OF,
+  type WorkloadNames,
+} from "./container-spec.ts";
 
 /** A measure that takes longer than this is reported as not measured (T-11 spec §6.6). */
 export const USAGE_BUDGET_MS = 1000;
@@ -21,6 +26,38 @@ export async function ensureVolumes(
   await docker.volumeCreate(i.names.home, labels);
   await docker.volumeCreate(i.names.downloads, labels);
   if (i.dockerInside) await docker.volumeCreate(i.names.docker, labels);
+}
+
+/** A listing that hasn't answered within this long fails (the reconcile then removes nothing). */
+const LIST_BOUND_MS = 10_000;
+
+/**
+ * The owners (agent ids, `io.brownie.workload-of`) of this server's workload pieces beside the agent container: its
+ * sidecars and its volumes (spec §6.5), found by `io.brownie.server=<serverId>`, so another server's are never
+ * named. A browser profile (`io.brownie.browser-of`) is left out: the browser's own reconcile deletes it. Throws
+ * when either listing fails, bounded: a partial listing must remove nothing.
+ *
+ * Share folders carry no label and aren't listed: `removeRest` deletes the volumes last, after the share cleanup, so
+ * a share folder whose cleanup failed always has its owner's volumes beside it, and listing those runs the cleanup
+ * again. A folder scan would also have to run on the runner's machine (an SSH runner's share root isn't the
+ * server's), and a ref names its owner only through the database.
+ */
+export async function listPieceOwners(docker: DockerClient, serverId: string): Promise<string[]> {
+  const ours = `${LABEL_SERVER}=${serverId}`;
+  const [containers, volumes] = await withTimeout(
+    Promise.all([docker.listByLabel(ours), docker.listVolumesByLabel(ours)]),
+    LIST_BOUND_MS,
+    `Listing the workloads' sidecars and volumes didn't finish within ${LIST_BOUND_MS / 1000} s.`,
+  );
+  const owners = new Set<string>();
+  // A sidecar carries the owner but no agent id (the agent container, listed on its own, carries both).
+  for (const c of containers)
+    if (c.labels[LABEL_WORKLOAD_OF] && !(LABEL_AGENT_ID in c.labels))
+      owners.add(c.labels[LABEL_WORKLOAD_OF]);
+  for (const v of volumes)
+    if (v.labels[LABEL_WORKLOAD_OF] && !(LABEL_BROWSER_OF in v.labels))
+      owners.add(v.labels[LABEL_WORKLOAD_OF]);
+  return [...owners];
 }
 
 /** A container remove that hasn't answered within this long fails the removal (the caller retries). */

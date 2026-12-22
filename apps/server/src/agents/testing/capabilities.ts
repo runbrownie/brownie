@@ -10,7 +10,6 @@ export const ownCapabilities = (own: Partial<Omit<Layer, "source">> = {}): Capab
       git: {},
       mcpServers: {},
       skills: [],
-      projects: [],
       ...own,
     },
   ]);

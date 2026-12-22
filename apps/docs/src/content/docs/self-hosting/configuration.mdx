@@ -10,7 +10,6 @@ Environment variables (`npm start` loads `.env` if present):
 | -------------------- | -------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`       | yes      | none                       | Postgres URL                                                                                                                                 |
 | `BROWNIE_SECRET_KEY` | yes      | none                       | min 32 chars; root key, see "Secret key". The placeholder from `.env.example` is rejected; generate one with `openssl rand -base64 32`       |
-| `BROWNIE_HOME`       | no       | `~/brownie`           | leading `~` expanded, resolved to an absolute path. Not created in this version                                                              |
 | `PUBLIC_URL`         | no       | `http://localhost:${PORT}` | http(s) URL; its origin is the better-auth base URL and trusted origin. Open the app at exactly this origin (`127.0.0.1` is not `localhost`) |
 | `DEV_WEB_ORIGIN`     | no       | `http://localhost:5173`    | Vite dev server origin, trusted only when `NODE_ENV` is not `production`                                                                     |
 | `PORT`               | no       | `3000`                     |                                                                                                                                              |
@@ -24,9 +23,9 @@ Environment variables (`npm start` loads `.env` if present):
 | `BROWNIE_DEFAULT_IMAGE` | no | `ghcr.io/usebrownie/brownie/base:<BROWNIE_IMAGE_TAG>` | image for Docker agents that set no `image:` |
 | `BROWNIE_BROWSER_IMAGE` | no | `ghcr.io/usebrownie/brownie/browser:<BROWNIE_IMAGE_TAG>` | image of the agents' browser containers; see "Built-in browser" |
 | `BROWNIE_DOCKER_CLAUDE_BIN` | no | `claude` | path to Claude Code inside the container image |
+| `BROWNIE_CLI_BUNDLE` | no | the built `apps/cli/dist/bwn.js` | the `bwn` CLI bundle that the `bwn` launcher written at startup for Host agents runs. Docker images carry their own |
 | `BROWNIE_CODEX_BIN` | no | `codex` | path to the `codex` executable on this machine; see "Codex" |
 | `BROWNIE_DOCKER_CODEX_BIN` | no | `codex` | path to Codex inside the container image |
-| `BROWNIE_CLI_BUNDLE` | no | `apps/cli/dist/bwn.js` in the repo | the bundled CLI mounted into containers |
 | `BROWNIE_AGENT_PORT` | no | `PORT + 1` | port of the agent listener, the separate surface agents call (see "Agent listener") |
 | `BROWNIE_AGENT_HOST` | no | loopback, plus the Docker bridge gateway on Linux | comma-separated IP addresses the agent listener binds; replaces the default list. The only way to bind `0.0.0.0` or `::` |
 | `BROWNIE_AGENT_URL` | no | `http://host.docker.internal:${BROWNIE_AGENT_PORT}` | how containers reach the agent listener (`BROWNIE_URL` in the container). Local agents always use `http://127.0.0.1:${BROWNIE_AGENT_PORT}`. Both runtimes set `BROWNIE_URL` for the agent; `bwn run` uses it to fetch the agent's secrets |
@@ -34,3 +33,5 @@ Environment variables (`npm start` loads `.env` if present):
 </div>
 
 The warm window and the loop guard are set in the app under Settings → Team, not in the environment.
+
+Brownie has no data folder. Agents', profiles' and kits' config lives in Postgres, and their files live on the drive. If you ran an earlier version, its data folder (`~/brownie`, or the folder `BROWNIE_HOME` named) is no longer used and can be deleted.

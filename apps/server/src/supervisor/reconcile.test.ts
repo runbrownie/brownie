@@ -27,6 +27,11 @@ import { ContainerManager } from "../runners/isolation/docker/agent-container.ts
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { HostIsolation } from "../runners/isolation/host.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
+import {
+  fakeFusermount,
+  fakeMindmount,
+  fakeMountState,
+} from "../runners/testing/fake-mindmount.ts";
 import type { Runner } from "../runners/types.ts";
 import {
   FakeDockerClient,
@@ -102,6 +107,7 @@ class Boot {
 
   constructor() {
     const connection = new ThisMachineConnection({ docker: this.docker, agentPort: 0 });
+    const mm = fakeMindmount(path.join(home, "mm"));
     const host: Runner = {
       id: HOST_ID,
       name: THIS_MACHINE_HOST,
@@ -109,7 +115,15 @@ class Boot {
       isolation: new HostIsolation({
         connection,
         store,
-        brownieHome: home,
+        bwnDir: path.join(home, "bin"),
+        drive: {
+          url: "http://127.0.0.1:7070",
+          tokens: { workload: () => "tok" },
+          mindmountBin: mm,
+        },
+        mountState: fakeMountState(mm),
+        fusermountBin: fakeFusermount(mm),
+        home,
         journal: {
           reap: (j) => this.journal.reap(j),
           snapshot: (pid) => this.journal.snapshot(pid),

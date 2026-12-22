@@ -1,9 +1,8 @@
-import { stat } from "node:fs/promises";
 import { type Db, schema } from "@brownie/db";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import type { SysboxSupport } from "@brownie/shared";
 import { type MentionPrincipal, mentionOf, renderMentions } from "@brownie/shared/mentions";
-import { asc, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   AGENT_BROWSER_VERSION,
   agentBrowserNotice,
@@ -31,17 +30,11 @@ import { dockerStartError, dockerUnreachable } from "../runtime/docker/errors.ts
 import type { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { MAX_AGENT_SCHEDULES, MIN_AGENT_GAP_MINUTES } from "../scheduling/limits.ts";
 import { openGrantedSecrets } from "../secrets/granted.ts";
-import { type Inherited, inheritFrom } from "../spawning/inherit.ts";
 import { maySpawn } from "../spawning/may-spawn.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import type { ManagerRef, Mentioned } from "../workspace/instructions.ts";
-import { WorkspaceError } from "../workspace/links.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import {
-  type ConfigResolver,
-  type Effective,
-  effectiveProjects,
-  spawnerUnreadable,
-} from "./config-resolver.ts";
+import { type ConfigResolver, type Effective, spawnerUnreadable } from "./config-resolver.ts";
 import { credentialHarnessIssue } from "./config-validate.ts";
 import { AgentArchivedError, AgentStartError } from "./errors.ts";
 import { notices } from "./notices.ts";
@@ -92,28 +85,6 @@ export type PrepareStart = (
   extra: { agentToken: string },
 ) => Promise<PreparedSpec>;
 
-export const CLI_BUNDLE_MISSING = "Build the CLI first (pnpm build).";
-
-/** Spec §11.6: the CLI bundle is mounted into every Docker agent; a missing one fails the start. */
-async function assertCliBundle(file: string): Promise<void> {
-  const st = await stat(file).catch(() => undefined);
-  if (!st?.isFile()) throw new AgentStartError(CLI_BUNDLE_MISSING);
-}
-
-/** The projects with these names (an agent's `projects:`), sorted by name; a deleted one is skipped. */
-export async function projectsNamed(db: Pick<Db, "select">, names: string[]) {
-  if (!names.length) return [];
-  return db
-    .select({
-      id: schema.projects.id,
-      name: schema.projects.name,
-      hostPath: schema.projects.hostPath,
-    })
-    .from(schema.projects)
-    .where(inArray(schema.projects.name, names))
-    .orderBy(asc(schema.projects.name));
-}
-
 /** The credential a start runs on, by its name in the effective config; a missing one fails the start. */
 async function credentialNamed(db: Db, name: string) {
   const [cred] = await db
@@ -156,18 +127,18 @@ export const SPAWNER_MOVED =
   "This agent's spawner moved to another runner, so it can't start here. Its spawner can spawn it again.";
 
 /**
- * S7 §6.3: a spawned agent's inheritance, derived from its spawner at every start (no snapshot): the spawner's current
- * projects, all of them. Permissions and secrets aren't inherited: a child's are its own config's (the profile's copy,
- * spec §9.3). A spawner whose config can't be read fails the start closed.
+ * S7 §6.3: a spawned agent's spawner, checked at every start: it must be there and active, its config readable (else
+ * the start fails closed) and on the child's runner. Permissions and secrets aren't inherited: a child's are its own
+ * config's (the profile's copy, spec §9.3).
  */
-export async function deriveInheritance(
+export async function checkSpawner(
   d: {
     db: Db;
     resolver: ConfigResolver;
   },
   agent: AgentRecord,
   effective: Effective,
-): Promise<{ spawner: AgentRecord; inherited: Inherited }> {
+): Promise<{ spawner: AgentRecord }> {
   const spawner = await activeSpawnerOf(d.db, agent);
   let current: Effective;
   try {
@@ -177,11 +148,7 @@ export async function deriveInheritance(
     throw err;
   }
   if (current.config.runner !== effective.config.runner) throw new AgentStartError(SPAWNER_MOVED);
-  const inherited = inheritFrom(
-    { grants: await projectsNamed(d.db, effectiveProjects(current)) },
-    effective.config,
-  );
-  return { spawner, inherited };
+  return { spawner };
 }
 
 /**
@@ -234,7 +201,7 @@ export function createPrepareStart(d: {
       const [agent] = await agentRecords(d.db, SYSTEM, eq(schema.agents.id, stale.id));
       if (!agent) throw new AgentStartError(`Agent @${stale.handle} no longer exists.`);
       if (agent.archivedAt) throw new AgentArchivedError(agent.handle);
-      // A spawned agent's credential and projects come from its spawner (spec §9): it must be there and active.
+      // A spawned agent's credential comes from its spawner (spec §9): it must be there and active.
       const spawnerRow =
         agent.kind === "ephemeral" ? await activeSpawnerOf(d.db, agent) : undefined;
       const resolved = await d.resolver.effective(agent, spawnerRow);
@@ -249,7 +216,7 @@ export function createPrepareStart(d: {
       if (status.state === "unavailable") throw new AgentStartError(status.reason, "runner");
       const effective = resolved;
       const config = effective.config;
-      const spawned = spawnerRow ? await deriveInheritance(d, agent, effective) : null;
+      const spawned = spawnerRow ? await checkSpawner(d, agent, effective) : null;
       const { capabilities } = runner.isolation;
       // Where the process reaches the agent listener: a sandboxed workload through the bridge address
       // (`BROWNIE_AGENT_URL`), one on the host over loopback, until the relay (spec §9).
@@ -278,9 +245,6 @@ export function createPrepareStart(d: {
       const browserCheck: Promise<PreparedSpec["browserNotice"]> = browserOn
         ? checkBrowser()
         : Promise.resolve(undefined);
-      // A workload from an image gets the CLI bundle mounted in.
-      if (capabilities.image) await assertCliBundle(d.config.cliBundle);
-
       // The effective credential: the agent's own; a spawned agent's is its spawner's (§9).
       const adapter = d.harnesses.get(config.harness);
       const cred = await credentialNamed(d.db, config.credential);
@@ -407,16 +371,6 @@ export function createPrepareStart(d: {
           ...(writer ? { writtenBy: writer } : {}),
         };
       };
-      // The effective projects (a spawned agent's are its spawner's, §9), narrowed for a spawned agent to what the
-      // spawner's own current config holds (§6.3): defence in depth, it can only narrow access, never widen it.
-      const ownGrants = (await projectsNamed(d.db, effectiveProjects(effective))).map(
-        ({ name, hostPath }) => ({
-          name,
-          hostPath,
-        }),
-      );
-      const held = spawned ? new Set(spawned.inherited.grants.map((g) => g.name)) : null;
-      const grants = held ? ownGrants.filter((g) => held.has(g.name)) : ownGrants;
 
       // Spec §10 step 2: a sandboxed workload outlives its harness (Docker: the container), so one left running on the
       // agent's runner (a missed reconciliation, a dropped exec) is stopped before any host-side write, so nothing
@@ -471,7 +425,6 @@ export function createPrepareStart(d: {
           fromImage: capabilities.image,
           manager,
           self,
-          grants,
           peers: hood.peers.map(entry),
           reports: hood.reports.map(entry),
           humans,

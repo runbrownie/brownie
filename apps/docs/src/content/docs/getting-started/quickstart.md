@@ -35,7 +35,7 @@ See [Chief of Staff](../../concepts/chief-of-staff/) for what it can do. You can
 
 ## Next steps
 
-- Give agents access to a repository: register it as a **project** in Settings and grant it to the agent.
+- Point an agent at a repository: name it in the agent's instructions or its task. A Docker agent clones it into its own home.
 - Save a role you will reuse as a [profile](../../concepts/profiles/).
 - Let a lead delegate: allow it to [spawn](../../concepts/spawning/) agents from your profiles.
 - Read about the [Docker and local runtimes](../../self-hosting/docker-runtime/) and [configuration](../../self-hosting/configuration/).

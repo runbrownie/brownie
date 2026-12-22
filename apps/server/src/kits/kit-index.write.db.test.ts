@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { OrgRefusedError } from "../agents/errors.ts";
+import { kitFolder } from "../drive/layout.ts";
+import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { agent, human, type KitHarness, makeKitHarness } from "./testing/kit-harness.ts";
 
@@ -169,30 +171,19 @@ test("a missing secret key: refused at write, a warning at scan (the kit stays v
   );
 });
 
-test("projects must be registered; a Library skill must exist", async () => {
+test("a Library skill must exist", async () => {
   await h.write("proj");
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(
       "proj",
       "kit.yaml",
-      "projects: [acme-api]\nskills: [nope]\n",
+      "skills: [nope]\n",
       await h.hashOf("proj", "kit.yaml"),
       human,
     ),
   );
-  expect(issues.map((i) => i.message).sort()).toEqual([
-    "Project acme-api isn't registered.",
-    "Skill nope hasn't been added in Skills.",
-  ]);
-  await h.project("acme-api");
-  await h.idx.writeFile(
-    "proj",
-    "kit.yaml",
-    "projects: [acme-api]\nskills: [gh]\n",
-    await h.hashOf("proj", "kit.yaml"),
-    human,
-  );
+  expect(issues.map((i) => i.message)).toEqual(["Skill nope hasn't been added in Skills."]);
 });
 
 test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", async () => {
@@ -289,4 +280,66 @@ test("a write that leaves an existing issue in place is not refused for it", asy
   await h.idx.scan();
   await h.idx.writeFile("pre", "mcp.json", '{"mcpServers":{"x":{"command":"y"}}}\n', null, agent);
   expect(await h.read("pre", "mcp.json")).toContain('"x"');
+});
+
+/** Makes the nth `drive.copy` call (1-based) fail, the others go through. */
+function failCopyAt(n: number, before: () => Promise<void> = async () => {}) {
+  const real = h.drive.copy.bind(h.drive);
+  let calls = 0;
+  return vi.spyOn(h.drive, "copy").mockImplementation(async (from, to, o) => {
+    if (++calls === n) {
+      await before();
+      throw new Error("copy failed");
+    }
+    await real(from, to, o);
+  });
+}
+
+test("a kit copy that fails halfway removes only the files it wrote and leaves what was already in the folder", async () => {
+  await h.bundle("src", "one");
+  await h.bundle("src", "two");
+  await h.write("src");
+  await h.idx.scan();
+  const dst = `${kitFolder("dst")}/skills/other/SKILL.md`;
+  // Someone else puts a file into the target folder after the name check, while the copy runs.
+  failCopyAt(2, () => h.drive.write(dst, Buffer.from("mine")).then(() => undefined));
+  await expect(h.idx.create({ name: "dst", from: "src" }, human)).rejects.toThrow("copy failed");
+  expect((await h.drive.read(dst))?.body.toString()).toBe("mine");
+  const left = (await h.drive.list(`${kitFolder("dst")}/skills`)).map((e) => e.name);
+  expect(left).toEqual(["other"]);
+});
+
+test("a kit copy that fails removes the folder it created", async () => {
+  await h.bundle("src2", "one");
+  await h.bundle("src2", "two");
+  await h.write("src2");
+  await h.idx.scan();
+  failCopyAt(2);
+  await expect(h.idx.create({ name: "dst2", from: "src2" }, human)).rejects.toThrow("copy failed");
+  expect(await h.drive.stat(kitFolder("dst2"))).toBeUndefined();
+});
+
+test("a kit copy whose name was taken meanwhile (a stale save) removes nothing: the folder is the other process's", async () => {
+  await h.bundle("src3", "one");
+  await h.write("src3");
+  await h.idx.scan();
+  vi.spyOn(h.idx as unknown as { save: () => Promise<never> }, "save").mockRejectedValue(
+    new ApiError(409, "config_stale", "stale"),
+  );
+  await expect(h.idx.create({ name: "dst3", from: "src3" }, human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect(await h.drive.stat(`${kitFolder("dst3")}/skills/one/SKILL.md`)).toBeDefined();
+});
+
+test("a kit copy onto a file that is already there fails as the name taken and never replaces it", async () => {
+  await h.bundle("src4", "one");
+  await h.write("src4");
+  await h.idx.scan();
+  const dst = `${kitFolder("dst4")}/skills/one/SKILL.md`;
+  await h.drive.write(dst, Buffer.from("mine"));
+  await expect(h.idx.create({ name: "dst4", from: "src4" }, human)).rejects.toMatchObject({
+    code: "folder_exists",
+  });
+  expect((await h.drive.read(dst))?.body.toString()).toBe("mine");
 });

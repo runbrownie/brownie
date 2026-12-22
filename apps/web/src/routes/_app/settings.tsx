@@ -11,7 +11,7 @@ import {
 const PAGES = [
   { to: "/settings/credentials", title: "Credentials" },
   { to: "/settings/secrets", title: "Secrets" },
-  { to: "/settings/projects", title: "Projects" },
+  { to: "/settings/runners", title: "Runners" },
   { to: "/settings/users", title: "Users" },
   { to: "/settings/team", title: "Team" },
 ] as const;

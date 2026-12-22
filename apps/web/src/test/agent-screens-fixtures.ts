@@ -68,13 +68,6 @@ export const harnessesBothBody = {
   ],
 };
 
-export const project = (name: string, hostPath = `/src/${name}`) => ({
-  name,
-  hostPath,
-  grantedTo: [],
-  archivedGrantedTo: [],
-});
-
 export const profileSummary = (name: string, errors = 0) => ({
   name,
   displayName: name,
@@ -133,7 +126,6 @@ export interface World {
   credentials?: ReturnType<typeof credential>[];
   profiles?: ReturnType<typeof profileSummary>[];
   details?: Record<string, ReturnType<typeof profileDetail>>;
-  projects?: ReturnType<typeof project>[];
   secrets?: SecretSummary[];
   users?: unknown[];
   /** Deleted sessions the principals cache still names (B4 Q117): the stored name as handle, flagged `deleted`. */
@@ -155,7 +147,7 @@ export const teamSettings = (o: Partial<TeamSettingsDto> = {}): TeamSettingsDto 
   ...o,
 });
 
-/** A ready world: one credential, one valid profile `lead`, two projects. */
+/** A ready world: one credential, one valid profile `lead`. */
 export function mockWorld(w: World = {}): MockApi {
   const agents = w.agents ?? [];
   const routes: Record<string, Handler> = {
@@ -165,7 +157,6 @@ export function mockWorld(w: World = {}): MockApi {
     "GET /api/credentials": () => json({ credentials: w.credentials ?? [credential()] }),
     "GET /api/profiles": () =>
       json({ dir: "/h/of/profiles", profiles: w.profiles ?? [profileSummary("lead")] }),
-    "GET /api/projects": () => json({ projects: w.projects ?? [project("app"), project("docs")] }),
     "GET /api/secrets": () => json({ secrets: w.secrets ?? [] }),
     "GET /api/users": () => json({ users: w.users ?? [] }),
     "GET /api/settings/team": () => json(teamSettings(w.team)),

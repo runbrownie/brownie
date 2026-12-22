@@ -19,9 +19,6 @@ export const ACTION_VERBS = [
   "kit_created",
   "kit_updated",
   "kit_deleted",
-  "project_created",
-  "project_updated",
-  "project_deleted",
   "source_added",
   "source_updated",
   "source_removed",
@@ -56,7 +53,6 @@ export const ACTION_SUBJECT_KINDS = [
   "agent",
   "profile",
   "kit",
-  "project",
   "source",
   "secret",
   "credential",
@@ -121,7 +117,7 @@ export type ChatActionActor = z.infer<typeof chatActionActorSchema>;
 
 /**
  * A `chat_action` row's payload (spec §6.2). `subject` is a reference or a name, never a value: an agent's ref, a
- * profile's, kit's, project's or credential's name, a source's repo (or name), a secret's display name, a schedule's
+ * profile's, kit's or credential's name, a source's repo (or name), a secret's display name, a schedule's
  * or task's key. `effect` is a sensitive change's sentence. `detail` is the second name a sentence needs, never a
  * value: the assignee's ref for `task_assigned` (null when unassigned), the new status (`done`) for `task_status`, the
  * target's ref for `schedule_created`, the Config section a loosening or granting row's Review opens (`secrets`; a

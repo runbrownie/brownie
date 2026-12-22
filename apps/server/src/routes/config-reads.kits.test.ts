@@ -18,7 +18,7 @@ beforeAll(async () => {
     (await call("POST", "/api/profiles", { name: "dev", description: "D.", harness: "claude" }))
       .statusCode,
   ).toBe(201);
-  await writeProfileFiles(h.db, h.brownieHome, "dev", {
+  await writeProfileFiles(h.db, h.home, "dev", {
     "profile.yaml": "harness: claude\ndescription: D.\nkits: [acme]\n",
   });
   await h.seedAgent({ handle: "ada", yaml: { kits: ["acme"] } });
@@ -45,7 +45,7 @@ test("reading a profile and an agent's config never re-indexes every kit", async
 });
 
 test("writes check a kit as its documents are now: one broken past the index is refused before any scan saw it", async () => {
-  await writeKitFiles(h.db, h.brownieHome, "acme", {
+  await writeKitFiles(h.db, h.home, "acme", {
     "kit.yaml": "description: [not, a, string]\n",
   });
   const cfg = (await call("GET", "/api/profiles/dev/config")).json();

@@ -20,9 +20,11 @@ export function mountConfigToml(): string {
   return `rejected_names = ${list(DRIVE_REJECTED_NAMES)}\nimmediate_claim_names = ${list(["*.lock"])}\n`;
 }
 
-/** Where a Host runner mounts the drive for a workspace owner: `~/brownie/<ref>`. */
+/** Where a Host runner mounts the drive for a workspace owner: `~/.brownie/drive/<ref>`, beside `~/.brownie/run`
+ * (not `~/brownie`, where `git clone …/brownie` lands: D54).
+ */
 export const hostMountPoint = (ownerRef: string, home: string = os.homedir()) =>
-  path.join(home, "brownie", ownerRef);
+  path.join(home, ".brownie", "drive", ownerRef);
 
 /** The mount's token file: `$XDG_RUNTIME_DIR/brownie/<ref>.token`, else `~/.brownie/run/<ref>.token`. */
 export function hostTokenFile(

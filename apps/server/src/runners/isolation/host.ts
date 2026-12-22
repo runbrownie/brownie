@@ -1,6 +1,6 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, renameSync, writeFileSync } from "node:fs";
-import { access, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { chmodSync, renameSync, type Stats, writeFileSync } from "node:fs";
+import { access, lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -22,7 +22,6 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
-import { agentWorkdir, hostBinDir } from "../../workspace/paths.ts";
 import type {
   IsolationCapabilities,
   ProbeResult,
@@ -37,13 +36,18 @@ import type {
   WorkloadRef,
   WorkloadSpec,
 } from "../types.ts";
+import { ROOT_EXEC_ENV } from "./docker/container-spec.ts";
 
+/** The system's `fusermount3`, by absolute path (the PATH is never searched). */
+const FUSERMOUNT3 = "/usr/bin/fusermount3";
 /** How long a start waits for the mount's status file (spec §7.5). */
 const MOUNT_READY_MS = 15_000;
 /** The token file is rewritten this often, well inside the token's hour (spec §7.2). */
 const TOKEN_ROTATE_MS = 30 * 60_000;
 /** SIGTERM flushes the mount; this long before it is killed. */
 const MOUNT_STOP_MS = 30_000;
+/** How long `fusermount3` may take before the start gives up on it. */
+const FUSERMOUNT_MS = 10_000;
 
 /** What a Host runner needs to mount the drive: its address, the token minting and the binary. */
 export interface HostDrive {
@@ -59,6 +63,8 @@ type HostMount = {
   rotate: NodeJS.Timeout;
   tokenFile: string;
   pidFile: string;
+  /** Set once the mount is being ended: every end of it waits for the same one. */
+  ending?: Promise<void>;
 };
 
 const hasProcess = (j: AgentRecord["runtimeJournal"] | undefined) =>
@@ -82,13 +88,18 @@ export class HostIsolation implements RunnerIsolation {
   private readonly journal: Pick<ProcessJournal, "reap" | "snapshot">;
   private readonly mounts = new Map<string, HostMount>();
   private readonly starting = new Map<string, Promise<void>>();
+  /** The mounts being ended, by owner: a start for the owner waits for its last mount to be gone. */
+  private readonly ending = new Map<string, Promise<void>>();
   readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
 
   constructor(
     private readonly d: {
       connection: RunnerConnection;
       store: Pick<EventStore, "agentByIdSystem" | "listAgents">;
-      brownieHome: string;
+      /** The folder holding the Host `bwn` launcher (`writeHostBwn`), first on every Host process's PATH. */
+      bwnDir: string;
+      /** Writes the launcher again when it is missing or re-pointed (`writeHostBwn`): run before every start. */
+      ensureBwn?: () => Promise<unknown>;
       /** The snapshots and the verified reap; by default a `ProcessJournal` whose `ps` runs over `connection`. */
       journal?: Pick<ProcessJournal, "reap" | "snapshot">;
       /** The server's env, whose allowlisted names start every harness process (`baseEnv`); default `process.env`. */
@@ -98,14 +109,21 @@ export class HostIsolation implements RunnerIsolation {
        * a fake process's pid isn't ours, and must never be journaled or signalled.
        */
       trackProcesses?: boolean;
-      /**
-       * The drive mount (spec §7.4): a `mindmount mount` child of the server at `~/brownie/<ref>`, and the workload's cwd
-       * inside it. Absent (a test without a drive), `ensure` keeps the workdir under `brownieHome` the legacy start
-       * pipeline still writes, until the data folder goes.
-       */
-      drive?: HostDrive;
+      /** The drive mount (spec §7.4): a `mindmount mount` child of the server, and the workload's cwd inside it. */
+      drive: HostDrive;
       /** The host user's home, where the mount point is; default `os.homedir()`. */
       home?: string;
+      /** The `fusermount3` that unmounts a dead or leftover mount at the mount point; default `/usr/bin/fusermount3`. */
+      fusermountBin?: string;
+      /** `fs.lstat`, for the mount point's check; a test makes a dead mount with it. */
+      lstat?: typeof lstat;
+      /**
+       * Whether the mount point holds a live mount or was unmounted, when the caller knows (default: a live mount is on
+       * another device than its parent folder, and anything else must be an empty folder). A test with a fake mindmount
+       * has no device to look at: `mounted` is a live mount (lazily unmounted, as one on another device is), `unmounted`
+       * counts as an empty folder whatever the fake left in it.
+       */
+      mountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
       /**
@@ -113,6 +131,8 @@ export class HostIsolation implements RunnerIsolation {
        * one leaves. Absent (a test with no drive), every stop is the last.
        */
       hosts?: Pick<WorkspaceHosts, "live" | "othersLive">;
+      /** The server log: a failed mount's reason (the error's `detail`) is written there. */
+      log?: { warn: (o: object, msg: string) => void };
     },
   ) {
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
@@ -120,42 +140,34 @@ export class HostIsolation implements RunnerIsolation {
     if (d.trackProcesses ?? true) this.snapshot = (pid) => journal.snapshot(pid);
   }
 
-  /**
-   * The owner's mount point `~/brownie/<ref>` is the drive root, and its own folder there the cwd. Without a drive (a
-   * test's fake drive, with no server to mount) nothing is mounted: the cwd is the data-folder workdir and the drive
-   * root a name under `brownieHome`, so a test never touches the user's own home. That fallback goes with the data
-   * folder.
-   */
+  /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */
   paths(ownerRef: string): WorkloadPaths {
-    const bwn = path.join(hostBinDir(this.d.brownieHome), "bwn");
-    if (!this.d.drive)
-      return {
-        cwd: agentWorkdir(this.d.brownieHome, ownerRef),
-        driveRoot: path.join(this.d.brownieHome, "drive", ownerRef),
-        bwn,
-      };
     const driveRoot = hostMountPoint(ownerRef, this.d.home ?? os.homedir());
-    return { cwd: path.join(driveRoot, "agents", ownerRef), driveRoot, bwn };
+    return {
+      cwd: path.join(driveRoot, "agents", ownerRef),
+      driveRoot,
+      bwn: path.join(this.d.bwnDir, "bwn"),
+    };
   }
 
   /**
    * Mounts the drive for the owner (once; a live mount is kept and its token file rewritten) and returns the workload
-   * at `paths`: cwd `~/brownie/<ref>/agents/<ref>`, drive root `~/brownie/<ref>`. Without a drive, no mount.
+   * at `paths`: the cwd is the owner's folder on the mounted drive.
    */
   async ensure(w: WorkloadSpec, signal: AbortSignal): Promise<Workload> {
     signal.throwIfAborted();
     const home = this.d.home ?? os.homedir();
     const { cwd, driveRoot } = this.paths(w.ownerRef);
-    const drive = this.d.drive;
-    if (drive) {
-      const key = w.ownerRef;
-      let pending = this.starting.get(key);
-      if (!pending) {
-        pending = this.mount(w, drive, driveRoot, signal).finally(() => this.starting.delete(key));
-        this.starting.set(key, pending);
-      }
-      await pending;
+    const key = w.ownerRef;
+    await this.d.ensureBwn?.();
+    let pending = this.starting.get(key);
+    if (!pending) {
+      pending = this.mount(w, this.d.drive, driveRoot, signal).finally(() =>
+        this.starting.delete(key),
+      );
+      this.starting.set(key, pending);
     }
+    await pending;
     await mkdir(cwd, { recursive: true });
     return { ownerId: w.ownerId, ownerRef: w.ownerRef, cwd, driveRoot, home };
   }
@@ -171,6 +183,24 @@ export class HostIsolation implements RunnerIsolation {
     mountPoint: string,
     signal: AbortSignal,
   ): Promise<void> {
+    try {
+      await this.mountOnce(w, drive, mountPoint, signal);
+    } catch (err) {
+      if (err instanceof AgentStartError && err.detail)
+        this.d.log?.warn({ ref: w.ownerRef, detail: err.detail }, "the drive mount failed");
+      throw err;
+    }
+  }
+
+  private async mountOnce(
+    w: WorkloadSpec,
+    drive: HostDrive,
+    mountPoint: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    // The owner's last mount is still ending (a stop): it is gone, with its files, before the next one starts.
+    for (let e = this.ending.get(w.ownerRef); e; e = this.ending.get(w.ownerRef)) await e;
+    signal.throwIfAborted();
     const env = this.d.serverEnv ?? process.env;
     const tokenFile = hostTokenFile(w.ownerRef, env, this.d.home);
     const live = this.mounts.get(w.ownerRef);
@@ -187,7 +217,7 @@ export class HostIsolation implements RunnerIsolation {
       () => undefined,
     );
     if (stale) await this.journal.reap({ proc: stale, descendants: [] });
-    await mkdir(mountPoint, { recursive: true });
+    await this.prepareMountPoint(mountPoint);
     const configFile = path.join(runDir, `${w.ownerRef}.mount.toml`);
     await writeFile(configFile, mountConfigToml(), { mode: 0o600 });
     writeTokenFileSync(tokenFile, await this.tokenFor(w.ownerId, drive));
@@ -281,6 +311,65 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /**
+   * Before mounting (this Host holds no live mount for the owner): a dead FUSE mount (`lstat` fails with ENOTCONN, a
+   * crashed mount's leftover) and a live one that isn't this Host's (another device than its parent folder) are lazily
+   * unmounted, never mounted over; a missing folder is made, its parents `~/.brownie` and `~/.brownie/drive` private.
+   * A link, a file, a mount still there after the unmount, or a folder with files fails the start, and the reason goes
+   * to the log (`detail`), not the user's message. Links are never followed; files are never mounted over, moved or
+   * copied.
+   */
+  private async prepareMountPoint(mountPoint: string): Promise<void> {
+    const lstatOf = this.d.lstat ?? lstat;
+    const refuse = (reason: string) =>
+      new AgentStartError(MOUNT_FAILED, undefined, undefined, `${mountPoint}: ${reason}`);
+    const look = () => lstatOf(mountPoint).catch((e: NodeJS.ErrnoException) => e);
+    const unmount = (what: string) =>
+      new Promise<void>((resolve, reject) =>
+        execFile(
+          this.d.fusermountBin ?? FUSERMOUNT3,
+          ["-uz", mountPoint],
+          {
+            env: Object.fromEntries(ROOT_EXEC_ENV.map((e) => e.split("=") as [string, string])),
+            timeout: FUSERMOUNT_MS,
+          },
+          (err) =>
+            err ? reject(refuse(`unmounting the ${what} failed: ${err.message}`)) : resolve(),
+        ),
+      );
+    /** Whether a live mount is at the mount point: the caller's answer, else another device than the parent's. */
+    const mounted = async (st: Stats) => {
+      const state = await this.d.mountState?.(mountPoint);
+      if (state) return state === "mounted";
+      const parent = await lstatOf(path.dirname(mountPoint)).catch(() => undefined);
+      return parent !== undefined && parent.dev !== st.dev;
+    };
+    let st = await look();
+    if (st instanceof Error && st.code === "ENOTCONN") {
+      await unmount("dead mount");
+      st = await look();
+    }
+    if (st instanceof Error) {
+      if (st.code !== "ENOENT") throw refuse(`can't be read: ${st.message}`);
+      // `~/.brownie` and `~/.brownie/drive` too, when missing: each made 0700.
+      await mkdir(mountPoint, { recursive: true, mode: 0o700 });
+      return;
+    }
+    if (st.isSymbolicLink()) throw refuse("is a link");
+    if (!st.isDirectory()) throw refuse("not a folder");
+    if (await mounted(st)) {
+      // Not this Host's (it holds none for the owner): a mount a crashed server left, or one mounted by hand.
+      await unmount("mount left there");
+      st = await look();
+      if (st instanceof Error) throw refuse(`can't be read: ${st.message}`);
+      if (await mounted(st)) throw refuse("still mounted after unmounting it");
+    }
+    if (st.isSymbolicLink()) throw refuse("is a link");
+    if (!st.isDirectory()) throw refuse("not a folder");
+    if ((await this.d.mountState?.(mountPoint)) === "unmounted") return;
+    if ((await readdir(mountPoint)).length > 0) throw refuse("not empty and not a mount");
+  }
+
+  /**
    * A start that failed leaves neither the mount config nor the mount point folder. The folder goes only if it is empty
    * (never recursive: a live mount would make it non-empty or the removal fail, and its contents are never touched).
    */
@@ -289,13 +378,35 @@ export class HostIsolation implements RunnerIsolation {
     await rmdir(mountPoint).catch(() => {});
   }
 
+  /**
+   * The server is closing: every mount this Host holds ends (the agents' own stops don't end one a clean exit leaves),
+   * the ones still starting once they are up.
+   */
+  async close(): Promise<void> {
+    await Promise.allSettled([...this.starting.values()]);
+    await Promise.all([...this.mounts].map(([ownerRef, m]) => this.endMount(ownerRef, m)));
+    await Promise.allSettled([...this.ending.values()]);
+  }
+
   /** SIGTERM and wait (30 s, then SIGKILL); the token file and the journal entry go with it. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
     if (m) await this.endMount(ownerRef, m);
   }
 
-  private async endMount(ownerRef: string, m: HostMount): Promise<void> {
+  /** Ends `m` once, however many ask; a start for the owner waits for it (`ending`). */
+  private endMount(ownerRef: string, m: HostMount): Promise<void> {
+    if (!m.ending) {
+      const ending = this.endOnce(ownerRef, m).finally(() => {
+        if (this.ending.get(ownerRef) === ending) this.ending.delete(ownerRef);
+      });
+      m.ending = ending;
+      this.ending.set(ownerRef, ending);
+    }
+    return m.ending;
+  }
+
+  private async endOnce(ownerRef: string, m: HostMount): Promise<void> {
     if (this.mounts.get(ownerRef) === m) this.mounts.delete(ownerRef);
     clearInterval(m.rotate);
     if (m.child.exitCode === null && m.child.signalCode === null) {
@@ -309,10 +420,16 @@ export class HostIsolation implements RunnerIsolation {
         await m.exited;
       }
     }
-    await Promise.all([rm(m.tokenFile, { force: true }), rm(m.pidFile, { force: true })]);
+    // Only this mount's own files: a newer mount of the owner (none starts while this one ends) keeps its own.
+    if (!this.mounts.has(ownerRef)) await rm(m.tokenFile, { force: true });
+    const journaled = await readFile(m.pidFile, "utf8").then(
+      (t) => (JSON.parse(t) as { pid?: number }).pid,
+      () => undefined,
+    );
+    if (journaled !== undefined && journaled === m.child.pid) await rm(m.pidFile, { force: true });
   }
 
-  /** The server's allowlisted names, with the folder holding the host `bwn` link first on PATH. */
+  /** The server's allowlisted names, with the folder holding the Host `bwn` launcher first on PATH. */
   baseEnv(): Record<string, string> {
     const serverEnv = this.d.serverEnv ?? process.env;
     const env: Record<string, string> = {};
@@ -320,7 +437,7 @@ export class HostIsolation implements RunnerIsolation {
       const v = serverEnv[k];
       if (v) env[k] = v;
     }
-    const bin = hostBinDir(this.d.brownieHome);
+    const bin = this.d.bwnDir;
     env.PATH = env.PATH ? `${bin}:${env.PATH}` : bin;
     return env;
   }

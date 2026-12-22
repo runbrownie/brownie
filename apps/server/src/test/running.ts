@@ -24,7 +24,7 @@ export async function asRunning(app: FastifyInstance, ...agents: AgentRecord[]):
   for (const a of agents) {
     const row = await app.store.agentByIdSystem(a.id);
     if (!row) throw new Error(`asRunning: no agent ${a.handle}`);
-    // A spawned agent resolves with its spawner (its credential and projects come from there).
+    // A spawned agent resolves with its spawner (its credential comes from there).
     const spawner =
       row.kind === "ephemeral" ? await app.store.agentByIdSystem(row.reportsTo) : undefined;
     started.set(a.id, await app.resolver.effective(row, spawner ?? undefined));

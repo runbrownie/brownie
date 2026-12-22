@@ -1,6 +1,3 @@
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { refOf } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
@@ -16,7 +13,6 @@ import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { asRunning } from "../test/running.ts";
-import { agentStateDir } from "../workspace/paths.ts";
 import { SWEEP_INTERVAL_MS } from "./lifecycle.ts";
 import { Reaper } from "./reaper.ts";
 
@@ -37,11 +33,18 @@ beforeEach(() => {
   now = Date.now();
 });
 
-const writeProfile = (app: { db: Db; brownieHome: string }, name: string, y: string) =>
-  writeProfileFiles(app.db, app.brownieHome, name, {
+const writeProfile = (app: { db: Db; home: string }, name: string, y: string) =>
+  writeProfileFiles(app.db, app.home, name, {
     "profile.yaml": y,
     "AGENTS.md": `# ${name}\n`,
   });
+
+/** Writes a file into the agent's folder on the test's fake drive. */
+const plant = (app: T, ref: string, rel = "notes.md") =>
+  app.drive.write(`/agents/${ref}/${rel}`, Buffer.from("the agent's work"));
+/** Whether the agent's folder on the drive still holds anything. */
+const hasFolder = (app: T, ref: string) =>
+  [...app.drive.files().keys()].some((k) => k.startsWith(`/agents/${ref}/`));
 
 interface Child {
   id: string;
@@ -376,7 +379,7 @@ test("a failed TTL termination undoes only its own latch: another termination's 
   expect(c.rt.isTerminated()).toBe(false);
 });
 
-test("workspace deleted after the grace, not when pinned; unpin after grace deletes at the next run; a planted symlink is removed as a link", async () => {
+test("workspace deleted after the grace, not when pinned; unpin after grace deletes at the next run", async () => {
   const s = await setup();
   const a = await s.spawnHibernated("a");
   const b = await s.spawnHibernated("b");
@@ -384,32 +387,24 @@ test("workspace deleted after the grace, not when pinned; unpin after grace dele
     await s.t.app.terminator.terminate(c.id, await seedTestUser(s.t.db, "or"));
   await a.rt.settled();
   await b.rt.settled();
-  const ws = s.t.app.workspace;
-  const outside = mkdtempSync(path.join(tmpdir(), "bwn-outside-"));
-  writeFileSync(path.join(outside, "keep.txt"), "not the agent's");
-  symlinkSync(outside, path.join(ws.workdir(a.ref), "planted"));
-  // The Brownie-owned state folder (persona backups live there once a reset happened).
-  const stateA = agentStateDir(s.t.brownieHome, a.ref);
-  mkdirSync(path.join(stateA, "persona"), { recursive: true });
+  for (const c of [a, b]) await plant(s.t, c.ref);
   await s.t.app.store.setWorkspacePinned(b.id, true);
 
   now = Date.now() + 3 * day - 60_000; // inside the grace
   await s.reaper.run();
-  expect(existsSync(ws.workdir(a.ref))).toBe(true);
+  expect(hasFolder(s.t, a.ref)).toBe(true);
 
   now += 2 * 60_000; // past it
   await s.reaper.run();
-  expect(existsSync(ws.workdir(a.ref))).toBe(false);
-  expect(existsSync(stateA)).toBe(false);
-  expect(existsSync(path.join(outside, "keep.txt"))).toBe(true); // the link went, not its target
+  expect(hasFolder(s.t, a.ref)).toBe(false);
   expect((await s.row(a.id)).workspaceDeletedAt).toEqual(new Date(now));
-  expect(existsSync(ws.workdir(b.ref))).toBe(true); // pinned
+  expect(hasFolder(s.t, b.ref)).toBe(true); // pinned
   expect((await s.row(b.id)).workspaceDeletedAt).toBeNull();
 
   await s.t.app.store.setWorkspacePinned(b.id, false);
   now += SWEEP_INTERVAL_MS;
   await s.reaper.run();
-  expect(existsSync(ws.workdir(b.ref))).toBe(false);
+  expect(hasFolder(s.t, b.ref)).toBe(false);
   expect((await s.row(b.id)).workspaceDeletedAt).toEqual(new Date(now));
 });
 
@@ -419,7 +414,7 @@ test("a pin that lands after the candidate was read unpinned keeps the workspace
   await s.t.app.terminator.terminate(c.id, await seedTestUser(s.t.db, "or"));
   await c.rt.settled();
   const ws = s.t.app.workspace;
-  mkdirSync(path.join(agentStateDir(s.t.brownieHome, c.ref), "persona"), { recursive: true });
+  await plant(s.t, c.ref);
   const observed: boolean[] = [];
   const original = ws.deleteWorkspace.bind(ws);
   vi.spyOn(ws, "deleteWorkspace").mockImplementation(async (ref, stillUnpinned, markDeleted) => {
@@ -440,8 +435,7 @@ test("a pin that lands after the candidate was read unpinned keeps the workspace
   now = Date.now() + 3 * day + 1;
   await s.reaper.run();
   expect(observed).toEqual([true, false]);
-  expect(existsSync(ws.workdir(c.ref))).toBe(true);
-  expect(existsSync(agentStateDir(s.t.brownieHome, c.ref))).toBe(true);
+  expect(hasFolder(s.t, c.ref)).toBe(true);
   expect((await s.row(c.id)).workspaceDeletedAt).toBeNull();
 });
 
@@ -450,6 +444,7 @@ test("a failing deletion is logged and retried by the next run", async () => {
   const c = await s.spawnHibernated("f");
   await s.t.app.terminator.terminate(c.id, await seedTestUser(s.t.db, "or"));
   await c.rt.settled();
+  await plant(s.t, c.ref);
   vi.spyOn(s.t.app.workspace, "deleteWorkspace").mockRejectedValueOnce(
     new Error("EBUSY: resource busy or locked"),
   );
@@ -459,10 +454,10 @@ test("a failing deletion is logged and retried by the next run", async () => {
     expect.objectContaining({ agent: c.handle }),
     "deleting a workspace failed; retrying next sweep",
   );
-  expect(existsSync(s.t.app.workspace.workdir(c.ref))).toBe(true);
+  expect(hasFolder(s.t, c.ref)).toBe(true);
   expect((await s.row(c.id)).workspaceDeletedAt).toBeNull();
   await s.reaper.run();
-  expect(existsSync(s.t.app.workspace.workdir(c.ref))).toBe(false);
+  expect(hasFolder(s.t, c.ref)).toBe(false);
   expect((await s.row(c.id)).workspaceDeletedAt).not.toBeNull();
 });
 
@@ -533,10 +528,11 @@ test("a stuck agent's workspace is kept past the grace until it is cleared", asy
   await s.t.app.terminator.terminate(c.id, await seedTestUser(s.t.db, "or"));
   await c.rt.settled();
   expect((await s.row(c.id)).errorKind).toBe("stop_failed");
+  await plant(s.t, c.ref);
   now = Date.now() + 3 * day + 1;
   await s.reaper.run();
   await c.rt.settled();
-  expect(existsSync(s.t.app.workspace.workdir(c.ref))).toBe(true);
+  expect(hasFolder(s.t, c.ref)).toBe(true);
   expect((await s.row(c.id)).workspaceDeletedAt).toBeNull();
 });
 
@@ -850,10 +846,10 @@ test("the reaper never deletes a workspace because of a session", async () => {
     where id in (${archived}, ${deleted})`;
   await s.t
     .sql`update agents set deleted_at = ${new Date(now - 9 * day).toISOString()} where id = ${deleted}`;
-  const workdir = s.t.app.workspace.workdir(await refOfId(s, s.lead.id));
-  writeFileSync(path.join(workdir, "notes.md"), "shared work");
+  const leadRef = await refOfId(s, s.lead.id);
+  await plant(s.t, leadRef);
   await s.reaper.run();
-  expect(existsSync(path.join(workdir, "notes.md"))).toBe(true);
+  expect(hasFolder(s.t, leadRef)).toBe(true);
   const rows = await s.t.sql<{ terminated_at: Date | null; workspace_deleted_at: Date | null }[]>`
     select terminated_at, workspace_deleted_at from agents where id in (${archived}, ${deleted}, ${s.lead.id})`;
   expect(rows).toEqual(Array(3).fill({ terminated_at: null, workspace_deleted_at: null }));

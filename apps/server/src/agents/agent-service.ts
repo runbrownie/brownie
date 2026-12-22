@@ -32,6 +32,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "d
 import type { OrgAction, OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { withDeadlockRetry } from "../db-errors.ts";
 import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
+import type { Workspace } from "../drive/workspace.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG, noImageMessage } from "../field-messages.ts";
 import type { FormService } from "../forms/form-service.ts";
@@ -67,9 +68,8 @@ import { firstMessagesOf } from "../sessions/first-message.ts";
 import { sessionDisplayName } from "../sessions/handle.ts";
 import { moveToParent } from "../sessions/redirect.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
-import { WorkspaceError } from "../workspace/links.ts";
+import { WorkspaceError } from "../workspace/errors.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import type { SeedCheck, Workspace } from "../workspace/workspace.ts";
 import type { RuntimeLog } from "./agent-runtime.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { configRefs } from "./config-service.ts";
@@ -169,7 +169,7 @@ function materializeFailure(err: unknown, actor: Actor): unknown {
     409,
     "profile_invalid",
     actor.kind === "agent"
-      ? "The profile's or a project's folder can't be used to set up this agent; ask a human."
+      ? "The profile can't be used to set up this agent; ask a human."
       : err.message,
   );
 }
@@ -853,7 +853,7 @@ export class AgentService {
         // A session has no config of its own: it shows its parent's (B2 §5).
         const configRef = r.kind === "session" ? (managers.get(r.reportsTo)?.ref ?? ref) : ref;
         const yaml = await yamlOf(configRef);
-        // A spawned agent runs on its spawner's credential and projects (spec §9).
+        // A spawned agent runs on its spawner's credential (spec §9).
         // A hidden spawner's file is not read for a viewer who can't see it.
         const spawner = managers.get(r.reportsTo);
         const owner =
@@ -916,7 +916,6 @@ export class AgentService {
           avatarVersion: await this.d.configs.avatarVersion(configRef),
           color: r.kind === "session" ? (parentColor.get(r.reportsTo) ?? null) : r.color,
           credential: owner?.credential ?? null,
-          projects: [...(owner?.projects ?? [])].sort(),
           depth,
           archivedAt: r.archivedAt ? r.archivedAt.toISOString() : null,
           ...terminationFields(r, managers),
@@ -1217,15 +1216,6 @@ export class AgentService {
     return { kind: "agent", row: m, ref: p.ref, handle: p.handle };
   }
 
-  /** The host paths of the registered projects among `names` (unknown names are the validator's to report). */
-  private async projectPaths(names: string[]): Promise<{ name: string; hostPath: string }[]> {
-    if (!names.length) return [];
-    return this.d.db
-      .select({ name: schema.projects.name, hostPath: schema.projects.hostPath })
-      .from(schema.projects)
-      .where(inArray(schema.projects.name, unique(names)));
-  }
-
   /** Rule 8 for an agent actor: it never reaches a runner that isn't sandboxed. A human is never judged by it. */
   private assertSandboxed(
     actor: Actor,
@@ -1373,7 +1363,7 @@ export class AgentService {
     const credential = await this.createCredential(b.credential, harness);
     const manager = await this.resolveManager(b.reportsTo, viewer);
 
-    // Spec §8.1: the profile is copied into the new agent's `config/`, plus the body's projects, credential, may_spawn.
+    // Spec §8.1: the profile is copied into the new agent's config, plus the body's credential and may_spawn.
     const copy = profile ? readProfileCopy(profile, profile.name) : NO_PROFILE_COPY;
     const { profileYaml, persona } = copy;
     const files = copyFiles(
@@ -1381,7 +1371,6 @@ export class AgentService {
       agentYamlText(profileYaml, {
         harness,
         runner: runnerName,
-        ...(b.projects ? { projects: b.projects } : {}),
         credential,
         ...(b.image !== undefined ? { image: b.image } : {}),
         ...(b.model !== undefined ? { model: b.model } : {}),
@@ -1416,7 +1405,7 @@ export class AgentService {
     }).filter((i) => i.severity === "error");
     if (!actsAsHuman(actor)) {
       // The agent is judged on what it changed from the profile's copy (the human-written baseline): its own
-      // projects, credential and may_spawn are on its allowlist. The runner is its pick at creation (spec §10.1;
+      // credential and may_spawn are on its allowlist. The runner is its pick at creation (spec §10.1;
       // one outside a sandbox was already refused by assertCreateSandboxed), so the baseline carries the resolved runner.
       const baseline = configs.parse(
         contents({
@@ -1456,26 +1445,9 @@ export class AgentService {
       });
     }
     if (issues.length) throw configInvalid(issues);
-    const prep: SeedCheck = {
-      handle: b.handle,
-      displayName,
-      description,
-      config: { harness, skills: profile?.config.skills ?? [] },
-      manager:
-        manager.kind === "agent"
-          ? {
-              kind: "agent",
-              ref: manager.ref,
-              handle: manager.handle,
-              displayName: manager.row.displayName,
-            }
-          : { kind: "human", ref: manager.ref, handle: manager.handle, name: manager.name },
-      // The agent.yaml's own projects only: its kits' projects are checked (and linked) at its start, not at create.
-      grants: await this.projectPaths(parsed.yaml.projects),
-    };
     // Spec §4.4: the principal first (it settles the handle and gives the ref the folder is named by), then the
-    // folders under the ref's lock (config/, then workspace/), then the rows. A failure after a folder removes what
-    // this create made (AgentConfigStore.create isn't transactional); the rollback removes the principal.
+    // config under the ref's lock (its documents and its drive folder), then the rows. A failure after the config
+    // removes what this create made (AgentConfigStore.create isn't transactional); the rollback removes the principal.
     const made: {
       id?: string;
       ref?: string;
@@ -1514,7 +1486,7 @@ export class AgentService {
           ) as Partial<Record<AgentConfigFile, string>>;
           await configs.create({ id, ref: principal.ref }, written, copy.fromProfile);
           made.config = true;
-          await workspace.seedWorkspace(principal.ref, profile, prep);
+          await workspace.checkCreate(profile?.config.skills ?? []);
         });
         made.stage = "rows";
         await this.assertUserEnabled(tx, manager);
@@ -1549,13 +1521,9 @@ export class AgentService {
       });
     } catch (err) {
       if (err instanceof HandleTakenError) throw handleTaken();
-      // folder_exists means that folder isn't ours: leave it alone (config/ is ours once its create returned).
-      const foreign = err instanceof FieldError && err.code === "folder_exists";
       const { id: madeId, ref } = made;
-      if (madeId && ref && made.stage !== "principal") {
-        if (made.config && !foreign) await workspace.discard(ref).catch(() => {});
-        if (made.config || !foreign) await configs.discard({ id: madeId, ref }).catch(() => {});
-      }
+      if (madeId && ref && made.stage !== "principal")
+        await configs.discard({ id: madeId, ref }).catch(() => {});
       throw made.stage === "folder" ? materializeFailure(err, actor) : err;
     }
     await this.peerEvents(id, { kind: "joined", ...this.byOf(actor) }, noPeers);

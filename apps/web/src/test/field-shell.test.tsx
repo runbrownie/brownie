@@ -34,22 +34,22 @@ test("FieldShell wires label, help and error; error replaces help", () => {
 test("FieldShell legend is invalid with an error, and its label may carry a marker", () => {
   render(
     <FieldShell
-      name="projects"
+      name="skills"
       label={
         <>
-          Projects <span id="m">Custom</span>
+          Skills <span id="m">Custom</span>
         </>
       }
       legend
       describedBy="m"
-      error="Project docs isn't registered."
+      error="Skill docs isn't in the Library."
     >
       {() => <input aria-label="x" />}
     </FieldShell>,
   );
-  const group = screen.getByRole("group", { name: "Projects Custom" });
+  const group = screen.getByRole("group", { name: "Skills Custom" });
   expect(group).toHaveAttribute("aria-invalid", "true");
-  expect(group).toHaveAttribute("aria-describedby", "field-projects-error m");
+  expect(group).toHaveAttribute("aria-describedby", "field-skills-error m");
 });
 
 test("FormField keeps its API (S1 tests stay green)", () => {
@@ -86,11 +86,11 @@ test("the note line is always rendered, also without help or error", () => {
 
 test("extra describedBy ids are kept beside the visible note", () => {
   render(
-    <FieldShell name="p" label="Projects" legend help="h" describedBy="marker">
+    <FieldShell name="p" label="Skills" legend help="h" describedBy="marker">
       {() => <input aria-label="x" />}
     </FieldShell>,
   );
-  expect(screen.getByRole("group", { name: "Projects" })).toHaveAttribute(
+  expect(screen.getByRole("group", { name: "Skills" })).toHaveAttribute(
     "aria-describedby",
     "field-p-help marker",
   );

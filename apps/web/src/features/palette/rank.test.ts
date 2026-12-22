@@ -123,7 +123,7 @@ describe("GO_TO", () => {
       usage: "/usage",
       "settings-credentials": "/settings/credentials",
       "settings-secrets": "/settings/secrets",
-      "settings-projects": "/settings/projects",
+      "settings-runners": "/settings/runners",
       "settings-users": "/settings/users",
       "settings-team": "/settings/team",
     });

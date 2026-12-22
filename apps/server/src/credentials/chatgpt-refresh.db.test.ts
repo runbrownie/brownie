@@ -382,7 +382,6 @@ function codexStart(ref: string, accountKey: string): PrepareInput {
     } as unknown as Effective,
     fromImage: true,
     manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
-    grants: [],
     peers: [],
     reports: [],
     humans: [],

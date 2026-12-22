@@ -4,7 +4,7 @@
 // brownie-base:dev and the CLI bundle (pnpm build). `--local` runs the agents on the host instead
 // (BROWNIE_ALLOW_HOST_RUNNERS=true for this run only). The token is read from that file at run time into a Brownie
 // credential and is never printed: everything this script prints goes through `redact`.
-// Uses a throwaway database and a temp BROWNIE_HOME; the human server and the agent listener listen on loopback
+// Uses a throwaway database and a temp folder; the human server and the agent listener listen on loopback
 // (Docker Desktop reaches loopback at host.docker.internal; on plain Linux the listener adds the bridge gateway).
 // Model: haiku.
 // Org: `lead` (top) with reports `ada` and `bob`; humans `or` and `sam`.
@@ -86,7 +86,7 @@ async function soft<T>(name: string, fn: () => Promise<T>): Promise<T | undefine
 // ---------- temp dirs ----------
 // realpath: macOS tmpdir is a /var symlink; Brownie works with canonical paths.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-smoke-msg-")));
-const brownieHome = path.join(root, "home");
+const home = path.join(root, "home");
 const hostClaudeDir = path.join(root, "host-claude");
 const hostSkillsDir = path.join(hostClaudeDir, "skills");
 const WORD = `KESTREL-${randomBytes(3).toString("hex").toUpperCase()}`;
@@ -434,7 +434,7 @@ async function finalChecks() {
 
 /** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  return writeProfileFiles(app.db, brownieHome, name, files);
+  return writeProfileFiles(app.db, home, name, files);
 }
 
 /** S10 §9.3: sign-up is invite-only once a user exists, so a later user signs up with an invite the inviter creates. */
@@ -486,7 +486,6 @@ try {
     ...process.env,
     DATABASE_URL: tdb.url,
     BROWNIE_SECRET_KEY: "s".repeat(40),
-    BROWNIE_HOME: brownieHome,
     BROWNIE_HOST_CLAUDE_DIR: hostClaudeDir,
     BROWNIE_DEFAULT_IMAGE: IMAGE,
     BROWNIE_ALLOW_HOST_RUNNERS: LOCAL ? "true" : "false",

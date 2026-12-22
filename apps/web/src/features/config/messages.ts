@@ -58,7 +58,6 @@ export const CONFIG_COPY = {
   envName: "Env name",
   addIt: "Add it",
   addServer: "Add server",
-  addProject: "Add project",
   applyChanges: "Apply changes",
   kindCommand: "Command",
   kindUrl: "URL",
