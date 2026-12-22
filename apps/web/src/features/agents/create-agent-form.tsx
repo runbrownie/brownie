@@ -500,6 +500,7 @@ function Runner() {
             {!none && s.riskOpen ? (
               <SandboxRiskBlock
                 label={s.harnessLabel ?? ""}
+                ssh={s.riskSsh}
                 checked={s.d.acknowledged === true}
                 onChange={s.set.acknowledged}
                 invalid={Boolean(note)}

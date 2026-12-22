@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { chmodSync, renameSync, type Stats, writeFileSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { access, lstat, mkdir, readdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,22 +8,16 @@ import type { AgentRuntimeSpec, Transport } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { AgentStartError } from "../../agents/errors.ts";
 import type { EventStore } from "../../agents/event-store.ts";
-import { ENV_ALLOWLIST } from "../../agents/runtime-spec.ts";
-import { workspaceOwner } from "../../agents/workspace-owner.ts";
 import {
-  FUSE_ALLOW_OTHER,
   hostMountPoint,
   hostTokenFile,
   MOUNT_FAILED,
   mountConfigToml,
 } from "../../drive/mount-config.ts";
 import type { DriveTokens } from "../../drive/tokens.ts";
-import type { AgentRecord } from "../../principals/principal-store.ts";
-import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { fuseMountsCheck, harnessChecks, mindmountCheck, serverAddressCheck } from "../checks.ts";
-import { listenerUrlOf } from "../server-url.ts";
 import type {
   BrowserSupport,
   IsolationCapabilities,
@@ -43,15 +37,26 @@ import type {
   WorkloadSpec,
 } from "../types.ts";
 import { ROOT_EXEC_ENV } from "./docker/container-spec.ts";
+import {
+  allowlistedEnv,
+  FUSERMOUNT3,
+  hasProcess,
+  journaledOwners,
+  journalOf,
+  MOUNT_READY_MS,
+  MOUNT_STOP_MS,
+  mindmountCacheDir,
+  mountArgs,
+  mountFailure,
+  mountStatusFile,
+  othersLiveIn,
+  probeServerOver,
+  TOKEN_ROTATE_MS,
+  waitForMountStatus,
+  withExactEnv,
+  writeTokenFileSync,
+} from "./host-shared.ts";
 
-/** The system's `fusermount3`, by absolute path (the PATH is never searched). */
-const FUSERMOUNT3 = "/usr/bin/fusermount3";
-/** How long a start waits for the mount's status file (spec §7.5). */
-const MOUNT_READY_MS = 15_000;
-/** The token file is rewritten this often, well inside the token's hour (spec §7.2). */
-const TOKEN_ROTATE_MS = 30 * 60_000;
-/** SIGTERM flushes the mount; this long before it is killed. */
-const MOUNT_STOP_MS = 30_000;
 /** How long `fusermount3` may take before the start gives up on it. */
 const FUSERMOUNT_MS = 10_000;
 
@@ -73,9 +78,6 @@ type HostMount = {
   ending?: Promise<void>;
 };
 
-const hasProcess = (j: AgentRecord["runtimeJournal"] | undefined) =>
-  Boolean(j?.proc || j?.descendants?.length);
-
 /**
  * Host isolation (spec §5.4, §12.1): the harness runs as the Connection's user, as today's local runtime. Its
  * processes are found again through the process journal (`runtime_journal`), reaped over the Connection.
@@ -92,7 +94,7 @@ export class HostIsolation implements RunnerIsolation {
   private readonly starting = new Map<string, Promise<void>>();
   /** The mounts being ended, by owner: a start for the owner waits for its last mount to be gone. */
   private readonly ending = new Map<string, Promise<void>>();
-  readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  readonly snapshot?: (harnessPid: number | undefined) => Promise<ProcessTree | undefined>;
 
   constructor(
     private readonly d: {
@@ -164,7 +166,9 @@ export class HostIsolation implements RunnerIsolation {
     };
     const journal = d.journal ?? new ProcessJournal({ connection: d.connection });
     this.journal = journal;
-    if (d.trackProcesses ?? true) this.snapshot = (pid) => journal.snapshot(pid);
+    // A process with no pid (it never started) has no tree to take.
+    if (d.trackProcesses ?? true)
+      this.snapshot = async (pid) => (pid === undefined ? undefined : journal.snapshot(pid));
   }
 
   /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */
@@ -249,29 +253,18 @@ export class HostIsolation implements RunnerIsolation {
     await writeFile(configFile, mountConfigToml(), { mode: 0o600 });
     writeTokenFileSync(tokenFile, await this.tokenFor(w.ownerId, drive));
     // mindmount's default cache, /var/cache/mindmount, is root's to create: the host user's own cache holds it.
-    const cacheDir = path.join(
-      env.XDG_CACHE_HOME || path.join(this.d.home ?? os.homedir(), ".cache"),
-      "brownie",
-      "mindmount",
-    );
+    const cacheDir = mindmountCacheDir(this.d.home ?? os.homedir(), env.XDG_CACHE_HOME);
     await mkdir(cacheDir, { recursive: true, mode: 0o700 });
 
-    const args = [
-      "mount",
+    const args = mountArgs({
       mountPoint,
-      "--server",
-      drive.url,
-      "--token-file",
+      url: drive.url,
       tokenFile,
-      "--config",
       configFile,
-      "--cache-dir",
       cacheDir,
-      "--uid",
-      String(process.getuid?.() ?? 0),
-      "--gid",
-      String(process.getgid?.() ?? 0),
-    ];
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+    });
     const child = spawn(drive.mindmountBin, args, { stdio: ["ignore", "ignore", "pipe"], env });
     let stderr = "";
     child.stderr?.on("data", (b: Buffer) => {
@@ -308,22 +301,21 @@ export class HostIsolation implements RunnerIsolation {
       }
     }
 
-    const status = path.join(mountPoint, ".mindmount", "status");
-    const deadline = Date.now() + (this.d.mountReadyMs ?? MOUNT_READY_MS);
+    const status = mountStatusFile(mountPoint);
     try {
-      for (;;) {
-        signal.throwIfAborted();
-        if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) break;
-        if (
-          await access(status).then(
+      const ready = await waitForMountStatus({
+        signal,
+        alive: () =>
+          child.exitCode === null && child.signalCode === null && child.pid !== undefined,
+        ready: () =>
+          access(status).then(
             () => true,
             () => false,
-          )
-        )
-          return;
-        if (Date.now() > deadline) break;
-        await sleep(50);
-      }
+          ),
+        deadlineMs: this.d.mountReadyMs ?? MOUNT_READY_MS,
+        pollMs: 50,
+      });
+      if (ready) return;
     } catch (err) {
       await this.endMount(w.ownerRef, m);
       await this.removeFailedMountFiles(configFile, mountPoint);
@@ -331,10 +323,7 @@ export class HostIsolation implements RunnerIsolation {
     }
     await this.endMount(w.ownerRef, m);
     await this.removeFailedMountFiles(configFile, mountPoint);
-    const text = stderr.trim();
-    throw text.includes("user_allow_other")
-      ? new AgentStartError(FUSE_ALLOW_OTHER)
-      : new AgentStartError(MOUNT_FAILED, undefined, undefined, text.slice(0, 500) || undefined);
+    throw mountFailure(stderr);
   }
 
   /**
@@ -458,15 +447,7 @@ export class HostIsolation implements RunnerIsolation {
 
   /** The server's allowlisted names, with the folder holding the Host `bwn` launcher first on PATH. */
   baseEnv(): Record<string, string> {
-    const serverEnv = this.d.serverEnv ?? process.env;
-    const env: Record<string, string> = {};
-    for (const k of ENV_ALLOWLIST) {
-      const v = serverEnv[k];
-      if (v) env[k] = v;
-    }
-    const bin = this.d.bwnDir;
-    env.PATH = env.PATH ? `${bin}:${env.PATH}` : bin;
-    return env;
+    return allowlistedEnv(this.d.serverEnv ?? process.env, this.d.bwnDir);
   }
 
   /** The harness spawned on the Connection (today's `localTransport`): detached, with exactly the spec's env. */
@@ -482,21 +463,8 @@ export class HostIsolation implements RunnerIsolation {
   async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
     // The mount is the workspace's: the last process out ends it, whether the owner's or a session's (the runtime
     // counts a process out after its stop). With no process leaving (a reconcile, a move), only an empty workspace's.
-    const hosts = this.d.hosts;
-    const othersLive =
-      agentId === undefined
-        ? (hosts?.live(owner.ownerId).size ?? 0) > 0
-        : (hosts?.othersLive(owner.ownerId, agentId) ?? false);
-    if (!othersLive) await this.stopMount(owner.ownerRef);
-    let j: AgentRecord["runtimeJournal"] | undefined;
-    try {
-      j = (await this.d.store.agentByIdSystem(agentId ?? owner.ownerId))?.runtimeJournal;
-    } catch (err) {
-      // The process did exit: what failed is the DB read, so nothing could be verified or reaped.
-      throw new Error("Reading the runtime journal from the database failed; nothing was reaped", {
-        cause: err,
-      });
-    }
+    if (!othersLiveIn(this.d.hosts, owner, agentId)) await this.stopMount(owner.ownerRef);
+    const j = await journalOf(this.d.store, agentId ?? owner.ownerId);
     if (!j || !hasProcess(j)) return undefined;
     const killedProcesses = await this.journal.reap(j);
     return killedProcesses ? { killedProcesses } : undefined;
@@ -516,21 +484,7 @@ export class HostIsolation implements RunnerIsolation {
 
   /** The workspace owners whose agents' journals still name processes (running as far as the journal knows). */
   async list(): Promise<WorkloadInfo[]> {
-    const rows = await this.d.store.listAgents(SYSTEM);
-    const byId = new Map(rows.map((a) => [a.id, a]));
-    const owners = new Map<string, WorkloadInfo>();
-    for (const a of rows) {
-      if (!hasProcess(a.runtimeJournal)) continue;
-      const owner = byId.get(workspaceOwner(a)) ?? a;
-      owners.set(owner.id, {
-        ownerId: owner.id,
-        ownerRef: owner.ref,
-        listedId: owner.id,
-        running: true,
-        complete: true,
-      });
-    }
-    return [...owners.values()];
+    return journaledOwners(this.d.store);
   }
 
   /**
@@ -543,29 +497,14 @@ export class HostIsolation implements RunnerIsolation {
     cmd: string[],
     o: { env: Record<string, string>; timeoutMs: number },
   ): Promise<RunResult> {
-    const env = Object.entries({ ...this.baseEnv(), HOME: w.home, ...o.env }).map(
-      ([k, v]) => `${k}=${v}`,
-    );
-    return this.d.connection.run(["/usr/bin/env", "-i", ...env, ...cmd], {
+    return this.d.connection.run(withExactEnv({ ...this.baseEnv(), HOME: w.home, ...o.env }, cmd), {
       timeoutMs: o.timeoutMs,
     });
   }
 
   /** The server-address probe (spec §9.3): `curl` through the Connection to the address its agents use. */
   async probeServer(o: { serverId: string }): Promise<ServerProbe> {
-    const endpoint = this.d.connection.serverEndpoint();
-    const url = `${listenerUrlOf(endpoint)}/api/status`;
-    const r = await this.d.connection.run(["/usr/bin/curl", "-sS", "--max-time", "10", url], {
-      timeoutMs: 15_000,
-    });
-    if (r.code !== 0 || r.timedOut) return "unreachable";
-    try {
-      const body = JSON.parse(r.stdout) as { serverId?: unknown };
-      if (typeof body.serverId !== "string") return "unreachable";
-      return body.serverId === o.serverId ? "match" : "different";
-    } catch {
-      return "unreachable";
-    }
+    return probeServerOver(this.d.connection, o.serverId);
   }
 
   /** The per-runner harness probe is spec §12.3's (PR5): not answered here yet. */
@@ -597,12 +536,4 @@ export class HostIsolation implements RunnerIsolation {
       );
     return rows;
   }
-}
-
-/** The token file at 0600, replaced atomically so the mount never reads half a token. */
-function writeTokenFileSync(file: string, token: string): void {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, token, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
 }

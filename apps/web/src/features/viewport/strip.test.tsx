@@ -1,4 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -866,7 +873,6 @@ test.each([
   ["sleeping", () => browser("sleeping")],
   ["starting", () => browser("starting", { pulling: true })],
   ["unreachable", () => browser("unreachable")],
-  ["unsupported", () => browser("unsupported", { reason: "rootless" })],
   ["reconnecting", () => act(() => lastWs().drop())],
 ])(
   "the plate keeps its chrome bar height with the browser %s, above the frame",
@@ -1723,4 +1729,77 @@ test("below md a long request line clamps to two lines with Show all, which expa
 test("a request line that fits has no Show all", async () => {
   await setupRequest(request());
   expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
+});
+
+// --- A setup that can't run the browser ---
+
+/** The Browser view with the agent's summary cached, inside a router that knows the runner's page. */
+async function setupUnsupported(runner?: { name: string; label: string }) {
+  qc = new QueryClient();
+  qc.setQueryData(sessionQueryOptions.queryKey, {
+    user: {
+      id: "u1",
+      name: me.name,
+      handle: "or",
+      email: "or@example.com",
+      ref: me.ref,
+      onboarding: "done",
+      chiefOfStaff: null,
+    },
+  } as Session);
+  qc.setQueryData(agentDetailQueryOptions(agent.ref).queryKey, {
+    agent: {
+      ref: agent.ref,
+      displayName: "Dev",
+      browser: { state: "sleeping" },
+      background: { tasks: [], crons: 0 },
+      runner: runner ? { ...runner, status: "ready" } : null,
+    },
+  } as never);
+  const root = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <Viewport.Provider agent={agent} available browserView>
+            <BrowserView agentRef={agent.ref} />
+          </Viewport.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const stub = (path: string) =>
+    createRoute({ getParentRoute: () => root, path, component: () => null });
+  const router = createRouter({
+    routeTree: root.addChildren([stub("/settings/runners/$name")]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  await minted();
+  act(() => lastWs().open());
+  control({ phase: "watching", driver: null, you: "viewer" });
+  browser("unsupported", { reason: "rootless", runner: "gpu-box" });
+}
+
+test("the frame shows only the heading and the reason when the browser can't run", async () => {
+  await setupUnsupported({ name: "gpu-box", label: "gpu-box" });
+  const frame = frameBox();
+  expect(await within(frame).findByText("The browser can't run here")).toBeInTheDocument();
+  expect(within(frame).getByText("gpu-box's Docker is rootless.")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("link", { name: "Learn more about the built-in browser" }),
+  ).not.toBeInTheDocument();
+  expect(document.querySelector("[data-browser-chrome]")).toBeNull();
+});
+
+test("the browser-can't-run notice links to its runner", async () => {
+  await setupUnsupported({ name: "gpu-box", label: "gpu-box" });
+  const link = await within(frameBox()).findByRole("link", { name: "Open runner" });
+  expect(link).toHaveAttribute("href", "/settings/runners/gpu-box");
+});
+
+test("the browser-can't-run notice has no Open runner link when the agent has no runner", async () => {
+  await setupUnsupported();
+  const frame = frameBox();
+  expect(await within(frame).findByText("The browser can't run here")).toBeInTheDocument();
+  expect(within(frame).queryByRole("link", { name: "Open runner" })).not.toBeInTheDocument();
 });

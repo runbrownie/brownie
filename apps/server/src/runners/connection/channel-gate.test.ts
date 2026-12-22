@@ -67,6 +67,18 @@ test("long channels leave two slots for short ones, and a short one passes a lon
   s2.release();
 });
 
+test("admitsNow says whether a channel of a kind would get its slot at once", async () => {
+  const g = new ChannelGate(4);
+  const longs = await Promise.all([take(g, "long"), take(g, "long")]);
+  // Long ones are at their limit; short ones still fit.
+  expect([g.admitsNow("long"), g.admitsNow("short")]).toEqual([false, true]);
+  const shorts = await Promise.all([take(g, "short"), take(g, "short")]);
+  expect(g.admitsNow("short")).toBe(false);
+  (longs[0] as ChannelSlot).release();
+  expect(g.admitsNow("long")).toBe(true);
+  for (const s of [...longs, ...shorts]) s.release();
+});
+
 test("a released slot is released once", async () => {
   const g = new ChannelGate(3);
   const s = await take(g, "short");

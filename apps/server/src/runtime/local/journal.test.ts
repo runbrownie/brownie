@@ -132,3 +132,41 @@ test("reap counts only pids the signal reached", async () => {
     }),
   ).toBe(1);
 });
+
+test("a remote reap never signals an entry without its name, however its start time matches", async () => {
+  const kills: number[] = [];
+  const j = new ProcessJournal({
+    remote: true,
+    startOf: async () => "S",
+    kill: (p) => kills.push(p),
+    sleep: async () => {},
+  });
+
+  expect(
+    await j.reap({ proc: { pid: 10, start: "S" }, descendants: [{ pid: 11, start: "S" }] }),
+  ).toBe(0);
+  expect(kills).toEqual([]);
+});
+
+test("a malformed entry is never signalled, and the reap doesn't throw", async () => {
+  const kills: number[] = [];
+  const j = new ProcessJournal({
+    remote: true,
+    startOf: async () => "S",
+    kill: (p) => kills.push(p),
+    sleep: async () => {},
+  });
+  // A journal file as a cut-off write or a hand edit leaves it: parsed JSON of any shape.
+  const malformed = [
+    { pid: 5 },
+    { pid: 6, start: 7, comm: "x" },
+    { pid: "8", start: "S", comm: "x" },
+    null,
+  ];
+
+  for (const proc of malformed)
+    expect(await j.reap({ proc, descendants: [] } as unknown as Parameters<typeof j.reap>[0])).toBe(
+      0,
+    );
+  expect(kills).toEqual([]);
+});

@@ -47,7 +47,9 @@ export function FolderListing({ listing, now }: { listing: Listing; now: Date })
   const root = useFileRoot();
   const label = `${visibleControls(nameOf(listing.path) || root.label)} contents`;
   if (listing.entries.length === 0 && listing.total === 0)
-    return <p className="py-2 text-[0.8125rem] text-muted-foreground">This folder is empty.</p>;
+    return (
+      <p className="px-2 py-2 text-[0.8125rem] text-muted-foreground">This folder is empty.</p>
+    );
   return (
     <div className="@container min-w-0 max-w-3xl">
       {/* Names the columns the rows line up under (from 40rem); the list below carries the content. */}

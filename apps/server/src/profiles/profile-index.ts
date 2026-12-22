@@ -728,6 +728,8 @@ export class ProfileIndex {
           : undefined,
       afterSandboxed:
         i.after === undefined || i.after === null ? undefined : this.policy.sandboxedOf(i.after),
+      beforeRunner: typeof i.before === "string" ? i.before : undefined,
+      afterRunner: typeof i.after === "string" ? i.after : undefined,
       acknowledgedRisk: i.acknowledgedRisk,
     });
     if (issue) throw invalidConfig([issue]);

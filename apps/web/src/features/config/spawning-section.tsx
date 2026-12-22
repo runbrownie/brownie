@@ -297,19 +297,17 @@ export function SpawnPicker({
   );
   // The footer says what spawning ONE profile adds (`consentNote`, derived here from the summary: its secrets, the
   // kits' included, its credential and permissions): the highlighted option's (hover or arrow keys), else the last
-  // one picked (the highlight is cleared by a pick and when the popover closes). A refusal for it reads first.
+  // one picked (the highlight is cleared by a pick and when the popover closes). A refusal is the option's own line, so
+  // the footer never repeats it.
   const [highlighted, setHighlighted] = useState("");
   const shownName = highlighted || picked[picked.length - 1] || "";
   const shown = valid.get(shownName);
-  const refusal = shown ? refusalOf(shown, spawner) : null;
   const text = shown ? consentNote(shown, spawner?.harness) : null;
-  const footer =
-    refusal || text ? (
-      <div className="grid gap-1 border-t border-border px-3 py-2 text-xs text-muted-foreground">
-        {refusal ? <RefusalNote refusal={refusal} /> : null}
-        {text ? <p>{text}</p> : null}
-      </div>
-    ) : undefined;
+  const footer = text ? (
+    <div className="grid gap-1 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+      <p>{text}</p>
+    </div>
+  ) : undefined;
   const label = picked.length === 0 ? CONFIG_COPY.allowProfiles : CONFIG_COPY.addProfile;
   return (
     <PickAddMany

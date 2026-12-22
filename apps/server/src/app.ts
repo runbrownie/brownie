@@ -161,6 +161,7 @@ import type { VolumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
+import { SshHostIsolation } from "./runners/isolation/ssh-host.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
 import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
@@ -617,9 +618,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     vault,
     log: app.log,
     awaitingConnect,
-    // An SSH Docker runner (runners spec §13): the reverse tunnel ends at the agent listener's and the drive's sockets
-    // here, and its workloads are a Docker isolation on its own Docker, sharing the workspace counts and the transport's
-    // reads.
+    // An SSH runner (runners spec §13): its way back ends at the agent listener's and the drive's sockets here. An SSH
+    // Docker runner's workloads are a Docker isolation on its own Docker, sharing the workspace counts and the
+    // transport's reads; an SSH Host runner's run as the SSH user, sharing the workspace counts.
     ssh: {
       maxSessions: config.sshMaxSessions,
       serverSid6,
@@ -637,6 +638,28 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           log: app.log,
           checkImage: config.defaultImage,
           ...(dockerDrive ? { drive: { ...dockerDrive, relayImage: config.relayImage } } : {}),
+        }),
+      host: (runner) =>
+        new SshHostIsolation({
+          connection: runner.connection,
+          runnerId: runner.id,
+          machine: runner.name,
+          store,
+          tokens: driveTokens,
+          // The host's own `mindmount` and harnesses, by name on the SSH user's PATH (each harness's executable is
+          // named for its id); the install rows check them there.
+          mindmountBin: "mindmount",
+          installs: {
+            harnesses: harnessIdSchema.options.map((id) => ({ id, bin: id })),
+            user: runner.user,
+          },
+          // This server's own bwn, written to the host before each start (D88).
+          cliBundle: config.cliBundle,
+          serverSid6,
+          hosts,
+          log: app.log,
+          serverId: () => settings.serverId(),
+          trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
         }),
     },
   });

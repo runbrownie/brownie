@@ -12,7 +12,8 @@ import { BadUrl, LastTab, Tabs, type TabsState } from "./tabs.ts";
 export type ViewManager = Pick<
   BrowserManager,
   "state" | "controller" | "onChange" | "attachIfRunning"
->;
+> &
+  Partial<Pick<BrowserManager, "unsupportedOf">>;
 
 /** One viewer socket, as the view sees it. `send` must not throw. */
 export type ViewViewer = {
@@ -130,7 +131,7 @@ class AgentView {
     this.entries.add(e);
     const state = this.manager.state(this.agentId);
     if (state === "off") viewer.off();
-    else viewer.send(stateMessage({ state }));
+    else viewer.send(stateMessage({ state, ...this.manager.unsupportedOf?.(this.agentId) }));
     if (state === "awake") {
       this.bind();
       if (this.bound && !e.tap) e.tap = this.tapFor(this.bound, e);

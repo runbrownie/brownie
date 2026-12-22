@@ -211,6 +211,8 @@ export const RUN_SETTINGS_COPY = {
   fixed: "Fixed at creation.",
   /** The Runner row's note for a harness that runs with full access on a runner that isn't sandboxed (spec §17.2). */
   runsLocally: "Runs directly on this machine.",
+  /** An SSH Host runner: the machine and the user its agents run as. */
+  runsOn: (machine: string, user: string) => `Runs directly on ${machine} as ${user}.`,
   /** A profile's Runner row when profile.yaml names none: its agents get the team's default runner. */
   teamDefault: (label: string) => `Team default (${label})`,
   /** The Harness row's value when agent.yaml can't be read: the harness is not guessed. */

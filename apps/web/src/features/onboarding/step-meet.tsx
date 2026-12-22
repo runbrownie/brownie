@@ -24,7 +24,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { FullAccessBadge, sandboxRiskCopy, unsandboxed } from "@/features/agents/sandbox-risk";
+import {
+  FullAccessBadge,
+  sandboxRiskCopy,
+  sshIdentityOf,
+  unsandboxed,
+} from "@/features/agents/sandbox-risk";
 import { defaultLabels } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
 import {
@@ -58,6 +63,9 @@ const SKIP_FAILED = "Couldn't skip for now. Try again.";
 /** CPO: a Host runner, chosen because Docker is missing. */
 const LOCAL_RISK =
   "Docker isn't available on this server, so your Chief of Staff will run directly on this machine with full access. It has no sandbox, and it can do anything on this machine that the user running Brownie can. You can move it to Docker later, once Docker is installed.";
+/** CPO cl.60: a Host runner that is an SSH machine (the team's default), the same for both harnesses. */
+const sshRisk = (runner: string, user: string) =>
+  `Your team's default runner is ${runner}, a Host runner, so your Chief of Staff will run directly on ${runner} as ${user}, with no sandbox: it can do anything there that ${user} can. You can move it to a Docker runner later.`;
 const TICK = "Tick this to continue.";
 const STARTING = "Starting…";
 /** Elapsed time joins the pending Start after 10 s (DESIGN.md: long operations). */
@@ -177,6 +185,9 @@ export function StepMeetBody({
   // Design §4: drawn only when a control has a real choice (the unset row is one); the runner is the server's.
   const hasOptions = options.harnesses.length > 1 || models.length > 0 || efforts.length > 0;
   const host = unsandboxed(options.runner);
+  const ssh = sshIdentityOf(options.runner);
+  const risk = sandboxRiskCopy(ssh);
+  const riskParagraph = ssh ? sshRisk(ssh.runner, ssh.user) : LOCAL_RISK;
 
   const start = useMutation({
     mutationKey: STEP_MEET_FINISHING,
@@ -430,15 +441,17 @@ export function StepMeetBody({
         {host ? (
           <div className="grid gap-1.5">
             <ReadOnlyLine label={RUNNER_COPY.label}>
-              {options.runner.label} <FullAccessBadge named />
+              {options.runner.label} <FullAccessBadge runner={options.runner.label} />
             </ReadOnlyLine>
             <div className="grid min-w-0 gap-2 border-l border-border pl-3">
-              <p
-                id={riskId}
-                className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
-              >
-                {LOCAL_RISK}
-              </p>
+              {riskParagraph ? (
+                <p
+                  id={riskId}
+                  className="text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]"
+                >
+                  {riskParagraph}
+                </p>
+              ) : null}
               <div className="flex min-h-7 items-start gap-2 pointer-coarse:min-h-10 pointer-coarse:items-center">
                 <Checkbox
                   ref={boxRef}
@@ -447,7 +460,11 @@ export function StepMeetBody({
                   disabled={busy}
                   aria-invalid={tickRefused && !ticked ? true : undefined}
                   // What the box consents to is heard with it, and the refusal once shown.
-                  aria-describedby={tickRefused && !ticked ? `${riskId} ${tickNoteId}` : riskId}
+                  aria-describedby={
+                    [riskParagraph ? riskId : null, tickRefused && !ticked ? tickNoteId : null]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
                   onCheckedChange={(c) => {
                     setTicked(c === true);
                     setTickRefused(false);
@@ -455,7 +472,7 @@ export function StepMeetBody({
                   className="mt-0.5 pointer-coarse:mt-0"
                 />
                 <label htmlFor={`${ids}-ack`} className="text-[0.8125rem] leading-[1.125rem]">
-                  {sandboxRiskCopy("").checkbox}
+                  {risk.checkbox}
                 </label>
               </div>
               {/* The checkbox's note line, reserved, so the refusal moves nothing below it (DESIGN.md Inputs). */}

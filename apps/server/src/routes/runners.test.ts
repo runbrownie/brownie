@@ -8,7 +8,7 @@ import { VaultError } from "../crypto/vault.ts";
 import { SSH_NEEDS_LINUX } from "../runners/checks.ts";
 import { CANT_REACH, HOST_KEY_CHANGED } from "../runners/connection/ssh.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
-import { SSH_HOST_WORKLOADS_NOT_YET } from "../runners/isolation/ssh-pending.ts";
+import { SshHostIsolation } from "../runners/isolation/ssh-host.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
 import {
   HOST_KEY_ALREADY_TRUSTED,
@@ -579,8 +579,20 @@ async function addRunner(cookie: string, body: Record<string, unknown>) {
 }
 
 /** Adds a runner for the host, authorizes its key there, and trusts the host's key: a connected runner. */
-async function connectedRunner(cookie: string, name: string, s: FakeSshServer) {
-  const added = await addRunner(cookie, { host: "127.0.0.1", port: s.port, user: "ubuntu", name });
+async function connectedRunner(
+  cookie: string,
+  name: string,
+  s: FakeSshServer,
+  isolation: "docker" | "host" = "docker",
+) {
+  const added = await addRunner(cookie, {
+    host: "127.0.0.1",
+    port: s.port,
+    user: "ubuntu",
+    name,
+    isolation,
+    ...(isolation === "host" ? { acknowledgedRisk: true } : {}),
+  });
   expect(added.statusCode).toBe(201);
   s.authorize(added.json().publicKey);
   const offered = await t.app.inject({
@@ -698,7 +710,9 @@ test("a runner's sealed key opens only under its own row id", async () => {
   await removeRunnerRow(name);
 });
 
-test("a Host runner can't be added while Host runners are off", async () => {
+const hostBox = { host: "host-box.lan", user: "ubuntu", isolation: "host" } as const;
+
+test("an SSH Host runner can't be added while Host runners are off, even acknowledged", async () => {
   const off = await makeTestApp({ env: { BROWNIE_ALLOW_HOST_RUNNERS: "false" } });
   try {
     const { cookie } = await off.signUpUser();
@@ -706,17 +720,29 @@ test("a Host runner can't be added while Host runners are off", async () => {
       method: "POST",
       url: "/api/runners",
       headers: { cookie },
-      payload: { host: "host-box.lan", user: "ubuntu", isolation: "host" },
+      payload: { ...hostBox, acknowledgedRisk: true },
     });
-    expect(res.statusCode).toBe(409);
+    expect(res.statusCode).toBe(400);
     expect(res.json().error).toMatchObject({ code: "host_runners_off", message: HOST_RUNNERS_OFF });
     expect(await off.sql`select 1 from runners where name = 'host-box'`).toHaveLength(0);
   } finally {
     await off.close();
   }
-  // With them on, the same Host runner is added.
+});
+
+test("adding an SSH Host runner without the acknowledgement is refused", async () => {
   const { cookie } = await t.signUpUser();
-  const on = await addRunner(cookie, { host: "host-box.lan", user: "ubuntu", isolation: "host" });
+  for (const ack of [{}, { acknowledgedRisk: false }]) {
+    const res = await addRunner(cookie, { ...hostBox, ...ack });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatchObject({
+      code: "risk_not_acknowledged",
+      message: "Confirm you understand the risk first.",
+    });
+    expect(await t.sql`select 1 from runners where name = 'host-box'`).toHaveLength(0);
+  }
+  // Acknowledged, the same Host runner is added.
+  const on = await addRunner(cookie, { ...hostBox, acknowledgedRisk: true });
   expect(on.statusCode).toBe(201);
   expect((await detailOf(cookie, "host-box")).connection.isolation).toBe("host");
   await removeRunnerRow("host-box");
@@ -774,6 +800,7 @@ test("a runner's isolation can't be changed after add", async () => {
     host: "fixed-box.lan",
     user: "ubuntu",
     isolation: "host",
+    acknowledgedRisk: true,
   });
   expect(again.statusCode).toBe(409);
 
@@ -1247,11 +1274,33 @@ test("a connected SSH Docker runner is offered in the runner field and no runner
   expect(item("linux-box")).toMatchObject({ status: "ready" });
   expect(item("linux-box")).not.toHaveProperty("reason");
   expect(t.app.runners.status("linux-box")).toEqual({ state: "ready" });
-  expect(list.runners.map((r: { reason?: string }) => r.reason)).not.toContain(
-    SSH_HOST_WORKLOADS_NOT_YET,
-  );
   await removeRunnerRow("new-box");
   await removeRunnerRow("linux-box");
+});
+
+test("no runner reads a held reason: a connected SSH Host runner is offered in the runner field", async () => {
+  const { cookie } = await t.signUpUser();
+  // Its rows all pass (the rows themselves are ssh-host.test.ts's).
+  vi.spyOn(SshHostIsolation.prototype, "check").mockImplementation(async () =>
+    ["connection", "linux", "fusermount", "mindmount", "node", "glibc", "server_address"].map(
+      (id) => ({ id, name: id, status: "ok" as const, title: id }),
+    ),
+  );
+  const s = await sshHost();
+  await connectedRunner(cookie, "host-gpu", s, "host");
+  await checkedDetail(cookie, "host-gpu");
+
+  const list = (
+    await t.app.inject({ method: "GET", url: "/api/runners", headers: { cookie } })
+  ).json();
+  const item = list.runners.find((r: { name: string }) => r.name === "host-gpu");
+  expect(item).toMatchObject({
+    status: "ready",
+    capabilities: { sandboxed: false, home: "owned" },
+  });
+  expect(item).not.toHaveProperty("reason");
+  expect(t.app.runners.status("host-gpu")).toEqual({ state: "ready" });
+  await removeRunnerRow("host-gpu");
 });
 
 test.each(["host-key", "trust", "repin"])(

@@ -38,8 +38,9 @@ export type RuntimeJournal = {
    * agent.yaml (whose runner only drives the next start). Absent: unknown, so a cleanup goes through every runner.
    */
   runnerId?: string;
-  proc?: { pid: number; start: string };
-  descendants?: { pid: number; start: string }[];
+  /** Each process's pid and start time; `comm`, its name, where the journal records names (an SSH Host's). */
+  proc?: { pid: number; start: string; comm?: string };
+  descendants?: { pid: number; start: string; comm?: string }[];
   tasks: { taskId: string; description: string }[];
   crons: { cronId: string; humanSchedule: string }[];
   /**

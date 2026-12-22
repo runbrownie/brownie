@@ -16,7 +16,7 @@ import { agentSummary, credential, harnessesBothBody } from "@/test/agent-screen
 import { type Handler, json, type MockApi, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { dockerRunner, hostRunner } from "@/test/session-fixtures";
+import { dockerRunner, hostRunner, runnersBody, sshHostRunner } from "@/test/session-fixtures";
 
 const auth = vi.hoisted(() => ({ signOut: vi.fn(async () => ({ data: null, error: null })) }));
 vi.mock("@/lib/auth-client", () => ({ authClient: auth }));
@@ -1040,6 +1040,47 @@ test("on a Host runner, Start with the box unticked shows 'Tick this to continue
   expect(start).toBeEnabled();
   expect(creates()).toHaveLength(0);
 });
+
+const SSH_COS_RISK =
+  "Your team's default runner is gpu-box, a Host runner, so your Chief of Staff will run directly on gpu-box as ubuntu, with no sandbox: it can do anything there that ubuntu can. You can move it to a Docker runner later.";
+const SSH_ACK = "I understand this agent can read and change anything on gpu-box that ubuntu can.";
+
+test("on an SSH Host runner whose name doesn't say Host, the runner line reads 'Host · full access'", async () => {
+  api.on("GET /api/onboarding?", () =>
+    json(withOptions({ runner: sshHostRunner, harnesses: ["claude"] })),
+  );
+  api.on("GET /api/runners", () => json(runnersBody()));
+  renderApp(STEP_TWO, pending);
+  await ready();
+  await screen.findByRole("checkbox", { name: SSH_ACK });
+  expect(
+    screen.getByText(
+      (_, el) => el?.tagName === "P" && /^Runner · gpu-box/.test(el.textContent ?? ""),
+    ),
+  ).toHaveTextContent("Runner · gpu-box Host · full access");
+});
+
+test.each([
+  ["Claude Code", ["claude"]],
+  ["Codex", ["codex"]],
+  ["no harness known", []],
+] as const)(
+  "on an SSH Host runner the Chief of Staff's risk is the same for %s, and its checkbox gates Start",
+  async (_label, harnesses) => {
+    api.on("GET /api/onboarding?", () =>
+      json(withOptions({ runner: sshHostRunner, harnesses: [...harnesses] })),
+    );
+    api.on("GET /api/runners", () => json(runnersBody()));
+    renderApp(STEP_TWO, pending);
+    const start = await ready();
+    const box = screen.getByRole("checkbox", { name: SSH_ACK });
+    expect(box).toHaveAccessibleDescription(SSH_COS_RISK);
+    expect(screen.queryByText(/approval prompts/)).not.toBeInTheDocument();
+    await userEvent.setup().click(start);
+    expect(await screen.findByText("Tick this to continue.")).toBeInTheDocument();
+    expect(creates()).toHaveLength(0);
+  },
+);
 
 test("with the runner unavailable, there is no risk checkbox and Start shows its reason without creating", async () => {
   api.on("GET /api/onboarding?", () =>

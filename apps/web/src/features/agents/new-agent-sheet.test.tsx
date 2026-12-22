@@ -31,7 +31,13 @@ import { json } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
 import { optionNames, pickComboOption, pickOption } from "@/test/select-helpers";
-import { dockerRunner, hostRunner, runnersBody } from "@/test/session-fixtures";
+import {
+  dockerRunner,
+  hostRunner,
+  runnerRow,
+  runnersBody,
+  sshHostRunner,
+} from "@/test/session-fixtures";
 import { arrivalsSettled } from "./new-agent-sheet";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
@@ -970,6 +976,36 @@ test("Codex on a Host runner opens the risk block (announced, focus stays), subm
     runner: "this-machine-host",
     acknowledgedRisk: "codex-local",
   });
+});
+
+test("Codex on an SSH Host runner names the runner and its user in the risk block and asks for the box", async () => {
+  const { api } = await open(
+    bothWorld({
+      runners: runnersBody({
+        more: [runnerRow(sshHostRunner, { kind: "ssh", host: "gpu-box.lan", user: "ubuntu" })],
+      }),
+    }),
+  );
+  await userEvent.type(displayName(), "dev");
+  await userEvent.click(radio("Codex"));
+  await openMore();
+  await pickRunner("gpu-box");
+  expect(
+    screen.getByText(
+      "Codex will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary. Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.",
+    ),
+  ).toBeInTheDocument();
+  await userEvent.click(create());
+  expect(document.getElementById("field-runner-error")).toHaveTextContent(ACK_ERROR);
+  expect(posts(api)).toHaveLength(0);
+  await userEvent.click(
+    screen.getByRole("checkbox", {
+      name: "I understand this agent can read and change anything on gpu-box that ubuntu can.",
+    }),
+  );
+  await userEvent.click(create());
+  await waitFor(() => expect(posts(api)).toHaveLength(1));
+  expect(posts(api)[0]?.body).toMatchObject({ runner: "gpu-box", acknowledgedRisk: "codex-local" });
 });
 
 test("choosing a sandboxed runner again removes the block and resets the box; the Host runner asks again", async () => {

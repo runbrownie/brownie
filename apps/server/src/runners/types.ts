@@ -13,7 +13,8 @@ export type ConnectionState =
 export type RunResult = { code: number | null; stdout: string; stderr: string; timedOut?: true };
 export type ServerEndpoint =
   | { kind: "unix"; path: string }
-  | { kind: "tcp"; host: string; port: number };
+  /** `url`: a typed server address as typed (its scheme and path), which an agent uses instead of `http://host:port`. */
+  | { kind: "tcp"; host: string; port: number; url?: string };
 export type WorkloadRef = {
   ownerId: string;
   ownerRef: string;
@@ -44,10 +45,13 @@ export type Workload = WorkloadRef & {
 export type StopResult =
   | { killedProcesses?: number; container?: "stopped" | "removed" }
   | undefined;
-/** A harness process's tree as the journal keeps it (pids with start times, spec §12): what a later reap may signal. */
+/**
+ * A harness process's tree as the journal keeps it (pids with start times, spec §12; an SSH Host's with their names
+ * too): what a later reap may signal.
+ */
 export type ProcessTree = {
-  proc: { pid: number; start: string };
-  descendants: { pid: number; start: string }[];
+  proc: { pid: number; start: string; comm?: string };
+  descendants: { pid: number; start: string; comm?: string }[];
 };
 /**
  * A workload `list` returned. `listedId` names what was listed of it (Docker: its agent container); absent, only the
@@ -130,8 +134,11 @@ export interface RunnerConnection {
   /** Reachability, published as the runner's status; "unreachable" makes waking fail. */
   readonly state: ConnectionState;
   onState(fn: (s: ConnectionState) => void): () => void;
-  /** A process on the machine as the connection's user: a byte pipe (the harness `Transport`). */
-  spawn(cmd: string[], o: { env: Record<string, string>; cwd: string }): Transport;
+  /**
+   * A process on the machine as the connection's user: a byte pipe (the harness `Transport`). `ref` names an SSH
+   * process's pid file (`~/.brownie/run/<ref>.pid`); this machine has no pid file and ignores it.
+   */
+  spawn(cmd: string[], o: { env: Record<string, string>; cwd: string; ref?: string }): Transport;
   /** A short command, collected (probes, checks, reap). Bounded by a timeout. */
   run(cmd: string[], o?: { stdin?: string; timeoutMs?: number }): Promise<RunResult>;
   /**
@@ -200,9 +207,10 @@ export interface RunnerIsolation {
   forget?(owner: WorkloadRef): void;
   /**
    * The registry dropped or rebuilt the runner, or the server shuts down: whatever the isolation keeps running in this
-   * process (Docker: its token writes and mount checks, its Connection listener) stops. Absent where nothing runs.
+   * process (Docker: its token writes and mount checks, its Connection listener; SSH Host: its mounts) stops. The
+   * registry waits for it before it closes the runner's Connection. Absent where nothing runs.
    */
-  dispose?(): void;
+  dispose?(): void | Promise<void>;
   /**
    * A workload the reconcile lists as not running, stopped by something else than Brownie (a crash, a daemon restart, a
    * reboot), gives back what it holds only while it runs (Docker: its network and /28, spec §9.4). Absent where it holds
@@ -211,10 +219,12 @@ export interface RunnerIsolation {
   freeStopped?(owner: WorkloadRef): Promise<void>;
   /**
    * The harness process's tree right now, for the journal, so `stop` can reap what a dead process left (Host, spec
-   * §12). Absent where stopping the workload ends every process in it (Docker), and where the processes aren't
-   * Brownie's to track (a test's fake driver).
+   * §12). `harnessPid` is the local process's pid (undefined for a process on another machine); `ref` the spec's ref,
+   * which names an SSH process's pid file. Undefined when there is no tree to take (a local process with no pid).
+   * Absent where stopping the workload ends every process in it (Docker), and where the processes aren't Brownie's to
+   * track (a test's fake driver).
    */
-  readonly snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  snapshot?(harnessPid: number | undefined, ref: string): Promise<ProcessTree | undefined>;
   /**
    * This server's workloads as the runner has them (boot and reconnect reconcile, the terminate sweep), a workload a
    * removal left part of included. Throws unless the listing is complete.

@@ -1,4 +1,9 @@
-import { type AgentConfigResponse, HARNESSES, type HarnessId } from "@brownie/shared";
+import {
+  type AgentConfigResponse,
+  HARNESSES,
+  type HarnessId,
+  type RunnerView,
+} from "@brownie/shared";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -7,7 +12,12 @@ import { type HarnessProps, ScopeHarness } from "@/test/config-harness";
 import { json, mockApi } from "@/test/mock-api";
 import { renderInRouter } from "@/test/render-in-router";
 import { pickOption } from "@/test/select-helpers";
-import { dockerRunner, runnersBody } from "@/test/session-fixtures";
+import {
+  dockerRunner,
+  runnerRow as listRow,
+  runnersBody,
+  sshHostRunner,
+} from "@/test/session-fixtures";
 import type { IdentityDraft } from "./identity";
 import { RUN_SETTINGS_COPY } from "./messages";
 import { ProfileRunSettingsSection, RunSettingsSection } from "./run-settings-section";
@@ -591,6 +601,17 @@ test("a Codex agent saved on a Host runner shows the Host · full access badge a
   expect(block()).toBeNull();
 });
 
+test("a Codex agent saved on an SSH Host runner says it runs on that machine as its user", async () => {
+  withSshRunner();
+  show({ harness: "codex", yaml: { harness: "codex", runner: "gpu-box" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  const runner = (await screen.findByText("Runner · gpu-box")).closest(
+    "[data-run-setting]",
+  ) as HTMLElement;
+  expect(runner).toHaveTextContent("Runs directly on gpu-box as ubuntu.");
+  expect(runner).not.toHaveTextContent("Runs directly on this machine.");
+});
+
 test("a harness with no local risk (Claude Code) asks nothing for a Host runner", async () => {
   const api = withHarnesses();
   show({ harness: "claude", yaml: { harness: "claude", runner: "this-machine-docker" } });
@@ -637,3 +658,91 @@ const identity: IdentityDraft = {
   refused: null,
 };
 const runnerRowAny = () => document.querySelector("[data-run-setting=runner]") as HTMLElement;
+
+// --- An SSH Host runner names the runner and its user ---
+
+const sshRow = listRow(sshHostRunner, { kind: "ssh", host: "gpu-box.lan", user: "ubuntu" });
+const withSshRunner = (docker: Partial<RunnerView> = {}) =>
+  mockApi({
+    "GET /api/settings/team": () => json(teamSettings),
+    "GET /api/runners": () => json(runnersBody({ docker, more: [sshRow] })),
+    "GET /api/credentials": () => json({ credentials: [] }),
+    "GET /api/harnesses": () => json(HARNESS_LIST),
+    "GET /api/harnesses/codex/models": () => json({ models: [] }),
+  });
+const SSH_ACK = "I understand this agent can read and change anything on gpu-box that ubuntu can.";
+const DOCKER_GONE: Partial<RunnerView> = {
+  status: "unavailable",
+  reason: "Docker is not installed.",
+};
+const SSH_PARAGRAPH =
+  "Codex will run on gpu-box as ubuntu with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary. Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.";
+
+const HOST_PARAGRAPH =
+  "Codex will run directly on this machine with full access. It has no approval prompts and no sandbox. Forbidden commands are a guard against mistakes, not a boundary. Choose a sandboxed runner, such as This machine (Docker), unless you trust everything this agent will read and run.";
+
+test("picking an SSH Host runner opens the risk block naming the runner and its user", async () => {
+  withSshRunner();
+  show({ harness: "codex", yaml: { harness: "codex", runner: "this-machine-docker" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "gpu-box");
+  expect(await screen.findByText(SSH_PARAGRAPH)).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: SSH_ACK })).not.toBeChecked();
+});
+
+test("the SSH Host risk paragraph drops This machine (Docker) when Docker is unavailable", async () => {
+  withSshRunner(DOCKER_GONE);
+  show({ harness: "codex", yaml: { harness: "codex", runner: "this-machine-host" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "gpu-box");
+  expect(
+    await screen.findByText(SSH_PARAGRAPH.replace(", such as This machine (Docker),", "")),
+  ).toBeInTheDocument();
+});
+
+test("the This machine (Host) risk paragraph names This machine (Docker) when it is available", async () => {
+  withSshRunner();
+  show({ harness: "codex", yaml: { harness: "codex", runner: "this-machine-docker" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
+  expect(await screen.findByText(HOST_PARAGRAPH)).toBeInTheDocument();
+});
+
+test("the This machine (Host) risk paragraph drops This machine (Docker) when Docker is unavailable", async () => {
+  withSshRunner(DOCKER_GONE);
+  show({ harness: "codex", yaml: { harness: "codex", runner: "this-machine-docker" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "This machine (Host)");
+  expect(
+    await screen.findByText(HOST_PARAGRAPH.replace(", such as This machine (Docker),", "")),
+  ).toBeInTheDocument();
+});
+
+test("moving from This machine (Host) to an SSH Host runner asks for the confirmation again", async () => {
+  withSshRunner();
+  show({ harness: "codex", yaml: { harness: "codex", runner: "this-machine-host" } });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "gpu-box");
+  expect(await screen.findByRole("checkbox", { name: SSH_ACK })).toBeInTheDocument();
+});
+
+test("the profile editor's block names the runner, its user and the profile's agents", async () => {
+  withSshRunner();
+  renderInRouter(
+    <ScopeHarness yaml={{ harness: "codex", runner: "this-machine-docker" }}>
+      <ProfileRunSettingsSection />
+    </ScopeHarness>,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Change runner" }));
+  await pickOption(screen.getByRole("combobox", { name: "Runner" }), "gpu-box");
+  expect(
+    await screen.findByRole("checkbox", {
+      name: "I understand agents from this profile can read and change anything on gpu-box that ubuntu can.",
+    }),
+  ).toBeInTheDocument();
+});

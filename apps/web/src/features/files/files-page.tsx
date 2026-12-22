@@ -1,4 +1,4 @@
-import { ApiError } from "@brownie/shared";
+import { ApiError, type RunnerView } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { PageHeader } from "@/components/page-header";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
 import { BackToAgent } from "@/features/agents/back-to-agent";
 import { FileBrowser } from "@/features/files/file-browser";
-import { HomeNote, HostNote } from "@/features/files/home-note";
+import { HomeNote, HostNote, SshHostNote } from "@/features/files/home-note";
 import { nameOf } from "@/features/files/paths";
 import { FileRootProvider } from "@/features/files/root";
 import { workspaceRoot } from "@/features/files/workspace-root";
@@ -29,7 +29,7 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
             actions={refresh ?? undefined}
           />
         )}
-        treeFooter={treeFooterFor(agent?.runner?.capabilities.home)}
+        treeFooter={treeFooterFor(agent?.runner, agentRef)}
         lead={<BackToAgent agentRef={agentRef} handle={agent?.handle} />}
         gone={{
           when: isWorkspaceDeleted,
@@ -40,8 +40,12 @@ export function FilesPage({ agentRef, path }: { agentRef: string; path: string }
   );
 }
 
-// The home note names /home/agent, which only an owned home has; a Host runner runs as the server's user.
-function treeFooterFor(home: "owned" | "user" | undefined) {
+// The home note names /home/agent, which only an owned home has; a Host runner runs as the server's user, and an SSH
+// Host runner as its SSH user, with an owned home under that user's.
+function treeFooterFor(runner: RunnerView | null | undefined, agentRef: string) {
+  const home = runner?.capabilities.home;
+  if (runner && home === "owned" && !runner.capabilities.sandboxed && runner.sshUser)
+    return <SshHostNote runner={runner.label} user={runner.sshUser} agentRef={agentRef} />;
   if (home === "owned") return <HomeNote />;
   if (home === "user") return <HostNote />;
   return undefined;

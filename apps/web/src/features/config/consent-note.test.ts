@@ -1,7 +1,7 @@
 import type { profileSummarySchema } from "@brownie/shared";
 import { expect, test } from "vitest";
 import type { z } from "zod";
-import { dockerRunner, hostRunner } from "@/test/session-fixtures";
+import { dockerRunner, hostRunner, sshHostRunner } from "@/test/session-fixtures";
 import { consentNote } from "./consent-note";
 
 type Summary = z.infer<typeof profileSummarySchema>;
@@ -64,6 +64,12 @@ test.each<[string, Summary, string | undefined, string | null]>([
   ["an auto Claude Code profile with nothing else", p(), undefined, null],
 ])("consentNote: %s", (_n, profile, spawner, want) => {
   expect(consentNote(profile, spawner as "codex" | undefined)).toBe(want);
+});
+
+test("a Codex profile on an SSH Host runner names the host and user, not this machine", () => {
+  expect(
+    consentNote(p({ harness: "codex", permissionMode: undefined, runner: sshHostRunner })),
+  ).toBe("They run on Codex on gpu-box as ubuntu, with full access and no approval prompts.");
 });
 
 test("every sentence starts Spawned agents or They (the container sentence's second half is Its limits), one paragraph with no bullets", () => {

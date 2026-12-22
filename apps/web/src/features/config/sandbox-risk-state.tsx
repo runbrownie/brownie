@@ -32,18 +32,21 @@ export function useSandboxRiskState(): SandboxRisk {
 export const SandboxRiskContext = createContext<SandboxRisk | null>(null);
 export const useSandboxRiskContext = () => use(SandboxRiskContext);
 
-type Caps = { capabilities: { sandboxed: boolean } } | undefined;
+type Caps = { name: string; capabilities: { sandboxed: boolean } } | undefined;
 
 /**
  * Whether a save must carry the acknowledgement: a harness with a `localRisk`, the runner going to one that isn't
- * sandboxed from one that was (or wasn't known). An agent already saved on such a runner, and every unrelated save,
- * never asks again.
+ * sandboxed from one that was (or wasn't known), or to another runner that isn't sandboxed (another machine, so
+ * another user's files). An agent already saved on such a runner, and every unrelated save, never asks again.
  */
 export const runnerNeedsAck = (
   localRisk: string | undefined,
   saved: Caps,
   pending: Caps,
-): boolean => Boolean(localRisk) && unsandboxed(pending) && !unsandboxed(saved);
+): boolean =>
+  Boolean(localRisk) &&
+  unsandboxed(pending) &&
+  (!unsandboxed(saved) || saved?.name !== pending?.name);
 
 /**
  * The runner a yaml value names, from the runner list, else the fallback (the payload's) when it names the same. A

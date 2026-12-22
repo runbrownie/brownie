@@ -24,11 +24,8 @@ export type RegisteredRunner = {
   runner: Runner;
   unavailable?: () => string | undefined;
   recheck?: () => Promise<void>;
-  /**
-   * Why a connected runner whose checks pass still can't run agents (an SSH Host runner before S3): it is then
-   * unavailable with this reason, so no runner field offers it.
-   */
-  held?: string;
+  /** The user an SSH runner connects as, named in the payloads so the web can say who an agent runs as. */
+  sshUser?: string;
   /** The row changed in a way the live runner can't follow (an SSH runner's pinned host key): `reload` builds it again. */
   stale?: (row: RunnerRow) => boolean;
 };
@@ -88,6 +85,11 @@ export class RunnerRegistry {
     return this.entries.get(name)?.runner;
   }
 
+  /** The user an SSH runner connects as; undefined for a runner of this machine and for a name with none. */
+  sshUser(name: string): string | undefined {
+    return this.entries.get(name)?.sshUser;
+  }
+
   byId(id: string): Runner | undefined {
     for (const e of this.entries.values()) if (e.runner.id === id) return e.runner;
     return undefined;
@@ -128,7 +130,7 @@ export class RunnerRegistry {
         state: e.runner.connection.kind === "ssh" ? "unreachable" : "unavailable",
         reason: failed.title,
       };
-    return e.held ? { state: "unavailable", reason: e.held } : state;
+    return state;
   }
 
   /** Asks the runner's precondition again (a start does, so a Docker Engine started after boot is found), then its status. */
@@ -168,7 +170,7 @@ export class RunnerRegistry {
     // Unsubscribed first, so a closing Connection's last state change isn't taken for a reconnect.
     this.replace(next);
     for (const gone of closing) {
-      gone.runner.isolation.dispose?.();
+      await disposed(gone.runner);
       await gone.runner.connection.close();
     }
     this.emit();
@@ -178,7 +180,8 @@ export class RunnerRegistry {
   async close(): Promise<void> {
     for (const unsub of this.stateUnsubs.values()) unsub();
     this.stateUnsubs = new Map();
-    for (const e of this.entries.values()) e.runner.isolation.dispose?.();
+    // Each isolation is done (an SSH Host's mounts told to stop) while its Connection still carries it.
+    await Promise.all([...this.entries.values()].map((e) => disposed(e.runner)));
     const connections = new Set([...this.entries.values()].map((e) => e.runner.connection));
     for (const c of connections) await c.close();
   }
@@ -209,5 +212,14 @@ export class RunnerRegistry {
 
   private emit(): void {
     for (const fn of this.listeners) fn();
+  }
+}
+
+/** The runner's isolation disposed of (`dispose`, awaited); a failure there never keeps its Connection open. */
+async function disposed(runner: Runner): Promise<void> {
+  try {
+    await runner.isolation.dispose?.();
+  } catch {
+    // Nothing more to do for it: its Connection closes next.
   }
 }

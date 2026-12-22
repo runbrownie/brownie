@@ -1,5 +1,8 @@
+import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { useAgentSummary } from "@/features/agents/use-agent-summary";
+import { OpenRunnerLink } from "@/features/runners/runner-notice";
 import { DelayedSpinner, startingWords } from "./starting";
 import { agentName, type BrowserUnsupported, useViewport } from "./viewport-context";
 
@@ -19,9 +22,13 @@ function FrameLines({ children }: { children: ReactNode }) {
 }
 
 /** The state's line, announced (status). In ink when a hint or an action follows it. */
-function InkTitle({ children }: { children: ReactNode }) {
+function InkTitle({ children, glyph }: { children: ReactNode; glyph?: ReactNode }) {
   return (
-    <p role="status" className="text-foreground">
+    <p
+      role="status"
+      className={glyph ? "inline-flex items-center gap-1.5 text-foreground" : "text-foreground"}
+    >
+      {glyph}
       {children}
     </p>
   );
@@ -134,12 +141,18 @@ export const unsupportedReason = (reason: BrowserUnsupported, runner = "This run
 
 /** Unsupported: this agent's runner can't run the browser; Take over is held. */
 export function UnsupportedFrame() {
-  const { state } = useViewport();
+  const { state, meta } = useViewport();
   const { reason, runner } = state.browser;
+  const runnerName = useAgentSummary(meta.agent.ref, { refetchOnMount: false })?.runner?.name;
   return (
     <FrameLines>
-      <InkTitle>The browser can't run here</InkTitle>
+      <InkTitle
+        glyph={<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-warning" />}
+      >
+        The browser can't run here
+      </InkTitle>
       {reason && <Hint>{unsupportedReason(reason, runner)}</Hint>}
+      {runnerName && <OpenRunnerLink name={runnerName} />}
     </FrameLines>
   );
 }

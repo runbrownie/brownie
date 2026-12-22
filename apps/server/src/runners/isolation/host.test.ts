@@ -106,6 +106,26 @@ test("a Host stop reaps the journaled processes whose start time still matches",
   expect(await host.stop({ ownerId: "agent-host", ownerRef: ref }, "agent-host")).toBeUndefined();
 });
 
+test("a local snapshot of a process with no pid takes nothing, and asks no journal", async () => {
+  const asked: number[] = [];
+  const host = new HostIsolation({
+    connection: new FakeConnection(),
+    store: { agentByIdSystem: async () => undefined, listAgents: async () => [] },
+    bwnDir: "/nonexistent/bin",
+    drive: NO_MOUNT,
+    journal: {
+      snapshot: async (pid) => {
+        asked.push(pid);
+        throw new Error(`process ${pid} is not running`);
+      },
+      reap: async () => 0,
+    },
+  });
+
+  expect(await host.snapshot?.(undefined)).toBeUndefined();
+  expect(asked).toEqual([]);
+});
+
 test.each([
   ["This machine's Host has today's browser", "this_machine", true],
   ["an SSH Host has no browser", "ssh", false],

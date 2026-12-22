@@ -54,6 +54,8 @@ export interface FakeSshServer {
   readonly forwards: string[];
   /** The reverse streamlocal forwards asked for (`streamlocal-forward@openssh.com`), by remote path, in order. */
   readonly reverseForwards: string[];
+  /** The reverse TCP forwards bound (`tcpip-forward`), as "<address>:<port bound>", in order. */
+  readonly tcpForwards: string[];
   /** Channels the clients opened (sessions and forwards) that are open now, and the most at once. */
   readonly openChannels: number;
   readonly peakChannels: number;
@@ -61,12 +63,21 @@ export interface FakeSshServer {
   readonly refusedOpens: number;
   /** The next `n` channel opens are refused as OpenSSH refuses one past `MaxSessions`. */
   refuseOpens(n: number): void;
+  /**
+   * From now on a client whose key is accepted waits before it is told so (its connection isn't ready), until the
+   * returned release is called, as a slow host would.
+   */
+  holdAuth(): () => void;
   /** The user's authorized key from now on (OpenSSH public text): a key Brownie generated after the server started. */
   authorize(publicKey: string): void;
   /** How each exec request is answered; the default runs the command with `/bin/sh -c` (see `realShell`). */
   exec: FakeExec;
   /** Cuts every client connection at the TCP level (no SSH disconnect), as a dropped network does. */
   drop(): void;
+  /** Cuts the `n`th TCP connection made to the front (1 for the first), alone. */
+  dropConnection(n: number): void;
+  /** TCP connections to the front open now. */
+  readonly openConnections: number;
   /** Stops accepting connections (a host that's gone): connects are then refused. */
   stopListening(): Promise<void>;
   /** The host is back: accepts connections again on the same port. */
@@ -151,6 +162,12 @@ export async function startFakeSshServer(o: {
    */
   streamLocalForwarding?: "allow" | "refuse";
   /**
+   * How a reverse TCP forward (`tcpip-forward`) is answered: `allow` (the default) binds the address asked for on this
+   * machine (port 0: a free one, sent back as sshd does), and each connection to it comes back as a `forwarded-tcpip`
+   * channel; `refuse` says no, as a daemon with `AllowTcpForwarding no` does.
+   */
+  tcpForwarding?: "allow" | "refuse";
+  /**
    * The mode a bound reverse socket gets: sshd's `StreamLocalBindMask` 0177 makes it 0600, the default here; a test
    * passes a looser one. A path already there is refused, as sshd without `StreamLocalBindUnlink` does.
    */
@@ -173,8 +190,10 @@ export async function startFakeSshServer(o: {
   const scripts: string[] = [];
   const forwards: string[] = [];
   const reverseForwards: string[] = [];
+  const tcpForwards: string[] = [];
   const state = { exec: realShell(o.home, children) };
   const channels = { open: 0, peak: 0, refused: 0, refuseNext: 0 };
+  let authHeld: Promise<void> | undefined;
 
   const ssh = new Server({ hostKeys: [o.hostKey, ...(o.moreHostKeys ?? [])] }, (client) => {
     client.on("error", () => {});
@@ -187,8 +206,10 @@ export async function startFakeSshServer(o: {
         ctx.key.data.equals(authorized.getPublicSSH())
       ) {
         if (!ctx.signature) return ctx.accept();
-        if (ctx.blob && authorized.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true)
+        if (ctx.blob && authorized.verify(ctx.blob, ctx.signature, ctx.hashAlgo) === true) {
+          if (authHeld) return void authHeld.then(() => ctx.accept());
           return ctx.accept();
+        }
       }
       ctx.reject(["publickey"]);
     });
@@ -280,6 +301,44 @@ export async function startFakeSshServer(o: {
       client.on("request", (accept, reject, requestName, info) => {
         // ssh2's types name the TCP requests alone; it passes the streamlocal ones too.
         const name: string = requestName;
+        if (name === "tcpip-forward" || name === "cancel-tcpip-forward") {
+          const { bindAddr, bindPort } = info as { bindAddr: string; bindPort: number };
+          const key = `tcp:${bindAddr}:${bindPort}`;
+          if (name === "cancel-tcpip-forward") {
+            bound.get(key)?.close();
+            bound.delete(key);
+            return accept?.();
+          }
+          if (o.tcpForwarding === "refuse") return reject?.();
+          const listener = net.createServer((sock) => {
+            accepted.add(sock);
+            sock.on("error", () => {});
+            sock.on("close", () => accepted.delete(sock));
+            const port = (listener.address() as net.AddressInfo).port;
+            client.forwardOut(
+              bindAddr,
+              port,
+              sock.remoteAddress ?? "127.0.0.1",
+              sock.remotePort ?? 0,
+              (err, ch) => {
+                if (err) return sock.destroy();
+                sock.pipe(ch).pipe(sock);
+                ch.on("error", () => sock.destroy());
+                ch.on("close", () => sock.destroy());
+                sock.on("close", () => ch.destroy());
+              },
+            );
+          });
+          listener.once("error", () => reject?.());
+          listener.listen(bindPort, bindAddr, () => {
+            const port = (listener.address() as net.AddressInfo).port;
+            tcpForwards.push(`${bindAddr}:${port}`);
+            bound.set(`tcp:${bindAddr}:${port}`, listener);
+            if (bindPort === 0) bound.set(key, listener);
+            (accept as ((port?: number) => void) | undefined)?.(port);
+          });
+          return;
+        }
         const socketPath = (info as { socketPath?: string }).socketPath;
         if (name === "cancel-streamlocal-forward@openssh.com" && socketPath) {
           bound.get(socketPath)?.close();
@@ -320,9 +379,11 @@ export async function startFakeSshServer(o: {
 
   // The TCP front: what a network between the server and the host would be.
   const sockets = new Set<net.Socket>();
+  /** Each open TCP connection's cut, by its number. */
+  const cuts = new Map<number, () => void>();
   let connections = 0;
   const front = net.createServer((sock) => {
-    connections++;
+    const n = ++connections;
     const up = net.connect(inner, "127.0.0.1");
     sockets.add(sock);
     sockets.add(up);
@@ -331,7 +392,9 @@ export async function startFakeSshServer(o: {
       up.destroy();
       sockets.delete(sock);
       sockets.delete(up);
+      cuts.delete(n);
     };
+    cuts.set(n, done);
     sock.on("error", done).on("close", done);
     up.on("error", done).on("close", done);
     sock.pipe(up).pipe(sock);
@@ -356,6 +419,7 @@ export async function startFakeSshServer(o: {
     scripts,
     forwards,
     reverseForwards,
+    tcpForwards,
     get openChannels() {
       return channels.open;
     },
@@ -371,6 +435,16 @@ export async function startFakeSshServer(o: {
     authorize(publicKey) {
       authorized = parse(publicKey);
     },
+    holdAuth() {
+      let release!: () => void;
+      authHeld = new Promise((r) => {
+        release = r;
+      });
+      return () => {
+        authHeld = undefined;
+        release();
+      };
+    },
     get exec() {
       return state.exec;
     },
@@ -379,6 +453,12 @@ export async function startFakeSshServer(o: {
     },
     drop() {
       for (const s of sockets) s.destroy();
+    },
+    dropConnection(n) {
+      cuts.get(n)?.();
+    },
+    get openConnections() {
+      return cuts.size;
     },
     stopListening,
     listenAgain: () =>

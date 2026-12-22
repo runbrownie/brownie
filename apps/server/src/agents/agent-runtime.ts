@@ -6164,14 +6164,16 @@ export class AgentRuntime {
 
   /**
    * Spec §12: snapshot the harness's process tree into the journal, where its runner's isolation tracks processes
-   * (Host). Best effort: a failure (the process just exited, `ps` or the DB failed) is logged and never stops the agent.
+   * (Host). A process on another machine (SSH Host) has no local pid: its isolation finds it by the spec's ref, which
+   * named its pid file. Best effort: a failure (the process just exited, `ps` or the DB failed) is logged and never
+   * stops the agent.
    */
   private async snapshotJournal(proc: HarnessProcess) {
-    const snapshot = this.procRunner?.isolation.snapshot;
-    if (!snapshot || proc !== this.proc) return;
-    if (proc.pid === undefined) return;
+    const isolation = this.procRunner?.isolation;
+    if (!isolation?.snapshot || proc !== this.proc) return;
     try {
-      const snap = await snapshot(proc.pid);
+      const snap = await isolation.snapshot(proc.pid, this.agent.ref);
+      if (!snap) return;
       this.journalProc = mergeSnapshot(this.journalProc, snap);
       await this.persistJournal();
     } catch (err) {

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { listenerUrlOf } from "../server-url.ts";
 import {
   type FakeSshServer,
   makeHostKey,
@@ -16,6 +17,7 @@ import {
 import {
   CANT_REACH,
   CONNECTING,
+  EXTRA_IDLE_MS,
   fetchHostKey,
   formatHostKey,
   HOST_KEY_CHANGED,
@@ -151,10 +153,12 @@ function connection(
     log?: SshLog;
     readyTimeoutMs?: number;
     tunnel?: SshTunnelTargets;
+    loopback?: SshTunnelTargets;
     serverAddress?: SshServerAddress;
     maxSessions?: number;
     retryWait?: (ms: number) => Promise<void>;
     serverSid6?: string;
+    maxExtraConnections?: number;
   } = {},
 ) {
   const c = new SshConnection({
@@ -165,10 +169,12 @@ function connection(
     log: o.log,
     readyTimeoutMs: o.readyTimeoutMs,
     tunnel: o.tunnel,
+    loopback: o.loopback,
     serverAddress: o.serverAddress,
     maxSessions: o.maxSessions,
     retryWait: o.retryWait,
     serverSid6: o.serverSid6 ?? SID6,
+    maxExtraConnections: o.maxExtraConnections,
   });
   connections.push(c);
   return c;
@@ -454,6 +460,75 @@ test("terminate signals the spawned process's group through its pid file", async
   expect(await proc.terminate()).toBe(true);
   expect(await proc.exit).toEqual({ code: 7, signal: null });
   expect(await lines).toEqual(["got-term"]);
+});
+
+/**
+ * A process of this test that leads its own process group (perl's `setpgrp`), in this test's session or (`session`) in
+ * a session of its own, as a stranger's login shell does. It ends when the test process does.
+ */
+function stranger(o: { session?: boolean } = {}): number {
+  const wait = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done';
+  const child = o.session
+    ? spawn("/bin/sh", ["-c", wait, "sh", String(process.pid)], { stdio: "ignore", detached: true })
+    : spawn(
+        "/usr/bin/perl",
+        ["-e", "setpgrp(0, 0); exec @ARGV", "/bin/sh", "-c", wait, "sh", String(process.pid)],
+        { stdio: "ignore" },
+      );
+  closers.push(() => void child.kill("SIGKILL"));
+  if (child.pid === undefined) throw new Error("no pid");
+  return child.pid;
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Holds every spawned process itself back (its env file is still written), as a host slow to start it would. */
+function holdSpawns(s: FakeSshServer) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes("setsid")) return shell(command, channel, script);
+  };
+}
+
+test("terminate never signals the group a stale pid file names", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  // A reboot left the pid file; its pid now leads someone else's session.
+  const pidFile = path.join(scratch, ".brownie", "run", "agent-stale.pid");
+  fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+  const other = stranger({ session: true });
+  writeFileSync(pidFile, `${other}\n`);
+  holdSpawns(s);
+
+  const proc = c.spawn(["/bin/cat"], { env: {}, cwd: scratch, ref: "agent-stale" });
+
+  expect(await proc.terminate()).toBe(false);
+  expect(fs.existsSync(pidFile)).toBe(false);
+  expect(alive(other)).toBe(true);
+});
+
+test("terminate never signals a group whose leader doesn't lead its own session", async () => {
+  const s = await server();
+  const c = connection(s.port);
+  await c.connect();
+  holdSpawns(s);
+  const proc = c.spawn(["/bin/cat"], { env: {}, cwd: scratch, ref: "agent-group" });
+  // Written once the spawn's own step is done: a pid the setsid wrapper couldn't have written.
+  const run = path.join(scratch, ".brownie", "run");
+  await vi.waitFor(() => expect(fs.existsSync(path.join(run, "agent-group.env"))).toBe(true));
+  const other = stranger();
+  writeFileSync(path.join(run, "agent-group.pid"), `${other}\n`);
+
+  expect(await proc.terminate()).toBe(false);
+  expect(alive(other)).toBe(true);
 });
 
 test("run collects the output and exit code, and passes stdin", async () => {
@@ -843,8 +918,8 @@ test("a typed address forwards the drive alone, and is the server endpoint", asy
   expect(await c.connect()).toEqual({ state: "ready" });
   expect(await plain.connect()).toEqual({ state: "ready" });
 
-  expect(c.serverEndpoint()).toEqual({ kind: "tcp", host: "brownie.example.com", port: 443 });
-  expect(plain.serverEndpoint()).toEqual({ kind: "tcp", host: "10.0.0.9", port: 8080 });
+  expect(c.serverEndpoint()).toMatchObject({ kind: "tcp", host: "brownie.example.com", port: 443 });
+  expect(plain.serverEndpoint()).toMatchObject({ kind: "tcp", host: "10.0.0.9", port: 8080 });
   // The drive has no public address: it goes through the tunnel whatever the server address.
   expect(s.reverseForwards).toEqual([remoteRun("drive.sock"), remoteRun("drive.sock")]);
   expect(c.tunnelState()).toEqual({ ok: true });
@@ -864,6 +939,94 @@ test("a server that refuses streamlocal forwarding leaves the connection ready a
   // Docker over direct-streamlocal may still work: the connection serves its runs.
   expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
   expect(() => c.serverEndpoint()).toThrow();
+});
+
+/** A GET to a TCP address on the host, as an SSH Host agent's request to its `BROWNIE_URL` would go. */
+const getTcp = (port: number, p: string) =>
+  new Promise<string>((resolve, reject) => {
+    http
+      .get({ host: "127.0.0.1", port, path: p, agent: false }, (res) => {
+        let body = "";
+        res.on("data", (d: Buffer) => {
+          body += d.toString();
+        });
+        res.on("end", () => resolve(body));
+      })
+      .on("error", reject);
+  });
+
+/** One line sent to a TCP address on the host and what comes back. */
+const echoTcp = (port: number, msg: string) =>
+  new Promise<string>((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1");
+    sock.on("error", reject);
+    sock.once("data", (d: Buffer) => {
+      resolve(d.toString());
+      sock.destroy();
+    });
+    sock.write(msg);
+  });
+
+test("an SSH Host's loopback forwards are bound on the host's loopback and reach the agent listener and the drive", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const endpoint = c.serverEndpoint();
+  if (endpoint.kind !== "tcp") throw new Error("not a TCP endpoint");
+  expect(endpoint.host).toBe("127.0.0.1");
+  const drive = new URL(c.driveLoopbackUrl());
+  expect(drive.hostname).toBe("127.0.0.1");
+  // Both bound on loopback only, at the ports the host picked; no socket forward is asked for.
+  expect(s.tcpForwards).toEqual([`127.0.0.1:${endpoint.port}`, `127.0.0.1:${drive.port}`]);
+  expect(s.reverseForwards).toEqual([]);
+  expect(c.tunnelState()).toEqual({ ok: true });
+  // What an agent on the host does: its requests reach the server's listener, its mount the drive.
+  expect(await getTcp(endpoint.port, "/api/status")).toBe("agent:/api/status");
+  expect(await echoTcp(Number(drive.port), "ping")).toBe("ping");
+  // The session's own env, read at connect, is where an SSH Host's base env comes from.
+  expect(c.sessionEnv().HOME).toBe(scratch);
+  expect(c.homeDir()).toBe(scratch);
+});
+
+test("a typed https address reaches an SSH Host agent as https with its path", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, {
+    loopback: tunnel,
+    serverAddress: { mode: "typed", url: "https://brownie.example.com/x/" },
+  });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(listenerUrlOf(c.serverEndpoint())).toBe("https://brownie.example.com/x");
+});
+
+test("the tunnel's loopback forward stays http://127.0.0.1:<port>", async () => {
+  const s = await server();
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  const endpoint = c.serverEndpoint();
+  if (endpoint.kind !== "tcp") throw new Error("not a TCP endpoint");
+  expect(listenerUrlOf(endpoint)).toBe(`http://127.0.0.1:${endpoint.port}`);
+});
+
+test("a server that refuses TCP forwarding leaves an SSH Host's connection ready and reports the failure", async () => {
+  const s = await server({ tcpForwarding: "refuse" });
+  const { tunnel } = await localEnds();
+  const c = connection(s.port, { loopback: tunnel });
+
+  expect(await c.connect()).toEqual({ state: "ready" });
+
+  expect(c.tunnelState().ok).toBe(false);
+  expect((await c.run(["echo", "still"])).stdout).toBe("still\n");
+  expect(() => c.serverEndpoint()).toThrow();
+  expect(() => c.driveLoopbackUrl()).toThrow();
 });
 
 test("the remote sockets are 0600 and are replaced, never followed, when a stale file is there", async () => {
@@ -1218,7 +1381,8 @@ test("a drop rejects every waiting open with the connection's error, and close d
 
 test("long-lived channels leave room for short runs", async () => {
   const s = await server({ maxSessions: 4 });
-  const c = connection(s.port, { maxSessions: 4 });
+  // No extra connection may open: long sessions past the limit wait on this one.
+  const c = connection(s.port, { maxSessions: 4, maxExtraConnections: 0 });
   await c.connect();
 
   // Two processes take the two slots long channels may hold.
@@ -1401,7 +1565,8 @@ test("a hijacked exec's channel closes when the exec ends", async () => {
   await vi.waitFor(() => expect(c.channelStats().open).toBeLessThanOrEqual(2));
   await vi.waitFor(() => expect(open).toBeLessThanOrEqual(2));
   await vi.waitFor(() => expect(s.openChannels).toBeLessThanOrEqual(2));
-});
+  // Twenty execs through the fake host's proxied channels take about 6 s.
+}, 15_000);
 
 test("a hijacked exec's channel closes when the exec is aborted", async () => {
   const dockerSock = path.join(scratch, "docker.sock");
@@ -1487,4 +1652,184 @@ test("forwarded streams aren't held by the session cap", async () => {
   for (const st of streams) st.destroy();
   for (let i = 0; i < 3; i++) hold.releaseOne();
   await Promise.all(runs);
+});
+
+/** Spawns `cat` and waits until it answers: its long session is open. */
+async function catUp(c: SshConnection) {
+  const p = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  const out = p.stdout[Symbol.asyncIterator]();
+  await p.write("up");
+  expect((await out.next()).value).toBe("up");
+  return { p, out };
+}
+
+test("a long session past the long limit opens a second connection instead of waiting", async () => {
+  // A cap of 3 lets one long session in per connection.
+  const s = await server({ maxSessions: 3 });
+  const c = connection(s.port, { maxSessions: 3 });
+  await c.connect();
+
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  expect(s.connections).toBe(2);
+  expect(c.channelStats()).toMatchObject({
+    connections: 2,
+    queued: 0,
+    perConnection: [{ sessions: 1 }, { sessions: 1 }],
+  });
+  // Short runs stay on the first connection, in the slots kept for them.
+  expect((await c.run(["echo", "hi"])).stdout).toBe("hi\n");
+  expect(s.connections).toBe(2);
+  expect(s.refusedOpens).toBe(0);
+  first.p.endInput();
+  second.p.endInput();
+  await Promise.all([first.p.exit, second.p.exit]);
+});
+
+test("an extra connection with no sessions closes after its idle time", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  second.p.endInput();
+  await second.p.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+  expect(c.channelStats().connections).toBe(2);
+
+  timers.fire();
+  await vi.waitFor(() => expect(s.openConnections).toBe(1));
+  expect(c.channelStats().connections).toBe(1);
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  first.p.endInput();
+  await first.p.exit;
+});
+
+test("an extra connection whose idle time is up is closed, and no session picks it meanwhile", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+  second.p.endInput();
+  await second.p.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+
+  timers.fire();
+
+  // Closing from the moment its time is up, before the host has seen it off.
+  expect(c.channelStats().connections).toBe(1);
+  const third = await catUp(c);
+  expect(s.connections).toBe(3);
+  for (const x of [first, third]) x.p.endInput();
+  await Promise.all([first.p.exit, third.p.exit]);
+});
+
+test("an extra connection is taken by the session that opened it, even when the first one freed a slot meanwhile", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  // The first connection is full: the second session opens an extra one, slow to be ready.
+  const release = s.holdAuth();
+  const attempts = s.authAttempts.length;
+  const second = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+  await vi.waitFor(() => expect(s.authAttempts.length).toBeGreaterThan(attempts));
+  // Meanwhile the first one's session ends: a slot there is free when the extra one is ready.
+  first.p.endInput();
+  await first.p.exit;
+
+  release();
+  const out = second.stdout[Symbol.asyncIterator]();
+  await second.write("up");
+  expect((await out.next()).value).toBe("up");
+  expect(c.channelStats().perConnection.map((g) => g.sessions)).toEqual([0, 1]);
+
+  // So it is never left open with nothing to close it: its idle time runs once its session ends.
+  second.endInput();
+  await second.exit;
+  await vi.waitFor(() => expect(timers.delays).toEqual([EXTRA_IDLE_MS]));
+  timers.fire();
+  await vi.waitFor(() => expect(s.openConnections).toBe(1));
+});
+
+test("an extra connection checks the pinned host key", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+
+  // Another host now answers at the address with another key; the first connection stays up.
+  await s.stopListening();
+  const other = await server({ hostKey: makeHostKey("ed25519"), port: s.port });
+  const second = c.spawn(["cat"], { env: { PATH: "/usr/bin:/bin" }, cwd: scratch });
+
+  expect(await second.exit).toEqual({
+    code: null,
+    signal: null,
+    spawnError: { message: HOST_KEY_CHANGED(NAME) },
+  });
+  expect(other.connections).toBe(1);
+  // Nothing was sent to it, and its key is neither shown nor taken for the pin.
+  expect(other.authAttempts).toEqual([]);
+  expect(c.offeredHostKey).toBeUndefined();
+  expect(c.state).toEqual({ state: "ready" });
+  expect(c.channelStats().connections).toBe(1);
+  expect(timers.delays).toEqual([]);
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  expect((await c.run(["echo", "ok"])).stdout).toBe("ok\n");
+  first.p.endInput();
+  await first.p.exit;
+});
+
+test("a dropped extra connection ends its own sessions only, and isn't retried", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  const states: string[] = [];
+  c.onState((st) => states.push(st.state));
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+
+  s.dropConnection(2);
+
+  expect(await second.p.exit).toEqual({ code: null, signal: null });
+  await vi.waitFor(() => expect(c.channelStats().connections).toBe(1));
+  expect(states).toEqual(["ready"]);
+  expect(c.state).toEqual({ state: "ready" });
+  await first.p.write("still");
+  expect((await first.out.next()).value).toBe("still");
+  expect((await c.run(["echo", "ok"])).stdout).toBe("ok\n");
+  expect(timers.delays).toEqual([]);
+  expect(s.connections).toBe(2);
+  first.p.endInput();
+  await first.p.exit;
+});
+
+test("a dropped first connection ends the sessions on the extra connections too", async () => {
+  const s = await server({ maxSessions: 3 });
+  const timers = fakeTimers();
+  const c = connection(s.port, { maxSessions: 3, timers });
+  await c.connect();
+  const first = await catUp(c);
+  const second = await catUp(c);
+  expect(c.channelStats().connections).toBe(2);
+
+  s.dropConnection(1);
+
+  // Both sessions end as a drop ends them, the extra connection's with the first's.
+  expect(await first.p.exit).toEqual({ code: null, signal: null });
+  expect(await second.p.exit).toEqual({ code: null, signal: null });
+  await vi.waitFor(() => expect(s.openConnections).toBe(0));
+  expect(c.channelStats().connections).toBe(1);
+  expect(c.state.state).toBe("unreachable");
 });

@@ -15,6 +15,7 @@ import type { ConnectionState, RunnerConnection, RunResult, ServerEndpoint } fro
 import {
   ChannelGate,
   type ChannelKind,
+  type ChannelSlot,
   type ChannelStats,
   DEFAULT_SSH_MAX_SESSIONS,
 } from "./channel-gate.ts";
@@ -61,6 +62,10 @@ const OPEN_RETRY_MS = 250;
 /** The Docker API's channels: its calls share at most this many, and keep at most `DOCKER_POOL_IDLE` open idle. */
 export const DOCKER_POOL = 4;
 const DOCKER_POOL_IDLE = 2;
+/** An extra connection (long sessions past the first's long limit) with no session left is closed after this. */
+export const EXTRA_IDLE_MS = 30_000;
+/** The most extra connections open at once besides the first; past it a long session waits on the first's gate. */
+export const MAX_EXTRA_CONNECTIONS = 8;
 /** SSH_OPEN_ADMINISTRATIVELY_PROHIBITED and SSH_OPEN_RESOURCE_SHORTAGE (RFC 4254 §5.1). */
 const REFUSALS = new Set([1, 4]);
 
@@ -139,8 +144,23 @@ const RUN_DIR = '"$HOME/.brownie/run"';
  */
 const IN_SESSION =
   'set -a; . "$1" || exit 127; set +a; /bin/rm -f "$1"; shift; echo $$ > "$1"; shift; exec "$@"';
-/** Signals a spawned process's group by its pid file (`$1` the signal, `$2` the ref); fails closed on a bad pid. */
-const SIGNAL_GROUP = `p=$(cat ${RUN_DIR}/"$2".pid 2>/dev/null) || exit 1; case $p in ''|*[!0-9]*|0|1) exit 1;; esac; kill -s "$1" -- "-$p"`;
+/**
+ * `/bin/sh` lines that read the pid file `file` (a shell word) into `$p`, only when that process leads its own session
+ * (its sid is its pid, as the spawn wrapper's under `setsid`); anything else (no file, no number, a pid that isn't a
+ * session leader: one a stale file names) exits 1, failing closed.
+ */
+const sessionLeaderFrom = (file: string) => [
+  `p=$(/bin/cat -- ${file} 2>/dev/null) || exit 1`,
+  "case $p in ''|*[!0-9]*|0|1) exit 1;; esac",
+  's=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C ps -o sid= -p "$p" | /usr/bin/tr -d " ")',
+  '[ "$s" = "$p" ] || exit 1',
+];
+/** Prints the pid in the pid file `$1` when it leads its own session (`sessionLeaderFrom`); exits 1 otherwise. */
+export const SESSION_LEADER_OF = [...sessionLeaderFrom('"$1"'), 'echo "$p"'].join("\n");
+/** Signals a spawned process's group by its pid file (`$1` the signal, `$2` the ref), only a session leader's. */
+const SIGNAL_GROUP = [...sessionLeaderFrom(`${RUN_DIR}/"$2".pid`), 'kill -s "$1" -- "-$p"'].join(
+  "\n",
+);
 
 /**
  * The exec request's command line for a `/bin/sh` script, whatever the user's login shell (sshd runs the line with
@@ -164,11 +184,14 @@ function envFile(env: Record<string, string>): string {
     .join("");
 }
 
-/** Writes the env file (stdin) owner-only: the folder and the file are made under umask 077. */
+/**
+ * Writes the env file (stdin) owner-only: the folder and the file are made under umask 077. A pid file of the ref is
+ * removed first (one a reboot or a dead wrapper left), so once this step is done a pid file there is the new process's.
+ */
 const writeEnvFile = (ref: string) => [
   "/bin/sh",
   "-c",
-  `umask 077 && /bin/mkdir -p ${RUN_DIR} && /bin/cat > ${RUN_DIR}/${ref}.env`,
+  `umask 077 && /bin/mkdir -p ${RUN_DIR} && /bin/rm -f ${RUN_DIR}/${ref}.pid && /bin/cat > ${RUN_DIR}/${ref}.env`,
 ];
 
 /**
@@ -342,6 +365,9 @@ export type SshServerAddress = { mode: "tunnel" } | { mode: "typed"; url: string
 /** Whether the reverse tunnel was made at the last connect; `reason` is the raw error, not copy. */
 export type TunnelState = { ok: true } | { ok: false; reason: string };
 
+/** The loopback address an SSH Host's reverse TCP forwards bind on the host: never anything but loopback. */
+const LOOPBACK = "127.0.0.1";
+
 /** The tunnel's socket files, in this server's folder (`<sid6>`) of the connection user's run folder. */
 const AGENT_SOCK = "agent.sock";
 const DRIVE_SOCK = "drive.sock";
@@ -386,12 +412,30 @@ const TUNNEL_VERIFY = [
   "done",
 ].join("\n");
 
-/** A typed address as the relay reaches it: its host and port (https 443, http 80 unless the URL names one). */
-function typedEndpoint(url: string): { host: string; port: number } {
+/** A tunnel not made yet: `makeTunnel` and `makeLoopback` fill it in. */
+const emptyTunnel = (): Tunnel => ({
+  id: randomUUID(),
+  home: "",
+  uid: -1,
+  gid: -1,
+  agentSocket: "",
+  driveSocket: "",
+  agentPort: 0,
+  drivePort: 0,
+  env: {},
+  state: { ok: true },
+});
+
+/**
+ * A typed address as an agent reaches it: its host and port (https 443, http 80 unless the URL names one) and the URL
+ * itself, scheme and path kept, without a trailing slash.
+ */
+function typedEndpoint(url: string): ServerEndpoint & { kind: "tcp" } {
   const u = new URL(url);
   const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
   // An IPv6 literal without its brackets.
-  return { host: u.hostname.replace(/^\[(.*)\]$/, "$1"), port };
+  const host = u.hostname.replace(/^\[(.*)\]$/, "$1");
+  return { kind: "tcp", host, port, url: `${u.origin}${u.pathname.replace(/\/+$/, "")}` };
 }
 
 /** The tunnel as made at one connect. */
@@ -403,8 +447,23 @@ type Tunnel = {
   gid: number;
   agentSocket: string;
   driveSocket: string;
+  /** The loopback forwards' ports on the host (an SSH Host's); 0 when not made. */
+  agentPort: number;
+  drivePort: number;
+  /** The SSH session's own environment, read at this connect (an SSH Host's base env comes from it). */
+  env: Record<string, string>;
   state: TunnelState;
 };
+
+/** `env -0`'s output: NUL-separated `NAME=value` entries (a value may hold newlines). */
+function parseEnv0(out: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const entry of out.split("\0")) {
+    const i = entry.indexOf("=");
+    if (i > 0) env[entry.slice(0, i)] = entry.slice(i + 1);
+  }
+  return env;
+}
 
 /** A log the connection writes state changes to. The key is never passed to it. */
 export type SshLog = {
@@ -412,7 +471,22 @@ export type SshLog = {
   warn(obj: object, msg: string): void;
 };
 
-/** Timers for the reconnect backoff (a test passes fake ones). */
+/**
+ * `channelStats`: the first connection's counters at the top (every short run, forward and tunnel stream is there),
+ * plus the connections open and each one's own counters.
+ */
+export type SshChannelStats = ChannelStats & {
+  /** Connections open now, the first included, and the most at once since the last `resetChannelPeak`. */
+  connections: number;
+  peakConnections: number;
+  /** Each open connection's counters, the first one first. */
+  perConnection: ChannelStats[];
+};
+
+/** A connection opened for long sessions when every open one was at its long limit; its own gate of the same cap. */
+type ExtraConnection = { client: Client; gate: ChannelGate; idle: unknown };
+
+/** Timers for the reconnect backoff and an extra connection's idle close (a test passes fake ones). */
 export type BackoffTimers = {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -421,11 +495,25 @@ export type BackoffTimers = {
 export type SshTarget = { id: string; name: string; host: string; port: number; user: string };
 
 /**
+ * A spawned process on the host. `pidFileOwned` resolves true once its ref's pid file, whenever it is there, is this
+ * process's own (the step before it starts removed any stale one), and false when that step failed (it never starts).
+ */
+export type SshTransport = Transport & { readonly pidFileOwned: Promise<boolean> };
+
+/**
  * An SSH runner's machine (runners spec §13): one multiplexed `ssh2` client, kept connected while the server runs.
  * The private key is read from `privateKey` (the vault, opened in memory) at each connect and never stored or logged.
  * The host key must match the pin; with no pin nothing connects (`fetchHostKey` learns the key first). A failed or
  * dropped connection is retried after 1, 2, 4 … 60 s, except a refused key or a changed host key, which wait for
  * `connect`; a drop ends every process and run it carried.
+ *
+ * Long sessions (a `spawn`'s process) take at most `cap - 2` slots of a connection. When every open connection is at
+ * that limit, a long session opens one more connection to the same host (the same user, key and pin; a host key that
+ * doesn't match fails that open and changes nothing else) with its own gate, up to `MAX_EXTRA_CONNECTIONS`, and stays
+ * on it. An extra connection with no session left closes after `EXTRA_IDLE_MS`; one that drops ends its own sessions
+ * only, and is never retried (the next long session opens a new one). A drop of the first connection ends the extra
+ * ones too, with their sessions (their terminate and signal paths run on the first). Short runs, the Docker API,
+ * forwards and the tunnel stay on the first connection.
  */
 export class SshConnection implements RunnerConnection {
   readonly kind = "ssh" as const;
@@ -451,6 +539,13 @@ export class SshConnection implements RunnerConnection {
   /** Every channel this connection opens goes through it (see `ChannelGate`). */
   private readonly gate: ChannelGate;
   private readonly retryWait: (ms: number) => Promise<void>;
+  /** The extra connections open now (long sessions past the first's long limit). */
+  private readonly extras = new Set<ExtraConnection>();
+  /** An extra connection being opened: long sessions that need one wait for it instead of opening their own. */
+  private extraOpening: Promise<ExtraConnection> | undefined;
+  /** Its client, while connecting (a close cuts it). */
+  private extraAttempt: Client | undefined;
+  private peakConnections = 1;
 
   constructor(
     private readonly d: {
@@ -465,6 +560,12 @@ export class SshConnection implements RunnerConnection {
       readyTimeoutMs?: number;
       /** The server's ends of the reverse tunnel; none, no tunnel is made. */
       tunnel?: SshTunnelTargets;
+      /**
+       * An SSH Host's way back instead of `tunnel` (runners spec §9.1, §13.4): reverse TCP forwards bound on the host's
+       * loopback (`forwardIn("127.0.0.1", 0)`), one to the agent listener (unless the server address is typed) and one
+       * to the drive, made at each connect and gone with it. Forwards, not exec sessions: they take no session slot.
+       */
+      loopback?: SshTunnelTargets;
       /** How the runner's agents reach Brownie; the tunnel by default. */
       serverAddress?: SshServerAddress;
       /** The exec sessions run at once (`BROWNIE_SSH_MAX_SESSIONS`, 3 or more); `DEFAULT_SSH_MAX_SESSIONS` by default. */
@@ -476,6 +577,10 @@ export class SshConnection implements RunnerConnection {
        * two servers on one SSH account keep each other's. Needed with a tunnel.
        */
       serverSid6?: string;
+      /** An idle extra connection's wait before it closes; `EXTRA_IDLE_MS` unless a test passes its own. */
+      extraIdleMs?: number;
+      /** The most extra connections at once; `MAX_EXTRA_CONNECTIONS` unless a test passes its own (0: none). */
+      maxExtraConnections?: number;
     },
   ) {
     this.current = { state: "unreachable", reason: CONNECTING(d.runner.name) };
@@ -488,14 +593,25 @@ export class SshConnection implements RunnerConnection {
     this.retryWait = d.retryWait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** The channels open and waiting now, and their peaks (the measurement in `ssh-sessions.int.test.ts` reads them). */
-  channelStats(): ChannelStats {
-    return this.gate.stats();
+  /**
+   * The channels open and waiting now, and their peaks (the measurements in `ssh-sessions.int.test.ts` and
+   * `ssh-host.int.test.ts` read them): the first connection's, and each connection's with how many are open.
+   */
+  channelStats(): SshChannelStats {
+    const first = this.gate.stats();
+    return {
+      ...first,
+      connections: 1 + this.extras.size,
+      peakConnections: this.peakConnections,
+      perConnection: [first, ...[...this.extras].map((x) => x.gate.stats())],
+    };
   }
 
   /** The peaks start again from what is open now. */
   resetChannelPeak(): void {
     this.gate.resetPeak();
+    for (const x of this.extras) x.gate.resetPeak();
+    this.peakConnections = 1 + this.extras.size;
   }
 
   /**
@@ -513,7 +629,16 @@ export class SshConnection implements RunnerConnection {
     wire?: (ch: ClientChannel) => void,
     admit?: () => boolean,
   ): Promise<ClientChannel> {
-    const slot = await this.gate.acquire(kind, { capped });
+    return this.openInSlot(await this.gate.acquire(kind, { capped }), open, wire, admit);
+  }
+
+  /** `channel`'s open, in a slot already held (of any connection's gate). */
+  private async openInSlot(
+    slot: ChannelSlot,
+    open: (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
+    wire?: (ch: ClientChannel) => void,
+    admit?: () => boolean,
+  ): Promise<ClientChannel> {
     const once = () =>
       new Promise<ClientChannel>((resolve, reject) => {
         if (admit && !admit()) return reject(new Error(CHANNEL_NOT_WANTED));
@@ -588,6 +713,36 @@ export class SshConnection implements RunnerConnection {
     this.setState({ state: "unreachable", reason });
   }
 
+  /**
+   * How every client of this connection connects (the first and the extra ones): the runner's user and key, the
+   * keepalives, and the host key checked against the pin. A key that isn't the pin is refused and passed to `mismatch`,
+   * never trusted.
+   */
+  private connectConfig(
+    pin: HostKey,
+    privateKey: string,
+    mismatch: (offered: HostKey) => void,
+  ): ssh2.ConnectConfig {
+    const { host, port, user } = this.d.runner;
+    return {
+      host,
+      port,
+      username: user,
+      privateKey,
+      tryKeyboard: false,
+      readyTimeout: this.d.readyTimeoutMs ?? READY_TIMEOUT_MS,
+      keepaliveInterval: KEEPALIVE_INTERVAL_MS,
+      keepaliveCountMax: KEEPALIVE_COUNT_MAX,
+      algorithms: { serverHostKey: pinnedOrder(pin.type) },
+      hostVerifier: (key: Buffer) => {
+        const offered = hostKeyFingerprint(key);
+        if (sameKey(offered, pin)) return true;
+        mismatch(offered);
+        return false;
+      },
+    };
+  }
+
   private attemptOnce(): Promise<ConnectionState> {
     const attempt = this.attemptPromise();
     this.inFlight = attempt;
@@ -621,8 +776,11 @@ export class SshConnection implements RunnerConnection {
       // The tunnel's streams, piped both ways: each ends with the connection.
       const piped = new Set<Duplex>();
       const targets = new Map<string, () => LocalTarget>();
-      client.on("unix connection", (info, accept, reject) => {
-        const target = targets.get(info.socketPath);
+      const pipeIn = (
+        target: (() => LocalTarget) | undefined,
+        accept: () => Duplex,
+        reject: () => void,
+      ) => {
         let local: net.Socket;
         try {
           if (!target || gone) throw new Error("no tunnel there");
@@ -645,7 +803,18 @@ export class SshConnection implements RunnerConnection {
         ch.on("error", end).on("close", end);
         local.on("error", end).on("close", end);
         ch.pipe(local).pipe(ch);
-      });
+      };
+      client.on("unix connection", (info, accept, reject) =>
+        pipeIn(targets.get(info.socketPath), accept, reject),
+      );
+      // An SSH Host's loopback forwards, by the port the host bound (ssh2 passes only forwards this client asked for).
+      client.on("tcp connection", (info, accept, reject) =>
+        pipeIn(
+          info.destIP === LOOPBACK ? targets.get(`tcp:${info.destPort}`) : undefined,
+          accept,
+          reject,
+        ),
+      );
       client.on("ready", () => {
         if (this.closed) {
           this.attempt = undefined;
@@ -685,6 +854,7 @@ export class SshConnection implements RunnerConnection {
           this.client = undefined;
           this.dockerClient = undefined;
           this.tunnel = undefined;
+          this.dropExtras();
           this.dropped(reason);
         } else if (!this.closed) {
           if (mismatch) this.offeredHostKey = mismatch;
@@ -703,23 +873,11 @@ export class SshConnection implements RunnerConnection {
         return resolve(this.current);
       }
       try {
-        client.connect({
-          host,
-          port,
-          username: user,
-          privateKey,
-          tryKeyboard: false,
-          readyTimeout: this.d.readyTimeoutMs ?? READY_TIMEOUT_MS,
-          keepaliveInterval: KEEPALIVE_INTERVAL_MS,
-          keepaliveCountMax: KEEPALIVE_COUNT_MAX,
-          algorithms: { serverHostKey: pinnedOrder(pin.type) },
-          hostVerifier: (key: Buffer) => {
-            const offered = hostKeyFingerprint(key);
-            if (sameKey(offered, pin)) return true;
+        client.connect(
+          this.connectConfig(pin, privateKey, (offered) => {
             mismatch = offered;
-            return false;
-          },
-        });
+          }),
+        );
       } catch {
         // ssh2 throws before any I/O for a key it can't parse; its message is never passed on (it may quote the key).
         this.attempt = undefined;
@@ -739,36 +897,15 @@ export class SshConnection implements RunnerConnection {
     targets: Map<string, () => LocalTarget>,
   ): Promise<Tunnel | undefined> {
     targets.clear();
+    if (this.d.loopback) return this.makeLoopback(client, targets, this.d.loopback);
     const t = this.d.tunnel;
     if (!t) return undefined;
     const viaTunnel = (this.d.serverAddress ?? { mode: "tunnel" }).mode === "tunnel";
     const names = viaTunnel ? [AGENT_SOCK, DRIVE_SOCK] : [DRIVE_SOCK];
-    const tunnel: Tunnel = {
-      id: randomUUID(),
-      home: "",
-      uid: -1,
-      gid: -1,
-      agentSocket: "",
-      driveSocket: "",
-      state: { ok: true },
-    };
+    const tunnel = emptyTunnel();
     try {
-      const sid6 = this.d.serverSid6;
-      if (!sid6 || !SID6.test(sid6)) throw new Error("The tunnel has no server sid6.");
-      const prep = await this.runOn(
-        client,
-        ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", sid6, ...names],
-        {
-          timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
-        },
-      );
-      const [uid, gid, home] = prep.stdout.split("\n");
-      if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
-        throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
-      tunnel.home = home;
-      tunnel.uid = Number(uid);
-      tunnel.gid = Number(gid);
-      const run = `${home}/.brownie/run/${sid6}`;
+      const sid6 = await this.prepareRunFolder(client, tunnel, names);
+      const run = `${tunnel.home}/.brownie/run/${sid6}`;
       tunnel.agentSocket = `${run}/${AGENT_SOCK}`;
       tunnel.driveSocket = `${run}/${DRIVE_SOCK}`;
       const wanted: [string, () => LocalTarget][] = [
@@ -801,11 +938,84 @@ export class SshConnection implements RunnerConnection {
     return tunnel;
   }
 
+  /**
+   * Readies this server's run folder (`TUNNEL_PREPARE`, removing `names` there) and reads the user's ids and home into
+   * `tunnel`. Returns the sid6.
+   */
+  private async prepareRunFolder(client: Client, tunnel: Tunnel, names: string[]): Promise<string> {
+    const sid6 = this.d.serverSid6;
+    if (!sid6 || !SID6.test(sid6)) throw new Error("The tunnel has no server sid6.");
+    const prep = await this.runOn(client, ["/bin/sh", "-c", TUNNEL_PREPARE, "sh", sid6, ...names], {
+      timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+    });
+    const [uid, gid, home] = prep.stdout.split("\n");
+    if (prep.code !== 0 || !home?.startsWith("/") || !/^\d+$/.test(`${uid}${gid}`))
+      throw new Error(prep.stderr.trim() || `The tunnel's folder wasn't made (${prep.code}).`);
+    tunnel.home = home;
+    tunnel.uid = Number(uid);
+    tunnel.gid = Number(gid);
+    return sid6;
+  }
+
+  /**
+   * An SSH Host's way back (runners spec §13.4) on a client that just authenticated: reads the user's home, ids and
+   * session env, then asks the host for the loopback forwards (`forwardIn("127.0.0.1", 0)`: the host picks each port),
+   * the agent listener's (with the tunnel as the server address) and the drive's. A host that refuses leaves the
+   * connection usable, with the failure in the tunnel's state.
+   */
+  private async makeLoopback(
+    client: Client,
+    targets: Map<string, () => LocalTarget>,
+    t: SshTunnelTargets,
+  ): Promise<Tunnel> {
+    const tunnel = emptyTunnel();
+    const viaTunnel = (this.d.serverAddress ?? { mode: "tunnel" }).mode === "tunnel";
+    try {
+      await this.prepareRunFolder(client, tunnel, []);
+      const env = await this.runOn(client, ["/usr/bin/env", "-0"], {
+        timeoutMs: TUNNEL_RUN_TIMEOUT_MS,
+      });
+      if (env.code !== 0)
+        throw new Error(env.stderr.trim() || `The session's env wasn't read (${env.code}).`);
+      tunnel.env = parseEnv0(env.stdout);
+      const forward = (target: () => LocalTarget) =>
+        new Promise<number>((resolve, reject) =>
+          client.forwardIn(LOOPBACK, 0, (err, port) => {
+            if (err) return reject(err);
+            targets.set(`tcp:${port}`, target);
+            resolve(port);
+          }),
+        );
+      if (viaTunnel) tunnel.agentPort = await forward(t.agent);
+      tunnel.drivePort = await forward(t.drive);
+    } catch (err) {
+      tunnel.state = { ok: false, reason: (err as Error).message };
+      const { id, host } = this.d.runner;
+      this.d.log?.warn(
+        { runner: id, host, reason: tunnel.state.reason },
+        "ssh runner loopback forwards failed",
+      );
+    }
+    return tunnel;
+  }
+
   private dropped(reason: string): void {
     if (!this.closed) this.unreachable(reason);
     const err = new Error(this.closed ? CLOSED : reason);
     for (const reject of [...this.pendingRuns]) reject(err);
     this.pendingRuns.clear();
+  }
+
+  /**
+   * The first connection dropped: every extra connection goes with it (and one being opened), so their sessions end as
+   * the first's do. Each one's own close handler then fails its waiters.
+   */
+  private dropExtras(): void {
+    this.extraAttempt?.destroy();
+    for (const x of this.extras) {
+      this.keepExtra(x);
+      x.client.destroy();
+    }
   }
 
   private scheduleRetry(): void {
@@ -816,6 +1026,177 @@ export class SshConnection implements RunnerConnection {
       this.retry = undefined;
       void this.attemptOnce();
     }, ms);
+  }
+
+  /**
+   * One long session's channel (a `spawn`'s process): in a slot of the first connection when its gate takes one now,
+   * else of an extra connection's (`longSlot`), and opened on that connection's client.
+   */
+  private async longChannel(
+    first: Client,
+    open: (on: Client) => (cb: (err: Error | undefined, ch: ClientChannel) => void) => void,
+    wire: (ch: ClientChannel) => void,
+  ): Promise<ClientChannel> {
+    const { client, slot } = await this.longSlot(first);
+    return this.openInSlot(slot, open(client), wire);
+  }
+
+  /**
+   * A long session's slot and the client it opens on: the first connection's when its gate takes one now, else an extra
+   * connection's that does, else a new extra connection's (one is opened at a time: the others that need one wait for
+   * it, and fail with it). With `maxExtraConnections` open it waits on the first connection's gate, as with none.
+   */
+  private async longSlot(first: Client): Promise<{ client: Client; slot: ChannelSlot }> {
+    const max = this.d.maxExtraConnections ?? MAX_EXTRA_CONNECTIONS;
+    for (;;) {
+      if (this.closed) throw new Error(CLOSED);
+      // Each check and its acquire run in one go: a gate counts a slot as soon as it is asked for.
+      if (this.gate.admitsNow("long"))
+        return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
+      const extra = [...this.extras].find((x) => x.gate.admitsNow("long"));
+      if (extra) return this.extraSlot(extra);
+      if (this.extraOpening) {
+        await this.extraOpening;
+        continue;
+      }
+      if (this.extras.size >= max)
+        return { client: first, slot: await this.gate.acquire("long", { capped: true }) };
+      const opening = this.openExtra();
+      this.extraOpening = opening;
+      let opened: ExtraConnection;
+      try {
+        opened = await opening;
+      } finally {
+        if (this.extraOpening === opening) this.extraOpening = undefined;
+      }
+      // The session that opened it takes it (even if a slot of the first one freed meanwhile): an extra connection
+      // never sits unused with no idle time running.
+      if (this.extras.has(opened) && opened.gate.admitsNow("long")) return this.extraSlot(opened);
+    }
+  }
+
+  /** A long slot of an extra connection; its release starts the connection's idle time when it was the last. */
+  private async extraSlot(extra: ExtraConnection): Promise<{ client: Client; slot: ChannelSlot }> {
+    this.keepExtra(extra);
+    const slot = await extra.gate.acquire("long", { capped: true });
+    return {
+      client: extra.client,
+      slot: {
+        release: () => {
+          slot.release();
+          this.idleCheck(extra);
+        },
+      },
+    };
+  }
+
+  /**
+   * Opens one extra connection to the host, as the first one connects (`connectConfig`: the same user, key and pin).
+   * A host key that isn't the pin fails it with the host-key reason, and nothing else changes: the first connection,
+   * its state and the offered key stay as they are. A drop or close of it ends the sessions on it alone, and it isn't
+   * retried.
+   */
+  private openExtra(): Promise<ExtraConnection> {
+    return new Promise((resolve, reject) => {
+      const { id, name, host, port, user } = this.d.runner;
+      const pin = this.pin;
+      if (!pin) return reject(new Error(HOST_KEY_NOT_TRUSTED(name)));
+      const client = new Client();
+      this.extraAttempt = client;
+      let extra: ExtraConnection | undefined;
+      let mismatch = false;
+      let failure: string | undefined;
+      client.on("ready", () => {
+        if (this.extraAttempt === client) this.extraAttempt = undefined;
+        // Closed, or the first connection dropped while this one was on its way: it goes too.
+        try {
+          this.ready();
+        } catch (err) {
+          client.end();
+          return reject(err);
+        }
+        extra = { client, gate: new ChannelGate(this.gate.cap), idle: undefined };
+        this.extras.add(extra);
+        this.peakConnections = Math.max(this.peakConnections, 1 + this.extras.size);
+        this.d.log?.info(
+          { runner: id, host, connections: 1 + this.extras.size },
+          "ssh runner extra connection opened",
+        );
+        resolve(extra);
+      });
+      client.on("error", (err: SshError) => {
+        failure ??= mismatch ? HOST_KEY_CHANGED(name) : classify(err, { name, host, port, user });
+      });
+      client.on("end", () => client.destroy());
+      client.on("close", () => {
+        if (this.extraAttempt === client) this.extraAttempt = undefined;
+        const reason = failure ?? CANT_REACH(host, port);
+        if (!extra) {
+          this.d.log?.warn({ runner: id, host, reason }, "ssh runner extra connection failed");
+          return reject(new Error(this.closed ? CLOSED : reason));
+        }
+        this.keepExtra(extra);
+        this.extras.delete(extra);
+        // Its channels are gone with it (ssh2 closes each, which ends their processes); waiters fail as runs do.
+        extra.gate.reset(new Error(this.closed ? CLOSED : reason));
+        this.d.log?.info(
+          { runner: id, host, connections: 1 + this.extras.size },
+          "ssh runner extra connection closed",
+        );
+      });
+      let privateKey: string;
+      try {
+        privateKey = this.d.privateKey();
+      } catch {
+        this.extraAttempt = undefined;
+        return reject(new Error(KEY_UNREADABLE(name)));
+      }
+      try {
+        client.connect(
+          this.connectConfig(pin, privateKey, () => {
+            mismatch = true;
+          }),
+        );
+      } catch {
+        // ssh2 throws before any I/O for a key it can't parse; its message is never passed on (it may quote the key).
+        this.extraAttempt = undefined;
+        reject(new Error(KEY_UNREADABLE(name)));
+      }
+    });
+  }
+
+  /** An extra connection with no channel open or waiting closes after its idle time, unless a session takes it. */
+  private idleCheck(x: ExtraConnection): void {
+    if (this.closed || !this.extras.has(x) || x.idle !== undefined) return;
+    const st = x.gate.stats();
+    if (st.open > 0 || st.queued > 0) return;
+    x.idle = this.timers.setTimeout(() => {
+      x.idle = undefined;
+      const now = x.gate.stats();
+      if (!this.extras.has(x) || now.open > 0 || now.queued > 0) return;
+      // Out of the set before it is ended: a long session never picks a connection that is closing.
+      this.extras.delete(x);
+      void this.endClient(x.client);
+    }, this.d.extraIdleMs ?? EXTRA_IDLE_MS);
+  }
+
+  /** Cancels an extra connection's idle close. */
+  private keepExtra(x: ExtraConnection): void {
+    if (x.idle === undefined) return;
+    this.timers.clearTimeout(x.idle);
+    x.idle = undefined;
+  }
+
+  /** Ends a ready client: says goodbye, and cuts it if the host doesn't answer within `CLOSE_GRACE_MS`. */
+  private endClient(client: Client): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const cut = setTimeout(() => client.destroy(), CLOSE_GRACE_MS);
+      client.once("close", () => {
+        clearTimeout(cut);
+        resolve();
+      });
+      client.end();
+    });
   }
 
   /** The ready client, or throws with the reason the runner is unreachable. */
@@ -836,7 +1217,7 @@ export class SshConnection implements RunnerConnection {
       /** Names the pid file (`~/.brownie/run/<ref>.pid`); a fresh id when absent. */
       ref?: string;
     },
-  ): Transport {
+  ): SshTransport {
     if (cmd.length === 0) throw new Error("spawn needs a command.");
     const ref = o.ref ?? randomUUID();
     if (!PLAIN_REF.test(ref)) throw new Error("Not a plain ref for a pid file.");
@@ -869,12 +1250,11 @@ export class SshConnection implements RunnerConnection {
         spawnError: { code: "UNREACHABLE", message: (err as Error).message },
       });
     }
-    // The process's channel is held for its whole life: a long one.
-    const exec = (on: Client) =>
-      this.channel(
-        "long",
-        true,
-        (cb) => on.exec(command, cb),
+    // The process's channel is held for its whole life: a long one, on an extra connection when the first is full.
+    const exec = (first: Client) =>
+      this.longChannel(
+        first,
+        (on) => (cb) => on.exec(command, cb),
         (ch) => {
           let code: number | null = null;
           let signal: string | null = null;
@@ -895,21 +1275,25 @@ export class SshConnection implements RunnerConnection {
           return undefined;
         },
       );
-    // The env file first (on a run's stdin), then the process that reads and removes it.
+    // The env file first (on a run's stdin; the step removes a stale pid file too), then the process that reads and
+    // removes it.
     const ready = client;
-    const opened = (async () => {
-      if (!ready) return undefined;
+    const envWritten = (async () => {
+      if (!ready) return false;
       try {
         const r = await this.run(writeEnvFile(ref), { stdin: env, timeoutMs: 10_000 });
         if (r.code !== 0)
           throw new Error(r.stderr.trim() || `The env file wasn't written (${r.code}).`);
+        return true;
       } catch (err) {
         settle({ code: null, signal: null, spawnError: { message: (err as Error).message } });
-        return undefined;
+        return false;
       }
-      return exec(ready);
     })();
+    const opened = envWritten.then((ok) => (ok && ready ? exec(ready) : undefined));
     const signalGroup = async (sig: "TERM" | "KILL") => {
+      // Never before the stale pid file is gone: the group it named may be anyone's now.
+      if (!(await envWritten)) return false;
       try {
         const r = await this.run(["/bin/sh", "-c", SIGNAL_GROUP, "sh", sig, ref], {
           timeoutMs: 5_000,
@@ -922,6 +1306,7 @@ export class SshConnection implements RunnerConnection {
     return {
       // The process runs on the runner's machine: no local pid.
       pid: undefined,
+      pidFileOwned: envWritten,
       async write(line) {
         if (settled || inputEnded) throw new ProcessNotRunningError();
         const ch = await opened;
@@ -1064,10 +1449,27 @@ export class SshConnection implements RunnerConnection {
    */
   serverEndpoint(): ServerEndpoint {
     const address = this.d.serverAddress ?? { mode: "tunnel" };
-    if (address.mode === "typed") return { kind: "tcp", ...typedEndpoint(address.url) };
+    if (address.mode === "typed") return typedEndpoint(address.url);
     const tunnel = this.madeTunnel();
     if (!tunnel.state.ok) throw new Error(`The reverse tunnel failed: ${tunnel.state.reason}`);
+    // An SSH Host's agents reach the listener at its loopback forward on the host.
+    if (this.d.loopback) return { kind: "tcp", host: LOOPBACK, port: tunnel.agentPort };
     return { kind: "unix", path: tunnel.agentSocket };
+  }
+
+  /** An SSH Host's drive address on the host: its loopback forward. Throws while the forwards aren't made. */
+  driveLoopbackUrl(): string {
+    const tunnel = this.madeTunnel();
+    if (!tunnel.state.ok || tunnel.drivePort === 0)
+      throw new Error(
+        `The reverse tunnel failed: ${tunnel.state.ok ? "no drive forward" : tunnel.state.reason}`,
+      );
+    return `http://${LOOPBACK}:${tunnel.drivePort}`;
+  }
+
+  /** The SSH session's environment, read at this connect (an SSH Host's). Throws while not connected. */
+  sessionEnv(): Record<string, string> {
+    return { ...this.madeTunnel().env };
   }
 
   /** The tunnel's `drive.sock` on the host, which the relay binds for the drive. */
@@ -1122,18 +1524,15 @@ export class SshConnection implements RunnerConnection {
     this.retry = undefined;
     this.gate.reset(new Error(CLOSED));
     // An attempt still connecting goes at once (it could wait out its 15 s); a ready client says goodbye, and is cut if
-    // the host doesn't answer it soon.
+    // the host doesn't answer it soon. The extra connections go with the first.
     this.attempt?.destroy();
+    this.extraAttempt?.destroy();
+    for (const x of this.extras) this.keepExtra(x);
     const ready = this.client;
-    if (ready)
-      await new Promise<void>((resolve) => {
-        const cut = setTimeout(() => ready.destroy(), CLOSE_GRACE_MS);
-        ready.once("close", () => {
-          clearTimeout(cut);
-          resolve();
-        });
-        ready.end();
-      });
+    await Promise.all([
+      ...(ready ? [this.endClient(ready)] : []),
+      ...[...this.extras].map((x) => this.endClient(x.client)),
+    ]);
     this.client = undefined;
     this.attempt = undefined;
     this.dockerClient = undefined;
