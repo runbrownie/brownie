@@ -54,7 +54,7 @@ test("the cleanup helper is root with only the unmount and file-access capabilit
       CapAdd: ["SYS_ADMIN", "DAC_OVERRIDE"],
       SecurityOpt: ["apparmor:unconfined"],
       NetworkMode: "none",
-      Binds: ["/var/lib/brownie-share/abc123:/share:rshared"],
+      Binds: ["/var/lib/docker/brownie-share/abc123:/share:rshared"],
     },
   });
   expect(spec.HostConfig?.Privileged).toBeUndefined();

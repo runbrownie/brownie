@@ -159,7 +159,7 @@ test("a terminated agent's sidecar, volumes and share folder left by a removal a
   expect(docker.volumes.size).toBe(0);
   // The share folder has no label: the volumes anchor it, so the cleanup runs for both.
   expect(cleanedShares().sort()).toEqual([testRef(withSidecar), testRef(volumesOnly)].sort());
-  expect(b.share).toBe(`/var/lib/brownie-share/abc123/${testRef(volumesOnly)}`);
+  expect(b.share).toBe(`/var/lib/docker/brownie-share/abc123/${testRef(volumesOnly)}`);
   expect(await runner.isolation.list()).toEqual([]);
 });
 

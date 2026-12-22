@@ -605,7 +605,10 @@ test("remove runs the share cleanup, then deletes the volumes", async () => {
   expect(helper).toMatchObject({
     Image: "sha256:mm",
     Cmd: [OWNER.ownerRef],
-    HostConfig: { Binds: ["/var/lib/brownie-share/abc123:/share:rshared"], NetworkMode: "none" },
+    HostConfig: {
+      Binds: ["/var/lib/docker/brownie-share/abc123:/share:rshared"],
+      NetworkMode: "none",
+    },
   });
 });
 

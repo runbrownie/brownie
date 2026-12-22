@@ -44,7 +44,7 @@ const enabled =
 const BASE_IMAGE = process.env.BROWNIE_TEST_BASE_IMAGE ?? "brownie-base:test";
 const RELAY_IMAGE = process.env.BROWNIE_TEST_RELAY_IMAGE ?? "brownie-relay:test";
 const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
-const SHARE_ROOT = "/var/lib/brownie-share";
+const SHARE_ROOT = "/var/lib/docker/brownie-share";
 
 const serverId = randomUUID();
 const ownerId = randomUUID();

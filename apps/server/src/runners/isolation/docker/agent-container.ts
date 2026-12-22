@@ -147,7 +147,7 @@ export class ContainerManager {
     serverId: () => Promise<string>;
     /** `brownie` in production; a test's own prefix keeps what it creates apart from a live server's. */
     prefix?: string;
-    /** The share folders' parent on the runner; `/var/lib/brownie-share` in production. */
+    /** The share folders' parent on the runner; `/var/lib/docker/brownie-share` in production. */
     shareRoot?: string;
     /** How long an `on` start waits for its daemon; `DOCKER_INSIDE_WAIT_MS` (the mount wait) by default. */
     dockerInsideWaitMs?: number;

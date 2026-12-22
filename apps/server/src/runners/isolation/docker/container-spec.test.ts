@@ -29,8 +29,8 @@ test("a workload's names carry the server's sid6, and a test prefix replaces bro
     docker: "brownie-abc123-docker-p3dh8vcn",
     downloads: "brownie-abc123-downloads-p3dh8vcn",
     browser: "brownie-abc123-browser-p3dh8vcn",
-    share: "/var/lib/brownie-share/abc123/p3dh8vcn",
-    shareParent: "/var/lib/brownie-share/abc123",
+    share: "/var/lib/docker/brownie-share/abc123/p3dh8vcn",
+    shareParent: "/var/lib/docker/brownie-share/abc123",
     driveNetwork: "brownie-abc123-drive",
     network: "brownie-abc123-net-p3dh8vcn",
   });
@@ -61,7 +61,7 @@ test("off: the agent from the first process, tini and sleep, the home and downlo
           ReadOnly: false,
         },
       ],
-      Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
+      Binds: ["/var/lib/docker/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
       Tmpfs: {
         "/tmp": "rw,nosuid,nodev,exec,size=1g",
         "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",
