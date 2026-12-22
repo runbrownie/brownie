@@ -13,6 +13,7 @@ export const CONTRACT_CORS_ROUTES: readonly string[] = [
   "/api/push/subscriptions/:id",
   "/api/push/test",
   "/api/push/dismissable",
+  "/api/push/closed",
   "/api/inbox/:id/read",
   "/api/auth/sign-out",
 ];

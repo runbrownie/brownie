@@ -54,6 +54,39 @@ export function markRead(env: WorkerEnv, ids: string[]): Promise<unknown> {
   );
 }
 
+/** The `[tag, newestId]` a shown burst notification carries; null for the test one and the fallback (no burst). */
+function shownPair(n: Notification): [string, string] | null {
+  const data: unknown = n.data;
+  if (typeof data !== "object" || data === null) return null;
+  const { key, newestId } = data as { key?: unknown; newestId?: unknown };
+  if (typeof key !== "string" || !key || key === "test") return null;
+  if (typeof newestId !== "string" || !newestId || !n.tag) return null;
+  return [n.tag, newestId];
+}
+
+/**
+ * Tells the server these notifications are no longer shown on this browser (tapped or swiped away), so it sends this
+ * subscription no dismiss for them: one that has nothing to close would only spend Chrome's silent-push budget, which
+ * every workspace of the shell's one origin shares. Never fails.
+ */
+export async function reportClosed(
+  scope: ServiceWorkerGlobalScope,
+  env: WorkerEnv,
+  notifications: Notification[],
+): Promise<void> {
+  try {
+    const tags = notifications.map(shownPair).filter((p): p is [string, string] => p !== null);
+    if (tags.length === 0) return;
+    const sub = await scope.registration.pushManager?.getSubscription();
+    if (!sub) return;
+    await env.api("/api/push/closed", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint, tags }),
+    });
+  } catch {}
+}
+
 /** Routes an open window of this origin to the url (the page listens for "open"), else opens one. */
 export async function focusOrOpen(scope: ServiceWorkerGlobalScope, url: string): Promise<unknown> {
   const windows = await scope.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -85,7 +118,9 @@ export function onNotificationClick(
       const open = clickTarget(env, url).then((to) => focusOrOpen(scope, to));
       // Unknown (the store didn't answer): the page still opens in the workspace's own scope (the app routes a
       // workspace that is gone), but nothing is marked read, as the token comes from that same store.
-      return there === "yes" ? Promise.all([markRead(env, ids), open]) : open;
+      return there === "yes"
+        ? Promise.all([markRead(env, ids), reportClosed(scope, env, [event.notification]), open])
+        : open;
     }),
   );
 }

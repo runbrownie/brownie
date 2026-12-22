@@ -42,6 +42,7 @@ test("a preflight to a contract route with an id or a query is answered", async 
     "/api/shell/claim",
     "/api/push/subscriptions/abc",
     "/api/inbox/123/read",
+    "/api/push/closed",
     "/api/auth/sign-out",
     "/api/push/key?x=1",
   ]) {

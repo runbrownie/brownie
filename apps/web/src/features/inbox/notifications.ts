@@ -1,12 +1,15 @@
 import { burstsOf, inboxPageSchema } from "@brownie/shared";
 import { useEffect } from "react";
+import { z } from "zod";
 import { pushIsOn, usePushState } from "@/features/notifications/push-state";
 import { apiFetch } from "@/lib/api-fetch";
 import { askWorkerToReport, serviceWorkerReady } from "@/lib/service-worker";
 
 /**
  * Push is the one delivery path (the worker shows the notification). This device only tidies up: it closes the
- * notifications of bursts that are gone (read or resolved elsewhere) or replaced (a different tag).
+ * notifications of bursts that are gone (read here or elsewhere, or resolved) or replaced (a different tag), and tells
+ * the server, so it sends this device no dismiss for them (one with nothing to close spends Chrome's silent-push
+ * budget).
  * One fetch in flight; a frame during it schedules one trailing fetch.
  */
 let inFlight = false;
@@ -22,12 +25,31 @@ async function closeStale(): Promise<void> {
   );
   const reg = await serviceWorkerReady();
   if (!reg) return;
+  const closed: [string, string][] = [];
   for (const n of await reg.getNotifications()) {
-    const key = (n.data as { key?: unknown } | null)?.key;
+    const { key, newestId } = (n.data ?? {}) as { key?: unknown; newestId?: unknown };
     // The test notification, and one with no burst key (the worker's fallback), are not bursts.
     if (typeof key !== "string" || key === "" || key === "test") continue;
-    if (live.get(key) !== n.tag) n.close();
+    if (live.get(key) === n.tag) continue;
+    n.close();
+    // Within the route's limits, so one odd notification never fails the whole report.
+    if (
+      typeof newestId === "string" &&
+      newestId &&
+      newestId.length <= 128 &&
+      n.tag &&
+      n.tag.length <= 512
+    )
+      closed.push([n.tag, newestId]);
   }
+  if (closed.length === 0) return;
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return;
+  await apiFetch("/api/push/closed", {
+    method: "POST",
+    body: { endpoint: sub.endpoint, tags: closed.slice(0, 200) },
+    schema: z.undefined(),
+  });
 }
 
 async function run(): Promise<void> {

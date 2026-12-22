@@ -936,6 +936,92 @@ describe("dismissing on other devices", () => {
   });
 });
 
+describe("a device that closed its own notification", () => {
+  /** The device the user's cookie session subscribed, its worker dismiss-capable. */
+  async function thisDevice(endpoint: string) {
+    await subscribe(or.id, endpoint);
+    await h.db
+      .update(schema.pushSubscriptions)
+      .set({ dismissable: true })
+      .where(eq(schema.pushSubscriptions.endpoint, endpoint));
+  }
+  const reportClosed = (endpoint: string, tags: [string, string][], cookie = or.cookie) =>
+    h.app.inject({
+      method: "POST",
+      url: "/api/push/closed",
+      headers: { cookie },
+      payload: { endpoint, tags },
+    });
+  const shownOn = (endpoint: string) => {
+    const p = sender.sent.filter((s) => s.target.endpoint === endpoint).at(-1)?.payload;
+    return [p?.tag, p?.newestId] as [string, string];
+  };
+
+  test("a notification tapped on the phone gets no dismiss there, and the laptop that was shown it still gets one", async () => {
+    await thisDevice(PHONE);
+    await device(or.id, LAPTOP);
+    await say("hi");
+    const shown = shownOn(PHONE);
+    // The tap: the worker reports the close, and marks the chat read with the phone's session.
+    expect((await reportClosed(PHONE, [shown])).statusCode).toBe(204);
+    await readChat();
+    await h.app.push.flushDismisses(or.id);
+    expect(dismissesTo(PHONE)).toEqual([]);
+    expect(dismissesTo(LAPTOP).map((d) => d.payload.tags)).toEqual([[shown]]);
+    expect(await undismissed()).toEqual([]);
+  });
+
+  test("a notification swiped away while still unread gets no dismiss when it is read later; a new push to it does", async () => {
+    await thisDevice(PHONE);
+    await say("one");
+    await reportClosed(PHONE, [shownOn(PHONE)]);
+    await readChat();
+    await h.app.push.flushDismisses(or.id);
+    expect(sender.dismissed).toEqual([]);
+    await say("two");
+    const again = shownOn(PHONE);
+    await readChat();
+    await h.app.push.flushDismisses(or.id);
+    expect(dismissesTo(PHONE)[0]?.payload.tags[0]).toEqual(again);
+  });
+
+  test("a close reported for an older state of a tag leaves the newer notification due", async () => {
+    await thisDevice(PHONE);
+    await say("one");
+    const older = shownOn(PHONE);
+    await say("two"); // the same tag, a newer newest id: the shown notification was replaced
+    expect(shownOn(PHONE)[0]).toBe(older[0]);
+    await reportClosed(PHONE, [older]);
+    await readChat();
+    await h.app.push.flushDismisses(or.id);
+    expect(dismissesTo(PHONE)[0]?.payload.tags[0]).toEqual(shownOn(PHONE));
+  });
+
+  test("a close reported for another user's device changes nothing, with the same answer", async () => {
+    await thisDevice(PHONE);
+    await say("hi");
+    const sam = await signUp(h.app, { handle: "sam" });
+    expect((await reportClosed(PHONE, [shownOn(PHONE)], sam.cookie)).statusCode).toBe(204);
+    await readChat();
+    await h.app.push.flushDismisses(or.id);
+    expect(dismissesTo(PHONE)).toHaveLength(1);
+  });
+
+  test.each([
+    ["no tags", { endpoint: PHONE, tags: [] }],
+    ["an empty tag", { endpoint: PHONE, tags: [["", "n"]] }],
+    ["no endpoint", { tags: [["t", "n"]] }],
+  ])("a report with %s is a 400", async (_n, payload) => {
+    const r = await h.app.inject({
+      method: "POST",
+      url: "/api/push/closed",
+      headers: { cookie: or.cookie },
+      payload,
+    });
+    expect(r.statusCode).toBe(400);
+  });
+});
+
 describe("mark all read, then Undo", () => {
   test("the returning bursts never push again, whether or not they were pushed before", async () => {
     await say("pushed before");

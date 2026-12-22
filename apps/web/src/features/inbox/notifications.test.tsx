@@ -6,10 +6,14 @@ import { json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { useInboxNotifier } from "./notifications";
 
-type Shown = { tag: string; data: { key?: unknown }; close: ReturnType<typeof vi.fn> };
-const shownNotification = (key: unknown, tag: string): Shown => ({
+type Shown = {
+  tag: string;
+  data: { key?: unknown; newestId?: unknown };
+  close: ReturnType<typeof vi.fn>;
+};
+const shownNotification = (key: unknown, tag: string, newestId = "n1"): Shown => ({
   tag,
-  data: { key },
+  data: { key, newestId },
   close: vi.fn(),
 });
 
@@ -72,6 +76,7 @@ async function device(shown: Shown[], held: boolean, chats: ChatRow[] = [chat]) 
         ],
       }),
     "GET /api/inbox?": () => json({ chats, items: [], nextCursor: null }),
+    "POST /api/push/closed": () => new Response(null, { status: 204 }),
   });
   await syncPush();
   api.calls.length = 0;
@@ -96,6 +101,38 @@ test("closes a notification whose burst is gone or was replaced, and keeps the l
   await waitFor(() => expect(gone.close).toHaveBeenCalled());
   expect(replaced.close).toHaveBeenCalled();
   expect(kept.close).not.toHaveBeenCalled();
+});
+
+test("what it closes is reported closed for this device, so the server sends it no dismiss for them", async () => {
+  const kept = shownNotification(live.key, live.tag);
+  const gone = shownNotification("chat:someone-else", "chat:someone-else:m9", "m9");
+  const replaced = shownNotification(live.key, "an-older-tag", "m0");
+  const api = await device([kept, gone, replaced], true);
+  renderHook(() => useInboxNotifier());
+  await waitFor(() =>
+    expect(api.calls.filter((c) => c.url === "/api/push/closed")).toEqual([
+      {
+        method: "POST",
+        url: "/api/push/closed",
+        body: {
+          endpoint: "https://push.example/e",
+          tags: [
+            ["chat:someone-else:m9", "m9"],
+            ["an-older-tag", "m0"],
+          ],
+        },
+      },
+    ]),
+  );
+});
+
+test("nothing closed, nothing reported", async () => {
+  const kept = shownNotification(live.key, live.tag);
+  const api = await device([kept], true);
+  renderHook(() => useInboxNotifier());
+  await waitFor(() => expect(inboxCalls(api)).toHaveLength(1));
+  await act(async () => {});
+  expect(api.calls.filter((c) => c.url === "/api/push/closed")).toEqual([]);
 });
 
 test("with push on, the worker is asked to report that it handles a dismiss", async () => {

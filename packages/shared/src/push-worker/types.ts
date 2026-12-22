@@ -25,6 +25,11 @@ export type WorkerEnv = {
   offline: OfflineConfig;
   /** The notification title to show for a payload. */
   title(payload: { title: string; team: string }): Promise<string>;
+  /**
+   * The icon of this environment's notifications (the shell: the workspace's team icon, on its server's origin), or
+   * null for the brand's. Unset: the brand's.
+   */
+  icon?(): Promise<string | null>;
   /** Called with the payload's unread count, on every push. */
   unread?(count: number): Promise<void>;
   /**

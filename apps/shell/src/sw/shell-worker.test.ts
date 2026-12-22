@@ -168,6 +168,38 @@ describe("the shell's worker environment", () => {
     expect(worker.scope.registration.showNotification).toHaveBeenCalledTimes(1);
   });
 
+  describe("the notification icon", () => {
+    const ICON = "https://a.example/api/team/icon/abc123.png";
+    const iconOf = async (list: Workspace[]) => {
+      await stored(...list);
+      const worker = fakeScope();
+      installWorker(worker.self, envFor(`${SHELL}/w/a.example/`));
+      await worker.push({ title: "CTO", body: "hi", url: "/inbox" });
+      const call = worker.scope.registration.showNotification.mock.calls[0];
+      return call?.[1] as NotificationOptions | undefined;
+    };
+
+    test("is the workspace's team icon, with the Brownie badge", async () => {
+      const options = await iconOf([
+        workspace("a.example", { iconUrl: ICON }),
+        workspace("b.example", { iconUrl: "https://b.example/api/team/icon/b.png" }),
+      ]);
+      expect(options).toMatchObject({ icon: ICON, badge: "/icons/badge-96.png" });
+    });
+
+    test.each([
+      ["has no team icon", [workspace("a.example")]],
+      ["is no longer stored", []],
+      [
+        "has an icon on another origin",
+        [workspace("a.example", { iconUrl: "https://evil.example/x.png" })],
+      ],
+      ["has an icon that isn't a URL", [workspace("a.example", { iconUrl: "not a url" })]],
+    ])("is the Brownie icon when the workspace %s", async (_n, list) => {
+      expect(await iconOf(list)).toMatchObject({ icon: "/icons/icon-192.png" });
+    });
+  });
+
   test("a push for a workspace no longer stored keeps no count for it", async () => {
     await stored(workspace("b.example"));
     const badge = { setAppBadge: vi.fn(async (_n?: number) => {}), clearAppBadge: vi.fn() };

@@ -52,7 +52,15 @@ describe("the service worker build", () => {
     expect(() => new Function(code)).not.toThrow();
     expect(code).toContain("b42");
     expect(listenedEvents(code).sort()).toEqual(
-      ["activate", "fetch", "install", "message", "notificationclick", "push"].sort(),
+      [
+        "activate",
+        "fetch",
+        "install",
+        "message",
+        "notificationclick",
+        "notificationclose",
+        "push",
+      ].sort(),
     );
   });
 

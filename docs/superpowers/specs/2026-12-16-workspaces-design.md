@@ -144,6 +144,7 @@ All JSON. Errors use the server's normal `{ error: { code, message } }`. "Bearer
 | `DELETE /api/push/subscriptions/:id` | bearer | none | 204 |
 | `POST /api/push/test` | bearer | today's body | today's |
 | `POST /api/push/dismissable` | bearer | today's body (the dismiss report the worker sends) | today's |
+| `POST /api/push/closed` | bearer | `{ endpoint, tags: [tag, newestId][] }` (a notification tapped or swiped away, reported by the worker; or closed by the server's own page) | 204 |
 | `POST /api/inbox/:id/read` | bearer | none | today's |
 
 - `GET /api/shell`: `origin` is the server's `publicOrigin`, so the shell can confirm it reached what it asked for. `iconUrl`/`maskableIconUrl` are absolute hash URLs, or `null` for the default (the shell draws the Brownie mark). `allowed` is `isClientOrigin(request Origin)`, false when there's no Origin. `apps.origins` is `clientOrigins` (public: the Settings read-only group and the invite link use it). Everything here is public anyway (the name and icon are in the manifest, the VAPID key is public) (**P**, A16).
@@ -281,7 +282,9 @@ Permissions-Policy: camera=(), microphone=(), geolocation=()
 - Isolation: each server only ever receives its own workspace's subscription (T-19's finding that VAPID binding isn't enforced).
 
 ### 9.2 Payloads (contract)
-Today's notification payload `{ title, body, tag, key, newestId, url, itemIds }` and the dismiss payload gain `unread: number` (additive). `url` is a server path; the worker maps it with `frameUrl`'s inverse into `/w/<host>/<path>`, with the origin assertion (**P**, A14). Click: focus a shell window and tell it to switch to that workspace and path, else open `/w/<host>/<path>`. If the workspace was removed, open the last workspace (design §7.1). The worker's fetches (`/api/push/dismissable`, `/api/inbox/:id/read`) go to `origin + path` with the bearer token from IndexedDB.
+Today's notification payload `{ title, body, tag, key, newestId, url, itemIds }` and the dismiss payload gain `unread: number` (additive). `url` is a server path; the worker maps it with `frameUrl`'s inverse into `/w/<host>/<path>`, with the origin assertion (**P**, A14). Click: focus a shell window and tell it to switch to that workspace and path, else open `/w/<host>/<path>`. If the workspace was removed, open the last workspace (design §7.1). The worker's fetches (`/api/push/dismissable`, `/api/push/closed`, `/api/inbox/:id/read`) go to `origin + path` with the bearer token from IndexedDB. A notification shows the workspace's team icon (discovery's `iconUrl`, only on the workspace's own origin), else the Brownie icon; the badge is always Brownie's.
+
+Every workspace's pushes arrive on the shell's one origin, so they share Chrome's small per-origin budget of pushes that show nothing (past it, Chrome shows its own "This site has been updated in the background"). A dismiss is such a push, so the worker reports each notification tapped or swiped away (`POST /api/push/closed`), and the server sends that device no dismiss for it.
 
 ### 9.3 Titles (CPO)
 - The server leads titles with the team name when it isn't the default: "mindmount · @cto: …". With the default name it sends no prefix ("@cto: …").

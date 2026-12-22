@@ -74,6 +74,7 @@ test.each([
   ["DELETE", "/api/push/subscriptions/x"],
   ["POST", "/api/push/test"],
   ["POST", "/api/push/dismissable"],
+  ["POST", "/api/push/closed"],
 ] as const)(
   "every push route answers 401 without a session and to an agent token: %s %s",
   async (method, url) => {

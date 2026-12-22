@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { EXISTS_TIMEOUT_MS } from "./click.ts";
-import { installWorker, TITLE_TIMEOUT_MS } from "./index.ts";
+import { ENV_TIMEOUT_MS, installWorker } from "./index.ts";
 import type { WorkerEnv } from "./types.ts";
 
 type Listener = (event: unknown) => void;
@@ -122,15 +122,25 @@ function loadWorker(
   }
 
   /** Dispatches a notification click and resolves its waitUntil. */
-  async function click(data: unknown) {
+  async function click(data: unknown, tag = "") {
     let pending: Promise<unknown> = Promise.resolve();
     const close = vi.fn();
     listeners.get("notificationclick")?.({
-      notification: { data, close },
+      notification: { tag, data, close },
       waitUntil: (p: Promise<unknown>) => (pending = p),
     });
     await pending;
     return { close };
+  }
+
+  /** Dispatches a notification's close by the user (a swipe) and resolves its waitUntil. */
+  async function closeByUser(tag: string, data: unknown) {
+    let pending: Promise<unknown> = Promise.resolve();
+    listeners.get("notificationclose")?.({
+      notification: { tag, data },
+      waitUntil: (p: Promise<unknown>) => (pending = p),
+    });
+    await pending;
   }
 
   return {
@@ -139,6 +149,7 @@ function loadWorker(
     push,
     message,
     click,
+    closeByUser,
     stores,
     skipWaiting,
     claim,
@@ -389,6 +400,42 @@ describe("service worker", () => {
       for (const kept of [same, other, test]) expect(kept.close).not.toHaveBeenCalled();
     });
 
+    test("a push shows the environment's icon when it gives one, keeping the brand badge", async () => {
+      const icon = "https://f.example/api/team/icon/abc.png";
+      const worker = loadWorker({ env: { icon: async () => icon } });
+      await worker.push(JSON.stringify(payload));
+      expect(worker.showNotification.mock.calls[0]?.[1]).toMatchObject({
+        icon,
+        badge: "/icons/badge-96.png",
+      });
+    });
+
+    test.each([
+      ["gives none", async () => null],
+      ["fails", () => Promise.reject(new Error("store closed"))],
+    ])("a push shows the brand icon when the environment's icon %s", async (_n, icon) => {
+      const worker = loadWorker({ env: { icon } });
+      await worker.push(JSON.stringify(payload));
+      expect(worker.showNotification.mock.calls[0]?.[1]).toMatchObject({
+        icon: "/icons/icon-192.png",
+      });
+    });
+
+    test("an environment icon that never settles still shows the notification, with the brand icon", async () => {
+      vi.useFakeTimers();
+      try {
+        const worker = loadWorker({ env: { icon: () => new Promise<string>(() => {}) } });
+        const pushed = worker.push(JSON.stringify(payload));
+        await vi.advanceTimersByTimeAsync(ENV_TIMEOUT_MS);
+        await pushed;
+        expect(worker.showNotification.mock.calls[0]?.[1]).toMatchObject({
+          icon: "/icons/icon-192.png",
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     test("a failing showNotification is retried with the plain fallback", async () => {
       const worker = loadWorker();
       worker.showNotification.mockRejectedValueOnce(new Error("bad options"));
@@ -425,7 +472,7 @@ describe("service worker", () => {
       try {
         const worker = loadWorker({ env: { title: () => new Promise<string>(() => {}) } });
         const pushed = worker.push(JSON.stringify(payload));
-        await vi.advanceTimersByTimeAsync(TITLE_TIMEOUT_MS - 1);
+        await vi.advanceTimersByTimeAsync(ENV_TIMEOUT_MS - 1);
         expect(worker.showNotification).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         await pushed;
@@ -565,6 +612,69 @@ describe("service worker", () => {
       await worker.push(dismiss("nope"));
       await worker.push(dismiss([[1, 2], "x", null]));
       expect(worker.showNotification).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a notification closed on this device", () => {
+    const endpoint = "https://fcm.googleapis.com/x";
+    const data = { url: "/tasks/T-1", key: "task:T-1", newestId: "i3", itemIds: ["i3"] };
+    const ok = async () => new Response(null, { status: 204 });
+    const reports = (api: ReturnType<typeof loadWorker>["api"]) =>
+      api.mock.calls.filter(([url]) => url === "/api/push/closed").map(([, init]) => init);
+    const report = (tags: [string, string][]) => ({
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ endpoint, tags }),
+    });
+
+    test("a click reports it closed for this browser's subscription, so the server sends no dismiss for it", async () => {
+      const worker = loadWorker({ network: ok, windows: [], subscription: { endpoint } });
+      await worker.click(data, "task:T-1:i1");
+      expect(reports(worker.api)).toEqual([report([["task:T-1:i1", "i3"]])]);
+      expect(worker.openWindow).toHaveBeenCalledWith("/tasks/T-1");
+    });
+
+    test("a swipe reports it closed too", async () => {
+      const worker = loadWorker({ network: ok, subscription: { endpoint } });
+      await worker.closeByUser("task:T-1:i1", data);
+      expect(reports(worker.api)).toEqual([report([["task:T-1:i1", "i3"]])]);
+    });
+
+    test.each([
+      ["the test notification", "test", { ...data, key: "test", newestId: "test" }],
+      ["the fallback (no burst key)", "", { url: "/", key: "", newestId: "", itemIds: [] }],
+      ["one without data", "task:T-1:i1", null],
+    ])("closing %s reports nothing", async (_n, tag, d) => {
+      const worker = loadWorker({ network: ok, windows: [], subscription: { endpoint } });
+      await worker.closeByUser(tag, d);
+      await worker.click(d, tag);
+      expect(reports(worker.api)).toEqual([]);
+    });
+
+    test("with no subscription nothing is reported; a failing report still opens the click's page", async () => {
+      const none = loadWorker({ network: ok, windows: [] });
+      await none.closeByUser("task:T-1:i1", data);
+      expect(reports(none.api)).toEqual([]);
+      const failing = loadWorker({ windows: [], subscription: { endpoint } }); // the network rejects
+      await failing.click(data, "task:T-1:i1");
+      expect(failing.openWindow).toHaveBeenCalledWith("/tasks/T-1");
+    });
+
+    test("a click in a workspace that is gone reports nothing", async () => {
+      const worker = loadWorker({
+        network: ok,
+        windows: [],
+        subscription: { endpoint },
+        env: { base: "/w/a.example", exists: async () => false },
+      });
+      await worker.click(data, "task:T-1:i1");
+      expect(worker.api).not.toHaveBeenCalled();
+    });
+
+    test("a registration without push listens for no close", async () => {
+      const worker = loadWorker({ network: ok, subscription: { endpoint }, env: { push: false } });
+      await worker.closeByUser("task:T-1:i1", data);
+      expect(worker.api).not.toHaveBeenCalled();
     });
   });
 

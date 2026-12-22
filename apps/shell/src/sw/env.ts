@@ -47,6 +47,22 @@ function apiUrl(ws: Workspace, path: string): URL | null {
   return onOrigin(ws.origin, path);
 }
 
+/**
+ * The workspace's team icon for its notifications: the stored absolute URL from discovery, used only on the
+ * workspace's own origin (as its API is). Null for none, or for anything else: the shared worker then shows the
+ * Brownie icon.
+ */
+function teamIcon(ws: Workspace): string | null {
+  if (!ws.iconUrl) return null;
+  let icon: URL;
+  try {
+    icon = new URL(ws.iconUrl);
+  } catch {
+    return null;
+  }
+  return apiUrl(ws, icon.href) === null ? null : icon.href;
+}
+
 export function shellWorkerEnv(deps: ShellWorkerDeps): WorkerEnv {
   const offline = {
     kind: "app" as const,
@@ -102,6 +118,13 @@ export function shellWorkerEnv(deps: ShellWorkerDeps): WorkerEnv {
         const all = await store.list();
         const ws = all.find((w) => w.host === host);
         return ws ? notificationTitle(p, ws, all) : p.title;
+      }),
+    // The workspace's own team icon (a cross-origin image, which a notification loads like any <img>). The badge
+    // stays the Brownie one: Android draws it as a monochrome mask, which a full-colour icon would turn into a blob.
+    icon: () =>
+      withStore(async (store) => {
+        const ws = await store.get(host);
+        return ws ? teamIcon(ws) : null;
       }),
     // A workspace removed (say, while this device was offline) keeps its worker until the page unregisters it: a
     // click then opens the app ("/": its last or first workspace) and marks nothing read.

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
 import {
+  pushClosedBodySchema,
   pushDeviceSchema,
   pushDevicesSchema,
   pushDismissableBodySchema,
@@ -116,6 +117,14 @@ export const pushRoutes: FastifyPluginAsyncZod = async (app) => {
       return reply.code(204).send();
     },
   );
+
+  // The service worker (a tap, a swipe) or the page (its tidy-up) closed these notifications on this device: the
+  // server sends it no dismiss for them. Always 204: a device that is not the caller's is left alone and
+  // indistinguishable.
+  app.post("/api/push/closed", { schema: { body: pushClosedBodySchema } }, async (req, reply) => {
+    await app.push.closed(userOf(req), req.body.endpoint, req.body.tags);
+    return reply.code(204).send();
+  });
 
   // "Send a test": ignores window visibility and never touches last notified.
   app.post("/api/push/test", { schema: { body: pushTestBodySchema } }, async (req, reply) => {

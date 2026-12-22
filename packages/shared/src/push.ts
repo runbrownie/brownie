@@ -34,3 +34,14 @@ export const pushDevicesSchema = z.object({ devices: z.array(pushDeviceSchema) }
 export const pushTestBodySchema = z.object({ endpoint: z.string().min(1) });
 /** The service worker's own word that it handles a dismiss push, for its subscription. */
 export const pushDismissableBodySchema = z.object({ endpoint: z.string().min(1) });
+/**
+ * The device's word that it no longer shows these notifications (`[tag, newestId]`, as a dismiss carries them): one
+ * was tapped or swiped away, or the page closed it. The server then sends that device no dismiss for them.
+ */
+export const pushClosedBodySchema = z.object({
+  endpoint: z.string().min(1),
+  tags: z
+    .array(z.tuple([z.string().min(1).max(512), z.string().max(128)]))
+    .min(1)
+    .max(200),
+});

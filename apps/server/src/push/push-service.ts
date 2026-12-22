@@ -72,7 +72,8 @@ const hostOf = (endpoint: string): string => {
  *
  * A burst that goes (read or resolved, on any device and by any path) is dismissed on the devices that were shown it,
  * after DISMISS_DELAY_MS: a silent push the worker answers by closing those notifications. Not on Apple's push service
- * (it revokes a subscription that shows nothing), and not on a device with a visible window (it tidies itself). A
+ * (it revokes a subscription that shows nothing), not on a device with a visible window (it tidies itself), and not
+ * on a device that reported the notification closed (tapped, swiped away or tidied by its page: `closed`). A
  * dismiss is sent at high urgency, like a notification: a sleeping Android phone defers a low one for hours. There is
  * no daily cap. The trade-off: Chrome lets a push that shows nothing pass silently only within a small budget, unless
  * another of our notifications is still on screen; past it Chrome shows its own "site updated in the background"
@@ -292,6 +293,30 @@ export class PushService {
       if (done.length > 0) await markDismissed(done);
       if (done.length > 0 && done.length < tags.length) this.armDismiss(userId);
     }
+  }
+
+  /**
+   * The device with this endpoint (the user's own; any other is left alone) no longer shows these notifications: one
+   * was tapped or swiped away, or a page of that device closed it. Each counts as dismissed, so no dismiss goes to
+   * that device for it: one that shows nothing there would only spend Chrome's silent-push budget. Only while the
+   * delivery still shows that newest id: a report about a notification a newer push replaced leaves the newer one due.
+   */
+  async closed(userId: string, endpoint: string, tags: [string, string][]): Promise<void> {
+    const { pushDeliveries: dl, pushSubscriptions: ps } = schema;
+    const device = this.d.db
+      .select({ id: ps.id })
+      .from(ps)
+      .where(and(eq(ps.userId, userId), eq(ps.endpoint, endpoint)));
+    await this.d.db
+      .update(dl)
+      .set({ dismissedAt: this.d.now() })
+      .where(
+        and(
+          inArray(dl.subscriptionId, device),
+          isNull(dl.dismissedAt),
+          or(...tags.map(([tag, newestId]) => and(eq(dl.tag, tag), eq(dl.newestId, newestId)))),
+        ),
+      );
   }
 
   /** Sends one push; true when the push service took it. A 404 or 410 deletes the subscription. Never throws. */
