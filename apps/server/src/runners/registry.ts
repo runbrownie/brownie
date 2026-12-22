@@ -24,6 +24,13 @@ export type RegisteredRunner = {
   runner: Runner;
   unavailable?: () => string | undefined;
   recheck?: () => Promise<void>;
+  /**
+   * Why a connected runner whose checks pass still can't run agents (an SSH runner before S2 and S3): it is then
+   * unavailable with this reason, so no runner field offers it.
+   */
+  held?: string;
+  /** The row changed in a way the live runner can't follow (an SSH runner's pinned host key): `reload` builds it again. */
+  stale?: (row: RunnerRow) => boolean;
 };
 
 /**
@@ -54,12 +61,14 @@ export class RunnerRegistry {
   private entries = new Map<string, RegisteredRunner>();
   private readonly listeners = new Set<() => void>();
   private stateUnsubs = new Map<string, () => void>();
-  private checks?: Pick<RunnerChecks, "firstFailed" | "onResult">;
+  private checks?: Pick<RunnerChecks, "firstFailed" | "onResult" | "start">;
+  /** The reload running or last run: reloads run one after another, so none builds a Connection another one drops. */
+  private reloading: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly d: {
       load: () => Promise<RunnerRow[]>;
-      /** The live runner for a row; undefined for a row this server can't run yet (an SSH runner before Stack 2). */
+      /** The live runner for a row; undefined for a row it can't make one from (an SSH row with no host or user). */
       build: (row: RunnerRow) => RegisteredRunner | undefined;
     },
   ) {}
@@ -93,9 +102,10 @@ export class RunnerRegistry {
 
   /**
    * The runners' last check results (runners spec §6.4, §13.3): a ready runner whose last check has a failed row isn't
-   * ready. Each new result is a change of status for the listeners.
+   * ready. Each new result is a change of status for the listeners. An SSH runner is checked again each time its
+   * connection becomes ready (a trust, a re-pin, a reconnect).
    */
-  useChecks(checks: Pick<RunnerChecks, "firstFailed" | "onResult">): void {
+  useChecks(checks: Pick<RunnerChecks, "firstFailed" | "onResult" | "start">): void {
     this.checks = checks;
     checks.onResult(() => this.emit());
   }
@@ -113,11 +123,12 @@ export class RunnerRegistry {
     const state = e.runner.connection.state;
     if (state.state !== "ready") return state;
     const failed = this.checks?.firstFailed(name);
-    if (!failed) return state;
-    return {
-      state: e.runner.connection.kind === "ssh" ? "unreachable" : "unavailable",
-      reason: failed.title,
-    };
+    if (failed)
+      return {
+        state: e.runner.connection.kind === "ssh" ? "unreachable" : "unavailable",
+        reason: failed.title,
+      };
+    return e.held ? { state: "unavailable", reason: e.held } : state;
   }
 
   /** Asks the runner's precondition again (a start does, so a Docker Engine started after boot is found), then its status. */
@@ -130,19 +141,42 @@ export class RunnerRegistry {
     return after;
   }
 
-  /** Re-reads the rows: a new row gets its runner, a removed one's Connection is closed, a kept one stays open. */
-  async reload(): Promise<void> {
+  /**
+   * Re-reads the rows: a new row gets its runner, a removed one's Connection is closed, a kept one stays open unless
+   * its row changed under it (`stale`): that one is closed and built again. A reload asked for while one runs starts
+   * after it, reading the rows then.
+   */
+  reload(): Promise<void> {
+    const run = this.reloading.then(() => this.reloadOnce());
+    this.reloading = run.catch(() => {});
+    return run;
+  }
+
+  private async reloadOnce(): Promise<void> {
     const rows = await this.d.load();
     const kept = new Map([...this.entries.values()].map((e) => [e.runner.id, e]));
     const next: RegisteredRunner[] = [];
+    const closing: RegisteredRunner[] = [];
     for (const row of rows) {
-      const e = kept.get(row.id) ?? this.d.build(row);
+      const live = kept.get(row.id);
       kept.delete(row.id);
+      if (live?.stale?.(row)) closing.push(live);
+      const e = live && !live.stale?.(row) ? live : this.d.build(row);
       if (e) next.push(e);
     }
-    for (const gone of kept.values()) await gone.runner.connection.close();
+    closing.push(...kept.values());
+    // Unsubscribed first, so a closing Connection's last state change isn't taken for a reconnect.
     this.replace(next);
+    for (const gone of closing) await gone.runner.connection.close();
     this.emit();
+  }
+
+  /** Closes every runner's Connection (the server's shutdown). */
+  async close(): Promise<void> {
+    for (const unsub of this.stateUnsubs.values()) unsub();
+    this.stateUnsubs = new Map();
+    const connections = new Set([...this.entries.values()].map((e) => e.runner.connection));
+    for (const c of connections) await c.close();
   }
 
   /** Called on every change of the runners or of a status; returns the unsubscribe. */
@@ -160,7 +194,12 @@ export class RunnerRegistry {
     for (const e of entries)
       this.stateUnsubs.set(
         e.runner.id,
-        e.runner.connection.onState(() => this.emit()),
+        e.runner.connection.onState((s) => {
+          // An SSH runner is checked on each (re)connect (runners spec §13.3).
+          if (s.state === "ready" && e.runner.connection.kind === "ssh")
+            void this.checks?.start(e.runner);
+          this.emit();
+        }),
       );
   }
 

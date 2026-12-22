@@ -25,6 +25,10 @@ import { refOfWho, whoHandle } from "./who";
 export const LINK_CLASS =
   "underline underline-offset-4 decoration-muted-foreground hover:decoration-ring";
 
+/** A reason that starts a sentence ("Connecting to gpu-box…") reads lowercase after a colon; one that starts with a name stays. */
+const afterColon = (reason: string): string =>
+  reason.startsWith("Connecting to ") ? `c${reason.slice(1)}` : reason;
+
 /** One active agent's display name (cached list): `null` when the ref isn't active, `undefined`
  *  until the list has loaded. */
 export function useAgentName(agentRef: string): string | null | undefined {
@@ -226,7 +230,8 @@ export function MessageBlock(props: {
   ) : queued ? (
     <span className="flex items-center gap-1 text-muted-foreground">
       <Clock aria-hidden="true" className="size-3.5" />
-      {queued.text ?? (queued.reason ? `Not delivered yet: ${queued.reason}` : "Not delivered yet")}
+      {queued.text ??
+        (queued.reason ? `Not delivered yet: ${afterColon(queued.reason)}` : "Not delivered yet")}
     </span>
   ) : null;
   // A delivered Brownie notice is no card: a quiet line with the Brownie mark and its badge, the

@@ -162,7 +162,7 @@ import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
-import { bootRunners, RunnerChecks } from "./runners/runners-service.ts";
+import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -267,6 +267,8 @@ declare module "fastify" {
     runners: RunnerRegistry;
     /** Each runner's last check result (runners spec §13.3); a failed row makes the runner's status (§6.4). */
     runnerChecks: RunnerChecks;
+    /** Adding SSH runners, and trusting or re-pinning their host keys (runners spec §13.1). */
+    sshRunners: SshRunners;
     reaper: Reaper;
     schedules: ScheduleService;
     scheduler: Scheduler;
@@ -558,6 +560,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
+  const awaitingConnect = new Set<string>();
   const runners = await bootRunners({
     db: deps.db,
     connection: thisMachine,
@@ -601,6 +604,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       }),
     },
     allowHostRunners: () => config.allowHostRunners,
+    vault,
+    log: app.log,
+    awaitingConnect,
   });
   app.decorate("runners", runners);
   const runnerChecks = new RunnerChecks({
@@ -608,6 +614,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   runners.useChecks(runnerChecks);
   app.decorate("runnerChecks", runnerChecks);
+  app.decorate(
+    "sshRunners",
+    new SshRunners({
+      db: deps.db,
+      vault,
+      runners,
+      allowHostRunners: () => config.allowHostRunners,
+      awaitingConnect,
+    }),
+  );
   const policy = new PolicyInputs({ runners });
   // Spec §5.1: `default` exists from the first boot; a missing one is re-created, an invalid one left as is.
   const kits = new KitIndex({
@@ -1365,6 +1381,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await runtimes.close();
     // The Host drive mounts are the server's children: none outlives it.
     await hostIsolation.close();
+    // Every SSH runner's connection (and its reconnect timer) ends with the server.
+    await runners.close();
     // Browser spec §4.6: then every awake browser closes gracefully, except one with an open handoff request.
     await closeBrowsersForShutdown(
       browsers,

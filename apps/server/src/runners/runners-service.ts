@@ -1,22 +1,45 @@
+import { randomUUID } from "node:crypto";
 import { type Db, schema } from "@brownie/db";
 import {
+  type AddedRunner,
+  type addRunnerSchema,
+  HOST_RUNNERS_OFF,
+  isReservedRunnerName,
   RUNNER_AGENTS_PAGE,
+  RUNNER_NAME,
+  RUNNER_NOT_CONNECTED,
   type RunnerAgent,
   type RunnerCheckDto,
+  runnerNameFromHost,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
 import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
+import ssh2 from "ssh2";
+import type { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
-import { HOST_RUNNERS_OFF } from "../config.ts";
+import type { Vault } from "../crypto/vault.ts";
+import { ApiError } from "../errors.ts";
 import { withTimeout } from "../with-timeout.ts";
+import {
+  CONNECTING,
+  fetchHostKey,
+  formatHostKey,
+  HOST_KEY_CHANGED,
+  type HostKey,
+  parseHostKey,
+  SshConnection,
+  type SshLog,
+} from "./connection/ssh.ts";
+import { SSH_WORKLOADS_NOT_YET, SshPendingIsolation } from "./isolation/ssh-pending.ts";
 import {
   NO_DOCKER_ENGINE,
   type RegisteredRunner,
   RunnerRegistry,
   type RunnerRow,
+  UNKNOWN_RUNNER,
 } from "./registry.ts";
-import type { Runner, RunnerConnection, RunnerIsolation } from "./types.ts";
+import type { ConnectionState, Runner, RunnerConnection, RunnerIsolation } from "./types.ts";
 
 /** This machine's two rows, upserted at every boot (runners spec §6.2). */
 const THIS_MACHINE_ROWS = [
@@ -56,12 +79,16 @@ export async function bootRunners(d: {
   isolations: { host: RunnerIsolation; docker: RunnerIsolation };
   /** `BROWNIE_ALLOW_HOST_RUNNERS`, read at each status (the config's, as every other reader of it). */
   allowHostRunners: () => boolean;
+  /** Opens an SSH runner's sealed private key (AAD: its row id), in memory, at each connect. */
+  vault: Pick<Vault, "open">;
+  log?: SshLog;
+  /** SSH runners (by row id) that wait for the person's Connect, however their pin stands (after a re-key). */
+  awaitingConnect?: Set<string>;
 }): Promise<RunnerRegistry> {
   let dockerAnswered = await d.connection.checkDocker();
   await upsertThisMachineRunners(d.db);
   const build = (row: RunnerRow): RegisteredRunner | undefined => {
-    // SSH runners are built from Stack 2 on.
-    if (row.connection !== "this_machine") return undefined;
+    if (row.connection === "ssh") return buildSshRunner(row, d);
     const isolation = recordingRunnerOfRecord(
       row.isolation === "host" ? d.isolations.host : d.isolations.docker,
       (ownerId) => recordWorkloadRunner(d.db, ownerId, row.id),
@@ -90,6 +117,52 @@ export async function bootRunners(d: {
   await registry.reload();
   return registry;
 }
+
+/**
+ * An SSH runner (runners spec §13): its own Connection, connecting at once when its host key is pinned (none is never
+ * connected: "Not connected"). Only the sealed key is held; it's opened into memory at each connect. Until S2 and S3
+ * its isolation runs nothing, so a connected runner whose checks pass is still unavailable (`held`).
+ */
+function buildSshRunner(
+  row: RunnerRow,
+  d: { vault: Pick<Vault, "open">; log?: SshLog; awaitingConnect?: Set<string> },
+): RegisteredRunner | undefined {
+  if (!row.sshHost || !row.sshUser) return undefined;
+  const sealed = row.sshKeyEnc;
+  const connection = new SshConnection({
+    runner: {
+      id: row.id,
+      name: row.name,
+      host: row.sshHost,
+      port: row.sshPort ?? 22,
+      user: row.sshUser,
+    },
+    privateKey: () => {
+      if (!sealed) throw new Error("The runner has no key.");
+      return d.vault.open(sealed, row.id);
+    },
+    hostKey: row.sshHostKey ?? undefined,
+    ...(d.log ? { log: d.log } : {}),
+  });
+  const pinned = row.sshHostKey;
+  const waiting = () => d.awaitingConnect?.has(row.id) ?? false;
+  if (pinned && !waiting()) void connection.connect();
+  return {
+    runner: {
+      id: row.id,
+      name: row.name,
+      connection,
+      isolation: new SshPendingIsolation(row.isolation, connection),
+    },
+    unavailable: () => (pinned && !waiting() ? undefined : RUNNER_NOT_CONNECTED),
+    held: SSH_WORKLOADS_NOT_YET,
+    stale: (next) => next.sshHostKey !== pinned || !sameBytes(next.sshKeyEnc, sealed),
+  };
+}
+
+/** Two `bytea` values hold the same bytes (each load reads a new Buffer). */
+const sameBytes = (a: Buffer | null, b: Buffer | null) =>
+  a === null || b === null ? a === b : a.equals(b);
 
 /**
  * The agent's runner of record (`agents.workload_runner_id`, the runner its workload lives on) becomes this runner,
@@ -410,3 +483,244 @@ export const agentsPage = (agents: RunnerAgent[], offset: number): RunnerAgent[]
   agents
     .slice(offset, offset + RUNNER_AGENTS_PAGE)
     .map(({ ref, handle, displayName }) => ({ ref, handle, displayName }));
+
+// Adding an SSH runner (runners spec §13.1); the refusals' copy is CPO clarification 52, `name` the runner's name.
+
+export const RUNNER_NAME_TAKEN = (name: string) =>
+  `There's already a runner called ${name}. Choose another name.`;
+export const RUNNER_NAME_RESERVED =
+  "That name is reserved for This machine's runners. Choose another name.";
+/** No name was given and none can be made from the host. */
+export const RUNNER_NAME_FROM_HOST = "Enter a name for this runner.";
+export const INVALID_SERVER_ADDRESS = "Enter a host and port, or a URL.";
+/** API-only (the page never offers a host key step for This machine): plain, no copy. */
+export const NOT_AN_SSH_RUNNER = "Not an SSH runner.";
+/** The host offers another key than the one the person checked (trust or re-pin), or the pin changed meanwhile. */
+export const HOST_KEY_MISMATCH = (name: string) =>
+  `${name}'s host key changed while you were checking it. Check the new one.`;
+export const HOST_KEY_ALREADY_TRUSTED = (name: string) => `${name}'s host key is already trusted.`;
+/** Connect or re-pin before any host key was trusted. */
+export const NO_HOST_KEY_TRUSTED = (name: string) => `Trust ${name}'s host key first.`;
+/** A re-pin when the host still offers the pinned key. */
+export const HOST_KEY_UNCHANGED = (name: string) => `${name}'s host key hasn't changed.`;
+
+/**
+ * A typed server address (runners spec §13.4) as stored: a URL with http or https, lowercased host, no trailing slash;
+ * a bare `host:port` is `http://host:port`. Undefined for anything else (another scheme, credentials, a query).
+ */
+export function typedServerAddress(input: string): string | undefined {
+  const s = input.trim();
+  let url: URL;
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) url = new URL(s);
+    else if (/^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):\d{1,5}$/.test(s)) url = new URL(`http://${s}`);
+    else return undefined;
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  if (!url.hostname || url.username || url.password || url.search || url.hash) return undefined;
+  if (url.port === "0") return undefined;
+  // A bare host:port names its port; a default one (`:80`) is dropped by URL, so keep what was typed.
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && url.port === "") return `http://${s.toLowerCase()}`;
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+type AddInput = z.output<typeof addRunnerSchema>;
+type RunnerServerAddress = NonNullable<RunnerRow["serverAddress"]>;
+
+/**
+ * SSH runners' admin (runners spec §13.1): add one (an Ed25519 key sealed in the vault with the row id as AAD; the
+ * public key returned), show its host's key, trust it on first connect (only the exact fingerprint shown) and re-pin a
+ * changed one (only with the acknowledgement). A runner's name and isolation are fixed at add: nothing here changes
+ * them. Removing one is the runner route's delete: the sealed key lives in the row, so deleting the row destroys it,
+ * and the registry's reload closes its connection.
+ */
+export class SshRunners {
+  constructor(
+    private readonly d: {
+      db: Db;
+      vault: Pick<Vault, "seal">;
+      runners: Pick<RunnerRegistry, "reload" | "get">;
+      allowHostRunners: () => boolean;
+      /** Shared with the registry's build: runners that wait for Connect (after a re-key). */
+      awaitingConnect?: Set<string>;
+      /** The host key a host offers (Task 1's handshake); a test may point it elsewhere. */
+      fetchHostKey?: typeof fetchHostKey;
+    },
+  ) {}
+
+  async add(i: AddInput): Promise<AddedRunner> {
+    if (i.isolation === "host" && !this.d.allowHostRunners())
+      throw new ApiError(409, "host_runners_off", HOST_RUNNERS_OFF);
+    const name = i.name ?? runnerNameFromHost(i.host);
+    if (!RUNNER_NAME.test(name)) throw new ApiError(400, "invalid_name", RUNNER_NAME_FROM_HOST);
+    if (isReservedRunnerName(name)) throw new ApiError(400, "reserved_name", RUNNER_NAME_RESERVED);
+    let serverAddress: RunnerServerAddress = { mode: "tunnel" };
+    if (i.serverAddress !== undefined) {
+      const url = typedServerAddress(i.serverAddress);
+      if (!url) throw new ApiError(400, "invalid_server_address", INVALID_SERVER_ADDRESS);
+      serverAddress = { mode: "typed", url };
+    }
+    // The id first: it's the sealed key's AAD, so a blob copied to another row can't be opened there.
+    const id = randomUUID();
+    const pair = ssh2.utils.generateKeyPairSync("ed25519", { comment: `brownie-${name}` });
+    const inserted = await this.d.db
+      .insert(schema.runners)
+      .values({
+        id,
+        name,
+        connection: "ssh",
+        isolation: i.isolation,
+        sshHost: i.host,
+        sshPort: i.port,
+        sshUser: i.user,
+        sshKeyEnc: this.d.vault.seal(pair.private, id),
+        sshPublicKey: pair.public,
+        serverAddress,
+      })
+      .onConflictDoNothing({ target: schema.runners.name })
+      .returning({ id: schema.runners.id });
+    if (inserted.length === 0) throw new ApiError(409, "runner_exists", RUNNER_NAME_TAKEN(name));
+    await this.d.runners.reload();
+    return { name, publicKey: pair.public };
+  }
+
+  /**
+   * A new Ed25519 key for the runner (`brownie-<name>`), sealed with the row id as AAD, replacing the old sealed key
+   * and public key in one UPDATE: the old key is destroyed. The live connection is closed (every process on it ends) and
+   * the runner is rebuilt without connecting: it reads "Not connected" until `connect`. The row, its agents and the
+   * pinned host key stay.
+   */
+  async rekey(name: string): Promise<{ publicKey: string }> {
+    const row = await this.sshRow(name);
+    const pair = ssh2.utils.generateKeyPairSync("ed25519", { comment: `brownie-${row.name}` });
+    const updated = await this.d.db
+      .update(schema.runners)
+      .set({ sshKeyEnc: this.d.vault.seal(pair.private, row.id), sshPublicKey: pair.public })
+      .where(eq(schema.runners.id, row.id))
+      .returning({ id: schema.runners.id });
+    if (updated.length === 0) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
+    this.d.awaitingConnect?.add(row.id);
+    await this.d.runners.reload();
+    return { publicKey: pair.public };
+  }
+
+  /** Connects with the pinned host key (no fingerprint step); a runner with no pin is refused. */
+  async connect(name: string): Promise<ConnectionState> {
+    const row = await this.sshRow(name);
+    if (!row.sshHostKey || !parseHostKey(row.sshHostKey))
+      throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED(row.name));
+    this.d.awaitingConnect?.delete(row.id);
+    return this.started(row);
+  }
+
+  /** The key the runner's host offers now, as `ssh-keygen -lf` prints it. */
+  async hostKey(name: string): Promise<HostKey> {
+    return this.offered(await this.sshRow(name));
+  }
+
+  /**
+   * Pins the host's key on first connect, only when it is exactly the one the person was shown (fetched again now),
+   * then connects (which starts the checks). A runner with a pin goes through `repin`.
+   */
+  async trust(name: string, sha256: string): Promise<ConnectionState> {
+    const row = await this.sshRow(name);
+    if (row.sshHostKey)
+      throw new ApiError(409, "host_key_trusted", HOST_KEY_ALREADY_TRUSTED(row.name));
+    const offered = await this.offered(row);
+    if (offered.sha256 !== sha256)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
+    return this.pin(row, offered, null);
+  }
+
+  /**
+   * Replaces a pin the host no longer matches (design B6), with the person's acknowledgement (the route requires it),
+   * only for the key the host offers now, and only when it differs from the pin.
+   */
+  async repin(name: string, sha256: string): Promise<ConnectionState> {
+    const row = await this.sshRow(name);
+    const pinned = row.sshHostKey ? parseHostKey(row.sshHostKey) : undefined;
+    if (!row.sshHostKey || !pinned)
+      throw new ApiError(409, "no_host_key", NO_HOST_KEY_TRUSTED(row.name));
+    const offered = await this.offered(row);
+    if (offered.type === pinned.type && offered.sha256 === pinned.sha256)
+      throw new ApiError(409, "host_key_unchanged", HOST_KEY_UNCHANGED(row.name));
+    if (offered.sha256 !== sha256)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
+    return this.pin(row, offered, row.sshHostKey);
+  }
+
+  /** Writes the pin over `previous` (a concurrent change wins: 409), rebuilds the runner, and connects it. */
+  private async pin(
+    row: RunnerRow,
+    offered: HostKey,
+    previous: string | null,
+  ): Promise<ConnectionState> {
+    const updated = await this.d.db
+      .update(schema.runners)
+      .set({ sshHostKey: formatHostKey(offered) })
+      .where(
+        and(
+          eq(schema.runners.id, row.id),
+          previous === null
+            ? isNull(schema.runners.sshHostKey)
+            : eq(schema.runners.sshHostKey, previous),
+        ),
+      )
+      .returning({ id: schema.runners.id });
+    if (updated.length === 0)
+      throw new ApiError(409, "host_key_mismatch", HOST_KEY_MISMATCH(row.name));
+    this.d.awaitingConnect?.delete(row.id);
+    await this.d.runners.reload();
+    return this.started(row);
+  }
+
+  private started(row: RunnerRow): Promise<ConnectionState> {
+    const live = this.d.runners.get(row.name)?.connection;
+    if (!(live instanceof SshConnection))
+      return Promise.resolve({ state: "unreachable", reason: CONNECTING(row.name) });
+    return live.connect();
+  }
+
+  private async offered(row: RunnerRow): Promise<HostKey> {
+    try {
+      // The pinned type first, as the connection asks: a host with several keys shows the one that was trusted.
+      const type = row.sshHostKey ? parseHostKey(row.sshHostKey)?.type : undefined;
+      return await (this.d.fetchHostKey ?? fetchHostKey)({
+        name: row.name,
+        host: row.sshHost ?? "",
+        port: row.sshPort ?? 22,
+        ...(type ? { type } : {}),
+      });
+    } catch (err) {
+      // The handshake's failure, in the connect failures' copy (CPO clarification 49).
+      throw new ApiError(502, "runner_unreachable", (err as Error).message);
+    }
+  }
+
+  private async sshRow(name: string): Promise<RunnerRow> {
+    const [row] = await this.d.db
+      .select()
+      .from(schema.runners)
+      .where(eq(schema.runners.name, name));
+    if (!row) throw new ApiError(404, "not_found", UNKNOWN_RUNNER(name));
+    if (row.connection !== "ssh") throw new ApiError(400, "this_machine_runner", NOT_AN_SSH_RUNNER);
+    return row;
+  }
+}
+
+/**
+ * The host-key change the runner page shows (design B6): the pin and the key the host offered instead, while the
+ * connection is blocked on it; undefined otherwise.
+ */
+export function hostKeyChangeOf(
+  row: Pick<RunnerRow, "name" | "sshHostKey">,
+  connection: RunnerConnection | undefined,
+): { pinned: string; offered: string } | undefined {
+  if (!(connection instanceof SshConnection) || !connection.offeredHostKey || !row.sshHostKey)
+    return undefined;
+  const s = connection.state;
+  if (s.state === "ready" || s.reason !== HOST_KEY_CHANGED(row.name)) return undefined;
+  return { pinned: row.sshHostKey, offered: formatHostKey(connection.offeredHostKey) };
+}

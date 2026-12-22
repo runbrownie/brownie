@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { HOST_RUNNERS_OFF } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
-import { HOST_RUNNERS_OFF } from "../config.ts";
+import { Vault } from "../crypto/vault.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { ThisMachineConnection } from "./connection/this-machine.ts";
@@ -26,6 +27,7 @@ const boot = (o: { dockerDown?: boolean; allowHostRunners: boolean }) => {
     connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => o.allowHostRunners,
+    vault: new Vault("t".repeat(40)),
   });
 };
 
@@ -72,6 +74,7 @@ test("a Docker Engine that comes up after boot is found by the next recheck", as
     connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
     isolations: { host: new FakeIsolation("host"), docker: new FakeIsolation("docker") },
     allowHostRunners: () => true,
+    vault: new Vault("t".repeat(40)),
   });
   const changes: string[] = [];
   registry.onChange(() => changes.push(registry.status("this-machine-docker").state));

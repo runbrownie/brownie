@@ -152,11 +152,14 @@ export function SettingsSection({
   id,
   title,
   description,
+  action,
   children,
 }: {
   id: string;
   title: string;
   description?: ReactNode;
+  /** A control at the end of the title row (a ghost "Add …"). */
+  action?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -166,13 +169,16 @@ export function SettingsSection({
       className="grid min-w-0 scroll-mt-6 grid-cols-[minmax(0,1fr)] gap-3"
     >
       <div className="grid gap-0.5">
-        <h2
-          id={`${id}-title`}
-          tabIndex={-1}
-          className="text-[0.8125rem] font-medium outline-none" // ui-contract:allow programmatic focus target, not interactive
-        >
-          {title}
-        </h2>
+        <div className="flex min-h-7 items-center justify-between gap-2">
+          <h2
+            id={`${id}-title`}
+            tabIndex={-1}
+            className="text-[0.8125rem] font-medium outline-none" // ui-contract:allow programmatic focus target, not interactive
+          >
+            {title}
+          </h2>
+          {action}
+        </div>
         {description && <p className={`${smallClass} text-muted-foreground`}>{description}</p>}
       </div>
       {children}

@@ -32,14 +32,14 @@ test("this-machine runners have no Delete and no Connection section", async () =
   // An SSH runner has both, its connection as read-only lines.
   renderInRouter(<RunnerPageView name="gpu-box" />);
   expect(await screen.findByRole("heading", { name: "Connection" })).toBeInTheDocument();
-  expect(screen.getByText("Host · gpu-box.lan")).toBeInTheDocument();
-  expect(screen.getByText("User · ubuntu")).toBeInTheDocument();
+  expect(screen.getByText("gpu-box.lan").closest("p")).toHaveTextContent("Host · gpu-box.lan");
+  expect(screen.getByText("ubuntu").closest("p")).toHaveTextContent("User · ubuntu");
   expect(screen.getByText("Isolation · Docker")).toBeInTheDocument();
   expect(screen.getByText("Fixed at creation.")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Brownie's public key" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Host key" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Server address" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Delete…" })).toBeInTheDocument();
 });
 
 test("an unavailable runner's page says why", async () => {
@@ -66,21 +66,19 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
   render(
     <HostKeyChange
       runnerLabel="gpu-box"
-      oldFingerprint="SHA256:oldOldOld"
-      newFingerprint="SHA256:newNewNew"
+      oldFingerprint="ssh-ed25519 SHA256:oldOldOld"
+      newFingerprint="ssh-ed25519 SHA256:newNewNew"
       onTrust={onTrust}
     />,
   );
-  expect(screen.getByText("The host key changed.")).toBeInTheDocument();
+  expect(screen.getByText(/has changed since you trusted it/).closest("p")).toHaveTextContent(
+    "gpu-box's host key has changed since you trusted it. If no one reinstalled or rekeyed gpu-box, don't trust the new key.",
+  );
   expect(screen.getByText("Old")).toBeInTheDocument();
   expect(screen.getByText("New")).toBeInTheDocument();
-  expect(screen.getByText("SHA256:oldOldOld")).toBeInTheDocument();
-  expect(screen.getByText("SHA256:newNewNew")).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      "If you didn't reinstall gpu-box or change its SSH host keys, someone may be intercepting the connection.",
-    ),
-  ).toBeInTheDocument();
+  // One host-key format everywhere: the fingerprint, then the type.
+  expect(screen.getByText("SHA256:oldOldOld (ssh-ed25519)")).toBeInTheDocument();
+  expect(screen.getByText("SHA256:newNewNew (ssh-ed25519)")).toBeInTheDocument();
   const trust = screen.getByRole("button", { name: "Trust the new host key" });
 
   await user.click(trust);
@@ -92,6 +90,120 @@ test("a changed host key asks for the checkbox before Trust the new host key", a
   );
   await user.click(trust);
   expect(onTrust).toHaveBeenCalledOnce();
+});
+
+test("a runner whose host key changed shows both keys, and Trust the new host key re-pins the offered one", async () => {
+  const user = userEvent.setup();
+  const pinned = "ssh-ed25519 SHA256:oldOldOld";
+  const offered = "ecdsa-sha2-nistp256 SHA256:newNewNew";
+  let repinned = false;
+  const api = mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        repinned
+          ? runnerDetail({ connection: { ...runnerDetail().connection, hostKey: offered } })
+          : runnerDetail({
+              status: "unreachable",
+              reason: "gpu-box.lan's host key has changed since you trusted it.",
+              connection: {
+                ...runnerDetail().connection,
+                hostKey: pinned,
+                hostKeyChange: { pinned, offered },
+              },
+            }),
+      ),
+    "POST /api/runners/gpu-box/repin": () => {
+      repinned = true;
+      return json({ state: "ready" });
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  // Old, then New.
+  expect(screen.getAllByRole("definition").map((d) => d.textContent)).toEqual([
+    "SHA256:oldOldOld (ssh-ed25519)",
+    "SHA256:newNewNew (ecdsa-sha2-nistp256)",
+  ]);
+
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(api.calls.find((c) => c.url.endsWith("/repin"))?.body).toEqual({
+    sha256: "SHA256:newNewNew",
+    acknowledged: true,
+  });
+  // The runner is read again: the block is gone, and the new key is the pinned one.
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Trust the new host key" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("SHA256:newNewNew (ecdsa-sha2-nistp256)")).toBeInTheDocument();
+});
+
+test("a re-pin that leaves the runner unreachable says why, and focus moves to Status", async () => {
+  const user = userEvent.setup();
+  const change = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };
+  const reason = "gpu-box refused the key. Check it's in `authorized_keys` for ubuntu.";
+  let repinned = false;
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: change.pinned,
+            ...(repinned ? {} : { hostKeyChange: change }),
+          },
+        }),
+      ),
+    "POST /api/runners/gpu-box/repin": () => {
+      repinned = true;
+      return json({ state: "unreachable", reason });
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(await screen.findByText(/gpu-box refused the key\./)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Trust the new host key" })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Status" })).toHaveFocus());
+});
+
+test("a re-pin the server refuses says why and keeps the block", async () => {
+  const user = userEvent.setup();
+  const change = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: change.pinned,
+            hostKeyChange: change,
+          },
+        }),
+      ),
+    "POST /api/runners/gpu-box/repin": () =>
+      json({ error: { code: "host_key_mismatch", message: "The host offers another key." } }, 409),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const trust = await screen.findByRole("button", { name: "Trust the new host key" });
+  await user.click(
+    screen.getByRole("checkbox", { name: "I checked the new fingerprint on gpu-box." }),
+  );
+  await user.click(trust);
+
+  expect(await screen.findByText("The host offers another key.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Trust the new host key" })).toBeInTheDocument();
 });
 
 test("a runner page that fails to load says so and retries", async () => {
@@ -217,4 +329,153 @@ test("the Agents section counts hidden Chiefs of Staff and lists them as plain l
       .map((li) => li.textContent),
   ).toEqual(["Ada @ada", "Or's Chief of Staff"]);
   expect(within(agents).getAllByRole("link")).toHaveLength(1);
+});
+
+const KEY_CHANGE = { pinned: "ssh-ed25519 SHA256:old", offered: "ssh-ed25519 SHA256:new" };
+const CHANGED_REASON = "gpu-box.lan's host key has changed since you trusted it.";
+const neverConnected = (o = {}) =>
+  runnerDetail({
+    status: "unavailable",
+    reason: "Not connected",
+    connection: { ...runnerDetail().connection, hostKey: undefined },
+    ...o,
+  });
+/** Every element that reads exactly `text` (runner names are their own nowrap spans). */
+const readings = (text: string) =>
+  screen.queryAllByText(
+    (_, el) =>
+      el !== null &&
+      el.textContent === text &&
+      ![...el.children].some((c) => c.textContent === text),
+  );
+
+test("a failed connect is said once, under Connect, while Status reads Not connected without a reason", async () => {
+  const user = userEvent.setup();
+  const message =
+    "Can't reach gpu-box.lan:22. Check the host, the port and any firewall in between.";
+  let failed = false;
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(failed ? neverConnected({ status: "unreachable", reason: message }) : neverConnected()),
+    "POST /api/runners/gpu-box/host-key": () => {
+      failed = true;
+      return json({ error: { code: "runner_unreachable", message } }, 502);
+    },
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await user.click(await screen.findByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(readings(message)).toHaveLength(1));
+  // The page has read the runner as unreachable by now; Status still reads the state Setup is in.
+  await waitFor(() => expect(failed).toBe(true));
+  const status = screen.getByRole("region", { name: "Status" });
+  expect(within(status).getByText("Not connected")).toBeInTheDocument();
+  expect(within(status).queryByRole("img", { name: "Unreachable" })).not.toBeInTheDocument();
+  expect(readings(message)).toHaveLength(1);
+  expect(within(status).queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+});
+
+test("a connected runner's failure is Status's reason alone, with Check again", async () => {
+  const reason =
+    "Can't reach gpu-box.lan:22. Check the host, the port and any firewall in between.";
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          reason,
+          checks: [{ id: "connection", name: "Connection", status: "failed", title: "x" }],
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const status = await screen.findByRole("region", { name: "Status" });
+  expect(within(status).getByRole("img", { name: "Unreachable" })).toBeInTheDocument();
+  await waitFor(() => expect(readings(reason)).toHaveLength(1));
+  expect(screen.queryByRole("heading", { name: "Setup" })).not.toBeInTheDocument();
+  expect(within(status).getByRole("button", { name: "Check again" })).toBeInTheDocument();
+});
+
+test("a changed host key is the block's alone: Unreachable with no reason, no Setup, nothing under Connect", async () => {
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unreachable",
+          reason: CHANGED_REASON,
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: KEY_CHANGE.pinned,
+            hostKeyChange: KEY_CHANGE,
+          },
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const status = await screen.findByRole("region", { name: "Status" });
+  expect(within(status).getByRole("img", { name: "Unreachable" })).toBeInTheDocument();
+  expect(screen.queryByText(CHANGED_REASON)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Trust the new host key" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Setup" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+});
+
+test("Connect is held, pointing at the block, while a host-key change stands over a runner the server has as not connected", async () => {
+  const user = userEvent.setup();
+  const api = mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        neverConnected({
+          connection: {
+            ...runnerDetail().connection,
+            hostKey: KEY_CHANGE.pinned,
+            hostKeyChange: KEY_CHANGE,
+          },
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const connect = await screen.findByRole("button", { name: "Connect" });
+  expect(connect).toHaveAttribute("aria-disabled", "true");
+  expect(connect).toHaveAccessibleDescription(/has changed since you trusted it/);
+  await user.click(connect);
+  expect(api.calls.some((c) => c.method === "POST")).toBe(false);
+});
+
+test("New key sits beside Copy public key: in Setup while it shows, under the key in Connection after", async () => {
+  // Copy public key's row holds New key too.
+  const sameRow = (copy: HTMLElement, newKey: HTMLElement) =>
+    copy.closest("span")?.parentElement?.contains(newKey) === true;
+  mockApi({ "GET /api/runners/gpu-box?": () => json(neverConnected()) });
+  const first = renderInRouter(<RunnerPageView name="gpu-box" />);
+  const setupCopy = await screen.findByRole("button", { name: "Copy public key" });
+  expect(screen.getAllByRole("button", { name: "New key" })).toHaveLength(1);
+  expect(sameRow(setupCopy, screen.getByRole("button", { name: "New key" }))).toBe(true);
+  first.unmount();
+
+  mockApi({ "GET /api/runners/gpu-box?": () => json(runnerDetail()) });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  const copy = await screen.findByRole("button", { name: "Copy public key" });
+  expect(screen.getAllByRole("button", { name: "New key" })).toHaveLength(1);
+  expect(sameRow(copy, screen.getByRole("button", { name: "New key" }))).toBe(true);
+  // Not under Host key.
+  const hostKey = screen.getByRole("heading", { name: "Host key" }).parentElement;
+  expect(within(hostKey as HTMLElement).queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("a typed http server address carries the http warning; https and the tunnel don't", async () => {
+  const withAddress = (url: string) =>
+    runnerDetail({
+      connection: { ...runnerDetail().connection, serverAddress: { mode: "typed", url } },
+    });
+  mockApi({ "GET /api/runners/gpu-box?": () => json(withAddress("http://10.0.0.5:3000")) });
+  const first = renderInRouter(<RunnerPageView name="gpu-box" />);
+  expect(await screen.findByText(/The server address uses http\./)).toHaveTextContent(
+    "Use https, or the tunnel.",
+  );
+  first.unmount();
+
+  mockApi({ "GET /api/runners/gpu-box?": () => json(withAddress("https://brownie.example")) });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  await screen.findByText(/Address · https/);
+  expect(screen.queryByText(/uses http/)).not.toBeInTheDocument();
 });

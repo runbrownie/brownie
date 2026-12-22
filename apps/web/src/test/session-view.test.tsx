@@ -274,6 +274,29 @@ test("an unknown agent shows the not-found state", async () => {
   ).toBeInTheDocument();
 });
 
+test.each([
+  ["Connecting to gpu-box…", "Not delivered yet: connecting to gpu-box…"],
+  ["gpu-box is unreachable", "Not delivered yet: gpu-box is unreachable"],
+])("a queued message's reason %j reads %j", async (lastError, line) => {
+  routes[`/api/agents/${refFor("dev")}`] = () =>
+    json(
+      detail({ status: "errored", lastError }, [
+        {
+          id: "q1",
+          kind: "message",
+          body: "pending body",
+          urgent: false,
+          from: "@or",
+          fromKind: "human",
+          createdAt: "2026-11-18T10:00:00.000Z",
+        },
+      ]),
+    );
+  renderApp(`/agents/${refFor("dev")}/session`, alice);
+  expect(await screen.findByText("pending body")).toBeInTheDocument();
+  expect(screen.getByText(line)).toBeInTheDocument();
+});
+
 test("queued messages come only from queue frames and say they aren't delivered", async () => {
   routes[`/api/agents/${refFor("dev")}`] = () =>
     json(

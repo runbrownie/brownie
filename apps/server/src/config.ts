@@ -65,12 +65,6 @@ export interface Config {
   teamTimezone: string;
 }
 
-/**
- * This machine (Host)'s reason while `BROWNIE_ALLOW_HOST_RUNNERS` is off (runners spec §6.2): its unavailable status,
- * a start's failure, the validator's warning and Restart's 409.
- */
-export const HOST_RUNNERS_OFF = "Host runners are turned off on this server.";
-
 const DEFAULT_CLI_BUNDLE = fileURLToPath(new URL("../../../apps/cli/dist/bwn.js", import.meta.url));
 
 export class ConfigError extends Error {

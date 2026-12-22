@@ -268,3 +268,39 @@ export async function harnessChecks(
     };
   });
 }
+
+// The SSH rows both SSH isolations share (runners spec §13.3): the connection, then the Linux machine. Row names are
+// CPO clarification 52; a failed connection row's title is the connection's own reason.
+
+/** CPO clarification 18: SSH runners are Linux only, in both isolations. */
+export const SSH_NEEDS_LINUX = "SSH runners need a Linux machine.";
+const CONNECTION = "Connection";
+const LINUX = "Linux";
+
+/**
+ * The connection row (design C4): ok while the Connection is ready; else failed, titled with the reason it isn't (the
+ * connect failure's copy, CPO clarification 49).
+ */
+export function connectionCheck(connection: Pick<RunnerConnection, "state">): RunnerCheck {
+  const s = connection.state;
+  if (s.state === "ready")
+    return { id: "connection", name: CONNECTION, status: "ok", title: CONNECTION };
+  return { id: "connection", name: CONNECTION, status: "failed", title: s.reason };
+}
+
+/** The linux row, right after the connection: `uname -s` says `Linux`, or the runner can't be used. */
+export async function linuxCheck(connection: Pick<RunnerConnection, "run">): Promise<RunnerCheck> {
+  const id = "linux";
+  const r = await connection.run(["uname", "-s"], { timeoutMs: 5_000 }).catch(() => undefined);
+  if (r?.code === 0 && r.stdout.trim() === "Linux")
+    return { id, name: LINUX, status: "ok", title: LINUX };
+  return { id, name: LINUX, status: "failed", title: SSH_NEEDS_LINUX };
+}
+
+/** An SSH runner's shared rows: the connection, and the Linux machine once it's connected. */
+export async function sshChecks(
+  connection: Pick<RunnerConnection, "state" | "run">,
+): Promise<RunnerCheck[]> {
+  const conn = connectionCheck(connection);
+  return conn.status === "ok" ? [conn, await linuxCheck(connection)] : [conn];
+}

@@ -3,11 +3,11 @@ import {
   type Actor,
   CHIEF_SANDBOXED_ONLY,
   type ConfigureAgentBody,
+  HOST_RUNNERS_OFF,
   RUNNER_FIXED,
 } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { ApiError } from "../errors.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";

@@ -1,3 +1,4 @@
+import type { Agent } from "node:http";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import Docker, { type ContainerCreateOptions } from "dockerode";
 
@@ -201,6 +202,24 @@ const toInfo = (c: Docker.ContainerInfo): ContainerInfo => ({
   running: c.State === "running",
   labels: c.Labels ?? {},
 });
+
+/**
+ * A Docker Engine reached only through `agent` (an SSH runner's streamlocal forward to its `docker.sock`): plain HTTP
+ * on a socket path, whatever this server's own `DOCKER_HOST` says, so dockerode's defaults (an ssh:// or TLS host)
+ * never replace the agent. Hijacked execs upgrade on the same agent's streams.
+ */
+export function dockerOverAgent(agent: Agent): DockerClient {
+  return dockerodeClient(
+    new Docker({
+      agent,
+      socketPath: "/var/run/docker.sock",
+      host: undefined,
+      port: undefined,
+      protocol: "http",
+      // dockerode hands `agent` to docker-modem, which uses it for every request; its types omit it.
+    } as Docker.DockerOptions),
+  );
+}
 
 /**
  * The dockerode adapter. Honours `DOCKER_HOST` through dockerode's defaults; no docker CLI on the host. `docker` is

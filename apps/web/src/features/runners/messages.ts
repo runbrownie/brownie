@@ -1,3 +1,5 @@
+import { HOST_RUNNERS_OFF } from "@brownie/shared";
+
 /** The runner field's copy (runners spec §14, design D1-D6; the full field is PR8). */
 export const RUNNER_COPY = {
   label: "Runner",
@@ -135,6 +137,8 @@ export const RUNNER_PAGE_COPY = {
   serverAddress: "Server address",
   agents: "Agents",
   delete: "Delete",
+  /** The page's Delete button: it opens a confirm, so it ends in an ellipsis. */
+  deleteAction: "Delete…",
   checkAgain: "Check again",
   loadFailed: "Couldn't load this runner.",
   lastChecked: (at: string) => `Last checked ${at}`,
@@ -178,12 +182,84 @@ export const RUNNER_PAGE_COPY = {
     `Its SSH key is deleted. Remove the key from \`~/.ssh/authorized_keys\` on ${label}.`,
   deleteConfirm: (label: string) => `Delete ${label}`,
   deleting: "Deleting…",
-  /** The host-key change (design B6, CPO clarification 8). */
-  hostKeyChanged: "The host key changed.",
-  hostKeyWarning: (label: string) =>
-    `If you didn't reinstall ${label} or change its SSH host keys, someone may be intercepting the connection.`,
+  /** The host-key change (design B6, CPO clarifications 8 and 49): the sentence, Old and New, then the risk box. */
+  hostKeyChanged: (label: string) =>
+    `${label}'s host key has changed since you trusted it. If no one reinstalled or rekeyed ${label}, don't trust the new key.`,
   hostKeyCheckbox: (label: string) => `I checked the new fingerprint on ${label}.`,
   hostKeyTrust: "Trust the new host key",
   hostKeyOld: "Old",
   hostKeyNew: "New",
+} as const;
+
+/** Add SSH runner (design C1, C5; CPO clarifications 49 and 52). */
+export const ADD_RUNNER_COPY = {
+  title: "Add SSH runner",
+  triggerLabel: "Add SSH runner",
+  host: "Host",
+  user: "User",
+  name: "Name",
+  change: "Change",
+  nameNote: "Can't be changed later.",
+  isolation: "Isolation",
+  docker: "Docker",
+  hostIsolation: "Host",
+  isolationNote: "Can't be changed later.",
+  hostRunnersOff: HOST_RUNNERS_OFF,
+  /** The sheet's primary: "Add gpu-box", and "Add runner" until a host is typed. */
+  submit: (name: string) => `Add ${name || "runner"}`,
+  pending: "Adding…",
+  enterHost: "Enter a host.",
+  enterUser: "Enter a user.",
+  enterAddress: "Enter an address.",
+  portRange: "Use a port from 1 to 65535.",
+  nameSyntax: "Use lowercase letters, digits and hyphens.",
+  port: "Port",
+  /** "Port 22 · Server address: tunnel over SSH" (design C1); with an address: "Port 22 · Server address: 10.0.0.5:3000". */
+  optionsSummary: (port: string, address: string | undefined) =>
+    `Port ${port} · Server address: ${address || "tunnel over SSH"}`,
+} as const;
+
+/** The server address control (design C5). */
+export const SERVER_ADDRESS_COPY = {
+  label: "Server address",
+  tunnel: "Tunnel over SSH",
+  address: "Address",
+  help: (label: string) => `A host and port, or a URL, that agents on ${label} can reach.`,
+  httpTitle: "The server address uses http.",
+  httpBody:
+    "Traffic between agents and Brownie isn't encrypted on the network. Use https, or the tunnel.",
+  /** The Address field's own (visually hidden) label inside the Address choice. */
+  field: "Server address",
+} as const;
+
+/** The runner page's Setup section (design C1-C2; CPO clarifications 49-51). */
+export const SETUP_COPY = {
+  title: "Setup",
+  addKey: (user: string, label: string) =>
+    `1. Add this key to \`~/.ssh/authorized_keys\` for ${user} on ${label}.`,
+  /** After a new key (CPO clarification 51). */
+  replaceKey: (user: string, label: string) =>
+    `1. Replace Brownie's old key in \`~/.ssh/authorized_keys\` for ${user} on ${label} with this one.`,
+  connectStep: "2. Connect",
+  connect: "Connect",
+  connecting: "Connecting…",
+  hostKeyIs: (label: string) => `${label}'s host key:`,
+  /** "To check it, run `ssh-keygen -lf …` on gpu-box." */
+  checkIt: (file: string, label: string) =>
+    `To check it, run \`ssh-keygen -lf /etc/ssh/ssh_host_${file}_key.pub\` on ${label}.`,
+  copyCommand: "Copy command",
+  /** The Copy command button's accessible name; its visible words stay "Copy command". */
+  copyCommandName: "Copy fingerprint command",
+  trust: "Trust and connect",
+  cancel: "Cancel",
+} as const;
+
+/** New key (CPO clarifications 50 and 51). */
+export const REKEY_COPY = {
+  action: "New key",
+  title: (label: string) => `Make a new key for ${label}?`,
+  body: (label: string) =>
+    `Its running agents stop until you add the new key on ${label} and connect again.`,
+  confirm: "Make new key",
+  pending: "Making a new key…",
 } as const;

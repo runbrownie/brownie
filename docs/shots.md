@@ -9,6 +9,8 @@ pnpm shots apps/server/scripts/shots/example.capture.mjs                        
 pnpm shots my.capture.mjs --out /tmp/shots --skip-build                                   # reuse apps/server/dist
 ```
 
+The app won't boot without a drive, so also set `BROWNIE_DRIVE_URL` (a throwaway mindmount; the runner fails fast without it) and `BROWNIE_SECRET_KEY` (the secret the drive's issuer key comes from, see `pnpm drive-issuer-key`; random when unset, so only a drive that trusts that key needs it). Neither value is printed or defaulted.
+
 Needs Chromium: `pnpm exec playwright-core install chromium` (and `install-deps` on a bare host). Open `<out>/index.html` for the contact sheet (a grid of every shot by variant).
 
 ## What the runner does

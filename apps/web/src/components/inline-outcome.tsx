@@ -16,6 +16,7 @@ export function InlineOutcome({
   focusOnMount,
   focusKey,
   inRows,
+  multiline,
 }: {
   tone?: "success" | "error" | "pending";
   children?: ReactNode;
@@ -26,6 +27,8 @@ export function InlineOutcome({
   focusKey?: unknown;
   /** On the inbox rows' grid: the icon in the dot column, the text aligned with the rows' text. */
   inRows?: boolean;
+  /** The text may wrap: the icon sits level with its first line instead of the block's middle. */
+  multiline?: boolean;
 }) {
   const lineRef = useRef<HTMLDivElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
@@ -39,7 +42,7 @@ export function InlineOutcome({
     lastKey.current = focusKey;
     if (focusKey !== undefined) (undoRef.current ?? lineRef.current)?.focus();
   }, [focusKey]);
-  const mark = inRows ? "justify-self-center" : "";
+  const mark = `${inRows ? "justify-self-center" : ""} ${multiline ? "mt-0.5" : ""}`;
   const text = (
     <span className={`min-w-0 ${tone === "error" ? "text-destructive" : "text-muted-foreground"}`}>
       {children}
@@ -54,7 +57,7 @@ export function InlineOutcome({
     <div
       ref={lineRef}
       tabIndex={-1}
-      className={`${inRows ? `grid ${ROW_GRID} items-center pl-0` : "flex items-center gap-x-1.5"} text-[0.8125rem] leading-[1.125rem] outline-none`} // ui-contract:allow programmatic focus target, not interactive
+      className={`${inRows ? `grid ${ROW_GRID} items-center pl-0` : `flex ${multiline ? "items-start" : "items-center"} gap-x-1.5`} text-[0.8125rem] leading-[1.125rem] outline-none`} // ui-contract:allow programmatic focus target, not interactive
     >
       {tone === "success" && (
         <CircleCheck aria-hidden="true" className={`size-3.5 shrink-0 text-success ${mark}`} />

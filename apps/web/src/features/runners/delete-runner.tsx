@@ -2,12 +2,12 @@ import { ApiError, type RunnerDetail } from "@brownie/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Fragment, type ReactNode, useId, useState } from "react";
-import { CodeText } from "@/components/code-text";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { linkClass, monoClass, smallClass } from "@/features/settings/shared";
 import { deleteRunner, runnerQueryKey, runnersQueryOptions } from "./api";
 import { RUNNER_PAGE_COPY as COPY } from "./messages";
+import { NoBreakCodeText, NoBreakHyphens } from "./runner-notice";
 
 type Names = Pick<
   RunnerDetail,
@@ -54,22 +54,24 @@ export function DeleteRunner({ runner }: { runner: Names }) {
         aria-describedby={held ? reasonId : undefined}
         onClick={() => !held && setOpen(true)}
       >
-        {COPY.delete}
+        {COPY.deleteAction}
       </Button>
       {held && (
         <div
           id={reasonId}
           className={`${smallClass} grid gap-1 text-muted-foreground [overflow-wrap:anywhere]`}
         >
-          <p>{COPY.deleteHeld(runner.label, counts)}</p>
+          <p>
+            <NoBreakHyphens>{COPY.deleteHeld(runner.label, counts)}</NoBreakHyphens>
+          </p>
           <UsedBy runner={runner} />
         </div>
       )}
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={COPY.deleteTitle(runner.label)}
-        body={<CodeText text={COPY.deleteBody(runner.label)} />}
+        title={<NoBreakHyphens>{COPY.deleteTitle(runner.label)}</NoBreakHyphens>}
+        body={<NoBreakCodeText text={COPY.deleteBody(runner.label)} />}
         confirmLabel={COPY.deleteConfirm(runner.label)}
         pendingLabel={COPY.deleting}
         onConfirm={confirm}

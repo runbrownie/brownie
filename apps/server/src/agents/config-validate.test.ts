@@ -4,11 +4,11 @@ import {
   type ConfigDoc,
   HARNESS_FIXED,
   type HarnessId,
+  HOST_RUNNERS_OFF,
   MCP_SECRET_MSG,
   RUNNER_FIXED,
 } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
-import { HOST_RUNNERS_OFF } from "../config.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { harnessChangeIssue, validateConfigWrite } from "./config-validate.ts";

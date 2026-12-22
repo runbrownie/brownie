@@ -1,9 +1,16 @@
 import { schema } from "@brownie/db";
 import {
+  addedRunnerSchema,
+  addRunnerSchema,
+  offeredHostKeySchema,
+  rekeyedRunnerSchema,
+  repinHostKeySchema,
+  runnerConnectResultSchema,
   runnerDetailSchema,
   runnerListSchema,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
+  trustHostKeySchema,
 } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
@@ -16,6 +23,7 @@ import { resolveRunnerAtCreate, UNKNOWN_RUNNER } from "../runners/registry.ts";
 import {
   agentsPage,
   agentsPerRunner,
+  hostKeyChangeOf,
   namedRunners,
   type RunnerAgentRow,
   runnerUsers,
@@ -35,6 +43,10 @@ const nameParams = z.object({ name: z.string() });
  * runner a new agent gets when nothing names one.
  * `GET /api/runners/:name`: the same runner with its checks, agents (five a page, `?agentsOffset=`), profiles, kits
  * and connection details. `POST /api/runners/:name/check` runs its checks in the background (202).
+ * `POST /api/runners` adds an SSH runner (201 `{ name, publicKey }`; the private key never leaves the vault).
+ * `POST /api/runners/:name/host-key` is the key its host offers now (`{ type, sha256 }`); `.../trust` pins it on first
+ * connect when `sha256` is exactly that key's, and `.../repin` replaces a changed one with `acknowledged: true`; both
+ * answer how the connect ended. No route changes a runner's name or isolation (runners spec §6.1, §13.2).
  * `DELETE /api/runners/:name`: 204; 409 `{ agents, profiles, kits }` while anything names it or the workload of an
  * agent that isn't terminated still lives on it (a terminated agent's pending removal runs first, or is given up). A
  * deleted runner that was the team's default is no longer it (new agents get This machine (Docker)).
@@ -124,6 +136,10 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
           ...(row.sshUser ? { user: row.sshUser } : {}),
           ...(row.sshPublicKey ? { publicKey: row.sshPublicKey } : {}),
           ...(row.sshHostKey ? { hostKey: row.sshHostKey } : {}),
+          ...(() => {
+            const change = hostKeyChangeOf(row, app.runners.get(name)?.connection);
+            return change ? { hostKeyChange: change } : {};
+          })(),
           ...(row.serverAddress ? { serverAddress: row.serverAddress } : {}),
         },
         agents: {
@@ -136,6 +152,59 @@ export const runnerRoutes: FastifyPluginAsyncZod = async (app) => {
         kits: names?.kits ?? [],
       };
     },
+  );
+
+  app.post(
+    "/api/runners",
+    { schema: { body: addRunnerSchema, response: { 201: addedRunnerSchema } } },
+    async (req, reply) => reply.code(201).send(await app.sshRunners.add(req.body)),
+  );
+
+  app.post(
+    "/api/runners/:name/host-key",
+    { schema: { params: nameParams, response: { 200: offeredHostKeySchema } } },
+    async (req) => app.sshRunners.hostKey(req.params.name),
+  );
+
+  app.post(
+    "/api/runners/:name/trust",
+    {
+      schema: {
+        params: nameParams,
+        body: trustHostKeySchema,
+        response: { 200: runnerConnectResultSchema },
+      },
+    },
+    async (req) => app.sshRunners.trust(req.params.name, req.body.sha256),
+  );
+
+  app.post(
+    "/api/runners/:name/repin",
+    {
+      schema: {
+        params: nameParams,
+        body: repinHostKeySchema,
+        response: { 200: runnerConnectResultSchema },
+      },
+    },
+    async (req) => app.sshRunners.repin(req.params.name, req.body.sha256),
+  );
+
+  app.post(
+    "/api/runners/:name/rekey",
+    { schema: { params: nameParams, response: { 200: rekeyedRunnerSchema } } },
+    async (req) => {
+      const result = await app.sshRunners.rekey(req.params.name);
+      // The runner was rebuilt and isn't connected: what it was checked as is no longer known.
+      checks.forget(req.params.name);
+      return result;
+    },
+  );
+
+  app.post(
+    "/api/runners/:name/connect",
+    { schema: { params: nameParams, response: { 200: runnerConnectResultSchema } } },
+    async (req) => app.sshRunners.connect(req.params.name),
   );
 
   app.post("/api/runners/:name/check", { schema: { params: nameParams } }, async (req, reply) => {

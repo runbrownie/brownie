@@ -207,3 +207,31 @@ test("a check's sentence and a runner's reason show inline code as code, without
   for (const el of code) expect(el.tagName).toBe("CODE");
   expect(screen.queryByText(/`/)).toBeNull();
 });
+
+test("a failed linux row shows its fix, and the runner reads unavailable with the status's reason", async () => {
+  const linux: RunnerCheckDto = {
+    id: "linux",
+    name: "Linux",
+    status: "failed",
+    title: "gpu-box isn't a Linux machine.",
+    fix: "SSH runners need a Linux machine.",
+  };
+  mockApi({
+    "GET /api/runners/gpu-box?": () =>
+      json(
+        runnerDetail({
+          status: "unavailable",
+          reason: linux.title,
+          failed: 1,
+          checks: [ok("connection", "Connection"), linux],
+          lastCheckedAt: AT,
+        }),
+      ),
+  });
+  renderInRouter(<RunnerPageView name="gpu-box" />);
+  expect(await screen.findByText("SSH runners need a Linux machine.")).toBeInTheDocument();
+  expect(screen.getByText("Unavailable")).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("list", { name: "Checks" })).getByText("Failed"),
+  ).toBeInTheDocument();
+});
