@@ -62,7 +62,7 @@ export const DOCKER_DATA_TARGET = "/var/lib/docker";
 export const DOCKER_INSIDE_ENTRYPOINT = "/usr/local/bin/brownie-entrypoint";
 const KEEP_ALIVE = ["/usr/bin/sleep", "infinity"];
 /** The share folders' parent on a runner (spec §7.5); `<root>/<sid6>/<ref>` is one workload's. */
-export const SHARE_ROOT = "/var/lib/brownie-share";
+export const SHARE_ROOT = "/var/lib/docker/brownie-share";
 
 /**
  * A container's Docker inside mode (T-11 spec §6.7): `on` runs under Sysbox with the data volume; `unavailable:*` runs

@@ -81,7 +81,7 @@ test("pinned create options (changed? check the hardening, then update the pin)"
           ReadOnly: false,
         },
       ],
-      Binds: ["/var/lib/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
+      Binds: ["/var/lib/docker/brownie-share/abc123/p3dh8vcn:/home/agent/.drive:rslave"],
       Tmpfs: {
         "/tmp": "rw,nosuid,nodev,exec,size=1g",
         "/run/brownie": "rw,nosuid,nodev,noexec,size=16m,mode=0755",

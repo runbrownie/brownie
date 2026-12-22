@@ -73,6 +73,8 @@ npm start
 
 Make `.drive-issuer.pub` before the first `docker compose up`: if the file is missing, Docker creates a directory at that path and the drive can't read its key. The server refuses to boot when the drive (`BROWNIE_DRIVE_URL`, default http://127.0.0.1:7070) is unreachable or doesn't trust its key; the error `DRIVE_ISSUER_MISMATCH` means run `pnpm drive-issuer-key` again and give the drive that key.
 
+To browse everything on the drive (agents, profiles, kits, the library), run `pnpm drive-mount`. It mounts the drive read-only at `~/brownie-admin` with an admin token until you press Ctrl-C; `pnpm drive-mount <folder>` picks the folder and `--write` allows edits, which reach running agents. It needs [`mindmount`](https://usebrownie.co/self-hosting/local-runtime/#install-mindmount) on your `PATH` or in `BROWNIE_MINDMOUNT_BIN`. If a mount outlives its terminal, `umount ~/brownie-admin` removes it.
+
 The compose init script creates the drive's database and roles only on an empty Postgres volume. If you already have a dev database, create them once by hand:
 
 ```sh
