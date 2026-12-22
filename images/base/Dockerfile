@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1
 # ghcr.io/usebrownie/brownie/base — see images/base/README.md and
 # docs/superpowers/specs/2026-11-18-s2-base-image-design.md
+# The build context is the repo root, limited to what Dockerfile.dockerignore lets in.
 
 ARG UV_VERSION=0.13.7
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
-FROM public.ecr.aws/docker/library/ubuntu:24.04 AS base
+FROM public.ecr.aws/docker/library/ubuntu:24.04 AS tools
 
 ARG DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -110,7 +111,7 @@ EOF
 
 # 6. mise, checksum-verified against the committed mise.sha256
 ARG MISE_VERSION=2026.12.5
-COPY mise.sha256 /tmp/
+COPY images/base/mise.sha256 /tmp/
 RUN <<'EOF'
 set -euo pipefail
 case "$(uname -m)" in
@@ -166,19 +167,22 @@ node -v; python3 -V; pnpm -v; poetry --version
 rm -rf /tmp/mise-cache /tmp/mise-state /tmp/uv-cache /root/.cache /root/.npm
 EOF
 
-# 10. entrypoint, and the docker stand-in (shadows /usr/bin/docker on PATH; see docker-standin.sh)
-COPY --chmod=0755 entrypoint.sh /usr/local/bin/brownie-entrypoint
-COPY --chmod=0755 docker-standin.sh /opt/brownie/bin/docker
+# 8. The bwn CLI, built on the image's own Node and pnpm. Only bwn.js leaves this stage.
+FROM tools AS cli
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/cli/package.json apps/cli/
+COPY packages/shared/package.json packages/shared/
+RUN --mount=type=cache,target=/pnpm-store \
+    pnpm install --frozen-lockfile --filter "@brownie/cli..." --store-dir /pnpm-store
+COPY tsconfig.base.json ./
+COPY apps/cli apps/cli
+COPY packages/shared packages/shared
+RUN pnpm --filter @brownie/cli build
 
-# 10b. The bwn CLI, a root-owned copy from the named build context `cli` (apps/cli/dist; see README). The image tag
-# pins the CLI version: the server mounts no copy of its own.
-COPY --from=cli --chmod=0755 bwn.js /usr/local/bin/bwn
+FROM tools AS base
 
-# 10c. git's credential helper: bwn asks the agent listener for the token the agent's `git:` map names for the host.
-# Written by root at build time with the absolute path (never the agent's PATH).
-RUN printf '[credential]\n\thelper = !/usr/local/bin/bwn git-credential\n' > /etc/gitconfig && chmod 0644 /etc/gitconfig
-
-# 11. Claude Code: exact pinned binary, verified against the release manifest's sha256
+# 9. Claude Code: exact pinned binary, verified against the release manifest's sha256
 ARG CLAUDE_CODE_VERSION
 RUN <<'EOF'
 set -euo pipefail
@@ -204,9 +208,9 @@ install -m 0755 "$tmp/claude" /usr/local/bin/claude
 rm -rf "$tmp"
 EOF
 
-# 12. Codex: pinned release tarball, verified against the committed codex.sha256
+# 10. Codex: pinned release tarball, verified against the committed codex.sha256
 ARG CODEX_VERSION
-COPY codex.sha256 codex-code-mode-host.sha256 /tmp/
+COPY images/base/codex.sha256 images/base/codex-code-mode-host.sha256 /tmp/
 RUN <<'EOF'
 set -euo pipefail
 if [[ ! "${CODEX_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -238,7 +242,7 @@ cd /
 rm -rf "$tmp" /tmp/codex.sha256 /tmp/codex-code-mode-host.sha256
 EOF
 
-# 13. agent-browser: exact pinned npm package (npm's registry integrity covers it). Part of the base
+# 11. agent-browser: exact pinned npm package (npm's registry integrity covers it). Part of the base
 # so that every image has the CLI; it drives the factory's browser container (AGENT_BROWSER_CDP).
 ARG AGENT_BROWSER_VERSION
 RUN <<'EOF2'
@@ -272,7 +276,19 @@ RUN install -d -o 1000 -g 1000 -m 0755 /home/agent/downloads
 RUN [ -z "$(find /home/agent \( ! -uid 1000 -o ! -gid 1000 \) -print -quit)" ] \
  || { find /home/agent \( ! -uid 1000 -o ! -gid 1000 \) -ls >&2; exit 1; }
 
-# 14. metadata
+# 12. Brownie's own files, last: they change the most, and a change here leaves the large layers above cached.
+# The entrypoint, and the docker stand-in (shadows /usr/bin/docker on PATH; see docker-standin.sh)
+COPY --chmod=0755 images/base/entrypoint.sh /usr/local/bin/brownie-entrypoint
+COPY --chmod=0755 images/base/docker-standin.sh /opt/brownie/bin/docker
+
+# git's credential helper: bwn asks the agent listener for the token the agent's `git:` map names for the host.
+# Written by root at build time with the absolute path (never the agent's PATH).
+RUN printf '[credential]\n\thelper = !/usr/local/bin/bwn git-credential\n' > /etc/gitconfig && chmod 0644 /etc/gitconfig
+
+# The bwn CLI, root-owned. The image tag pins its version: the server mounts no copy of its own.
+COPY --from=cli --chmod=0755 /src/apps/cli/dist/bwn.js /usr/local/bin/bwn
+
+# 13. metadata
 LABEL org.opencontainers.image.source="https://github.com/usebrownie/brownie" \
       org.opencontainers.image.description="Brownie agent base image: Ubuntu 24.04, developer toolchain with mise, Docker Engine, Claude Code, Codex and agent-browser" \
       org.opencontainers.image.licenses="Apache-2.0" \

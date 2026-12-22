@@ -121,20 +121,19 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @brownie/cli build
       # The token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
       - name: Build the base and relay images
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           docker build -t brownie-relay:test images/relay
-          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+          docker build -t brownie-base:test -f images/base/Dockerfile \
             --secret id=github_token,env=GITHUB_TOKEN \
             --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
             --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
             --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
             --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
-            images/base
+            .
       - run: pnpm vitest run apps/server/src/runners/relay.int.test.ts
         env:
           BROWNIE_DOCKER_TESTS: "1"
@@ -200,20 +199,20 @@ jobs:
       - run: pnpm vitest run apps/server/src/drive/*.int.test.ts
         env:
           BROWNIE_DRIVE_TESTS: "1"
-      # The Docker workload against the real daemon and this drive. The CLI is already built above; the images are built from this checkout's files; the
+      # The Docker workload against the real daemon and this drive. The images are built from this checkout's files; the
       # token only lets mise list GitHub releases (read-only, as in base-image-build.yml).
       - name: Build the base and relay images
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           docker build -t brownie-relay:test images/relay
-          docker build -t brownie-base:test --build-context cli=apps/cli/dist \
+          docker build -t brownie-base:test -f images/base/Dockerfile \
             --secret id=github_token,env=GITHUB_TOKEN \
             --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
             --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
             --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
             --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
-            images/base
+            .
       # The test's share folder, where the drive's sidecar mounts a folder; the runner user owns it. The sidecar binds
       # it `rshared`, so the folder's mount must be shared: a bind mount of itself made shared, whatever `/` is.
       - run: |

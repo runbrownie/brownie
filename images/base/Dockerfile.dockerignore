@@ -1,0 +1,15 @@
+# The context is the repo root: only what the Dockerfile copies gets in.
+*
+!images/base/*.sha256
+!images/base/entrypoint.sh
+!images/base/docker-standin.sh
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/cli
+!packages/shared
+**/node_modules
+**/dist
+**/.env*
+**/.DS_Store
