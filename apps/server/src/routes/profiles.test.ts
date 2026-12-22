@@ -27,7 +27,6 @@ test("list rescans; summaries carry counts and optional fields for unparseable p
   await seedProfile("broken", { "profile.yaml": "name: [" });
   const r = await get("/api/profiles");
   expect(r.statusCode).toBe(200);
-  expect(r.json().dir).toBe("/profiles");
   expect(r.json().profiles.find((t: { name: string }) => t.name === "broken")).toMatchObject({
     errors: 2,
     warnings: 0,

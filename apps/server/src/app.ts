@@ -6,6 +6,7 @@ import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import {
   type HarnessId,
+  harnessIdSchema,
   type SysboxSupport,
   THIS_MACHINE_DOCKER,
   THIS_MACHINE_HOST,
@@ -161,7 +162,7 @@ import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
-import { bootRunners } from "./runners/runners-service.ts";
+import { bootRunners, RunnerChecks } from "./runners/runners-service.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
@@ -264,6 +265,8 @@ declare module "fastify" {
     teamSettings: TeamSettings;
     /** The live runners (runners spec §5.2): this machine's two, built at boot from the `runners` rows. */
     runners: RunnerRegistry;
+    /** Each runner's last check result (runners spec §13.3); a failed row makes the runner's status (§6.4). */
+    runnerChecks: RunnerChecks;
     reaper: Reaper;
     schedules: ScheduleService;
     scheduler: Scheduler;
@@ -538,6 +541,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     serverId: () => settings.serverId(),
+    // The install rows of its check: each harness's host binary, run as the server's own OS user.
+    installs: {
+      harnesses: harnessIdSchema.options.map((id) => ({ id, bin: config.harnessBins[id].host })),
+      user: os.userInfo().username,
+    },
     // Runners spec §11: this machine's Host keeps today's browser container, on this machine's Docker.
     browser: hostRunnerBrowser({
       connection: thisMachine,
@@ -595,6 +603,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     allowHostRunners: () => config.allowHostRunners,
   });
   app.decorate("runners", runners);
+  const runnerChecks = new RunnerChecks({
+    onError: (err) => app.log.warn({ err }, "a runner check failed"),
+  });
+  runners.useChecks(runnerChecks);
+  app.decorate("runnerChecks", runnerChecks);
   const policy = new PolicyInputs({ runners });
   // Spec §5.1: `default` exists from the first boot; a missing one is re-created, an invalid one left as is.
   const kits = new KitIndex({
@@ -825,6 +838,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       acl,
       tokens,
       browsers,
+      // A spawned agent's running process stops through its own runtime: no crash is seen or shown.
+      stopForMove: (id, move) => runtimes.stopForMove(id, move),
+      // Each spawned agent the move stopped wakes once it is done (or failed), its cut turn's nudge delivered.
+      wakeAfterMove: (id) => runtimes.wakeAfterMove(id),
       log: app.log,
     }),
     signInLost,
@@ -1450,6 +1467,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         credentials,
         secrets: app.secrets,
         settings,
+        runners,
         bus,
         actions: orgActions,
       },

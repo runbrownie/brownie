@@ -1,6 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { visibleControls } from "@/components/untrusted-text";
+import { DeleteButton } from "@/features/files/delete-entry";
 import { DownloadButton } from "@/features/files/download-button";
 import { formatModified, formatSize } from "@/features/files/format";
 
@@ -14,8 +15,11 @@ export function FileStrip({
   runsCode,
   nameId,
   actions,
+  path,
 }: {
   name: string;
+  /** The file's path in its root: where a root that can delete offers Delete. */
+  path?: string;
   size: number;
   modifiedAt: string;
   /** The root's `rawPath(path, true)`: Download mints its link at the click. */
@@ -51,6 +55,7 @@ export function FileStrip({
       {/* Below 40rem the view toggle and the Download icon share one row; from 40rem they join the strip's line. */}
       <div className="flex basis-full items-center justify-between gap-2 empty:hidden @min-[40rem]:contents">
         {actions}
+        {path !== undefined && <DeleteButton path={path} name={name} />}
         {download !== undefined && (
           <DownloadButton
             path={download}

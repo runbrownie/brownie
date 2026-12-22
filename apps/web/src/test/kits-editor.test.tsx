@@ -46,7 +46,6 @@ const detail = (
       description: "Acme repo access",
       valid: true,
       carriedBy: { agents: agents.length, profiles: profiles.length },
-      path: `/h/of/kits/${name}`,
       files: [
         { file: "kit.yaml", content: p.kitYaml ?? KIT_YAML, hash: "h-k1" },
         {
@@ -295,14 +294,15 @@ test("Delete of a carried kit is the refusal: carriers as links, capped at 8 wit
   expect(router.state.location.pathname).toBe("/kits/acme");
 });
 
-test("Delete of a free kit is a destructive confirm naming the files; it lands on the list", async () => {
+test("Delete of a free kit is a destructive confirm saying what is deleted; it lands on the list", async () => {
   const api = setup({ "DELETE /api/kits/acme": () => json(null, 204) });
   const { router } = renderApp("/kits/acme", alice);
   await displayName();
   await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
-  const dialog = await screen.findByRole("alertdialog", { name: "Delete kit acme?" });
-  expect(dialog).toHaveTextContent("/h/of/kits/acme");
-  expect(dialog).toHaveTextContent("kit.yaml and mcp.json");
+  const dialog = await screen.findByRole("alertdialog", { name: "Delete the kit acme?" });
+  expect(dialog).toHaveTextContent(
+    "Its settings, MCP servers and skills are deleted. No agent or profile uses it.",
+  );
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete kit acme" }));
   expect(await screen.findByText("Deleted acme.")).toBeInTheDocument();
   expect(api.calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
@@ -327,7 +327,7 @@ test("a 409 kit_in_use turns the confirm into the refusal", async () => {
   renderApp("/kits/acme", alice);
   await displayName();
   await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
-  const dialog = await screen.findByRole("alertdialog", { name: "Delete kit acme?" });
+  const dialog = await screen.findByRole("alertdialog", { name: "Delete the kit acme?" });
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete kit acme" }));
   const refusal = await screen.findByRole("alertdialog", { name: "Delete kit acme" });
   expect(refusal).toHaveTextContent("Can't delete acme: @dev1 (archived).");
@@ -352,7 +352,7 @@ test("a 409 kit_in_use carried only by a Chief of Staff the viewer can't see nam
   renderApp("/kits/acme", alice);
   await displayName();
   await userEvent.click(screen.getByRole("button", { name: "Delete…" }));
-  const dialog = await screen.findByRole("alertdialog", { name: "Delete kit acme?" });
+  const dialog = await screen.findByRole("alertdialog", { name: "Delete the kit acme?" });
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete kit acme" }));
   const refusal = await screen.findByRole("alertdialog", { name: "Delete kit acme" });
   expect(refusal).toHaveTextContent("Can't delete acme: Or's Chief of Staff.");

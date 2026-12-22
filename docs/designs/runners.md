@@ -68,7 +68,7 @@ The this-machine rows come first, then SSH rows A–Z. No reordering while the l
 
 B3 **[REC] Status is never colour alone.** "Ready" uses a success dot plus the word. "Unreachable" uses the crimson alert glyph plus the word. "Unavailable" is muted text with no colour. "Not connected" (added but never connected) is muted with a dashed ring, like "Not fetched" on skills: it's not a failure. Warnings add a unit after the status, "· 2 warnings", with the warning triangle. Nothing is orange. Checking is a spinner next to "Checking…".
 
-B4 **[REC] The runner page** is a page, not a peek: it's deep-linked from "Runner unreachable", and it's long. Route `/settings/runners/<name>`, inside the Settings sub-nav, with a "← Runners" lead row like the skill page. Sections in this order:
+B4 **[REC] The runner page** is a page, not a peek: it's deep-linked from "<runner> is unreachable", and it's long. Route `/settings/runners/<name>`, inside the Settings sub-nav, with a "← Runners" lead row like the skill page. Sections in this order:
 1. Status: the status line, "Last checked 14:32" (an absolute time), and an outline "Check again".
 2. Checks.
 3. Connection: Host, Port and User as read-only lines; "Isolation · Docker" with the note "Fixed at creation." (the harness row pattern); the public key; the host key.
@@ -218,7 +218,7 @@ E3 **[REC] After save.** Agent details' Runner row keeps the current runner with
 
 ## F. Notices
 
-F1 **[COPY→CPO] "Runner unreachable".** Propose naming it: "gpu-box is unreachable". Placement, with no new component:
+F1 **[COPY→CPO] "Runner unreachable".** Propose naming it: "gpu-box is unreachable". (Ruled: "<runner> is unreachable", and every undelivered row reads "Not delivered yet: gpu-box is unreachable"; CPO clarifications 6 and 48.) Placement, with no new component:
 - the errored live line in the agent header, with the link "Open runner" to the runner page;
 - Agent details' Runner row: "gpu-box · Unreachable" with the alert glyph, linking to the runner page;
 - the timeline error row, with the fix link;

@@ -284,8 +284,13 @@ export const serverEventSchema = z.discriminatedUnion("type", [
     type: z.literal("hibernated"),
     reason: z.string(),
     idleMinutes: z.number().optional(),
-    /** `crons_stopped`: the human who stopped the crons (`@handle`). */
+    /**
+     * `crons_stopped`: the human who stopped the crons (`@handle`). `moved`: the spawner whose move stopped this
+     * spawned agent (its mention), recorded when the stop began.
+     */
     by: z.string().optional(),
+    /** `moved`: the runner the spawned agent moves to with its spawner, its name when the stop began. */
+    runner: z.string().optional(),
   }),
   z.object({
     type: z.literal("container"),
@@ -312,6 +317,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
       "server_restarted",
       "terminated",
       "crons_stopped",
+      "moved",
     ]),
     by: z.string().optional(),
     tasks: z.array(z.object({ taskId: z.string(), description: z.string().optional() })),

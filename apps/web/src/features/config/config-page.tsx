@@ -6,6 +6,7 @@ import {
   agentConfigFilesFor,
   IDENTITY_NOT_SAVED,
   type ProfileIssue,
+  type RunnerView,
 } from "@brownie/shared";
 import type { EditorState } from "@codemirror/state";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -40,7 +41,15 @@ import { isTerminated } from "@/features/agents/is-terminated";
 import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { isRunning, useHandle, useRunningReports } from "@/features/agents/use-agent-index";
 import { runnersQueryOptions } from "@/features/runners/api";
-import { agentDetailQueryOptions } from "@/features/session/api";
+import { MOVE_COPY, moveConfirms } from "@/features/runners/messages";
+import {
+  liveSpawnedOf,
+  type Move,
+  MoveConfirm,
+  type MoveTarget,
+  UNRESOLVED_MOVE,
+} from "@/features/runners/move-confirm";
+import { agentDetailQueryOptions, agentsQueryOptions } from "@/features/session/api";
 import { SessionConfigState } from "@/features/sessions/session-config-state";
 import { harnessesQueryOptions } from "@/features/settings/api";
 import { type Session, sessionQueryOptions } from "@/lib/session";
@@ -229,6 +238,33 @@ function AgentConfigEditor({
   // A runner name as the server has it: the list's, else the agent's own from its summary.
   const runnerOf = (name: string | undefined, list = runners.data?.runners) =>
     runnerNamed(list, name, agent.runner);
+  /** The runner a draft moves the agent to, if it changes the saved one; a yaml naming none takes the team default. */
+  // Fails closed: a changed runner line whose runners can't be read (the list didn't load) still moves the agent, so
+  // it is named with what is known (the agent's own runner, the name the draft gives), or is `UNRESOLVED_MOVE`.
+  const movesTo = (
+    saved: string | undefined,
+    draft: string,
+    list = runners.data,
+  ): { from: RunnerView; to: MoveTarget } | typeof UNRESOLVED_MOVE | undefined => {
+    if (saved === undefined) return undefined;
+    const savedName = runnerIn(saved);
+    const draftName = runnerIn(draft);
+    if (savedName === draftName) return undefined;
+    const from =
+      runnerNamed(list?.runners, savedName, agent.runner, list?.defaultRunner) ??
+      agent.runner ??
+      undefined;
+    const to =
+      runnerNamed(list?.runners, draftName, agent.runner, list?.defaultRunner) ??
+      (draftName === undefined ? undefined : { name: draftName, label: draftName });
+    if (!from || !to) return UNRESOLVED_MOVE;
+    return from.name !== to.name ? { from, to } : undefined;
+  };
+  /** The move a draft names, when it can be named (the save bar and the line under Saved.). */
+  const knownMove = (saved: string | undefined, draft: string) => {
+    const m = movesTo(saved, draft);
+    return m === UNRESOLVED_MOVE ? undefined : m;
+  };
   // Whether a runner name is sandboxed; undefined while unknown.
   const sandboxedOf = (name: string | undefined) => runnerOf(name)?.capabilities.sandboxed;
   const runningReports = useRunningReports(agentRef);
@@ -257,6 +293,13 @@ function AgentConfigEditor({
   const savedRunnerName = runnerIn(state.saved?.["agent.yaml"]);
   const savedUnsandboxed = unsandboxed(runnerOf(savedRunnerName));
   const [tab, setTab] = useState<Tab>("config");
+  // The move confirm Save opens (design E1): kept while it closes, so its text holds on the way out.
+  const [moving, setMoving] = useState<{
+    open: boolean;
+    move: Move | null;
+    /** The save its Move button runs. */
+    run(): Promise<void>;
+  }>({ open: false, move: null, run: async () => {} });
   // Set by a successful Undo: its button goes away with the rename line, so focus moves to the handle line's Change.
   const focusChange = useRef(false);
   const pageRoot = useRef<HTMLDivElement>(null);
@@ -404,21 +447,27 @@ function AgentConfigEditor({
     if (readOnly || meta.saving || !dirty) return;
     setOutcome(NO_PAGE_OUTCOME);
     const before = draft.identity.saved.handle;
+    const moveTo = knownMove(state.saved?.["agent.yaml"], files["agent.yaml"])?.to;
     // What the save is doing once it stands, from the draft as it was sent.
-    const doing = (handle: string) =>
-      outcomeLine({
-        handle,
-        running,
-        changedIdentity: draft.identity.changed,
-        filesChanged: state.dirty.size > 0,
-        runningReports,
-        dockerChanged: dockerSaveRecreates(
-          state.saved?.["agent.yaml"],
-          files["agent.yaml"],
-          sandboxedOf,
-        ),
-        tense: "after",
-      });
+    const doing = (handle: string, pendingMove?: AgentSummary["pendingMove"]) =>
+      moveTo
+        ? // A move waiting on other live sessions says so (CPO clarification 29).
+          pendingMove
+          ? MOVE_COPY.waitsForSessions(pendingMove.to)
+          : MOVE_COPY.movingWhenIdle(handle, moveTo.label)
+        : outcomeLine({
+            handle,
+            running,
+            changedIdentity: draft.identity.changed,
+            filesChanged: state.dirty.size > 0,
+            runningReports,
+            dockerChanged: dockerSaveRecreates(
+              state.saved?.["agent.yaml"],
+              files["agent.yaml"],
+              sandboxedOf,
+            ),
+            tense: "after",
+          });
     setRestored(null);
     // The harness's `localRisk` is the server's: a save is not judged until the list is in (an unloaded list reads as no
     // risk). A list that can't be had leaves the judgement to the server, which refuses an unacknowledged switch.
@@ -440,10 +489,45 @@ function AgentConfigEditor({
       setOutcome({ kind: "error", text: CONFIG_PAGE_MSG.hasErrors });
       return;
     }
+    const ack = needsAck && localRisk ? { acknowledgedRisk: localRisk } : undefined;
+    // A runner change is a move (runners spec §6.6): it asks first when it deletes a home or a browser profile, after
+    // the acknowledgement above (design E1).
+    const move = movesTo(
+      state.saved?.["agent.yaml"],
+      files["agent.yaml"],
+      runners.data ?? (await qc.fetchQuery(runnersQueryOptions).catch(() => undefined)),
+    );
+    // A move that can't be named isn't sent unasked: it could delete a home (fail closed).
+    if (move === UNRESOLVED_MOVE) {
+      setOutcome({ kind: "error", text: CONFIG_PAGE_MSG.couldntSave });
+      return;
+    }
+    const browserOn = agent.browser != null;
+    if (move && moveConfirms(move.from, browserOn)) {
+      const list = await qc.ensureQueryData(agentsQueryOptions).catch(() => []);
+      setMoving({
+        open: true,
+        move: {
+          handle: draft.identity.saved.handle,
+          ...move,
+          browserOn,
+          spawned: liveSpawnedOf(list, agentRef),
+        },
+        run: () => commit(ack, doing, before),
+      });
+      return;
+    }
+    await commit(ack, doing, before);
+  }
+
+  /** The save itself, once nothing more is asked; `ack` is the acknowledgement the draft needs. */
+  async function commit(
+    ack: { acknowledgedRisk: string } | undefined,
+    doing: (handle: string, pendingMove?: AgentSummary["pendingMove"]) => string | undefined,
+    before: string,
+  ) {
     try {
-      const r = await actions.save(
-        needsAck && localRisk ? { acknowledgedRisk: localRisk } : undefined,
-      );
+      const r = await actions.save(ack);
       if (r) risk.reset();
       // A rename says so in the status region (no toast: the page is still here), with its Undo.
       if (r?.saved.identity && r.agent.handle !== before)
@@ -455,7 +539,11 @@ function AgentConfigEditor({
           ? { kind: "error", text: CONFIG_PAGE_MSG.hasErrors }
           : r.failed
             ? { kind: "error", text: IDENTITY_NOT_SAVED }
-            : { kind: "saved", text: CONFIG_PAGE_MSG.saved, consequence: doing(r.agent.handle) },
+            : {
+                kind: "saved",
+                text: CONFIG_PAGE_MSG.saved,
+                consequence: doing(r.agent.handle, r.agent.pendingMove),
+              },
       );
     } catch {
       setOutcome({ kind: "error", text: CONFIG_PAGE_MSG.couldntSave });
@@ -513,20 +601,26 @@ function AgentConfigEditor({
   });
   // What saving will do, before Save (spec §13.0), and what the draft's kit order changes (§13.3).
   // Named by the saved handle (DA2): a rename takes effect at the save.
+  // A runner change says where the agent moves instead of the restart (design E1).
+  const moveTarget = dirty
+    ? knownMove(state.saved?.["agent.yaml"], files["agent.yaml"])?.to
+    : undefined;
   const consequence = dirty
     ? joinNotices(
-        outcomeLine({
-          handle: draft.identity.saved.handle,
-          running,
-          changedIdentity: draft.identity.changed,
-          filesChanged: state.dirty.size > 0,
-          runningReports,
-          dockerChanged: dockerSaveRecreates(
-            state.saved?.["agent.yaml"],
-            files["agent.yaml"],
-            sandboxedOf,
-          ),
-        }),
+        moveTarget
+          ? MOVE_COPY.whenIdle(draft.identity.saved.handle, moveTarget.label)
+          : outcomeLine({
+              handle: draft.identity.saved.handle,
+              running,
+              changedIdentity: draft.identity.changed,
+              filesChanged: state.dirty.size > 0,
+              runningReports,
+              dockerChanged: dockerSaveRecreates(
+                state.saved?.["agent.yaml"],
+                files["agent.yaml"],
+                sandboxedOf,
+              ),
+            }),
         reorder,
       )
     : undefined;
@@ -658,6 +752,12 @@ function AgentConfigEditor({
           saveId={saveId}
         />
       )}
+      <MoveConfirm
+        move={moving.move}
+        open={moving.open}
+        onOpenChange={(open) => setMoving((m) => ({ ...m, open }))}
+        onConfirm={moving.run}
+      />
     </div>
   );
 }

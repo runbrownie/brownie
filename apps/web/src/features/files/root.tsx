@@ -1,6 +1,20 @@
-import type { FolderListing, OpenFile, SavedFile } from "@brownie/shared";
+import type { DeletedFile, FolderListing, OpenFile, SavedFile } from "@brownie/shared";
 import type { LinkOptions } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext } from "react";
+
+/** What a person can do to a root's contents besides edit a text: only Team files offers it. */
+export interface RootChanges {
+  /** Puts a file at `path`. A name that is taken rejects with an `ApiError` of code `exists` unless `replace`. */
+  upload(
+    path: string,
+    file: File,
+    o: { replace: boolean; onProgress?(sent: number): void },
+  ): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  /** Deletes at once. A file or folder answers with what Undo needs; a link has no undo (`null`). */
+  remove(path: string): Promise<DeletedFile>;
+  undo(path: string, at: string): Promise<void>;
+}
 
 /** What a file browser reads and links to: the workspace is one, a skill's files another. */
 export interface FileRoot {
@@ -20,6 +34,10 @@ export interface FileRoot {
   pinned: boolean;
   /** Text above this many bytes isn't shown (the download card's copy). */
   textCap: number;
+  /** Where the agent's Configure page is: the note on a file Brownie writes links to it. Absent: no such files. */
+  configure?: LinkOptions;
+  /** Present: the browser offers Upload, New folder and Delete. */
+  changes?: RootChanges;
   /** Present: text is editable (SaveBar, DiskNote, leave guard). Absent: a viewer. */
   save?(path: string, content: string, baseHash: string | null): Promise<SavedFile>;
 }

@@ -1,8 +1,10 @@
 import { type Db, schema } from "@brownie/db";
 import { claudeProjectDirName } from "@brownie/harness";
+import { runnerLabel } from "@brownie/shared";
+import { mentionOf } from "@brownie/shared/mentions";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { parseDocument } from "yaml";
-import { AgentStartError } from "../agents/errors.ts";
+import { MovePendingError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
@@ -20,10 +22,6 @@ const { agents, principals } = schema;
 
 type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
 
-/** A start that would move a workspace while another of its processes runs there (runners spec §6.6: none may run). */
-export const moveWaitsForSessions = (runnerName: string): string =>
-  `Moves to ${runnerName} once its other sessions stop.`;
-
 export type MoveDeps = {
   /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
   from: Runner | undefined;
@@ -37,6 +35,12 @@ export type MoveDeps = {
   /** Writes a spawned agent's agent.yaml `runner` (it runs on its spawner's runner, runners spec §5.3). */
   setRunner?: (child: AgentRecord, runner: string) => Promise<void>;
   /**
+   * Stops a running spawned agent's process through its own runtime, recorded as stopped for the move (no crash), with
+   * the runner it moves to and its spawner's mention (`by`). Resolves false when none ran there; the move then stops
+   * it on the runner.
+   */
+  stopForMove?: (agentId: string, move: { runner: string; by: string }) => Promise<boolean>;
+  /**
    * The built-in browsers: an agent's (and each session's) is closed and removed, then its profile deleted, before its
    * workload is removed.
    */
@@ -47,8 +51,8 @@ export type MoveDeps = {
 /**
  * Moves an agent's workload from one runner to another (runners spec §6.6). The caller holds the workspace lock and no
  * process of the workspace runs. Then:
- * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped, not waited for), then the
- *    workload; an unreachable one only forgets it (no more token writes);
+ * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped through its runtime, as a
+ *    stop for the move, not waited for), then the workload; an unreachable one only forgets it (no more token writes);
  * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
  *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
  * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
@@ -71,10 +75,17 @@ export async function moveWorkload(
   const spawned = await liveSpawnedOf(d.db, agent.id);
   if (d.from && ready) {
     // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
-    // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one).
-    for (const child of spawned)
+    // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one). A
+    // running one stops through its runtime, which records the exit as the move's; a stop under it would be a crash.
+    for (const child of spawned) {
+      // Its spawner: the agent, or one of its sessions (a session spawns on its owner's runner).
+      const spawner =
+        child.reportsTo === agent.id ? agent : sessions.find((s) => s.id === child.reportsTo);
+      const move = { runner: d.to.name, by: mentionOf(spawner?.ref ?? agent.ref) };
       for (const id of [child.id, ...(await sessionsOf(d.db, child.id)).map((s) => s.id)])
-        await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
+        if (!(await d.stopForMove?.(id, move)))
+          await d.from.isolation.stop({ ownerId: child.id, ownerRef: child.ref }, id);
+    }
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
   if (d.from) {
@@ -217,9 +228,35 @@ export function createMoveOnStart(d: {
   acl: MoveDeps["acl"];
   tokens: MoveDeps["tokens"];
   browsers?: MoveDeps["browsers"];
+  stopForMove?: MoveDeps["stopForMove"];
+  /** Wakes a spawned agent the move stopped (its runtime's `wakeAfterMove`); never awaited by the move. */
+  wakeAfterMove?: (agentId: string) => Promise<void>;
   log?: Log;
 }): (agent: AgentRecord) => Promise<void> {
   return async (agent) => {
+    // The spawned agents (and their sessions) the move stopped while they ran: once it is done, or failed, each wakes
+    // as after a Restart, so its cut turn's nudge is delivered (runners spec §6.6).
+    const stopped: string[] = [];
+    const stop = d.stopForMove;
+    const stopForMove: MoveDeps["stopForMove"] =
+      stop &&
+      (async (id, move) => {
+        const ran = await stop(id, move);
+        if (ran) stopped.push(id);
+        return ran;
+      });
+    try {
+      await moveUnderLock(agent, stopForMove);
+    } finally {
+      // Outside the workspace lock, not awaited: a spawned agent's start is its own, in its own workspace.
+      for (const id of stopped)
+        d.wakeAfterMove?.(id).catch((err: unknown) =>
+          d.log?.warn({ err, agent: id }, "waking a spawned agent after its spawner's move failed"),
+        );
+    }
+  };
+
+  async function moveUnderLock(agent: AgentRecord, stopForMove: MoveDeps["stopForMove"]) {
     if (agent.kind === "ephemeral") return;
     const ownerId = workspaceOwner(agent);
     const [owner] = await agentRecords(d.db, SYSTEM, eq(agents.id, ownerId));
@@ -233,11 +270,12 @@ export function createMoveOnStart(d: {
       const name = await d.configs.runnerOf(owner.ref);
       const to = name === undefined ? undefined : d.runners.get(name);
       if (!recorded || !to || to.id === recorded) return;
+      const from = d.runners.byId(recorded);
       if (d.hosts?.othersLive(ownerId, agent.id))
-        throw new AgentStartError(moveWaitsForSessions(to.name));
+        throw new MovePendingError(runnerLabel(to.name), from ? runnerLabel(from.name) : null);
       await moveWorkload(
         {
-          from: d.runners.byId(recorded),
+          from,
           to,
           drive: d.drive,
           db: d.db,
@@ -246,11 +284,12 @@ export function createMoveOnStart(d: {
           ready: (r) => d.runners.status(r.name).state === "ready",
           setRunner: runnerWriter(d.configs, d.lock),
           ...(d.browsers ? { browsers: d.browsers } : {}),
+          ...(stopForMove ? { stopForMove } : {}),
           ...(d.log ? { log: d.log } : {}),
         },
         owner,
         await sessionsOf(d.db, ownerId),
       );
     });
-  };
+  }
 }

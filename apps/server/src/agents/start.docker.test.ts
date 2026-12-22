@@ -616,7 +616,11 @@ test("a start whose runner reaches another server fails with the different-serve
   );
   const o = call?.args[1] as { user: string; env: string[] };
   expect(o.user).toBe("1000:1000");
-  expect(o.env).toContain("PATH=/usr/sbin:/usr/bin:/sbin:/bin");
+  // The agent's system PATH: the image's mise shims first, so `bwn` (`#!/usr/bin/env node`) finds Node.
+  expect(o.env).toContain(
+    "PATH=/usr/local/share/mise/shims:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  );
+  expect(o.env.filter((e) => e.startsWith("PATH="))).toHaveLength(1);
   expect(o.env).toContain("BROWNIE_URL=http://brownie:7000");
   expect(w.docker.ops()).not.toContain("execStream");
   await until(() => expect(container(w)).toMatchObject({ running: false }));

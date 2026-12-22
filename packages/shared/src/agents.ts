@@ -107,6 +107,12 @@ export const agentLiveShape = {
   rateLimitExact: z.boolean().optional(),
   /** Why the agent's runner, one that isn't sandboxed, is turned off (Host runners off on this server); a Restart would fail. */
   runnerOff: z.string().optional(),
+  /**
+   * A move waiting for the agent's other sessions to stop (runners spec §6.6): `to` is the label of the runner it moves
+   * to, `from` the label of the one it is on (null when that one isn't live here). Not an error: the agent isn't errored
+   * meanwhile. Null or absent when none.
+   */
+  pendingMove: z.object({ to: z.string(), from: z.string().nullable() }).nullable().optional(),
   errorKind: errorKindSchema.optional(),
   /** Docker agents: the image of the live process (null when none runs) and the one the config resolves to now. */
   image: z.object({ running: z.string().nullable(), next: z.string() }).optional(),

@@ -1,5 +1,5 @@
 import { type Db, schema } from "@brownie/db";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, notInArray, or } from "drizzle-orm";
 import type { Runner } from "./types.ts";
 
 type Log = {
@@ -37,10 +37,14 @@ export type RunnerReconcile = {
  *
  * An agent with no runner recorded yet (it never started since the column exists) is not moved: its workload is
  * stopped, never removed. `serverId` names this server in the log lines.
+ *
+ * After a complete listing, a terminated agent recorded on this runner holds it no longer once its workload was
+ * removed here or isn't listed at all (its removal finished while the runner was away): `workload_runner_id` is
+ * cleared, so a terminated agent never keeps a runner from being deleted. A failed removal keeps it.
  */
 export async function reconcileRunner(d: {
   runner: Runner;
-  db: Pick<Db, "select">;
+  db: Pick<Db, "select" | "update">;
   serverId: string;
   log: Log;
   /** Whether an agent runs on this runner (a failed listing is then a warning, else an info). */
@@ -77,6 +81,7 @@ export async function reconcileRunner(d: {
         .where(inArray(schema.agents.id, owners))
     : [];
   const agents = new Map(rows.map((a) => [a.id, a]));
+  const removedTerminated: string[] = [];
   await Promise.all(
     listed.map(async (w) => {
       const a = agents.get(w.ownerId);
@@ -86,6 +91,7 @@ export async function reconcileRunner(d: {
         try {
           // Counted only when the isolation removed something (a forced Host remove has nothing to remove).
           if (await runner.isolation.remove(w, { force: true })) result.removed++;
+          if (a.terminatedAt) removedTerminated.push(a.id);
         } catch (err) {
           log.error(
             { err, agent: a.id, runner: runner.name, server: d.serverId },
@@ -119,5 +125,15 @@ export async function reconcileRunner(d: {
       }
     }),
   );
+  await d.db
+    .update(schema.agents)
+    .set({ workloadRunnerId: null })
+    .where(
+      and(
+        eq(schema.agents.workloadRunnerId, runner.id),
+        isNotNull(schema.agents.terminatedAt),
+        or(inArray(schema.agents.id, removedTerminated), notInArray(schema.agents.id, owners)),
+      ),
+    );
   return result;
 }

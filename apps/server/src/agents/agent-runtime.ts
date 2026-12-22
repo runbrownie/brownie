@@ -88,6 +88,7 @@ import {
   CommandsUnsupportedError,
   CompactingError,
   forSpawnedAgent,
+  MovePendingError,
   NoOpenTurnError,
   RecoveryRefusedError,
   SelfCommandPendingError,
@@ -300,7 +301,9 @@ export type HibernateReason =
   | "apply_changes"
   | "shutdown"
   | "archived"
-  | "crons_stopped";
+  | "crons_stopped"
+  // Runners spec §6.6: its spawner's move stops it (the move then takes its workload along); never a crash, no wake.
+  | "moved";
 
 /** The live non-ambient tasks and crons a stop would kill (spec §9.4). */
 export type LostWork = {
@@ -310,7 +313,9 @@ export type LostWork = {
 
 /** What the `exited` job must do, recorded when a deliberate stop begins (spec §5.5). */
 export type AfterExit =
-  | { kind: "hibernate"; reason: HibernateReason; lost: LostWork; by?: string }
+  // `by`: who stopped its crons (`crons_stopped`), or the spawner whose move stopped it (`moved`, with the `runner` it
+  // moves to); recorded when the stop begins, so the row never looks either up later.
+  | { kind: "hibernate"; reason: HibernateReason; lost: LostWork; by?: string; runner?: string }
   // Restart and Start a new session: the exit releases the slot and makes the attempt's wake, if one is on.
   | { kind: "restart"; by: string }
   | { kind: "terminate"; by: string } // S7 §8 step 3: its exit removes the container and never wakes
@@ -761,6 +766,8 @@ export class AgentRuntime {
   private pendingWakeAtLatch = false;
   private lastError: string | undefined;
   private errorKind: ErrorKind | undefined;
+  /** A move waiting for the workspace's other sessions (runners spec §6.6): the labels of the runners it moves between. */
+  private pendingMove: { to: string; from: string | null } | undefined;
   // Spec §9.2: an attempt to bring back interrupted work is in progress (persisted). `attemptReason` is its wake's
   // reason (the only wake accepted meanwhile); the attempt succeeds at the first origin-less turn_end after a batch.
   private attempting: boolean;
@@ -2936,6 +2943,11 @@ export class AgentRuntime {
     this.journalWork = { tasks: [], crons: [] };
     await this.d.store.setRuntimeJournal(this.agent.id, null);
     this.journalJson = "null";
+    // Its home is gone from these runners: a terminated agent holds none of them (runners spec §8.1).
+    await this.d.store.clearWorkloadRunner(
+      this.agent.id,
+      runners.map((r) => r.id),
+    );
     // An earlier failed stop is resolved now: nothing of the agent is left. `stop_failed` would keep it a stuck
     // candidate (§8 step 5) and its workspace undeletable forever.
     if (this.stopFailed()) {
@@ -3177,6 +3189,7 @@ export class AgentRuntime {
     rateLimitedUntil?: string;
     rateLimitExact?: boolean;
     runnerOff?: string;
+    pendingMove: { to: string; from: string | null } | null;
     image?: { running: string | null; next: string };
     pulling?: boolean;
     turnStartedAt?: string;
@@ -3221,6 +3234,7 @@ export class AgentRuntime {
       ...(this.lastError && this.errored ? { lastError: this.lastError } : {}),
       ...(this.errorKind && this.errored ? { errorKind: this.errorKind } : {}),
       ...runnerDisabled(this.d.runners, this.d.runner),
+      pendingMove: this.pendingMove ?? null,
       ...(this.capabilities()?.image && (this.nextImage ?? this.runningImage)
         ? {
             image: {
@@ -3429,6 +3443,39 @@ export class AgentRuntime {
    * stopped, spec §5.7).
    */
   async stop(opts?: { graceMs?: number; termWaitMs?: number }) {
+    await this.stopAndWait(() => (this.archived ? "archived" : "shutdown"), opts);
+  }
+
+  /**
+   * A spawner's move stops this spawned agent (runners spec §6.6): `stop()`'s path with the hibernate recorded as
+   * `moved`, with the runner it moves to and its spawner's mention (`by`), so the exit is a deliberate stop (no crash,
+   * no recovery, no wake of its own: the move wakes it once it is done, `wakeAfterMove`). Resolves true when a process
+   * was running and its exit is recorded; false when none ran (the move stops what the runner still holds itself).
+   */
+  stopForMove(move: { runner: string; by: string }): Promise<boolean> {
+    return this.stopAndWait(() => "moved", undefined, move);
+  }
+
+  /**
+   * After its spawner's move, done or failed (runners spec §6.6), a spawned agent its move stopped wakes as after a
+   * Restart, so its `turn_cut_off` nudge (and anything else queued) is delivered. Only with something to deliver.
+   */
+  wakeAfterMove(): Promise<void> {
+    return this.run(async () => {
+      await this.wakeAfterExit("queued_items");
+      this.publishStatus();
+    });
+  }
+
+  /**
+   * `stop()` and `stopForMove()`: begins (or joins) the stop as a hibernate of `reasonOf()` and waits for its exit.
+   * `move`: what a `moved` hibernate records (a move never replaces a shutdown's or an archive's).
+   */
+  private async stopAndWait(
+    reasonOf: () => HibernateReason,
+    opts?: { graceMs?: number; termWaitMs?: number },
+    move?: { runner: string; by: string },
+  ): Promise<boolean> {
     // Synchronously, before any await: nothing launches from here on (refuseWhileStopping), even a start already
     // inside prepareStart, and an apply-restart waiting for its moment is dropped.
     this.stopsInProgress += 1;
@@ -3444,7 +3491,9 @@ export class AgentRuntime {
         // Task 15b: journaled before the stop, so a server killed before the exit is recorded still nudges.
         if (this.proc && this.openTurnId && !this.archived) await this.markTurnCut();
         // After the stop begins, so no write slips in between: `stopping` holds them from here.
-        this.beginHibernate(this.archived ? "archived" : "shutdown", opts);
+        this.beginHibernate(reasonOf(), opts);
+        if (move && this.afterExit?.kind === "hibernate" && this.afterExit.reason === "moved")
+          Object.assign(this.afterExit, move);
         this.clearRestartNow();
         this.publishStatus();
         // The stop under way is the one to wait for: this one, or a Restart's or a failed start's (each with its own
@@ -3454,6 +3503,7 @@ export class AgentRuntime {
       // stop() is idempotent per process: this joins the stop already under way.
       if (proc && (await proc.stop()).timedOut) await this.escalate(proc); // spec §9.6
       await this.settled();
+      return Boolean(proc);
     } finally {
       this.stopsInProgress -= 1;
     }
@@ -4152,7 +4202,10 @@ export class AgentRuntime {
     if (this.d.moveOnStart)
       try {
         await this.d.moveOnStart(this.agent);
+        this.pendingMove = undefined;
       } catch (err) {
+        if (err instanceof MovePendingError) return this.waitForMove(err);
+        this.pendingMove = undefined;
         return this.failStart(err, "moving the workload failed");
       }
     // One token per launch (spec §5.2), revoked when its process exits; a start that never gets a process revokes it
@@ -4477,6 +4530,24 @@ export class AgentRuntime {
   }
 
   /** A start failure before the launch: an `error` event and errored `start`, then the start error is thrown. */
+  /**
+   * A start whose move waits for the workspace's other sessions (runners spec §6.6, CPO clarification 29): nothing
+   * failed, so no error row and no errored state (an earlier error is over: the next start runs on the new runner).
+   * The agent shows the pending move; what is queued waits for the next start, which moves it.
+   */
+  private async waitForMove(err: MovePendingError): Promise<never> {
+    this.pendingMove = { to: err.to, from: err.from };
+    if (this.errored) {
+      this.errored = false;
+      this.lastError = undefined;
+      this.errorKind = undefined;
+      await this.d.store.clearErrored(this.agent.id);
+      await this.forwardRecovered();
+    }
+    this.publishStatus();
+    throw err;
+  }
+
   private async failStart(err: unknown, what: string): Promise<never> {
     throw await this.recordStartFailure(err, what);
   }
@@ -5411,6 +5482,9 @@ export class AgentRuntime {
           type: "hibernated",
           reason: intent.reason,
           ...(intent.reason === "crons_stopped" && intent.by ? { by: intent.by } : {}),
+          ...(intent.reason === "moved" && intent.runner && intent.by
+            ? { runner: intent.runner, by: intent.by }
+            : {}),
           ...(intent.reason === "warm_window"
             ? { idleMinutes: Math.round((Date.now() - this.lastActivityAt) / 60_000) }
             : {}),
@@ -5457,7 +5531,11 @@ export class AgentRuntime {
       if (canAttempt && this.messageStartsAttempt() && this.hasDeliverable())
         await this.beginAttempt(attemptOwed, false);
     } else if (intent?.kind === "hibernate") {
-      if (intent.reason !== "shutdown" && intent.reason !== "archived") {
+      if (
+        intent.reason !== "shutdown" &&
+        intent.reason !== "archived" &&
+        intent.reason !== "moved"
+      ) {
         // Only an apply-restart (or Stop crons taking it over) restarts for config: a self-edit's wake, or crons it lost.
         const applies = intent.reason === "apply_changes" || intent.reason === "crons_stopped";
         const configWake =
@@ -5747,12 +5825,14 @@ export class AgentRuntime {
   ): boolean {
     const proc = this.proc;
     if (!proc || proc === this.deadProc || proc === this.failingProc) return false;
-    const final = reason === "shutdown" || reason === "archived";
+    const final = reason === "shutdown" || reason === "archived" || reason === "moved";
     if (this.stopping) {
-      // A shutdown or archive takes over a hibernate already stopping: the same stop goes on, but its exit must
-      // record the shutdown (notice, no wake). The snapshot stays the one taken when the stop began.
+      // A shutdown, archive or move takes over a hibernate already stopping: the same stop goes on, but its exit must
+      // record the shutdown (notice, no wake) or the move (no wake). The snapshot stays the one taken when the stop
+      // began. A move never replaces a shutdown or an archive: their exit records more, and wakes no more.
       if (!final || this.afterExit?.kind !== "hibernate") return false;
-      this.afterExit.reason = reason;
+      const ending = this.afterExit.reason === "shutdown" || this.afterExit.reason === "archived";
+      if (!(reason === "moved" && ending)) this.afterExit.reason = reason;
       this.restartPending = false;
       this.pendingWake = false;
       return true;

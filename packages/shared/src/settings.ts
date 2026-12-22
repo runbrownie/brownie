@@ -175,5 +175,6 @@ export const patchTeamSettingsSchema = z.strictObject({
   warmWindowMinutes: bounded(TEAM_BOUNDS.warmWindowMinutes).optional(),
   loopGuardMessages: bounded(TEAM_BOUNDS.loopGuardMessages).optional(),
   loopGuardWindowMinutes: bounded(TEAM_BOUNDS.loopGuardWindowMinutes).optional(),
+  defaultRunner: nameSchema.optional(),
 });
 export type PatchTeamSettings = z.infer<typeof patchTeamSettingsSchema>;

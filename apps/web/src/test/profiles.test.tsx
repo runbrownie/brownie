@@ -69,7 +69,6 @@ const file = (
 const detail = (issues: unknown[] = []) => ({
   profile: {
     name: "lead",
-    path: "/h/of/profiles/lead",
     issues,
     avatar: { version: null, tooLarge: false },
     spawnableBy: [],
@@ -660,8 +659,8 @@ test("Delete confirms and lands on the list; 'Deleted x.' shows once: it is clea
   });
   const { router } = await openProfile();
   await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
-  const dialog = screen.getByRole("alertdialog", { name: "Delete profile lead?" });
-  expect(dialog).toHaveTextContent("This deletes the folder");
+  const dialog = screen.getByRole("alertdialog", { name: "Delete the profile lead?" });
+  expect(dialog).toHaveTextContent("Its settings, files and skills are deleted.");
   await userEvent.click(within(dialog).getByRole("button", { name: "Delete profile lead" }));
   expect(await screen.findByText("Deleted lead.")).toBeInTheDocument();
   expect(api.calls.some((c) => c.method === "DELETE")).toBe(true);

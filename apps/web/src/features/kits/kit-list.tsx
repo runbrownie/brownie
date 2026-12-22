@@ -1,10 +1,21 @@
 import type { KitSummary } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
-import { CircleAlert, TriangleAlert } from "lucide-react";
+import { CircleAlert, MoreHorizontal, TriangleAlert } from "lucide-react";
+import { useRef, useState } from "react";
+import { useExport } from "@/components/export-import";
+import {
+  AdaptiveMenu,
+  AdaptiveMenuContent,
+  AdaptiveMenuItem,
+  AdaptiveMenuTrigger,
+} from "@/components/ui/adaptive-menu";
 import { Button } from "@/components/ui/button";
+import { notify } from "@/components/ui/toaster";
 import { ProfileName } from "@/features/profiles/profile-name";
 import { preloadSheet } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
+import { exportKit, useDeleteKit } from "./api";
+import { KitDeleteDialog } from "./kit-delete-dialog";
 
 const DEFAULT_KIT = "default";
 const NEW_KIT = { kind: "new-kit" } as const;
@@ -60,7 +71,7 @@ function EmptyKits() {
  *  the issue count. From md (of the list's width) they are columns; below, the row stacks. */
 function KitRow({ kit: k }: { kit: KitSummary }) {
   return (
-    <div className="grid min-h-11 gap-x-4 gap-y-1 px-2 py-2 text-sm @min-[48rem]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_9rem_6rem] @min-[48rem]:items-baseline">
+    <div className="grid min-h-11 gap-x-4 pr-10 gap-y-1 px-2 py-2 text-sm @min-[48rem]:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_9rem_6rem] @min-[48rem]:items-baseline">
       <ProfileName
         name={k.name}
         label={
@@ -90,6 +101,65 @@ function KitRow({ kit: k }: { kit: KitSummary }) {
           <IssueCount issues={k.issues} valid={k.valid} />
         </span>
       </div>
+      {k.name === DEFAULT_KIT ? null : <KitMenu kit={k} />}
+    </div>
+  );
+}
+
+/** The row's ⋯ (above the row's link): Export and Delete, as on the kit's page. `default` has neither. A kit that is
+ *  carried is refused by the server, and the dialog then names who carries it. */
+function KitMenu({ kit: k }: { kit: KitSummary }) {
+  const exporting = useExport("kit", k.name, exportKit);
+  const del = useDeleteKit();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  // The dialog opens once the menu has gone and focus is back on ⋯, so the dialog returns it there when it closes.
+  const handoff = useRef(false);
+  return (
+    <div className="absolute top-1 right-1 z-10">
+      <AdaptiveMenu title={k.displayName}>
+        <AdaptiveMenuTrigger asChild>
+          <Button
+            ref={trigger}
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Actions for ${k.displayName}`}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </Button>
+        </AdaptiveMenuTrigger>
+        <AdaptiveMenuContent
+          align="end"
+          onCloseAutoFocus={(e) => {
+            if (!handoff.current) return;
+            handoff.current = false;
+            e.preventDefault();
+            trigger.current?.focus();
+            setDeleteOpen(true);
+          }}
+        >
+          <AdaptiveMenuItem onSelect={() => void exporting.run()}>Export</AdaptiveMenuItem>
+          <AdaptiveMenuItem
+            variant="destructive"
+            opensOverlay
+            onSelect={() => {
+              handoff.current = true;
+            }}
+          >
+            Delete…
+          </AdaptiveMenuItem>
+        </AdaptiveMenuContent>
+      </AdaptiveMenu>
+      <KitDeleteDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        name={k.name}
+        carriers={{ agents: [], profiles: [] }}
+        onDelete={async () => {
+          await del.mutateAsync(k.name);
+          notify({ text: `Deleted ${k.name}.` });
+        }}
+      />
     </div>
   );
 }

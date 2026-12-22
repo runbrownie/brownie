@@ -1,5 +1,6 @@
 import type { schema } from "@brownie/db";
-import { THIS_MACHINE_DOCKER } from "@brownie/shared";
+import { runnerLabel, THIS_MACHINE_DOCKER } from "@brownie/shared";
+import type { RunnerChecks } from "./runners-service.ts";
 import type { ConnectionState, Runner } from "./types.ts";
 
 /** A `runners` row as the database holds it. */
@@ -9,8 +10,11 @@ export type RunnerRow = typeof schema.runners.$inferSelect;
 export const UNKNOWN_RUNNER = (n: string) => `Runner \`${n}\` doesn't exist on this server.`;
 /** This machine (Docker)'s reason when the Docker Engine doesn't answer (runners spec §6.2). */
 export const NO_DOCKER_ENGINE = "This machine has no Docker Engine.";
-/** Waking an agent whose runner isn't ready fails with this (runners spec §6.4); there is no failover. */
-export const RUNNER_UNREACHABLE = "Runner unreachable";
+/**
+ * Waking an agent whose runner isn't reachable fails with this (runners spec §6.4, cl.48); there is no failover. It
+ * names the runner by its label, written into the error when it happens, so every row it holds reads the same.
+ */
+export const RUNNER_UNREACHABLE = (name: string) => `${runnerLabel(name)} is unreachable`;
 
 /**
  * A live runner as the registry holds it. `unavailable` is this machine's missing precondition (no Docker Engine, the
@@ -50,6 +54,7 @@ export class RunnerRegistry {
   private entries = new Map<string, RegisteredRunner>();
   private readonly listeners = new Set<() => void>();
   private stateUnsubs = new Map<string, () => void>();
+  private checks?: Pick<RunnerChecks, "firstFailed" | "onResult">;
 
   constructor(
     private readonly d: {
@@ -86,12 +91,33 @@ export class RunnerRegistry {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** The runner's status (runners spec §6.4); a name with no runner is unavailable with `UNKNOWN_RUNNER`. */
+  /**
+   * The runners' last check results (runners spec §6.4, §13.3): a ready runner whose last check has a failed row isn't
+   * ready. Each new result is a change of status for the listeners.
+   */
+  useChecks(checks: Pick<RunnerChecks, "firstFailed" | "onResult">): void {
+    this.checks = checks;
+    checks.onResult(() => this.emit());
+  }
+
+  /**
+   * The runner's status (runners spec §6.4); a name with no runner is unavailable with `UNKNOWN_RUNNER`. A runner whose
+   * last check has a failed row is unreachable (SSH) or unavailable (this machine), with that row's sentence; the
+   * Connection's own state and this machine's precondition come first.
+   */
   status(name: string): ConnectionState {
     const e = this.entries.get(name);
     if (!e) return { state: "unavailable", reason: UNKNOWN_RUNNER(name) };
     const reason = e.unavailable?.();
-    return reason ? { state: "unavailable", reason } : e.runner.connection.state;
+    if (reason) return { state: "unavailable", reason };
+    const state = e.runner.connection.state;
+    if (state.state !== "ready") return state;
+    const failed = this.checks?.firstFailed(name);
+    if (!failed) return state;
+    return {
+      state: e.runner.connection.kind === "ssh" ? "unreachable" : "unavailable",
+      reason: failed.title,
+    };
   }
 
   /** Asks the runner's precondition again (a start does, so a Docker Engine started after boot is found), then its status. */

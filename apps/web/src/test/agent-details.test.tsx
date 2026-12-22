@@ -19,6 +19,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { AgentDetails } from "@/features/session/agent-details";
 import { type StopCrons, useStopCrons } from "@/features/session/stop-crons";
 import { harnessesQueryOptions } from "@/features/settings/api";
@@ -27,7 +28,14 @@ import { sessionQueryOptions } from "@/lib/session";
 import { harnessesBothBody } from "@/test/agent-screens-fixtures";
 import { json, mockApi, validQuery } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
+import {
+  agentSummary,
+  dockerRunner,
+  hostRunner,
+  runnerRow,
+  runnersBody,
+  wholeText,
+} from "@/test/session-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -130,6 +138,7 @@ function setup(props: Props = {}) {
       stub("/agents/$ref/config"),
       stub("/agents/$ref/sessions"),
       stub("/agents/$ref/browser"),
+      stub("/settings/runners/$name"),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -600,8 +609,50 @@ test("Runner: the runner row names the agent's runner, with its status and reaso
   });
   const off = within(await section("Runner"));
   expect(off.getByText("Runner", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-    "This machine (Host) · UnavailableHost runners are turned off on this server.",
+    /^This machine \(Host\) · Unavailable$/,
   );
+  expect(off.queryByText("Host runners are turned off on this server.")).toBeNull();
+});
+
+test("Runner: an agent on an unavailable runner reads the label with Unavailable, as a link to the runner", async () => {
+  const reason = "Host runners are turned off on this server.";
+  // The agent's own view says ready; the runners list says the runner is turned off now.
+  setup({
+    agent: agentSummary({ runner: hostRunner }),
+    seed: (qc) =>
+      qc.setQueryData(
+        runnersQueryOptions.queryKey,
+        runnersBody({ host: { status: "unavailable", reason } }),
+      ),
+  });
+  const row = within(await section("Runner"));
+  expect(
+    await row.findByRole("link", { name: "This machine (Host) · Unavailable" }),
+  ).toHaveAttribute("href", "/settings/runners/this-machine-host");
+});
+
+test("Runner: a pending move keeps the current runner, with 'moves to <new> after this turn'", async () => {
+  const gpuBox = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+  const moving = {
+    // The summary names agent.yaml's runner: the one it moves to.
+    runner: gpuBox,
+    restartChanges: ["model: sonnet → opus", "runner: this-machine-docker → gpu-box"],
+  };
+  const first = setup({
+    agent: agentSummary({ ...moving, restartPending: true }),
+    seed: (qc) =>
+      qc.setQueryData(runnersQueryOptions.queryKey, {
+        ...runnersBody(),
+        runners: [...runnersBody().runners, runnerRow(gpuBox, { kind: "ssh" })],
+      }),
+  });
+  expect(rowValue(await section("Runner"), "Runner")).toBe(
+    "This machine (Docker) · moves to gpu-box after this turn",
+  );
+  first.unmount();
+  // Once the restart has run, the runner is the new one, with no hint.
+  setup({ agent: agentSummary({ ...moving, restartPending: false }) });
+  expect(rowValue(await section("Runner"), "Runner")).toBe("gpu-box");
 });
 
 test("Runner: a spawned agent's runner says it runs on its spawner's", async () => {
@@ -1383,4 +1434,87 @@ test("the strip shows no Configure link on an ended session, as the menu shows n
   });
   const strip = (await screen.findByRole("heading", { name: "Agent details" })).parentElement;
   expect(within(strip as HTMLElement).queryByRole("link", { name: /Configure/ })).toBeNull();
+});
+
+const GPU_BOX = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+const seedGpuBox = (status: "ready" | "unreachable") => (qc: QueryClient) =>
+  qc.setQueryData(runnersQueryOptions.queryKey, {
+    ...runnersBody(),
+    runners: [...runnersBody().runners, runnerRow({ ...GPU_BOX, status }, { kind: "ssh" })],
+  });
+
+test("an agent on an unreachable runner says so and links to the runner page", async () => {
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: "gpu-box is unreachable",
+      runner: { ...GPU_BOX, status: "unreachable", reason: "Can't connect." },
+    }),
+    seed: seedGpuBox("unreachable"),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText(wholeText("gpu-box is unreachable"))).toBeInTheDocument();
+  expect(now.getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+  const row = within(await section("Runner"));
+  expect(row.getByRole("link", { name: "gpu-box · Unreachable" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+  expect(row.queryByText("Can't connect.")).toBeNull();
+});
+
+test("an unavailable runner's notice is its reason, with the runner link", async () => {
+  const reason = "Host runners are turned off on this server.";
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: reason,
+      runner: { ...hostRunner, status: "unavailable", reason },
+    }),
+    seed: (qc) =>
+      qc.setQueryData(
+        runnersQueryOptions.queryKey,
+        runnersBody({ host: { status: "unavailable", reason } }),
+      ),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText(reason)).toBeInTheDocument();
+  expect(now.getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/this-machine-host",
+  );
+});
+
+test("once the runner is Ready the runner notice goes and the errored state offers Wake", async () => {
+  setup({
+    agent: agentSummary({
+      status: "errored",
+      lastError: "gpu-box is unreachable",
+      runner: { ...GPU_BOX, status: "unreachable" },
+    }),
+    seed: seedGpuBox("ready"),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText("gpu-box is unreachable")).toBeInTheDocument();
+  expect(now.queryByRole("link", { name: "Open runner" })).toBeNull();
+});
+
+test("a pending move is a neutral state, not Errored, and survives a copy change", async () => {
+  // The server's explicit field, not its words: no lastError carries the move.
+  setup({
+    agent: agentSummary({
+      status: "hibernated",
+      pendingMove: { to: "gpu-box", from: "This machine (Docker)" },
+      runner: { ...GPU_BOX, status: "ready" },
+    }),
+    seed: seedGpuBox("ready"),
+  });
+  const nowSection = await section("Now");
+  expect(nowSection).toHaveTextContent("Moves to gpu-box once its other sessions stop.");
+  expect(within(nowSection).queryByRole("link", { name: "Open runner" })).toBeNull();
+  // Now already says it waits for the other sessions: the row names only where it runs, with no turn hint.
+  expect(rowValue(await section("Runner"), "Runner")).toBe("This machine (Docker)");
 });

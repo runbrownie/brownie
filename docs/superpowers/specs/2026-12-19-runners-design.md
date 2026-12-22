@@ -221,12 +221,12 @@ They can't be deleted. The UI labels them "This machine (Docker)" and "This mach
 - **A Chief of Staff** (CPO clarification 12) starts on the team's default runner at onboarding. A Host runner is allowed only with the owner's acknowledgement, as Local is today. Afterwards the owner may move it **only to sandboxed runners**: never onto a Host runner later, and never back from sandboxed to Host. Today's code already does exactly this for runtimes (`chief-of-staff-service.ts:191`, `run-settings-section.tsx:196`).
 - New agent with no runner available shows "Add a runner first" and links to Settings → Runners (CPO).
 
-### 6.4 Status and "Runner unreachable"
+### 6.4 Status and "<runner> is unreachable"
 
 - A runner's status is `ready`, `unreachable` (its Connection is down or its checks fail at a start) or `unavailable` (this machine's runner whose precondition is missing).
-- Agents on a runner that isn't ready show "Runner unreachable", and waking fails with that message (**Or**). There is no failover.
+- Agents on a runner that isn't ready show "<runner> is unreachable" (the runner's label, e.g. "gpu-box is unreachable"; CPO clarifications 6 and 48), and waking fails with that message (**Or**). The label is stored with the error and with each undelivered message ("Not delivered yet: gpu-box is unreachable"). There is no failover. When the runner is ready again, the notice goes and the agent shows its usual errored state with its Restart (CPO clarifications 39 and 44).
 - An SSH connection reconnects with capped backoff (1 s doubling to 60 s) (**P**).
-- A dropped connection ends the processes it carried, as a server restart does. Their agents become `errored` with "Runner unreachable", and the next wake after reconnect resumes the session.
+- A dropped connection ends the processes it carried, as a server restart does. Their agents become `errored` with "<runner> is unreachable", and the next wake after reconnect resumes the session.
 
 ### 6.5 Reconcile per runner
 
@@ -253,12 +253,12 @@ A runner change is a restart at the next safe moment, like any config change (**
 **The confirm** (**Or**; wording CPO clarification 11). It is shown on Save, not when the runner is chosen. While the page has an unsaved runner change, the save bar reads "Moves @dev to gpu-box when idle.":
 - title "Move @dev to gpu-box?";
 - body "Files in its home on <old runner> are deleted, and its browser is signed out of every site. Push code first.", where <old runner> is the runner it leaves (CPO clarification 37). The browser clause shows only when the agent has a browser profile, or, where that is awkward to know, whenever its browser is on;
-- the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Running ones are stopped, and their homes are deleted too.", with the real count (CPO clarifications 21 and 29);
+- the muted line "Its drive folder, settings and sessions move with it."; when the agent has live spawned agents, "Its drive folder, settings and sessions move with it, and so do its 2 spawned agents. Running ones are stopped, and their homes are deleted too.", with the real count (CPO clarifications 21 and 29); with one, "…and so does its 1 spawned agent. If it's running, it's stopped, and its home is deleted too." (CPO clarification 44);
 - button "Move @dev".
 - **Old runner unreachable:** add "<old runner> is unreachable; its home is deleted when it's back.".
 - **Old runner's home is `"user"`** (This machine (Host)): no confirm, unless the agent has a browser profile, which the move deletes (§11). Then the confirm has the same title and button, the body "Its browser is signed out of every site." and the muted line "Its drive folder, settings and sessions move with it." (CPO clarification 38).
 
-After Save, Agent details' Runner row keeps the current runner with the hint "gpu-box · moves after this turn".
+After Save, Agent details' Runner row keeps the current runner with the hint "gpu-box · moves after this turn", and the page says "Moving @dev to gpu-box when idle.", never the restart line (CPO clarification 44). The confirm's pending label is "Moving…".
 
 ## 7. The drive
 
@@ -700,7 +700,7 @@ They run on add, on demand (Check again), on reconnect, and the server-address a
   - New agent, the agent's config (Run settings) and profiles/kits: a select of runners showing their status;
   - Host runners carry the risk note.
 - **Moving:** changing the field is a move. The confirm uses the brief's copy (§6.6).
-- **Notices:** "Runner unreachable" on the agent; "ChatGPT sign-in for X expired, sign in again" (agent notice plus Inbox).
+- **Notices:** "<runner> is unreachable · Open runner" on the agent; "ChatGPT sign-in for X expired, sign in again" (agent notice plus Inbox).
 - **Team files page** (§7.7).
 - **Removed:** Settings → Projects, the projects sections, the tools row, the "Local runtime" line in Settings → Team (now on the Runners page).
 - **The designer's review** (`docs/designs/runners.md`, written from the review of ed2dc639) has the layouts and every copy line, with the CPO's rulings (clarifications 11-12) at its top. The plan builds from it. Among the agreed points:

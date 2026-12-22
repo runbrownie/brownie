@@ -983,9 +983,12 @@ export const Composer = memo(function Composer({
                 aria-live="polite"
                 title={slotTitle}
                 className={cn(
-                  "h-5 flex-1 basis-0 truncate px-1.5 text-[0.8125rem] leading-5 text-muted-foreground",
-                  // A reason is why Send holds: it is the last thing the toolbar cuts.
-                  slotNote && slotNote.kind !== "hint" ? "min-w-[12rem]" : "min-w-0",
+                  "flex-1 basis-0 px-1.5 text-[0.8125rem] leading-5 text-muted-foreground",
+                  // A reason is why Send holds: it is the last thing the toolbar cuts, and it wraps rather than
+                  // truncates so a link in it (Open runner) stays reachable.
+                  slotNote && slotNote.kind !== "hint"
+                    ? "min-h-5 min-w-[12rem]"
+                    : "h-5 min-w-0 truncate",
                 )}
               >
                 {slotBody ?? (hintShown ? <Hint mode={hintMode} compacting={compacting} /> : null)}

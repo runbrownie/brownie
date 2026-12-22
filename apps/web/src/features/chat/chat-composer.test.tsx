@@ -5,7 +5,7 @@ import { chatMsg, DEV_REF, json, mine, page, principal, stubChatApi } from "@/te
 import { installFakeXhr } from "@/test/fake-xhr";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { agentSummary } from "@/test/session-fixtures";
+import { agentSummary, dockerRunner, runnerRow } from "@/test/session-fixtures";
 import { onChatChanged } from "./use-chat";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
@@ -27,6 +27,8 @@ let working: { key: string; since: string } | null;
 let agent: Partial<Parameters<typeof agentSummary>[0]>;
 let commands: unknown;
 let extraAgents: ReturnType<typeof agentSummary>[];
+/** The status `GET /api/runners` gives gpu-box. */
+let gpuBox: "ready" | "unreachable";
 
 /** The server names a recipient as a mention, `<@ref|handle>`; the ref here is a stand-in per handle. */
 /** The handle a ref in a sent `to` belongs to (the refs here are `refFor` of the handles the tests use). */
@@ -50,6 +52,7 @@ beforeEach(() => {
   agent = {};
   commands = undefined;
   extraAgents = [];
+  gpuBox = "unreachable";
   results = (b) => ({ results: (b.to as string[]).map(queued) });
   stubChatApi({
     chat: () => page(thread, { working }),
@@ -65,6 +68,16 @@ beforeEach(() => {
         sent.push({ url, body });
         return json(results(body), 202);
       }
+      if (url === "/api/runners")
+        return json({
+          runners: [
+            runnerRow(
+              { ...dockerRunner, name: "gpu-box", label: "gpu-box", status: gpuBox },
+              { kind: "ssh" },
+            ),
+          ],
+          defaultRunner: "gpu-box",
+        });
       if (url.endsWith("/interrupt")) {
         sent.push({ url, body: {} });
         return json({});
@@ -627,6 +640,47 @@ test("a send the server could not start keeps its block, pending", async () => {
   await waitFor(() => expect(sent).toHaveLength(1));
   const block = (await screen.findByText("queued")).closest("[data-row]");
   expect(block).toHaveAccessibleDescription("Sending…");
+});
+
+test("a failed wake says Not started with the runner link", async () => {
+  agent = { runner: { ...dockerRunner, name: "gpu-box", label: "gpu-box", status: "unreachable" } };
+  results = (b) => ({
+    results: (b.to as string[]).map((t) => ({
+      to: mentioned(t),
+      status: "start_failed",
+      id: "r1",
+      reason: "gpu-box is unreachable",
+    })),
+  });
+  renderApp(`/agents/${refFor("dev")}/chat`, alice);
+  await screen.findByText("Reply 2");
+  await userEvent.type(await box(), "wake up{Enter}");
+  await waitFor(() =>
+    expect(note()).toHaveTextContent("Not started: gpu-box is unreachable · Open runner"),
+  );
+  expect(within(note() as HTMLElement).getByRole("link", { name: "Open runner" })).toHaveAttribute(
+    "href",
+    "/settings/runners/gpu-box",
+  );
+});
+
+test("a failed wake on a runner that is Ready again says nothing about the runner", async () => {
+  gpuBox = "ready";
+  agent = { runner: { ...dockerRunner, name: "gpu-box", label: "gpu-box", status: "unreachable" } };
+  results = (b) => ({
+    results: (b.to as string[]).map((t) => ({
+      to: mentioned(t),
+      status: "start_failed",
+      id: "r1",
+      reason: "gpu-box is unreachable",
+    })),
+  });
+  renderApp(`/agents/${refFor("dev")}/chat`, alice);
+  await screen.findByText("Reply 2");
+  await userEvent.type(await box(), "wake up{Enter}");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.queryByRole("link", { name: "Open runner" })).toBeNull();
 });
 
 test("sending from a ?message= window goes back to the newest messages", async () => {

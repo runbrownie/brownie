@@ -1,5 +1,12 @@
 import type { AgentSummary } from "@brownie/shared";
 import { agentSummarySchema } from "@brownie/shared";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { refFor } from "@/test/refs";
@@ -95,6 +102,17 @@ describe("liveFact priority", () => {
 
   test("queued with nothing to wait on says nothing", () => {
     expect(liveFact(agent({ status: "queued" }), ctx)).toBeNull();
+  });
+
+  test("a pending move reads the short form with the runner's label, neutral, in both cases", () => {
+    const to = "gpu-box";
+    for (const status of ["hibernated", "idle"] as const)
+      expect(
+        liveFact(agent({ status, pendingMove: { to, from: "This machine (Docker)" } }), ctx),
+      ).toMatchObject({
+        kind: "move",
+        text: "Moves to gpu-box",
+      });
   });
 
   test("restart pending", () => {
@@ -234,6 +252,28 @@ describe("LiveLine", () => {
     const el = screen.getByRole("status");
     expect(el).toHaveTextContent("It broke");
     expect(el).toHaveAttribute("title", "It broke\nmore");
+  });
+
+  test("a runner error reads 'text · Open runner · Open session', with the runner name kept whole", async () => {
+    const root = createRootRoute({
+      component: () => (
+        <LiveLine
+          fact={{ kind: "errored", text: "gpu-box is unreachable", runner: "gpu-box" }}
+          sessionOf="aaaaaaaa"
+        />
+      ),
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({ getParentRoute: () => root, path: "/settings/runners/$name" }),
+        createRoute({ getParentRoute: () => root, path: "/agents/$ref/session" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole("link", { name: "Open runner" });
+    expect(document.body).toHaveTextContent("gpu-box is unreachable · Open runner · Open session");
+    expect(screen.getByRole("status")).toHaveTextContent("gpu-box is unreachable");
   });
 
   test("no fact: an empty status region", () => {

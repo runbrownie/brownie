@@ -1,8 +1,14 @@
-import { ApiError, type ChatEntry, type SendMessagesResponse } from "@brownie/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ApiError,
+  type ChatEntry,
+  type RunnerView,
+  type SendMessagesResponse,
+} from "@brownie/shared";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -21,7 +27,14 @@ import {
   UNCONFIRMED,
 } from "@/components/composer/composer";
 import { useHandle } from "@/features/agents/use-agent-index";
+import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { useMentionSource } from "@/features/mentions/mention-source";
+import { runnersQueryOptions } from "@/features/runners/api";
+import {
+  OpenRunnerLink,
+  RUNNER_NOTICE_COPY,
+  runnerProblemText,
+} from "@/features/runners/runner-notice";
 import { postInterrupt } from "@/features/session/api";
 import { commandsQueryOptions, knownCommand } from "@/features/session/commands";
 import { SEND_TIMEOUT_MS } from "@/features/session/composer";
@@ -51,6 +64,25 @@ const MENTION_NOTE = "A mention doesn't send · Esc keeps it as text";
 export const FILES_ONE_AGENT = "Files go to one agent at a time";
 /** A leading `/token`, the whole text up to its first whitespace. */
 const LEADING_COMMAND = /^\s*\/(\S+)/;
+
+/** "Not started: gpu-box is unreachable · Open runner", from the runner as the list has it now; null when it is Ready. */
+async function runnerNotStarted(
+  qc: QueryClient,
+  named: RunnerView | null | undefined,
+): Promise<ReactNode | null> {
+  if (!named) return null;
+  const live = await qc
+    .fetchQuery(runnersQueryOptions)
+    .then((l) => l.runners.find((r) => r.name === named.name))
+    .catch(() => undefined);
+  const problem = runnerProblemText(live ?? named);
+  if (problem === null) return null;
+  return (
+    <>
+      {RUNNER_NOTICE_COPY.notStarted(problem)} · <OpenRunnerLink name={named.name} />
+    </>
+  );
+}
 
 /** "Not sent to @a: terminated. Not sent to @b: archived." One line per refused recipient. */
 const refusalLines = (rs: SendMessagesResponse["results"]) =>
@@ -83,7 +115,7 @@ type Props = {
 };
 
 /** A note held until the text changes, and, for the files one, until the files do. */
-type Refusal = { text: string; files?: number };
+type Refusal = { text: ReactNode; files?: number };
 
 /**
  * The Chat's composer (I1 §6.6): the shared `Composer` with `@` and attach, a send to one to ten agents
@@ -125,6 +157,10 @@ export const ChatComposer = memo(function ChatComposer({
   const fileCount = useSyncExternalStore(store.subscribe, () => store.summary().count);
   const fileCountRef = useRef(fileCount);
   fileCountRef.current = fileCount;
+  // Read only for a failed wake: what the layout (or the pane) fetched, never a second GET on mount.
+  const runner = useAgentSummary(agentRef, { refetchOnMount: false })?.runner;
+  const runnerOf = useRef(runner);
+  runnerOf.current = runner;
   const onEdit = useCallback(() => setRefusal(undefined), []);
   const onRecipientsChange = useCallback(
     (next: readonly string[]) => {
@@ -236,6 +272,11 @@ export const ChatComposer = memo(function ChatComposer({
         }
         // The server's row takes the optimistic block's place (same key); nothing waits for the frame.
         void refreshChat(qc, agentRef, "frame");
+        if (mine?.status === "start_failed") {
+          // The wake failed: when the agent's runner is why, say so with the way to it (design F1-F2).
+          const notStarted = await runnerNotStarted(qc, runnerOf.current);
+          if (notStarted) setRefusal({ text: notStarted });
+        }
         if (refusedOthers.length) setRefusal({ text: refusalLines(refusedOthers).join(" ") });
       } catch (e) {
         if (e instanceof SubmitError) throw e;

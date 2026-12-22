@@ -30,9 +30,9 @@ import {
   isEditorSettled,
 } from "@/components/code-editor/code-surface";
 import { IssueIcon, IssueList, sortIssues } from "@/components/code-editor/issue-list";
+import { ExportButton } from "@/components/export-import";
 import { ConflictBlock } from "@/components/forms/conflict-block";
 import { MarkdownEditor } from "@/components/markdown/markdown-editor";
-import { MiddleTruncate } from "@/components/middle-truncate";
 import { HeaderName, PageBody, PageHeader } from "@/components/page-header";
 import { SaveBar, type SaveBarOutcome } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
@@ -52,6 +52,7 @@ import { sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
 import {
   deletedState,
+  exportProfile,
   forgetProfile,
   profileQueryOptions,
   useDeleteProfile,
@@ -729,8 +730,6 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         name={name}
-        path={profile.path}
-        files={profile.files.flatMap((f) => (f.content === null ? [] : [f.file]))}
         blockers={profile.spawnableBy}
         onDelete={async () => {
           try {
@@ -831,6 +830,7 @@ const ProfileHeader = memo(function ProfileHeader({
                 <TooltipContent>Create agent</TooltipContent>
               </Tooltip>
             )}
+            <ExportButton kind="profile" name={name} download={exportProfile} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" onClick={() => onDelete(true)}>
@@ -847,22 +847,18 @@ const ProfileHeader = memo(function ProfileHeader({
           </>
         }
       />
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2 border-b px-4 py-1 text-[0.8125rem] text-muted-foreground md:px-6">
-        {profile.config?.runner && <span>{runnerLabel(profile.config.runner)}</span>}
-        {profile.config?.runner && <span aria-hidden="true">·</span>}
-        <span className="flex min-w-0 max-w-full font-mono">
-          <MiddleTruncate text={profile.path} />
-        </span>
-        {profile.avatar.tooLarge && (
-          <>
-            <span aria-hidden="true">·</span>
+      {(profile.config?.runner || profile.avatar.tooLarge) && (
+        <div className="flex min-h-8 flex-wrap items-center gap-x-2 border-b px-4 py-1 text-[0.8125rem] text-muted-foreground md:px-6">
+          {profile.config?.runner && <span>{runnerLabel(profile.config.runner)}</span>}
+          {profile.config?.runner && profile.avatar.tooLarge && <span aria-hidden="true">·</span>}
+          {profile.avatar.tooLarge && (
             <span className="flex items-center gap-1.5">
               <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
               avatar.svg ignored: over 256 KB
             </span>
-          </>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </>
   );
 });

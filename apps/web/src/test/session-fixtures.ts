@@ -5,7 +5,9 @@ import type {
   Envelope,
   EventsPage,
   HarnessCapabilities,
+  RunnerDetail,
   RunnerList,
+  RunnerListItem,
   RunnerView,
   SessionEvent,
 } from "@brownie/shared";
@@ -40,15 +42,55 @@ export const dockerRunner: RunnerView = {
     home: "owned",
   },
 };
+/** A text matcher for a line whose words are split across elements (runner names keep their hyphens
+ *  in a no-break span): the innermost element whose whole text is `text`. */
+export const wholeText =
+  (text: string) =>
+  (_: string, el: Element | null): boolean =>
+    el?.textContent === text && !Array.from(el.children).some((c) => c.textContent === text);
+/** A row of `GET /api/runners` for a runner view: this machine's by default, with no warnings or agents. */
+export const runnerRow = (r: RunnerView, o: Partial<RunnerListItem> = {}): RunnerListItem => ({
+  ...r,
+  kind: "this_machine",
+  isolation: r.capabilities.sandboxed ? "docker" : "host",
+  failed: 0,
+  warnings: 0,
+  lastCheckedAt: null,
+  agents: 0,
+  ...o,
+});
 /** `GET /api/runners`: both this-machine runners (each overridable), This machine (Docker) the default. */
 export const runnersBody = (
   o: { docker?: Partial<RunnerView>; host?: Partial<RunnerView>; defaultRunner?: string } = {},
 ): RunnerList => ({
-  runners: [
-    { ...dockerRunner, ...o.docker, agents: 0 },
-    { ...hostRunner, ...o.host, agents: 0 },
-  ],
+  runners: [runnerRow({ ...dockerRunner, ...o.docker }), runnerRow({ ...hostRunner, ...o.host })],
   defaultRunner: o.defaultRunner ?? dockerRunner.name,
+});
+
+/** `GET /api/runners/:name` for an SSH runner on Docker, ready, nothing naming it and no check run yet. */
+export const runnerDetail = (o: Partial<RunnerDetail> = {}): RunnerDetail => ({
+  ...dockerRunner,
+  name: "gpu-box",
+  label: "gpu-box",
+  failed: 0,
+  warnings: 0,
+  lastCheckedAt: null,
+  checks: [],
+  checking: false,
+  connection: {
+    kind: "ssh",
+    isolation: "docker",
+    host: "gpu-box.lan",
+    port: 22,
+    user: "ubuntu",
+    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample brownie@gpu-box",
+    hostKey: "SHA256:k3yN0wPinnedHostKeyFingerprintExample",
+    serverAddress: { mode: "tunnel" },
+  },
+  agents: { total: 0, offset: 0, items: [] },
+  profiles: [],
+  kits: [],
+  ...o,
 });
 
 let seq = 0;

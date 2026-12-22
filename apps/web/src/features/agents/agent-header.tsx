@@ -18,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AgentMenu } from "@/features/agents/agent-menu";
 import { AgentName } from "@/features/agents/agent-tree";
 import { FullAccessBadge, useFullAccessLabel } from "@/features/agents/sandbox-risk";
+import { useRunnerNotice } from "@/features/runners/runner-notice";
 import {
   AGENT_DETAILS_ID,
   AGENT_DETAILS_TOGGLE_ID,
@@ -98,7 +99,8 @@ export const AgentHeader = memo(function AgentHeader({
   const ownChief = useQuery({ ...sessionQueryOptions, select: toChiefRef }).data === agent.ref;
   const holder = holderOf(agent.takeover, selfRef ? mentionOf(selfRef) : undefined);
   const archived = agent.archivedAt !== null;
-  const fact = liveFact(agent, { now: new Date() });
+  const runnerNotice = useRunnerNotice(agent);
+  const fact = liveFact(agent, { now: new Date(), runner: runnerNotice });
   // One popover, one trigger (the badge, which carries the tasks line from 640px). It is open for one
   // agent: the header isn't remounted when the route's agent changes, and the next agent starts closed.
   const [openFor, setOpenFor] = useState<string | null>(null);

@@ -24,6 +24,7 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
+import { MINDMOUNT_DOCS_URL } from "../checks.ts";
 import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
 import type { Workload, WorkloadSpec } from "../types.ts";
@@ -606,4 +607,130 @@ test("close waits for a mount still starting, then ends it", async () => {
   await host.close();
   await starting;
   expect(pidAlive(mm.pid())).toBe(false);
+});
+
+test("this machine's Host runner reports FUSE mounts, mindmount and harness rows", async () => {
+  // This machine's files and binaries, as its Connection reads and runs them.
+  const files = new Map([["/etc/fuse.conf", "# mount_max = 1000\n#user_allow_other\n"]]);
+  const bins = new Map([
+    ["/usr/bin/fusermount3", ""],
+    ["/opt/mm/mindmount", "mindmount 0.0.1-rc.1\n"],
+    ["/opt/claude", "2.1.0 (Claude Code)\n"],
+  ]);
+  const connection = new FakeConnection({
+    onReadFile: (p) => files.get(p),
+    onRun: (cmd) => {
+      const [bin = "", ...args] = cmd;
+      if (bin === "/usr/bin/test")
+        return { code: bins.has(args.at(-1) ?? "") ? 0 : 1, stdout: "", stderr: "" };
+      const out = bins.get(bin);
+      return out === undefined
+        ? { code: 127, stdout: "", stderr: `${bin}: not found` }
+        : { code: 0, stdout: out, stderr: "" };
+    },
+  });
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+    installs: {
+      user: "or",
+      harnesses: [
+        { id: "claude", bin: "/opt/claude" },
+        { id: "codex", bin: "/opt/codex" },
+      ],
+    },
+  });
+
+  // No user_allow_other (a commented line isn't one); Codex missing while Claude Code is there warns.
+  expect(await host.check()).toEqual([
+    {
+      id: "fusermount",
+      name: "FUSE mounts",
+      status: "failed",
+      title: FUSE_ALLOW_OTHER,
+      command: "echo user_allow_other | sudo tee -a /etc/fuse.conf",
+    },
+    { id: "mindmount", name: "mindmount", status: "ok", title: "mindmount" },
+    { id: "harness_claude", name: "Claude Code", status: "ok", title: "Claude Code" },
+    {
+      id: "harness_codex",
+      name: "Codex",
+      status: "warning",
+      title: "Codex isn't installed for or.",
+      fix: "Agents here can't use Codex.",
+    },
+  ]);
+
+  // fuse.conf set; another mindmount than the pinned one; neither harness: both harness rows fail.
+  files.set("/etc/fuse.conf", "user_allow_other\n");
+  bins.set("/opt/mm/mindmount", "mindmount 0.0.2\n");
+  bins.delete("/opt/claude");
+  const rows = await host.check();
+  expect(rows.map(({ id, status, title }) => ({ id, status, title }))).toEqual([
+    { id: "fusermount", status: "ok", title: "FUSE mounts" },
+    { id: "mindmount", status: "failed", title: "mindmount 0.0.1-rc.1 isn't installed." },
+    { id: "harness_claude", status: "failed", title: "Claude Code isn't installed for or." },
+    { id: "harness_codex", status: "failed", title: "Codex isn't installed for or." },
+  ]);
+  expect(rows.map((r) => r.name)).toEqual(["FUSE mounts", "mindmount", "Claude Code", "Codex"]);
+  expect(rows[2]?.fix).toBe("Agents here can't use Claude Code.");
+
+  // No fusermount3 fails the row even with fuse.conf set, naming the machine and the package.
+  bins.delete("/usr/bin/fusermount3");
+  expect((await host.check())[0]).toEqual({
+    id: "fusermount",
+    name: "FUSE mounts",
+    status: "failed",
+    title: "This machine has no fusermount3.",
+    fix: "Install fuse3:",
+    command: "sudo apt install fuse3",
+  });
+});
+
+test("an SSH host's missing fusermount3 names the host", async () => {
+  const connection = new FakeConnection({
+    onRun: () => ({ code: 1, stdout: "", stderr: "" }),
+  });
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+    machine: "gpu-box",
+    installs: { user: "or", harnesses: [] },
+  });
+  expect((await host.check())[0]).toMatchObject({ title: "gpu-box has no fusermount3." });
+});
+
+test("mindmount takes the version from the second word of its --version line", async () => {
+  const line = (out: string) =>
+    new HostIsolation({
+      connection: new FakeConnection({
+        onRun: (cmd) =>
+          cmd[0] === "/opt/mm/mindmount"
+            ? { code: 0, stdout: out, stderr: "" }
+            : { code: 0, stdout: "", stderr: "" },
+        onReadFile: () => "user_allow_other\n",
+      }),
+      store,
+      bwnDir: "/nonexistent/bin",
+      drive: { ...NO_MOUNT, mindmountBin: "/opt/mm/mindmount" },
+      installs: { user: "or", harnesses: [] },
+    })
+      .check()
+      .then((rows) => rows.find((r) => r.id === "mindmount"));
+  expect(await line("mindmount 0.0.1-rc.1 (commit f4a353a5086c)\n")).toMatchObject({
+    status: "ok",
+  });
+  expect(await line("mindmount 0.0.2 (commit f4a353a5086c)\n")).toEqual({
+    id: "mindmount",
+    name: "mindmount",
+    status: "failed",
+    title: "mindmount 0.0.1-rc.1 isn't installed.",
+    link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
+  });
+  // The pinned version only counts as the version, not as any other word of the line.
+  expect(await line("mindmount 0.0.2 (0.0.1-rc.1)\n")).toMatchObject({ status: "failed" });
 });

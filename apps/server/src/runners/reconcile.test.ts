@@ -136,3 +136,45 @@ test("a forced remove that removes nothing (Host has nothing stronger than its r
   expect(await run(runner)).toMatchObject({ removed: 0, removalFailed: [] });
   expect(runner.isolation.removeCalls).toHaveLength(1);
 });
+
+test("a reconnected runner's reconcile clears the runner of the terminated agents it removed or doesn't hold", async () => {
+  const runner = dockerRunner();
+  const recordedOn = async (id: string) =>
+    (
+      await t.db
+        .select({ on: schema.agents.workloadRunnerId })
+        .from(schema.agents)
+        .where(eq(schema.agents.id, id))
+    )[0]?.on;
+  const removed = await agentWith(runner, { terminated: true });
+  const failed = await agentWith(runner, { terminated: true });
+  const gone = await agentWith(runner, { terminated: true });
+  runner.isolation.workloads.delete(gone); // its removal finished while the runner was away
+  const live = await agentWith(runner);
+  runner.isolation.onRemove = async (owner) => {
+    if (owner.ownerId === failed) throw new Error("device busy");
+    runner.isolation.workloads.delete(owner.ownerId);
+    return { container: "removed" };
+  };
+
+  await run(runner);
+
+  expect(await recordedOn(removed)).toBeNull();
+  expect(await recordedOn(gone)).toBeNull();
+  expect(await recordedOn(failed)).toBe(runner.id);
+  expect(await recordedOn(live)).toBe(runner.id);
+});
+
+test("a runner that couldn't be listed keeps its terminated agents' runner", async () => {
+  const runner = dockerRunner();
+  const a = await agentWith(runner, { terminated: true });
+  runner.isolation.list = async () => {
+    throw new Error("connect ECONNREFUSED");
+  };
+  await run(runner);
+  const [row] = await t.db
+    .select({ on: schema.agents.workloadRunnerId })
+    .from(schema.agents)
+    .where(eq(schema.agents.id, a));
+  expect(row?.on).toBe(runner.id);
+});

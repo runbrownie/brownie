@@ -7,12 +7,13 @@ import {
   DOCKER_TURNED_ON,
   type DockerInsideState,
   type RunnerView,
+  runnerChangeOf,
   summarizeChanges,
   type UserAdminItem,
 } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy, RotateCw, X } from "lucide-react";
+import { CircleAlert, Copy, RotateCw, X } from "lucide-react";
 import {
   type ReactNode,
   type RefObject,
@@ -51,8 +52,10 @@ import { useShortcut } from "@/lib/shortcuts";
 import { canConfigureAgent } from "../agents/can-configure";
 import { isTerminated } from "../agents/is-terminated";
 import { FullAccessBadge, unsandboxed, useFullAccessLabel } from "../agents/sandbox-risk";
-import { RUNNER_COPY, whatsKept } from "../runners/messages";
+import { runnersQueryOptions } from "../runners/api";
+import { MOVE_COPY, RUNNER_COPY, whatsKept } from "../runners/messages";
 import { runnerItemLabel } from "../runners/runner-field";
+import { NoBreakHyphens, OpenRunnerLink, useRunnerNotice } from "../runners/runner-notice";
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
@@ -206,6 +209,7 @@ function Now({
   onAgent?: (a: AgentSummary) => void;
 }) {
   const terminated = isTerminated(agent);
+  const runnerNotice = useRunnerNotice(agent);
   const rows: { key: string; node: ReactNode }[] = [];
   if (terminated) {
     const now = new Date();
@@ -227,10 +231,32 @@ function Now({
       ),
     });
   } else {
-    if (agent.status === "errored" && agent.lastError)
+    if (agent.status === "errored" && runnerNotice)
+      rows.push({
+        key: "error",
+        node: (
+          <span className="inline-flex flex-wrap items-baseline gap-x-2">
+            <span className="whitespace-pre-line text-destructive">
+              <NoBreakHyphens>{runnerNotice.text}</NoBreakHyphens>
+            </span>
+            <OpenRunnerLink name={runnerNotice.name} />
+          </span>
+        ),
+      });
+    else if (agent.status === "errored" && agent.lastError)
       rows.push({
         key: "error",
         node: <span className="whitespace-pre-line text-destructive">{agent.lastError}</span>,
+      });
+    // A move that waits for the agent's other sessions is a neutral notice, not a failure (CPO clarification 29).
+    if (agent.pendingMove)
+      rows.push({
+        key: "move",
+        node: (
+          <span className="[overflow-wrap:anywhere]">
+            <NoBreakHyphens>{MOVE_COPY.waitsForSessions(agent.pendingMove.to)}</NoBreakHyphens>
+          </span>
+        ),
       });
     const detail = detailText(agent);
     if (detail) rows.push({ key: "detail", node: <span>{detail}</span> });
@@ -718,8 +744,55 @@ function DockerInsideRow({
   );
 }
 
+/**
+ * The runner a pending move leaves and the one it goes to (design E3): the summary names agent.yaml's runner, the
+ * target, while the process still runs on the one the restart's runner line comes from. Labels are the runner list's.
+ * A move already waiting for the agent's other sessions names both itself (`pendingMove`).
+ */
+function usePendingMove(
+  agent: AgentSummary,
+): { from: string; to: string; waitsForSessions?: true } | undefined {
+  const change = agent.restartPending ? runnerChangeOf(agent.restartChanges) : undefined;
+  const list = useQuery({ ...runnersQueryOptions, enabled: change !== undefined }).data;
+  const waiting = agent.pendingMove;
+  if (waiting?.from) return { from: waiting.from, to: waiting.to, waitsForSessions: true };
+  if (!change) return undefined;
+  // A side that names no runner ("default") runs on the team's default.
+  const label = (name: string) => {
+    const resolved = name === "default" ? (list?.defaultRunner ?? name) : name;
+    return list?.runners.find((r) => r.name === resolved)?.label ?? resolved;
+  };
+  return { from: label(change.from), to: agent.runner?.label ?? label(change.to) };
+}
+
+/** The runner's label with its status; one that can't be used links to its page (design F1). */
+function RunnerLabel({ runner: named }: { runner: RunnerView }) {
+  // The list is the live state: the agent's own view of its runner may predate a runner turned off or unreachable.
+  const live = useQuery({
+    ...runnersQueryOptions,
+    select: (l) => l.runners.find((r) => r.name === named.name),
+  }).data;
+  const runner = live ? { ...named, status: live.status, label: live.label } : named;
+  const text = runnerItemLabel(runner);
+  if (runner.status === "ready")
+    return (
+      <span className="[overflow-wrap:anywhere]">
+        <NoBreakHyphens>{text}</NoBreakHyphens>
+      </span>
+    );
+  return (
+    <span className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
+      <CircleAlert aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
+      <Link to="/settings/runners/$name" params={{ name: runner.name }} className={LINK_CLASS}>
+        <NoBreakHyphens>{text}</NoBreakHyphens>
+      </Link>
+    </span>
+  );
+}
+
 function Runner({ agent }: { agent: AgentSummary }) {
   const parentHandle = useHandle(agent.session?.parentRef ?? "");
+  const move = usePendingMove(agent);
   const riskLabel = useFullAccessLabel(agent.harness, agent.runner);
   // The restart that is pending applies these lines ("model: sonnet → opus"); a row says so only for its own.
   const pendingFor = (field: "model" | "effort") =>
@@ -741,9 +814,17 @@ function Runner({ agent }: { agent: AgentSummary }) {
           <>
             <dt className="text-muted-foreground">{RUNNER_COPY.label}</dt>
             <dd className="grid min-w-0 gap-0.5">
-              <span className="[overflow-wrap:anywhere]">{runnerItemLabel(agent.runner)}</span>
-              {agent.runner.status !== "ready" && agent.runner.reason && (
-                <span className="text-muted-foreground">{agent.runner.reason}</span>
+              {move?.waitsForSessions ? (
+                // The Now line already says it waits for the other sessions: the row names only where it runs.
+                <span className="[overflow-wrap:anywhere]">
+                  <NoBreakHyphens>{move.from}</NoBreakHyphens>
+                </span>
+              ) : move ? (
+                <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                  <NoBreakHyphens>{MOVE_COPY.afterTurn(move.from, move.to)}</NoBreakHyphens>
+                </span>
+              ) : (
+                <RunnerLabel runner={agent.runner} />
               )}
               {agent.kind === "ephemeral" && (
                 <span className="text-muted-foreground">{RUNNER_COPY.spawned}</span>

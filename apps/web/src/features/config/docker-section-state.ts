@@ -43,6 +43,8 @@ export type DockerSectionInput = {
   savedOn: boolean;
   draftOn: boolean;
   sysbox: SysboxSupport;
+  /** The draft's runner, by its label: the held checkbox's reason names it. */
+  runnerLabel: string;
   issue?: DockerIssue;
   /** A form error and a server warning on the field, both ahead of the fallbacks. */
   error?: string;
@@ -85,7 +87,7 @@ export function dockerSectionState(i: DockerSectionInput): DockerSectionState {
   const fallback = docker && i.draftOn ? fallbackWarning(i) : null;
   const reason: DockerNote | null =
     control === "held"
-      ? { tone: "muted", text: COPY.heldReason, link: "docs" }
+      ? { tone: "muted", text: COPY.heldReason(i.runnerLabel), link: "docs" }
       : control === "readonly"
         ? { tone: "muted", text: COPY.unsandboxedOff }
         : !docker && i.draftOn

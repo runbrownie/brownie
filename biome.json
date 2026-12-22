@@ -101,6 +101,7 @@
         "apps/web/src/lib/auth-transport.ts",
         "apps/web/src/lib/api-fetch.ts",
         "apps/web/src/features/session/uploads.ts",
+        "apps/web/src/features/files/team-upload.ts",
         "apps/web/src/sw/env.ts",
         "apps/web/public/offline.html"
       ],

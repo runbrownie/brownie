@@ -6,7 +6,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { signedInActor, signedInUser } from "../auth/scope.ts";
 import { hiddenOwnerLabels } from "../principals/hidden-agents.ts";
 import type { Viewer } from "../principals/viewer.ts";
-import { parseTeamSettingsPatch } from "../settings/team-settings.ts";
+import { assertKnownDefaultRunner, parseTeamSettingsPatch } from "../settings/team-settings.ts";
 
 /** S10 §8.3: the team settings, human session only; the local runtime flag is env-only (Q7) and read-only here. */
 export const settingsRoutes: FastifyPluginAsyncZod<{ db: Db }> = async (app, { db }) => {
@@ -37,6 +37,7 @@ export async function applyTeamSettings(
   userId: string,
   actor: ReturnType<typeof signedInActor>,
 ): Promise<(keyof TeamSettingsValues)[]> {
+  assertKnownDefaultRunner(patch, app.runners);
   const { changed } = await app.teamSettings.update(patch, userId, actor);
   app.bus.publishAll({ type: "settings_changed" });
   return changed;

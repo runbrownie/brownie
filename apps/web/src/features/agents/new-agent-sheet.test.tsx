@@ -1066,7 +1066,16 @@ test("the risk block sits directly under the Runner field, before its help note"
   expect(block.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-const modelsRoute = {
+/** A models route answers with and without `?credential=`: the list is asked for per credential. */
+const perCredential = (routes: Record<string, () => Response>) =>
+  Object.fromEntries(
+    Object.entries(routes).flatMap(([k, v]) => [
+      [k, v],
+      [`${k}?`, v],
+    ]),
+  );
+
+const modelsRoute = perCredential({
   "GET /api/harnesses/claude/models": () => json(claudeModelsBody),
   "GET /api/harnesses/codex/models": () =>
     json({
@@ -1080,7 +1089,7 @@ const modelsRoute = {
         { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: ["low", "ultra"] },
       ],
     }),
-};
+});
 
 test("Codex Model and Effort under More options: the default's id in the placeholder, the model's efforts, both sent", async () => {
   const { api } = await open(bothWorld({ extra: modelsRoute }));
@@ -1156,7 +1165,7 @@ test("a Host-runner profile of a harness with no localRisk has no badge on its o
 
 const note = (field: string) =>
   document.getElementById(`field-${field}-help`)?.textContent || undefined;
-const opusModels = {
+const opusModels = perCredential({
   "GET /api/harnesses/claude/models": () =>
     json({
       models: [
@@ -1170,7 +1179,7 @@ const opusModels = {
         { id: "haiku", label: "Haiku", efforts: ["low"] },
       ],
     }),
-};
+});
 const backendDev = {
   profiles: [
     { ...profileSummary("backend-dev"), displayName: "Backend dev" },
@@ -1230,7 +1239,10 @@ test("picking a profile locks its harness and prefills its fields, each saying F
   expect(
     screen.getByText("Set by profile backend-dev. Choose Blank to change."),
   ).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Opus");
+  // The profile's credential has its own model list, which loads after the pick.
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Opus"),
+  );
   expect(screen.getByRole("combobox", { name: "Effort" })).toHaveTextContent("Low");
   expect(screen.getByRole("textbox", { name: "Image" })).toHaveValue("ghcr.io/acme/agent:1");
   expect(screen.getByRole("combobox", { name: "Credential" })).toHaveTextContent("prod");
@@ -1498,7 +1510,10 @@ test("Runner lists the usable runners, the default chosen, with Image under a ru
   expect(screen.getByRole("textbox", { name: "Image" })).toBeInTheDocument();
   expect(note("image")).toBe("Leave empty to use the default image.");
   expect(note("runner")).toBe("Only people can change this later, in Configure.");
-  expect(await optionNames(runner())).toEqual(["This machine (Docker)", "This machine (Host)"]);
+  expect(await optionNames(runner())).toEqual([
+    "This machine (Docker)This machine · Docker",
+    "This machine (Host)This machine · HostHost · full access",
+  ]);
   await pickRunner("This machine (Host)");
   expect(screen.queryByRole("textbox", { name: "Image" })).toBeNull();
 });
@@ -1563,12 +1578,12 @@ test("with no usable runner the field says to add one first", async () => {
       host: { status: "unavailable", reason: "Host runners are turned off on this server." },
     }),
   });
-  expect(screen.getByText("Add a runner first")).toBeInTheDocument();
+  expect(screen.getByText("No runner is available.")).toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "Runner" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "Image" })).toBeNull();
 });
 
-test("with no usable runner Create is refused by the field's own line, once, and sends nothing", async () => {
+test("with no usable runner submitting from the keyboard is refused by the field's own line, once, and sends nothing", async () => {
   const { api } = await open({
     runners: runnersBody({
       docker: { status: "unavailable", reason: "This machine has no Docker Engine." },
@@ -1576,8 +1591,8 @@ test("with no usable runner Create is refused by the field's own line, once, and
     }),
     extra: createdRoutes(),
   });
-  await userEvent.type(displayName(), "dev");
-  await userEvent.click(create());
+  // The primary is "Add a runner" now, so only Enter in a field submits.
+  await userEvent.type(displayName(), "dev{Enter}");
   // A role query walks the whole sheet's accessibility tree; the field's own element is the one to read.
   await waitFor(() =>
     expect(document.getElementById("field-runner")).toHaveAttribute("role", "alert"),

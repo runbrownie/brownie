@@ -1,11 +1,18 @@
-import type { AnyEvent, ServerEvent, SubagentProgress } from "@brownie/shared";
+import {
+  type AnyEvent,
+  type ServerEvent,
+  type SubagentProgress,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert, CircleX, GitFork, ShieldAlert, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Isolated, UntrustedReason } from "@/components/untrusted-text";
+import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
+import { NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
@@ -58,6 +65,15 @@ function hibernatedText(e: Extract<AnyEvent, { type: "hibernated" }>): ReactNode
       return "Hibernated: the server stopped";
     case "archived":
       return "Stopped: the agent was archived";
+    case "moved":
+      // A spawned agent stopped by its spawner's move (CPO cl.42): the runner and spawner recorded when it stopped.
+      return e.runner && e.by ? (
+        <>
+          Stopped to move to {e.runner} with <Actor by={e.by} />.
+        </>
+      ) : (
+        "Hibernated"
+      );
     default:
       return "Hibernated";
   }
@@ -351,6 +367,17 @@ function quietIcon(e: AnyEvent): ReactNode {
 const FIX_LINK =
   "text-[0.8125rem] leading-[1.125rem] text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring";
 
+/**
+ * A runner error's way out: the agent's runner page, or (on this machine's Host runner, which is unavailable only when
+ * Host runners are off) how to turn them on. A past row keeps its words and its way out: it never reads the runner's
+ * status today, which only the live surfaces (the header, Now) show.
+ */
+function RunnerFix({ agentRef }: { agentRef: string }) {
+  const runner = useAgentSummary(agentRef, { refetchOnMount: false })?.runner;
+  if (runner && runner.name !== THIS_MACHINE_HOST) return <OpenRunnerLink name={runner.name} />;
+  return <RunnerOffWhy />;
+}
+
 /** Where an error's `fix` points (spec §15, UI design §4.4). */
 function FixLink({
   fix,
@@ -379,7 +406,7 @@ function FixLink({
     );
   // Nothing to link to: an operator has to allow Host runners (S5 UI design §3.2). The row
   // explains how, as Agent details' Runner section does.
-  if (fix === "runner") return <RunnerOffWhy />;
+  if (fix === "runner") return <RunnerFix agentRef={agentRef} />;
   // The agent's own configuration files (one that fails its schema, a skill that doesn't resolve).
   if (fix === "config")
     return (
@@ -682,15 +709,26 @@ export function TimelineRow(props: TimelineRowProps) {
           <p className="flex items-center gap-1.5 text-sm">
             <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
             <span className="min-w-0">
-              {row.event.message}
+              {row.event.fix === "runner" ? (
+                <NoBreakHyphens>{row.event.message}</NoBreakHyphens>
+              ) : (
+                row.event.message
+              )}
               {row.count !== undefined && row.lastAt !== undefined && (
                 <span className="text-muted-foreground tabular-nums">
                   {` · ${row.count} times · last ${formatLastAt(new Date(row.lastAt), new Date())}`}
                 </span>
               )}
+              {row.event.fix === "runner" && (
+                // The runner's way out is a unit of the sentence line (DESIGN's inline-unit rule), not its own line.
+                <>
+                  {" · "}
+                  <FixLink fix="runner" agentRef={props.agentRef} spawned={props.spawned} />
+                </>
+              )}
             </span>
           </p>
-          {row.event.fix && (
+          {row.event.fix && row.event.fix !== "runner" && (
             <p>
               <FixLink fix={row.event.fix} agentRef={props.agentRef} spawned={props.spawned} />
             </p>

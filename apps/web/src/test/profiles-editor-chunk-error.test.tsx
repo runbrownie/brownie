@@ -30,7 +30,6 @@ test("a failed editor chunk leaves the files editable as text, jumps included", 
       json({
         profile: {
           name: "lead",
-          path: "/h/of/profiles/lead",
           issues: [{ severity: "error", file: "settings.json", message: "JSON: bad", line: 2 }],
           spawnableBy: [],
           avatar: { version: null, tooLarge: false },

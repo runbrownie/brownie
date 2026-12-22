@@ -320,7 +320,7 @@ export function useCreateAgentState({
   const handleSuggestion =
     d.handleTouched && taken && handleTaken(d.handle) ? deriveHandle(d.handle, taken) : undefined;
   const summary = moreSummary(eff);
-  const rows = useModelRows(harnessId ?? null, choice.model);
+  const rows = useModelRows(harnessId ?? null, choice.model, choice.credential);
   const modelRows = { ...rows, ...defaultLabels(rows.models, choice.model) };
   // The kits the draft names that no longer exist (a profile's kit that was removed): each says so, with Remove.
   const kitNames = kits.data?.kits.map((k) => k.name);

@@ -55,6 +55,24 @@ test("the first held message says why; the rest only that they aren't delivered 
   expect(blocks[1]?.textContent).not.toContain("Not delivered yet:");
 });
 
+test("every undelivered row names the unreachable runner", () => {
+  // The server writes the runner's label into the error when the wake fails: no lookup here.
+  render(
+    <QueueItems
+      items={[
+        msg({ id: "a", body: "a" }),
+        msg({ id: "b", body: "b" }),
+        msg({ id: "c", body: "c" }),
+      ]}
+      agent={agentSummary({ status: "errored", lastError: "gpu-box is unreachable" })}
+    />,
+  );
+  const blocks = [...document.querySelectorAll("[data-message-block]")];
+  expect(blocks).toHaveLength(3);
+  for (const block of blocks)
+    expect(block).toHaveTextContent("Not delivered yet: gpu-box is unreachable");
+});
+
 test("three queued messages all show; five show two and '+3 more queued' expands in place", async () => {
   vi.useRealTimers();
   const five = ["a", "b", "c", "d", "e"].map((id) => msg({ id, body: `body ${id}` }));

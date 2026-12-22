@@ -93,7 +93,6 @@ const kitIssueSchema = z.object({
 
 /** A kit's folder as the API shows it: summary, files and issues, the parsed kit.yaml, bundled skills and carriers. */
 export const kitDetailSchema = kitSummarySchema.omit({ issues: true }).extend({
-  path: z.string(),
   files: z.array(
     z.object({
       file: z.enum(KIT_FILES),

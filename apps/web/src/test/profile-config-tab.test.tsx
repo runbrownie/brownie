@@ -24,7 +24,6 @@ const SETTINGS = '{\n  "futureKey": { "x": [1, 2] }\n}\n';
 const detail = (issues: unknown[] = [], settings = SETTINGS, hash = "h-s1") => ({
   profile: {
     name: "dev",
-    path: "/h/of/profiles/dev",
     issues,
     spawnableBy: [],
     avatar: { version: null, tooLarge: false },

@@ -494,6 +494,7 @@ function Runner() {
                 describedBy={a.describedBy}
                 invalid={a.invalid}
                 refused={none && Boolean(note)}
+                handle={s.d.handle.trim()}
               />
             )}
             {!none && s.riskOpen ? (

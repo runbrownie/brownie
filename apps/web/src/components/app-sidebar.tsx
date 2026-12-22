@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   Download,
+  Folder,
   IdCard,
   Inbox,
   ListTodo,
@@ -101,6 +102,7 @@ function pushStateLabel(push: PushState): string | undefined {
 const nav = [
   { to: "/inbox", label: "Inbox", icon: Inbox },
   { to: "/tasks", label: "Tasks", icon: ListTodo },
+  { to: "/files", label: "Team files", icon: Folder },
   { to: "/profiles", label: "Profiles", icon: IdCard },
   { to: "/kits", label: "Kits", icon: Package },
   { to: "/skills", label: "Skills", icon: Blocks },

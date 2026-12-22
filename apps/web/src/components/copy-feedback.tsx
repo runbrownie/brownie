@@ -94,7 +94,8 @@ export function CopyButton({ text }: { text: string }) {
         // A keyboard-triggered click (Enter/Space) has detail 0: its feedback is instant.
         onClick={(e) => copy(text, e.detail === 0)}
         // Feedback stays visible after the pointer leaves.
-        className={`${state === "idle" ? "hidden" : "inline-flex"} bg-card text-muted-foreground group-focus-within/code:inline-flex group-hover/code:inline-flex pointer-coarse:inline-flex`}
+        // Idle it is transparent, not `display: none`, so keyboard focus can reach it and then shows it.
+        className={`${state === "idle" ? "opacity-0" : ""} bg-card text-muted-foreground focus-visible:opacity-100 group-focus-within/code:opacity-100 group-hover/code:opacity-100 pointer-coarse:opacity-100`}
       >
         <CopyIcon
           state={state}

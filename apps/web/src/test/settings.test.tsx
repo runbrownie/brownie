@@ -631,7 +631,7 @@ test("sub-nav lists the five pages; the current one is aria-current", async () =
   );
 });
 
-test("Runners lists every runner by its label, with the reason one isn't ready", async () => {
+test("Runners lists every runner by its label, with its status and what it is", async () => {
   world({
     extra: {
       "GET /api/runners": () =>
@@ -645,9 +645,11 @@ test("Runners lists every runner by its label, with the reason one isn't ready",
   renderApp("/settings/runners", alice);
   const region = await section("Runners");
   await waitFor(() => expect(row(region, "this-machine-docker")).toBeDefined());
-  expect(row(region, "this-machine-docker")).toHaveTextContent(/^This machine \(Docker\)$/);
+  expect(row(region, "this-machine-docker")).toHaveTextContent(
+    "This machine (Docker)ReadyThis machine · Docker0 agents",
+  );
   expect(row(region, "this-machine-host")).toHaveTextContent(
-    "This machine (Host)Host runners are turned off on this server.",
+    "This machine (Host)UnavailableThis machine · Host0 agents",
   );
 });
 

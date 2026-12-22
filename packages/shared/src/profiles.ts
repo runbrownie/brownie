@@ -178,7 +178,6 @@ export const profileSummarySchema = z.object({
   secretEnvNames: z.array(z.string()),
 });
 export const profilesListSchema = z.object({
-  dir: z.string(),
   profiles: z.array(profileSummarySchema),
 });
 export const profileFileStateSchema = z.object({
@@ -188,7 +187,6 @@ export const profileFileStateSchema = z.object({
 });
 export const profileDetailSchema = z.object({
   name: z.string(),
-  path: z.string(),
   config: profileConfigSchema.optional(),
   files: z.array(profileFileStateSchema),
   issues: z.array(profileIssueSchema),

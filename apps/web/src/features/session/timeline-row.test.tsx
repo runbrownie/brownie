@@ -16,12 +16,22 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { runnersQueryOptions } from "@/features/runners/api";
 import { agentsListQueryOptions } from "@/features/session/api";
 import { createQueryClient } from "@/lib/query-client";
 import { longPress } from "@/test/long-press";
 import { json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
-import { agentSummary, envelope, resetSeq, se, toolCallEv } from "@/test/session-fixtures";
+import {
+  agentSummary,
+  dockerRunner,
+  envelope,
+  resetSeq,
+  runnerRow,
+  runnersBody,
+  se,
+  toolCallEv,
+} from "@/test/session-fixtures";
 import { ConfigChangedLine } from "./config-changed-line";
 import { groupWork, mergeFailures } from "./display-passes";
 import { rowMenuItems } from "./row-menu";
@@ -191,6 +201,86 @@ test("timeline: a runner error has no fix link but explains the gate in its Why 
   expect(await screen.findByText(/An operator has to turn on Host runners/)).toHaveTextContent(
     "BROWNIE_ALLOW_HOST_RUNNERS=true",
   );
+});
+
+const GPU_BOX = { ...dockerRunner, name: "gpu-box", label: "gpu-box" };
+/** An errored agent on gpu-box, which `GET /api/runners` reports as `status`. */
+const onGpuBox =
+  (status: "ready" | "unreachable") => (qc: ReturnType<typeof createQueryClient>) => {
+    qc.setQueryData(agentsListQueryOptions("exclude").queryKey, [
+      agentSummary({
+        ref: refFor("dev"),
+        status: "errored",
+        runner: { ...GPU_BOX, status: "unreachable" },
+      }),
+    ]);
+    qc.setQueryData(runnersQueryOptions.queryKey, {
+      ...runnersBody(),
+      runners: [...runnersBody().runners, runnerRow({ ...GPU_BOX, status }, { kind: "ssh" })],
+    });
+  };
+const runnerError: AnyEvent = {
+  type: "error",
+  source: "spawn",
+  message: "gpu-box is unreachable",
+  fix: "runner",
+};
+
+/** The first row of the events in a router, with the cache `seed` fills; waits for the router. */
+async function routedRow(
+  events: AnyEvent[],
+  seed: (qc: ReturnType<typeof createQueryClient>) => void,
+) {
+  const { rows } = buildRows(events.map((e) => se(e, null)));
+  const qc = createQueryClient({ queries: { retry: false } });
+  seed(qc);
+  const root = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={qc}>
+        <TimelineRow
+          agentRef={refFor("dev")}
+          spawned={false}
+          row={rows[0] as Row}
+          expanded={new Set()}
+          toggle={() => {}}
+          rowProps={() => ({ "data-row": "" })}
+          failedIds={new Set()}
+          interruptedEnds={new Set()}
+        />
+      </QueryClientProvider>
+    ),
+  });
+  const runner = createRoute({ getParentRoute: () => root, path: "/settings/runners/$name" });
+  const router = createRouter({
+    routeTree: root.addChildren([runner]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(<RouterProvider router={router} />);
+  return (await waitFor(() => {
+    const el = document.querySelector<HTMLElement>("[data-row]");
+    if (!el) throw new Error("no row yet");
+    return el;
+  })) as HTMLElement;
+}
+
+test.each(["unreachable", "ready"] as const)(
+  "timeline: a past runner error keeps its stored words and its runner link while the runner is %s",
+  async (status) => {
+    // History is what happened: only the live surfaces (the header, Now) read the runner's status today.
+    const row = await routedRow([runnerError], onGpuBox(status));
+    await waitFor(() =>
+      expect(within(row).getByRole("link", { name: "Open runner" })).toHaveAttribute(
+        "href",
+        "/settings/runners/gpu-box",
+      ),
+    );
+    expect(row).toHaveTextContent("gpu-box is unreachable");
+  },
+);
+
+test("timeline: a runner error puts 'Open runner' inline after its sentence", async () => {
+  const row = await routedRow([runnerError], onGpuBox("unreachable"));
+  await waitFor(() => expect(row).toHaveTextContent("gpu-box is unreachable · Open runner"));
 });
 
 test("timeline: a spawned agent's error never links to Configure (its configuration is fixed)", () => {
@@ -918,11 +1008,19 @@ test("timeline: the config_changed row keeps the roving tab stop it is given", (
 });
 
 /** Renders one config_changed row from the timeline, as the session shows it. */
-async function renderConfigRow(
+function renderConfigRow(
   changes: string[],
   requestedBy?: string,
   o: { by?: string; selfRef?: string } = {},
 ) {
+  return renderEventRow(
+    { type: "config_changed", by: o.by ?? `<@${refFor("dana")}>`, changes, requestedBy },
+    o.selfRef,
+  );
+}
+
+/** Renders one event's row from the timeline, as the session shows it, with @dev, @scout and Dana Lee known. */
+function renderEventRow(event: AnyEvent, selfRef?: string) {
   vi.useRealTimers();
   const dev = {
     id: "p-dev",
@@ -941,20 +1039,14 @@ async function renderConfigRow(
     handle: "dana",
     name: "Dana Lee",
   };
+  const scout = { ...dev, id: "p-scout", ref: refFor("scout"), handle: "scout", name: "Scout" };
   mockApi({
-    "GET /api/principals": () => json({ principals: [dev, dana] }),
-    "GET /api/principals?": () => json({ principals: [dev, dana] }),
+    "GET /api/principals": () => json({ principals: [dev, dana, scout] }),
+    "GET /api/principals?": () => json({ principals: [dev, dana, scout] }),
   });
-  const { rows } = buildRows([
-    se({
-      type: "config_changed",
-      by: o.by ?? `<@${refFor("dana")}>`,
-      changes,
-      requestedBy,
-    }),
-  ]);
+  const { rows } = buildRows([se(event)]);
   const qc = createQueryClient({ queries: { retry: false } });
-  if (o.selfRef) qc.setQueryData(["session"], { user: { ref: o.selfRef, handle: "dana" } });
+  if (selfRef) qc.setQueryData(["session"], { user: { ref: selfRef, handle: "dana" } });
   const root = createRootRoute({
     component: () => (
       <QueryClientProvider client={qc}>
@@ -1015,6 +1107,20 @@ test.each([
   if (name === "@dev")
     expect(container.querySelector(`[data-bwn-mention="${refFor("dev")}"]`)).not.toBeNull();
   else expect(container.textContent).not.toContain("@dana");
+});
+
+test("a spawned agent's move stop reads Stopped to move to gpu-box with @scout.", async () => {
+  const { container } = renderEventRow({
+    type: "hibernated",
+    reason: "moved",
+    runner: "gpu-box",
+    by: `<@${refFor("scout")}>`,
+  });
+  // The spawner is the Mention chip history shows elsewhere (it also says its name to assistive tech).
+  await waitFor(() =>
+    expect(container.textContent).toMatch(/^Stopped to move to gpu-box with @scout(, Scout)?\.$/),
+  );
+  expect(container.querySelector(`[data-bwn-mention="${refFor("scout")}"]`)).not.toBeNull();
 });
 
 test("timeline: a wake by Restore reads Restored", () => {

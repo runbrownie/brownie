@@ -13,7 +13,7 @@ import { type Handler, json, mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
-import { detail } from "@/test/session-fixtures";
+import { detail, dockerRunner, hostRunner } from "@/test/session-fixtures";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -43,6 +43,38 @@ test("/agents/<ref>/files opens the root's listing", async () => {
   expect(await screen.findAllByText("notes")).not.toHaveLength(0);
   await waitFor(() => expect(document.title).toBe("Files · Lead · Brownie"));
 });
+
+const HOME_NOTE = "Its home (/home/agent), where it clones and builds, isn't shown here.";
+
+test("on a runner with its own home the tree ends with the home note", async () => {
+  mockApi({ ...agentRoutes({ runner: dockerRunner }), ...filesApi(tree, {}) });
+  renderApp(`/agents/${ref}/files`, alice);
+  expect(await screen.findByText((_, el) => el?.textContent === HOME_NOTE)).toBeInTheDocument();
+});
+
+const HOST_NOTE =
+  "It runs as the server's user on this machine and can open that user's files. Only its drive folder is shown here.";
+
+test("on a Host runner, whose home is the user's own, the tree ends with the Host note and claims no /home/agent", async () => {
+  mockApi({ ...agentRoutes({ runner: hostRunner }), ...filesApi(tree, {}) });
+  renderApp(`/agents/${ref}/files`, alice);
+  expect(await screen.findByText((_, el) => el?.textContent === HOST_NOTE)).toBeInTheDocument();
+  expect(screen.queryByText(/\/home\/agent/)).toBeNull();
+});
+
+test.each([
+  ["a runner with its own home", dockerRunner, HOME_NOTE],
+  ["a Host runner", hostRunner, HOST_NOTE],
+])(
+  "on a phone, where the tree is out of sight, the root listing ends with the note (%s)",
+  async (_name, runner, note) => {
+    mockApi({ ...agentRoutes({ runner }), ...filesApi(tree, {}) });
+    stubPageWidth(375);
+    renderApp(`/agents/${ref}/files`, alice);
+    expect(await screen.findByText((_, el) => el?.textContent === note)).toBeInTheDocument();
+    expect(screen.queryByRole("tree")).toBeNull();
+  },
+);
 
 test("a deleted workspace says so, without a tree or Refresh", async () => {
   mockApi({

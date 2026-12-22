@@ -105,6 +105,7 @@ const throwaway = () =>
 test("a Docker runner's probe runs bwn in a hardened throwaway on a probe network through the relay", async () => {
   expect(await serverAddressCheck(runner, d)).toEqual({
     id: "server_address",
+    name: "Server address",
     status: "ok",
     title: "Server address",
   });
@@ -140,6 +141,7 @@ test("a probe that finds another server fails the row with the different-server 
   docker.helperRun = () => ({ code: 2 });
   expect(await serverAddressCheck(runner, d)).toEqual({
     id: "server_address",
+    name: "Server address",
     status: "failed",
     title: `${WRONG_SERVER}.`,
     fix: "Check the server address below.",
@@ -248,6 +250,7 @@ test("a refused probe connection warns LAN not blocked", async () => {
   docker.helperRun = lanRun((t) => (t.endsWith(":1") ? "refused" : "timeout"));
   expect(await rowOf("lan")).toEqual({
     id: "lan",
+    name: "LAN",
     status: "warning",
     title: "LAN not blocked",
     fix: LAN_FIX,
@@ -295,7 +298,7 @@ test("a refused probe connection warns LAN not blocked", async () => {
 
 test("a probe timeout on every target passes", async () => {
   docker.helperRun = lanRun();
-  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(await rowOf("lan")).toEqual({ id: "lan", name: "LAN", status: "ok", title: "LAN" });
   expect(probeRun("lan")?.Cmd).toHaveLength(8);
   expect(docker.networks.has("brownie-abc123-net-probe")).toBe(false);
   expect(subnets.held.size).toBe(0);
@@ -320,12 +323,12 @@ test("with no default route, the probe skips the gateway and the rest decides", 
     .filter((l) => !l.includes("\t00000000\t0101A8C0"))
     .join("\n");
   docker.helperRun = lanRun();
-  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(await rowOf("lan")).toEqual({ id: "lan", name: "LAN", status: "ok", title: "LAN" });
   expect(probeRun("lan")?.Cmd?.slice(5)).toEqual(["169.254.169.254:80"]);
   // A route table it can't read is no default route either.
   machine.routes = undefined;
   docker.calls.length = 0;
-  expect(await rowOf("lan")).toEqual({ id: "lan", status: "ok", title: "LAN" });
+  expect(await rowOf("lan")).toEqual({ id: "lan", name: "LAN", status: "ok", title: "LAN" });
   expect(probeRun("lan")?.Cmd?.slice(5)).toEqual(["169.254.169.254:80"]);
 });
 
@@ -337,6 +340,7 @@ test("a storage root others can traverse warns and names the folder", async () =
     opts.name === "brownie-abc123-probe-storage" ? { stdout: "/check/1\n" } : undefined;
   expect(await rowOf("storage_private")).toEqual({
     id: "storage_private",
+    name: "Docker storage",
     status: "warning",
     title: "Other users on this machine can open Docker's storage: /var/lib/containerd.",
     fix: "Remove their access:",
@@ -376,6 +380,7 @@ test("a storage root others can traverse warns and names the folder", async () =
   docker.helperRun = () => ({ stdout: "" });
   expect(await rowOf("storage_private")).toEqual({
     id: "storage_private",
+    name: "Docker storage",
     status: "ok",
     title: "Docker storage",
   });
@@ -404,14 +409,17 @@ test("two checks at once run the storage probe one at a time", async () => {
 test("the shared-root row names the machine and says the fix must be repeated after a reboot", async () => {
   expect(await rowOf("shared_root")).toEqual({
     id: "shared_root",
+    name: "Shared mounts",
     status: "ok",
     title: "Shared mounts",
   });
   machine.propagation = "private";
   expect(await rowOf("shared_root")).toEqual({
     id: "shared_root",
+    name: "Shared mounts",
     status: "failed",
-    title: "/ on this machine isn't a shared mount, so agents can't see the drive.",
+    title:
+      "The root folder (/) on this machine isn't a shared mount, so agents can't see the drive.",
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",
@@ -443,6 +451,10 @@ test("check rows keep the spec's order whatever their status", async () => {
     "failed",
     "warning",
   ]);
+  // The name leads a row whatever its status; a warning or failed row's title is its sentence.
+  const names = ["FUSE", "Shared mounts", "Docker storage", "Sysbox", "Server address", "LAN"];
+  expect(ok.map((r) => r.name)).toEqual(names);
+  expect(bad.map((r) => r.name)).toEqual(names);
   expect(bad[0]).toMatchObject({ title: "This machine has no /dev/fuse.", command: FUSE_COMMAND });
   expect(bad[3]).toMatchObject({
     title: "No Sysbox: agents here can't use Docker inside.",
@@ -459,6 +471,7 @@ test("on macOS the LAN row is always the Mac warning", async () => {
   expect(rows.map((r) => r.id)).toEqual(["sysbox", "server_address", "lan"]);
   expect(rows.at(-1)).toEqual({
     id: "lan",
+    name: "LAN",
     status: "warning",
     title: "LAN not blocked",
     fix: LAN_FIX_MAC,
@@ -489,6 +502,6 @@ test("This machine (Host) checks its server address", async () => {
     serverId: testServerId,
   });
   expect(await host.check()).toEqual([
-    { id: "server_address", status: "ok", title: "Server address" },
+    { id: "server_address", name: "Server address", status: "ok", title: "Server address" },
   ]);
 });

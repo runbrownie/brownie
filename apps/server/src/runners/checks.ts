@@ -1,4 +1,6 @@
+import { HARNESSES, type HarnessId } from "@brownie/shared";
 import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
+import { FUSE_ALLOW_OTHER, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
 import { sysboxSupport } from "../runtime/docker/sysbox.ts";
 import type { LanProbe } from "./isolation/docker/server-probe.ts";
@@ -11,6 +13,9 @@ const SERVER_ADDRESS_FIX = "Check the server address below.";
 /** Where the firewall rules are (Self-hosting → Hardening) and how to install Sysbox. */
 export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
 export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
+/** How to install mindmount: its section on the Host runners page of the Self-hosting docs. */
+export const MINDMOUNT_DOCS_URL =
+  "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
 export const LAN_FIX =
@@ -39,9 +44,11 @@ export async function serverAddressCheck(
   } catch {
     probe = "unreachable";
   }
-  if (probe === "match") return { id, status: "ok", title: "Server address" };
+  if (probe === "match")
+    return { id, name: "Server address", status: "ok", title: "Server address" };
   return {
     id,
+    name: "Server address",
     status: "failed",
     title: `${probe === "different" ? WRONG_SERVER : NO_SERVER}.`,
     fix: SERVER_ADDRESS_FIX,
@@ -61,6 +68,7 @@ export async function lanCheck(
   const id = "lan";
   const warning = (fix: string, link?: RunnerCheck["link"]): RunnerCheck => ({
     id,
+    name: "LAN",
     status: "warning",
     title: LAN_NOT_BLOCKED,
     fix,
@@ -68,7 +76,7 @@ export async function lanCheck(
   });
   if (o.darwin) return warning(LAN_FIX_MAC);
   const found = await probe().catch((): LanProbe => "unknown");
-  if (found === "timeout") return { id, status: "ok", title: "LAN" };
+  if (found === "timeout") return { id, name: "LAN", status: "ok", title: "LAN" };
   return warning(LAN_FIX, { text: "Self-hosting → Hardening", url: HARDENING_DOCS_URL });
 }
 
@@ -90,14 +98,17 @@ export async function storagePrivateCheck(
   } catch {
     return {
       id,
+      name: STORAGE_PRIVATE,
       status: "warning",
       title: `Couldn't check who can open Docker's storage on ${inSentence(machine)}.`,
     };
   }
   const [first] = open;
-  if (first === undefined) return { id, status: "ok", title: STORAGE_PRIVATE };
+  if (first === undefined)
+    return { id, name: STORAGE_PRIVATE, status: "ok", title: STORAGE_PRIVATE };
   return {
     id,
+    name: STORAGE_PRIVATE,
     status: "warning",
     title: `Other users on ${inSentence(machine)} can open Docker's storage: ${open.join(", ")}.`,
     fix: "Remove their access:",
@@ -109,9 +120,10 @@ export async function storagePrivateCheck(
 export async function sysboxCheck(docker: Pick<DockerClient, "info">): Promise<RunnerCheck> {
   const id = "sysbox";
   if ((await sysboxSupport({ docker }, { fresh: true })) === "present")
-    return { id, status: "ok", title: "Sysbox" };
+    return { id, name: "Sysbox", status: "ok", title: "Sysbox" };
   return {
     id,
+    name: "Sysbox",
     status: "warning",
     title: NO_SYSBOX,
     link: { text: "How to install Sysbox", url: SYSBOX_DOCS_URL },
@@ -127,9 +139,10 @@ export async function fuseCheck(
   const r = await connection
     .run(["/usr/bin/test", "-c", "/dev/fuse"], { timeoutMs: 5_000 })
     .catch(() => undefined);
-  if (r?.code === 0) return { id, status: "ok", title: "FUSE" };
+  if (r?.code === 0) return { id, name: "FUSE", status: "ok", title: "FUSE" };
   return {
     id,
+    name: "FUSE",
     status: "failed",
     title: `${machine} has no /dev/fuse.`,
     fix: FUSE_FIX,
@@ -150,13 +163,108 @@ export async function sharedRootCheck(
     .run(["/usr/bin/findmnt", "-no", "PROPAGATION", "/"], { timeoutMs: 5_000 })
     .catch(() => undefined);
   if (r?.code === 0 && /\bshared\b/.test(r.stdout))
-    return { id, status: "ok", title: "Shared mounts" };
+    return { id, name: "Shared mounts", status: "ok", title: "Shared mounts" };
   return {
     id,
+    name: "Shared mounts",
     status: "failed",
-    title: `/ on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
+    title: `The root folder (/) on ${inSentence(machine)} isn't a shared mount, so agents can't see the drive.`,
     fix: "Make it shared:",
     command: "sudo mount --make-rshared /",
     commandNote: "(again after each reboot)",
   };
+}
+
+// The Host install rows (runners spec §13.3, design C4's Host table). This machine's copy: S3 names an SSH host instead.
+
+/** The copyable fix for a fuse.conf without `user_allow_other` (design C6). */
+const FUSE_MOUNTS = "FUSE mounts";
+export const FUSE_CONF_COMMAND = "echo user_allow_other | sudo tee -a /etc/fuse.conf";
+
+/**
+ * "FUSE mounts": `fusermount3` is there and /etc/fuse.conf allows `user_allow_other` (mindmount rc.1 always mounts
+ * with `allow_other`), or the drive can't be mounted.
+ */
+export async function fuseMountsCheck(
+  connection: Pick<RunnerConnection, "run" | "readFile">,
+  fusermount: string,
+  machine = "This machine",
+): Promise<RunnerCheck> {
+  const id = "fusermount";
+  const present = await connection
+    .run(["/usr/bin/test", "-x", fusermount], { timeoutMs: 5_000 })
+    .then((r) => r.code === 0)
+    .catch(() => false);
+  if (!present)
+    return {
+      id,
+      name: FUSE_MOUNTS,
+      status: "failed",
+      title: `${machine} has no fusermount3.`,
+      fix: "Install fuse3:",
+      command: "sudo apt install fuse3",
+    };
+  const conf = await connection.readFile("/etc/fuse.conf").catch(() => "");
+  if (/^\s*user_allow_other\s*$/m.test(conf))
+    return { id, name: FUSE_MOUNTS, status: "ok", title: FUSE_MOUNTS };
+  return {
+    id,
+    name: FUSE_MOUNTS,
+    status: "failed",
+    title: FUSE_ALLOW_OTHER,
+    command: FUSE_CONF_COMMAND,
+  };
+}
+
+/**
+ * "mindmount": the binary the drive mount starts answers `--version` with the pinned release. It prints
+ * `mindmount <version> (commit <sha>)`: the second word is the version.
+ */
+export async function mindmountCheck(
+  connection: Pick<RunnerConnection, "run">,
+  bin: string,
+): Promise<RunnerCheck> {
+  const id = "mindmount";
+  const r = await connection.run([bin, "--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  if (r?.code === 0 && r.stdout.trim().split(/\s+/)[1] === MINDMOUNT_VERSION)
+    return { id, name: "mindmount", status: "ok", title: "mindmount" };
+  return {
+    id,
+    name: "mindmount",
+    status: "failed",
+    title: `mindmount ${MINDMOUNT_VERSION} isn't installed.`,
+    link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
+  };
+}
+
+/**
+ * One row per harness: its binary answers `--version` as the user agents run as. A missing one warns while another
+ * harness is there, and fails when none is (no agent could start here).
+ */
+export async function harnessChecks(
+  connection: Pick<RunnerConnection, "run">,
+  harnesses: readonly { id: HarnessId; bin: string }[],
+  user: string,
+): Promise<RunnerCheck[]> {
+  const found = await Promise.all(
+    harnesses.map(async (h) => {
+      const r = await connection
+        .run([h.bin, "--version"], { timeoutMs: 5_000 })
+        .catch(() => undefined);
+      return r?.code === 0 && !r.timedOut;
+    }),
+  );
+  const any = found.some(Boolean);
+  return harnesses.map((h, i): RunnerCheck => {
+    const id = `harness_${h.id}`;
+    const name = HARNESSES[h.id].label;
+    if (found[i]) return { id, name, status: "ok", title: name };
+    return {
+      id,
+      name,
+      status: any ? "warning" : "failed",
+      title: `${name} isn't installed for ${user}.`,
+      fix: `Agents here can't use ${name}.`,
+    };
+  });
 }

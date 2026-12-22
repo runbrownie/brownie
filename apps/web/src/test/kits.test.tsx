@@ -51,7 +51,6 @@ const detailOf = (name: string, displayName: string, description = "") => ({
     description,
     valid: true,
     carriedBy: { agents: 0, profiles: 0 },
-    path: `/h/of/kits/${name}`,
     files: [
       { file: "kit.yaml", content: `display_name: ${displayName}\n`, hash: "h1" },
       { file: "mcp.json", content: null, hash: null },

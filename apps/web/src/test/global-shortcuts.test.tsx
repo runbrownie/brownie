@@ -65,6 +65,13 @@ test.each([
   await waitFor(() => expect(router.state.location.pathname).toBe(path));
 });
 
+test("g f opens Team files", async () => {
+  const { router } = await shell();
+  press("g");
+  press("f");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/files"));
+});
+
 const cos = refFor("alice-cos");
 test.each([
   [

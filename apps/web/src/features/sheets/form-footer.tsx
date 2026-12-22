@@ -16,6 +16,7 @@ export function SheetFormFooter({
   submitClassName,
   outcome,
   hideSubmit,
+  primary,
   submitDisabled,
   restoredLabel = "Draft restored",
 }: {
@@ -31,6 +32,8 @@ export function SheetFormFooter({
   outcome: Outcome;
   /** No primary at all, for a step the user can't take (DESIGN.md: never a dead primary). */
   hideSubmit?: boolean;
+  /** Another primary in the submit's place, for a step that needs something else first (a link to set it up). */
+  primary?: ReactNode;
   /** The step can't be taken yet and the form says why (an inline prerequisite is open): a real `disabled`. */
   submitDisabled?: boolean;
   /** What the quiet note says of a draft the sheet reopened with. */
@@ -75,18 +78,20 @@ export function SheetFormFooter({
       </Button>
     </SheetClose>
   );
-  const submit = hideSubmit ? null : (
-    <Button
-      type="submit"
-      disabled={submitDisabled}
-      aria-disabled={pending || undefined}
-      aria-describedby={showsNotice(outcome) ? noticeId : undefined}
-      className={submitClassName}
-    >
-      {pending && <Spinner />}
-      {pending ? pendingLabel : submitLabel}
-    </Button>
-  );
+  const submit =
+    primary ??
+    (hideSubmit ? null : (
+      <Button
+        type="submit"
+        disabled={submitDisabled}
+        aria-disabled={pending || undefined}
+        aria-describedby={showsNotice(outcome) ? noticeId : undefined}
+        className={submitClassName}
+      >
+        {pending && <Spinner />}
+        {pending ? pendingLabel : submitLabel}
+      </Button>
+    ));
   // A phone drawer stacks full width: the action first, Close last at the bottom (DESIGN.md Overlays). DOM order
   // follows, so Tab order matches what is seen.
   // With an aside (a kept draft), the aside and Close share one row so the footer is not three tall rows.

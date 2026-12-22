@@ -27,8 +27,12 @@ export function renderInRouter(ui: ReactNode) {
       stub("/agents"),
       stub("/agents/new"),
       stub("/settings/team"),
+      stub("/settings/runners/$name"),
+      stub("/settings/runners"),
       stub("/settings/secrets"),
       stub("/profiles/$name"),
+      stub("/kits/$name"),
+      stub("/agents/$ref/chat"),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });

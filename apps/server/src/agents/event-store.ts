@@ -557,6 +557,17 @@ export class EventStore {
   async setWorkspaceDeleted(agentId: string, at: Date) {
     await this.db.update(agents).set({ workspaceDeletedAt: at }).where(eq(agents.id, agentId));
   }
+  /**
+   * Runners spec §8.1: a terminated agent's workload was removed from `runnerIds`, so it holds none of them any more
+   * (`workload_runner_id` cleared when it names one of them): a terminated agent never keeps a runner from being deleted.
+   */
+  async clearWorkloadRunner(agentId: string, runnerIds: string[]) {
+    if (!runnerIds.length) return;
+    await this.db
+      .update(agents)
+      .set({ workloadRunnerId: null })
+      .where(and(eq(agents.id, agentId), inArray(agents.workloadRunnerId, runnerIds)));
+  }
   /** Replaces the whole journal (spec §12); null clears it. */
   async setRuntimeJournal(agentId: string, runtimeJournal: RuntimeJournal | null) {
     await this.db.update(agents).set({ runtimeJournal }).where(eq(agents.id, agentId));

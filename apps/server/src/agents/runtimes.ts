@@ -228,6 +228,19 @@ export class AgentRuntimes {
   }
 
   /**
+   * A spawner's move stops this agent's running process through its runtime (runners spec §6.6), so no crash is seen.
+   * False when no runtime is loaded or none ran: nothing of it was stopped.
+   */
+  async stopForMove(agentId: string, move: { runner: string; by: string }): Promise<boolean> {
+    return (await this.byId(agentId)?.stopForMove(move)) ?? false;
+  }
+
+  /** After its spawner's move, a spawned agent the move stopped wakes (runners spec §6.6); none loaded: nothing. */
+  async wakeAfterMove(agentId: string): Promise<void> {
+    await this.byId(agentId)?.wakeAfterMove();
+  }
+
+  /**
    * Why the next start of the agent with this ref can't go ahead (I7 §9.2, runners spec §6.2): its runner of record
    * isn't sandboxed and is turned off (`runnerDisabled`). Undefined otherwise; an unknown runner's start fails closed
    * on its own.
@@ -636,6 +649,7 @@ export class AgentRuntimes {
       ...(errored && row.lastError ? { lastError: row.lastError } : {}),
       ...(errored && kind.success ? { errorKind: kind.data } : {}),
       ...runnerDisabled(this.d.runners, row.runner),
+      pendingMove: null,
       turnOpen: false,
       restartPending: false,
       restartWaitingOn: 0,

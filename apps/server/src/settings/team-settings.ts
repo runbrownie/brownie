@@ -10,6 +10,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { ApiError } from "../errors.ts";
+import { UNKNOWN_RUNNER } from "../runners/registry.ts";
 
 export type { TeamSettingsValues };
 
@@ -85,6 +86,19 @@ export function parseTeamSettingsPatch(body: unknown): Partial<TeamSettingsValue
   return Object.fromEntries(
     Object.entries(r.data).filter(([, v]) => v !== undefined),
   ) as Partial<TeamSettingsValues>;
+}
+
+/**
+ * The runner new agents start on must exist on this server (runners spec §6.3): an unknown `defaultRunner` is
+ * `invalid_settings`, for the Settings page and the Chief of Staff's tool alike.
+ */
+export function assertKnownDefaultRunner(
+  patch: Partial<TeamSettingsValues>,
+  runners: { get(name: string): unknown },
+): void {
+  if (patch.defaultRunner === undefined || runners.get(patch.defaultRunner)) return;
+  const message = UNKNOWN_RUNNER(patch.defaultRunner);
+  throw new ApiError(400, "invalid_settings", message, { fields: { defaultRunner: message } });
 }
 
 /**

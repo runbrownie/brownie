@@ -6,8 +6,11 @@ import { schema } from "@brownie/db";
 import { claudeProjectDirName } from "@brownie/harness";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { TURN_CUT_OFF } from "../agents/notices.ts";
 import { agentDoc, docAt, setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
+import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
 import { AclSync } from "../drive/acl-sync.ts";
 import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
@@ -90,8 +93,8 @@ async function agent(
   return { id, ref };
 }
 
-const record = async (id: string) => {
-  const [r] = await agentRecords(t.db, SYSTEM, eq(schema.agents.id, id));
+const record = async (id: string, db = t.db) => {
+  const [r] = await agentRecords(db, SYSTEM, eq(schema.agents.id, id));
   if (!r) throw new Error(`no agent ${id}`);
   return r;
 };
@@ -376,9 +379,12 @@ test("a start whose agent names another runner than its runner of record moves f
 
   // Another process of the workspace still runs: the start is refused and nothing moves.
   hosts.acquire(a.id, s.id);
-  await expect(moveOnStart(await record(a.id))).rejects.toThrow(
-    "Moves to this-machine-docker once its other sessions stop.",
-  );
+  // The move waits, naming the runner by its label.
+  await expect(moveOnStart(await record(a.id))).rejects.toMatchObject({
+    name: "MovePendingError",
+    from: "This machine (Host)",
+    to: "This machine (Docker)",
+  });
   expect((await record(a.id)).workloadRunnerId).toBe(host.id);
   hosts.release(a.id, s.id);
 
@@ -429,4 +435,171 @@ test("moving a This machine Host agent deletes its browser profile", async () =>
   // Nothing of the Host home is deleted: the workload isn't removed.
   expect(host.isolation.removeCalls).toEqual([]);
   expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
+
+/** A spawner on This machine (Host) and its spawned agent's own runtime, mid-turn on its spawner's runner. */
+async function spawnedMidTurn() {
+  const h = new RuntimeHarness();
+  await h.setup();
+  closers.push(() => h.close());
+  await upsertThisMachineRunners(h.t.db);
+  const rows = await h.t.db.select().from(schema.runners);
+  const on = (kind: "docker" | "host") =>
+    createFakeRunner({
+      isolation: kind,
+      id: rows.find((r) => r.name === `this-machine-${kind}`)?.id as string,
+      name: `this-machine-${kind}`,
+    });
+  const host = on("host");
+  const docker = on("docker");
+  const spawner = randomUUID();
+  await insertAgent(h.t.sql, { id: spawner, handle: `sp-${spawner.slice(0, 8)}` });
+  await h.t.db
+    .update(schema.agents)
+    .set({ workloadRunnerId: host.id })
+    .where(eq(schema.agents.id, spawner));
+  const rt = await h.makeRuntime({
+    runner: host,
+    seed: (id) =>
+      h.t.db
+        .update(schema.agents)
+        .set({ kind: "ephemeral", reportsTo: spawner, workloadRunnerId: host.id })
+        .where(eq(schema.agents.id, id))
+        .then(() => undefined),
+  });
+  const child = h.agentId;
+  await h.send("hi");
+  h.driver.last.emit(ev.session("sess-1"), ev.turn());
+  await rt.settled();
+  // What a stop through the runner does to a running process: it is killed under its runtime.
+  host.isolation.onStop = async (_w, agentId) => {
+    if (agentId === child && !h.driver.last.exited) h.driver.last.exit(137);
+    return undefined;
+  };
+  const spawnerRow = await record(spawner, h.t.db);
+  const events = async () => (await h.store.after(child, 0, 1000)).map((e) => e.event);
+  return { h, rt, host, docker, spawnerRow, child, events };
+}
+
+test("a spawner's move stops a running spawned agent with no crash", async () => {
+  const { h, rt, host, docker, spawnerRow, child, events } = await spawnedMidTurn();
+  const drive = createFakeDrive();
+
+  await moveWorkload(
+    {
+      from: host,
+      to: docker,
+      drive,
+      db: h.t.db,
+      acl: new AclSync({ db: h.t.db, drive }),
+      tokens: new AgentTokens(),
+      stopForMove: async (id, move) => (id === child ? rt.stopForMove(move) : false),
+    },
+    spawnerRow,
+    [],
+  );
+  await rt.settled();
+
+  expect(await events()).toContainEqual(
+    expect.objectContaining({ type: "hibernated", reason: "moved" }),
+  );
+  expect((await events()).filter((e) => e.type === "exited")).toEqual([
+    expect.objectContaining({ expected: true }),
+  ]);
+  expect(rt.live().status).toBe("hibernated");
+  expect(rt.live().errorKind).toBeUndefined();
+  // No crash recovery starts it again on the runner it left.
+  expect(h.driver.starts).toHaveLength(1);
+  const [row] = await h.t.sql`select status, error_kind from agents where id = ${child}`;
+  expect(row).toEqual({ status: "hibernated", error_kind: null });
+  expect((await record(child, h.t.db)).workloadRunnerId).toBe(docker.id);
+});
+
+test("a spawned agent's move stop records the runner it moves to and its spawner", async () => {
+  const { h, rt, host, docker, spawnerRow, child, events } = await spawnedMidTurn();
+  const drive = createFakeDrive();
+
+  await moveWorkload(
+    {
+      from: host,
+      to: docker,
+      drive,
+      db: h.t.db,
+      acl: new AclSync({ db: h.t.db, drive }),
+      tokens: new AgentTokens(),
+      stopForMove: async (id, move) => (id === child ? rt.stopForMove(move) : false),
+    },
+    spawnerRow,
+    [],
+  );
+  await rt.settled();
+
+  // Recorded as it is written: a later rename or delete of the runner never changes the row.
+  expect(await events()).toContainEqual({
+    type: "hibernated",
+    reason: "moved",
+    runner: "this-machine-docker",
+    by: `<@${spawnerRow.ref}>`,
+  });
+});
+
+/** The spawner's start that moves it (and its spawned agent) from This machine (Host) to This machine (Docker). */
+async function moveOnStartOf(
+  s: Awaited<ReturnType<typeof spawnedMidTurn>>,
+  o: { fail?: boolean } = {},
+) {
+  const drive = createFakeDrive();
+  const lock = new KeyedMutex();
+  const configs = testConfigStore(s.h.t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
+  await setAgentDocs(s.h.t.db, s.spawnerRow.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+  });
+  const acl = new AclSync({ db: s.h.t.db, drive });
+  if (o.fail)
+    acl.syncTeam = async () => {
+      throw new Error("the drive is down");
+    };
+  return createMoveOnStart({
+    db: s.h.t.db,
+    runners: RunnerRegistry.fixed([{ runner: s.host }, { runner: s.docker }]),
+    lock,
+    configs,
+    drive,
+    acl,
+    tokens: new AgentTokens(),
+    stopForMove: async (id, move) => (id === s.child ? s.rt.stopForMove(move) : false),
+    wakeAfterMove: async (id) => {
+      if (id === s.child) await s.rt.wakeAfterMove();
+    },
+  });
+}
+
+const sentBodies = (s: Awaited<ReturnType<typeof spawnedMidTurn>>) =>
+  (s.h.driver.last.sent ?? []).flat().map((m) => m.body);
+
+test("spawned agents running before a move are woken after it", async () => {
+  const s = await spawnedMidTurn();
+
+  await (await moveOnStartOf(s))(s.spawnerRow);
+  await s.rt.settled();
+
+  // Woken as after a Restart: the same session resumes and is nudged that its turn was cut off.
+  expect(s.h.driver.starts).toHaveLength(2);
+  expect(s.h.driver.last.opts.resumeSessionId).toBe("sess-1");
+  expect(sentBodies(s)[0]).toBe(TURN_CUT_OFF);
+  expect(await s.events()).toContainEqual(
+    expect.objectContaining({ type: "process_started", reason: "queued_items" }),
+  );
+});
+
+test("spawned agents running before a move that fails are woken after it", async () => {
+  const s = await spawnedMidTurn();
+
+  await expect((await moveOnStartOf(s, { fail: true }))(s.spawnerRow)).rejects.toThrow(
+    "the drive is down",
+  );
+  await s.rt.settled();
+
+  expect(s.h.driver.starts).toHaveLength(2);
+  expect(sentBodies(s)[0]).toBe(TURN_CUT_OFF);
 });

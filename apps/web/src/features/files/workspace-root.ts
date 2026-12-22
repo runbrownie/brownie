@@ -23,6 +23,7 @@ export function workspaceRoot(agentRef: string): EditableRoot {
     rawPath: (path, download = false) =>
       `${base}/raw?path=${apiPath(path)}${download ? "&download=1" : ""}`,
     href: (path) => ({ to: "/agents/$ref/files/$", params: { ref: agentRef, _splat: path } }),
+    configure: { to: "/agents/$ref/config", params: { ref: agentRef } },
     pinned: false,
     textCap: MAX_TEXT_BYTES,
     save: (path, content, baseHash) =>

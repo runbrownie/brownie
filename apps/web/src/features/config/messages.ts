@@ -318,7 +318,7 @@ export const DOCKER_SETTING_COPY = {
   /** The runner isn't sandboxed (design D4, CPO-approved). */
   unsandboxedOff: "Agents on Host runners use the machine's own Docker.",
   unsandboxedOn: "Ignored on Host runners.",
-  heldReason: "Needs Sysbox on the host.",
+  heldReason: (runner: string) => `Needs Sysbox on ${runner}.`,
   noSysbox: "This host has no Sysbox; it starts without Docker inside.",
   couldntCheck: "This host's Docker couldn't be checked; it starts without Docker inside.",
   noEngine:

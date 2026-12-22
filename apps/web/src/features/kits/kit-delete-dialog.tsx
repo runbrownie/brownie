@@ -30,8 +30,9 @@ import { inUseCarriers, type KitCarriers } from "./api";
 const CAP = 8;
 
 export const DELETE_KIT_COPY = {
-  title: (name: string) => `Delete kit ${name}?`,
+  title: (name: string) => `Delete the kit ${name}?`,
   confirm: (name: string) => `Delete kit ${name}`,
+  body: "Its settings, MCP servers and skills are deleted. No agent or profile uses it.",
   pending: "Deleting…",
   refusedTitle: (name: string) => `Delete kit ${name}`,
   showAll: "Show all",
@@ -39,33 +40,24 @@ export const DELETE_KIT_COPY = {
   archived: "(archived)",
 } as const;
 
-/** "a, b and c": the files a delete takes with it. */
-const listOf = (items: readonly string[]) =>
-  items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-
 /**
  * Delete for a kit (spec §13.6). Two variants, never a disabled button:
  * - refused, while an agent (archived included) or a profile carries it: the carriers as links (8, then Show all),
  *   archived ones marked, with Close only. Shown at once when the page knows the carriers, or when the delete comes
  *   back 409 `kit_in_use`.
- * - otherwise a destructive confirm, `Delete kit <name>`, naming the folder's files.
+ * - otherwise a destructive confirm, `Delete kit <name>`, saying what is deleted.
  * `default` never gets here: its page has no Delete.
  */
 export function KitDeleteDialog({
   open,
   onOpenChange,
   name,
-  path,
-  files,
   carriers,
   onDelete,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
   name: string;
-  path: string;
-  /** The kit's files on disk (and `skills/` when it bundles any), named in the confirm. */
-  files: readonly string[];
   /** The carriers the page knew when Delete was pressed. */
   carriers: KitCarriers;
   /** Deletes it; a 409 `kit_in_use` turns the dialog into the refusal. */
@@ -86,18 +78,7 @@ export function KitDeleteDialog({
       open={open}
       onOpenChange={change}
       title={DELETE_KIT_COPY.title(name)}
-      body={
-        <>
-          This deletes the folder <span className="font-mono [overflow-wrap:anywhere]">{path}</span>
-          {files.length > 0 ? (
-            <>
-              {" "}
-              with <span className="font-mono">{listOf(files)}</span>
-            </>
-          ) : null}
-          , and everything else in it.
-        </>
-      }
+      body={DELETE_KIT_COPY.body}
       confirmLabel={DELETE_KIT_COPY.confirm(name)}
       pendingLabel={DELETE_KIT_COPY.pending}
       onConfirm={async () => {

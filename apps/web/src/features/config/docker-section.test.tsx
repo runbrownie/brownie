@@ -60,7 +60,7 @@ test.each<{ name: string; props: HarnessProps; held: boolean; note: string }>([
     name: "Docker with no Sysbox, off: a held checkbox that says why",
     props: { sysbox: "absent" },
     held: true,
-    note: "Needs Sysbox on the host. How to install Sysbox",
+    note: "Needs Sysbox on This machine (Docker). How to install Sysbox",
   },
   {
     name: "Docker with no Sysbox, on: an enabled checkbox with the warning",
@@ -114,7 +114,7 @@ test("a held checkbox ignores click and Space, stays focusable, and is described
   await section();
   const box = checkbox();
   expect(box).toHaveAccessibleDescription(
-    described("Needs Sysbox on the host. How to install Sysbox"),
+    described("Needs Sysbox on This machine (Docker). How to install Sysbox"),
   );
   expect(screen.getByRole("link", { name: /^How to install Sysbox/ })).toHaveAttribute(
     "href",

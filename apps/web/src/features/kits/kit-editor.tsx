@@ -7,7 +7,7 @@ import { memo, useCallback, useId, useMemo, useRef, useState } from "react";
 import type { CodeEditorHandle } from "@/components/code-editor/code-editor";
 import { focusTextareaLine } from "@/components/code-editor/code-surface";
 import { IssueIcon } from "@/components/code-editor/issue-list";
-import { MiddleTruncate } from "@/components/middle-truncate";
+import { ExportButton } from "@/components/export-import";
 import { HeaderName, PageBody, PageHeader } from "@/components/page-header";
 import { SaveBar } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
@@ -29,7 +29,14 @@ import {
 } from "@/features/config/page-outcome";
 import { issueLine, RawFileTab } from "@/features/config/raw-file-tab";
 import type { RawTarget } from "@/features/config/scope";
-import { deletedKitState, forgetKit, type KitCarriers, kitQueryOptions, useDeleteKit } from "./api";
+import {
+  deletedKitState,
+  exportKit,
+  forgetKit,
+  type KitCarriers,
+  kitQueryOptions,
+  useDeleteKit,
+} from "./api";
 import { KitCapabilities } from "./kit-capabilities";
 import { KitDeleteDialog } from "./kit-delete-dialog";
 import { type KitDraft, SLOT_OF, useKitDraft } from "./use-kit-draft";
@@ -345,11 +352,6 @@ export function KitEditor({ kit: initial, target }: { kit: KitDetail; target: Ro
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
           name={name}
-          path={kit.path}
-          files={[
-            ...kit.files.flatMap((f) => (f.content === null ? [] : [f.file])),
-            ...(kit.bundledSkills.length > 0 ? ["skills/"] : []),
-          ]}
           carriers={kit.carriers}
           onDelete={async () => {
             try {
@@ -381,13 +383,15 @@ const KitHeader = memo(function KitHeader({
   onDelete: (open: boolean) => void;
 }) {
   return (
-    <>
-      <PageHeader
-        title={kit.displayName}
-        titleFromData
-        meta={<HeaderName value={kit.name} />}
-        actions={
-          kit.name === DEFAULT_KIT ? undefined : (
+    <PageHeader
+      title={kit.displayName}
+      titleFromData
+      meta={<HeaderName value={kit.name} />}
+      actions={
+        // `default` is on every server, so it has neither Export nor Delete.
+        kit.name === DEFAULT_KIT ? undefined : (
+          <>
+            <ExportButton kind="kit" name={kit.name} download={exportKit} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" onClick={() => onDelete(true)}>
@@ -401,15 +405,10 @@ const KitHeader = memo(function KitHeader({
               </TooltipTrigger>
               <TooltipContent>{KIT_EDITOR_COPY.deleteTooltip}</TooltipContent>
             </Tooltip>
-          )
-        }
-      />
-      <div className="flex min-h-8 flex-wrap items-center gap-x-2 border-b px-4 py-1 text-[0.8125rem] text-muted-foreground md:px-6">
-        <span className="flex min-w-0 max-w-full font-mono">
-          <MiddleTruncate text={kit.path} />
-        </span>
-      </div>
-    </>
+          </>
+        )
+      }
+    />
   );
 });
 

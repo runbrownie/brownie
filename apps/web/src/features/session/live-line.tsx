@@ -13,6 +13,12 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { whoText } from "@/features/principals/who-text";
+import { MOVE_COPY } from "@/features/runners/messages";
+import {
+  NoBreakHyphens,
+  OpenRunnerLink,
+  type RunnerNotice,
+} from "@/features/runners/runner-notice";
 import { cn } from "@/lib/utils";
 import { setWorkspacePin } from "./api";
 import { NETWORK_ERROR } from "./composer";
@@ -20,7 +26,7 @@ import { formatInboxTime, formatResetTime } from "./format";
 import { UnpinDialog } from "./unpin-dialog";
 
 export type LiveFact = {
-  kind: "terminated" | "errored" | "queued" | "restart" | "tasks" | "crons";
+  kind: "terminated" | "errored" | "move" | "queued" | "restart" | "tasks" | "crons";
   /** The whole line; for `tasks` the counts and the since are joined with " · ". */
   text: string;
   /** The full text when `text` is shortened. */
@@ -33,6 +39,8 @@ export type LiveFact = {
   suffix?: string;
   /** `tasks` only: "since 14:02", the oldest task's start. */
   since?: string;
+  /** `errored` only: the runner the line is about; "Open runner" follows the text (design F1). */
+  runner?: string;
 };
 
 /** "Waiting on 2 shells" / "2 shells in background": the head of the tasks line and of the badge's name. */
@@ -91,15 +99,27 @@ function restartFact(changes: string[]): LiveFact {
  * The one fact the session header shows beside the status badge (U2 §8.2), the first that applies.
  * Rate-limited has none (the badge carries its reset time). Times are absolute, never ticking.
  */
-export function liveFact(agent: AgentSummary, ctx: { now: Date }): LiveFact | null {
+export function liveFact(
+  agent: AgentSummary,
+  ctx: { now: Date; runner?: RunnerNotice | null },
+): LiveFact | null {
   if (agent.status === "terminated" || agent.terminatedAt)
     return { kind: "terminated", text: terminatedText(agent, ctx.now) };
+  if (agent.status === "errored" && ctx.runner)
+    return {
+      kind: "errored",
+      text: ctx.runner.text,
+      title: agent.lastError ?? ctx.runner.text,
+      runner: ctx.runner.name,
+    };
   if (agent.status === "errored" && agent.lastError)
     return {
       kind: "errored",
       text: firstLine(agent.lastError),
       title: agent.lastError,
     };
+  // A pending move is a neutral fact (CPO cl.48): the short form; Agent details says when.
+  if (agent.pendingMove) return { kind: "move", text: MOVE_COPY.headerLine(agent.pendingMove.to) };
   if (agent.pulling) return { kind: "queued", text: "Pulling the image…" };
   if (agent.restartPending) return restartFact(agent.restartChanges);
   const tasks = agent.background.tasks;
@@ -176,36 +196,71 @@ export function LiveLine({
   // Beside the button, never around it. Count changes don't announce (spec §5.4).
   if (fact.kind === "tasks") return <span role="status" className="sr-only" />;
   const giveWay = threeViews ? "@max-[60rem]:hidden" : "@max-[48rem]:hidden";
+  const runnerLine = fact.runner !== undefined;
+  // The text is content-sized (one left-aligned run with its units) for a runner's reason and for a pending move.
+  const sized = runnerLine || fact.kind === "move";
   return (
-    <>
+    // One run: the text and its " · " units sit adjacent, left-aligned; the wrapper takes the free header room (never
+    // the text), so "Open session" never floats away from the line. An errored runner line stays on a phone, for its link.
+    <span
+      className={cn(
+        "min-w-0 grow basis-0 items-baseline whitespace-pre",
+        runnerLine ? "flex" : "hidden sm:flex",
+      )}
+    >
       <span
         role="status"
         title={fact.title}
         className={cn(
-          "hidden min-w-0 grow basis-0 truncate text-[0.8125rem] text-muted-foreground sm:block",
+          // The text is sized to its content and truncates only when nothing else on the line can give way first
+          // ("Open session" hides below its own breakpoint); any other fact fills the line.
+          "hidden min-w-0 truncate text-[0.8125rem] whitespace-normal text-muted-foreground sm:block",
+          sized ? "shrink grow-0 basis-auto" : "grow basis-0",
           // The pending restart is also in the details and the timeline, an error in the details' Now: below this
           // header width the line would be cut to a letter or two beside the status badge, so it gives way entirely.
-          (fact.kind === "restart" || fact.kind === "errored") && giveWay,
+          (fact.kind === "restart" || fact.kind === "errored" || fact.kind === "move") && giveWay,
         )}
       >
-        {fact.text}
+        {fact.kind === "move" || (fact.kind === "errored" && runnerLine) ? (
+          <NoBreakHyphens>{fact.text}</NoBreakHyphens>
+        ) : (
+          fact.text
+        )}
       </span>
+      {runnerLine && (
+        // The one part of an errored runner line that stays below the give-way width, on a phone too: the way to
+        // the runner's page, with no reason or separator beside it.
+        <span className="shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground">
+          <span className={cn("hidden sm:inline", giveWay)}>{" · "}</span>
+          <OpenRunnerLink
+            name={fact.runner as string}
+            className="underline-offset-2 hover:text-foreground hover:underline"
+          />
+        </span>
+      )}
       {sessionOf !== undefined && (
         // From the Chat: the fact's detail is in the session. Never shown in the Session itself.
-        <Link
-          to="/agents/$ref/session"
-          params={{ ref: sessionOf }}
+        <span
           className={cn(
-            "hidden shrink-0 text-[0.8125rem] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline sm:block",
+            "hidden shrink-0 text-[0.8125rem] whitespace-pre text-muted-foreground sm:block",
             // An errored agent's line gives way as one unit with its text (#351): below this header width it would
             // sit beside the view switch's Session, which leads to the same place (so does Agent details' Now).
-            fact.kind === "errored" && giveWay,
+            (fact.kind === "errored" || fact.kind === "move") && giveWay,
+            // Beside a runner's reason it is the first unit to give way, so the reason keeps its full text.
+            runnerLine && "@max-[56rem]:hidden",
           )}
         >
-          Open session
-        </Link>
+          {" · "}
+          <Link
+            to="/agents/$ref/session"
+            params={{ ref: sessionOf }}
+            className="underline-offset-2 hover:text-foreground hover:underline"
+          >
+            Open session
+          </Link>
+        </span>
       )}
-    </>
+    </span>
   );
 }
 

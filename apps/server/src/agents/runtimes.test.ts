@@ -22,6 +22,7 @@ test("get never creates a runtime; byRef caches one per agent; liveFields has de
   expect(await t.app.runtimes.get(id)).toBeUndefined();
   expect(await t.app.runtimes.liveFields(id, { ref, status: "hibernated" })).toEqual({
     status: "hibernated",
+    pendingMove: null,
     turnOpen: false,
     restartPending: false,
     restartWaitingOn: 0,

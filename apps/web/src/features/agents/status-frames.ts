@@ -89,6 +89,8 @@ function patchOf(m: AgentStatusFrame) {
     rateLimitedUntil: m.rateLimitedUntil,
     rateLimitExact: m.rateLimitExact,
     runnerOff: m.runnerOff,
+    // A frame without a pending move clears it (absent means none).
+    pendingMove: m.pendingMove ?? null,
     errorKind: m.errorKind,
     image: m.image,
     pulling: m.pulling,

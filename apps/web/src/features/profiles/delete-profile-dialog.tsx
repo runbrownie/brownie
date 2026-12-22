@@ -34,11 +34,11 @@ const blockersSchema = z.array(blockerSchema);
 const CAP = 8;
 
 export const DELETE_PROFILE_COPY = {
-  title: (name: string) => `Delete profile ${name}?`,
+  title: (name: string) => `Delete the profile ${name}?`,
   confirm: (name: string) => `Delete profile ${name}`,
   pending: "Deleting…",
   refusedTitle: (name: string) => `Delete profile ${name}`,
-  unaffected: "Agents already created from it are unaffected.",
+  body: "Its settings, files and skills are deleted. Agents made from it keep their own copy.",
   showAll: "Show all",
   close: "Close",
   archived: "(archived)",
@@ -58,32 +58,23 @@ export function inUseAgents(e: unknown): Refusal | null {
   return r.success ? { agents: r.data, chiefsOfStaff: chiefsOfStaffOf(e.body) } : null;
 }
 
-/** "a, b and c": the names a delete takes with it. */
-const listOf = (items: readonly string[]) =>
-  items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-
 /**
  * Delete for a profile (spec §13.5). Two variants, never a disabled button:
  * - refused, while an agent's `may_spawn` names it: the agents as links (8, then Show all), archived ones marked,
  *   with Close only. Shown at once when the page already knows the agents, or when the delete comes back 409.
- * - otherwise a destructive confirm, `Delete profile <name>`, naming the folder's files and saying agents already
- *   created from it are unaffected.
+ * - otherwise a destructive confirm, `Delete profile <name>`, saying what is deleted and that agents made from it keep
+ *   their own copy.
  */
 export function DeleteProfileDialog({
   open,
   onOpenChange,
   name,
-  path,
-  files,
   blockers,
   onDelete,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
   name: string;
-  path: string;
-  /** The profile's files on disk, named in the confirm. */
-  files: readonly string[];
   /** The agents known to may-spawn it when Delete was pressed. */
   blockers: readonly Blocker[];
   /** Deletes it; a 409 `profile_in_use` turns the dialog into the refusal. */
@@ -102,18 +93,7 @@ export function DeleteProfileDialog({
       open={open}
       onOpenChange={change}
       title={DELETE_PROFILE_COPY.title(name)}
-      body={
-        <>
-          This deletes the folder <span className="font-mono [overflow-wrap:anywhere]">{path}</span>
-          {files.length > 0 ? (
-            <>
-              {" "}
-              with <span className="font-mono">{listOf(files)}</span>
-            </>
-          ) : null}
-          , and everything else in it. {DELETE_PROFILE_COPY.unaffected}
-        </>
-      }
+      body={DELETE_PROFILE_COPY.body}
       confirmLabel={DELETE_PROFILE_COPY.confirm(name)}
       pendingLabel={DELETE_PROFILE_COPY.pending}
       onConfirm={async () => {

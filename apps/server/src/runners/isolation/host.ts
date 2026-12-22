@@ -22,7 +22,7 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
-import { serverAddressCheck } from "../checks.ts";
+import { fuseMountsCheck, harnessChecks, mindmountCheck, serverAddressCheck } from "../checks.ts";
 import { listenerUrlOf } from "../server-url.ts";
 import type {
   IsolationCapabilities,
@@ -137,6 +137,13 @@ export class HostIsolation implements RunnerIsolation {
       serverId?: () => Promise<string>;
       /** The browser on this machine's Docker (`hostRunnerBrowser`); only ever used on this machine. */
       browser?: RunnerBrowser;
+      /** The runner's name in the install rows' sentences; default "This machine". */
+      machine?: string;
+      /**
+       * What the install rows look for (runners spec §13.3): each harness's binary, and the user agents run as. Absent
+       * (a test), those rows aren't run.
+       */
+      installs?: { harnesses: readonly { id: HarnessId; bin: string }[]; user: string };
     },
   ) {
     if (d.browser && d.connection.kind === "this_machine") this.browser = d.browser;
@@ -560,17 +567,28 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /**
-   * The runner page's rows for This machine (Host): the server address (spec §9.3). The install rows of spec §13.3
-   * (FUSE mounts, mindmount, bwn, the harnesses, glibc) are S1's.
+   * The runner page's rows (spec §13.3): FUSE mounts, mindmount at the pinned version and one row per harness, then
+   * the server address (spec §9.3). This machine writes its own `bwn` launcher and is the server's own machine, so
+   * `bwn` and glibc are an SSH Host's rows (S3).
    */
   async check(): Promise<RunnerCheck[]> {
-    if (!this.d.serverId) return [];
-    return [
-      await serverAddressCheck(
-        { isolation: this },
-        { serverId: await this.d.serverId(), image: "" },
-      ),
-    ];
+    const rows: RunnerCheck[] = [];
+    if (this.d.installs) {
+      const c = this.d.connection;
+      rows.push(
+        await fuseMountsCheck(c, this.d.fusermountBin ?? FUSERMOUNT3, this.d.machine),
+        await mindmountCheck(c, this.d.drive.mindmountBin),
+        ...(await harnessChecks(c, this.d.installs.harnesses, this.d.installs.user)),
+      );
+    }
+    if (this.d.serverId)
+      rows.push(
+        await serverAddressCheck(
+          { isolation: this },
+          { serverId: await this.d.serverId(), image: "" },
+        ),
+      );
+    return rows;
   }
 }
 
