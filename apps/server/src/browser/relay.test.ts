@@ -107,6 +107,7 @@ async function setup(m: BrowserManager = manager()) {
     port: 0,
     allowedSources: ["127.0.0.0/8", "::1/128"],
     version: "9.9.9",
+    serverId: async () => "11111111-2222-4333-8444-555555555555",
     tokens,
     isEnded,
     mcp: async () => new Response("{}", { status: 200 }),

@@ -33,6 +33,7 @@ async function start(over: Partial<Parameters<typeof startAgentListener>[0]> = {
     port: 0,
     allowedSources: ["127.0.0.0/8", "::1/128"],
     version: "9.9.9",
+    serverId: async () => "11111111-2222-4333-8444-555555555555",
     tokens,
     isEnded: async () => false,
     mcp: async (_r, id) => {
@@ -96,7 +97,10 @@ test("Origin → 403, GET/DELETE /mcp → 405, status has no DB and no auth", as
     (await fetch(`${url}/mcp`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } }))
       .status,
   ).toBe(405);
-  expect(await (await fetch(`${url}/api/status`)).json()).toEqual({ version: "9.9.9" });
+  expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
+    version: "9.9.9",
+    serverId: "11111111-2222-4333-8444-555555555555",
+  });
 });
 test("an ended (archived or terminated) agent's token is refused", async () => {
   const { url, tokens } = await start({ isEnded: async () => true });
@@ -246,6 +250,7 @@ test("close() resolves while an SSE stream is open, and the stream is cancelled"
     port: 0,
     allowedSources: ["127.0.0.0/8"],
     version: "9.9.9",
+    serverId: async () => "11111111-2222-4333-8444-555555555555",
     tokens,
     isEnded: async () => false,
     mcp: h.mcp,
@@ -309,6 +314,7 @@ test("an optional host that is not a local address warns once; the listener stay
     port: 0,
     allowedSources: ["127.0.0.0/8"],
     version: "9.9.9",
+    serverId: async () => "11111111-2222-4333-8444-555555555555",
     tokens: new AgentTokens(),
     isEnded: async () => false,
     mcp: async () => new Response("{}"),
@@ -327,6 +333,7 @@ test("a required host that can't be bound fails the start", async () => {
       port: 0,
       allowedSources: ["127.0.0.0/8"],
       version: "9.9.9",
+      serverId: async () => "11111111-2222-4333-8444-555555555555",
       tokens: new AgentTokens(),
       isEnded: async () => false,
       mcp: async () => new Response("{}"),
@@ -451,6 +458,9 @@ test("C2: the source-only routes answer the same with or without a token, and ru
     const res = await fetch(`${url}${r.url}`, { method: r.method });
     expect(res.status, `${r.method} ${r.url}`).toBe(r.url === "/mcp" ? 405 : 200);
   }
-  expect(await (await fetch(`${url}/api/status`)).json()).toEqual({ version: "9.9.9" });
+  expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
+    version: "9.9.9",
+    serverId: "11111111-2222-4333-8444-555555555555",
+  });
   expect(seen).toEqual([]);
 });

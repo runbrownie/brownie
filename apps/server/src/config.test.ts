@@ -63,6 +63,13 @@ describe("loadConfig", () => {
     expect(o.agentHosts).toEqual(["127.0.0.1", "10.0.0.5"]);
     expect(o.agentUrl).toBe("http://factory:9000");
   });
+  test("BROWNIE_DRIVE_URL must be an http(s) URL", () => {
+    expect(loadConfig(ok).driveUrl).toBe("http://127.0.0.1:7070");
+    expect(loadConfig({ ...ok, BROWNIE_DRIVE_URL: "http://drive:7070" }).driveUrl).toBe(
+      "http://drive:7070",
+    );
+    expect(() => loadConfig({ ...ok, BROWNIE_DRIVE_URL: "ftp://x" })).toThrow(/BROWNIE_DRIVE_URL/);
+  });
   test("BROWNIE_AGENT_PORT can't be PORT (unless 0, any free port)", () => {
     expect(() => loadConfig({ ...ok, PORT: "4000", BROWNIE_AGENT_PORT: "4000" })).toThrow(
       /BROWNIE_AGENT_PORT must differ from PORT/,

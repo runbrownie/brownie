@@ -45,6 +45,10 @@ import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
 import { probePython, startHostPty, sweepStaleDirs } from "./credentials/sign-in/host-pty.ts";
 import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { Vault } from "./crypto/vault.ts";
+import { AclSync } from "./drive/acl-sync.ts";
+import { type DriveClient, httpDriveClient } from "./drive/client.ts";
+import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
+import { DriveTokens } from "./drive/tokens.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
@@ -271,6 +275,9 @@ export interface AppDeps {
   passwordHasher?: PasswordHasher;
   /** Delivers Web Push messages; the real `web-push` sender unless a test injects a fake. */
   pushSender?: PushSender;
+  /** The drive (mindmount) with the server's admin token; the HTTP client at `BROWNIE_DRIVE_URL` unless a test
+   *  injects a fake. */
+  drive?: DriveClient;
 }
 
 export function loggerOptions(config: Config) {
@@ -329,6 +336,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   corsHook(app);
   // C2: every route registered from here on needs a signed-in human, except the public allow-list.
   authScope(app);
+
+  // Spec §7.2: the drive must accept this server's tokens before anything else boots.
+  const driveTokens = new DriveTokens(driveIssuer(config.secretKey));
+  const drive =
+    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: () => driveTokens.admin() });
+  await checkDriveIssuer(drive, config.driveUrl);
+  // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
+  const acl = new AclSync({ db: deps.db, drive });
+  await acl.syncAll();
 
   await mkdir(config.brownieHome, { recursive: true });
   config.brownieHome = await realpath(config.brownieHome);
@@ -698,6 +714,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const agents = new AgentService({
     publishPrincipal: publishPrincipalFrame,
     db: deps.db,
+    acl,
     profiles,
     kits,
     workspace,
@@ -931,6 +948,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     closing: () => runtimes.supervisor.closing(),
     publishPrincipal: publishPrincipalFrame,
+    acl,
   });
   app.decorate("spawner", spawner);
   const sessions = new SessionService({
@@ -957,6 +975,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     publishPrincipal: publishPrincipalFrame,
     forms,
     inbox,
+    acl,
   });
   app.decorate("terminator", terminator);
   const tasks = new TaskService({
@@ -1132,6 +1151,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     agentListener = await listenForAgents(config, {
       db: deps.db,
       vault,
+      serverId: () => settings.serverId(),
       docker,
       tokens,
       store,
@@ -1239,6 +1259,7 @@ async function listenForAgents(
     db: Db;
     /** Opens the granted secrets `POST /api/secrets` returns. */
     vault: Vault;
+    serverId: () => Promise<string>;
     docker: ReturnType<typeof dockerodeClient>;
     tokens: AgentTokens;
     store: EventStore;
@@ -1412,6 +1433,7 @@ async function listenForAgents(
     port: config.agentPort,
     allowedSources: bind.allowedSources,
     version: BROWNIE_VERSION,
+    serverId: d.serverId,
     tokens: d.tokens,
     isEnded,
     mcp,

@@ -7,15 +7,75 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
       POSTGRES_DB: brownie
+      MINDMOUNT_OWNER_PASSWORD: ${MINDMOUNT_OWNER_PASSWORD:-owner}
+      MINDMOUNT_SERVER_PASSWORD: ${MINDMOUNT_SERVER_PASSWORD:-server}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
+      - ./compose/mindmount/01-mindmount.sql:/docker-entrypoint-initdb.d/01-mindmount.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 2s
       timeout: 5s
       retries: 20
+
+  # The drive (mindmount): blobs in rustfs, metadata in the postgres above. The init script creates its roles
+  # on an empty volume only; an existing dev database needs the roles created once by hand (README, Quickstart) or a fresh volume.
+  rustfs-init:
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    entrypoint: ["sh", "-c", "mkdir -p /data/mindmount"]
+    volumes:
+      - rustfs-data:/data
+    restart: "no"
+
+  rustfs:
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    entrypoint: ["/entrypoint.sh", "rustfs"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${MINDMOUNT_S3_ACCESS_KEY:-brownie}
+      RUSTFS_SECRET_KEY: ${MINDMOUNT_S3_SECRET_KEY:-browniesecret}
+    volumes:
+      - rustfs-data:/data
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+
+  mindmount-migrate:
+    image: ghcr.io/mindmount-ai/mindmount-server:0.0.1-rc.1
+    command: ["migrate"]
+    environment:
+      MINDMOUNT_MIGRATE_DATABASE_URL: postgres://mindmount_owner:${MINDMOUNT_OWNER_PASSWORD:-owner}@postgres:5432/mindmount
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  mindmount-server:
+    image: ghcr.io/mindmount-ai/mindmount-server:0.0.1-rc.1
+    command: ["serve"]
+    environment:
+      MINDMOUNT_CONFIG: /etc/mindmount.toml
+      MINDMOUNT_DATABASE_URL: postgres://mindmount_server:${MINDMOUNT_SERVER_PASSWORD:-server}@postgres:5432/mindmount
+      MINDMOUNT_BLOBS__BACKEND: s3
+      MINDMOUNT_BLOBS__BUCKET: mindmount
+      MINDMOUNT_BLOBS__ENDPOINT: http://rustfs:9000
+      MINDMOUNT_BLOBS__FORCE_PATH_STYLE: "true"
+      AWS_ACCESS_KEY_ID: ${MINDMOUNT_S3_ACCESS_KEY:-brownie}
+      AWS_SECRET_ACCESS_KEY: ${MINDMOUNT_S3_SECRET_KEY:-browniesecret}
+      AWS_REGION: us-east-1
+    volumes:
+      - ./compose/mindmount/mindmount.toml:/etc/mindmount.toml:ro
+      - ${BROWNIE_DRIVE_ISSUER_PUB:-./.drive-issuer.pub}:/keys/issuer.pub:ro
+    ports:
+      - "127.0.0.1:${BROWNIE_DRIVE_PORT:-7070}:7070"
+    depends_on:
+      mindmount-migrate:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_started
+
 volumes:
+  rustfs-data:
   pgdata:
     name: brownie-pgdata

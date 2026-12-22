@@ -147,6 +147,7 @@ suite("the built-in browser with a real Chromium and stock agent-browser", () =>
       port: 0,
       allowedSources: ["127.0.0.0/8", "::1/128"],
       version: "0.0.0-test",
+      serverId: async () => "11111111-2222-4333-8444-555555555555",
       tokens,
       isEnded: async () => false,
       mcp: async () => new Response("{}", { status: 200 }),

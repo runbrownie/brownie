@@ -17,13 +17,15 @@ For anything larger than a bug fix, open a discussion or an issue first and desc
 
 ## Development
 
-Set up the app as in the [Quickstart](README.md#quickstart), then:
+Set up the app as in the [Quickstart](README.md#quickstart), including the drive: run `pnpm drive-issuer-key > .drive-issuer.pub` before `docker compose -f docker-compose.dev.yml up -d`, and start the server after the drive is up (it refuses to boot otherwise). Then:
 
 - `pnpm dev`: the server on :3000 and Vite on :5173 (open :5173).
 - `pnpm test:fast`: the tests related to your changes. Server tests need the compose Postgres.
 - `pnpm typecheck` and `pnpm lint`.
 - `pnpm db:generate` after a schema change.
 - `pnpm shots <capture file>`: screenshots of any screen in light and dark ([docs/shots.md](docs/shots.md)).
+
+`apps/server/scripts/smoke-*.ts` (except `smoke-harness.ts`), `apps/server/scripts/shots/run.ts` (`pnpm shots`), `scripts/shell-compat.sh` and the shell e2e start the server, so they need the drive running too.
 
 The full reference for configuration and runtimes is in [docs/self-hosting.md](docs/self-hosting.md).
 

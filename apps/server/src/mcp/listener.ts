@@ -15,6 +15,8 @@ export interface AgentListenerInput {
   port: number;
   allowedSources: string[];
   version: string;
+  /** This server's id, named by `GET /api/status` so a runner can check it reached the right server. */
+  serverId: () => Promise<string>;
   tokens: AgentTokens;
   isEnded(agentId: string): Promise<boolean>;
   mcp: (req: Request, agentId: string) => Promise<Response>;
@@ -111,7 +113,7 @@ function buildInstance(i: AgentListenerInput, allowed: (addr: string | undefined
     req.agentId = id.agentId;
   });
 
-  app.get("/api/status", async () => ({ version: i.version }));
+  app.get("/api/status", async () => ({ version: i.version, serverId: await i.serverId() }));
   const notAllowed = async (
     _req: unknown,
     reply: { code(n: number): { send(b: unknown): unknown } },

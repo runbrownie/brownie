@@ -32,6 +32,7 @@ import { agentMentionOf, unknownRefError } from "@brownie/shared/mentions";
 import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { OrgAction, OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { withDeadlockRetry } from "../db-errors.ts";
+import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import type { FormService } from "../forms/form-service.ts";
@@ -417,6 +418,8 @@ export class AgentService {
       inbox?: Pick<InboxStore, "changedForHoldsOf">;
       /** B3 §8.1: a session's archive beyond its own row (absent in tests that build the service alone). */
       ending?: SessionEnding;
+      /** Runners spec §7.3: the drive's ACLs follow a create, an archive, an unarchive and a manager change. */
+      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
     },
   ) {}
 
@@ -1538,6 +1541,7 @@ export class AgentService {
       throw made.stage === "folder" ? materializeFailure(err, actor) : err;
     }
     await this.peerEvents(id, { kind: "joined", ...this.byOf(actor) }, noPeers);
+    await syncAfterOrgChange(this.d.acl, this.d.log, id, { team: true });
     const ref = made.ref;
     if (!ref) throw new Error("create finished without a principal");
     await this.d.publishPrincipal(id);
@@ -1655,6 +1659,8 @@ export class AgentService {
             { kind: "moved", to: moved.to, ...this.byOf(actor) },
             before,
           );
+        // Spec §7.3: its managers read its folder and every folder below it, so the whole subtree is rewritten.
+        if (moved) await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true });
         // I7 §9.5: an agent that edits itself is woken by the restart it asked for.
         const self = actor.kind === "agent" && actor.id === row.id;
         const restartSelf = changed.self || changed.reports;
@@ -2005,6 +2011,9 @@ export class AgentService {
       },
       before,
     );
+    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /team.
+    if (!isSession)
+      await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true, team: true });
     await this.d.publishPrincipal(row.id);
     const ref = await this.refOfId(row.id);
     if (actor) await this.orgAction(actor, "agent_archived", ref);
@@ -2303,6 +2312,8 @@ export class AgentService {
       isSession ? { kind: "restored", restoredBy } : { kind: "joined", ...this.byOf(actor) },
       noPeers,
     );
+    if (!isSession)
+      await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true, team: true });
     await this.d.publishPrincipal(row.id);
     await this.orgAction(actor, "agent_unarchived", ref);
     const by = actor.kind === "agent" ? actor.id : viewer.kind === "human" ? viewer.userId : null;

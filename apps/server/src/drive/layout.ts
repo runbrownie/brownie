@@ -1,0 +1,52 @@
+/**
+ * Where things live on the drive (runners spec §7.3). Every path is keyed on stable refs, ids and names Brownie owns,
+ * never on a handle or a display name.
+ */
+
+/** An agent's own folder: its notes, the files it shares, its skills, uploads and config folders. */
+export function agentFolder(ref: string): string {
+  return `/agents/${ref}`;
+}
+
+/** `CLAUDE_CONFIG_DIR` of the agent's main session, or of one of its sessions. */
+export function claudeConfigFolder(ref: string, sessionRef?: string): string {
+  return `${agentFolder(ref)}/.claude-config${sessionRef ? `-${sessionRef}` : ""}`;
+}
+
+/** `CODEX_HOME` of the agent's main session, or of one of its sessions. */
+export function codexHomeFolder(ref: string, sessionRef?: string): string {
+  return `${agentFolder(ref)}/.codex-home${sessionRef ? `-${sessionRef}` : ""}`;
+}
+
+/** Team files: every live agent reads and writes here, and it keeps history. */
+export const TEAM = "/team";
+
+export const LIBRARY = "/library";
+export const KITS = "/kits";
+export const PROFILES = "/profiles";
+export const AVATARS = "/avatars";
+export const ACCOUNTS = "/accounts";
+
+/** The roots only the server reads: each carries an empty ACL, and narrower carriers below it grant per item. */
+export const ADMIN_ONLY_ROOTS = [LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS] as const;
+
+export function libraryFolder(sourceId: string, skill: string): string {
+  return `${LIBRARY}/${sourceId}/${skill}`;
+}
+
+export function kitSkillFolder(kit: string, skill: string): string {
+  return `${KITS}/${kit}/skills/${skill}`;
+}
+
+export function profileFolder(name: string): string {
+  return `${PROFILES}/${name}`;
+}
+
+export function avatarFile(ref: string): string {
+  return `${AVATARS}/${ref}.svg`;
+}
+
+/** The live ChatGPT sign-in of one account. */
+export function accountFile(accountKey: string): string {
+  return `${ACCOUNTS}/chatgpt/${accountKey}/auth.json`;
+}

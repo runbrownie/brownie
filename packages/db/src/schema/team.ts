@@ -18,6 +18,7 @@ import {
   text,
   timestamp,
   unique,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { users } from "./auth.ts";
 import { principals } from "./principals.ts";
@@ -148,6 +149,8 @@ export const teamSettings = pgTable(
     maskablePng: bytea("maskable_png"),
     /** The first 16 hex characters of sha256(icon ‖ maskable): the icons' URL and ETag. Null for the default. */
     iconHash: text("icon_hash"),
+    /** This server's identity (drive paths and the address check). Generated once with the row; never written after. */
+    serverId: uuid("server_id").notNull().defaultRandom(),
   },
   (t) => [check("team_settings_singleton", sql`${t.id} = 1`)],
 );

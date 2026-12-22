@@ -28,6 +28,7 @@ import {
 import type { AgentRuntimes } from "../agents/runtimes.ts";
 import { projectsNamed } from "../agents/start.ts";
 import type { Config } from "../config.ts";
+import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import type { SpawnArgs, SpawnResult } from "../mcp/tools/spawn-agent.ts";
@@ -113,6 +114,8 @@ export class SpawnService {
       closing(): boolean;
       /** Tells the browsers about the new agent once its transaction has committed. */
       publishPrincipal: PublishPrincipal;
+      /** Runners spec §7.3: the spawned agent's folder and its /team entry, before its brief is handed off. */
+      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
       random?: () => string;
       now?: () => number;
     },
@@ -442,6 +445,7 @@ export class SpawnService {
       await this.discard(refOf(newId));
       return out;
     }
+    await syncAfterOrgChange(this.d.acl, this.d.log, out.child.id, { team: true });
     await this.d.publishPrincipal(out.child.id);
     // §5.2 step 5: the status before the hand-off; both hand-offs are enqueued after boot, never awaited.
     const status = await router.handOffBrief(out.brief, out.child);

@@ -11,6 +11,7 @@
     "dev": "pnpm --parallel --filter @brownie/server --filter @brownie/web dev",
     "build": "node scripts/build.mjs",
     "start": "node --env-file-if-exists=.env apps/server/dist/index.js",
+    "drive-issuer-key": "node --env-file-if-exists=.env apps/server/dist/index.js drive-issuer-key",
     "test": "vitest run",
     "test:fast": "vitest run --changed origin/main",
     "typecheck": "pnpm -r exec tsc --noEmit --checkers 1 && tsc --noEmit -p packages/shared/src/push-worker && tsc --noEmit -p apps/web/src/sw && tsc --noEmit -p apps/shell/src/sw",

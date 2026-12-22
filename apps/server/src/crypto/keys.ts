@@ -2,6 +2,7 @@ import { hkdfSync } from "node:crypto";
 
 export type KeyPurpose =
   | "better-auth"
+  | "drive-issuer"
   | "secret-encryption"
   | "signed-link"
   | "web-push"

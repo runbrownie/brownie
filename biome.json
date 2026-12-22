@@ -12,6 +12,7 @@
       "!packages/db/migrations/meta",
       "!apps/web/src/components/ui",
       "!packages/harness/src/codex/protocol",
+      "!apps/server/src/drive/api-types.ts",
       "!apps/web/src/test/fixtures/stream",
       "!apps/web/src/test/parity/inputs",
       "!images/browser/seccomp/*.json"

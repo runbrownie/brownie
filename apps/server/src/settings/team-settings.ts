@@ -33,12 +33,14 @@ const COLUMNS = {
   updatedAt: schema.teamSettings.updatedAt,
   updatedBy: schema.teamSettings.updatedBy,
   iconHash: schema.teamSettings.iconHash,
+  serverId: schema.teamSettings.serverId,
 };
 type Row = {
   settings: Partial<TeamSettingsValues>;
   updatedAt: Date | null;
   updatedBy: string | null;
   iconHash: string | null;
+  serverId: string;
 };
 /** The stored object read per key: a missing or invalid key reads as its default. */
 const fromRow = (r: Row): Current => ({
@@ -53,6 +55,9 @@ const values = ({
   iconHash: _icon,
   ...v
 }: Current): TeamSettingsValues => v;
+
+/** The first six hex characters of a server id: its short form in container and folder names. */
+export const sid6 = (id: string): string => id.replaceAll("-", "").slice(0, 6);
 
 /** The icons' hash: the first 16 hex characters of sha256(icon ‖ maskable), their URL and ETag (spec §4.4). */
 export const iconHashOf = (icon: Buffer, maskable: Buffer): string =>
@@ -92,6 +97,7 @@ export class TeamSettings {
   private constructor(
     private readonly db: Db,
     private current: Current,
+    private readonly id: string,
     private readonly log: Log,
     private readonly actions?: () => OrgActionsPort,
   ) {}
@@ -107,7 +113,12 @@ export class TeamSettings {
       .from(schema.teamSettings)
       .where(eq(schema.teamSettings.id, ROW_ID));
     if (!row) throw new Error("team_settings has no row; run the migrations");
-    return new TeamSettings(db, fromRow(row), log, actions);
+    return new TeamSettings(db, fromRow(row), row.serverId, log, actions);
+  }
+
+  /** This server's id: generated with the row, never changed, so it is read once. */
+  async serverId(): Promise<string> {
+    return this.id;
   }
 
   get(): Current {

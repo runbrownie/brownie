@@ -64,10 +64,22 @@ Requirements: Node 24, pnpm (`corepack enable`), Docker, and a Claude or ChatGPT
 
 ```sh
 git clone https://github.com/usebrownie/brownie.git && cd brownie
-docker compose -f docker-compose.dev.yml up -d        # Postgres
 cp .env.example .env                                   # set BROWNIE_SECRET_KEY: openssl rand -base64 32
-pnpm install && pnpm build && npm start
+pnpm install && pnpm build
+pnpm drive-issuer-key > .drive-issuer.pub              # the drive trusts this key; make it before compose
+docker compose -f docker-compose.dev.yml up -d         # Postgres and the drive
+npm start
 ```
+
+Make `.drive-issuer.pub` before the first `docker compose up`: if the file is missing, Docker creates a directory at that path and the drive can't read its key. The server refuses to boot when the drive (`BROWNIE_DRIVE_URL`, default http://127.0.0.1:7070) is unreachable or doesn't trust its key; the error `DRIVE_ISSUER_MISMATCH` means run `pnpm drive-issuer-key` again and give the drive that key.
+
+The compose init script creates the drive's database and roles only on an empty Postgres volume. If you already have a dev database, create them once by hand:
+
+```sh
+docker compose -f docker-compose.dev.yml exec -T postgres sh -c 'psql -U postgres -v ON_ERROR_STOP=1 -f -' < compose/mindmount/01-mindmount.sql
+```
+
+(`\getenv` reads `MINDMOUNT_OWNER_PASSWORD` and `MINDMOUNT_SERVER_PASSWORD` from the postgres container, so they must match what the drive services use.) Or start from a fresh volume: `docker compose -f docker-compose.dev.yml down -v`, which deletes the dev database.
 
 Open http://localhost:3000 and sign up; the first account sets up the team. Then:
 

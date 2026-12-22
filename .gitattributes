@@ -1,1 +1,2 @@
 packages/harness/src/codex/protocol/** linguist-generated=true
+apps/server/src/drive/api-types.ts linguist-generated=true

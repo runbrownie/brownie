@@ -1,0 +1,1 @@
+ALTER TABLE "agents" ADD COLUMN "drive_generation" integer DEFAULT 0 NOT NULL;

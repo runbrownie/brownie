@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { buildApp } from "./app.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
+import { driveIssuer } from "./drive/issuer.ts";
 import { refreshMainImages } from "./runtime/docker/refresh-main.ts";
 import { createShutdown, listenOrClose } from "./shutdown.ts";
 
@@ -23,6 +24,12 @@ async function main() {
       process.exit(1);
     }
     throw e;
+  }
+  // `pnpm drive-issuer-key`: the public key mindmount trusts for this server's tokens. Only the PEM goes to stdout, so
+  // it can be redirected straight into the issuer's `public_key_file`; nothing touches the database.
+  if (process.argv[2] === "drive-issuer-key") {
+    process.stdout.write(driveIssuer(config.secretKey).publicPem);
+    process.exit(0);
   }
   await migrate(config.databaseUrl, migrationsDir);
   const { db, sql, close } = createDb(config.databaseUrl);

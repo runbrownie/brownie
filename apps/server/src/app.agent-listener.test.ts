@@ -49,3 +49,12 @@ test("spec §5.3: a boot wake starts the agent with .mcp.json pointing at an age
     `http://127.0.0.1:${next.app.agentListener.port}/mcp`,
   );
 });
+
+test("the agent listener's status names this server", async () => {
+  h = await makeTestApp({ harnesses: { claude: { driver: new FakeDriver() } } });
+  const [row] = await h.sql`select server_id from team_settings where id = 1`;
+  const r = await fetch(`http://127.0.0.1:${h.app.agentListener.port}/api/status`);
+  const body = (await r.json()) as { version: string; serverId: string };
+  expect(body.serverId).toBe(row?.server_id);
+  expect(typeof body.version).toBe("string");
+});

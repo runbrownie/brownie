@@ -1,0 +1,2329 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "mindmount",
+    "description": "Multi-tenant file service for agents",
+    "license": { "name": "Apache-2.0", "identifier": "Apache-2.0" },
+    "version": "0.0.0"
+  },
+  "paths": {
+    "/v1/acl": {
+      "get": {
+        "tags": ["admin"],
+        "operationId": "read_acl",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AclResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "operationId": "put_acl",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/SetAclRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AclResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["admin"],
+        "operationId": "delete_acl",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "The path inherits its ACL again" },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/acl/readable-ids": {
+      "get": {
+        "tags": ["admin"],
+        "summary": "The carriers the caller can read, narrowed to the token's `paths` when it has them.",
+        "operationId": "readable_ids",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadableIdsResponse" }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/anchors": {
+      "get": {
+        "tags": ["admin"],
+        "summary": "The anchors at or below `path`, with their history policy and history size.",
+        "operationId": "list_anchors_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the previous page",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AnchorsResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "operationId": "put_anchor_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/PutAnchorRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["admin"],
+        "operationId": "delete_anchor_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Anchor removed; one with a history start or end stays as an inherit anchor, its ACL and policy cleared"
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batch": {
+      "post": {
+        "tags": ["batch"],
+        "summary": "Puts and deletes, each answered as its single-file route would answer it, in one\ntransaction. Shape problems refuse the whole batch before any database work; anything\nelse is the item's own result.",
+        "operationId": "batch_handler",
+        "requestBody": {
+          "description": "Part `items` first (JSON, `BatchItems`), then one `application/octet-stream` part per put body, named as its item's `body`",
+          "content": {
+            "multipart/form-data": { "schema": { "$ref": "#/components/schemas/BatchRequestForm" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/BatchResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "`Unavailable`, and when the request waited too long to start it says so: it did\nnothing, and the client sends it again after `Retry-After`.",
+            "headers": {
+              "x-mindmount-not-started": {
+                "schema": { "type": "string" },
+                "description": "true: the request did not start and may be sent again"
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/changes": {
+      "get": {
+        "tags": ["history"],
+        "operationId": "changes_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "recursive",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "RFC 3339 timestamp",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "RFC 3339 timestamp",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          { "name": "principal", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "actor", "in": "query", "required": false, "schema": { "type": "string" } },
+          {
+            "name": "op",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ChangeOp" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "format": "int64" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ChangesResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "The query ran out of the search time budget; narrow it and retry",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/delete-folder": {
+      "post": {
+        "tags": ["tree"],
+        "operationId": "delete_folder_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/DeleteFolderRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeleteFolderResponse" }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/edit": {
+      "post": {
+        "tags": ["tree"],
+        "operationId": "edit_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/EditRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "`Unavailable`, and when the request waited too long to start it says so: it did\nnothing, and the client sends it again after `Retry-After`.",
+            "headers": {
+              "x-mindmount-not-started": {
+                "schema": { "type": "string" },
+                "description": "true: the request did not start and may be sent again"
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/feed": {
+      "get": {
+        "tags": ["feed"],
+        "summary": "Opens the feed: any token that can read may. A draining instance, or one at\n`feed.max_connections`, answers `503 unavailable` before the upgrade; the mount stays on\nits 1 s rule and tries again with backoff. The scope is checked before the upgrade\nheaders, so a token that cannot read gets `403` whatever it sends. A token past its `exp`\ngets `401`, as an expired token does on any route, even inside the clock-skew leeway the\nother routes allow: its connection would close with 1008 at once.",
+        "operationId": "feed_handler",
+        "responses": {
+          "101": {
+            "description": "Switched to the feed websocket: JSON text frames, `hello` first (spec: the change feed, \"The wire\")"
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "Busy or a dependency is down; includes `Retry-After`.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/{path}": {
+      "get": {
+        "tags": ["files"],
+        "operationId": "get_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path without the leading slash, percent-encoded per segment",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "A change id or an RFC 3339 time: read the file that was at the path then (needs fs:versions)",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "manifest",
+            "in": "query",
+            "description": "Answer the file's manifest (JSON `Manifest`) instead of its bytes; a file within the inline limit has no chunks",
+            "required": false,
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "Serve only this version (ETag); 412 otherwise",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "description": "One tag, a list, weak tags or `*`; 304 when any names the current version",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "File content; with `?manifest`, the file's manifest",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": { "type": "integer", "format": "int32", "minimum": 0 }
+                }
+              },
+              "application/json": { "schema": { "$ref": "#/components/schemas/Manifest" } }
+            }
+          },
+          "206": { "description": "The requested range" },
+          "304": { "description": "Not modified" },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["files"],
+        "operationId": "put_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path without the leading slash, percent-encoded per segment",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "x-mindmount-metadata",
+            "in": "header",
+            "description": "JSON object stored as the file's metadata",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-mindmount-external-key",
+            "in": "header",
+            "description": "Integrator key, unique per tenant",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "UUID naming this operation; a retry with the same key gets the first attempt's result",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "description": "Only `*`: create only; never with `If-Match`",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-mindmount-content-hash",
+            "in": "header",
+            "description": "The content hash the file must have (lowercase hex); `422 content_mismatch` otherwise",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "manifest",
+            "in": "query",
+            "description": "Answer the written file's manifest too (`WrittenWithManifest`): the entry's fields plus `manifest`",
+            "required": false,
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "x-mindmount-copy-source",
+            "in": "header",
+            "description": "Copy the file at this path (percent-encoded, with its leading `/`) by reference, with no body; `404` when it is missing or not readable",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-mindmount-copy-source-if-match",
+            "in": "header",
+            "description": "With `x-mindmount-copy-source`: the source's ETag; `412` once the source changed",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "description": "File content; empty for a copy",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": { "type": "integer", "format": "int32", "minimum": 0 }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced: the entry, with `?manifest` a `WrittenWithManifest`",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/WrittenBody" } }
+            }
+          },
+          "201": {
+            "description": "Created: the entry, with `?manifest` a `WrittenWithManifest`",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/WrittenBody" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "422": {
+            "description": "`content_mismatch`: the content does not have the expected content hash.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "Busy or a dependency is down; includes `Retry-After`.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["files"],
+        "operationId": "delete_file_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path without the leading slash, percent-encoded per segment",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "UUID naming this operation; a retry with the same key gets the first attempt's result",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "description": "Only `*`: create only; never with `If-Match`",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Deleted" },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": ["files"],
+        "operationId": "head_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path without the leading slash, percent-encoded per segment",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "A change id or an RFC 3339 time: the file that was at the path then (needs fs:versions)",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "Serve only this version (ETag); 412 otherwise",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "description": "One tag, a list, weak tags or `*`; 304 when any names the current version",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "responses": {
+          "200": { "description": "File headers" },
+          "304": { "description": "Not modified" },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["files"],
+        "operationId": "patch_file",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "description": "File path without the leading slash, percent-encoded per segment",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "Required: the version the delta applies to",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "manifest",
+            "in": "query",
+            "description": "Answer the written file's manifest too (`WrittenWithManifest`)",
+            "required": false,
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "x-mindmount-content-hash",
+            "in": "header",
+            "description": "The content hash the result must have (lowercase hex); `422 content_mismatch` otherwise",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "UUID naming this operation; a retry with the same key gets the first attempt's result",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "description": "A librsync delta against the `If-Match` version",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": { "type": "integer", "format": "int32", "minimum": 0 }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Written: the entry, with `?manifest` a `WrittenWithManifest`",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/WrittenBody" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "422": {
+            "description": "`content_mismatch`: the content does not have the expected content hash.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "Busy or a dependency is down; includes `Retry-After`.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/glob": {
+      "post": {
+        "tags": ["search"],
+        "operationId": "glob_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/GlobRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GlobResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/grep": {
+      "post": {
+        "tags": ["search"],
+        "summary": "Matching lines (or files) as NDJSON, ending with the summary line.",
+        "operationId": "grep_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/GrepRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One JSON line per result, then a summary line",
+            "content": {
+              "application/x-ndjson": { "schema": { "$ref": "#/components/schemas/GrepLine" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/history/purge": {
+      "post": {
+        "tags": ["history"],
+        "summary": "Removes the past under a path: never a file's present version, never an open folder row.",
+        "operationId": "purge_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/PurgeRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/PurgeResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/links": {
+      "post": {
+        "tags": ["admin"],
+        "operationId": "create_link_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateLinkRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["admin"],
+        "operationId": "delete_link_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Link removed" },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/list": {
+      "get": {
+        "tags": ["browse"],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          { "name": "cursor", "in": "query", "required": false, "schema": { "type": "string" } },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "A change id or an RFC 3339 time: the point-in-time view of the folder, one level, as a PastListResponse (needs fs:versions)",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ListResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/lookup": {
+      "post": {
+        "tags": ["batch"],
+        "operationId": "lookup_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/LookupRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/LookupResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/metadata": {
+      "patch": {
+        "tags": ["tree"],
+        "operationId": "metadata_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/SetMetadataRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/move": {
+      "post": {
+        "tags": ["tree"],
+        "operationId": "move_handler",
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "UUID naming this operation; a retry with the same key gets the first attempt's result",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/MoveRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/MoveResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/read-batch": {
+      "post": {
+        "tags": ["batch"],
+        "summary": "One JSON line per item, then the summary, within the response budget.",
+        "operationId": "read_batch_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ReadBatchRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One JSON line per file, then a summary line",
+            "content": {
+              "application/x-ndjson": { "schema": { "$ref": "#/components/schemas/ReadBatchLine" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "Busy or a dependency is down; includes `Retry-After`.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/restore": {
+      "post": {
+        "tags": ["history"],
+        "operationId": "restore_handler",
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RestoreRequest" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/RestoreResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "503": {
+            "description": "Busy or a dependency is down; includes `Retry-After`.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/stat": {
+      "get": {
+        "tags": ["browse"],
+        "summary": "Reports the node at `path`. A link in the final segment is reported itself (lstat), and\nonly when the caller can see its target; links before it are followed. With `at`, the\nentry as it was then (a `PastEntry`), which needs `fs:versions`.",
+        "operationId": "stat",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "A change id or an RFC 3339 time: the entry as it was then, as a PastEntry (needs fs:versions)",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tenant/settings": {
+      "get": {
+        "tags": ["admin"],
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "headers": {
+              "etag": {
+                "schema": { "type": "string" },
+                "description": "The settings' tag, for If-Match on a PUT"
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/TenantSettings" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin"],
+        "operationId": "put_settings",
+        "parameters": [
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "Store only if the settings still have this ETag; 412 otherwise",
+            "required": false,
+            "schema": { "type": ["string", "null"] }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/TenantSettings" } }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "headers": {
+              "etag": { "schema": { "type": "string" }, "description": "The stored settings' tag" }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/TenantSettings" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "412": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tree": {
+      "get": {
+        "tags": ["search"],
+        "operationId": "tree_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Absolute path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "format": "int32", "minimum": 0 }
+          },
+          {
+            "name": "per_dir",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/TreeResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
+    "/v1/versions": {
+      "get": {
+        "tags": ["history"],
+        "operationId": "versions_handler",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The file now at this path; or give node_id",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "node_id",
+            "in": "query",
+            "description": "A file by id, a deleted one too; or give path",
+            "required": false,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "format": "int64" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/VersionsResponse" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AclEntry": {
+        "type": "object",
+        "required": ["principal_type", "principal_id", "can_read", "can_write"],
+        "properties": {
+          "can_read": { "type": "boolean" },
+          "can_write": { "type": "boolean" },
+          "principal_id": { "type": "string" },
+          "principal_type": { "$ref": "#/components/schemas/PrincipalType" }
+        }
+      },
+      "AclResponse": {
+        "type": "object",
+        "required": ["path", "carrier_path", "carrier_id", "explicit", "entries"],
+        "properties": {
+          "carrier_id": { "type": "string", "format": "uuid" },
+          "carrier_path": { "$ref": "#/components/schemas/FsPath" },
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/AclEntry" } },
+          "explicit": {
+            "type": "boolean",
+            "description": "True when `path` itself is the carrier."
+          },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        }
+      },
+      "AnchorEntry": {
+        "type": "object",
+        "description": "An anchor with its history policy and the size of the history it made: the versions whose\npolicy is this anchor's, and their content bytes in Postgres and in S3 (logical bytes: a\nchunk that several versions share counts once per version).",
+        "required": ["path", "versions", "bytes_inline", "bytes_object"],
+        "properties": {
+          "bytes_inline": { "type": "integer", "format": "int64", "minimum": 0 },
+          "bytes_object": { "type": "integer", "format": "int64", "minimum": 0 },
+          "history": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistorySetting",
+                "description": "The anchor's own policy; `null` inherits it."
+              },
+              { "type": "null" }
+            ]
+          },
+          "history_since": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When history last started here."
+          },
+          "history_until": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When history last ended here; `null` while on."
+          },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "versions": { "type": "integer", "format": "int64", "minimum": 0 },
+          "window_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "Set with `\"on\"`.",
+            "minimum": 0
+          }
+        }
+      },
+      "AnchorsResponse": {
+        "type": "object",
+        "description": "`GET /v1/anchors`: a page of anchors in path order. `next_cursor` is passed back as\n`cursor` for the next page; `None` on the last one.",
+        "required": ["anchors"],
+        "properties": {
+          "anchors": { "type": "array", "items": { "$ref": "#/components/schemas/AnchorEntry" } },
+          "next_cursor": {
+            "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }]
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "required": ["code", "message", "request_id"],
+        "properties": {
+          "code": { "$ref": "#/components/schemas/ErrorCode" },
+          "item_index": { "type": ["integer", "null"], "minimum": 0 },
+          "message": { "type": "string" },
+          "path": { "type": ["string", "null"] },
+          "request_id": { "type": "string" }
+        }
+      },
+      "BatchDelete": {
+        "type": "object",
+        "description": "A `DELETE` in a batch.",
+        "required": ["path"],
+        "properties": {
+          "if_match": { "type": ["string", "null"] },
+          "key": {
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "As the `Idempotency-Key` header."
+          },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "BatchItem": {
+        "oneOf": [
+          {
+            "allOf": [
+              { "$ref": "#/components/schemas/BatchPut" },
+              {
+                "type": "object",
+                "required": ["op"],
+                "properties": { "op": { "type": "string", "enum": ["put"] } }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              { "$ref": "#/components/schemas/BatchDelete" },
+              {
+                "type": "object",
+                "required": ["op"],
+                "properties": { "op": { "type": "string", "enum": ["delete"] } }
+              }
+            ]
+          }
+        ],
+        "description": "One item of a `POST /v1/batch`: a put or a delete, answered as the single-file route\nwould answer it."
+      },
+      "BatchItemResult": {
+        "type": "object",
+        "description": "One item's answer: the status the single-file route would give, with its entry (a put)\nor its error body. Unlike the rule above for responses, an empty `entry` or `error` is\nleft out rather than sent as `null`, as the batch's documented answer shows\n(`{\"status\": 204}`).",
+        "required": ["status"],
+        "properties": {
+          "entry": { "oneOf": [{ "$ref": "#/components/schemas/EntryMeta" }, { "type": "null" }] },
+          "error": { "oneOf": [{ "$ref": "#/components/schemas/ApiError" }, { "type": "null" }] },
+          "status": { "type": "integer", "format": "int32", "minimum": 0 }
+        }
+      },
+      "BatchItems": {
+        "type": "object",
+        "description": "The `items` part of a batch.",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/BatchItem" } }
+        },
+        "additionalProperties": false
+      },
+      "BatchPut": {
+        "type": "object",
+        "description": "A `PUT` in a batch: its fields are the `PUT` headers, its content the part named `body`.",
+        "required": ["path", "body"],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "The name of the `application/octet-stream` part that holds the content."
+          },
+          "external_key": { "type": ["string", "null"] },
+          "if_match": { "type": ["string", "null"] },
+          "if_none_match": {
+            "type": ["string", "null"],
+            "description": "Only `*`: the file must not exist. Never with `if_match`."
+          },
+          "key": {
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "As the `Idempotency-Key` header."
+          },
+          "media_type": { "type": ["string", "null"] },
+          "metadata": {},
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "BatchRequestForm": {
+        "type": "object",
+        "description": "The multipart body of a batch, as the OpenAPI document shows it.",
+        "required": ["items"],
+        "properties": {
+          "body": {
+            "type": ["array", "null"],
+            "items": { "type": "integer", "format": "binary", "minimum": 0 },
+            "description": "One part per put body, named as its item's `body`.",
+            "contentMediaType": "application/octet-stream"
+          },
+          "items": { "$ref": "#/components/schemas/BatchItems" }
+        }
+      },
+      "BatchResponse": {
+        "type": "object",
+        "required": ["inline_max_bytes", "items"],
+        "properties": {
+          "inline_max_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The tenant's inline limit, as read in the batch's transaction.",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/BatchItemResult" },
+            "description": "One result per item, in request order."
+          }
+        }
+      },
+      "ChangeEntry": {
+        "type": "object",
+        "description": "One audit row of `GET /v1/changes`, at the physical path where the data lived. A side\nthe caller may not see (unreadable, or outside the token's `paths`) is `null`, with\n`redacted` set.",
+        "required": [
+          "id",
+          "operation_id",
+          "node_id",
+          "op",
+          "redacted",
+          "principal",
+          "actor",
+          "created_at"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "Who did it: the token's `act.sub`, else the principal."
+          },
+          "content_hash": { "type": ["string", "null"] },
+          "context": {},
+          "created_at": { "type": "string", "format": "date-time" },
+          "id": { "type": "integer", "format": "int64" },
+          "node_id": { "type": "string", "format": "uuid" },
+          "old_path": { "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }] },
+          "op": { "$ref": "#/components/schemas/ChangeOp" },
+          "operation_id": { "type": "string", "format": "uuid" },
+          "path": { "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }] },
+          "principal": {
+            "type": "string",
+            "description": "Who is accountable: the token's `sub`."
+          },
+          "redacted": { "type": "boolean" },
+          "size_bytes": { "type": ["integer", "null"], "format": "int64" }
+        }
+      },
+      "ChangeOp": {
+        "type": "string",
+        "description": "What an audit row records, as stored in `changes.op` and returned by `GET /v1/changes`.",
+        "enum": [
+          "create",
+          "write",
+          "edit",
+          "move",
+          "delete",
+          "link",
+          "unlink",
+          "acl",
+          "policy",
+          "restore",
+          "metadata",
+          "purge"
+        ]
+      },
+      "ChangesResponse": {
+        "type": "object",
+        "description": "Newest first. `next_cursor` is passed back as `cursor` for the next page. A page may be\nempty while `next_cursor` is set (its rows were all hidden): keep paging while a cursor is\nreturned.",
+        "required": ["changes"],
+        "properties": {
+          "changes": { "type": "array", "items": { "$ref": "#/components/schemas/ChangeEntry" } },
+          "next_cursor": { "type": ["integer", "null"], "format": "int64" }
+        }
+      },
+      "CreateLinkRequest": {
+        "type": "object",
+        "required": ["path", "target"],
+        "properties": {
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "target": { "$ref": "#/components/schemas/FsPath" },
+          "traverse": {
+            "type": "boolean",
+            "description": "Whether tree/glob/grep descend into this link. Defaults to false."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeleteFolderRequest": {
+        "type": "object",
+        "required": ["path"],
+        "properties": { "path": { "$ref": "#/components/schemas/FsPath" } },
+        "additionalProperties": false
+      },
+      "DeleteFolderResponse": {
+        "type": "object",
+        "required": ["deleted"],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files deleted (anchors and links are not counted).",
+            "minimum": 0
+          }
+        }
+      },
+      "EditRequest": {
+        "type": "object",
+        "required": ["path", "old", "new"],
+        "properties": {
+          "if_version": { "type": ["integer", "null"], "format": "int64" },
+          "new": { "type": "string" },
+          "old": { "type": "string" },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "replace_all": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "EntryMeta": {
+        "type": "object",
+        "description": "Metadata for one entry: returned by `stat`, `list`, and every write.",
+        "required": ["path", "name", "kind", "implicit", "can_write"],
+        "properties": {
+          "acl_id": { "type": ["string", "null"], "format": "uuid" },
+          "can_write": { "type": "boolean" },
+          "content_hash": {
+            "type": ["string", "null"],
+            "description": "The Dropbox content hash (`content_hash::ContentHash`), lowercase hex."
+          },
+          "created_at": { "type": ["string", "null"], "format": "date-time" },
+          "created_by": { "type": ["string", "null"] },
+          "etag": { "type": ["string", "null"] },
+          "implicit": {
+            "type": "boolean",
+            "description": "True for a folder that exists only because paths exist under it."
+          },
+          "kind": { "$ref": "#/components/schemas/NodeKind" },
+          "link_target": {
+            "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }]
+          },
+          "media_type": { "type": ["string", "null"] },
+          "metadata": {},
+          "modified_at": { "type": ["string", "null"], "format": "date-time" },
+          "modified_by": { "type": ["string", "null"] },
+          "name": { "type": "string" },
+          "node_id": { "type": ["string", "null"], "format": "uuid" },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "size_bytes": { "type": ["integer", "null"], "format": "int64" },
+          "traverse": { "type": ["boolean", "null"] },
+          "version": { "type": ["integer", "null"], "format": "int64" }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_path",
+          "invalid_request",
+          "unauthenticated",
+          "forbidden",
+          "not_found",
+          "already_exists",
+          "not_a_directory",
+          "is_a_directory",
+          "link_loop",
+          "external_key_conflict",
+          "version_conflict",
+          "too_large",
+          "content_mismatch",
+          "delta_too_complex",
+          "unavailable",
+          "internal"
+        ]
+      },
+      "FsPath": { "type": "string" },
+      "GlobRequest": {
+        "type": "object",
+        "required": ["path", "pattern"],
+        "properties": {
+          "limit": { "type": ["integer", "null"], "minimum": 0 },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "pattern": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "GlobResponse": {
+        "type": "object",
+        "required": ["paths", "complete"],
+        "properties": {
+          "complete": { "type": "boolean" },
+          "paths": { "type": "array", "items": { "$ref": "#/components/schemas/FsPath" } },
+          "truncated_reason": {
+            "oneOf": [{ "$ref": "#/components/schemas/TruncatedReason" }, { "type": "null" }]
+          }
+        }
+      },
+      "GrepLine": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A matching line, or a context line around one. A line longer than the server's\nline limit is cut and ends with `…`.",
+            "required": ["path", "line_number", "line", "context", "type"],
+            "properties": {
+              "context": { "type": "boolean" },
+              "line": { "type": "string" },
+              "line_number": { "type": "integer", "format": "int64", "minimum": 0 },
+              "path": { "$ref": "#/components/schemas/FsPath" },
+              "type": { "type": "string", "enum": ["match"] }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["path", "type"],
+            "properties": {
+              "count": { "type": ["integer", "null"], "format": "int64", "minimum": 0 },
+              "path": { "$ref": "#/components/schemas/FsPath" },
+              "type": { "type": "string", "enum": ["file"] }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["complete", "skipped_files", "files_scanned", "type"],
+            "properties": {
+              "complete": { "type": "boolean" },
+              "files_scanned": { "type": "integer", "format": "int64", "minimum": 0 },
+              "skipped_files": { "type": "integer", "format": "int64", "minimum": 0 },
+              "truncated_reason": {
+                "oneOf": [{ "$ref": "#/components/schemas/TruncatedReason" }, { "type": "null" }]
+              },
+              "type": { "type": "string", "enum": ["summary"] }
+            }
+          }
+        ],
+        "description": "One NDJSON line of a `grep` response. Results come in search-scope order (the root\nfolder, then each followed link), and in path order within a scope; the last line is\nalways `Summary`."
+      },
+      "GrepOutput": {
+        "type": "string",
+        "description": "What `grep` reports for each matching file: its lines, its path, or its path and count.",
+        "enum": ["files", "lines", "count"]
+      },
+      "GrepRequest": {
+        "type": "object",
+        "description": "Searches the files with searchable text (text content kept in Postgres) under `path`;\nbinary files and files in S3 are skipped and counted. Results come in search-scope order\n(the root folder, then each followed link), and in path order within a scope.",
+        "required": ["path", "pattern"],
+        "properties": {
+          "case_insensitive": { "type": "boolean" },
+          "context_lines": { "type": "integer", "format": "int32", "minimum": 0 },
+          "fixed": { "type": "boolean" },
+          "include_glob": {
+            "type": ["string", "null"],
+            "description": "Matches the file name, or the path relative to `path` when it contains `/`."
+          },
+          "limit": { "type": ["integer", "null"], "minimum": 0 },
+          "output": { "$ref": "#/components/schemas/GrepOutput" },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "pattern": {
+            "type": "string",
+            "description": "Rust `regex` syntax, or a literal string when `fixed` is set."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistorySetting": {
+        "type": "string",
+        "description": "A folder's own history policy, as `PUT /v1/anchors` sets it.",
+        "enum": ["on", "off"]
+      },
+      "ListResponse": {
+        "type": "object",
+        "required": ["entries"],
+        "properties": {
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/EntryMeta" } },
+          "next_cursor": { "type": ["string", "null"] }
+        }
+      },
+      "LookupRequest": {
+        "type": "object",
+        "properties": {
+          "external_keys": { "type": ["array", "null"], "items": { "type": "string" } },
+          "node_ids": { "type": ["array", "null"], "items": { "type": "string", "format": "uuid" } }
+        },
+        "additionalProperties": false
+      },
+      "LookupResponse": {
+        "type": "object",
+        "required": ["entries"],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EntryMeta" },
+            "description": "Entries at their physical paths."
+          }
+        }
+      },
+      "Manifest": {
+        "type": "object",
+        "description": "A file's chunks (chunked storage spec, section 4): chunk `i` covers bytes\n`i * chunk_bytes` up to `min((i + 1) * chunk_bytes, size)`. A file within the inline limit\nhas no chunks.",
+        "required": ["chunk_bytes", "size", "chunks"],
+        "properties": {
+          "chunk_bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+          "chunks": { "type": "array", "items": { "$ref": "#/components/schemas/ManifestChunk" } },
+          "size": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "ManifestChunk": {
+        "type": "object",
+        "description": "One chunk of a `Manifest`: its id, and its block hash (64 lowercase hex digits), the\ncontent hash's block for that range.",
+        "required": ["id", "hash"],
+        "properties": { "hash": { "type": "string" }, "id": { "type": "string", "format": "uuid" } }
+      },
+      "MoveRequest": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "$ref": "#/components/schemas/FsPath" },
+          "overwrite": { "type": "boolean" },
+          "target_if_match": {
+            "type": ["string", "null"],
+            "description": "With `overwrite`, replace the destination only while its ETag is this one."
+          },
+          "to": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "MoveResponse": {
+        "type": "object",
+        "required": ["from", "to", "moved"],
+        "properties": {
+          "from": { "$ref": "#/components/schemas/FsPath" },
+          "moved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Nodes that moved: the folder's anchor if it has one, and every node under it.",
+            "minimum": 0
+          },
+          "to": { "$ref": "#/components/schemas/FsPath" }
+        }
+      },
+      "NodeKind": { "type": "string", "enum": ["file", "link", "dir"] },
+      "PrincipalType": { "type": "string", "enum": ["user", "group", "tenant"] },
+      "PurgeRequest": {
+        "type": "object",
+        "description": "`POST /v1/history/purge`: removes the past versions at or below `path` (and those of the\nfiles now there), and its ended folder rows; `before`, a change id or an RFC 3339 time,\nkeeps what started at or after it. The present version of a file is never removed.\n`dry_run` answers what would go and removes nothing.",
+        "required": ["path"],
+        "properties": {
+          "before": { "type": ["string", "null"] },
+          "dry_run": { "type": "boolean" },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "PurgeResponse": {
+        "type": "object",
+        "description": "What a purge removed, or with `dry_run` would remove: the versions and the content they\nheld (inline bytes, plus each S3 version's size).",
+        "required": ["versions", "bytes"],
+        "properties": {
+          "bytes": { "type": "integer", "format": "int64", "minimum": 0 },
+          "versions": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "PutAnchorRequest": {
+        "type": "object",
+        "description": "Request bodies are strict so that a misspelled optional field (a concurrency guard) is\nrefused instead of dropped; responses stay lenient so that an older client reads a newer server.",
+        "required": ["path"],
+        "properties": {
+          "history": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistorySetting",
+                "description": "The folder's history policy; `null` (or absent) inherits it from the folder above."
+              },
+              { "type": "null" }
+            ]
+          },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "window_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many days a version is kept once its state ended: 1 to 365, 30 when absent. Only\nwith `\"on\"`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadBatchItem": {
+        "type": "object",
+        "description": "One file's `meta` and, for inline text, its `content`; or the `error` for that path alone.",
+        "required": ["path"],
+        "properties": {
+          "content": { "type": ["string", "null"] },
+          "error": { "oneOf": [{ "$ref": "#/components/schemas/ErrorCode" }, { "type": "null" }] },
+          "meta": { "oneOf": [{ "$ref": "#/components/schemas/EntryMeta" }, { "type": "null" }] },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        }
+      },
+      "ReadBatchLine": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/ReadBatchItem" },
+          { "$ref": "#/components/schemas/ReadBatchSummary" }
+        ],
+        "description": "One NDJSON line of a `read-batch` response."
+      },
+      "ReadBatchRequest": {
+        "type": "object",
+        "description": "Exactly one of `paths` and `prefix`.",
+        "properties": {
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "Prefix mode: continue after this path, the `next_cursor` of the previous response."
+          },
+          "include_links_and_anchors": {
+            "type": "boolean",
+            "description": "Prefix mode: also return links and readable anchors, not only files."
+          },
+          "inline_max_bytes": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "Inline content larger than this is left out; `0` returns metadata only.",
+            "minimum": 0
+          },
+          "max_bytes": {
+            "type": ["integer", "null"],
+            "description": "Response budget; defaults to, and is capped by, the server's `read_batch_max_bytes`.",
+            "minimum": 0
+          },
+          "paths": {
+            "type": ["array", "null"],
+            "items": { "$ref": "#/components/schemas/FsPath" }
+          },
+          "prefix": { "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }] }
+        },
+        "additionalProperties": false
+      },
+      "ReadBatchSummary": {
+        "type": "object",
+        "description": "The last line: `complete` is false when the byte budget or the entry cap cut the output.",
+        "required": ["complete"],
+        "properties": {
+          "complete": { "type": "boolean" },
+          "next_cursor": {
+            "type": ["string", "null"],
+            "description": "Prefix mode, when `complete` is false: pass it as `cursor` to continue."
+          }
+        }
+      },
+      "ReadableIdsResponse": {
+        "type": "object",
+        "required": ["all", "ids"],
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "True only for admin/root callers without a `paths` restriction: no filter applies."
+          },
+          "ids": {
+            "type": "array",
+            "items": { "type": "string", "format": "uuid" },
+            "description": "Readable carriers; with `paths`, only those on, above or below an allowed prefix."
+          },
+          "paths": {
+            "type": ["array", "null"],
+            "items": { "$ref": "#/components/schemas/FsPath" },
+            "description": "The token's `paths` restriction. A carrier such as `/` also governs content outside\nit, so integrators filter by these prefixes as well as by `ids`."
+          }
+        }
+      },
+      "RestoreRequest": {
+        "type": "object",
+        "description": "`POST /v1/restore`: writes what was at `path` at the moment `at` back as new versions; it\nnever rewrites history. A file goes to `to` (default `path`); a taken path is refused\nunless `overwrite` is set. `if_match` guards the live file at the destination;\n`if_unchanged_since` refuses when anything at the destination changed after that change.\nThe two conditions exclude each other.",
+        "required": ["path", "at"],
+        "properties": {
+          "at": { "type": "string", "description": "A change id or an RFC 3339 time." },
+          "if_match": { "type": ["string", "null"] },
+          "if_unchanged_since": { "type": ["integer", "null"], "format": "int64" },
+          "overwrite": { "type": "boolean" },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "to": { "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }] }
+        },
+        "additionalProperties": false
+      },
+      "RestoreResponse": {
+        "type": "object",
+        "description": "What a restore did: the paths it wrote new content to, the deleted or moved-out files it\nbrought back, and the files it deleted.",
+        "required": ["written", "returned", "deleted"],
+        "properties": {
+          "deleted": { "type": "array", "items": { "$ref": "#/components/schemas/FsPath" } },
+          "returned": { "type": "array", "items": { "$ref": "#/components/schemas/FsPath" } },
+          "written": { "type": "array", "items": { "$ref": "#/components/schemas/FsPath" } }
+        }
+      },
+      "SetAclRequest": {
+        "type": "object",
+        "required": ["path", "entries"],
+        "properties": {
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/AclEntry" } },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "SetMetadataRequest": {
+        "type": "object",
+        "required": ["path", "metadata"],
+        "properties": {
+          "if_version": { "type": ["integer", "null"], "format": "int64" },
+          "metadata": {},
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "TenantSettings": {
+        "type": "object",
+        "description": "Stored per-tenant overrides; `None` means \"use the server default\". A `PUT` replaces\nevery setting, so an unknown (misspelled) field is rejected rather than silently\nresetting the one it meant.",
+        "properties": { "inline_max_bytes": { "type": ["integer", "null"], "minimum": 0 } },
+        "additionalProperties": false
+      },
+      "TreeEntry": {
+        "type": "object",
+        "description": "One entry of a `tree` walk, at the path it was reached by (virtual through a link).",
+        "required": ["path", "kind", "implicit", "depth"],
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the children of the walked folder.",
+            "minimum": 0
+          },
+          "implicit": { "type": "boolean" },
+          "kind": { "$ref": "#/components/schemas/NodeKind" },
+          "link_target": {
+            "oneOf": [{ "$ref": "#/components/schemas/FsPath" }, { "type": "null" }]
+          },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "size_bytes": { "type": ["integer", "null"], "format": "int64" }
+        }
+      },
+      "TreeResponse": {
+        "type": "object",
+        "description": "A breadth-first walk, each folder's children in name order.",
+        "required": ["entries", "more", "complete"],
+        "properties": {
+          "complete": { "type": "boolean" },
+          "entries": { "type": "array", "items": { "$ref": "#/components/schemas/TreeEntry" } },
+          "more": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FsPath" },
+            "description": "The folders whose listing was cut at `per_dir` children."
+          },
+          "truncated_reason": {
+            "oneOf": [{ "$ref": "#/components/schemas/TruncatedReason" }, { "type": "null" }]
+          }
+        }
+      },
+      "TruncatedReason": {
+        "type": "string",
+        "description": "Why a search stopped before covering everything it was asked to.",
+        "enum": ["time", "bytes", "scopes", "limit"]
+      },
+      "VersionEntry": {
+        "type": "object",
+        "description": "One version of a file in `GET /v1/versions`: its start change and the path the file had\nthen. The op, principal, actor and start time are those of the start change; `updated_at` is\nits last merged save. A delete version has no content, size or hash.",
+        "required": [
+          "change_id",
+          "kind",
+          "op",
+          "path",
+          "created_at",
+          "updated_at",
+          "principal",
+          "actor",
+          "has_content"
+        ],
+        "properties": {
+          "actor": { "type": "string" },
+          "change_id": { "type": "integer", "format": "int64" },
+          "content_hash": { "type": ["string", "null"] },
+          "created_at": { "type": "string", "format": "date-time" },
+          "has_content": { "type": "boolean" },
+          "kind": { "$ref": "#/components/schemas/VersionKind" },
+          "op": { "$ref": "#/components/schemas/ChangeOp" },
+          "path": { "$ref": "#/components/schemas/FsPath" },
+          "principal": { "type": "string" },
+          "size_bytes": { "type": ["integer", "null"], "format": "int64" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "VersionKind": {
+        "type": "string",
+        "description": "What made a version of a file, as stored in `versions.kind`.",
+        "enum": ["save", "create", "restore", "move", "delete", "baseline"]
+      },
+      "VersionsResponse": {
+        "type": "object",
+        "description": "One file's versions, newest first, following its renames. `next_cursor` is passed back as\n`cursor` for the next page; `None` on the last one.",
+        "required": ["node_id", "versions"],
+        "properties": {
+          "next_cursor": { "type": ["integer", "null"], "format": "int64" },
+          "node_id": { "type": "string", "format": "uuid" },
+          "versions": { "type": "array", "items": { "$ref": "#/components/schemas/VersionEntry" } }
+        }
+      },
+      "WrittenBody": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/EntryMeta" },
+          { "$ref": "#/components/schemas/WrittenWithManifest" }
+        ],
+        "description": "A write's answer: its entry, or with `?manifest` its entry and the written file's\nmanifest."
+      },
+      "WrittenWithManifest": {
+        "allOf": [
+          { "$ref": "#/components/schemas/EntryMeta" },
+          {
+            "type": "object",
+            "required": ["manifest"],
+            "properties": { "manifest": { "$ref": "#/components/schemas/Manifest" } }
+          }
+        ],
+        "description": "A write's answer with `?manifest`: the entry, and the manifest of the content written."
+      }
+    }
+  }
+}

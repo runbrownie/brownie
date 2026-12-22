@@ -1,0 +1,246 @@
+import { Readable } from "node:stream";
+import type { components } from "./api-types.ts";
+
+export type DriveEntry = {
+  path: string;
+  name: string;
+  kind: "file" | "dir" | "link";
+  size: number | null;
+  etag: string;
+  modifiedAt: string;
+  canWrite: boolean;
+  linkTarget: string | null;
+};
+export type AclEntry = { principal: `user:${string}` | `group:${string}`; write: boolean };
+
+export const DRIVE_NAME_REFUSED = "The drive doesn't allow this name.";
+export const DRIVE_TOO_LARGE = "Too large. The limit is 72 MB.";
+
+export class DriveError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DriveError";
+  }
+}
+
+export interface DriveClient {
+  stat(path: string): Promise<DriveEntry | undefined>;
+  list(path: string): Promise<DriveEntry[]>;
+  read(path: string): Promise<{ body: Buffer; etag: string } | undefined>;
+  readStream(
+    path: string,
+  ): Promise<{ body: NodeJS.ReadableStream; size: number; etag: string } | undefined>;
+  write(
+    path: string,
+    body: Buffer | NodeJS.ReadableStream,
+    o?: { ifMatch?: string; ifNoneMatch?: "*" },
+  ): Promise<{ etag: string }>;
+  copy(from: string, to: string): Promise<void>;
+  move(from: string, to: string): Promise<void>;
+  /** A missing path is success. */
+  remove(path: string): Promise<void>;
+  removeFolder(path: string): Promise<void>;
+  link(path: string, target: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+  /** Creates the folder when it's missing. */
+  setAcl(path: string, entries: AclEntry[]): Promise<void>;
+  /** Creates the folder when it's missing. */
+  setAnchor(path: string, history: "on" | "off"): Promise<void>;
+  restore(path: string, at: Date): Promise<void>;
+}
+
+type EntryMeta = components["schemas"]["EntryMeta"];
+
+const toEntry = (m: EntryMeta): DriveEntry => ({
+  path: m.path,
+  name: m.name,
+  kind: m.kind,
+  size: m.size_bytes ?? null,
+  etag: m.etag ?? "",
+  modifiedAt: m.modified_at ?? "",
+  canWrite: m.can_write,
+  linkTarget: m.link_target ?? null,
+});
+
+/** `/a b/c` → `/a%20b/c`: each segment encoded, the slashes kept. */
+const encodePath = (p: string) =>
+  p
+    .split("/")
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+
+async function failure(res: Response): Promise<DriveError> {
+  let code = "";
+  let message = "";
+  try {
+    const body = (await res.json()) as { code?: string; message?: string };
+    code = body.code ?? "";
+    message = body.message ?? "";
+  } catch {
+    // not JSON: the status alone says it
+  }
+  if (code === "invalid_path")
+    return new DriveError(res.status, "name_refused", DRIVE_NAME_REFUSED);
+  if (res.status === 403) return new DriveError(403, "forbidden", message || "Forbidden");
+  if (res.status === 412) return new DriveError(412, "stale", message || "The file changed.");
+  if (res.status === 413 || code === "too_large")
+    return new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+  return new DriveError(
+    res.status,
+    code || "drive_error",
+    message || `The drive answered ${res.status}.`,
+  );
+}
+
+export function httpDriveClient(o: {
+  url: string;
+  token: () => Promise<string>;
+  fetch?: typeof fetch;
+}): DriveClient {
+  const base = o.url.replace(/\/$/, "");
+  const doFetch = o.fetch ?? fetch;
+
+  const call = async (
+    method: string,
+    pathAndQuery: string,
+    init: {
+      json?: unknown;
+      body?: Buffer | NodeJS.ReadableStream;
+      headers?: Record<string, string>;
+    } = {},
+  ): Promise<Response> => {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${await o.token()}`,
+      ...init.headers,
+    };
+    let body: RequestInit["body"];
+    if (init.json !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(init.json);
+    } else if (init.body) {
+      headers["content-type"] = "application/octet-stream";
+      body = Buffer.isBuffer(init.body)
+        ? new Uint8Array(init.body)
+        : (Readable.from(init.body) as unknown as RequestInit["body"]);
+    }
+    return doFetch(`${base}${pathAndQuery}`, {
+      method,
+      headers,
+      body,
+      duplex: "half",
+    } as RequestInit);
+  };
+  const query = (p: string, extra: Record<string, string> = {}) =>
+    `?${new URLSearchParams({ path: p, ...extra }).toString()}`;
+  const ok = async (res: Response) => {
+    if (!res.ok) throw await failure(res);
+    return res;
+  };
+  /** A 404 is an answer, not a failure: free the connection by cancelling the unread body. */
+  const missing = (res: Response) => {
+    void res.body?.cancel().catch(() => {});
+  };
+  const json = async <T>(res: Response) => (await ok(res)).json() as Promise<T>;
+  const file = (p: string) => `/v1/files${encodePath(p)}`;
+
+  return {
+    async stat(p) {
+      const res = await call("GET", `/v1/stat${query(p)}`);
+      if (res.status === 404) {
+        missing(res);
+        return undefined;
+      }
+      return toEntry(await json<EntryMeta>(res));
+    },
+    async list(p) {
+      const out: DriveEntry[] = [];
+      let cursor: string | null | undefined;
+      do {
+        const res = await call("GET", `/v1/list${query(p, cursor ? { cursor } : {})}`);
+        if (res.status === 404) {
+          missing(res);
+          return out;
+        }
+        const page = await json<components["schemas"]["ListResponse"]>(res);
+        out.push(...page.entries.map(toEntry));
+        cursor = page.next_cursor;
+      } while (cursor);
+      return out;
+    },
+    async read(p) {
+      const res = await call("GET", file(p));
+      if (res.status === 404) {
+        missing(res);
+        return undefined;
+      }
+      await ok(res);
+      return { body: Buffer.from(await res.arrayBuffer()), etag: res.headers.get("etag") ?? "" };
+    },
+    async readStream(p) {
+      const res = await call("GET", file(p));
+      if (res.status === 404) {
+        missing(res);
+        return undefined;
+      }
+      await ok(res);
+      if (!res.body) throw new DriveError(res.status, "drive_error", "The drive sent no body.");
+      return {
+        body: Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
+        size: Number(res.headers.get("content-length") ?? 0),
+        etag: res.headers.get("etag") ?? "",
+      };
+    },
+    async write(p, body, opts = {}) {
+      const headers: Record<string, string> = {};
+      if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
+      if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
+      const meta = await json<EntryMeta>(await call("PUT", file(p), { body, headers }));
+      return { etag: meta.etag ?? "" };
+    },
+    async copy(from, to) {
+      await ok(
+        await call("PUT", file(to), { headers: { "x-mindmount-copy-source": encodePath(from) } }),
+      );
+    },
+    async move(from, to) {
+      await ok(await call("POST", "/v1/move", { json: { from, to } }));
+    },
+    async remove(p) {
+      const res = await call("DELETE", file(p));
+      if (res.status === 404) missing(res);
+      else await ok(res);
+    },
+    async removeFolder(p) {
+      await ok(await call("POST", "/v1/delete-folder", { json: { path: p } }));
+    },
+    // The API takes absolute paths; the mount shows the link relative to its folder.
+    async link(p, target) {
+      await ok(await call("POST", "/v1/links", { json: { path: p, target } }));
+    },
+    async unlink(p) {
+      await ok(await call("DELETE", `/v1/links${query(p)}`));
+    },
+    async setAcl(p, entries) {
+      const mapped = entries.map((e) => {
+        const [type, ...id] = e.principal.split(":");
+        return {
+          principal_type: type,
+          principal_id: id.join(":"),
+          can_read: true,
+          can_write: e.write,
+        };
+      });
+      await ok(await call("PUT", "/v1/acl", { json: { path: p, entries: mapped } }));
+    },
+    async setAnchor(p, history) {
+      await ok(await call("PUT", "/v1/anchors", { json: { path: p, history } }));
+    },
+    async restore(p, at) {
+      await ok(await call("POST", "/v1/restore", { json: { path: p, at: at.toISOString() } }));
+    },
+  };
+}

@@ -1,0 +1,166 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, test } from "vitest";
+import { DRIVE_NAME_REFUSED, type DriveClient, DriveError } from "../client.ts";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The behaviours every DriveClient must have. It runs against real mindmount (`client.int.test.ts`) and against
+ * the in-memory fake (`fake-drive.test.ts`), so the fake can't drift from the real drive.
+ */
+export function driveContract(make: () => DriveClient) {
+  const fresh = () => ({ drive: make(), root: `/t-${randomUUID().slice(0, 8)}` });
+
+  describe("the drive contract", () => {
+    test("a write then a read returns the bytes and the same etag", async () => {
+      const { drive, root } = fresh();
+      const { etag } = await drive.write(`${root}/a b?.txt`, Buffer.from("hello"));
+      const read = await drive.read(`${root}/a b?.txt`);
+      expect(read?.body.toString()).toBe("hello");
+      expect(read?.etag).toBe(etag);
+      expect((await drive.stat(`${root}/a b?.txt`))?.etag).toBe(etag);
+    });
+
+    test("a stream write reads back and readStream reports its size", async () => {
+      const { drive, root } = fresh();
+      const { Readable } = await import("node:stream");
+      await drive.write(`${root}/s.bin`, Readable.from([Buffer.from("ab"), Buffer.from("cde")]));
+      const s = await drive.readStream(`${root}/s.bin`);
+      const chunks: Buffer[] = [];
+      if (!s) throw new Error("missing");
+      for await (const c of s.body as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
+      expect(Buffer.concat(chunks).toString()).toBe("abcde");
+      expect(s.size).toBe(5);
+    });
+
+    test("a missing path reads and stats as undefined", async () => {
+      const { drive, root } = fresh();
+      expect(await drive.read(`${root}/nope`)).toBeUndefined();
+      expect(await drive.readStream(`${root}/nope`)).toBeUndefined();
+      expect(await drive.stat(`${root}/nope`)).toBeUndefined();
+    });
+
+    test("ifMatch with a stale etag rejects with 412 and leaves the file", async () => {
+      const { drive, root } = fresh();
+      const first = await drive.write(`${root}/f`, Buffer.from("one"));
+      await drive.write(`${root}/f`, Buffer.from("two"), { ifMatch: first.etag });
+      await expect(
+        drive.write(`${root}/f`, Buffer.from("three"), { ifMatch: first.etag }),
+      ).rejects.toMatchObject({
+        status: 412,
+        code: "stale",
+      });
+      expect((await drive.read(`${root}/f`))?.body.toString()).toBe("two");
+    });
+
+    test("ifNoneMatch * refuses to overwrite an existing file", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/f`, Buffer.from("one"), { ifNoneMatch: "*" });
+      await expect(
+        drive.write(`${root}/f`, Buffer.from("two"), { ifNoneMatch: "*" }),
+      ).rejects.toMatchObject({
+        status: 412,
+      });
+    });
+
+    test("move is atomic: the source 404s and the target reads", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/from.txt`, Buffer.from("m"));
+      await drive.move(`${root}/from.txt`, `${root}/deep/er/to.txt`);
+      expect(await drive.stat(`${root}/from.txt`)).toBeUndefined();
+      expect((await drive.read(`${root}/deep/er/to.txt`))?.body.toString()).toBe("m");
+    });
+
+    test("copy of one file leaves the source", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/a`, Buffer.from("c"));
+      await drive.copy(`${root}/a`, `${root}/b`);
+      expect((await drive.read(`${root}/a`))?.body.toString()).toBe("c");
+      expect((await drive.read(`${root}/b`))?.body.toString()).toBe("c");
+    });
+
+    test("copy of a file whose name has a space and non-ASCII characters works", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/my fïle ünï.txt`, Buffer.from("u"));
+      await drive.copy(`${root}/my fïle ünï.txt`, `${root}/copy ö.txt`);
+      expect((await drive.read(`${root}/copy ö.txt`))?.body.toString()).toBe("u");
+    });
+
+    test("list returns a folder's entries across pages and kinds", async () => {
+      const { drive, root } = fresh();
+      for (let i = 0; i < 5; i++) await drive.write(`${root}/d/f${i}`, Buffer.from("x"));
+      await drive.write(`${root}/d/sub/g`, Buffer.from("x"));
+      const entries = await drive.list(`${root}/d`);
+      expect(entries.map((e) => `${e.name}:${e.kind}`).sort()).toEqual(
+        ["f0:file", "f1:file", "f2:file", "f3:file", "f4:file", "sub:dir"].sort(),
+      );
+    });
+
+    test("link to another folder resolves on stat with linkTarget", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/library/s/x/SKILL.md`, Buffer.from("s"));
+      await drive.link(`${root}/agent/skills`, `${root}/library/s/x`);
+      const entry = await drive.stat(`${root}/agent/skills`);
+      expect(entry?.kind).toBe("link");
+      expect(entry?.linkTarget).toBe(`${root}/library/s/x`);
+      await drive.unlink(`${root}/agent/skills`);
+      expect(await drive.stat(`${root}/agent/skills`)).toBeUndefined();
+    });
+
+    test("setAcl on a missing folder creates it", async () => {
+      const { drive, root } = fresh();
+      await drive.setAcl(`${root}/team`, [{ principal: "user:u1", write: true }]);
+      expect((await drive.stat(`${root}/team`))?.kind).toBe("dir");
+    });
+
+    test("setAnchor on a missing folder creates it", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(`${root}/hist`, "on");
+      expect((await drive.stat(`${root}/hist`))?.kind).toBe("dir");
+    });
+
+    test("restore at a time before a delete brings the file back", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      await drive.write(`${root}/r.txt`, Buffer.from("before"));
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.remove(`${root}/r.txt`);
+      expect(await drive.stat(`${root}/r.txt`)).toBeUndefined();
+      await drive.restore(`${root}/r.txt`, at);
+      expect((await drive.read(`${root}/r.txt`))?.body.toString()).toBe("before");
+    });
+
+    test("restore of a path with no history rejects", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/n.txt`, Buffer.from("x"));
+      await expect(
+        drive.restore(`${root}/n.txt`, new Date(Date.now() - 3_600_000)),
+      ).rejects.toMatchObject({
+        status: 404,
+      });
+    });
+
+    test("a refused name rejects with the drive's name message", async () => {
+      const { drive, root } = fresh();
+      const err = await drive.write(`${root}/${"a".repeat(300)}`, Buffer.from("x")).catch((e) => e);
+      expect(err).toBeInstanceOf(DriveError);
+      expect(err.message).toBe(DRIVE_NAME_REFUSED);
+    });
+
+    test("remove of a missing path resolves", async () => {
+      const { drive, root } = fresh();
+      await expect(drive.remove(`${root}/gone`)).resolves.toBeUndefined();
+    });
+
+    test("removeFolder deletes the files under it", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/x/a`, Buffer.from("1"));
+      await drive.write(`${root}/x/y/b`, Buffer.from("2"));
+      await drive.removeFolder(`${root}/x`);
+      expect(await drive.read(`${root}/x/a`)).toBeUndefined();
+      expect(await drive.read(`${root}/x/y/b`)).toBeUndefined();
+    });
+  });
+}

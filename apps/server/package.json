@@ -29,6 +29,8 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "dev": "node --env-file-if-exists=../../.env --import tsx --watch src/index.ts"
+    "drive:types": "node scripts/drive-types.mjs",
+    "dev": "node --env-file-if-exists=../../.env --import tsx --watch src/index.ts",
+    "drive-issuer-key": "node --env-file-if-exists=../../.env --import tsx src/index.ts drive-issuer-key"
   }
 }

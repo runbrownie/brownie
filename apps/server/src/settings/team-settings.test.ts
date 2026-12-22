@@ -1,9 +1,10 @@
 import { schema } from "@brownie/db";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createTestDb } from "../test/helpers.ts";
+import { FakeDriver } from "../agents/testing/fake-driver.ts";
+import { createTestDb, makeTestApp, signUp } from "../test/helpers.ts";
 import { testPng } from "../test/png.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
-import { TeamSettings } from "./team-settings.ts";
+import { sid6, TeamSettings } from "./team-settings.ts";
 
 /** S10 §8.1, §8.2: the single settings row, loaded at boot and swapped on update. */
 let db: Awaited<ReturnType<typeof createTestDb>>;
@@ -96,4 +97,26 @@ test("setIcon stores the bytes and the hash; the copy and every load carry only 
     .from(schema.teamSettings);
   expect(cleared).toEqual({ icon: null, maskable: null });
   expect((await TeamSettings.load(db.db)).get().iconHash).toBeNull();
+});
+
+test("the server id is stable across reads and a settings PATCH can't change it", async () => {
+  const h = await makeTestApp({ harnesses: { claude: { driver: new FakeDriver() } } });
+  try {
+    const or = await signUp(h.app, { handle: "or" });
+    const a = await h.app.teamSettings.serverId();
+    const b = await h.app.teamSettings.serverId();
+    expect(a).toBe(b);
+    expect(a).toMatch(/^[0-9a-f-]{36}$/);
+    const r = await h.app.inject({
+      method: "PATCH",
+      url: "/api/settings/team",
+      headers: { cookie: or.cookie },
+      payload: { serverId: "00000000-0000-4000-8000-000000000000" },
+    });
+    expect(r.statusCode).toBe(400);
+    expect(await h.app.teamSettings.serverId()).toBe(a);
+    expect(sid6(a)).toBe(a.replaceAll("-", "").slice(0, 6));
+  } finally {
+    await h.close();
+  }
 });

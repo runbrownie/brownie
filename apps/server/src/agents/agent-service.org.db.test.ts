@@ -5,6 +5,8 @@ import { type Actor, kitLocalRefusal, LOCAL_RUNTIME_REFUSAL } from "@brownie/sha
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { agentFolder } from "../drive/layout.ts";
+import { subjectOf } from "../drive/tokens.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { agentRecords } from "../principals/principal-store.ts";
@@ -384,6 +386,29 @@ test("an agent actor's create, move and archive name it in the peer events; a hu
   h.peerEvents.length = 0;
   await h.svc.create({ ...body("hm-dev"), reportsTo: "pe-lead" }, human);
   expect(h.peerEvents.map((e) => e.change)).toEqual([{ kind: "joined" }]);
+});
+
+test("changing a manager re-syncs the drive ACLs of the moved subtree", async () => {
+  await h.svc.create({ ...body("acl-lead-a"), reportsTo: "or" }, human);
+  await h.svc.create({ ...body("acl-lead-b"), reportsTo: "or" }, human);
+  await h.svc.create({ ...body("acl-mover"), reportsTo: "acl-lead-a" }, human);
+  await h.svc.create({ ...body("acl-report"), reportsTo: "acl-mover" }, human);
+
+  await updateIdentity(h.svc, await refOf("acl-mover"), { reportsTo: "acl-lead-b" }, human);
+
+  const user = async (handle: string, write: boolean) => ({
+    principal: `user:${subjectOf((await rowOf(handle))?.id ?? "", 0)}`,
+    write,
+  });
+  expect(h.drive.acl(agentFolder(await refOf("acl-mover")))).toEqual([
+    await user("acl-mover", true),
+    await user("acl-lead-b", false),
+  ]);
+  expect(h.drive.acl(agentFolder(await refOf("acl-report")))).toEqual([
+    await user("acl-report", true),
+    await user("acl-mover", false),
+    await user("acl-lead-b", false),
+  ]);
 });
 
 test("an agent's create stores its id as description_by; a human's create stores null", async () => {

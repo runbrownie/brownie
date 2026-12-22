@@ -1,0 +1,7 @@
+[auth]
+mode = "jwt"
+
+[[auth.issuers]]
+issuer = "brownie"
+audience = "mindmount"
+public_key_file = "/keys/issuer.pub"

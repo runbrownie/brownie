@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Lint, typecheck, build and the CLI smoke: a few seconds each, so one job.
+  # Lint, typecheck and build: a few seconds each, so one job.
   checks:
     runs-on: ubuntu-latest
     services:
@@ -38,10 +38,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:ci
+      - run: pnpm --filter @brownie/server drive:types --check
       - run: pnpm typecheck
       - run: pnpm build
-      - name: CLI smoke
-        run: scripts/smoke-cli.sh
 
   # The whole vitest suite split across parallel jobs, each with its own Postgres.
   test:
@@ -143,6 +142,47 @@ jobs:
         env:
           BROWNIE_BROWSER_TESTS: "1"
           BROWNIE_BROWSER_IMAGE: brownie-browser:test
+
+  # The drive (mindmount) against its real services from docker-compose.dev.yml: Postgres, rustfs and the server.
+  # The CLI smoke runs here too: the server refuses to boot without a drive that trusts its issuer key.
+  drive-int:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BROWNIE_SECRET_KEY: drive-int-test-key-0123456789abcdef0123
+      BROWNIE_DRIVE_ISSUER_PUB: ${{ github.workspace }}/.drive-issuer.pub
+      # The server's config requires it; `drive-issuer-key` prints before touching the database.
+      DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/brownie
+      BROWNIE_DRIVE_URL: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # The issuer's public key, derived from the test secret; the drive trusts tokens signed with it.
+      - run: pnpm --silent drive-issuer-key > "$BROWNIE_DRIVE_ISSUER_PUB" && chmod 644 "$BROWNIE_DRIVE_ISSUER_PUB"
+      - run: docker compose -f docker-compose.dev.yml up -d --wait postgres rustfs rustfs-init mindmount-migrate mindmount-server
+      # `up --wait` returns when the containers are healthy; this waits until the API itself answers.
+      - name: Wait for the drive
+        run: |
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:7070/ready > /dev/null && exit 0
+            sleep 1
+          done
+          echo "the drive did not answer on :7070 within 60 s" >&2
+          exit 1
+      - run: pnpm vitest run apps/server/src/drive/*.int.test.ts
+        env:
+          BROWNIE_DRIVE_TESTS: "1"
+      # Boots the built server (BROWNIE_SECRET_KEY above is the key the drive was started with) on a throwaway database.
+      - name: CLI smoke
+        run: scripts/smoke-cli.sh
+      - if: failure()
+        run: docker compose -f docker-compose.dev.yml logs --no-color mindmount-migrate mindmount-server rustfs
 
   # The vendored Codex protocol types must match the pinned Codex version.
   codex-protocol:

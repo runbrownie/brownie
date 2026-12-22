@@ -7,6 +7,8 @@ import type { Actor, AgentSummary, IdentityChanges } from "@brownie/shared";
 import { vi } from "vitest";
 import { OrgActions } from "../../chief-of-staff/org-actions.ts";
 import { loadConfig } from "../../config.ts";
+import { AclSync } from "../../drive/acl-sync.ts";
+import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import type { PeerChange } from "../../messaging/router.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
@@ -82,8 +84,10 @@ export async function makeAgentServiceHarness() {
   };
   const bus = { publishAll: vi.fn(), publishToUser: vi.fn() };
   const publishPrincipal = vi.fn(async (_id: string) => {});
+  const drive = createFakeDrive();
   const svc = new AgentService({
     db: t.db,
+    acl: new AclSync({ db: t.db, drive }),
     profiles,
     kits,
     workspace,
@@ -127,6 +131,7 @@ export async function makeAgentServiceHarness() {
     peerEvents,
     bus,
     publishPrincipal,
+    drive,
     defaults,
     configDir: (ref: string) => path.join(home, "agents", ref, "config"),
     workdir: (ref: string) => path.join(home, "agents", ref, "workspace"),

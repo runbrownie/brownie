@@ -1,0 +1,1 @@
+ALTER TABLE "team_settings" ADD COLUMN "server_id" uuid DEFAULT gen_random_uuid() NOT NULL;

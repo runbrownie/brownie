@@ -121,6 +121,11 @@ export const agents = pgTable(
     descriptionBy: text("description_by").references((): AnyPgColumn => agents.id, {
       onDelete: "set null",
     }),
+    /**
+     * Runners spec §6.6: the drive subject's generation (`<id>.g<n>`). A move bumps it and the ACLs are rewritten, so an
+     * older workload token matches no entry: the stand-in for token revocation, which the drive lacks.
+     */
+    driveGeneration: integer("drive_generation").notNull().default(0),
     workspacePinned: boolean("workspace_pinned").notNull().default(false),
     workspaceDeletedAt: timestamp("workspace_deleted_at", { withTimezone: true }),
     /** S7 §10.2: the last process start, turn end or delivered batch; read by the TTL sweep. */

@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
+import { DriveError } from "./drive/client.ts";
+import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
+import { ADMIN_ONLY_ROOTS, TEAM } from "./drive/layout.ts";
+import { createFakeDrive } from "./drive/testing/fake-drive.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
 import { agentRowOf, makeTestApp, runtimeOf, signUp } from "./test/helpers.ts";
 
@@ -26,6 +30,27 @@ test("buildApp canonicalizes BROWNIE_HOME with realpath", async () => {
   }
 });
 
+test("boot fails with the issuer message when the drive refuses the token", async () => {
+  const drive = {
+    ...createFakeDrive(),
+    stat: async () => {
+      throw new DriveError(401, "unauthorized", "The drive answered 401.");
+    },
+  };
+  await expect(makeTestApp({ drive })).rejects.toThrow(DRIVE_ISSUER_MISMATCH);
+});
+
+test("boot writes the drive's ACLs: /team keeps history and the shared roots are admin only", async () => {
+  const drive = createFakeDrive();
+  const t = await makeTestApp({ drive });
+  try {
+    expect(drive.anchor(TEAM)).toBe("on");
+    for (const root of ADMIN_ONLY_ROOTS) expect(drive.acl(root)).toEqual([]);
+  } finally {
+    await t.close();
+  }
+});
+
 test("the agent listener is up after buildApp, its port reaches the config, and close revokes tokens then closes it", async () => {
   const t = await makeTestApp({ harnesses: { claude: { driver: new FakeDriver() } } });
   const port = t.app.agentListener.port;
@@ -35,6 +60,7 @@ test("the agent listener is up after buildApp, its port reaches the config, and 
   const url = `http://127.0.0.1:${port}`;
   expect(await (await fetch(`${url}/api/status`)).json()).toEqual({
     version: expect.any(String),
+    serverId: expect.any(String),
   });
   const { token } = t.app.agentTokens.mint("someone");
   await t.app.close();
