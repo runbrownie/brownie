@@ -93,7 +93,7 @@ export const browserStateSchema = z.enum([
 ]);
 export type BrowserState = z.infer<typeof browserStateSchema>;
 
-export const browserUnsupportedReasonSchema = z.enum(["rootless", "remote", "root"]);
+export const browserUnsupportedReasonSchema = z.enum(["rootless", "root"]);
 
 export const viewportServerMessageSchema = z.discriminatedUnion("type", [
   z.object({

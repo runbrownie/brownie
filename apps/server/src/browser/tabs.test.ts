@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CdpClient } from "./cdp-client.ts";
 import { PageRead, TargetSessions, VISIBILITY_EXPR } from "./page-read.ts";
 import { BadUrl, LastTab, NotATab, Tabs, type TabsState, VISIBILITY_POLL_MS } from "./tabs.ts";
-import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
+import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
 import { type FakeClock, fakeClock } from "./testing/fake-clock.ts";
 
 const until = (fn: () => void) => vi.waitFor(fn, { interval: 2, timeout: 2000 });
@@ -16,11 +16,9 @@ let first: string;
 
 beforeEach(async () => {
   cdp = await createFakeCdpBrowser();
-  client = await CdpClient.connect({
-    port: cdp.port,
-    token: cdp.token,
-    wsPath: `/devtools/browser/${cdp.browserId}`,
-  });
+  client = await CdpClient.connect(
+    loopbackEndpoint(cdp.port, cdp.token, `/devtools/browser/${cdp.browserId}`),
+  );
   clock = fakeClock();
   sessions = new TargetSessions(client);
   const read = new PageRead({ cdp: client, clock, sessions });

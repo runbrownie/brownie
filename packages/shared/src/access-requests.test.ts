@@ -35,11 +35,6 @@ describe("blockerLine", () => {
       "rootless",
       "This server can't run browsers because its Docker runs rootless.",
     ],
-    [
-      "browser_unsupported",
-      "remote",
-      "This server can't run browsers because its Docker is remote.",
-    ],
     ["browser_unsupported", "root", "This server can't run browsers because it runs as root."],
     ["no_sysbox", undefined, "This host has no Sysbox, so Docker inside can't run."],
     ["unsandboxed", undefined, "@dev runs on this machine and already has Docker."],
@@ -53,7 +48,7 @@ describe("approvingGives", () => {
   it("approvingGives('browser') lists the three Browser effects", () => {
     expect(approvingGives("browser")).toEqual([
       "its own browser that people can watch and take over",
-      "a profile kept next to its workspace",
+      "a profile that stays with the agent",
       "a restart when it's idle",
     ]);
   });

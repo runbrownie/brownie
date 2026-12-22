@@ -4,7 +4,12 @@ import { realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
-import { type HarnessId, type SysboxSupport, THIS_MACHINE_DOCKER } from "@brownie/shared";
+import {
+  type HarnessId,
+  type SysboxSupport,
+  THIS_MACHINE_DOCKER,
+  THIS_MACHINE_HOST,
+} from "@brownie/shared";
 import websocket from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
@@ -34,6 +39,7 @@ import { authScope } from "./auth/scope.ts";
 import { BrowserManager } from "./browser/manager.ts";
 import { closeBrowsersForShutdown, reconcileBrowsers } from "./browser/reconcile.ts";
 import { BrowserRelay } from "./browser/relay.ts";
+import { hostBrowsersNetwork, hostRunnerBrowser } from "./browser/runner-browser.ts";
 import { browserSupport } from "./browser/support.ts";
 import { ChiefOfStaffService } from "./chief-of-staff/chief-of-staff-service.ts";
 import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions.ts";
@@ -509,6 +515,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // the driver (it only ever signals a pid whose start time matches).
   // The port is read live: with BROWNIE_AGENT_PORT=0 it is known once the listener is bound.
   const thisMachine = new ThisMachineConnection({ docker, agentPort: () => config.agentPort });
+  // A this-machine runner's id, by its row (upserted at boot, before any workload or browser is made).
+  const thisMachineRunnerId = (name: string) => async (): Promise<string> => {
+    const [row] = await deps.db
+      .select({ id: schema.runners.id })
+      .from(schema.runners)
+      .where(eq(schema.runners.name, name));
+    if (!row) throw new Error(`The runner ${name} has no row.`);
+    return row.id;
+  };
+  const hostRunnerId = thisMachineRunnerId(THIS_MACHINE_HOST);
+  const dockerRunnerId = thisMachineRunnerId(THIS_MACHINE_DOCKER);
   const hostIsolation = new HostIsolation({
     connection: thisMachine,
     store,
@@ -521,6 +538,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ...(deps.hostFusermountBin ? { fusermountBin: deps.hostFusermountBin } : {}),
     drive: { url: config.driveUrl, tokens: driveTokens, mindmountBin: config.mindmountBin },
     serverId: () => settings.serverId(),
+    // Runners spec §11: this machine's Host keeps today's browser container, on this machine's Docker.
+    browser: hostRunnerBrowser({
+      connection: thisMachine,
+      network: async () => hostBrowsersNetwork(await containers.identity()),
+      identity: async () => ({
+        serverId: await settings.serverId(),
+        runnerId: await hostRunnerId(),
+      }),
+    }),
     // Only the real driver's processes are ours to journal (spec §12): a fake process's pid isn't.
     trackProcesses: !Object.values(deps.harnesses ?? {}).some((o) => o?.driver),
   });
@@ -534,17 +560,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         containers,
         hosts,
         refOf: async (id) => (await principalById(deps.db, id))?.ref,
+        runnerId: dockerRunnerId,
         // This machine (Docker)'s row is upserted at boot, before any workload is ensured.
         subnets: dbWorkloadSubnets({
           db: deps.db,
-          runnerId: async () => {
-            const [row] = await deps.db
-              .select({ id: schema.runners.id })
-              .from(schema.runners)
-              .where(eq(schema.runners.name, THIS_MACHINE_DOCKER));
-            if (!row) throw new Error(`The runner ${THIS_MACHINE_DOCKER} has no row.`);
-            return row.id;
-          },
+          runnerId: dockerRunnerId,
           pool: config.agentSubnets,
         }),
         transport: dockerTransportReads,
@@ -674,8 +694,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     hosts,
     neighborhood,
-    browserSupported: () =>
-      browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+    browserSupported: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
     // T-11 §6.7: the agent's Docker inside setting as its agent.yaml has it, and Sysbox read fresh at each start.
     dockerSetting: async (ref) => (await configStore.dockerOf(ref)).enabled,
     sysbox: (o) => sysboxSupport({ docker }, o),
@@ -719,8 +738,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           ? started.browser?.enabled === true
           : started.docker?.enabled === true;
       },
-      browserSupport: () =>
-        browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+      browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
       sysbox: () => sysboxSupport({ docker }),
       sandboxedOf: async (ref) => {
         const name = await configStore.runnerOf(ref);
@@ -732,7 +750,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Browser spec §4.1: one manager for every agent's browser container. Its holds read the runtimes live (built below;
   // an unloaded runtime holds nothing: no process, no takeover, no open request it knows of).
   const browsers = new BrowserManager({
-    docker,
     config,
     uid: process.getuid?.() ?? -1,
     gid: process.getgid?.() ?? -1,
@@ -755,9 +772,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       const ownerNames = await containers.names(owner);
       return {
         ref: a.ref,
+        // Its runner's own Docker and Connection (runners spec §11); none on a runner without the browser.
+        runner: runner.isolation.browser,
         storage: {
           serverId: await settings.serverId(),
           ownerId: workspaceOwner(a),
+          ownerRef: owner,
           profile: names.browser,
           files:
             runner.isolation.kind === "docker"
@@ -1003,8 +1023,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     harnesses,
     secretValue: (key) => secretValue(deps.db, vault, key),
-    browserSupport: () =>
-      browserSupport({ docker, env: process.env, uid: process.getuid?.() ?? -1 }),
+    browserSupport: () => browserSupport({ docker, uid: process.getuid?.() ?? -1 }),
     sysbox: () => sysboxSupport({ docker }),
     defaultImage: config.defaultImage,
   });
@@ -1447,6 +1466,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("agentListener", agentListener);
   // Boot reconciliation (spec §5.7): after the migrations, before the server listens. Leftovers of the previous run
   // are reaped and stopped through each runner's isolation.
+  // Runners spec §11: the browsers on each runner's own Docker, at boot and when a runner turns ready again.
+  const browserAgents = {
+    stateOf: async (id: string) => {
+      const a = await store.agentByIdSystem(id);
+      if (!a) return "unknown" as const;
+      return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
+    },
+    browserOn,
+    requestOpen: async (id: string) => (await handoffs.open(id)) !== undefined,
+  };
   try {
     await reconcile({
       store,
@@ -1456,21 +1485,14 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       supervisor: runtimes.supervisor,
       runtimes,
       handoffs,
-      browsers: () =>
-        reconcileBrowsers({
-          docker,
+      browsers: async () => {
+        await reconcileBrowsers({
+          runners: runners.all(),
           manager: browsers,
-          agents: {
-            stateOf: async (id) => {
-              const a = await store.agentByIdSystem(id);
-              if (!a) return "unknown";
-              return a.terminatedAt ? "terminated" : a.archivedAt ? "archived" : "live";
-            },
-            browserOn,
-            requestOpen: async (id) => (await handoffs.open(id)) !== undefined,
-          },
+          agents: browserAgents,
           log: app.log,
-        }),
+        });
+      },
       forward: (f) => router.forward(f),
       log: app.log,
     });
@@ -1485,6 +1507,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         if (hosts.live(id).size > 0) return true;
         const status = runtimes.byId(id)?.statusFrame().status;
         return status !== undefined && status !== "hibernated" && status !== "errored";
+      },
+      // Its browsers too: a runner skipped while unreachable is never taken for empty (spec §11).
+      browsers: async (runner) => {
+        await reconcileBrowsers({
+          runners: [runner],
+          manager: browsers,
+          agents: browserAgents,
+          log: app.log,
+          when: "ready",
+        });
       },
       log: app.log,
     });

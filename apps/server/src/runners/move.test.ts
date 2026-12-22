@@ -25,7 +25,7 @@ import { reconcileRunner } from "./reconcile.ts";
 import { RunnerRegistry } from "./registry.ts";
 import { upsertThisMachineRunners } from "./runners-service.ts";
 import { createFakeRunner, type FakeRunner } from "./testing/fake-runner.ts";
-import type { WorkloadSpec } from "./types.ts";
+import type { RunnerBrowser, WorkloadSpec } from "./types.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let ids: Record<"docker" | "host", string>;
@@ -99,7 +99,12 @@ const record = async (id: string) => {
 function setup(
   from: FakeRunner | undefined,
   to: FakeRunner,
-  o: { browsers?: { remove(agentId: string, why: "ended"): Promise<void> } } = {},
+  o: {
+    browsers?: {
+      remove(agentId: string, why: "ended", o?: { runner?: RunnerBrowser }): Promise<void>;
+      deleteProfile(agentId: string, o?: { runner?: RunnerBrowser }): Promise<void>;
+    };
+  } = {},
 ) {
   const drive = createFakeDrive();
   const acl = new AclSync({ db: t.db, drive });
@@ -321,6 +326,9 @@ test("a move closes the browsers of the agent and its sessions before removing i
       remove: async (id) => {
         steps.push(`browser ${id}`);
       },
+      deleteProfile: async (id) => {
+        steps.push(`profile ${id}`);
+      },
     },
   });
   const a = await agent({ on: docker });
@@ -332,7 +340,13 @@ test("a move closes the browsers of the agent and its sessions before removing i
 
   await move(a, [s]);
 
-  expect(steps).toEqual([`browser ${a.id}`, `browser ${s.id}`, "remove"]);
+  expect(steps).toEqual([
+    `browser ${a.id}`,
+    `browser ${s.id}`,
+    `profile ${a.id}`,
+    `profile ${s.id}`,
+    "remove",
+  ]);
 });
 
 test("a start whose agent names another runner than its runner of record moves first", async () => {
@@ -379,4 +393,40 @@ test("a start whose agent names another runner than its runner of record moves f
   await moveOnStart(await record(fresh.id));
   expect((await record(fresh.id)).workloadRunnerId).toBeNull();
   expect((await record(fresh.id)).driveGeneration).toBe(0);
+});
+
+test("moving a This machine Host agent deletes its browser profile", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const hostBrowser = {} as RunnerBrowser;
+  host.isolation.browser = hostBrowser;
+  // A profile is never shared between runners (its browser runs as the server's uid on Host and as 1000 on Docker):
+  // the move removes the browser's container, then deletes the profile of the agent and of each session, both on the
+  // runner left (its labels), never on the agent's new one.
+  const steps: string[] = [];
+  const onHost = (o?: { runner?: RunnerBrowser }) => (o?.runner === hostBrowser ? "host" : "?");
+  const { move } = setup(host, docker, {
+    browsers: {
+      remove: async (id, _why, o) => {
+        steps.push(`browser ${id} on ${onHost(o)}`);
+      },
+      deleteProfile: async (id, o) => {
+        steps.push(`profile ${id} on ${onHost(o)}`);
+      },
+    },
+  });
+  const a = await agent({ on: host });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+
+  await move(a, [s]);
+
+  expect(steps).toEqual([
+    `browser ${a.id} on host`,
+    `browser ${s.id} on host`,
+    `profile ${a.id} on host`,
+    `profile ${s.id} on host`,
+  ]);
+  // Nothing of the Host home is deleted: the workload isn't removed.
+  expect(host.isolation.removeCalls).toEqual([]);
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
 });

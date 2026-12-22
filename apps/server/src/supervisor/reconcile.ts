@@ -391,6 +391,8 @@ export function reconcileOnReady(d: {
   store: Pick<ReconcileDeps["store"], "listAgents" | "setErrored">;
   /** Whether the agent has a live process on its workload. */
   live: (agentId: string) => boolean;
+  /** The runner's browsers, reconciled after its workloads. */
+  browsers?: (runner: Runner) => Promise<void>;
   log: ReconcileDeps["log"];
 }): () => void {
   const ready = new Set(
@@ -407,6 +409,11 @@ export function reconcileOnReady(d: {
       log: d.log,
       live: d.live,
     });
+    await d
+      .browsers?.(runner)
+      .catch((err: unknown) =>
+        d.log.error({ err, runner: runner.name }, "reconciling a ready runner's browsers failed"),
+      );
     if (!r.removalFailed.length) return;
     const rows = await d.store.listAgents(SYSTEM);
     for (const a of rows.filter((x) => r.removalFailed.includes(x.id))) await markStopFailed(d, a);

@@ -283,6 +283,7 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
   test("a stopped workload gives its network and /28 back, and its next start makes them again", async () => {
     const hosts = new WorkspaceHosts();
     isolation = new DockerIsolation({
+      runnerId: async () => "test-docker-runner",
       connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
       containers: new ContainerManager({
         docker,

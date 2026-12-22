@@ -15,6 +15,11 @@ export const TMPFS: Record<string, string> = {
 
 /** The label on everything Brownie creates on a runner: the server it belongs to (spec §6.5). */
 export const LABEL_SERVER = "io.brownie.server";
+/**
+ * The runner a browser container or profile volume belongs to (runners spec §11): with `LABEL_SERVER`, what every
+ * browser remove and listing filters on, so a cleanup for a former runner on the same Docker never touches another's.
+ */
+export const LABEL_RUNNER = "io.brownie.runner";
 export const LABEL_AGENT_ID = "io.brownie.agent-id";
 /** A sidecar's and a volume's owner: the agent whose workload they belong to (never `LABEL_AGENT_ID`, which lists). */
 export const LABEL_WORKLOAD_OF = "io.brownie.workload-of";

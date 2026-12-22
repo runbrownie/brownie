@@ -57,6 +57,7 @@ function dockerRunner(platform: NodeJS.Platform = "linux"): Runner {
     onReadFile: (path) => (path === "/proc/net/route" ? machine.routes : undefined),
   });
   const isolation = new DockerIsolation({
+    runnerId: async () => "test-docker-runner",
     checkImage: IMAGE,
     platform,
     connection,

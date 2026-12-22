@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Fastify from "fastify";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentStartError } from "../../agents/errors.ts";
+import { BrowserManager } from "../../browser/manager.ts";
+import { createFakeCdpBrowser, loopback } from "../../browser/testing/fake-cdp.ts";
 import { MOUNT_FAILED, mountConfigToml } from "../../drive/mount-config.ts";
 import type { ContainerCreateOptions } from "../../runtime/docker/client.ts";
 import {
@@ -20,6 +23,9 @@ import type { WorkloadSpec } from "../types.ts";
 import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
 import { DockerIsolation, MOUNT_HEALTH_MS, TOKEN_ROTATE_MS } from "./docker.ts";
+
+/** This runner's id: the runner label of its browsers. */
+const TEST_RUNNER_ID = "00000000-0000-4000-8000-0000000000d1";
 
 const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const OWNER = { ownerId: "agent-owner", ownerRef: "p3dh8vcn" };
@@ -39,6 +45,7 @@ beforeEach(() => {
     imageLabels: testImageLabels,
   });
   isolation = new DockerIsolation({
+    runnerId: async () => TEST_RUNNER_ID,
     connection: new FakeConnection({ docker }),
     containers,
     hosts,
@@ -246,6 +253,7 @@ function driveIsolation(
   docker.images.set("relay:test", { id: "sha256:relay", labels: {} });
   let minted = 0;
   const generations: number[] = [];
+  const subnets = memoryWorkloadSubnets();
   const containers = new ContainerManager({
     docker,
     log,
@@ -253,12 +261,13 @@ function driveIsolation(
     imageLabels: testImageLabels,
   });
   const iso = new DockerIsolation({
+    runnerId: async () => TEST_RUNNER_ID,
     connection: o.connection ?? new FakeConnection({ docker }),
     ...(o.platform ? { platform: o.platform } : {}),
     containers,
     hosts,
     refOf: async (id) => (id === OWNER.ownerId ? OWNER.ownerRef : undefined),
-    subnets: memoryWorkloadSubnets(),
+    subnets,
     transport: { commOf: () => "claude", binOf: () => "claude" },
     log,
     drive: {
@@ -282,7 +291,7 @@ function driveIsolation(
     },
     mountReadyMs: o.mountReadyMs ?? 1_000,
   });
-  return { iso, generations };
+  return { iso, generations, subnets };
 }
 
 const created = (name: string) =>
@@ -592,10 +601,21 @@ test("the relay joins the workload's network before the agent's container, and l
   expect(docker.containers.get("brownie-abc123-relay")?.running).toBe(true);
 });
 
-const browserOf = (agentId: string, ref: string) => ({
-  name: `brownie-browser-${ref}`,
+const browserOf = (
+  agentId: string,
+  ref: string,
+  owner: { serverId: string; runnerId: string } = {
+    serverId: TEST_SERVER_ID,
+    runnerId: TEST_RUNNER_ID,
+  },
+) => ({
+  name: `brownie-abc123-browser-${ref}`,
   running: false,
-  labels: { "io.brownie.browser-of": agentId },
+  labels: {
+    "io.brownie.server": owner.serverId,
+    "io.brownie.runner": owner.runnerId,
+    "io.brownie.browser-of": agentId,
+  },
   opts: {
     HostConfig: {
       Mounts: [
@@ -611,18 +631,56 @@ test("remove takes away a stopped browser container holding the workload's volum
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   await iso.ensure(SPEC, new AbortController().signal);
   // The owner's and a session's browsers ran on the home and downloads volumes, and stopped.
-  docker.containers.set("brownie-browser-p3dh8vcn", {
+  docker.containers.set("brownie-abc123-browser-p3dh8vcn", {
     id: "c-browser",
     ...browserOf(OWNER.ownerId, OWNER.ownerRef),
   });
-  docker.containers.set("brownie-browser-s1", { id: "c-browser-s", ...browserOf(SESSION, "s1") });
+  docker.containers.set("brownie-abc123-browser-s1", {
+    id: "c-browser-s",
+    ...browserOf(SESSION, "s1"),
+  });
 
   expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
 
   expect(docker.volumes.size).toBe(0);
-  expect(docker.containers.has("brownie-browser-p3dh8vcn")).toBe(false);
-  expect(docker.containers.has("brownie-browser-s1")).toBe(false);
+  expect(docker.containers.has("brownie-abc123-browser-p3dh8vcn")).toBe(false);
+  expect(docker.containers.has("brownie-abc123-browser-s1")).toBe(false);
 });
+
+test.each([
+  [
+    "another server's browser is never touched",
+    { serverId: "def45600-0000-4000-8000-000000000002", runnerId: TEST_RUNNER_ID },
+  ],
+  [
+    "a former runner's browser is never touched",
+    { serverId: TEST_SERVER_ID, runnerId: "00000000-0000-4000-8000-0000000000a1" },
+  ],
+])(
+  "%s: the workload's remove leaves its container and profile, and fails on the volume it holds",
+  async (_, owner) => {
+    const { iso } = driveIsolation();
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    docker.containers.set("brownie-abc123-browser-p3dh8vcn", {
+      id: "c-theirs",
+      ...browserOf(OWNER.ownerId, OWNER.ownerRef, owner),
+    });
+    const profile = {
+      "io.brownie.server": owner.serverId,
+      "io.brownie.runner": owner.runnerId,
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": OWNER.ownerId,
+    };
+    docker.volumes.set("brownie-abc123-browser-p3dh8vcn", profile);
+
+    await expect(iso.remove(OWNER, { agentId: OWNER.ownerId })).rejects.toThrow("in use");
+
+    expect(docker.containers.has("brownie-abc123-browser-p3dh8vcn")).toBe(true);
+    expect(docker.volumes.get("brownie-abc123-browser-p3dh8vcn")).toEqual(profile);
+    expect(docker.calls.filter((c) => c.op === "remove" && c.args[0] === "c-theirs")).toEqual([]);
+  },
+);
 
 test("remove leaves a container Brownie didn't make that holds the volume, and fails", async () => {
   const { iso } = driveIsolation();
@@ -794,6 +852,7 @@ test("a server restart recreates the relay and leaves the agent container alone"
     const boot = () => {
       const bootHosts = new WorkspaceHosts();
       const iso = new DockerIsolation({
+        runnerId: async () => TEST_RUNNER_ID,
         connection: new FakeConnection({ docker }),
         containers: new ContainerManager({
           docker,
@@ -854,5 +913,421 @@ test("a server restart recreates the relay and leaves the agent container alone"
     expect(touched).toEqual([]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- The browser on the runner (runners spec §11) ----------
+
+const BROWSER_IMAGE = "browser:test";
+
+/** A browser manager whose every agent is this file's owner, on `iso`'s runner, with the owner's home volumes. */
+function browserOn(
+  iso: DockerIsolation,
+  runRoot: string,
+  holds: { agentAwake: () => boolean; takenOver: () => boolean; requestOpen: () => boolean } = {
+    agentAwake: () => true,
+    takenOver: () => false,
+    requestOpen: () => false,
+  },
+) {
+  return new BrowserManager({
+    runRoot,
+    config: { browserImage: BROWSER_IMAGE, teamTimezone: "UTC" },
+    uid: 1000,
+    gid: 1000,
+    holds,
+    agentOf: async (id) =>
+      id === OWNER.ownerId
+        ? {
+            ref: OWNER.ownerRef,
+            storage: {
+              serverId: TEST_SERVER_ID,
+              ownerId: OWNER.ownerId,
+              ownerRef: OWNER.ownerRef,
+              profile: names.browser,
+              files: { kind: "volumes", home: names.home, downloads: names.downloads },
+            },
+            browser: { enabled: true },
+            runner: iso.browser,
+          }
+        : undefined,
+    secrets: { valueOf: async () => undefined },
+    log: Fastify({ logger: { level: process.env.TL_DEBUG ? "trace" : "silent" } }).log,
+  });
+}
+
+/** A fake forwarder, the token the browser started with, and a run folder for its state; closed after the test. */
+async function forwarder() {
+  const cdp = await createFakeCdpBrowser();
+  const runRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "docker-browser-run-")));
+  docker.images.set(BROWSER_IMAGE, { id: "sha256:browser", labels: {} });
+  // The container's start reads its token; its published port (if any) stays Docker's random one.
+  docker.portFor = (c) => {
+    const run = c.opts.HostConfig?.Mounts?.find((m) => m.Target === "/run/browser")?.Source;
+    if (run) cdp.token = fs.readFileSync(path.join(run, "token"), "utf8");
+    return undefined;
+  };
+  // Chromium is the container's main process: Browser.close makes the container exit.
+  cdp.onBrowserClose(() => {
+    const c = docker.containers.get(names.browser);
+    if (c?.running) docker.exit(c.id);
+  });
+  const close = async () => {
+    docker.portFor = undefined;
+    await cdp.close();
+    fs.rmSync(runRoot, { recursive: true, force: true });
+  };
+  return { cdp, runRoot, close };
+}
+
+test("on macOS the browser publishes 9410 on 127.0.0.1 with a random port, and the server connects there", async () => {
+  const f = await forwarder();
+  try {
+    const connection = new FakeConnection({
+      docker,
+      connectTcp: async () => loopback(f.cdp.port),
+    });
+    const { iso } = driveIsolation({ platform: "darwin", connection });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    const m = browserOn(iso, f.runRoot);
+
+    const ep = await m.ensureAwake(OWNER.ownerId, "agent");
+
+    const c = docker.containers.get(names.browser);
+    expect(c?.opts.HostConfig?.NetworkMode).toBe(names.network);
+    expect(c?.opts.HostConfig?.PortBindings).toEqual({
+      "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }],
+    });
+    const published = c?.ports?.["9410/tcp"];
+    expect(published).toBeGreaterThan(0);
+    expect(ep).toMatchObject({ host: "127.0.0.1", port: published });
+    expect(new Set(connection.tcp.map((t) => `${t.host}:${t.port}`))).toEqual(
+      new Set([`127.0.0.1:${published}`]),
+    );
+    await m.remove(OWNER.ownerId, "ended");
+  } finally {
+    await f.close();
+  }
+});
+
+test("moving an agent removes its browser and profile volume on the old runner", async () => {
+  const f = await forwarder();
+  try {
+    const connection = new FakeConnection({
+      docker,
+      connectTcp: async () => loopback(f.cdp.port),
+    });
+    const { iso } = driveIsolation({ platform: "linux", connection });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    // The owner's browser runs on its network; a session's stopped one left its profile on this runner.
+    expect(await iso.browser.ensure(OWNER, new AbortController().signal, async (p) => p)).toEqual({
+      network: names.network,
+      publish: false,
+    });
+    const m = browserOn(iso, f.runRoot);
+    await m.ensureAwake(OWNER.ownerId, "agent");
+    const sessionProfile = workloadNames({ sid6: "abc123", ref: "s1" }).browser;
+    docker.volumes.set(sessionProfile, {
+      "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.runner": TEST_RUNNER_ID,
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": SESSION,
+    });
+    // Another server's profile of the same owner id stays.
+    docker.volumes.set("brownie-def456-browser-p3dh8vcn", {
+      "io.brownie.server": "def45600-0000-4000-8000-000000000002",
+      "io.brownie.runner": TEST_RUNNER_ID,
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": OWNER.ownerId,
+    });
+    // Nor does a former runner's of this server (another name here: the daemon holds one volume per name).
+    docker.volumes.set("brownie-abc123-browser-s2", {
+      "io.brownie.server": TEST_SERVER_ID,
+      "io.brownie.runner": "00000000-0000-4000-8000-0000000000a1",
+      "io.brownie.workload-of": OWNER.ownerId,
+      "io.brownie.browser-of": "session-2",
+    });
+    expect(docker.containers.get(names.browser)?.running).toBe(true);
+
+    expect(await iso.remove(OWNER, { agentId: OWNER.ownerId })).toEqual({ container: "removed" });
+
+    expect(docker.containers.has(names.browser)).toBe(false);
+    expect(docker.volumes.has(names.browser)).toBe(false);
+    expect(docker.volumes.has(sessionProfile)).toBe(false);
+    expect(docker.volumes.has(names.home)).toBe(false);
+    expect([...docker.volumes.keys()].sort()).toEqual([
+      "brownie-abc123-browser-s2",
+      "brownie-def456-browser-p3dh8vcn",
+    ]);
+    // The browser left the network first, so the network went with its /28.
+    expect(docker.networks.has(names.network)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+// ---------- The network is held while the agent or its browser runs (runners spec §11) ----------
+
+/** A Docker runner whose browser reaches the fake forwarder, the owner's agent started on it. */
+async function agentWithBrowser(
+  f: Awaited<ReturnType<typeof forwarder>>,
+  holds: { takenOver: () => boolean } = { takenOver: () => false },
+) {
+  const connection = new FakeConnection({ docker, connectTcp: async () => loopback(f.cdp.port) });
+  const { iso, subnets } = driveIsolation({ platform: "linux", connection });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  const m = browserOn(iso, f.runRoot, {
+    agentAwake: () => false,
+    takenOver: holds.takenOver,
+    requestOpen: () => false,
+  });
+  return { iso, subnets, m };
+}
+
+const agentContainer = () => docker.containers.get(names.container);
+const browserContainer = () => docker.containers.get(names.browser);
+
+test("hibernating an agent whose browser is held keeps the network, and the browser's sleep frees it", async () => {
+  const f = await forwarder();
+  try {
+    let takenOver = true;
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => takenOver });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    const cidr = subnets.held.get(OWNER.ownerId);
+
+    // The agent hibernates while a person has taken the browser over.
+    expect(await iso.stop(OWNER, OWNER.ownerId)).toEqual({ container: "stopped" });
+    expect(agentContainer()?.running).toBe(false);
+    expect(browserContainer()?.running).toBe(true);
+    expect(docker.networks.has(names.network)).toBe(true);
+    expect(subnets.held.get(OWNER.ownerId)).toBe(cidr);
+    expect(browserContainer()?.networks?.[names.network]).toBeDefined();
+
+    // The takeover ends: the browser sleeps, and it was the last one on the network.
+    takenOver = false;
+    await m.reevaluate(OWNER.ownerId);
+    expect(m.state(OWNER.ownerId)).toBe("sleeping");
+    expect(browserContainer()?.running).toBe(false);
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+    // Both containers are kept, off the removed network.
+    expect(agentContainer()?.networks).toEqual({});
+    expect(browserContainer()?.networks).toEqual({});
+  } finally {
+    await f.close();
+  }
+});
+
+test("a browser woken for a stopped agent makes the network and /28 first", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f);
+    // A browser that ran once, then slept; then the agent stopped, and the network went with both stopped.
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    const browserId = browserContainer()?.id;
+    expect(await m.sleep(OWNER.ownerId, "hibernated")).toBe(true);
+    expect(docker.networks.has(names.network)).toBe(true); // the agent still runs on it
+    await iso.stop(OWNER, OWNER.ownerId);
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+    docker.calls = [];
+
+    const ep = await m.ensureAwake(OWNER.ownerId, "takeover");
+
+    // The network and its /28 were made before the browser started, under the workload's own name.
+    const cidr = subnets.held.get(OWNER.ownerId);
+    expect(cidr).toBe("10.213.0.0/28");
+    expect(docker.networks.get(names.network)?.subnet).toBe(cidr);
+    const made = docker.calls.findIndex(
+      (c) => c.op === "networkCreate" && c.args[0] === names.network,
+    );
+    const started = docker.calls.findIndex((c) => c.op === "start" && c.args[0] === browserId);
+    expect(made).toBeGreaterThanOrEqual(0);
+    expect(made).toBeLessThan(started);
+    // The same container, its spec unchanged, joined the network again; the agent's stays stopped.
+    expect(browserContainer()?.id).toBe(browserId);
+    expect(browserContainer()?.running).toBe(true);
+    const ip = browserContainer()?.networks?.[names.network];
+    expect(ip).toMatch(/^10\.213\.0\.\d+$/);
+    expect(ep).toMatchObject({ host: ip, port: 9410 });
+    expect(agentContainer()?.running).toBe(false);
+
+    // Its sleep frees them again: nothing else runs on the network.
+    await m.sleep(OWNER.ownerId, "hibernated");
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a browser whose close fails, with the agent stopped, still frees the network", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    // Only the browser holds the network now.
+    expect(docker.networks.has(names.network)).toBe(true);
+    // The container is gone from the network's point of view (exited), but the close's stop fails.
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "timeout";
+    };
+    docker.stopError = new Error("docker stop failed");
+
+    await expect(m.sleep(OWNER.ownerId, "shutdown")).rejects.toThrow();
+
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a browser whose remove fails, with the agent stopped, still frees the network", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    expect(docker.networks.has(names.network)).toBe(true);
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "exited";
+    };
+    docker.removeError = new Error("docker remove failed");
+
+    await expect(m.remove(OWNER.ownerId, "ended")).rejects.toThrow();
+
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a dropped controller whose wait times out keeps the network while the browser still runs", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    // The wait after the drop gives up while the container still runs.
+    docker.wait = async () => "timeout";
+
+    f.cdp.dropConnections();
+    await vi.waitFor(() => expect(m.state(OWNER.ownerId)).toBe("unreachable"));
+    expect(browserContainer()?.running).toBe(true);
+    expect(docker.networks.has(names.network)).toBe(true);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a dropped controller whose wait times out frees the network when the browser is gone by then", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => true });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    docker.wait = async (id) => {
+      docker.exit(id);
+      return "timeout";
+    };
+
+    f.cdp.dropConnections();
+    await vi.waitFor(() => expect(m.state(OWNER.ownerId)).toBe("unreachable"));
+    await vi.waitFor(() => expect(docker.networks.has(names.network)).toBe(false));
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("an agent's stop with its browser asleep frees the network", async () => {
+  const f = await forwarder();
+  try {
+    const { iso, subnets, m } = await agentWithBrowser(f);
+    await m.ensureAwake(OWNER.ownerId, "agent");
+    expect(await m.sleep(OWNER.ownerId, "hibernated")).toBe(true);
+    // The agent still runs: the browser's sleep left the network.
+    expect(docker.networks.has(names.network)).toBe(true);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(true);
+
+    expect(await iso.stop(OWNER, OWNER.ownerId)).toEqual({ container: "stopped" });
+
+    expect(docker.networks.has(names.network)).toBe(false);
+    expect(subnets.held.has(OWNER.ownerId)).toBe(false);
+    // The stopped browser left the network before it went, so its next start can join the one made again.
+    expect(browserContainer()?.networks).toEqual({});
+    const leave = docker.calls.findIndex(
+      (c) =>
+        c.op === "networkDisconnect" &&
+        c.args[0] === browserContainer()?.id &&
+        c.args[1] === names.network,
+    );
+    const removed = docker.calls.findIndex(
+      (c) => c.op === "networkRemove" && c.args[0] === names.network,
+    );
+    expect(leave).toBeGreaterThanOrEqual(0);
+    expect(leave).toBeLessThan(removed);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a browser sleep racing an agent start never removes the network under the running agent", async () => {
+  const f = await forwarder();
+  try {
+    let takenOver = true;
+    const { iso, subnets, m } = await agentWithBrowser(f, { takenOver: () => takenOver });
+    await m.ensureAwake(OWNER.ownerId, "takeover");
+    await iso.stop(OWNER, OWNER.ownerId);
+    expect(docker.networks.has(names.network)).toBe(true); // held by the browser
+
+    // The agent starts again, and its container's start is held at the daemon.
+    docker.calls = [];
+    const agentId = agentContainer()?.id;
+    const realStart = docker.start.bind(docker);
+    let reached!: () => void;
+    const atStart = new Promise<void>((r) => {
+      reached = r;
+    });
+    let open!: () => void;
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    docker.start = async (id: string) => {
+      if (id === agentId) {
+        reached();
+        await gate;
+      }
+      return realStart(id);
+    };
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    const starting = iso.ensure(SPEC, new AbortController().signal);
+    await atStart;
+
+    // Meanwhile the takeover ends and the browser sleeps.
+    takenOver = false;
+    const sleeping = m.reevaluate(OWNER.ownerId);
+    await vi.waitFor(() => expect(browserContainer()?.running).toBe(false));
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    open();
+    await starting;
+    await sleeping;
+
+    expect(agentContainer()?.running).toBe(true);
+    expect(docker.networks.has(names.network)).toBe(true);
+    expect(agentContainer()?.networks?.[names.network]).toBeDefined();
+    expect(subnets.held.has(OWNER.ownerId)).toBe(true);
+    expect(docker.ops()).not.toContain("networkRemove");
+  } finally {
+    await f.close();
   }
 });

@@ -19,9 +19,8 @@ import {
   relayStatus,
   UPSTREAM_MAX_PAYLOAD,
 } from "./relay.ts";
-import { browserContainerName } from "./spec.ts";
-import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
-import { folderStorage } from "./testing/storage.ts";
+import { createFakeCdpBrowser, type FakeCdpBrowser, loopbackEndpoint } from "./testing/fake-cdp.ts";
+import { folderStorage, profileOf, thisMachineBrowser } from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
@@ -51,7 +50,7 @@ beforeEach(async () => {
     return cdp.port;
   };
   cdp.onBrowserClose(() => {
-    const c = docker.containers.get(browserContainerName(REF));
+    const c = docker.containers.get(profileOf("ref"));
     if (c?.running) docker.exit(c.id);
   });
   tokens = new AgentTokens();
@@ -80,7 +79,6 @@ afterEach(async () => {
 
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
-    docker,
     runRoot: home,
     config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
@@ -88,11 +86,15 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
     holds: { agentAwake: () => false, takenOver: () => false, requestOpen: () => false },
     agentOf: async (id) =>
       id === AGENT
-        ? { ref: REF, storage: folderStorage(workdir), browser: { enabled: true } }
+        ? {
+            ref: REF,
+            storage: folderStorage(workdir),
+            browser: { enabled: true },
+            runner: thisMachineBrowser(docker),
+          }
         : undefined,
     secrets: { valueOf: async () => undefined },
     log,
-    env: {},
     ...over,
   });
 }
@@ -259,9 +261,7 @@ const goodHandshake = {
 test("a malformed handshake gets 400 before the token check or any upstream work", async () => {
   const m = manager();
   const up = await heldUpstream();
-  const ensure = vi
-    .spyOn(m, "ensureAwake")
-    .mockResolvedValue({ port: up.port, token: "t", wsPath: "/x" });
+  const ensure = vi.spyOn(m, "ensureAwake").mockResolvedValue(loopbackEndpoint(up.port, "t", "/x"));
   const { port, isEnded } = await setup(m);
   const { token } = tokens.mint(AGENT);
   const authorization = `Bearer ${token}`;
@@ -296,7 +296,7 @@ test("a malformed handshake gets 400 before the token check or any upstream work
 test("the client closing while the upstream connects closes the upstream at once", async () => {
   const m = manager();
   const up = await heldUpstream();
-  vi.spyOn(m, "ensureAwake").mockResolvedValue({ port: up.port, token: "t", wsPath: "/x" });
+  vi.spyOn(m, "ensureAwake").mockResolvedValue(loopbackEndpoint(up.port, "t", "/x"));
   const { port } = await setup(m);
   const { token } = tokens.mint(AGENT);
   for (const [i, quit] of (["destroy", "end"] as const).entries()) {
@@ -336,7 +336,7 @@ test("a revoke while the start is in flight refuses the upgrade; no socket stays
 test("a sleep or drop while the upstream connects answers 504 (try again), not 502", async () => {
   const m = manager();
   const up = await heldUpstream();
-  vi.spyOn(m, "ensureAwake").mockResolvedValue({ port: up.port, token: "t", wsPath: "/x" });
+  vi.spyOn(m, "ensureAwake").mockResolvedValue(loopbackEndpoint(up.port, "t", "/x"));
   const { port, relay } = await setup(m);
   const { token } = tokens.mint(AGENT);
   const pending = open(port, { token });
@@ -501,11 +501,9 @@ test("the browser going to sleep, or its controller dropping, closes the agent's
 test("text and binary frames pass through with their flag, with the forwarder token upstream", async () => {
   const m = manager();
   const up = await echoUpstream();
-  vi.spyOn(m, "ensureAwake").mockResolvedValue({
-    port: up.port,
-    token: "forwarder-token-xyz",
-    wsPath: "/devtools/browser/abc",
-  });
+  vi.spyOn(m, "ensureAwake").mockResolvedValue(
+    loopbackEndpoint(up.port, "forwarder-token-xyz", "/devtools/browser/abc"),
+  );
   const { port } = await setup(m);
   const { token } = tokens.mint(AGENT);
   const { ws } = await open(port, { token });
@@ -539,7 +537,7 @@ test("text and binary frames pass through with their flag, with the forwarder to
 
 test("an upstream that refuses the connection answers 502 and nothing is left open", async () => {
   const m = manager();
-  vi.spyOn(m, "ensureAwake").mockResolvedValue({ port: cdp.port, token: "wrong", wsPath: "/x" });
+  vi.spyOn(m, "ensureAwake").mockResolvedValue(loopbackEndpoint(cdp.port, "wrong", "/x"));
   const { port } = await setup(m);
   const { token } = tokens.mint(AGENT);
   expect((await open(port, { token })).status).toBe(502);
@@ -609,6 +607,7 @@ test("a secret rotated to a value with @ after saving: the next start fails with
               enabled: true,
               proxy: { scheme: "socks5", host: "p.example.com", port: 1080, password: "pw-key" },
             },
+            runner: thisMachineBrowser(docker),
           }
         : undefined,
     secrets: { valueOf: async (k) => (k === "pw-key" ? "rotated@bad" : undefined) },

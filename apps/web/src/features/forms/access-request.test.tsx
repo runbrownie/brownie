@@ -122,7 +122,7 @@ test("the open card names the Browser in its heading, lists the three gives and 
   );
   expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
     "its own browser that people can watch and take over",
-    "a profile kept next to its workspace",
+    "a profile that stays with the agent",
     "a restart when it's idle",
   ]);
   expect(screen.getByText("To check the staging deploy")).toBeInTheDocument();
@@ -167,9 +167,9 @@ test("a blocker from the GET view shows its human line as a status, not an alert
 });
 
 test("the browser blocker is worded by the reason the GET view carries", async () => {
-  setup(access(), { got: access({ blocker: "browser_unsupported", unsupported: "remote" }) });
+  setup(access(), { got: access({ blocker: "browser_unsupported", unsupported: "root" }) });
   expect(
-    await screen.findByText("This server can't run browsers because its Docker is remote."),
+    await screen.findByText("This server can't run browsers because it runs as root."),
   ).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
 });

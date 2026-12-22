@@ -3,7 +3,9 @@ import type { Duplex } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import type { AgentTokens } from "../mcp/tokens.ts";
+import { openStream } from "./cdp-client.ts";
 import {
+  type BrowserEndpoint,
   type BrowserManager,
   BrowserStartError,
   type BrowserState,
@@ -240,18 +242,29 @@ export class BrowserRelay {
     return undefined;
   }
 
-  private connectUpstream(e: { port: number; token: string; wsPath: string }, signal: AbortSignal) {
+  /** The upstream WebSocket, over a stream of the agent's runner's Connection to the forwarder (runners spec §11). */
+  private async connectUpstream(e: BrowserEndpoint, signal: AbortSignal): Promise<WebSocket> {
+    if (signal.aborted) throw new Error("client left");
+    const stream = await openStream(
+      e,
+      AbortSignal.any([signal, AbortSignal.timeout(UPSTREAM_HANDSHAKE_MS)]),
+    );
     return new Promise<WebSocket>((resolve, reject) => {
-      if (signal.aborted) return reject(new Error("client left"));
-      const ws = new WebSocket(`ws://127.0.0.1:${e.port}${e.wsPath}`, {
+      if (signal.aborted) {
+        stream.destroy();
+        return reject(new Error("client left"));
+      }
+      const ws = new WebSocket(`ws://${e.host}:${e.port}${e.wsPath}`, {
         headers: { authorization: `Bearer ${e.token}` },
         perMessageDeflate: false,
         maxPayload: UPSTREAM_MAX_PAYLOAD,
         handshakeTimeout: UPSTREAM_HANDSHAKE_MS,
+        createConnection: () => stream as never,
       });
       const fail = () => {
         signal.removeEventListener("abort", fail);
         ws.terminate();
+        stream.destroy();
         reject(new Error("upstream refused"));
       };
       signal.addEventListener("abort", fail, { once: true });

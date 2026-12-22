@@ -23,3 +23,15 @@ test("This machine (Host) and an unknown runner have no home: only the drive fol
     );
   }
 });
+
+test("a browser that is on adds its sign-ins to the home line, or stands alone without a home", () => {
+  expect(terminateDeletes(docker, true)).toBe(
+    "Its home on This machine (Docker) is deleted now, with any code it hasn't pushed and its browser's sign-ins. Its drive folder is deleted 3 days later unless you pin it.",
+  );
+  expect(terminateDeletes(host, true)).toBe(
+    "Its browser is signed out of every site. Its drive folder is deleted 3 days later unless you pin it.",
+  );
+  expect(terminateDeletes(null, true)).toBe(
+    "Its drive folder is deleted 3 days later unless you pin it.",
+  );
+});

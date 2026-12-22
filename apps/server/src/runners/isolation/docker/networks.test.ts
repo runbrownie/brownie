@@ -59,6 +59,7 @@ const held = async () =>
 
 function isolation(pool = POOL, hosts = new WorkspaceHosts()) {
   return new DockerIsolation({
+    runnerId: async () => "test-docker-runner",
     connection: new FakeConnection({ docker }),
     containers: new ContainerManager({
       docker,

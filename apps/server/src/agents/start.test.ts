@@ -1247,7 +1247,7 @@ test("with browser on, the agent's CLAUDE.md carries the browser lines", async (
   expect(md(agent)).toContain("423 Locked");
 });
 
-test.each(["rootless", "remote", "root"])(
+test.each(["rootless", "root"])(
   "an unsupported setup (%s) starts the agent with the one unsupported notice",
   async (reason) => {
     await writeConfig(agent, "agent.yaml", BROWSER_YAML);

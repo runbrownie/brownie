@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { Duplex } from "node:stream";
 import { WebSocket } from "ws";
 import type { BrowserEndpoint } from "./manager.ts";
 
@@ -20,24 +22,93 @@ const forbidden = (method: string) =>
   method.startsWith("Console.") ||
   method.startsWith("Debugger.");
 
+/** The largest `/json/version` body read: Chromium's is well under 1 KiB. */
+const VERSION_BODY_MAX = 64 * 1024;
+
 /**
- * One `/json/version` through the forwarder with the token: its JSON body. Throws on a non-ok answer (its body
- * cancelled), a timeout or a body that isn't JSON.
+ * A new stream to the forwarder through the runner's Connection (spec §11), before `signal` aborts: a stream that
+ * comes late is ended at once. A bound is `AbortSignal.timeout`, on the real clock: never a timer a test fakes.
+ */
+export async function openStream(
+  e: Pick<BrowserEndpoint, "connect">,
+  signal: AbortSignal,
+): Promise<Duplex> {
+  const opening = e.connect();
+  let onAbort = () => {};
+  const late = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      void opening.then(
+        (s) => s.destroy(),
+        () => {},
+      );
+      reject(new Error("the forwarder didn't accept the connection in time"));
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([opening, late]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    late.catch(() => {});
+  }
+}
+
+/**
+ * One `/json/version` through the forwarder with the token, over a stream of the runner's Connection: its JSON body.
+ * Throws on a non-ok answer, a timeout or a body that isn't JSON.
  */
 export async function fetchJsonVersion(
-  port: number,
-  token: string,
+  e: Pick<BrowserEndpoint, "host" | "port" | "token" | "connect">,
   timeoutMs: number,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
-    headers: { authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(timeoutMs),
+  const signal = AbortSignal.timeout(timeoutMs);
+  const socket = await openStream(e, signal);
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (err: Error | undefined, body?: Record<string, unknown>) => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(body as Record<string, unknown>);
+    };
+    const req = http.request(
+      {
+        host: e.host,
+        port: e.port,
+        path: "/json/version",
+        headers: { authorization: `Bearer ${e.token}`, connection: "close" },
+        createConnection: () => socket as never,
+        signal,
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          finish(new Error(`/json/version answered ${res.statusCode}`));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (c: Buffer) => {
+          size += c.length;
+          if (size > VERSION_BODY_MAX) finish(new Error("/json/version answered too much"));
+          else chunks.push(c);
+        });
+        res.on("end", () => {
+          try {
+            finish(undefined, JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            finish(new Error("/json/version isn't JSON"));
+          }
+        });
+        res.on("error", (err) => finish(err));
+        res.on("aborted", () => finish(new Error("/json/version was cut short")));
+      },
+    );
+    req.on("error", (err) => finish(err));
+    req.end();
   });
-  if (!res.ok) {
-    await res.body?.cancel();
-    throw new Error(`/json/version answered ${res.status}`);
-  }
-  return (await res.json()) as Record<string, unknown>;
 }
 
 export class CdpError extends Error {
@@ -76,13 +147,22 @@ export class CdpClient {
     ws.on("close", () => this.ended());
   }
 
-  /** Opens the browser-level WebSocket with the forwarder token. Rejects (never pends) on refusal or a stuck handshake. */
-  static connect(e: BrowserEndpoint): Promise<CdpClient> {
+  /**
+   * Opens the browser-level WebSocket with the forwarder token, over a stream of the runner's Connection (spec §11).
+   * Rejects (never pends) on refusal or a stuck connect or handshake.
+   */
+  static async connect(e: BrowserEndpoint): Promise<CdpClient> {
+    const socket = await openStream(e, AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS)).catch(
+      (err: Error) => {
+        throw new Error(`CDP connect failed: ${err.message}`);
+      },
+    );
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${e.port}${e.wsPath}`, {
+      const ws = new WebSocket(`ws://${e.host}:${e.port}${e.wsPath}`, {
         headers: { authorization: `Bearer ${e.token}` },
         perMessageDeflate: false,
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+        createConnection: () => socket as never,
       });
       const fail = (err?: Error) => {
         ws.off("open", opened);

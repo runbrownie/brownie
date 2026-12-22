@@ -68,9 +68,50 @@ export type RunnerCheck = {
 export type ServerProbe = "match" | "different" | "unreachable";
 export type ProbeResult = { ok: true; version: string } | { ok: false; reason: string };
 
-/** The built-in browser for a runner's agents. A placeholder: PR7 fills it (ensure, stop, remove). */
-// biome-ignore lint/suspicious/noEmptyInterface: PR7 fills this in.
-export interface RunnerBrowser {}
+/** The server and the runner a browser container or profile volume belongs to (its labels, spec §11). */
+export type BrowserOwner = { serverId: string; runnerId: string };
+/** Where a browser container runs on its runner (spec §11): the network it joins, and whether 9410 is published. */
+export type BrowserPlacement = { network: string; publish: boolean };
+/**
+ * A browser's forwarder as the server reaches it (spec §11): its address as the runner's machine sees it (the
+ * container's address on its network and 9410, or 127.0.0.1 and the published port), and a new stream to it through
+ * the runner's Connection.
+ */
+export type ForwarderAddress = { host: string; port: number; connect(): Promise<Duplex> };
+
+/**
+ * The built-in browser for a runner's agents (spec §11): its container and volumes live on this runner's own Docker,
+ * and the server reaches its forwarder through this runner's Connection. The browser's state machine (the lazy start,
+ * the holds, the graceful close) is `BrowserManager`'s; this is what differs per runner.
+ */
+export interface RunnerBrowser {
+  /** This runner's Docker Engine, where the browser's container and volumes are made. Throws when it has none. */
+  docker(): DockerClient;
+  /**
+   * The server and this runner: every browser container and profile volume made here carries both as labels
+   * (`io.brownie.server`, `io.brownie.runner`), and every remove and listing matches both, so a cleanup for a former
+   * runner, or another server on the same Docker, never touches a browser that has the same name.
+   */
+  identity(): Promise<BrowserOwner>;
+  /**
+   * Runs `start` (the browser container's create, join and start) with the network it runs on made and held: a Docker
+   * agent's own network, made with its /28 first when the agent is stopped, in the owner's container chain, so no stop
+   * frees it before the browser runs (spec §11); or this machine's Host browsers' network.
+   */
+  ensure<T>(
+    owner: WorkloadRef,
+    signal: AbortSignal,
+    start: (placement: BrowserPlacement) => Promise<T>,
+  ): Promise<T>;
+  /**
+   * The owner's browser stopped (a sleep, a remove, an exit): a Docker agent's network and its /28 go when neither the
+   * agent's container nor any of its browsers runs (spec §11). Never throws: a failure is logged, and the next stop or
+   * reconcile frees them.
+   */
+  stopped(owner: WorkloadRef): Promise<void>;
+  /** A running browser container's forwarder; undefined when it has no address (not running). */
+  forwarder(containerId: string): Promise<ForwarderAddress | undefined>;
+}
 
 /** How the server reaches a runner's machine. One per runner, kept open while the server runs. */
 export interface RunnerConnection {

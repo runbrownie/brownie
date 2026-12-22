@@ -25,10 +25,10 @@ function networkStub(o: { exists: boolean; createStatus?: number }) {
 
 test("ensureNetwork creates a missing network with CheckDuplicate and ICC off", async () => {
   const { created, docker } = networkStub({ exists: false });
-  await dockerodeClient(docker).ensureNetwork("brownie-browser", { iccOff: true });
+  await dockerodeClient(docker).ensureNetwork("brownie-abc123-host-browsers", { iccOff: true });
   expect(created).toEqual([
     {
-      Name: "brownie-browser",
+      Name: "brownie-abc123-host-browsers",
       Driver: "bridge",
       CheckDuplicate: true,
       Options: { "com.docker.network.bridge.enable_icc": "false" },

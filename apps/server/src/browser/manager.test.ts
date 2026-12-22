@@ -17,6 +17,8 @@ import type { Duplex } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { LABEL_SPEC_HASH } from "../runners/isolation/docker/container-spec.ts";
+import { FakeConnection } from "../runners/testing/fake-runner.ts";
+import type { RunnerBrowser } from "../runners/types.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import {
   type BrowserHolds,
@@ -25,14 +27,25 @@ import {
   type BrowserState,
 } from "./manager.ts";
 import { browserRunDir } from "./run-dir.ts";
-import { BROWSER_NETWORK, browserContainerName, LABEL_BROWSER_OF } from "./spec.ts";
-import { createFakeCdpBrowser, type FakeCdpBrowser } from "./testing/fake-cdp.ts";
-import { folderStorage, profileOf } from "./testing/storage.ts";
+import { DockerRunnerBrowser } from "./runner-browser.ts";
+import { LABEL_BROWSER_OF } from "./spec.ts";
+import { createFakeCdpBrowser, type FakeCdpBrowser, loopback } from "./testing/fake-cdp.ts";
+import {
+  browserLabelsOf,
+  folderStorage,
+  profileOf,
+  TEST_BROWSER_OWNER,
+  TEST_HOST_BROWSERS,
+  thisMachineBrowser,
+} from "./testing/storage.ts";
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
 const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
-const NAME = browserContainerName(REF);
+const NAME = profileOf(REF);
+/** The same agent's browser labels of another server, and of a former runner of this one. */
+const OTHER_SERVER = { ...TEST_BROWSER_OWNER, serverId: "00000000-0000-4000-8000-0000000000ff" };
+const FORMER_RUNNER = { ...TEST_BROWSER_OWNER, runnerId: "00000000-0000-4000-8000-0000000000d1" };
 
 let runRoot: string;
 let workdir: string;
@@ -60,7 +73,6 @@ const tokenFile = () => path.join(runDir(), "token");
 
 function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) {
   return new BrowserManager({
-    docker,
     runRoot,
     config: { browserImage: IMAGE, teamTimezone: "Europe/Paris" },
     uid: 1000,
@@ -68,11 +80,15 @@ function manager(over: Partial<ConstructorParameters<typeof BrowserManager>[0]> 
     holds,
     agentOf: async (id) =>
       id === AGENT
-        ? { ref: REF, storage: folderStorage(workdir, profileOf(REF)), browser: { enabled: true } }
+        ? {
+            ref: REF,
+            storage: folderStorage(workdir, profileOf(REF)),
+            browser: { enabled: true },
+            runner: thisMachineBrowser(docker),
+          }
         : undefined,
     secrets: { valueOf: async () => undefined },
     log,
-    env: {},
     ...over,
   });
 }
@@ -169,12 +185,13 @@ describe("ensureAwake", () => {
 
     const ep = await m.ensureAwake(AGENT, "agent");
 
-    expect(ep).toEqual({
+    expect(ep).toMatchObject({
+      host: "127.0.0.1",
       port: cdp.port,
       token: readFileSync(tokenFile(), "utf8"),
       wsPath: `/devtools/browser/${cdp.browserId}`,
     });
-    expect(docker.networks.get(BROWSER_NETWORK)).toEqual({ iccOff: true });
+    expect(docker.networks.get(TEST_HOST_BROWSERS)).toEqual({ iccOff: true });
     const ops = docker.ops();
     expect(ops.indexOf("ensureNetwork")).toBeLessThan(ops.indexOf("create"));
     expect(ops.indexOf("create")).toBeLessThan(ops.indexOf("start"));
@@ -239,7 +256,7 @@ describe("ensureAwake", () => {
   test("a container whose spec hash differs is recreated only while stopped", async () => {
     seedContainer({
       running: false,
-      labels: { [LABEL_BROWSER_OF]: AGENT, [LABEL_SPEC_HASH]: "old" },
+      labels: { ...browserLabelsOf(AGENT), [LABEL_SPEC_HASH]: "old" },
     });
     const m = manager();
 
@@ -258,13 +275,13 @@ describe("ensureAwake", () => {
     cdp.token = "the-running-token";
     seedContainer({
       running: true,
-      labels: { [LABEL_BROWSER_OF]: AGENT, [LABEL_SPEC_HASH]: "old" },
+      labels: { ...browserLabelsOf(AGENT), [LABEL_SPEC_HASH]: "old" },
     });
     const m = manager();
 
     const ep = await m.ensureAwake(AGENT, "agent");
 
-    expect(ep).toEqual({
+    expect(ep).toMatchObject({
       port: cdp.port,
       token: "the-running-token",
       wsPath: `/devtools/browser/${cdp.browserId}`,
@@ -337,7 +354,6 @@ describe("ensureAwake", () => {
 
   test.each([
     ["root", { uid: 0 }, []],
-    ["remote", { env: { DOCKER_HOST: "tcp://h:2375" } }, []],
     ["rootless", {}, ["info"]],
   ] as const)(
     "an unsupported setup (%s) never touches Docker and reports state unsupported with the reason",
@@ -355,6 +371,186 @@ describe("ensureAwake", () => {
       expect(changes.at(-1)).toEqual({ state: "unsupported", reason });
     },
   );
+});
+
+describe("the browser on the agent's runner (runners spec §11)", () => {
+  /** A Docker runner's browser: on the owner's own network, its forwarder reached through `connection`. */
+  const dockerRunner = (connection: FakeConnection, publish = false): RunnerBrowser =>
+    new DockerRunnerBrowser({
+      connection,
+      publish,
+      identity: async () => TEST_BROWSER_OWNER,
+      hold: async (owner, _signal, start) => start(`tl-test-net-${owner.ownerRef}`),
+      release: async () => {},
+    });
+  const onRunner = (runner: RunnerBrowser) =>
+    manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir, profileOf(REF)),
+              browser: { enabled: true },
+              runner,
+            }
+          : undefined,
+    });
+  /** A connection whose every TCP stream reaches the fake forwarder, wherever it was asked to go. */
+  const toForwarder = () =>
+    new FakeConnection({ docker, connectTcp: async () => loopback(cdp.port) });
+
+  test("an agent's browser sits on the agent's own network with no published port", async () => {
+    const connection = toForwarder();
+    const m = onRunner(dockerRunner(connection));
+
+    const ep = await m.ensureAwake(AGENT, "agent");
+
+    const c = containerOf();
+    expect(c?.opts.HostConfig?.NetworkMode).toBe("tl-test-net-owner-ref");
+    expect(c?.opts.HostConfig?.PortBindings).toBeUndefined();
+    expect(count("hostPort")).toBe(0);
+    // Its address on the agent's network, as the runner's machine sees it.
+    const ip = c?.networks?.["tl-test-net-owner-ref"];
+    expect(ip).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    expect(ep).toMatchObject({ host: ip, port: 9410 });
+  });
+
+  test("the viewport stream reaches the forwarder through the runner connection", async () => {
+    const connection = toForwarder();
+    const m = onRunner(dockerRunner(connection));
+
+    await m.ensureAwake(AGENT, "agent");
+    const controller = m.controller(AGENT);
+    if (!controller) throw new Error("no controller");
+    const frames: unknown[] = [];
+    controller.cdp.on("Page.screencastFrame", (p) => void frames.push(p));
+    cdp.emit("Page.screencastFrame", { data: "frame-1", sessionId: 1 });
+
+    await vi.waitFor(() => expect(frames).toEqual([{ data: "frame-1", sessionId: 1 }]));
+    // Every stream, the polls and the WebSocket alike, went through the runner's Connection to the container's 9410.
+    const ip = containerOf()?.networks?.["tl-test-net-owner-ref"];
+    expect(connection.tcp.length).toBeGreaterThan(1);
+    expect(new Set(connection.tcp.map((t) => `${t.host}:${t.port}`))).toEqual(
+      new Set([`${ip}:9410`]),
+    );
+    expect(cdp.connections).toBe(1);
+  });
+
+  test("a Host runner on this machine keeps today's browser container", async () => {
+    const m = manager(); // this machine's Host runner's browser
+
+    const ep = await m.ensureAwake(AGENT, "agent");
+
+    const c = containerOf();
+    expect(docker.networks.get(TEST_HOST_BROWSERS)).toEqual({ iccOff: true });
+    expect(c?.opts.HostConfig?.NetworkMode).toBe(TEST_HOST_BROWSERS);
+    expect(c?.opts.HostConfig?.PortBindings).toEqual({
+      "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }],
+    });
+    // The drive folder read-only at its own path, the downloads read-write.
+    const mounts = c?.opts.HostConfig?.Mounts?.filter((x) => x.Type === "bind");
+    expect(mounts).toContainEqual({
+      Type: "bind",
+      Source: workdir,
+      Target: workdir,
+      ReadOnly: true,
+    });
+    expect(mounts).toContainEqual({
+      Type: "bind",
+      Source: path.join(workdir, "downloads"),
+      Target: path.join(workdir, "downloads"),
+      ReadOnly: false,
+    });
+    // The server connects to the published port on 127.0.0.1.
+    expect(ep).toMatchObject({ host: "127.0.0.1", port: c?.ports?.["9410/tcp"] });
+  });
+
+  /** Another runner's Docker, with the browser image, whose started browsers are the fake forwarder. */
+  const runnerDocker = () => {
+    const d = new FakeDockerClient();
+    d.images.set(IMAGE, { id: "sha256:browser1", labels: {} });
+    d.portFor = docker.portFor;
+    // Chromium is the container's main process: Browser.close makes it exit, on this Docker.
+    cdp.onBrowserClose(() => {
+      const c = d.containers.get(NAME);
+      if (c?.running) d.exit(c.id);
+    });
+    return d;
+  };
+  const homeVolumes = {
+    kind: "volumes" as const,
+    home: "tl-test-home-r",
+    downloads: "tl-test-dl-r",
+  };
+
+  test("an agent's browser and its volumes are created on its runner's Docker, not the server's", async () => {
+    const theirs = runnerDocker();
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: { ...folderStorage(workdir, profileOf(REF)), files: homeVolumes },
+              browser: { enabled: true },
+              runner: thisMachineBrowser(theirs),
+            }
+          : undefined,
+    });
+
+    await m.ensureAwake(AGENT, "agent");
+
+    expect(theirs.containers.get(NAME)?.running).toBe(true);
+    expect([...theirs.volumes.keys()].sort()).toEqual(
+      [profileOf(REF), homeVolumes.home, homeVolumes.downloads].sort(),
+    );
+    // The server's own Docker is never asked.
+    expect(docker.calls).toEqual([]);
+    await m.sleep(AGENT, "hibernated");
+    expect(theirs.containers.get(NAME)?.running).toBe(false);
+    expect(docker.calls).toEqual([]);
+  });
+
+  test("a terminated agent's profile volume is deleted on its runner", async () => {
+    const theirs = runnerDocker();
+    const m = manager({
+      agentOf: async (id) =>
+        id === AGENT
+          ? {
+              ref: REF,
+              storage: folderStorage(workdir, profileOf(REF)),
+              browser: { enabled: true },
+              runner: thisMachineBrowser(theirs),
+            }
+          : undefined,
+    });
+    await m.ensureAwake(AGENT, "agent");
+    await m.remove(AGENT, "ended");
+    // A volume of the same agent on another daemon (the server's) isn't this runner's to delete.
+    docker.volumes.set(profileOf(REF), browserLabelsOf(AGENT));
+
+    await m.deleteProfile(AGENT);
+
+    expect(theirs.volumes.has(profileOf(REF))).toBe(false);
+    expect(theirs.containers.size).toBe(0);
+    expect(docker.volumes.has(profileOf(REF))).toBe(true);
+  });
+
+  test("a runner whose Isolation has no browser reports unsupported and never touches Docker", async () => {
+    const m = manager({
+      agentOf: async () => ({
+        ref: REF,
+        storage: folderStorage(workdir, profileOf(REF)),
+        browser: { enabled: true },
+        runner: undefined,
+      }),
+    });
+
+    const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
+
+    expect((err as BrowserStartError).code).toBe("unsupported");
+    expect(m.state(AGENT)).toBe("unsupported");
+    expect(docker.calls).toEqual([]);
+  });
 });
 
 describe("sleep, reevaluate, remove", () => {
@@ -456,6 +652,7 @@ describe("sleep, reevaluate, remove", () => {
               ref: REF,
               storage: { ...folderStorage(workdir, profileOf(REF)), files },
               browser: { enabled: true },
+              runner: thisMachineBrowser(docker),
             }
           : undefined,
     });
@@ -468,7 +665,7 @@ describe("sleep, reevaluate, remove", () => {
     };
     expect([...docker.volumes.entries()].sort()).toEqual(
       [
-        [profileOf(REF), { ...labels, "io.brownie.browser-of": AGENT }],
+        [profileOf(REF), { ...labels, ...browserLabelsOf(AGENT) }],
         [files.home, labels],
         [files.downloads, labels],
       ].sort(),
@@ -636,6 +833,8 @@ describe("sleep, reevaluate, remove", () => {
         done = true;
       });
       start.catch(() => {});
+      // The attach is under way once the forwarder holds its upgrade: its bound counts from there.
+      await vi.waitFor(() => expect(sockets.size).toBe(1));
       await vi.advanceTimersByTimeAsync(9000);
       expect(done).toBe(false);
       await vi.advanceTimersByTimeAsync(1100);
@@ -652,7 +851,7 @@ describe("sleep, reevaluate, remove", () => {
     mkdirSync(runDir(), { recursive: true, mode: 0o700 });
     writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
     cdp.token = "the-running-token";
-    seedContainer({ running: true, labels: { [LABEL_BROWSER_OF]: AGENT } });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
     const m = manager(); // a new manager: it has never seen the agent
     held.request.add(AGENT);
     await m.reevaluate(AGENT);
@@ -671,7 +870,7 @@ describe("sleep, reevaluate, remove", () => {
     writeFileSync(tokenFile(), "the-running-token", { mode: 0o600 });
     cdp.token = "the-running-token";
     cdp.neverAnswer("Target.setAutoAttach");
-    seedContainer({ running: true, labels: { [LABEL_BROWSER_OF]: AGENT } });
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT) });
     const m = manager();
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
 
@@ -757,6 +956,46 @@ describe("sleep, reevaluate, remove", () => {
     expect(docker.containers.get(NAME)?.running).toBe(true);
     expect(count("remove")).toBe(0);
     expect(count("stop")).toBe(0);
+  });
+
+  test.each([
+    ["another server's browser is never touched", OTHER_SERVER],
+    ["a former runner's browser of the same name is never touched", FORMER_RUNNER],
+  ])("%s: remove and deleteProfile leave its container and profile", async (_, owner) => {
+    seedContainer({ running: true, labels: browserLabelsOf(AGENT, owner) });
+    docker.volumes.set(NAME, browserLabelsOf(AGENT, owner));
+    const m = manager();
+
+    await m.remove(AGENT, "ended");
+    await m.deleteProfile(AGENT);
+
+    expect(docker.containers.get(NAME)?.running).toBe(true);
+    expect(docker.volumes.get(NAME)).toEqual(browserLabelsOf(AGENT, owner));
+    for (const op of ["remove", "stop", "volumeRemove"]) expect(count(op)).toBe(0);
+  });
+
+  test("a start finds a stopped browser of a former runner under its name: made again with this runner's labels", async () => {
+    seedContainer({ running: false, labels: browserLabelsOf(AGENT, FORMER_RUNNER) });
+    const m = manager();
+
+    await m.ensureAwake(AGENT, "agent");
+
+    expect(docker.calls.find((c) => c.op === "remove")?.args[0]).toBe("seeded");
+    expect(containerOf()?.id).not.toBe("seeded");
+    expect(containerOf()?.labels).toMatchObject(browserLabelsOf(AGENT));
+  });
+
+  test.each([
+    ["a running browser of a former runner", true, FORMER_RUNNER],
+    ["another server's stopped browser", false, OTHER_SERVER],
+  ])("%s under its name is never taken over: foreign_container", async (_, running, owner) => {
+    seedContainer({ running, labels: browserLabelsOf(AGENT, owner) });
+    const m = manager();
+
+    const err = await m.ensureAwake(AGENT, "takeover").catch((e: unknown) => e);
+
+    expect((err as BrowserStartError).code).toBe("foreign_container");
+    for (const op of ["start", "create", "remove", "stop"]) expect(count(op)).toBe(0);
   });
 });
 
@@ -880,8 +1119,15 @@ describe("a dropped controller", () => {
         return list(label);
       };
 
-      const done = close(m);
-      await vi.advanceTimersByTimeAsync(20_000);
+      let finished = false;
+      const done = close(m).finally(() => {
+        finished = true;
+      });
+      // The close's own connection is real I/O: time moves on until the close (its full 5 s) is over.
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(finished).toBe(true);
+      });
       await done;
       await vi.advanceTimersByTimeAsync(3000);
 
@@ -926,14 +1172,17 @@ describe("the proxy (spec §10)", () => {
   let proxy: Proxy | undefined;
   let secretValues: Map<string, string>;
   let problems: [string, string][];
+  /** False: the agent can't be read any more. */
+  let readable: boolean;
   const proxied = (over: Partial<ConstructorParameters<typeof BrowserManager>[0]> = {}) =>
     manager({
       agentOf: async (id) =>
-        id === AGENT
+        id === AGENT && readable
           ? {
               ref: REF,
               storage: folderStorage(workdir, profileOf(REF)),
               browser: { enabled: true, ...(proxy ? { proxy } : {}) },
+              runner: thisMachineBrowser(docker),
             }
           : undefined,
       secrets: { valueOf: async (k) => secretValues.get(k) },
@@ -950,6 +1199,7 @@ describe("the proxy (spec §10)", () => {
     };
     secretValues = new Map([["proxy-pw", PW]]);
     problems = [];
+    readable = true;
   });
 
   test("a start keeps its token and proxy.conf in the server's run folder (0700), and a remove deletes them", async () => {
@@ -996,13 +1246,12 @@ describe("the proxy (spec §10)", () => {
     },
   );
 
-  test("a remove whose agent can't be read still removes the container", async () => {
+  test("a remove whose agent can't be read any more still removes the container, on the runner it started on", async () => {
     const m = proxied();
     await m.ensureAwake(AGENT, "agent");
-    const gone = proxied({ agentOf: async () => undefined });
-    await gone.remove(AGENT, "ended");
-    expect(containerOf()).toBeUndefined();
+    readable = false;
     await m.remove(AGENT, "ended");
+    expect(containerOf()).toBeUndefined();
   });
 
   test("no proxy: no BROWSER_PROXY, and a stale proxy.conf is removed before the start", async () => {

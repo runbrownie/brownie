@@ -123,7 +123,6 @@ export function UnreachableFrame() {
 /** Why this setup can't run the browser, in plain words (browser spec §4.5). */
 export const UNSUPPORTED_REASON: Record<BrowserUnsupported, string> = {
   rootless: "Docker runs rootless here.",
-  remote: "Docker runs on another computer.",
   root: "Brownie runs as root.",
 };
 

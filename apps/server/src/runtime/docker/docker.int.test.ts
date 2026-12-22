@@ -119,6 +119,7 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
       driveUrl: url as string,
     });
     isolation = new DockerIsolation({
+      runnerId: async () => "test-docker-runner",
       connection: new ThisMachineConnection({ docker, agentPort: () => 0 }),
       containers: new ContainerManager({
         docker,

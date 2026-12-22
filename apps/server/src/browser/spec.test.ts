@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { BROWSER_NETWORK, browserContainerName, browserCreateOptions } from "./spec.ts";
+import { browserCreateOptions } from "./spec.ts";
 
 const base = {
-  ref: "abc123",
+  owner: { serverId: "server-1", runnerId: "runner-1" },
   agentId: "agent-1",
+  network: "brownie-abc123-net-ref1",
+  publish: false,
   imageId: "sha256:aaa",
   storage: {
     profile: "brownie-abc123-browser-ref1",
@@ -72,22 +74,26 @@ describe("browserCreateOptions", () => {
     expect(options.User).toBe("1000:1001");
     expect(options.Image).toBe("sha256:aaa");
     expect(h?.CapDrop).toEqual(["ALL"]);
-    expect(h?.NetworkMode).toBe(BROWSER_NETWORK);
     expect(h?.ShmSize).toBe(1024 ** 3);
     expect(h?.SecurityOpt).toContain("no-new-privileges");
     const sec = h?.SecurityOpt?.find((s: string) => s.startsWith("seccomp="));
     const profile = JSON.parse((sec as string).slice("seccomp=".length));
     const names = profile.syscalls.flatMap((s: { names: string[] }) => s.names);
     expect(names).toEqual(expect.arrayContaining(["unshare", "setns", "clone3"]));
-    expect(options.name).toBe(browserContainerName("abc123"));
     expect(options.Env).toEqual(
       expect.arrayContaining(["TZ=Europe/Berlin", "LANG=en_US.UTF-8", "HOME=/tmp/home"]),
     );
   });
 
-  test("it publishes 9410 on 127.0.0.1 only", () => {
+  test("an agent's browser sits on the agent's own network with no published port, named for its profile", () => {
     const { options } = browserCreateOptions(base);
-    expect(options.ExposedPorts).toEqual({ "9410/tcp": {} });
+    expect(options.name).toBe("brownie-abc123-browser-ref1");
+    expect(options.HostConfig?.NetworkMode).toBe("brownie-abc123-net-ref1");
+    expect(options.HostConfig?.PortBindings).toBeUndefined();
+  });
+
+  test("where it must be published, 9410 is published on 127.0.0.1 only, at a random host port", () => {
+    const { options } = browserCreateOptions({ ...base, publish: true });
     expect(options.HostConfig?.PortBindings).toEqual({
       "9410/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }],
     });
@@ -133,10 +139,20 @@ describe("browserCreateOptions", () => {
     expect(withP).toContain("BROWSER_PROXY=1");
   });
 
-  test("no label is io.brownie.agent-id", () => {
+  test("no label is io.brownie.agent-id or io.brownie.workload-of; the server and the runner are", () => {
     const labels = browserCreateOptions(base).options.Labels ?? {};
     expect(labels).not.toHaveProperty("io.brownie.agent-id");
+    expect(labels).not.toHaveProperty("io.brownie.workload-of");
     expect(labels["io.brownie.browser-of"]).toBe("agent-1");
     expect(labels["io.brownie.image-id"]).toBe("sha256:aaa");
+    expect(labels["io.brownie.server"]).toBe("server-1");
+    expect(labels["io.brownie.runner"]).toBe("runner-1");
+  });
+
+  test("the server and runner labels never move the spec hash", () => {
+    const other = { serverId: "server-2", runnerId: "runner-2" };
+    expect(browserCreateOptions({ ...base, owner: other }).specHash).toBe(
+      browserCreateOptions(base).specHash,
+    );
   });
 });

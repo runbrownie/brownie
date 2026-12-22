@@ -31,7 +31,7 @@ export type RunnerReconcile = {
  *   running beside the new one, and a workload of the agent's current runner is never removed here.
  * - Any other running workload is stopped (a process lost its client and may still be draining background work).
  * - A workload that isn't running gives back what it holds only while it runs (`freeStopped`: Docker's network and
- *   /28), unless its agent has a live process.
+ *   /28, kept while a browser of it runs), unless its agent has a live process.
  * - A running workload whose agent has a live process (`live`, a runner that came back) is left running.
  * - A runner that throws on `list()` is skipped: with no listing, nothing is stopped or removed.
  *

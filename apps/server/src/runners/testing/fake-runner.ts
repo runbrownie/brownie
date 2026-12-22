@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PassThrough } from "node:stream";
+import { type Duplex, PassThrough } from "node:stream";
 import type { AgentRuntimeSpec, Transport, TransportFactory } from "@brownie/harness";
 import { FakeTransport } from "@brownie/harness/testing";
 import type { HarnessId } from "@brownie/shared";
@@ -10,6 +10,7 @@ import type {
   ProbeResult,
   ProcessTree,
   Runner,
+  RunnerBrowser,
   RunnerCheck,
   RunnerConnection,
   RunnerIsolation,
@@ -50,6 +51,8 @@ export class FakeConnection implements RunnerConnection {
   /** Every path `readFile` was asked for, in order. */
   readonly reads: string[] = [];
   readonly spawned: { cmd: string[]; transport: FakeTransport }[] = [];
+  /** Every `connectTcp`, in order. */
+  readonly tcp: { host: string; port: number }[] = [];
   private current: ConnectionState = { state: "ready" };
   private readonly listeners = new Set<(s: ConnectionState) => void>();
 
@@ -63,6 +66,8 @@ export class FakeConnection implements RunnerConnection {
       onReadFile?: (path: string) => string | undefined;
       docker?: DockerClient;
       endpoint?: ServerEndpoint;
+      /** What a `connectTcp` reaches (a fake forwarder); by default a stream to nothing. */
+      connectTcp?: (host: string, port: number) => Promise<Duplex>;
     } = {},
   ) {}
 
@@ -101,8 +106,9 @@ export class FakeConnection implements RunnerConnection {
   docker() {
     return this.o.docker;
   }
-  async connectTcp() {
-    return new PassThrough();
+  async connectTcp(host: string, port: number): Promise<Duplex> {
+    this.tcp.push({ host, port });
+    return this.o.connectTcp ? this.o.connectTcp(host, port) : new PassThrough();
   }
   serverEndpoint() {
     return this.o.endpoint ?? { kind: "tcp" as const, host: "127.0.0.1", port: 0 };
@@ -156,6 +162,8 @@ export class FakeIsolation implements RunnerIsolation {
     | undefined;
   /** The process tree `snapshot` answers (the isolation tracks processes only when set, as Host does). */
   snapshot?: (harnessPid: number) => Promise<ProcessTree>;
+  /** The runner's browser, when a test gives it one (none by default). */
+  browser?: RunnerBrowser;
 
   constructor(
     readonly kind: "host" | "docker",

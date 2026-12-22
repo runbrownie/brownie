@@ -355,11 +355,6 @@ test("a rootless setup at approve: 409 cannot_approve with the human line; GET s
 
 test.each([
   {
-    name: "a remote Docker",
-    setup: () => vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.5:2375"),
-    reason: "remote",
-  },
-  {
     name: "a rootless Docker",
     setup: () => {
       docker.rootless = true;
