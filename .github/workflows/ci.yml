@@ -217,10 +217,10 @@ jobs:
       # The test's share folder, where the drive's sidecar mounts a folder; the runner user owns it. The sidecar binds
       # it `rshared`, so the folder's mount must be shared: a bind mount of itself made shared, whatever `/` is.
       - run: |
-          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /var/lib/brownie-share
-          sudo mount --bind /var/lib/brownie-share /var/lib/brownie-share
-          sudo mount --make-rshared /var/lib/brownie-share
-          findmnt -o TARGET,PROPAGATION --target /var/lib/brownie-share
+          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /var/lib/docker/brownie-share
+          sudo mount --bind /var/lib/docker/brownie-share /var/lib/docker/brownie-share
+          sudo mount --make-rshared /var/lib/docker/brownie-share
+          sudo findmnt -o TARGET,PROPAGATION --target /var/lib/docker/brownie-share
       - run: pnpm vitest run apps/server/src/runtime/docker/docker.int.test.ts
         env:
           BROWNIE_DOCKER_TESTS: "1"
@@ -240,9 +240,9 @@ jobs:
           docker version
           ls -l /dev/fuse || true
           findmnt -o TARGET,PROPAGATION,OPTIONS --target / || true
-          findmnt -o TARGET,PROPAGATION,OPTIONS --target /var/lib/brownie-share || true
-          ls -ldn /var/lib/brownie-share || true
-          sudo ls -lRn /var/lib/brownie-share || true
+          sudo findmnt -o TARGET,PROPAGATION,OPTIONS --target /var/lib/docker/brownie-share || true
+          sudo ls -ldn /var/lib/docker/brownie-share || true
+          sudo ls -lRn /var/lib/docker/brownie-share || true
           sysctl kernel.apparmor_restrict_unprivileged_userns || true
           ls -l /etc/apparmor.d/ | grep -i fuse || true
           sudo aa-status 2>/dev/null | grep -iE 'fuse|docker' || true
