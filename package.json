@@ -18,6 +18,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "lint:ci": "biome ci .",
+    "drive-mount": "node --env-file-if-exists=.env --import tsx apps/server/src/index.ts drive-mount",
     "smoke:harness": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-harness.ts",
     "smoke:docker": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-docker.ts",
     "smoke:messaging": "node --env-file-if-exists=.env --import tsx apps/server/scripts/smoke-messaging.ts",

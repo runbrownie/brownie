@@ -1,9 +1,12 @@
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { createDb, MIGRATIONS_DIR, migrate } from "@brownie/db";
 import { buildApp } from "./app.ts";
 import { type Config, ConfigError, loadConfig } from "./config.ts";
+import { parseAdminMountArgs, runAdminMount } from "./drive/admin-mount.ts";
 import { driveIssuer } from "./drive/issuer.ts";
 import { startDriveSocket } from "./drive/socket-pipe.ts";
+import { DriveTokens } from "./drive/tokens.ts";
 import { refreshMainImages } from "./runtime/docker/refresh-main.ts";
 import { createShutdown, listenOrClose } from "./shutdown.ts";
 
@@ -31,6 +34,21 @@ async function main() {
   if (process.argv[2] === "drive-issuer-key") {
     process.stdout.write(driveIssuer(config.secretKey).publicPem);
     process.exit(0);
+  }
+  // `pnpm drive-mount`: the whole drive on this machine, with the server's admin token; no database either.
+  if (process.argv[2] === "drive-mount") {
+    const stop = new AbortController();
+    for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => stop.abort());
+    const code = await runAdminMount({
+      ...parseAdminMountArgs(process.argv.slice(3), os.homedir()),
+      url: config.driveUrl,
+      mindmountBin: config.mindmountBin,
+      tokens: new DriveTokens(driveIssuer(config.secretKey)),
+      home: os.homedir(),
+      env: process.env,
+      signal: stop.signal,
+    });
+    process.exit(code);
   }
   await migrate(config.databaseUrl, migrationsDir);
   const { db, sql, close } = createDb(config.databaseUrl);
