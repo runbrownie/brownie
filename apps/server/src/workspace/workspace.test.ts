@@ -52,12 +52,10 @@ function setup(fakeEnv: Record<string, string> = {}) {
   const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "repo-")));
   const tdir = path.join(home, "profiles/lead");
   mkdirSync(path.join(tdir, "files/docs"), { recursive: true });
-  writeFileSync(path.join(tdir, "AGENTS.md"), "# Lead\n");
   writeFileSync(path.join(tdir, "files/docs/readme.md"), "hi");
   // What AgentService.create wrote before the workspace is seeded: the agent's config/ with its bundled skill.
   const configDir = path.join(home, "agents/lead/config");
   mkdirSync(path.join(configDir, "skills/local"), { recursive: true });
-  writeFileSync(path.join(configDir, "AGENTS.md"), "# Lead\n");
   writeFileSync(path.join(configDir, "skills/local/SKILL.md"), "s");
   const tplConfig = profileYamlSchema("lead").parse({
     harness: "claude",

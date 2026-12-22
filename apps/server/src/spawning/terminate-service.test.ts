@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { schema } from "@brownie/db";
+import { type Db, schema } from "@brownie/db";
 import { mentionOf } from "@brownie/shared/mentions";
 import { and, eq } from "drizzle-orm";
 import { afterEach, expect, test, vi } from "vitest";
@@ -11,6 +11,7 @@ import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.
 import { callTool } from "../mcp/testing/mcp-client.ts";
 import { peerLeftOf } from "../messaging/peer-body.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { asRunning } from "../test/running.ts";
@@ -23,12 +24,11 @@ afterEach(async () => {
   t = undefined;
 });
 
-const writeProfile = (home: string, name: string, y: string) => {
-  const d = path.join(home, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(d, "profile.yaml"), y);
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-};
+const writeProfile = (app: { db: Db; brownieHome: string }, name: string, y: string) =>
+  writeProfileFiles(app.db, app.brownieHome, name, {
+    "profile.yaml": y,
+    "AGENTS.md": `# ${name}\n`,
+  });
 
 /** A spawner `lead` (project app, may spawn `dev`, which asks for app) and `pm`, which reports to lead. */
 async function setup() {
@@ -40,8 +40,8 @@ async function setup() {
     name: "app",
     hostPath: mkdtempSync(path.join(tmpdir(), "bwn-app-")),
   });
-  writeProfile(
-    app.brownieHome,
+  await writeProfile(
+    app,
     "dev",
     "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
   );

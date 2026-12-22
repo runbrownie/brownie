@@ -12,14 +12,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { schema } from "@brownie/db";
+import { type Db, schema } from "@brownie/db";
 import { createFakeCodex } from "@brownie/harness/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, expect, test } from "vitest";
 import { parse } from "yaml";
+import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "../mcp/testing/mcp-client.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { agentRefOf, agentRowOf, makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
@@ -49,15 +52,11 @@ afterEach(async () => {
 
 /** An envelope sender is a mention; the scenario reads its handle. */
 const handleOf = (from: string) => from.replace(/^<@[0-9a-z]{8}\|(.+)>$/, "@$1");
-const writeProfile = (home: string, name: string, extraYaml = "") => {
-  const d = path.join(home, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(
-    path.join(d, "profile.yaml"),
-    `description: The ${name}.\nharness: claude\nruntime: local\n${extraYaml}`,
-  );
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-};
+const writeProfile = (app: { db: Db; brownieHome: string }, name: string, extraYaml = "") =>
+  writeProfileFiles(app.db, app.brownieHome, name, {
+    "profile.yaml": `description: The ${name}.\nharness: claude\nruntime: local\n${extraYaml}`,
+    "AGENTS.md": `# ${name}\n`,
+  });
 const git = (cwd: string, ...args: string[]) =>
   execFileSync(
     "git",
@@ -82,8 +81,7 @@ test("S7 scenario: a lead spawns a pair, they collaborate, it terminates them an
   git(repo, "commit", "-q", "-m", "init");
   await h.app.projects.create({ name: "app", hostPath: repo }, SYSTEM, A_HUMAN);
 
-  for (const n of ["lead", "tech-lead", "proxy-reviewer", "developer"])
-    writeProfile(h.brownieHome, n);
+  for (const n of ["lead", "tech-lead", "proxy-reviewer", "developer"]) await writeProfile(h, n);
   await h.app.profiles.scan();
   const credentialId = randomUUID();
   await h.db.insert(schema.credentials).values({
@@ -239,9 +237,9 @@ test("S7 scenario: a lead spawns a pair, they collaborate, it terminates them an
     const row = await agentRowOf(h.app, handle);
     expect(row?.terminatedAt).toBeInstanceOf(Date);
     // Local: no container to remove.
-    expect(
-      readFileSync(path.join(agentConfigDir(h.brownieHome, row?.ref ?? ""), "agent.yaml"), "utf8"),
-    ).toContain("harness: claude\nruntime: local");
+    expect(await agentDoc(docAt(h.db, row?.ref ?? "", "agent.yaml"))).toContain(
+      "harness: claude\nruntime: local",
+    );
     await settle(handle);
     expect(procOf(handle).stopped).toBe(true);
   }
@@ -305,7 +303,7 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
     displayName: "Figma bot",
     valueEnc: h.app.vault.seal(FIGMA, `secrets:${secretId}`),
   });
-  writeProfile(h.brownieHome, "cto");
+  await writeProfile(h, "cto");
   const other = randomUUID();
   await h.db.insert(schema.secrets).values({
     id: other,
@@ -313,22 +311,11 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
     displayName: "Kit key",
     valueEnc: h.app.vault.seal("kit-value", `secrets:${other}`),
   });
-  const kitDir = path.join(h.brownieHome, "kits", "design");
-  mkdirSync(kitDir, { recursive: true });
-  writeFileSync(
-    path.join(kitDir, "kit.yaml"),
-    "description: Design.\nsecrets:\n  KIT_TOKEN: kit-key\n",
-  );
-  mkdirSync(path.join(kitDir, "skills", "figma"), { recursive: true });
-  writeFileSync(
-    path.join(kitDir, "skills", "figma", "SKILL.md"),
-    "---\nname: figma\ndescription: Figma.\n---\n",
-  );
-  writeProfile(
-    h.brownieHome,
-    "designer",
-    "kits: [design]\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n",
-  );
+  await writeKitFiles(h.db, h.brownieHome, "design", {
+    "kit.yaml": "description: Design.\nsecrets:\n  KIT_TOKEN: kit-key\n",
+    "skills/figma/SKILL.md": "---\nname: figma\ndescription: Figma.\n---\n",
+  });
+  await writeProfile(h, "designer", "kits: [design]\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n");
   await h.app.profiles.scan();
   const credentialId = randomUUID();
   await h.db.insert(schema.credentials).values({
@@ -393,11 +380,8 @@ test("spawn grants kit and default secrets and lists the profile's kits: the chi
 
 // ---------- kits (T-4 PR 4 done-whens 3 and 4): the real KitIndex, resolver, spawn service and start ----------
 
-const writeKit = (home: string, name: string, yaml: string) => {
-  const d = path.join(home, "kits", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(d, "kit.yaml"), yaml);
-};
+const writeKit = (app: { db: Db; brownieHome: string }, name: string, yaml: string) =>
+  writeKitFiles(app.db, app.brownieHome, name, { "kit.yaml": yaml });
 const seedSecret = async (h: NonNullable<typeof t>, key: string, value: string) => {
   const id = randomUUID();
   await h.db.insert(schema.secrets).values({
@@ -466,19 +450,15 @@ test("designer is told of FIGMA_TOKEN: the kit design maps it, the CTO has none 
   const EVERYONE = "fake-default-kit-value-e5r";
   await seedSecret(h, "figma-bot-token", FIGMA);
   await seedSecret(h, "everyone-key", EVERYONE);
-  writeKit(
-    h.brownieHome,
+  await writeKit(
+    h,
     "default",
     "description: Every agent.\nsecrets:\n  EVERYONE_TOKEN: everyone-key\n",
   );
-  writeKit(
-    h.brownieHome,
-    "design",
-    "description: Design.\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n",
-  );
-  writeProfile(h.brownieHome, "cto");
+  await writeKit(h, "design", "description: Design.\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n");
+  await writeProfile(h, "cto");
   // The profile carries the kit; FIGMA_TOKEN is the kit's, not the profile's own.
-  writeProfile(h.brownieHome, "designer", "kits: [design]\n");
+  await writeProfile(h, "designer", "kits: [design]\n");
   const cto = await startCto(h, driver, []);
   const { child } = await spawnDesigner(h, driver, cto);
 
@@ -505,9 +485,9 @@ test("kit projects stay with the spawner: kit design lists acme-web; the CTO hol
       SYSTEM,
       A_HUMAN,
     );
-  writeKit(h.brownieHome, "design", "description: Design.\nprojects: [acme-web]\n");
-  writeProfile(h.brownieHome, "cto");
-  writeProfile(h.brownieHome, "designer", "kits: [design]\n");
+  await writeKit(h, "design", "description: Design.\nprojects: [acme-web]\n");
+  await writeProfile(h, "cto");
+  await writeProfile(h, "designer", "kits: [design]\n");
   const cto = await startCto(h, driver, ["acme-api"]);
   const { out, child } = await spawnDesigner(h, driver, cto);
 
@@ -572,21 +552,15 @@ async function crossSetup(
   };
   await seedCredential("lead-cred", leadHarness);
   await seedCredential("child-cred", childHarness);
-  const leadDir = path.join(h.brownieHome, "profiles", "lead");
-  mkdirSync(leadDir, { recursive: true });
-  writeFileSync(
-    path.join(leadDir, "profile.yaml"),
-    `description: The lead.\nharness: ${leadHarness}\nruntime: local\n`,
-  );
-  writeFileSync(path.join(leadDir, "AGENTS.md"), "# lead\n");
-  const dir = path.join(h.brownieHome, "profiles", "cross");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    `description: The cross.\nharness: ${childHarness}\nruntime: ${runtime}\ncredential: child-cred\n${profileYaml}`,
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# cross\n");
-  return { h, url, drivers, childHarness, dir };
+  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+    "profile.yaml": `description: The lead.\nharness: ${leadHarness}\nruntime: local\n`,
+    "AGENTS.md": "# lead\n",
+  });
+  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+    "profile.yaml": `description: The cross.\nharness: ${childHarness}\nruntime: ${runtime}\ncredential: child-cred\n${profileYaml}`,
+    "AGENTS.md": "# cross\n",
+  });
+  return { h, url, drivers, childHarness };
 }
 
 async function startLead(
@@ -641,16 +615,15 @@ const listTree = (dir: string): string[] =>
 
 test("a Claude Code lead spawns a Codex profile and the child runs on Codex with its profile's permissions", async () => {
   const s = await crossSetup("claude", "");
-  const { h, drivers, dir } = s;
-  writeFileSync(
-    path.join(dir, "codex.toml"),
-    'forbidden_commands = [["git", "push"], ["rm", "-rf"]]\n',
-  );
+  const { h, drivers } = s;
+  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+    "codex.toml": 'forbidden_commands = [["git", "push"], ["rm", "-rf"]]\n',
+  });
   const { spawn } = await startLead(s, "claude");
   const LEAD_DENY = "Bash(lead-only-deny:*)";
   const leadRow = await agentRowOf(h.app, "lead");
-  writeFileSync(
-    path.join(agentConfigDir(h.brownieHome, leadRow?.ref ?? ""), "settings.json"),
+  await setAgentDoc(
+    docAt(h.db, leadRow?.ref ?? "", "settings.json"),
     JSON.stringify({ permissions: { deny: [LEAD_DENY] } }),
   );
 
@@ -685,6 +658,8 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
   for (const root of [workdir, agentConfigDir(h.brownieHome, childRow?.ref ?? "")])
     for (const f of listTree(root))
       expect(readFileSync(f).toString("latin1"), f).not.toContain("lead-only-deny");
+  for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
+    expect(d.content ?? "", f).not.toContain("lead-only-deny");
   // The child's grants are the lead's.
   expect(readdirSync(path.join(workdir, "projects"))).toEqual(["app"]);
 
@@ -697,11 +672,10 @@ test("a Claude Code lead spawns a Codex profile and the child runs on Codex with
 
 test("a Codex lead spawns a Claude Code profile in bypass and the child runs bypass", async () => {
   const s = await crossSetup("codex", "permission_mode: bypass\n", "docker");
-  const { h, drivers, dir } = s;
-  writeFileSync(
-    path.join(dir, "settings.json"),
-    JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
-  );
+  const { h, drivers } = s;
+  await writeProfileFiles(h.db, h.brownieHome, "cross", {
+    "settings.json": JSON.stringify({ permissions: { deny: ["WebFetch"] } }),
+  });
   const { spawn } = await startLead(s, "codex");
   // A deny-style rule on the lead's Codex side: it must not reach the Claude child.
   const leadRow = await agentRowOf(h.app, "lead");
@@ -719,14 +693,11 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
   // The Docker child started on the Claude driver, not the Codex one.
   expect(drivers.claude.startsOf(child)).not.toEqual([]);
   expect(drivers.codex.startsOf(child)).toEqual([]);
-  expect(
-    parse(
-      readFileSync(
-        path.join(agentConfigDir(h.brownieHome, childRow?.ref ?? ""), "agent.yaml"),
-        "utf8",
-      ),
-    ),
-  ).toMatchObject({ harness: "claude", runtime: "docker", credential: "child-cred" });
+  expect(parse(await agentDoc(docAt(h.db, childRow?.ref ?? "", "agent.yaml")))).toMatchObject({
+    harness: "claude",
+    runtime: "docker",
+    credential: "child-cred",
+  });
   const childWorkdir = agentWorkdir(h.brownieHome, childRow?.ref ?? "");
   const settings = JSON.parse(
     readFileSync(path.join(childWorkdir, ".claude-config", "settings.json"), "utf8"),
@@ -737,6 +708,8 @@ test("a Codex lead spawns a Claude Code profile in bypass and the child runs byp
   for (const root of [childWorkdir, agentConfigDir(h.brownieHome, childRow?.ref ?? "")])
     for (const f of listTree(root))
       expect(readFileSync(f).toString("latin1"), f).not.toContain("lead-only-deny");
+  for (const [f, d] of Object.entries(await h.app.configStore.read(childRow?.ref ?? "")))
+    expect(d.content ?? "", f).not.toContain("lead-only-deny");
 });
 
 test("a cross-harness child gets its spawner's projects, not its profile's kit's", async () => {
@@ -747,7 +720,7 @@ test("a cross-harness child gets its spawner's projects, not its profile's kit's
     SYSTEM,
     A_HUMAN,
   );
-  writeKit(h.brownieHome, "extra", "description: Extra.\nprojects: [other]\n");
+  await writeKit(h, "extra", "description: Extra.\nprojects: [other]\n");
   const { spawn } = await startLead(s, "claude");
   const r = await spawn();
   expect(r.isError).toBe(false);

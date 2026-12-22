@@ -1,15 +1,10 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { ConfigDocuments } from "../config-docs/documents.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
+import { profileDoc, writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
 let h: Awaited<ReturnType<typeof makeTestApp>>;
@@ -27,10 +22,12 @@ const get = (url: string) => call("GET", url);
 const put = (url: string, payload: object) => call("PUT", url, payload);
 const post = (url: string, payload: object) => call("POST", url, payload);
 const del = (url: string) => call("DELETE", url);
+/** A profile's documents (and tree files) as they are, past the index's checks. */
+const seedProfile = (name: string, files: Record<string, string>) =>
+  writeProfileFiles(h.app.db, h.brownieHome, name, files);
 
 test("list rescans; summaries carry counts and optional fields for unparseable profiles", async () => {
-  mkdirSync(path.join(h.brownieHome, "profiles/broken"), { recursive: true });
-  writeFileSync(path.join(h.brownieHome, "profiles/broken/profile.yaml"), "name: [");
+  await seedProfile("broken", { "profile.yaml": "name: [" });
   const r = await get("/api/profiles");
   expect(r.statusCode).toBe(200);
   expect(r.json().dir).toBe(path.join(h.brownieHome, "profiles"));
@@ -41,13 +38,11 @@ test("list rescans; summaries carry counts and optional fields for unparseable p
 });
 
 test("summaries carry secretEnvNames: the sorted env names of the profile's own secrets map", async () => {
-  const dir = path.join(h.brownieHome, "profiles/designer");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "description: Designs.\nharness: claude\nruntime: docker\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n  ABC_KEY: abc-key\n",
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# designer\n");
+  await seedProfile("designer", {
+    "profile.yaml":
+      "description: Designs.\nharness: claude\nruntime: docker\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n  ABC_KEY: abc-key\n",
+    "AGENTS.md": "# designer\n",
+  });
   const rows = (await get("/api/profiles")).json().profiles as {
     name: string;
     secretEnvNames: string[];
@@ -60,40 +55,32 @@ test("summaries carry secretEnvNames: the sorted env names of the profile's own 
 });
 
 test("summaries carry the profile's harness (absent for one that doesn't parse)", async () => {
-  const dir = path.join(h.brownieHome, "profiles/hsummary");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "profile.yaml"), "description: H.\nharness: claude\n");
+  await seedProfile("hsummary", { "profile.yaml": "description: H.\nharness: claude\n" });
   const rows = (await get("/api/profiles")).json().profiles as { name: string; harness?: string }[];
   expect(rows.find((p) => p.name === "hsummary")?.harness).toBe("claude");
   expect(rows.find((p) => p.name === "broken")?.harness).toBeUndefined();
 });
 
 test("secretEnvNames adds the env names of the profile's kits; the default kit's aren't among them (its kits: can't list default)", async () => {
-  const kitDir = (n: string) => path.join(h.brownieHome, "kits", n);
   for (const [n, yaml] of [
     ["design", "description: Design.\nsecrets:\n  FIGMA_TOKEN: figma-bot-token\n"],
     ["default", "secrets:\n  DEFAULT_ONLY: default-key\n"],
-  ] as const) {
-    mkdirSync(kitDir(n), { recursive: true });
-    writeFileSync(path.join(kitDir(n), "kit.yaml"), yaml);
-  }
+  ] as const)
+    await writeKitFiles(h.app.db, h.brownieHome, n, { "kit.yaml": yaml });
   expect((await get("/api/kits")).statusCode).toBe(200);
-  const dir = path.join(h.brownieHome, "profiles/kitted");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\nsecrets:\n  ABC_KEY: abc-key\n  FIGMA_TOKEN: figma-bot-token\n",
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# kitted\n");
+  await seedProfile("kitted", {
+    "profile.yaml":
+      "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\nsecrets:\n  ABC_KEY: abc-key\n  FIGMA_TOKEN: figma-bot-token\n",
+    "AGENTS.md": "# kitted\n",
+  });
   const rows = (await get("/api/profiles")).json().profiles as {
     name: string;
     secretEnvNames: string[];
   }[];
   expect(rows.find((p) => p.name === "kitted")?.secretEnvNames).toEqual(["ABC_KEY", "FIGMA_TOKEN"]);
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\n",
-  );
+  await seedProfile("kitted", {
+    "profile.yaml": "description: Kitted.\nharness: claude\nruntime: docker\nkits:\n  - design\n",
+  });
   const again = (await get("/api/profiles")).json().profiles as typeof rows;
   expect(again.find((p) => p.name === "kitted")?.secretEnvNames).toEqual(["FIGMA_TOKEN"]);
 });
@@ -109,7 +96,7 @@ test("traversal and bad names never reach the filesystem", async () => {
   ).toBe(400);
 });
 
-test("404 on a deleted folder for detail, save and validate", async () => {
+test("404 on a missing profile for detail, save and validate", async () => {
   for (const r of [
     await get("/api/profiles/gone"),
     await put("/api/profiles/gone/files/AGENTS.md", { content: "", baseHash: null }),
@@ -131,7 +118,8 @@ test("save conflict returns currentHash; create conflict 409", async () => {
   ).toBe(201);
   const d = (await get("/api/profiles/lead")).json().profile;
   const agentsMd = d.files.find((f: { file: string }) => f.file === "AGENTS.md");
-  writeFileSync(path.join(h.brownieHome, "profiles/lead/AGENTS.md"), "# Changed on disk\n");
+  // Another writer saves first.
+  await seedProfile("lead", { "AGENTS.md": "# Changed elsewhere\n" });
   const r = await put("/api/profiles/lead/files/AGENTS.md", {
     content: "# Mine\n",
     baseHash: agentsMd.hash,
@@ -159,7 +147,7 @@ test("save conflict returns currentHash; create conflict 409", async () => {
   ).toBe("folder_exists");
 });
 
-test("validate reports a YAML syntax error with its file and line and writes nothing; delete removes the folder", async () => {
+test("validate reports a YAML syntax error with its file and line and writes nothing; delete removes the profile", async () => {
   expect(
     (
       await post("/api/profiles", {
@@ -170,8 +158,7 @@ test("validate reports a YAML syntax error with its file and line and writes not
       })
     ).statusCode,
   ).toBe(201);
-  const dir = path.join(h.brownieHome, "profiles/vdel");
-  const before = readFileSync(path.join(dir, "profile.yaml"), "utf8");
+  const before = await profileDoc(h.app.db, "vdel", "profile.yaml");
   const v = await post("/api/profiles/vdel/validate", {
     file: "profile.yaml",
     content: "name: [",
@@ -185,14 +172,14 @@ test("validate reports a YAML syntax error with its file and line and writes not
       line: expect.any(Number),
     }),
   );
-  // Validation is a dry run on the given content: the file on disk is as it was.
-  expect(readFileSync(path.join(dir, "profile.yaml"), "utf8")).toBe(before);
+  // Validation is a dry run on the given content: the stored document is as it was.
+  expect(await profileDoc(h.app.db, "vdel", "profile.yaml")).toEqual(before);
   expect((await del("/api/profiles/vdel")).statusCode).toBe(204);
-  expect(existsSync(dir)).toBe(false);
+  expect(await profileDoc(h.app.db, "vdel", "profile.yaml")).toBeNull();
   expect((await get("/api/profiles/vdel")).statusCode).toBe(404);
 });
 
-test("the names the web routes use are reserved: POST rejects them; a folder on disk with one still lists", async () => {
+test("the names the web routes use are reserved: POST rejects them; a stored profile with one still lists", async () => {
   for (const name of ["new"]) {
     const r = await post("/api/profiles", {
       harness: "claude",
@@ -207,21 +194,18 @@ test("the names the web routes use are reserved: POST rejects them; a folder on 
       fields: { name: "That name is reserved." },
     });
   }
-  // Made on disk (an agent, a shell): the list and its detail don't crash on it.
-  for (const name of ["new"]) {
-    mkdirSync(path.join(h.brownieHome, `profiles/${name}`), { recursive: true });
-    writeFileSync(
-      path.join(h.brownieHome, `profiles/${name}/profile.yaml`),
-      "harness: claude\ndisplay_name: X\ndescription: X.\n",
-    );
-  }
+  // Stored past the create's checks (an import, an older server): the list and its detail don't crash on it.
+  for (const name of ["new"])
+    await seedProfile(name, {
+      "profile.yaml": "harness: claude\ndisplay_name: X\ndescription: X.\n",
+    });
   const list = await get("/api/profiles");
   expect(list.statusCode).toBe(200);
   const names = list.json().profiles.map((t: { name: string }) => t.name);
   expect(names).toEqual(expect.arrayContaining(["new"]));
   expect((await get("/api/profiles/new")).statusCode).toBe(200);
   for (const name of ["new"])
-    rmSync(path.join(h.brownieHome, `profiles/${name}`), { recursive: true, force: true });
+    await new ConfigDocuments(h.app.db).removeOwner({ kind: "profile", id: name });
 });
 
 test.each([
@@ -251,6 +235,8 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
     tooLarge: false,
   });
 
+  // The avatar is in the profile's folder of trees on disk.
+  mkdirSync(profileDir, { recursive: true });
   writeFileSync(path.join(profileDir, "avatar.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
   const r = await get("/api/profiles/test/avatar.svg");
   expect(r.statusCode).toBe(200);
@@ -280,7 +266,8 @@ test("avatar route: headers, 404 when absent, 400 invalid name, 404 unknown", as
   // A symlink, inside or outside the folder, is absent: 404, and the detail's version is null.
   const outside = mkdtempSync(path.join(tmpdir(), "out-"));
   writeFileSync(path.join(outside, "secret.svg"), "<svg>secret</svg>");
-  for (const target of [path.join(outside, "secret.svg"), path.join(profileDir, "profile.yaml")]) {
+  writeFileSync(path.join(profileDir, "inside.svg"), "<svg>secret</svg>");
+  for (const target of [path.join(outside, "secret.svg"), path.join(profileDir, "inside.svg")]) {
     rmSync(path.join(profileDir, "avatar.svg"));
     symlinkSync(target, path.join(profileDir, "avatar.svg"));
     const s = await get("/api/profiles/test/avatar.svg");
@@ -352,7 +339,7 @@ test("DELETE of a profile an agent may spawn is 409 profile_in_use with the agen
     message: `Can't delete held: <@${lead.ref}|holder> may spawn it. Remove it from their Spawning first.`,
     agents: [{ ref: lead.ref, handle: "holder", archived: false }],
   });
-  expect(existsSync(path.join(h.brownieHome, "profiles/held"))).toBe(true);
+  expect(await profileDoc(h.app.db, "held", "profile.yaml")).not.toBeNull();
 });
 
 test("POST with from copies a profile; with fromAgent saves an agent as a profile", async () => {
@@ -379,7 +366,7 @@ test("POST with from copies a profile; with fromAgent saves an agent as a profil
     name: "from-saved",
     config: { description: "Saved from an agent.", model: "opus", runtime: "docker" },
   });
-  const yaml = readFileSync(path.join(h.brownieHome, "profiles/from-saved/profile.yaml"), "utf8");
+  const yaml = (await profileDoc(h.app.db, "from-saved", "profile.yaml"))?.content;
   expect(yaml).not.toMatch(/^credential:/m);
 
   const both = await post("/api/profiles", {

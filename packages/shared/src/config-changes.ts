@@ -96,7 +96,7 @@ export interface Library {
 export interface ConfigSnapshot {
   doc: ConfigDoc;
   library: Library;
-  /** `config/AGENTS.md` (null: absent); undefined when a side doesn't know it, which compares as unchanged. */
+  /** The agent's `persona.md` (null: absent); undefined when a side doesn't know it, which compares as unchanged. */
   persona?: string | null;
   /** What the layers (`default`, the kits, the agent's own) merged to; undefined on a side compares none. */
   capabilities?: Capabilities;

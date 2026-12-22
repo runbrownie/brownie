@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import type { AgentYaml } from "@brownie/shared";
 import { and, eq, isNull, ne } from "drizzle-orm";
@@ -27,10 +25,11 @@ export const usesCredential =
   (y: AgentYaml): boolean =>
     y.credential === name;
 
-/** Whether the raw profile.yaml under `dir` names credential `name`; an unreadable or unparseable file names none. */
-async function rawNames(dir: string, name: string): Promise<boolean> {
+/** Whether a raw profile.yaml names credential `name`; a missing or unparseable one names none. */
+function rawNames(text: string | null, name: string): boolean {
+  if (text === null) return false;
   try {
-    const doc = parseYaml(await readFile(path.join(dir, "profile.yaml"), "utf8"));
+    const doc = parseYaml(text);
     return (
       typeof doc === "object" &&
       doc !== null &&
@@ -118,19 +117,24 @@ export class ConfigReadModel {
 
   /**
    * The sorted names of the profiles that name credential `name`: valid or not, by the indexed config, and for a
-   * profile.yaml that did not parse by its raw file, so deleting the credential never leaves a dangling reference.
+   * profile.yaml that did not parse by its raw document, so deleting the credential never leaves a dangling reference.
    */
   async profilesUsing(name: string): Promise<string[]> {
+    const { configDocuments: docs, profiles } = schema;
     const rows = await this.d.db
-      .select({
-        name: schema.profiles.name,
-        path: schema.profiles.path,
-        config: schema.profiles.config,
-      })
-      .from(schema.profiles);
+      .select({ name: profiles.name, config: profiles.config, yaml: docs.content })
+      .from(profiles)
+      .leftJoin(
+        docs,
+        and(
+          eq(docs.ownerKind, "profile"),
+          eq(docs.ownerId, profiles.name),
+          eq(docs.name, "profile.yaml"),
+        ),
+      );
     const out: string[] = [];
     for (const r of rows) {
-      if (r.config ? r.config.credential === name : await rawNames(r.path, name)) out.push(r.name);
+      if (r.config ? r.config.credential === name : rawNames(r.yaml, name)) out.push(r.name);
     }
     return out.sort((a, b) => a.localeCompare(b));
   }

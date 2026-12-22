@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { schema } from "@brownie/db";
+import { type Db, schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
+import { ConfigDocuments } from "../config-docs/documents.ts";
 import { mcpCall } from "../mcp/testing/mcp-client.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { asRunning } from "../test/running.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 import { dbConfigChangeAgents } from "./config-changes.ts";
+import { agentDoc, docAt } from "./testing/config-agents.ts";
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 
 type T = Awaited<ReturnType<typeof makeTestApp>>;
@@ -26,20 +28,16 @@ afterEach(async () => {
 
 const HUMAN = { kind: "human", ref: "k7x2m9qd", handle: "or" } as const;
 const writeProfile = (
-  home: string,
+  app: { db: Db; brownieHome: string },
   name: string,
   y: string,
   files: Record<string, string> = {},
-) => {
-  const d = path.join(home, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(d, "profile.yaml"), y);
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-  for (const [f, c] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(d, f)), { recursive: true });
-    writeFileSync(path.join(d, f), c);
-  }
-};
+) =>
+  writeProfileFiles(app.db, app.brownieHome, name, {
+    "profile.yaml": y,
+    "AGENTS.md": `# ${name}\n`,
+    ...files,
+  });
 
 /** Projects app and docs, credentials `work` and `spare`, profiles lead, dev, designer (bundles frontend-design) and ghost. */
 async function setup() {
@@ -63,23 +61,23 @@ async function setup() {
       valueEnc: app.app.vault.seal(`${name}-token`, `credentials:${id}`),
     });
   }
-  writeProfile(
-    app.brownieHome,
+  await writeProfile(
+    app,
     "lead",
     "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
   );
-  writeProfile(
-    app.brownieHome,
+  await writeProfile(
+    app,
     "dev",
     "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
   );
-  writeProfile(
-    app.brownieHome,
+  await writeProfile(
+    app,
     "designer",
     "display_name: Designer\ndescription: Reviews\n  UI.\nharness: claude\nruntime: local\n",
     { "skills/frontend-design/SKILL.md": "---\nname: frontend-design\ndescription: x\n---\n" },
   );
-  writeProfile(app.brownieHome, "ghost", "description: Haunts.\nharness: claude\nruntime: local\n");
+  await writeProfile(app, "ghost", "description: Haunts.\nharness: claude\nruntime: local\n");
   await app.app.profiles.scan();
   return { t: app, driver };
 }
@@ -145,9 +143,7 @@ test("done-when 4: a new agent has no spawn_agent; after a human saves may_spawn
     HUMAN,
   );
   const ref = await t.refOf("lead");
-  expect(
-    parse(readFileSync(path.join(agentConfigDir(t.brownieHome, ref), "agent.yaml"), "utf8")),
-  ).not.toHaveProperty("may_spawn");
+  expect(parse(await agentDoc(docAt(t.db, ref, "agent.yaml")))).not.toHaveProperty("may_spawn");
   const { cookie } = await t.signUpUser();
   const first = await toolsOf(t, driver, "lead", cookie);
   const names = first.tools.map((x) => x.name);
@@ -178,7 +174,7 @@ test("Review Focus 4: may_spawn names a profile that is deleted by hand: the enu
     },
     HUMAN,
   );
-  rmSync(path.join(t.brownieHome, "profiles", "ghost"), { recursive: true });
+  await new ConfigDocuments(t.db).removeOwner({ kind: "profile", id: "ghost" });
   await t.app.profiles.scan();
   const { cookie } = await t.signUpUser();
   const { tools } = await toolsOf(t, driver, "lead", cookie);
@@ -228,10 +224,9 @@ test("a spawned child's agent.yaml is a profile copy without projects or credent
   );
   if (!r.ok) throw new Error(r.message);
   const child = await row(t, r.handle);
-  const dir = agentConfigDir(t.brownieHome, child.ref);
-  const yaml = parse(readFileSync(path.join(dir, "agent.yaml"), "utf8"));
+  const yaml = parse(await agentDoc(docAt(t.db, child.ref, "agent.yaml")));
   expect(yaml).toEqual({ harness: "claude", runtime: "local" });
-  expect(readFileSync(path.join(dir, "AGENTS.md"), "utf8")).toBe("# dev\n");
+  expect(await agentDoc(docAt(t.db, child.ref, "persona.md"))).toBe("# dev\n");
 
   const effective = () => t.app.resolver.effective(child, lead);
   expect((await effective()).config).toMatchObject({

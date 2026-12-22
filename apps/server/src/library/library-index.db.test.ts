@@ -1,17 +1,19 @@
 // CI only: needs Postgres (createTestDb).
+
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
-import { AgentConfigStore } from "../agents/config-store.ts";
 import { PolicyInputs } from "../agents/policy-inputs.ts";
-import { seedConfigAgent } from "../agents/testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
 import { loadConfig } from "../config.ts";
 import { KitIndex } from "../kits/kit-index.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ProfileIndex } from "../profiles/profile-index.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
@@ -63,21 +65,19 @@ test("the database store reads live sources, live agents and indexed profiles; b
   // An invalid agent.yaml lists nothing.
   await seedConfigAgent(db, home, { handle: "dee", yaml: "skills: [tdd]\nbogus: 1\n" });
 
-  // Two profiles on disk, indexed by the real ProfileIndex: designer lists tdd and bundles x; ops lists other.
-  const profile = (name: string, yaml: string) => {
-    mkdirSync(path.join(home, "profiles", name), { recursive: true });
-    writeFileSync(path.join(home, "profiles", name, "profile.yaml"), yaml);
-    writeFileSync(path.join(home, "profiles", name, "AGENTS.md"), `# ${name}\n`);
-  };
-  profile("designer", "harness: claude\ndescription: Designs.\nskills: [tdd]\n");
-  mkdirSync(path.join(home, "profiles", "designer", "skills", "x"), { recursive: true });
-  writeFileSync(
-    path.join(home, "profiles", "designer", "skills", "x", "SKILL.md"),
-    "---\nname: x\ndescription: bundled one\n---\n# x\n",
-  );
+  // Two profiles, indexed by the real ProfileIndex: designer lists tdd and bundles x; ops lists other.
+  const profile = (name: string, yaml: string, files: Record<string, string> = {}) =>
+    writeProfileFiles(db, home, name, {
+      "profile.yaml": yaml,
+      "AGENTS.md": `# ${name}\n`,
+      ...files,
+    });
+  await profile("designer", "harness: claude\ndescription: Designs.\nskills: [tdd]\n", {
+    "skills/x/SKILL.md": "---\nname: x\ndescription: bundled one\n---\n# x\n",
+  });
   // A profile whose listed skill resolves nowhere is invalid, but it still lists the name.
-  profile("ops", "harness: claude\ndescription: Operates.\nskills: [other]\n");
-  const configs = new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() });
+  await profile("ops", "harness: claude\ndescription: Operates.\nskills: [other]\n");
+  const configs = testConfigStore(tdb.db, home, new KeyedMutex());
   const idx: LibraryIndex = new LibraryIndex({
     db,
     readModel: new ConfigReadModel({ db, configs }),
@@ -107,13 +107,10 @@ test("the database store reads live sources, live agents and indexed profiles; b
     kits,
   });
   // Kit github lists tdd and bundles gh-helper; indexed by the real KitIndex.
-  const kitDir = path.join(home, "kits", "github");
-  mkdirSync(path.join(kitDir, "skills", "gh-helper"), { recursive: true });
-  writeFileSync(path.join(kitDir, "kit.yaml"), "description: GitHub.\nskills: [tdd]\n");
-  writeFileSync(
-    path.join(kitDir, "skills", "gh-helper", "SKILL.md"),
-    "---\nname: gh-helper\ndescription: kit bundled\n---\n# gh\n",
-  );
+  await writeKitFiles(db, home, "github", {
+    "kit.yaml": "description: GitHub.\nskills: [tdd]\n",
+    "skills/gh-helper/SKILL.md": "---\nname: gh-helper\ndescription: kit bundled\n---\n# gh\n",
+  });
   expect((await kits.scan()).map((r) => [r.name, r.valid])).toEqual([
     ["default", true],
     ["github", true],

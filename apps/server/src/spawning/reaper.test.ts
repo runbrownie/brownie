@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { schema } from "@brownie/db";
+import { type Db, schema } from "@brownie/db";
 import { refOf } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import { eq } from "drizzle-orm";
@@ -12,6 +12,7 @@ import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.
 import { insertAgent } from "../agents/testing/rows.ts";
 import { sendAs } from "../agents/testing/runtime-harness.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { asRunning } from "../test/running.ts";
@@ -36,12 +37,11 @@ beforeEach(() => {
   now = Date.now();
 });
 
-const writeProfile = (home: string, name: string, y: string) => {
-  const d = path.join(home, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(d, "profile.yaml"), y);
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-};
+const writeProfile = (app: { db: Db; brownieHome: string }, name: string, y: string) =>
+  writeProfileFiles(app.db, app.brownieHome, name, {
+    "profile.yaml": y,
+    "AGENTS.md": `# ${name}\n`,
+  });
 
 interface Child {
   id: string;
@@ -56,8 +56,8 @@ async function setup() {
   const driver = new FakeDriver();
   t = await makeTestApp({ harnesses: { claude: { driver } } });
   const app = t;
-  writeProfile(
-    app.brownieHome,
+  await writeProfile(
+    app,
     "dev",
     "display_name: Dev\ndescription: Builds.\nharness: claude\nruntime: local\n",
   );

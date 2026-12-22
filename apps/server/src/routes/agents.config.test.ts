@@ -3,8 +3,8 @@ import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { CONFIG_STALE } from "../agents/config-store.ts";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
+import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
@@ -62,7 +62,7 @@ describe("GET", () => {
       content: expect.stringContaining('"runtime":"local"'),
       hash: expect.any(String),
     });
-    expect(body.files["AGENTS.md"]).toEqual({
+    expect(body.files["persona.md"]).toEqual({
       content: "# Test agent\n",
       hash: expect.any(String),
     });
@@ -94,14 +94,14 @@ describe("PUT configure, files", () => {
   test("saves several files at once and returns the files; the next GET shows them", async () => {
     const changes = {
       ...(await edit("agent.yaml", await yamlOf({ model: "opus" }))),
-      ...(await edit("AGENTS.md", "# Dev\nShip it.\n")),
+      ...(await edit("persona.md", "# Dev\nShip it.\n")),
     };
     const r = await put(changes);
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(body.saved).toEqual({ identity: false, files: true });
     expect(body.identity).toBeUndefined();
-    expect(body.files["AGENTS.md"]).toEqual({
+    expect(body.files["persona.md"]).toEqual({
       content: "# Dev\nShip it.\n",
       hash: expect.any(String),
     });
@@ -122,14 +122,14 @@ describe("PUT configure, files", () => {
   });
 
   test("a stale base hash is 409 config_stale with the exact copy, and writes nothing", async () => {
-    const stale = await edit("AGENTS.md", "# A\n");
+    const stale = await edit("persona.md", "# A\n");
     expect((await put(stale)).statusCode).toBe(200);
     const r = await put({
-      "AGENTS.md": { content: "# B\n", baseHash: stale["AGENTS.md"]?.baseHash },
+      "persona.md": { content: "# B\n", baseHash: stale["persona.md"]?.baseHash },
     });
     expect(r.statusCode).toBe(409);
     expect(r.json().error).toMatchObject({ code: "config_stale", message: CONFIG_STALE });
-    expect((await files())["AGENTS.md"]?.content).toBe("# A\n");
+    expect((await files())["persona.md"]?.content).toBe("# A\n");
   });
 
   test("a file read as absent and since created is stale too", async () => {
@@ -142,21 +142,21 @@ describe("PUT configure, files", () => {
   });
 
   test("two saves from the same hash: one wins, one is 409", async () => {
-    const base = (await files())["AGENTS.md"]?.hash;
+    const base = (await files())["persona.md"]?.hash;
     const [a, b] = await Promise.all([
-      put({ "AGENTS.md": { content: "# one\n", baseHash: base } }),
-      put({ "AGENTS.md": { content: "# two\n", baseHash: base } }),
+      put({ "persona.md": { content: "# one\n", baseHash: base } }),
+      put({ "persona.md": { content: "# two\n", baseHash: base } }),
     ]);
     expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
     const winner = a.statusCode === 200 ? a : b;
-    expect((await files())["AGENTS.md"]).toEqual(winner.json().files["AGENTS.md"]);
+    expect((await files())["persona.md"]).toEqual(winner.json().files["persona.md"]);
   });
 
   test("an invalid config is 400 config_invalid with issues, echoes no value, and writes nothing (all or none)", async () => {
     const before = await files();
     const r = await put({
       ...(await edit("agent.yaml", await yamlOf({ [KEY]: 1, model: `${SECRET}!` }))),
-      ...(await edit("AGENTS.md", "# never written\n")),
+      ...(await edit("persona.md", "# never written\n")),
     });
     expect(r.statusCode).toBe(400);
     expect(r.json().error.code).toBe("config_invalid");
@@ -211,14 +211,14 @@ describe("PUT configure, files", () => {
       .update(schema.agents)
       .set({ kind: "ephemeral", reportsTo: lead?.id })
       .where(eq(schema.agents.id, sql`(select id from principals where handle = ${"kid"})`));
-    const r = await put(await edit("AGENTS.md", "# kid\n", "kid"), "kid");
+    const r = await put(await edit("persona.md", "# kid\n", "kid"), "kid");
     expect(r.statusCode).toBe(409);
     expect(r.json().error.code).toBe("ephemeral_agent");
   });
 
   test("an archived agent can't be configured: 409 agent_archived", async () => {
     await t.seedAgent({ handle: "gone" });
-    const body = await edit("AGENTS.md", "# gone\n", "gone");
+    const body = await edit("persona.md", "# gone\n", "gone");
     await t.db
       .update(schema.agents)
       .set({ archivedAt: new Date() })
@@ -305,7 +305,7 @@ describe("PUT configure", () => {
     });
     const r = await configure({
       identity: { displayName: "Dev Configured", version: identity.version },
-      files: await edit("AGENTS.md", "# Dev\nConfigured.\n"),
+      files: await edit("persona.md", "# Dev\nConfigured.\n"),
     });
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({

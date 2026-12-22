@@ -87,7 +87,7 @@ export interface InstructionsInput {
   self: Mentioned;
   displayName: string;
   description: string;
-  /** The persona (`config/AGENTS.md`, spec §8.4), rendered under "Your role"; null (or blank) when there is none. */
+  /** The persona (the agent's `persona.md`, spec §8.4), rendered under "Your role"; null (or blank) when there is none. */
   persona: string | null;
   manager: ManagerRef;
   workdir: string;

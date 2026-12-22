@@ -19,6 +19,7 @@ import { schema } from "@brownie/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { agentRecords, principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { makeTestApp } from "../test/helpers.ts";
@@ -437,9 +438,7 @@ test("review M1: a project an agent's kit carries (or its spawner's kit) bounds 
   await t.db
     .insert(schema.projects)
     .values({ id: randomUUID(), name: "uplkitproj", hostPath: repo });
-  const kitDir = path.join(t.brownieHome, "kits", "uplkit");
-  mkdirSync(kitDir, { recursive: true });
-  writeFileSync(path.join(kitDir, "kit.yaml"), "projects: [uplkitproj]\n");
+  await writeKitFiles(t.db, t.brownieHome, "uplkit", { "kit.yaml": "projects: [uplkitproj]\n" });
   const lead = await t.seedAgent({ handle: "wtkit", yaml: { kits: ["uplkit"] } });
   const child = await t.seedAgent({ handle: "wtkitchild", reportsTo: lead.id });
   await t.db.update(schema.agents).set({ kind: "ephemeral" }).where(eq(schema.agents.id, child.id));

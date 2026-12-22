@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { ServerMessage, VisiblePrincipalItem } from "@brownie/shared";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { SYSTEM } from "../principals/viewer.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp, signUp } from "../test/helpers.ts";
 
 let h: Awaited<ReturnType<typeof makeTestApp>>;
@@ -14,13 +13,10 @@ let frames: ServerMessage[];
 beforeEach(async () => {
   h = await makeTestApp();
   or = await signUp(h.app, { handle: "or" });
-  const dir = path.join(h.brownieHome, "profiles/lead");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# Lead\n");
+  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+    "profile.yaml": "display_name: Lead\ndescription: Leads.\nharness: claude\nruntime: local\n",
+    "AGENTS.md": "# Lead\n",
+  });
   const credId = randomUUID();
   await h.db.insert(schema.credentials).values({
     id: credId,

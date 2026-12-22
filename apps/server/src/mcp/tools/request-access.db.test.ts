@@ -1,7 +1,7 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { agentDoc, docAt, setAgentDoc } from "../../agents/testing/config-agents.ts";
 import { ev, FakeDriver } from "../../agents/testing/fake-driver.ts";
 import { sendAs } from "../../agents/testing/runtime-harness.ts";
 import {
@@ -14,7 +14,6 @@ import {
 } from "../../forms/form-service.ts";
 import { FakeDockerClient } from "../../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf, signUp, TEST_ORIGIN } from "../../test/helpers.ts";
-import { agentConfigDir } from "../../workspace/paths.ts";
 import { callTool } from "../testing/mcp-client.ts";
 
 // Spec §4, §5.2: request_access(capability, reason), the access request row, its Inbox item, and the refusals.
@@ -238,10 +237,10 @@ test("the Browser already on in the saved config, while the running process star
   const p = driver.starts.filter((s) => s.spec.agentId === ids.late).at(-1);
   p?.emit(...ev.fullTurn("sess-1"));
   await rt.settled();
-  const file = `${agentConfigDir(h.app.config.brownieHome, refs.late as string)}/agent.yaml`;
-  writeFileSync(
+  const file = docAt(h.app.db, refs.late as string, "agent.yaml");
+  await setAgentDoc(
     file,
-    JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), browser: { enabled: true } }),
+    JSON.stringify({ ...JSON.parse(await agentDoc(file)), browser: { enabled: true } }),
   );
   expect(await ask("late")).toEqual({ err: true, text: LATE_ON });
 });

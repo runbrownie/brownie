@@ -16,7 +16,7 @@ import {
   type Effective,
   effectiveProjects,
 } from "../agents/config-resolver.ts";
-import type { AgentConfigStore } from "../agents/config-store.ts";
+import type { AgentConfigStore, ConfigAgent } from "../agents/config-store.ts";
 import type { EventStore, Exec, PendingRow } from "../agents/event-store.ts";
 import { resolveProfileRuntime } from "../agents/policy-inputs.ts";
 import {
@@ -177,7 +177,14 @@ export class SpawnService {
       // created from this id only once nothing can refuse any more.
       const id = randomUUID();
       const ref = refOf(id);
-      const made = await this.materialize(ref, named.handle, desc, copy, caller, pre.inherited);
+      const made = await this.materialize(
+        { id, ref },
+        named.handle,
+        desc,
+        copy,
+        caller,
+        pre.inherited,
+      );
       if (made !== "ok") return made;
       const done = await this.insert(caller, current, id, named.handle, desc, prompt, copy, callId);
       if (done === "taken") continue;
@@ -195,7 +202,7 @@ export class SpawnService {
       const profile = await this.d.profiles.loadValid(name);
       const runtime = resolveProfileRuntime(profile.doc.yaml.runtime);
       if (!runtime) return null;
-      const copy = await readProfileCopy(profile, name, this.d.profiles.dir);
+      const copy = await readProfileCopy(profile, this.d.profiles.dir);
       const files = copyFiles(copy, agentYamlText(copy.profileYaml, { runtime }, ["projects"]));
       const parsed = this.d.configs.parse(
         Object.fromEntries(Object.entries(files).map(([k, content]) => [k, { content }])) as Record<
@@ -289,7 +296,7 @@ export class SpawnService {
    * that isn't ours alone; any other failure removes what this spawn made.
    */
   private async materialize(
-    ref: string,
+    agent: ConfigAgent,
     handle: string,
     description: string,
     copy: Copy,
@@ -297,12 +304,13 @@ export class SpawnService {
     inherited: Granted,
   ): Promise<"ok" | Refused> {
     const { workspace, configs } = this.d;
+    const { ref } = agent;
     const made = { config: false };
     try {
       const spawner = await principalById(this.d.db, caller.id);
       if (!spawner) throw new Error(`No principal ${caller.id}`);
       await workspace.lock.run(ref, async () => {
-        await configs.create(ref, copy.files, copy.copy.skillsFrom, copy.copy.avatar);
+        await configs.create(agent, copy.files, copy.copy.skillsFrom, copy.copy.avatar);
         made.config = true;
         await workspace.seedWorkspace(ref, copy.profile, {
           handle,
@@ -323,7 +331,8 @@ export class SpawnService {
     } catch (err) {
       // folder_exists: that folder isn't ours (a crash's leftover or a human's); never remove it.
       const foreign = err instanceof FieldError && err.code === "folder_exists";
-      if (made.config || !foreign) await this.discard(ref, { workspace: made.config && !foreign });
+      if (made.config || !foreign)
+        await this.discard(agent, { workspace: made.config && !foreign });
       if (foreign) {
         this.d.log.error(
           { err, agent: handle },
@@ -432,17 +441,17 @@ export class SpawnService {
         return { ok: true, child, brief, peers, inherited: c.inherited };
       });
     } catch (err) {
-      await this.discard(refOf(newId));
+      await this.discard({ id: newId, ref: refOf(newId) });
       this.d.log.error({ err, agent: handle }, "inserting a spawned agent failed");
       return fail(`Setting up @${handle} failed; ask your manager to check the server log.`);
     }
     if (out === "taken") {
       // The folder is named by this spawn's own ref, so it is ours whoever won the handle.
-      await this.discard(refOf(newId));
+      await this.discard({ id: newId, ref: refOf(newId) });
       return out;
     }
     if (!out.ok) {
-      await this.discard(refOf(newId));
+      await this.discard({ id: newId, ref: refOf(newId) });
       return out;
     }
     await syncAfterOrgChange(this.d.acl, this.d.log, out.child.id, { team: true });
@@ -463,13 +472,14 @@ export class SpawnService {
 
   /** Best effort: the folders were made by this spawn's materialize (`workspace: false` keeps a workspace that isn't ours). */
   private async discard(
-    ref: string,
+    agent: ConfigAgent,
     o: { workspace: boolean } = { workspace: true },
   ): Promise<void> {
+    const { ref } = agent;
     try {
       await this.d.workspace.lock.run(ref, async () => {
         if (o.workspace) await this.d.workspace.discard(ref);
-        await this.d.configs.discard(ref);
+        await this.d.configs.discard(agent);
       });
     } catch (err) {
       this.d.log.error({ err, agent: ref }, "removing a refused spawn's folder failed");

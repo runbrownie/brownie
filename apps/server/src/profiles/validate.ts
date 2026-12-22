@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   CONFIG_MSG,
@@ -66,17 +66,8 @@ const RESERVED_FILES = [
   "projects",
 ].map((n) => n.toLowerCase());
 
-/** Unsaved content to validate in place of files on disk. */
-export type Overrides = Partial<Record<ProfileFile, string>>;
-
-async function read(dir: string, file: ProfileFile, overrides?: Overrides) {
-  if (overrides?.[file] !== undefined) return overrides[file];
-  try {
-    return await readFile(path.join(dir, file), "utf8");
-  } catch {
-    return undefined;
-  }
-}
+/** A profile's documents by name, as stored or as they would be written; an absent one is missing. */
+export type ProfileTexts = Partial<Record<ProfileFile, string>>;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -253,12 +244,15 @@ export async function validateEffective(
   return issues;
 }
 
-/** A profile folder as it is on disk, with `overrides` standing in for unsaved files. */
+/**
+ * A profile: its documents (`texts`), and under `dir` the trees that stay on disk (`skills/`, `files/`). `name` is the
+ * profile's name.
+ */
 export async function validateProfile(
+  texts: ProfileTexts,
   dir: string,
   folderName: string,
   ctx: ValidationContext & { mode: SecretCheck },
-  overrides?: Overrides,
 ): Promise<{
   config?: ProfileConfig;
   issues: ProfileIssue[];
@@ -278,12 +272,11 @@ export async function validateProfile(
   let config: ProfileConfig | undefined;
   let yaml: Record<string, unknown> = {};
 
-  const yamlText = await read(dir, "profile.yaml", overrides);
-  const agentsText = await read(dir, "AGENTS.md", overrides);
+  const yamlText = texts["profile.yaml"];
+  const agentsText = texts["AGENTS.md"];
   const fileTexts = new Map<string, string | undefined>();
-  for (const f of HARNESS_CONFIG_FILES)
-    fileTexts.set(f, await read(dir, f as ProfileFile, overrides));
-  const mcpText = await read(dir, "mcp.json", overrides);
+  for (const f of HARNESS_CONFIG_FILES) fileTexts.set(f, texts[f as ProfileFile]);
+  const mcpText = texts["mcp.json"];
 
   // profile.yaml
   let lineOf: (p: (string | number)[]) => number | undefined = () => undefined;

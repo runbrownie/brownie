@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import type { Dirent } from "node:fs";
 import { lstat, mkdir, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Db, type KitRow, schema } from "@brownie/db";
@@ -22,33 +21,59 @@ import {
   touchesLocalRuntime,
 } from "@brownie/shared";
 import { eq, notInArray } from "drizzle-orm";
-import type { FastifyBaseLogger } from "fastify";
 import { stringify } from "yaml";
 import type { ConfigChanges } from "../agents/config-changes.ts";
 import type { ConfigReadModel } from "../agents/config-read-model.ts";
-import { CONFIG_STALE } from "../agents/config-store.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
 import type { PolicyInputs } from "../agents/policy-inputs.ts";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
+import {
+  CONFIG_STALE,
+  ConfigDocuments,
+  type DocOwner,
+  type DocsTx,
+} from "../config-docs/documents.ts";
+import { EXPORT_MSG } from "../config-docs/export.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer, viewerOfActor } from "../principals/viewer.ts";
 import { KeyLock } from "../profiles/key-lock.ts";
-import { fileHash, readNoFollow } from "../profiles/profile-index.ts";
+import { readNoFollow } from "../profiles/profile-index.ts";
 import { copyIdentityToYaml } from "../profiles/yaml-write.ts";
 import { kitDir, kitsDir } from "../workspace/paths.ts";
 import { carriesAny, DEFAULT_KIT } from "./carries.ts";
-import { type KitDoc, type KitOverrides, type KitRefs, readKit, validateKit } from "./validate.ts";
+import {
+  type KitDoc,
+  type KitRefs,
+  type KitTexts,
+  readKit,
+  readKitTree,
+  validateKit,
+} from "./validate.ts";
 
 export { carriesAny, DEFAULT_KIT };
 
 const notFound = (name: string) => new ApiError(404, "kit_not_found", `Kit ${name} not found.`);
 const invalidConfig = (issues: ProfileIssue[]) =>
   new ApiError(400, "invalid_config", "The configuration has errors.", { issues });
+const importExists = (name: string) =>
+  new FieldError("name", EXPORT_MSG.exists("kit", name), "folder_exists");
 const exists = () => new FieldError("name", KIT_MSG.kitExists, "folder_exists");
 const linkInCopy = (rel: string) =>
   new ApiError(400, "invalid_kit", `${rel} must be a file or folder, not a link.`);
+
+type StoredDocs = Map<string, { content: string; hash: string }>;
+
+/** The kit documents among an owner's documents, as texts. */
+function textsOf(docs: Map<string, string> | StoredDocs): KitTexts {
+  const out: KitTexts = {};
+  for (const f of KIT_FILES) {
+    const d = docs.get(f);
+    if (d !== undefined) out[f] = typeof d === "string" ? d : d.content;
+  }
+  return out;
+}
 
 /** An issue's identity, severity left out: a rule one pass warns on and another refuses is the same issue. */
 const issueKey = (i: ProfileIssue) => `${i.file}\0${i.message}\0${i.path ?? ""}`;
@@ -60,18 +85,21 @@ export type KitCarriers = {
 };
 
 /**
- * The `kits/<name>/` folders and their index (spec §5.1, §5.3, §5.5), modelled on `ProfileIndex`: the files are the
- * truth, the `kits` row is the latest parse. `default` is re-created whenever it is missing (boot and every scan); an
- * invalid one is left as it is, so starts fail closed on it. Kit names are permanent: there is no rename.
+ * The kits (spec §5.1, §5.3, §5.5, §7.8), modelled on `ProfileIndex`: each one's documents (`kit.yaml`, `mcp.json`) in
+ * `config_documents`, owned by its name, and its `kits` row, the documents' latest parse, written in the same
+ * transaction as every document write. Its `skills/` tree stays in `kits/<name>/` on disk. `default` is re-created
+ * whenever it is missing (boot and every scan); an invalid one is left as it is, so starts fail closed on it. Kit names
+ * are permanent: there is no rename.
  */
 export class KitIndex {
+  /** `kits/`: where each kit's `skills/` tree is, under its name. */
   readonly dir: string;
   private readonly brownieHome: string;
   private readonly db: Db;
+  private readonly docs: ConfigDocuments;
   private readonly library: Pick<LibraryIndex, "resolveSkill">;
   private readonly readModel: Pick<ConfigReadModel, "agents">;
   private readonly policy: Pick<PolicyInputs, "runtimeOf">;
-  private readonly log: Pick<FastifyBaseLogger, "error" | "warn"> | undefined;
   private readonly changes: (() => Pick<ConfigChanges, "kitSaved">) | undefined;
   private readonly actions: OrgActionsPort | undefined;
   /**
@@ -91,27 +119,26 @@ export class KitIndex {
     readModel: Pick<ConfigReadModel, "agents">;
     /** A profile's runtime as a spawn would get it (the local-runtime rule over profile carriers). */
     policy: Pick<PolicyInputs, "runtimeOf">;
-    log?: Pick<FastifyBaseLogger, "error" | "warn">;
     /**
      * A kit write restarts the agents it changes (plan Task 6), through `kitSaved`, which takes over the write's lock.
      * Lazy: `ConfigChanges` is built after the index. Absent in tests of the index alone.
      */
     changes?: () => Pick<ConfigChanges, "kitSaved">;
-    /** Records a kit write once it is on disk (spec §6.2). */
+    /** Records a kit write once it is stored (spec §6.2). */
     actions?: OrgActionsPort;
   }) {
     this.actions = d.actions;
     this.db = d.db;
+    this.docs = new ConfigDocuments(d.db);
     this.changes = d.changes;
     this.library = d.library;
     this.readModel = d.readModel;
     this.policy = d.policy;
-    this.log = d.log;
     this.brownieHome = d.brownieHome;
     this.dir = kitsDir(d.brownieHome);
   }
 
-  /** Spec §6.2: a kit write, once it is on disk (`OrgActions.emit` never throws). */
+  /** Spec §6.2: a kit write, once it is stored (`OrgActions.emit` never throws). */
   private async emit(
     actor: Actor,
     verb: "kit_created" | "kit_updated" | "kit_deleted",
@@ -125,41 +152,39 @@ export class KitIndex {
     return kitDir(this.brownieHome, name);
   }
 
+  private owner(name: string): DocOwner {
+    return { kind: "kit", id: name };
+  }
+
+  /** The kit's stored documents (empty for no kit). */
+  private stored(name: string): Promise<StoredDocs> {
+    return this.docs.read(this.owner(name));
+  }
+
   /**
-   * `kits/` and, when `kits/default/` (or its kit.yaml in a real folder) is missing, `default` with its one-line
-   * description. Never overwrites: an invalid or linked default stays as it is (spec §5.1).
+   * `kits/`, and `default` with its one-line description when it has no kit.yaml. Never overwrites: an invalid default
+   * stays as it is (spec §5.1).
    */
   async ensureDefault(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
-    const dir = path.join(this.dir, DEFAULT_KIT);
-    const st = await lstat(dir).catch(() => undefined);
-    if (st && !st.isDirectory()) return;
-    if (!st) await mkdir(dir, { recursive: true });
-    const file = path.join(dir, "kit.yaml");
-    if (await lstat(file).catch(() => undefined)) return;
+    if ((await this.stored(DEFAULT_KIT)).has("kit.yaml")) return;
+    // Without the kit's lock (callers may hold it, as `peekLayer` under `kitSaved` does): the null base makes the
+    // write create-only, so a default written meanwhile stays.
     try {
-      await writeFile(file, stringify({ description: DEFAULT_KIT_DESCRIPTION }), { flag: "wx" });
+      await this.save(
+        DEFAULT_KIT,
+        { "kit.yaml": stringify({ description: DEFAULT_KIT_DESCRIPTION }) },
+        { "kit.yaml": null },
+        await this.refs(),
+      );
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      if (!(e instanceof ApiError && e.code === "config_stale")) throw e;
     }
   }
 
-  /** Every kit on disk: a non-hidden folder (or link to one, reported invalid) with a kit.yaml entry. */
+  /** Every kit: an owner of kit documents. */
   async names(): Promise<string[]> {
-    let entries: Dirent[];
-    try {
-      entries = await readdir(this.dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    const out: string[] = [];
-    for (const e of entries) {
-      if (e.name.startsWith(".") || !NAME_PATTERN.test(e.name)) continue;
-      if (!(e.isDirectory() || e.isSymbolicLink())) continue;
-      if (!(await lstat(path.join(this.dir, e.name, "kit.yaml")).catch(() => undefined))) continue;
-      out.push(e.name);
-    }
-    return out.sort();
+    return this.docs.owners("kit");
   }
 
   /** What a kit's references must name, read now. */
@@ -175,56 +200,84 @@ export class KitIndex {
     };
   }
 
-  /**
-   * Parses the folder and upserts its row; the caller holds the kit's lock. The index is a scan: a missing secret key
-   * warns, so the kit stays valid and carriers fail closed at start on the missing secret.
-   */
-  private async indexLocked(name: string, refs: KitRefs) {
-    const { dir, read, v, valid } = await this.parse(name, refs);
+  /** The documents parsed and validated as the row records them; reads only. */
+  private async parse(name: string, texts: KitTexts, refs: KitRefs) {
+    const dir = this.folder(name);
+    const read = await readKit(texts, dir);
+    // The row is the index's: a missing secret key warns, so the kit stays valid and carriers fail closed at start.
+    const v = await validateKit({ before: null, after: read, actor: null, refs, mode: "scan" });
+    return { dir, read, v, valid: !!v.config && !v.issues.some((i) => i.severity === "error") };
+  }
+
+  private async upsert(
+    exec: Db | DocsTx,
+    p: Awaited<ReturnType<KitIndex["parse"]>>,
+    name: string,
+  ): Promise<KitRow> {
     const values = {
       name,
-      path: dir,
-      config: v.config ?? null,
-      issues: v.issues,
-      valid,
-      scannedAt: new Date(),
+      config: p.v.config ?? null,
+      issues: p.v.issues,
+      valid: p.valid,
+      updatedAt: new Date(),
     };
-    const [row] = await this.db
+    const [row] = await exec
       .insert(schema.kits)
       .values(values)
       .onConflictDoUpdate({ target: schema.kits.name, set: values })
       .returning();
     if (!row) throw new Error("kit upsert returned no row");
-    return { row, doc: read.doc, bundledSkills: read.bundledSkills };
+    return row;
   }
 
-  /** The folder parsed and validated as a scan does; reads only. */
-  private async parse(name: string, refs: KitRefs) {
-    const dir = path.join(this.dir, name);
-    const read = await readKit(dir);
-    const v = await validateKit({
-      before: null,
-      after: read,
-      actor: null,
-      refs,
-      mode: "scan",
+  /**
+   * Re-parses the stored documents and upserts the row (undefined, and no row, when there is no kit.yaml): the
+   * references a kit names change apart from it. The caller holds the kit's lock.
+   */
+  private async indexLocked(name: string, refs: KitRefs) {
+    const texts = textsOf(await this.stored(name));
+    if (texts["kit.yaml"] === undefined) {
+      await this.deleteRowLocked(name);
+      return undefined;
+    }
+    const p = await this.parse(name, texts, refs);
+    return {
+      row: await this.upsert(this.db, p, name),
+      doc: p.read.doc,
+      bundledSkills: p.read.bundledSkills,
+    };
+  }
+
+  /**
+   * Parse on write: the documents (`null` deletes) and the row they parse to, in one transaction. `base` as
+   * `ConfigDocuments.write`. The caller holds the kit's lock (but `ensureDefault`, whose write is create-only).
+   */
+  private async save(
+    name: string,
+    files: Record<string, string | null>,
+    base: Record<string, string | null>,
+    refs: KitRefs,
+  ): Promise<{ row: KitRow; hashes: Record<string, string> }> {
+    let row: KitRow | undefined;
+    const hashes = await this.docs.write(this.owner(name), files, base, {
+      prepare: (now) => this.parse(name, textsOf(now), refs),
+      commit: async (tx, parsed) => {
+        row = await this.upsert(tx, parsed, name);
+      },
     });
-    return { dir, read, v, valid: !!v.config && !v.issues.some((i) => i.severity === "error") };
+    if (!row) throw new Error("kit save wrote no row");
+    return { row, hashes };
   }
 
-  /** `default` first ensured, then every kit indexed; rows of folders that are gone are deleted. */
+  /** `default` first ensured, then every kit re-judged from its documents; rows of kits that are gone are deleted. */
   async scan(): Promise<KitRow[]> {
     await this.ensureDefault();
     const names = await this.names();
     const refs = await this.refs();
     const rows: KitRow[] = [];
     for (const n of names) {
-      try {
-        rows.push((await this.locks.run(n, () => this.indexLocked(n, refs))).row);
-      } catch (e) {
-        // An unreadable folder is skipped; its previous row stays until the folder is gone.
-        this.log?.warn({ err: e, kit: n }, "kit scan failed");
-      }
+      const full = await this.locks.run(n, () => this.indexLocked(n, refs));
+      if (full) rows.push(full.row);
     }
     await this.db
       .delete(schema.kits)
@@ -233,15 +286,9 @@ export class KitIndex {
   }
 
   private async scanOneFull(name: string) {
-    const dir = this.folder(name);
+    this.folder(name);
     if (name === DEFAULT_KIT) await this.ensureDefault();
-    return this.locks.run(name, async () => {
-      if (!(await lstat(path.join(dir, "kit.yaml")).catch(() => undefined))) {
-        await this.deleteRowLocked(name);
-        return undefined;
-      }
-      return this.indexLocked(name, await this.refs());
-    });
+    return this.locks.run(name, async () => this.indexLocked(name, await this.refs()));
   }
 
   async scanOne(name: string): Promise<KitRow | undefined> {
@@ -307,18 +354,18 @@ export class KitIndex {
 
   /**
    * The real folders under a valid kit's `skills/`, sorted (empty for an invalid or unknown kit, or one whose folder
-   * now has a structural issue). Lock-free: the row, then the folder read with `readKit`, never re-indexed.
+   * now has a structural issue). Lock-free: the row, then the tree read with `readKitTree`, never re-indexed.
    */
   async bundledSkillsOf(name: string): Promise<string[]> {
     if (!NAME_PATTERN.test(name)) return [];
     const [row] = await this.db
-      .select({ valid: schema.kits.valid, path: schema.kits.path })
+      .select({ valid: schema.kits.valid })
       .from(schema.kits)
       .where(eq(schema.kits.name, name));
     if (!row?.valid) return [];
-    const read = await readKit(path.join(this.dir, name)).catch(() => undefined);
-    if (!read || read.structure.length) return [];
-    return [...read.bundledSkills].sort();
+    const tree = await readKitTree(this.folder(name)).catch(() => undefined);
+    if (!tree || tree.structure.length) return [];
+    return [...tree.bundledSkills].sort();
   }
 
   /**
@@ -356,25 +403,20 @@ export class KitIndex {
   }
 
   /**
-   * The kits a `kits:` entry may name at a write (spec §10.2): every kit on disk, freshly indexed, that is valid.
+   * The kits a `kits:` entry may name at a write (spec §10.2): every kit, freshly re-judged, that is valid.
    * Takes each kit's lock in turn: never call it while holding one.
    */
   async validNames(): Promise<Set<string>> {
     const out = new Set<string>();
     for (const n of await this.names()) {
-      try {
-        if ((await this.scanOneFull(n))?.row.valid) out.add(n);
-      } catch (e) {
-        // An unreadable folder isn't a kit a write may name.
-        this.log?.warn({ err: e, kit: n }, "kit scan failed");
-      }
+      if ((await this.scanOneFull(n))?.row.valid) out.add(n);
     }
     return out;
   }
 
   /**
    * The valid kits as last indexed: a lock-free read of the `kits` rows for read paths, which never re-index. A write
-   * checks its references with `validNames` instead, fresh from disk (spec §10.2 step 3).
+   * checks its references with `validNames` instead, freshly re-judged (spec §10.2 step 3).
    */
   async indexedValidNames(): Promise<Set<string>> {
     const rows = await this.db
@@ -389,32 +431,23 @@ export class KitIndex {
       throw new OrgRefusedError(kitLocalRefusal(name));
   }
 
-  /** The editor's view: files with hashes, issues, the parsed kit.yaml, bundled skills and carriers. */
+  /** The editor's view: documents with hashes, issues, the parsed kit.yaml, bundled skills and carriers. */
   async detail(name: string, viewer: Viewer): Promise<KitDetail> {
     const full = await this.scanOneFull(name);
     if (!full) throw notFound(name);
     const { row } = full;
-    const files = await Promise.all(
-      KIT_FILES.map(async (file) => {
-        const st = await lstat(path.join(row.path, file)).catch(() => undefined);
-        const buf = st?.isFile()
-          ? await readNoFollow(path.join(row.path, file)).catch(() => null)
-          : null;
-        return {
-          file,
-          content: buf ? buf.toString("utf8") : null,
-          hash: buf ? fileHash(buf) : null,
-        };
-      }),
-    );
+    const docs = await this.stored(name);
     const c = await this.carriedBy(name, viewer);
     return {
       name,
       displayName: row.config?.display_name ?? name,
       description: row.config?.description ?? "",
       valid: row.valid,
-      path: row.path,
-      files,
+      path: this.folder(name),
+      files: KIT_FILES.map((file) => {
+        const d = docs.get(file);
+        return { file, content: d?.content ?? null, hash: d?.hash ?? null };
+      }),
       issues: row.issues,
       config: row.config,
       bundledSkills: full.bundledSkills,
@@ -426,7 +459,7 @@ export class KitIndex {
     };
   }
 
-  /** For a start: the validated kit, its folder, parsed kit.yaml and mcp.json, and bundled skills. */
+  /** For a start: the validated kit, its folder of trees, parsed kit.yaml and mcp.json, and bundled skills. */
   async loadValid(name: string): Promise<{
     dir: string;
     config: KitYaml;
@@ -440,7 +473,7 @@ export class KitIndex {
       throw new ApiError(409, "kit_invalid", `Kit ${name} has errors. Fix it in Kits.`, {
         issues: row.issues,
       });
-    return { dir: row.path, config: row.config, doc, bundledSkills };
+    return { dir: this.folder(name), config: row.config, doc, bundledSkills };
   }
 
   /**
@@ -460,9 +493,9 @@ export class KitIndex {
     const missing = () => new ApiError(409, "kit_missing", `Kit ${name} no longer exists.`);
     if (!NAME_PATTERN.test(name)) throw missing();
     if (name === DEFAULT_KIT) await this.ensureDefault();
-    if (!(await lstat(path.join(this.dir, name, "kit.yaml")).catch(() => undefined)))
-      throw missing();
-    const { dir, read, v, valid } = await this.parse(name, await this.refs());
+    const texts = textsOf(await this.stored(name));
+    if (texts["kit.yaml"] === undefined) throw missing();
+    const { dir, read, v, valid } = await this.parse(name, texts, await this.refs());
     if (!valid || !v.config)
       throw new ApiError(409, "kit_invalid", `Kit ${name} has errors. Fix it in Kits.`);
     return this.layerFrom(name, {
@@ -474,13 +507,14 @@ export class KitIndex {
   }
 
   /**
-   * The kit's parsed files as they are on disk, valid or not, without its lock (undefined when its folder can't be
-   * read): what `ConfigChanges.kitSaved` compares when a carrier doesn't resolve on one side of a write.
+   * The kit's parsed documents as they are stored, valid or not, without its lock (undefined for no kit): what
+   * `ConfigChanges.kitSaved` compares when a carrier doesn't resolve on one side of a write.
    */
   async peekDoc(name: string): Promise<KitDoc | undefined> {
     if (!NAME_PATTERN.test(name)) return undefined;
-    const read = await readKit(path.join(this.dir, name)).catch(() => undefined);
-    return read?.doc;
+    const texts = textsOf(await this.stored(name));
+    if (texts["kit.yaml"] === undefined) return undefined;
+    return (await readKit(texts, this.folder(name)).catch(() => undefined))?.doc;
   }
 
   /** Runs `fn` under the kit's lock (not re-entrant: `fn` must take no kit's lock; read kits with `peekLayer`). */
@@ -522,10 +556,10 @@ export class KitIndex {
   }
 
   /**
-   * Validate-first (spec §10.2), for every actor, under the kit's lock. A hash miss is a 409. An agent actor never
-   * writes through a link, and is refused outright for a kit a local-runtime agent or profile carries. The kit is
-   * validated as it is and as it would be written; the errors the write causes (absent before) refuse it, so a fix
-   * that leaves an older issue in place still saves. Then temp + rename and `indexLocked`. The carriers it changes
+   * Validate-first (spec §10.2), for every actor, under the kit's lock. A hash miss is a 409. An agent actor is refused
+   * outright for a kit a local-runtime agent or profile carries. The kit is validated as it is and as it would be
+   * written; the errors the write causes (absent before) refuse it, so a fix that leaves an older issue in place still
+   * saves. Then the documents and the row (`save`). The carriers it changes
    * restart when idle (`ConfigChanges.kitSaved`, which holds the kit's lock around the write).
    */
   async writeFile(
@@ -540,13 +574,7 @@ export class KitIndex {
       name,
       { [file]: { content, baseHash } },
       actor,
-      (currentHash) =>
-        new ApiError(
-          409,
-          "changed_on_disk",
-          "Changed on disk since you opened it. Reload to see the changes.",
-          { currentHash },
-        ),
+      (currentHash) => new ApiError(409, "changed_on_disk", CONFIG_STALE, { currentHash }),
     );
     return { hash: hashes[file] as string, issues };
   }
@@ -576,11 +604,11 @@ export class KitIndex {
     actor: Actor,
     stale: (currentHash: string | null) => ApiError,
   ): Promise<{ hashes: Partial<Record<KitFile, string>>; issues: ProfileIssue[] }> {
-    const dir = this.folder(name);
+    this.folder(name);
     const entries = (
       Object.entries(files) as [KitFile, { content: string; baseHash: string | null }][]
     ).filter(([f]) => (KIT_FILES as readonly string[]).includes(f));
-    const run = () => this.writeLocked(name, dir, entries, actor, stale);
+    const run = () => this.writeLocked(name, entries, actor, stale);
     const changes = this.changes?.();
     // `kitSaved` records the write itself (its rows name what the write granted to or revoked from the carriers).
     if (changes) return changes.kitSaved(name, actor, run);
@@ -592,70 +620,60 @@ export class KitIndex {
   /** `write`'s body; the caller holds the kit's lock. */
   private async writeLocked(
     name: string,
-    dir: string,
     entries: [KitFile, { content: string; baseHash: string | null }][],
     actor: Actor,
     stale: (currentHash: string | null) => ApiError,
   ): Promise<{ hashes: Partial<Record<KitFile, string>>; issues: ProfileIssue[] }> {
-    const own = await lstat(dir).catch(() => undefined);
-    if (!own) throw notFound(name);
-    if (actor.kind === "agent" && own.isSymbolicLink())
-      throw new OrgRefusedError(`${name} is a link; ask a human.`);
+    const docs = await this.stored(name);
+    if (!docs.has("kit.yaml")) throw notFound(name);
     for (const [file, { baseHash }] of entries) {
-      const target = path.join(dir, file);
-      const cur = await lstat(target).catch(() => undefined);
-      if (actor.kind === "agent" && cur && !cur.isFile())
-        throw new OrgRefusedError(`${file} is a link; ask a human.`);
-      const current = cur?.isFile() ? await readNoFollow(target) : null;
-      const currentHash = current ? fileHash(current) : null;
+      const currentHash = docs.get(file)?.hash ?? null;
       if (currentHash !== baseHash) throw stale(currentHash);
     }
     await this.refuseLocal(name, actor);
-    const overrides: KitOverrides = Object.fromEntries(entries.map(([f, c]) => [f, c.content]));
-    await this.refuseCaused(dir, actor, overrides);
-    // Every temp file first, then the renames: a failed temp write leaves the kit as it was. Whatever fails, no temp
-    // file is left behind (one already renamed is gone, so removing it is a no-op).
-    const temps: [string, string][] = [];
-    try {
-      for (const [file, { content }] of entries) {
-        const target = path.join(dir, file);
-        const tmp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
-        temps.push([tmp, target]);
-        await writeFile(tmp, content);
-      }
-      for (const [tmp, target] of temps) await rename(tmp, target);
-    } finally {
-      await Promise.all(temps.map(([tmp]) => rm(tmp, { force: true })));
-    }
-    const full = await this.indexLocked(name, await this.refs());
-    const hashes: Partial<Record<KitFile, string>> = {};
-    for (const [file, { content }] of entries) hashes[file] = fileHash(Buffer.from(content));
-    return { hashes, issues: full.row.issues };
+    const texts = textsOf(docs);
+    const next: KitTexts = Object.fromEntries(entries.map(([f, c]) => [f, c.content]));
+    await this.refuseCaused(name, actor, texts, { ...texts, ...next });
+    const refs = await this.refs();
+    const saved = await this.save(
+      name,
+      next,
+      Object.fromEntries(entries.map(([f, c]) => [f, c.baseHash])),
+      refs,
+    );
+    return { hashes: saved.hashes as Partial<Record<KitFile, string>>, issues: saved.row.issues };
   }
 
-  /** Throws the errors a change causes: the kit validated now and with `overrides`, both in write mode. Reads only. */
-  private async refuseCaused(dir: string, actor: Actor, overrides: KitOverrides) {
+  /** Throws the errors a change causes: the kit validated as `was` and as `now`, both in write mode. Reads only. */
+  private async refuseCaused(name: string, actor: Actor, was: KitTexts, now: KitTexts) {
     const refs = await this.refs();
-    const was = await readKit(dir);
-    const now = await readKit(dir, overrides);
-    const before = was.parseIssues.length ? null : was.doc;
+    const dir = this.folder(name);
+    const before = await readKit(was, dir);
+    const after = await readKit(now, dir);
+    const doc = before.parseIssues.length ? null : before.doc;
     const base = { refs, mode: "write" as const };
     const had = new Set(
-      (await validateKit({ ...base, before, after: was, actor })).issues.map(issueKey),
+      (await validateKit({ ...base, before: doc, after: before, actor })).issues.map(issueKey),
     );
-    const caused = (await validateKit({ ...base, before, after: now, actor })).issues.filter(
+    const caused = (await validateKit({ ...base, before: doc, after, actor })).issues.filter(
       (i) => i.severity === "error" && !had.has(issueKey(i)),
     );
     if (caused.length) throw invalidConfig(dedupe(caused));
   }
 
+  /** Whether a new kit can't take `name`: it has documents, or a folder of trees is left at it. */
+  private async taken(name: string): Promise<boolean> {
+    if ((await this.stored(name)).size > 0) return true;
+    return !!(await lstat(this.folder(name)).catch(() => undefined));
+  }
+
   /**
    * A new kit: kit.yaml with the display name and description given, or a copy of `from` (kit.yaml with the new
-   * identity, mcp.json and `skills/`, every entry `lstat`ed: a link refuses the copy). `new` is a 400, `default` or an
-   * existing folder a 409. Built in a hidden staging folder and validated there (an error is a 400 and nothing is
-   * written), then renamed into place. An agent can't create a kit a local-runtime agent or profile already names.
-   * It restarts nobody (no `kitSaved`): a valid config can't name a kit that doesn't exist yet, so no running agent
-   * carries it, and `default` can't be created.
+   * identity, mcp.json, and `skills/` on disk, every entry `lstat`ed: a link refuses the copy). `new` is a 400,
+   * `default` or a taken name a 409. The tree is built in a hidden staging folder and the kit validated with it (an
+   * error is a 400 and nothing is written), then the folder is renamed into place and the documents written. An agent
+   * can't create a kit a local-runtime agent or profile already names. It restarts nobody (no `kitSaved`): a valid
+   * config can't name a kit that doesn't exist yet, so no running agent carries it, and `default` can't be created.
    */
   async create(
     b: { name: string; displayName?: string; description?: string; from?: string },
@@ -673,76 +691,147 @@ export class KitIndex {
     }
     const dir = this.folder(b.name);
     let srcFiles: string[] = [];
-    let srcYaml: string | undefined;
+    let srcTexts: KitTexts = {};
+    const srcDir = b.from !== undefined ? this.folder(b.from) : "";
     if (b.from !== undefined) {
       if (b.from === b.name) throw exists();
-      const srcDir = this.folder(b.from);
       const src = await this.scanOneFull(b.from);
       if (!src) throw notFound(b.from);
-      srcFiles = await planCopy(srcDir);
+      srcFiles = await planSkills(srcDir);
       if (!src.row.valid)
         throw new ApiError(409, "kit_invalid", `Kit ${b.from} has errors; fix it first.`, {
           issues: src.row.issues,
         });
-      srcYaml = (await readNoFollow(path.join(srcDir, "kit.yaml"))).toString("utf8");
-      srcFiles = srcFiles.filter((f) => f !== "kit.yaml");
+      srcTexts = textsOf(await this.stored(b.from));
     }
     await this.refuseLocal(b.name, actor);
-    const yaml =
-      srcYaml !== undefined
-        ? copyIdentityToYaml(srcYaml, b.displayName, description)
-        : stringify(
-            {
-              ...(b.displayName !== undefined ? { display_name: b.displayName } : {}),
-              ...(description !== undefined ? { description } : {}),
-            },
-            { lineWidth: 0 },
-          );
-    const srcDir = b.from !== undefined ? this.folder(b.from) : "";
+    const texts: KitTexts = {
+      ...srcTexts,
+      "kit.yaml":
+        srcTexts["kit.yaml"] !== undefined
+          ? copyIdentityToYaml(srcTexts["kit.yaml"], b.displayName, description)
+          : stringify(
+              {
+                ...(b.displayName !== undefined ? { display_name: b.displayName } : {}),
+                ...(description !== undefined ? { description } : {}),
+              },
+              { lineWidth: 0 },
+            ),
+    };
 
     const done = await this.locks.run(b.name, async () => {
-      if (await lstat(dir).catch(() => undefined)) throw exists();
+      if (await this.taken(b.name)) throw exists();
       await mkdir(this.dir, { recursive: true });
       const staging = path.join(this.dir, `.${b.name}.${randomBytes(4).toString("hex")}.new`);
       await mkdir(staging);
+      let placed = false;
       try {
         for (const rel of srcFiles) {
           const bytes = await readNoFollow(path.join(srcDir, rel));
           await mkdir(path.dirname(path.join(staging, rel)), { recursive: true });
           await writeFile(path.join(staging, rel), bytes);
         }
-        await writeFile(path.join(staging, "kit.yaml"), yaml);
+        const refs = await this.refs();
         const v = await validateKit({
           before: null,
-          after: await readKit(staging),
+          after: await readKit(texts, staging),
           actor,
-          refs: await this.refs(),
+          refs,
           mode: "write",
         });
         const errors = v.issues.filter((i) => i.severity === "error");
         if (errors.length) throw invalidConfig(dedupe(errors));
+        if (srcFiles.length) {
+          try {
+            await rename(staging, dir);
+            placed = true;
+          } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (code === "EEXIST" || code === "ENOTEMPTY") throw exists();
+            throw e;
+          }
+        }
         try {
-          await rename(staging, dir);
+          const saved = await this.save(
+            b.name,
+            texts,
+            Object.fromEntries(KIT_FILES.map((f) => [f, null])),
+            refs,
+          );
+          return { issues: saved.row.issues };
         } catch (e) {
-          const code = (e as NodeJS.ErrnoException).code;
-          if (code === "EEXIST" || code === "ENOTEMPTY") throw exists();
+          // A name taken meanwhile (by another server process) is the 409 on `name`.
+          if (e instanceof ApiError && e.code === "config_stale") throw exists();
           throw e;
         }
       } catch (e) {
-        await rm(staging, { recursive: true, force: true });
+        if (placed) await rm(dir, { recursive: true, force: true });
         throw e;
+      } finally {
+        await rm(staging, { recursive: true, force: true });
       }
-      const full = await this.indexLocked(b.name, await this.refs());
-      return { issues: full.row.issues };
     });
     await this.emit(actor, "kit_created", b.name);
     return done;
   }
 
+  /** A kit's stored documents by name, for an export; 404 for no kit. */
+  async exportDocuments(name: string): Promise<Record<string, string>> {
+    this.folder(name);
+    const docs = await this.stored(name);
+    if (!docs.has("kit.yaml")) throw notFound(name);
+    return Object.fromEntries([...docs].map(([f, d]) => [f, d.content]));
+  }
+
+  /**
+   * An import: a new kit from an export's documents, written like a create (parse on write). `default`, a reserved
+   * name or a taken one is a 409 or 400 as in create; a document that isn't a kit file or one with errors is refused
+   * and nothing is written.
+   */
+  async importDocuments(
+    name: string,
+    documents: Record<string, string>,
+    actor: Actor,
+  ): Promise<{ issues: ProfileIssue[] }> {
+    if (!NAME_PATTERN.test(name)) throw new FieldError("name", MSG.nameChars);
+    if (name === DEFAULT_KIT) throw importExists(name);
+    if (isReservedKitName(name)) throw new FieldError("name", MSG.nameReserved);
+    const known = KIT_FILES as readonly string[];
+    const stray = Object.keys(documents).find((f) => !known.includes(f));
+    if (stray !== undefined) throw new ApiError(422, "bad_export", EXPORT_MSG.unknownEntry(stray));
+    await this.refuseLocal(name, actor);
+    const texts = textsOf(new Map(Object.entries(documents)));
+    const done = await this.locks.run(name, async () => {
+      if (await this.taken(name)) throw importExists(name);
+      const refs = await this.refs();
+      const v = await validateKit({
+        before: null,
+        after: await readKit(texts, this.folder(name)),
+        actor,
+        refs,
+        mode: "write",
+      });
+      const errors = v.issues.filter((i) => i.severity === "error");
+      if (errors.length) throw invalidConfig(dedupe(errors));
+      try {
+        return {
+          issues: (
+            await this.save(name, texts, Object.fromEntries(KIT_FILES.map((f) => [f, null])), refs)
+          ).row.issues,
+        };
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "config_stale") throw importExists(name);
+        throw e;
+      }
+    });
+    await this.emit(actor, "kit_created", name);
+    return done;
+  }
+
   /**
    * `default` is a 400. Under the kit's lock: a kit any non-terminated agent (archived included) or profile carries is a
-   * 409 `kit_in_use` listing them, and nothing is deleted (spec §14). Otherwise the folder (a link is unlinked, never
-   * followed) and the row go. It restarts nobody (no `kitSaved`): only a kit nobody carries is deleted.
+   * 409 `kit_in_use` listing them, and nothing is deleted (spec §14). Otherwise the documents and the row go in one
+   * transaction, then the folder of trees (a link is unlinked, never followed). It restarts nobody (no `kitSaved`): only a kit nobody carries is deleted.
    */
   async remove(name: string, actor: Actor): Promise<void> {
     const dir = this.folder(name);
@@ -772,14 +861,16 @@ export class KitIndex {
           },
         );
       }
-      const st = await lstat(dir).catch(() => undefined);
-      if (!st) {
+      if (!(await this.stored(name)).has("kit.yaml")) {
         await this.deleteRowLocked(name);
         throw notFound(name);
       }
-      if (st.isSymbolicLink()) await unlink(dir);
-      else await rm(dir, { recursive: true });
-      await this.deleteRowLocked(name);
+      await this.docs.removeOwner(this.owner(name), async (tx) => {
+        await tx.delete(schema.kits).where(eq(schema.kits.name, name));
+      });
+      const st = await lstat(dir).catch(() => undefined);
+      if (st?.isSymbolicLink()) await unlink(dir);
+      else if (st) await rm(dir, { recursive: true });
     });
     await this.emit(actor, "kit_deleted", name);
     return done;
@@ -796,16 +887,11 @@ export const kitInUseMessage = (name: string) =>
   `Kit ${name} is in use. Remove it from the agents and profiles that carry it first.`;
 
 /**
- * The files a copy takes, relative to the kit: kit.yaml, mcp.json when present and every file under `skills/`. `lstat`
- * on every entry: a link refuses the whole copy. Hidden entries of `skills/` are skipped, like validation.
+ * The files of a kit's `skills/` tree a copy takes, relative to the kit's folder. `lstat` on every entry: a link refuses
+ * the whole copy. Hidden entries of `skills/` are skipped, like validation.
  */
-async function planCopy(srcDir: string): Promise<string[]> {
+async function planSkills(srcDir: string): Promise<string[]> {
   const out: string[] = [];
-  for (const f of KIT_FILES) {
-    const st = await lstat(path.join(srcDir, f)).catch(() => undefined);
-    if (st && !st.isFile()) throw linkInCopy(f);
-    if (st) out.push(f);
-  }
   const walk = async (rel: string) => {
     for (const e of await readdir(path.join(srcDir, rel), { withFileTypes: true })) {
       const r = `${rel}/${e.name}`;

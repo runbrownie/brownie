@@ -1,17 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { createFakeCodex } from "@brownie/harness/testing";
 import { refOf } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { parse } from "yaml";
+import { agentDoc, docAt } from "../agents/testing/config-agents.ts";
 import { chiefHandle, chiefOfStaffId } from "../chief-of-staff/chief-of-staff-service.ts";
 import { welcomeText } from "../chief-of-staff/welcome.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 type T = Awaited<ReturnType<typeof makeTestApp>>;
 let t: T | undefined;
@@ -71,9 +69,7 @@ describe("create", () => {
     const [row] = await chiefRows(app);
     expect(row).toMatchObject({ id: chiefOfStaffId(or.user.id), reportsTo: or.user.id });
     // Its config is built in: the runtime chosen at create, no kits, no profile.
-    const yaml = parse(
-      readFileSync(path.join(agentConfigDir(app.brownieHome, agent.ref), "agent.yaml"), "utf8"),
-    );
+    const yaml = parse(await agentDoc(docAt(app.db, agent.ref, "agent.yaml")));
     expect(yaml).toMatchObject({ credential: "work", runtime: "docker", kits: [] });
     // Onboarding is done for the owner who started it, and for nobody else.
     const onboarding = async (id: string) =>

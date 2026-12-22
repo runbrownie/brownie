@@ -456,7 +456,7 @@ const configFileStateSchema = z.object({
 /** An agent's config files as read: content and hash, both null when the file is absent. */
 export const agentConfigFilesSchema = z.object({
   "agent.yaml": configFileStateSchema,
-  "AGENTS.md": configFileStateSchema,
+  "persona.md": configFileStateSchema,
   "settings.json": configFileStateSchema,
   "mcp.json": configFileStateSchema,
   "codex.toml": configFileStateSchema,

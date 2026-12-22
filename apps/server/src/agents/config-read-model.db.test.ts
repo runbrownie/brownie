@@ -7,8 +7,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ConfigReadModel, usesCredential } from "./config-read-model.ts";
-import { AgentConfigStore } from "./config-store.ts";
-import { seedConfigAgent } from "./testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "./testing/config-agents.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
@@ -20,7 +19,7 @@ beforeAll(async () => {
   home = mkdtempSync(path.join(tmpdir(), "read-model-"));
   model = new ConfigReadModel({
     db: t.db,
-    configs: new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() }),
+    configs: testConfigStore(t.db, home, new KeyedMutex()),
   });
 });
 afterAll(() => t.close());

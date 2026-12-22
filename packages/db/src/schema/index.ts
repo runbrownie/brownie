@@ -1,5 +1,6 @@
 export * from "./agents.ts";
 export * from "./auth.ts";
+export * from "./config.ts";
 export * from "./library.ts";
 export * from "./principals.ts";
 export * from "./push.ts";

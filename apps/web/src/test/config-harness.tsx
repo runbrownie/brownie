@@ -96,7 +96,7 @@ function useLocalDraft({
 }: HarnessProps): ConfigDraft {
   const [initial] = useState<Files>(() => ({
     "agent.yaml": yamlText(yaml),
-    "AGENTS.md": "",
+    "persona.md": "",
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",

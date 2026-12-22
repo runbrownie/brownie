@@ -5,8 +5,7 @@ import { schema } from "@brownie/db";
 import { MSG } from "@brownie/shared";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
-import { AgentConfigStore } from "../agents/config-store.ts";
-import { seedConfigAgent } from "../agents/testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import { testKitIndex } from "../kits/testing/fake-kits.ts";
@@ -28,7 +27,7 @@ beforeAll(async () => {
   t = await createTestDb();
   await seedTestUser(t.db, "or");
   home = mkdtempSync(path.join(tmpdir(), "bwn-proj-home-"));
-  const configs = new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() });
+  const configs = testConfigStore(t.db, home, new KeyedMutex());
   readModel = new ConfigReadModel({ db: t.db, configs });
   kits = testKitIndex({ db: t.db, brownieHome: home, library: null as never, configs });
   const runtimes = { requestRestart: async (id: string) => void restarts.push(id) };
@@ -239,10 +238,9 @@ test("update with an unchanged path restarts nobody; one failed restart does not
 const kit = (name: string, projects: string[], valid = true) =>
   t.db.insert(schema.kits).values({
     name,
-    path: `/k/${name}`,
     config: { projects } as never,
     valid,
-    scannedAt: new Date(),
+    updatedAt: new Date(),
   });
 
 test("deleting a project named in a kit.yaml is 409 listing the kit; the kit's carriers count as granted", async () => {

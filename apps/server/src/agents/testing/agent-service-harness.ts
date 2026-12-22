@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import type { Actor, AgentSummary, IdentityChanges } from "@brownie/shared";
+import type { Actor, AgentConfigFile, AgentSummary, IdentityChanges } from "@brownie/shared";
 import { vi } from "vitest";
 import { OrgActions } from "../../chief-of-staff/org-actions.ts";
 import { loadConfig } from "../../config.ts";
@@ -12,14 +12,15 @@ import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import type { PeerChange } from "../../messaging/router.ts";
 import { ProfileIndex } from "../../profiles/profile-index.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
 import { Workspace } from "../../workspace/workspace.ts";
 import { AgentService } from "../agent-service.ts";
-import { AgentConfigStore } from "../config-store.ts";
 import { PolicyInputs } from "../policy-inputs.ts";
+import { agentDoc, type DocAt, setAgentDocs, testConfigStore } from "./config-agents.ts";
 import { FakeDriver } from "./fake-driver.ts";
 import { testHarnesses } from "./harnesses.ts";
 
@@ -43,7 +44,7 @@ export async function makeAgentServiceHarness() {
   const library = hostOnlyLibrary(hostClaude, home);
   const lock = new KeyedMutex();
   const policy = new PolicyInputs({ db: t.db });
-  const configs = new AgentConfigStore({ brownieHome: home, lock });
+  const configs = testConfigStore(t.db, home, lock);
   const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
   const profiles = new ProfileIndex({ db: t.db, config, library, policy, configs, kits });
   const claude = testHarnesses(new FakeDriver());
@@ -134,18 +135,24 @@ export async function makeAgentServiceHarness() {
     drive,
     defaults,
     configDir: (ref: string) => path.join(home, "agents", ref, "config"),
+    docAt: (ref: string, name: AgentConfigFile): DocAt => ({ ref, name }),
+    /** An agent's config document's text; absent throws. */
+    doc: (at: DocAt) => agentDoc({ ...at, db: t.db }),
+    /** Writes (null: deletes) an agent's config document as it is, past the save path's checks (a hand edit). */
+    setDoc: (at: DocAt, content: string | null) =>
+      setAgentDocs(t.db, at.ref, { [at.name]: content }),
     workdir: (ref: string) => path.join(home, "agents", ref, "workspace"),
-    /** `profiles/<name>/` with the given profile.yaml text and an AGENTS.md, plus any other files. */
-    writeProfile(name: string, yaml: string, files: Record<string, string> = {}) {
-      const d = path.join(home, "profiles", name);
-      mkdirSync(d, { recursive: true });
-      writeFileSync(path.join(d, "profile.yaml"), yaml);
-      writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-      for (const [rel, content] of Object.entries(files)) {
-        mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
-        writeFileSync(path.join(d, rel), content);
-      }
-      return d;
+    /**
+     * A profile with the given profile.yaml text and an AGENTS.md, plus any other files (`writeProfileFiles`: documents,
+     * and tree paths on disk). Returns its folder of trees.
+     */
+    async writeProfile(name: string, yaml: string, files: Record<string, string> = {}) {
+      await writeProfileFiles(t.db, home, name, {
+        "profile.yaml": yaml,
+        "AGENTS.md": `# ${name}\n`,
+        ...files,
+      });
+      return path.join(home, "profiles", name);
     },
     async addCredential(name: string) {
       const id = randomUUID();

@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { kitDoc } from "./testing/kit-files.ts";
 import { human, type KitHarness, makeKitHarness } from "./testing/kit-harness.ts";
 
 let h: KitHarness;
@@ -20,16 +21,16 @@ beforeAll(async () => {
 });
 afterAll(() => h.close());
 
-test("boot creates kits/default/kit.yaml with the description, and default scans valid", async () => {
-  expect(h.read("default", "kit.yaml")).toBe(DEFAULT_YAML);
+test("boot creates default's kit.yaml with the description, and default is valid", async () => {
+  expect(await h.read("default", "kit.yaml")).toBe(DEFAULT_YAML);
   const rows = await idx.scan();
   expect(rows.find((r) => r.name === "default")).toMatchObject({ valid: true, issues: [] });
 });
 
-test("default deleted by hand is re-created on the next scan and loads valid (an agent can start)", async () => {
-  rmSync(h.dirOf("default"), { recursive: true });
+test("a missing default is re-created on the next scan and loads valid (an agent can start)", async () => {
+  await h.write("default", { "kit.yaml": null });
   await idx.scan();
-  expect(h.read("default", "kit.yaml")).toBe(DEFAULT_YAML);
+  expect(await h.read("default", "kit.yaml")).toBe(DEFAULT_YAML);
   const loaded = await idx.loadValid("default");
   expect(loaded.config).toEqual({ description: "Every agent carries this kit first." });
   const layer = await idx.layerOf("default");
@@ -44,81 +45,69 @@ test("default deleted by hand is re-created on the next scan and loads valid (an
 });
 
 test("an invalid default (bad YAML) is left as it is, and loading it fails closed", async () => {
-  writeFileSync(h.fileOf("default", "kit.yaml"), "description: [\n");
+  await h.write("default", { "kit.yaml": "description: [\n" });
   await idx.scan();
-  expect(h.read("default", "kit.yaml")).toBe("description: [\n");
+  expect(await h.read("default", "kit.yaml")).toBe("description: [\n");
   expect((await rowOf("default"))?.valid).toBe(false);
   await expect(idx.loadValid("default")).rejects.toMatchObject({
     status: 409,
     code: "kit_invalid",
   });
   await expect(idx.layerOf("default")).rejects.toMatchObject({ code: "kit_invalid" });
-  writeFileSync(h.fileOf("default", "kit.yaml"), DEFAULT_YAML);
+  await h.write("default", { "kit.yaml": DEFAULT_YAML });
   await idx.scan();
 });
 
 test("create default is a 409 and create new is a 400, and nothing is written", async () => {
-  const before = h.read("default", "kit.yaml");
+  const before = await h.read("default", "kit.yaml");
   const dup = await idx.create({ name: "default" }, human).catch((e) => e);
   expect(dup).toBeInstanceOf(ApiError);
   expect(dup).toMatchObject({ status: 409, extra: { fields: { name: expect.any(String) } } });
-  expect(h.read("default", "kit.yaml")).toBe(before);
+  expect(await h.read("default", "kit.yaml")).toBe(before);
   const reserved = await idx.create({ name: "new" }, human).catch((e) => e);
   expect(reserved).toMatchObject({
     status: 400,
     extra: { fields: { name: "That name is reserved." } },
   });
-  expect(existsSync(h.dirOf("new"))).toBe(false);
+  expect(await kitDoc(h.db, "new", "kit.yaml")).toBeNull();
   expect(await rowOf("new")).toBeUndefined();
 });
 
 test("create writes kit.yaml (display name and description when given) and indexes it; an existing name is a 409", async () => {
   await idx.create({ name: "github", displayName: "GitHub", description: "GitHub access." }, human);
-  expect(h.read("github", "kit.yaml")).toBe("display_name: GitHub\ndescription: GitHub access.\n");
+  expect(await h.read("github", "kit.yaml")).toBe(
+    "display_name: GitHub\ndescription: GitHub access.\n",
+  );
   expect(await rowOf("github")).toMatchObject({ valid: true });
   await expect(idx.create({ name: "github" }, human)).rejects.toMatchObject({ status: 409 });
   await idx.create({ name: "bare" }, human);
-  expect(h.read("bare", "kit.yaml")).toBe("{}\n");
+  expect(await h.read("bare", "kit.yaml")).toBe("{}\n");
   await expect(
     idx.create({ name: "bad-desc", description: "one\ntwo" }, human),
   ).rejects.toMatchObject({ status: 400, extra: { fields: { description: "One line only." } } });
-  expect(existsSync(h.dirOf("bad-desc"))).toBe(false);
+  expect(await kitDoc(h.db, "bad-desc", "kit.yaml")).toBeNull();
 });
 
 test("create from an existing kit copies kit.yaml, mcp.json and skills/, with the new identity", async () => {
-  h.write("src", {
+  await h.write("src", {
     "kit.yaml": "display_name: Source\ndescription: The src kit.\nenv:\n  GH_HOST: github.com\n",
     "mcp.json": '{"mcpServers":{"gh":{"command":"gh-mcp"}}}\n',
   });
   h.bundle("src", "notes");
   await idx.scan();
   await idx.create({ name: "copy", description: "A copy.", from: "src" }, human);
-  expect(h.read("copy", "kit.yaml")).toBe("description: A copy.\nenv:\n  GH_HOST: github.com\n");
-  expect(h.read("copy", "mcp.json")).toBe('{"mcpServers":{"gh":{"command":"gh-mcp"}}}\n');
+  expect(await h.read("copy", "kit.yaml")).toBe(
+    "description: A copy.\nenv:\n  GH_HOST: github.com\n",
+  );
+  expect(await h.read("copy", "mcp.json")).toBe('{"mcpServers":{"gh":{"command":"gh-mcp"}}}\n');
   expect(existsSync(path.join(h.dirOf("copy"), "skills/notes/SKILL.md"))).toBe(true);
   await expect(idx.create({ name: "copy2", from: "ghost" }, human)).rejects.toMatchObject({
     status: 404,
   });
 });
 
-test("a kit with settings.json or AGENTS.md scans invalid", async () => {
-  h.write("perm", { "settings.json": "{}\n" });
-  h.write("persona", { "AGENTS.md": "# hi\n" });
-  await idx.scan();
-  const perm = await rowOf("perm");
-  expect(perm?.valid).toBe(false);
-  expect(errors(perm?.issues ?? [])).toEqual([
-    expect.objectContaining({ file: "settings.json", message: "A kit can't hold settings.json." }),
-  ]);
-  const persona = await rowOf("persona");
-  expect(persona?.valid).toBe(false);
-  expect(errors(persona?.issues ?? [])).toEqual([
-    expect.objectContaining({ file: "AGENTS.md", message: "A kit can't hold AGENTS.md." }),
-  ]);
-});
-
 test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf refuses it", async () => {
-  h.write("linked");
+  await h.write("linked");
   const real = h.bundle("src", "planted");
   mkdirSync(path.join(h.dirOf("linked"), "skills"), { recursive: true });
   symlinkSync(real, path.join(h.dirOf("linked"), "skills", "x"));
@@ -130,7 +119,7 @@ test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf ref
   ]);
   await expect(idx.layerOf("linked")).rejects.toMatchObject({ status: 409, code: "kit_invalid" });
   // A link deeper inside a bundled skill is refused too.
-  h.write("deep");
+  await h.write("deep");
   const d = h.bundle("deep", "inner");
   symlinkSync("/etc/passwd", path.join(d, "passwd"));
   await idx.scan();
@@ -141,7 +130,7 @@ test("Review Focus 4: a symlinked skills/x marks the kit invalid and layerOf ref
 test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and bundled skills (exact realpath)", async () => {
   await h.secret("acme-bot-token");
   await h.project("acme-api");
-  h.write("acme", {
+  await h.write("acme", {
     "kit.yaml": [
       "description: Acme.",
       "skills: [gh]",
@@ -175,19 +164,16 @@ test("layerOf a valid kit: its env, secrets, MCP servers, projects, Library and 
   await expect(idx.layerOf("ghost")).rejects.toMatchObject({ status: 409, code: "kit_missing" });
 });
 
-test("hidden entries are ignored: a hidden folder is no kit, a hidden entry under skills/ is no skill", async () => {
-  mkdirSync(path.join(h.home, "kits/.trash"), { recursive: true });
-  writeFileSync(path.join(h.home, "kits/.trash/kit.yaml"), "description: x\n");
-  h.write("hid");
+test("a hidden entry under skills/ is no skill", async () => {
+  await h.write("hid");
   mkdirSync(path.join(h.dirOf("hid"), "skills/.cache"), { recursive: true });
   await idx.scan();
-  expect(await idx.names()).not.toContain(".trash");
   expect(await rowOf("hid")).toMatchObject({ valid: true });
   expect((await idx.detail("hid", SYSTEM)).bundledSkills).toEqual([]);
 });
 
-test("remove: refused while an archived agent or a profile carries it (409 listing them), default is a 400", async () => {
-  h.write("carried");
+test("deleting a kit carried by an agent is refused", async () => {
+  await h.write("carried");
   await idx.scan();
   await h.agentWith({
     handle: "old-dev",
@@ -201,38 +187,43 @@ test("remove: refused while an archived agent or a profile carries it (409 listi
     code: "kit_in_use",
     extra: { agents: [{ handle: "old-dev", archived: true }], profiles: ["designer"] },
   });
-  expect(existsSync(h.dirOf("carried"))).toBe(true);
+  expect(await h.read("carried", "kit.yaml")).toBe("description: The carried kit.\n");
+  expect(await rowOf("carried")).toMatchObject({ valid: true });
+});
+
+test("deleting default is a 400 and keeps it", async () => {
   await expect(idx.remove("default", human)).rejects.toMatchObject({
     status: 400,
     message: "The default kit can't be deleted.",
   });
-  expect(existsSync(h.dirOf("default"))).toBe(true);
+  expect(await h.read("default", "kit.yaml")).toBe(DEFAULT_YAML);
 });
 
-test("remove a kit nobody carries deletes the folder and the row", async () => {
-  h.write("free");
+test("remove a kit nobody carries deletes its documents, its folder of trees and the row", async () => {
+  await h.write("free");
+  h.bundle("free", "notes");
   await idx.scan();
   await idx.remove("free", human);
+  expect(await kitDoc(h.db, "free", "kit.yaml")).toBeNull();
   expect(existsSync(h.dirOf("free"))).toBe(false);
   expect(await rowOf("free")).toBeUndefined();
   await expect(idx.remove("free", human)).rejects.toMatchObject({ status: 404 });
 });
 
 test("a display_name edit changes the label and nothing else; name: in kit.yaml is an Unknown field", async () => {
-  h.write("label", { "kit.yaml": "description: Labelled.\nenv:\n  A: b\n" });
+  await h.write("label", { "kit.yaml": "description: Labelled.\nenv:\n  A: b\n" });
   await idx.scan();
   const before = await idx.layerOf("label");
   await idx.writeFile(
     "label",
     "kit.yaml",
     "display_name: Pretty Label\ndescription: Labelled.\nenv:\n  A: b\n",
-    h.hashOf("label", "kit.yaml"),
+    await h.hashOf("label", "kit.yaml"),
     human,
   );
   const d = await idx.detail("label", SYSTEM);
   expect(d.displayName).toBe("Pretty Label");
   expect(d.name).toBe("label");
-  expect(existsSync(h.dirOf("label"))).toBe(true);
   expect(await idx.layerOf("label")).toEqual(before);
 
   const err = await idx
@@ -240,7 +231,7 @@ test("a display_name edit changes the label and nothing else; name: in kit.yaml 
       "label",
       "kit.yaml",
       "name: renamed\ndescription: Labelled.\n",
-      h.hashOf("label", "kit.yaml"),
+      await h.hashOf("label", "kit.yaml"),
       human,
     )
     .catch((e) => e);
@@ -253,7 +244,7 @@ test("a display_name edit changes the label and nothing else; name: in kit.yaml 
       ],
     },
   });
-  writeFileSync(h.fileOf("label", "kit.yaml"), "name: renamed\n");
+  await h.write("label", { "kit.yaml": "name: renamed\n" });
   await idx.scan();
   expect(errors((await rowOf("label"))?.issues ?? [])).toEqual([
     expect.objectContaining({ message: "Unknown field." }),
@@ -261,7 +252,10 @@ test("a display_name edit changes the label and nothing else; name: in kit.yaml 
 });
 
 test("detail: files with hashes, issues, the parsed config, bundled skills and carriers", async () => {
-  h.write("shown", { "kit.yaml": "description: Shown.\n", "mcp.json": '{"mcpServers":{}}\n' });
+  await h.write("shown", {
+    "kit.yaml": "description: Shown.\n",
+    "mcp.json": '{"mcpServers":{}}\n',
+  });
   h.bundle("shown", "b1");
   await h.agentWith({
     handle: "shower",
@@ -279,8 +273,16 @@ test("detail: files with hashes, issues, the parsed config, bundled skills and c
     carriedBy: { agents: 1, profiles: 0 },
   });
   expect(d.files).toEqual([
-    { file: "kit.yaml", content: "description: Shown.\n", hash: h.hashOf("shown", "kit.yaml") },
-    { file: "mcp.json", content: '{"mcpServers":{}}\n', hash: h.hashOf("shown", "mcp.json") },
+    {
+      file: "kit.yaml",
+      content: "description: Shown.\n",
+      hash: await h.hashOf("shown", "kit.yaml"),
+    },
+    {
+      file: "mcp.json",
+      content: '{"mcpServers":{}}\n',
+      hash: await h.hashOf("shown", "mcp.json"),
+    },
   ]);
   await expect(idx.detail("ghost", SYSTEM)).rejects.toMatchObject({ status: 404 });
 });

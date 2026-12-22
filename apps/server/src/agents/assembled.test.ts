@@ -12,6 +12,7 @@ import { agentRefOf, makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
 import { grantedNames } from "../test/secrets-line.ts";
 import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 import { TURN_CUT_OFF } from "./notices.ts";
+import { agentDoc, docAt, setAgentDocs } from "./testing/config-agents.ts";
 
 const fake = createFakeClaude({ scenario: "reply" });
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -669,8 +670,10 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
       },
     });
     const leadCfg = agentConfigDir(w.brownieHome, lead.ref);
-    writeFileSync(path.join(leadCfg, "AGENTS.md"), "# Lead\nYou lead a team.\n");
-    writeFileSync(path.join(leadCfg, "settings.json"), '{"permissions":{"allow":["Read"]}}\n');
+    await setAgentDocs(w.app.db, lead.ref, {
+      "persona.md": "# Lead\nYou lead a team.\n",
+      "settings.json": '{"permissions":{"allow":["Read"]}}\n',
+    });
     const leadWork = w.seededWorkdir("lead");
     mkdirSync(leadWork, { recursive: true });
     writeFileSync(path.join(leadWork, "notes.txt"), "lead's private notes");
@@ -694,18 +697,18 @@ test("save as profile and re-create: the copy keeps persona, settings, kits and 
     const cfg2 = agentConfigDir(w.brownieHome, ref2);
 
     expect(readdirSync(cfg2).sort()).toEqual(readdirSync(leadCfg).sort());
-    for (const file of ["AGENTS.md", "settings.json"])
-      expect(readFileSync(path.join(cfg2, file), "utf8")).toBe(
-        readFileSync(path.join(leadCfg, file), "utf8"),
+    for (const file of ["persona.md", "settings.json"] as const)
+      expect(await agentDoc(docAt(w.app.db, ref2, file))).toBe(
+        await agentDoc(docAt(w.app.db, lead.ref, file)),
       );
-    const yamlOf = async (dir: string) =>
-      (await import("yaml")).parse(readFileSync(path.join(dir, "agent.yaml"), "utf8")) as Record<
+    const yamlOf = async (ref: string) =>
+      (await import("yaml")).parse(await agentDoc(docAt(w.app.db, ref, "agent.yaml"))) as Record<
         string,
         unknown
       >;
-    const { credential, projects, may_spawn, ...kept } = await yamlOf(leadCfg);
+    const { credential, projects, may_spawn, ...kept } = await yamlOf(lead.ref);
     expect([credential, projects, may_spawn].every((v) => v !== undefined)).toBe(true);
-    const { credential: cred2, ...copy } = await yamlOf(cfg2);
+    const { credential: cred2, ...copy } = await yamlOf(ref2);
     expect(cred2).toBeTruthy();
     expect(copy).toEqual(kept);
     expect(copy).toMatchObject({ kits: ["github"], secrets: { GH_TOKEN: "bot" } });

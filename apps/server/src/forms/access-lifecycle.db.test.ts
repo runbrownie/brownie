@@ -1,10 +1,9 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { parse, stringify } from "yaml";
+import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { callTool } from "../mcp/testing/mcp-client.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, signUp, TEST_ORIGIN } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 // Spec §5.4, §5.5, §4: how an access request ends other than by an approval. Sam is dev's, dev2's and gone's first
 // human up (through lead).
@@ -74,8 +73,7 @@ const as = (method: "POST" | "PUT", path: string, payload?: object) =>
   });
 const decline = (id: string, payload: object = {}) =>
   as("POST", `/api/form-requests/${id}/decline`, payload);
-const yamlFile = (who: string) =>
-  `${agentConfigDir(h.app.config.brownieHome, refs[who] as string)}/agent.yaml`;
+const yamlFile = (who: string) => docAt(h.app.db, refs[who] as string, "agent.yaml");
 const rowOf = async (id: string) =>
   (
     await h.sql<
@@ -160,9 +158,9 @@ test("a write that turns it on for two agents resolves each agent's request, and
   for (const who of ["dev", "dev2"]) {
     const was = await effective(who);
     const file = yamlFile(who);
-    writeFileSync(
+    await setAgentDoc(
       file,
-      stringify({ ...parse(readFileSync(file, "utf8")), browser: { enabled: true } }),
+      stringify({ ...parse(await agentDoc(file)), browser: { enabled: true } }),
     );
     const agent = await h.app.store.agentByIdSystem(ids[who] as string);
     await h.app.configChanges.configSaved(

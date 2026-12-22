@@ -9,7 +9,7 @@ import { writeYamlRecord } from "./yaml-record";
 type Files = Record<AgentConfigFile, string>;
 const FILES: Files = {
   "agent.yaml": "runtime: docker\nmodel: opus\n",
-  "AGENTS.md": "",
+  "persona.md": "",
   "settings.json": "",
   "mcp.json": '{\n  "mcpServers": {}\n}\n',
   "codex.toml": "",

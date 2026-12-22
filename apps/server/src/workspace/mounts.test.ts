@@ -249,7 +249,7 @@ describe("bundled skills", () => {
     const workdir = path.join(brownie, "agents/lead/workspace");
     for (const d of [skill, workdir, path.join(brownie, "state/agents/bob")])
       mkdirSync(d, { recursive: true });
-    writeFileSync(path.join(configDir, "AGENTS.md"), "persona");
+    writeFileSync(path.join(configDir, "avatar.svg"), "<svg/>");
     mkdirSync(path.join(hostHome, ".ssh"));
     const cliBundle = path.join(tmp("cli-"), "bwn.js");
     writeFileSync(cliBundle, "//");
@@ -278,7 +278,7 @@ describe("bundled skills", () => {
     mkdirSync(nested);
     for (const [p, why] of [
       [configDir, "it is this agent's configuration"],
-      [path.join(configDir, "AGENTS.md"), IN_CONFIG],
+      [path.join(configDir, "avatar.svg"), IN_CONFIG],
       [path.join(configDir, "skills"), IN_CONFIG],
       [nested, IN_CONFIG],
     ] as const)
@@ -437,13 +437,13 @@ describe("kit skills", () => {
     await expect(checkMounts([mountOf(gh, false)], kctx)).rejects.toThrow(IN_KITS);
   });
 
-  test("kits/, the kit folder kits/github, its skills/, kit.yaml and a deeper path are refused, declared in any kind", async () => {
-    writeFileSync(path.join(brownie, "kits/github/kit.yaml"), "{}\n");
+  test("kits/, the kit folder kits/github, its skills/, a file in it and a deeper path are refused, declared in any kind", async () => {
+    writeFileSync(path.join(brownie, "kits/github/notes.md"), "x\n");
     for (const p of [
       path.join(brownie, "kits"),
       path.join(brownie, "kits/github"),
       path.join(brownie, "kits/github/skills"),
-      path.join(brownie, "kits/github/kit.yaml"),
+      path.join(brownie, "kits/github/notes.md"),
       path.join(gh, "deep"),
     ])
       for (const readOnly of [true, false]) {

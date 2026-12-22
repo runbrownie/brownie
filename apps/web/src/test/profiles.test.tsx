@@ -342,7 +342,7 @@ test("editor: blur validates and replaces both issue lists; save with errors all
         {
           error: {
             code: "changed_on_disk",
-            message: "Changed on disk since you opened it. Reload to see the changes.",
+            message: "This configuration changed since you opened it. Reload to see the change.",
             currentHash: "h-new",
           },
         },

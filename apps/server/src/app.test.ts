@@ -1,11 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
@@ -14,7 +7,9 @@ import { DriveError } from "./drive/client.ts";
 import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
 import { ADMIN_ONLY_ROOTS, TEAM } from "./drive/layout.ts";
 import { createFakeDrive } from "./drive/testing/fake-drive.ts";
+import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
+import { writeProfileFiles } from "./profiles/testing/profile-files.ts";
 import { agentRowOf, makeTestApp, runtimeOf, signUp } from "./test/helpers.ts";
 
 test("buildApp canonicalizes BROWNIE_HOME with realpath", async () => {
@@ -127,13 +122,10 @@ test("tools per caller: spawner sees two more with the enum, others the messagin
       ["tech-lead", "Tech Lead"],
       ["developer", "Developer"],
     ]) {
-      const dir = path.join(t.brownieHome, "profiles", name as string);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        path.join(dir, "profile.yaml"),
-        `display_name: ${display}\ndescription: ${display}.\nharness: claude\nruntime: local\n`,
-      );
-      writeFileSync(path.join(dir, "AGENTS.md"), `# ${display}\n`);
+      await writeProfileFiles(t.db, t.brownieHome, name as string, {
+        "profile.yaml": `display_name: ${display}\ndescription: ${display}.\nharness: claude\nruntime: local\n`,
+        "AGENTS.md": `# ${display}\n`,
+      });
     }
     await t.app.profiles.scan();
     await t.seedAgent({ handle: "lead", yaml: { may_spawn: ["tech-lead", "developer"] } });
@@ -186,17 +178,16 @@ test("a spawner's spawn_agent lists exactly its allowed profiles that exist and 
   const driver = new FakeDriver();
   const t = await makeTestApp({ harnesses: { claude: { driver } } });
   try {
-    const profile = (name: string, yaml: string) => {
-      const dir = path.join(t.brownieHome, "profiles", name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, "profile.yaml"), yaml);
-      writeFileSync(path.join(dir, "AGENTS.md"), `# ${name}\n`);
-    };
-    profile(
+    const profile = (name: string, yaml: string) =>
+      writeProfileFiles(t.db, t.brownieHome, name, {
+        "profile.yaml": yaml,
+        "AGENTS.md": `# ${name}\n`,
+      });
+    await profile(
       "designer",
       "display_name: Designer\nharness: claude\nruntime: local\ndescription: Designs UI flows and reviews visual changes.\nskills:\n  - frontend-design\n  - impeccable\n",
     );
-    profile(
+    await profile(
       "reviewer",
       "display_name: Reviewer\nharness: claude\nruntime: local\ndescription: Reviews PRs.\n",
     );
@@ -206,9 +197,9 @@ test("a spawner's spawn_agent lists exactly its allowed profiles that exist and 
       mkdirSync(skill, { recursive: true });
       writeFileSync(path.join(skill, "SKILL.md"), `---\nname: ${name}\ndescription: x\n---\n`);
     }
-    profile("broken", "harness: claude\ndisplay_name: [unclosed\n");
+    await profile("broken", "harness: claude\ndisplay_name: [unclosed\n");
     // Not in anyone's allowlist: it must not appear.
-    profile(
+    await profile(
       "other",
       "display_name: Other\nharness: claude\nruntime: local\ndescription: Secret.\n",
     );
@@ -276,14 +267,14 @@ test("an agent token never reaches the logs, on the agent listener or the REST A
   }
 });
 
-test("boot creates kits/default/kit.yaml, and leaves an existing default as it is", async () => {
+test("boot creates the default kit's kit.yaml, and leaves an existing default as it is", async () => {
   const t = await makeTestApp();
   try {
-    const file = path.join(t.brownieHome, "kits", "default", "kit.yaml");
-    expect(readFileSync(file, "utf8")).toBe("description: Every agent carries this kit first.\n");
-    writeFileSync(file, "description: [\n");
+    const yaml = async () => (await kitDoc(t.db, "default", "kit.yaml"))?.content;
+    expect(await yaml()).toBe("description: Every agent carries this kit first.\n");
+    await writeKitFiles(t.db, t.brownieHome, "default", { "kit.yaml": "description: [\n" });
     const next = await t.reopen();
-    expect(readFileSync(file, "utf8")).toBe("description: [\n");
+    expect(await yaml()).toBe("description: [\n");
     expect(next.app.kits).toBeDefined();
   } finally {
     await t.close();

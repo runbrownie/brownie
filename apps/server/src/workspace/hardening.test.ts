@@ -49,10 +49,9 @@ beforeEach(async () => {
   const repo = tmp("repo-");
   const tdir = path.join(home, "profiles/lead");
   mkdirSync(tdir, { recursive: true });
-  writeFileSync(path.join(tdir, "AGENTS.md"), "# Lead\n");
   configDir = path.join(home, "agents/p3dh8vcn/config");
   mkdirSync(path.join(configDir, "skills/local"), { recursive: true });
-  writeFileSync(path.join(configDir, "AGENTS.md"), "# Lead\n");
+  writeFileSync(path.join(configDir, "avatar.svg"), "<svg/>");
   writeFileSync(path.join(configDir, "skills/local/SKILL.md"), "s");
   const tplConfig = profileYamlSchema("lead").parse({
     harness: "claude",
@@ -263,11 +262,11 @@ test("a Docker start mounts each bundled skill read-only at its real path, and r
 });
 
 // Review Focus 4 and spec §10.3: config/ is never mounted, however a mount names it.
-test("a mount of config/ or the persona, even via a granted link, fails the Docker start", async () => {
+test("a mount of config/ or a file in it, even via a granted link, fails the Docker start", async () => {
   asDocker();
   const { mountCheck } = await prepareAgent();
   if (!mountCheck) throw new Error("no mount check");
-  for (const src of [configDir, path.join(configDir, "AGENTS.md")]) {
+  for (const src of [configDir, path.join(configDir, "avatar.svg")]) {
     const link = path.join(tmp("glink-"), "app");
     await symlink(src, link);
     await expect(

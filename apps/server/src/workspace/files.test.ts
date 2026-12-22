@@ -4,14 +4,13 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import { profileTargets, writeAtomic, writeTargets } from "./files.ts";
 
-test("targets: AGENTS.md and files/ contents at the root; skills/ is linked, not copied", async () => {
+test("targets: files/ contents at the root; skills/ is linked, not copied", async () => {
   const t = mkdtempSync(path.join(tmpdir(), "t-"));
-  writeFileSync(path.join(t, "AGENTS.md"), "# A");
   mkdirSync(path.join(t, "skills/s1"), { recursive: true });
   writeFileSync(path.join(t, "skills/s1/SKILL.md"), "s");
   mkdirSync(path.join(t, "files/docs"), { recursive: true });
   writeFileSync(path.join(t, "files/docs/x.md"), "x");
-  expect((await profileTargets(t)).map((x) => x.to).sort()).toEqual(["AGENTS.md", "docs/x.md"]);
+  expect((await profileTargets(t)).map((x) => x.to).sort()).toEqual(["docs/x.md"]);
   const wd = mkdtempSync(path.join(tmpdir(), "wd-"));
   await writeTargets(wd, await profileTargets(t));
   expect(existsSync(path.join(wd, "docs/x.md"))).toBe(true);
@@ -49,21 +48,22 @@ test("writeTargets never writes through symlinks in the destination", async () =
 
 test("writeTargets: read-only re-copy, mode masked, symlink targets, no real-file clobber", async () => {
   const t = mkdtempSync(path.join(tmpdir(), "t-"));
-  writeFileSync(path.join(t, "AGENTS.md"), "v1");
-  chmodSync(path.join(t, "AGENTS.md"), 0o4444);
+  const notes = path.join(t, "files/notes.md");
+  mkdirSync(path.dirname(notes), { recursive: true });
+  writeFileSync(notes, "v1");
+  chmodSync(notes, 0o4444);
   const wd = mkdtempSync(path.join(tmpdir(), "wd-"));
   const targets = await profileTargets(t);
   await writeTargets(wd, targets);
-  chmodSync(path.join(t, "AGENTS.md"), 0o644);
-  writeFileSync(path.join(t, "AGENTS.md"), "v2");
-  chmodSync(path.join(t, "AGENTS.md"), 0o4444);
+  chmodSync(notes, 0o644);
+  writeFileSync(notes, "v2");
+  chmodSync(notes, 0o4444);
   await writeTargets(wd, targets);
-  expect(readFileSync(path.join(wd, "AGENTS.md"), "utf8")).toBe("v2");
-  expect(statSync(path.join(wd, "AGENTS.md")).mode & 0o7777).toBe(0o444);
+  expect(readFileSync(path.join(wd, "notes.md"), "utf8")).toBe("v2");
+  expect(statSync(path.join(wd, "notes.md")).mode & 0o7777).toBe(0o444);
   expect(readdirSync(wd).filter((n) => n.includes(".tmp-"))).toEqual([]);
 
-  mkdirSync(path.join(t, "files"), { recursive: true });
-  symlinkSync("AGENTS.md", path.join(t, "files/link"));
+  symlinkSync("notes.md", path.join(t, "files/link"));
   writeFileSync(path.join(wd, "link"), "precious");
   await expect(writeTargets(wd, await profileTargets(t))).rejects.toBeInstanceOf(WorkspaceError);
   expect(readFileSync(path.join(wd, "link"), "utf8")).toBe("precious");

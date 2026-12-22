@@ -9,15 +9,7 @@
 // (Docker Desktop reaches loopback at host.docker.internal; on plain Linux the listener adds the bridge gateway).
 // Model: haiku.
 import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -29,6 +21,7 @@ import Docker from "dockerode";
 import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
+import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { LABEL_AGENT_ID } from "../src/runtime/docker/containers.ts";
 import { byHandle } from "./by-handle.ts";
 
@@ -332,12 +325,9 @@ async function quiet(handles: Handle[]) {
   );
 }
 
+/** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  const dir = path.join(brownieHome, "profiles", name);
-  for (const [rel, content] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    writeFileSync(path.join(dir, rel), content);
-  }
+  return writeProfileFiles(app.db, brownieHome, name, files);
 }
 
 /** S10 §9.3: sign-up is invite-only once a user exists, so a later user signs up with an invite the inviter creates. */
@@ -469,7 +459,7 @@ try {
     ),
   );
   await step(`1. profile tasks (${LOCAL ? "local" : "docker"}, haiku) is valid`, async () => {
-    writeProfile("tasks", {
+    await writeProfile("tasks", {
       "profile.yaml": [
         "display_name: Tasks",
         "description: Smoke tasks profile",

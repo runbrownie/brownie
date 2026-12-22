@@ -6,17 +6,17 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { loadConfig } from "../config.ts";
 import { fakeKitRefs, noKitSaves } from "../kits/testing/fake-kits.ts";
 import { ProfileIndex } from "../profiles/profile-index.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { folderSource, hostOnlyLibrary } from "../test/library.ts";
-import { KeyedMutex } from "../workspace/lock.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import type { ConfigResolver, Effective } from "./config-resolver.ts";
-import { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
 import { EventBus } from "./event-bus.ts";
 import { parseConfigNotice } from "./notices.ts";
 import { PolicyInputs } from "./policy-inputs.ts";
 import { AgentRuntimes } from "./runtimes.ts";
 import type { PrepareStart } from "./start.ts";
+import { testConfigStore } from "./testing/config-agents.ts";
 import { ev, FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { insertAgent } from "./testing/rows.ts";
@@ -462,13 +462,10 @@ test("a profile whose skill became missing shows the issue after libraryChanged,
   const src = path.join(home, "src");
   mkdirSync(path.join(src, "tdd"), { recursive: true });
   writeFileSync(path.join(src, "tdd", "SKILL.md"), "---\nname: tdd\n---\n# tdd\n");
-  const dir = path.join(home, "profiles", "lib-t");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "harness: claude\ndescription: T.\nskills: [tdd]\n",
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# T\n");
+  await writeProfileFiles(h.t.db, home, "lib-t", {
+    "profile.yaml": "harness: claude\ndescription: T.\nskills: [tdd]\n",
+    "AGENTS.md": "# T\n",
+  });
   const cfg = loadConfig({
     DATABASE_URL: h.t.url,
     BROWNIE_SECRET_KEY: "k".repeat(40),
@@ -480,7 +477,7 @@ test("a profile whose skill became missing shows the issue after libraryChanged,
     config: cfg,
     library,
     policy: new PolicyInputs({ db: h.t.db }),
-    configs: new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() }),
+    configs: testConfigStore(h.t.db, home),
     kits: fakeKitRefs(),
   });
   await profiles.scan();

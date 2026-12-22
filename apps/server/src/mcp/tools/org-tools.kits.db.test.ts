@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { parse } from "yaml";
+import { agentDoc, docAt, setAgentDoc } from "../../agents/testing/config-agents.ts";
+import { kitDoc } from "../../kits/testing/kit-files.ts";
 import { agentRecords } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../../test/helpers.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
@@ -37,7 +38,9 @@ const row = async (handle: string) => {
   if (!r) throw new Error(`no agent ${handle}`);
   return r;
 };
-const kitFile = (name: string, file = "kit.yaml") => path.join(t.brownieHome, "kits", name, file);
+/** A kit document's stored text; null when absent. */
+const kitText = async (name: string, file = "kit.yaml") =>
+  (await kitDoc(t.db, name, file))?.content ?? null;
 const call = async (who: string, name: string, args: object) => {
   const r = await callTool(url, tok[who] as string, name, args);
   const text = r.content[0]?.text ?? "";
@@ -78,13 +81,10 @@ beforeAll(async () => {
     ["personal-token", "Personal", PERSONAL_VALUE],
   ] as const)
     await t.app.secrets.create({ key, displayName, value }, SYSTEM);
-  const dev = path.join(t.brownieHome, "profiles", "dev");
-  mkdirSync(dev, { recursive: true });
-  writeFileSync(
-    path.join(dev, "profile.yaml"),
-    "description: Dev\nharness: claude\nruntime: docker\n",
-  );
-  writeFileSync(path.join(dev, "AGENTS.md"), "# dev\n");
+  await writeProfileFiles(t.db, t.brownieHome, "dev", {
+    "profile.yaml": "description: Dev\nharness: claude\nruntime: docker\n",
+    "AGENTS.md": "# dev\n",
+  });
   await t.app.profiles.scan();
   for (const handle of ["hr-bot", "plain"])
     await t.app.agents.create(
@@ -167,7 +167,7 @@ test("a Chief of Staff creates kit design and maps FIGMA_TOKEN to a vault secret
   });
   expect(w.err, w.text).toBe(false);
   expect(w.json).toMatchObject({ hash: expect.any(String), issues: [] });
-  expect(readFileSync(kitFile("design"), "utf8")).toBe(yaml);
+  expect(await kitText("design")).toBe(yaml);
   expect(await hashOf("design")).toBe(w.json.hash);
 
   const list = await call("hr-bot", "list_kits", {});
@@ -209,7 +209,7 @@ test("a Chief of Staff creates kit design and maps FIGMA_TOKEN to a vault secret
 test("create_kit from a kit copies it; a taken or reserved name is refused", async () => {
   const copy = await call("hr-bot", "create_kit", { name: "design-2", from: "design" });
   expect(copy.err, copy.text).toBe(false);
-  expect(readFileSync(kitFile("design-2"), "utf8")).toContain("FIGMA_TOKEN: figma-bot-token");
+  expect(await kitText("design-2")).toContain("FIGMA_TOKEN: figma-bot-token");
   const taken = await call("hr-bot", "create_kit", { name: "design" });
   expect(taken).toMatchObject({ err: true, text: "name: A kit with this name exists." });
   const reserved = await call("hr-bot", "create_kit", { name: "default" });
@@ -217,7 +217,7 @@ test("create_kit from a kit copies it; a taken or reserved name is refused", asy
 });
 
 test("write_kit_file: a stale hash names the file; a missing secret key is refused; nothing is written", async () => {
-  const before = readFileSync(kitFile("design"), "utf8");
+  const before = await kitText("design");
   const stale = await call("hr-bot", "write_kit_file", {
     name: "design",
     file: "kit.yaml",
@@ -236,13 +236,13 @@ test("write_kit_file: a stale hash names the file; a missing secret key is refus
   });
   expect(missing.err).toBe(true);
   expect(missing.text).not.toContain("no-such-key");
-  expect(readFileSync(kitFile("design"), "utf8")).toBe(before);
+  expect(await kitText("design")).toBe(before);
 });
 
 test("delete_kit default is refused; a carried kit names its carriers; a free kit is deleted", async () => {
   const def = await call("hr-bot", "delete_kit", { name: "default" });
   expect(def).toMatchObject({ err: true, text: "The default kit can't be deleted." });
-  expect(existsSync(kitFile("default"))).toBe(true);
+  expect((await kitText("default")) !== null).toBe(true);
 
   // acme is carried by a local agent: the local-runtime rule refuses an agent first.
   const local = await call("hr-bot", "delete_kit", { name: "acme" });
@@ -252,28 +252,25 @@ test("delete_kit default is refused; a carried kit names its carriers; a free ki
   });
 
   // A kit a docker profile carries: refused, naming the profile.
-  const prof = path.join(t.brownieHome, "profiles", "designer");
-  mkdirSync(prof, { recursive: true });
-  writeFileSync(
-    path.join(prof, "profile.yaml"),
-    "description: Designs\nharness: claude\nruntime: docker\nkits: [design-2]\n",
-  );
-  writeFileSync(path.join(prof, "AGENTS.md"), "# designer\n");
+  await writeProfileFiles(t.db, t.brownieHome, "designer", {
+    "profile.yaml": "description: Designs\nharness: claude\nruntime: docker\nkits: [design-2]\n",
+    "AGENTS.md": "# designer\n",
+  });
   await t.app.profiles.scan();
   const busy = await call("hr-bot", "delete_kit", { name: "design-2" });
   expect(busy.err).toBe(true);
   expect(busy.text).toContain("Kit design-2 is in use.");
   expect(busy.text).toContain("profile designer");
-  expect(existsSync(kitFile("design-2"))).toBe(true);
+  expect((await kitText("design-2")) !== null).toBe(true);
 
   await call("hr-bot", "create_kit", { name: "scratch" });
   const ok = await call("hr-bot", "delete_kit", { name: "scratch" });
   expect(ok.json).toEqual({ name: "scratch", deleted: true });
-  expect(existsSync(kitFile("scratch"))).toBe(false);
+  expect((await kitText("scratch")) !== null).toBe(false);
 });
 
 test("Review Focus 5: with a local agent present, an agent's write_kit_file to default is refused; a human's succeeds", async () => {
-  const before = readFileSync(kitFile("default"), "utf8");
+  const before = await kitText("default");
   const base = await hashOf("default");
   const r = await call("hr-bot", "write_kit_file", {
     name: "default",
@@ -285,7 +282,7 @@ test("Review Focus 5: with a local agent present, an agent's write_kit_file to d
     err: true,
     text: "Kit default is carried by a local-runtime agent; only a human can change it.",
   });
-  expect(readFileSync(kitFile("default"), "utf8")).toBe(before);
+  expect(await kitText("default")).toBe(before);
 
   const ok = await t.app.kits.writeFile(
     "default",
@@ -295,7 +292,7 @@ test("Review Focus 5: with a local agent present, an agent's write_kit_file to d
     human,
   );
   expect(ok.issues.filter((i) => i.severity === "error")).toEqual([]);
-  expect(readFileSync(kitFile("default"), "utf8")).toContain("TEAM_WIDE");
+  expect(await kitText("default")).toContain("TEAM_WIDE");
 });
 
 test("get_agent shows each capability's source and the collision of two kits setting GH_TOKEN", async () => {
@@ -375,7 +372,7 @@ const kitWriters = [
 test.each(kitWriters)(
   "write_kit_file to a kit a local-runtime agent carries: %s",
   async (_who, caller, allowed) => {
-    const before = readFileSync(kitFile("default"), "utf8");
+    const before = await kitText("default");
     const r = await call(caller, "write_kit_file", {
       name: "default",
       file: "kit.yaml",
@@ -386,13 +383,13 @@ test.each(kitWriters)(
     });
     if (allowed) {
       expect(r.err, r.text).toBe(false);
-      expect(readFileSync(kitFile("default"), "utf8")).not.toBe(before);
+      expect(await kitText("default")).not.toBe(before);
     } else {
       expect(r).toMatchObject({
         err: true,
         text: "Kit default is carried by a local-runtime agent; only a human can change it.",
       });
-      expect(readFileSync(kitFile("default"), "utf8")).toBe(before);
+      expect(await kitText("default")).toBe(before);
     }
   },
 );
@@ -405,7 +402,7 @@ test.each(kitWriters)(
     const base = (await t.app.kits.detail(name, SYSTEM)).files.find(
       (f) => f.file === "kit.yaml",
     )?.hash;
-    const before = readFileSync(kitFile(name), "utf8");
+    const before = await kitText(name);
     const r = await call(caller, "write_kit_file", {
       name,
       file: "kit.yaml",
@@ -416,7 +413,7 @@ test.each(kitWriters)(
     else {
       expect(r.err).toBe(true);
       expect(r.text).toContain("HTTPS_PROXY can only be set by a human.");
-      expect(readFileSync(kitFile(name), "utf8")).toBe(before);
+      expect(await kitText(name)).toBe(before);
     }
   },
 );
@@ -424,10 +421,10 @@ test.each(kitWriters)(
 test("vis row 18: delete_kit by an agent that can't see the Chief of Staff carrying it is refused, naming it by its owner's label", async () => {
   await humanKit("private-kit", "description: Carried by one Chief of Staff.\n");
   const cos = await row("cos");
-  const file = path.join(t.brownieHome, "agents", cos.ref, "config", "agent.yaml");
+  const file = docAt(t.db, cos.ref, "agent.yaml");
   // JSON is YAML: the kit is added to its kits list and written back as JSON.
-  const doc = parse(readFileSync(file, "utf8")) as { kits?: string[] };
-  writeFileSync(file, JSON.stringify({ ...doc, kits: [...(doc.kits ?? []), "private-kit"] }));
+  const doc = parse(await agentDoc(file)) as { kits?: string[] };
+  await setAgentDoc(file, JSON.stringify({ ...doc, kits: [...(doc.kits ?? []), "private-kit"] }));
   // hr-bot is a Chief of Staff of a disabled owner: it sees no other Chief of Staff, so not cos.
   const r = await call("hr-bot", "delete_kit", { name: "private-kit" });
   expect(r).toMatchObject({
@@ -435,5 +432,5 @@ test("vis row 18: delete_kit by an agent that can't see the Chief of Staff carry
     text: "Kit private-kit is in use. Remove it from the agents and profiles that carry it first. Carried by: Or's Chief of Staff.",
   });
   expect(r.text).not.toContain(cos.ref);
-  expect(existsSync(kitFile("private-kit"))).toBe(true);
+  expect((await kitText("private-kit")) !== null).toBe(true);
 });

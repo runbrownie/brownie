@@ -10,6 +10,15 @@ import type { FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { signedInUser } from "../auth/scope.ts";
+import {
+  EXPORT_MSG,
+  expectKind,
+  exportBundle,
+  exportFileName,
+  importBundle,
+  MAX_EXPORT_ZIP_BYTES,
+} from "../config-docs/export.ts";
+import { ApiError } from "../errors.ts";
 import { DEFAULT_KIT, type KitCarriers } from "../kits/kit-index.ts";
 
 const params = z.object({ name: nameSchema });
@@ -76,6 +85,33 @@ export const kitsRoutes: FastifyPluginAsyncZod = async (app) => {
       return { kit: await app.kits.detail(req.params.name, req.viewer) };
     },
   );
+
+  // The export zip arrives as a raw body; the import's size is capped here, then again when it is unpacked.
+  app.addContentTypeParser(
+    "application/zip",
+    { parseAs: "buffer", bodyLimit: MAX_EXPORT_ZIP_BYTES },
+    (_req, body, done) => done(null, body),
+  );
+
+  app.get("/api/kits/:name/export", { schema: { params } }, async (req, reply) => {
+    const docs = await app.kits.exportDocuments(req.params.name);
+    return reply
+      .header("Content-Type", "application/zip")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="${exportFileName("kit", req.params.name)}"`,
+      )
+      .send(Buffer.from(exportBundle("kit", req.params.name, docs)));
+  });
+
+  app.post("/api/kits/import", {}, async (req, reply) => {
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/zip"))
+      throw new ApiError(415, "unsupported_media_type", EXPORT_MSG.noZipBody);
+    const bundle = importBundle(new Uint8Array(req.body as Buffer));
+    expectKind(bundle, "kit");
+    await app.kits.importDocuments(bundle.name, bundle.documents, humanOf(req));
+    return reply.code(201).send({ kit: await app.kits.detail(bundle.name, req.viewer) });
+  });
 
   app.delete("/api/kits/:name", { schema: { params } }, async (req, reply) => {
     await app.kits.remove(req.params.name, humanOf(req));

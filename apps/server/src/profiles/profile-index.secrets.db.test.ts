@@ -19,10 +19,9 @@ afterAll(() => h.close());
 const row = (name: string, secrets: Record<string, string> | null, valid: boolean) =>
   h.db.insert(schema.profiles).values({
     name,
-    path: `/p/${name}`,
     config: secrets && ({ secrets, bundledSkills: [] } as never),
     valid,
-    scannedAt: new Date(),
+    updatedAt: new Date(),
   });
 
 test("usingSecret lists profiles naming the key, invalid-but-parsed included, sorted", async () => {
@@ -68,9 +67,9 @@ describe("secrets: ENV: key assignments on profile writes", () => {
   });
 
   test("a human mapping CLAUDE_CONFIG_DIR is refused: Reserved by Brownie., nothing written", async () => {
-    h.write("res", { "profile.yaml": "description: R.\nharness: claude\nruntime: docker\n" });
+    await h.write("res", { "profile.yaml": "description: R.\nharness: claude\nruntime: docker\n" });
     await h.idx.scan();
-    const before = h.read("res", "profile.yaml");
+    const before = await h.read("res", "profile.yaml");
     const e = await failure(formSave("res", { CLAUDE_CONFIG_DIR: "github-token" }));
     expect(e).toMatchObject({
       status: 400,
@@ -84,25 +83,25 @@ describe("secrets: ENV: key assignments on profile writes", () => {
         ],
       },
     });
-    expect(h.read("res", "profile.yaml")).toBe(before);
+    expect(await h.read("res", "profile.yaml")).toBe(before);
   });
 
   test("HTTPS_PROXY: a human may assign it; an agent's write is refused with a constant", async () => {
-    h.write("prx", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("prx", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
     await h.idx.scan();
     const e = await failure(
       h.idx.writeFile(
         "prx",
         "profile.yaml",
         yamlWith("  HTTPS_PROXY: github-token\n"),
-        h.hashOf("prx", "profile.yaml"),
+        await h.hashOf("prx", "profile.yaml"),
         agent,
       ),
     );
     expect(JSON.stringify(e.extra)).toContain("Only a human can set this.");
-    expect(h.read("prx", "profile.yaml")).not.toContain("HTTPS_PROXY");
+    expect(await h.read("prx", "profile.yaml")).not.toContain("HTTPS_PROXY");
     await formSave("prx", { HTTPS_PROXY: "github-token" });
-    expect(h.read("prx", "profile.yaml")).toContain("HTTPS_PROXY: github-token");
+    expect(await h.read("prx", "profile.yaml")).toContain("HTTPS_PROXY: github-token");
   });
 
   // Review Focus 2.
@@ -110,16 +109,18 @@ describe("secrets: ENV: key assignments on profile writes", () => {
     "a pasted token %s as a key is refused on every write path and never echoed",
     async (token) => {
       const name = `tok-${token.includes("_") ? "u" : "p"}`;
-      h.write(name, { "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n" });
+      await h.write(name, {
+        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+      });
       await h.idx.scan();
-      const before = h.read(name, "profile.yaml");
+      const before = await h.read(name, "profile.yaml");
       const human400 = await failure(formSave(name, { GH_TOKEN: token }));
       const agent400 = await failure(
         h.idx.writeFile(
           name,
           "profile.yaml",
           yamlWith(`  GH_TOKEN: ${token}\n`),
-          h.hashOf(name, "profile.yaml"),
+          await h.hashOf(name, "profile.yaml"),
           agent,
         ),
       );
@@ -129,7 +130,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       }
       if (token === "ghpabc123")
         expect(JSON.stringify(human400.extra)).toContain("No such secret.");
-      expect(h.read(name, "profile.yaml")).toBe(before);
+      expect(await h.read(name, "profile.yaml")).toBe(before);
     },
   );
 
@@ -137,7 +138,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
     "a token as an env name (%s): write 400 and the stored scan issues carry no token",
     async (token) => {
       const name = `tok-${randomUUID().slice(0, 6)}`;
-      h.write(name, { "profile.yaml": yamlWith(`  ${token}: github-token\n`) });
+      await h.write(name, { "profile.yaml": yamlWith(`  ${token}: github-token\n`) });
       const [scanned] = await h.idx.scan().then((rows) => rows.filter((r) => r.name === name));
       expect(JSON.stringify(scanned?.issues)).not.toContain(token);
       const [stored] = await h.db
@@ -147,14 +148,16 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       expect(JSON.stringify(stored)).not.toContain(token);
       expect(JSON.stringify(stored?.issues)).toContain("secrets");
 
-      h.write("tokok", { "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n" });
+      await h.write("tokok", {
+        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+      });
       await h.idx.scan();
       const e = await failure(
         h.idx.writeFile(
           "tokok",
           "profile.yaml",
           yamlWith(`  ${token}: github-token\n`),
-          h.hashOf("tokok", "profile.yaml"),
+          await h.hashOf("tokok", "profile.yaml"),
           agent,
         ),
       );
@@ -172,7 +175,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
     async (_map, yaml) => {
       const text = `description: Uses secrets.\nharness: claude\nruntime: docker\n${yaml}`;
       const name = `tok-${randomUUID().slice(0, 6)}`;
-      h.write(name, { "profile.yaml": text });
+      await h.write(name, { "profile.yaml": text });
       await h.idx.scan();
       const [stored] = await h.db
         .select()
@@ -181,10 +184,18 @@ describe("secrets: ENV: key assignments on profile writes", () => {
       expect(stored?.valid).toBe(false);
       expect(JSON.stringify(stored)).not.toContain("AbCdEf123");
 
-      h.write("tokok", { "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n" });
+      await h.write("tokok", {
+        "profile.yaml": "description: T.\nharness: claude\nruntime: docker\n",
+      });
       await h.idx.scan();
       const e = await failure(
-        h.idx.writeFile("tokok", "profile.yaml", text, h.hashOf("tokok", "profile.yaml"), agent),
+        h.idx.writeFile(
+          "tokok",
+          "profile.yaml",
+          text,
+          await h.hashOf("tokok", "profile.yaml"),
+          agent,
+        ),
       );
       expect(e.status).toBe(400);
       expect(JSON.stringify({ message: e.message, extra: e.extra })).not.toContain("AbCdEf123");
@@ -193,7 +204,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
         "tokok",
         "profile.yaml",
         text,
-        h.hashOf("tokok", "profile.yaml"),
+        await h.hashOf("tokok", "profile.yaml"),
         human,
       );
       expect(saved.issues.length).toBeGreaterThan(0);
@@ -203,7 +214,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
 
   test("scan is not write: a deleted secret leaves the profile valid and spawnable; re-creating it needs no rescan", async () => {
     await addSecret("deploy-key");
-    h.write("uses", { "profile.yaml": yamlWith("  DEPLOY_KEY: deploy-key\n") });
+    await h.write("uses", { "profile.yaml": yamlWith("  DEPLOY_KEY: deploy-key\n") });
     await h.idx.scan();
     expect((await h.idx.spawnable(["uses"])).map((p) => p.name)).toEqual(["uses"]);
 
@@ -229,7 +240,7 @@ describe("secrets: ENV: key assignments on profile writes", () => {
     await addSecret("deploy-key");
     expect((await h.idx.spawnable(["uses"])).map((p) => p.name)).toEqual(["uses"]);
     await formSave("uses", { DEPLOY_KEY: "deploy-key", GH_TOKEN: "github-token" });
-    expect(h.read("uses", "profile.yaml")).toContain("GH_TOKEN: github-token");
+    expect(await h.read("uses", "profile.yaml")).toContain("GH_TOKEN: github-token");
   });
 });
 
@@ -256,28 +267,28 @@ describe("a secret that can't reach an MCP server never blocks an agent's write 
     );
 
   test("an agent writing the refused mcp.json is saved, and the warning shows on read", async () => {
-    h.write("warn-w", { "profile.yaml": SECRET_YAML, "mcp.json": '{"mcpServers":{}}\n' });
+    await h.write("warn-w", { "profile.yaml": SECRET_YAML, "mcp.json": '{"mcpServers":{}}\n' });
     await h.idx.scan();
     const r = await h.idx.writeFile(
       "warn-w",
       "mcp.json",
       REFUSED_MCP,
-      h.hashOf("warn-w", "mcp.json"),
+      await h.hashOf("warn-w", "mcp.json"),
       agent,
     );
-    expect(h.read("warn-w", "mcp.json")).toBe(REFUSED_MCP);
+    expect(await h.read("warn-w", "mcp.json")).toBe(REFUSED_MCP);
     expect(r.issues.map((i) => i.severity)).toEqual(["warning"]);
   });
 
   test("an agent writing an error and a warning together is refused, with the error alone in the payload", async () => {
-    h.write("warn-e", { "profile.yaml": SECRET_YAML, "mcp.json": REFUSED_MCP });
+    await h.write("warn-e", { "profile.yaml": SECRET_YAML, "mcp.json": REFUSED_MCP });
     await h.idx.scan();
     const e = await refused(
       h.idx.writeFile(
         "warn-e",
         "profile.yaml",
         `${SECRET_YAML}env:\n  CLAUDE_CONFIG_DIR: /x\n`,
-        h.hashOf("warn-e", "profile.yaml"),
+        await h.hashOf("warn-e", "profile.yaml"),
         agent,
       ),
     );
@@ -287,14 +298,14 @@ describe("a secret that can't reach an MCP server never blocks an agent's write 
   });
 
   test("an agent copying a profile with the refused secret is not refused", async () => {
-    h.write("warn-src", { "profile.yaml": SECRET_YAML, "mcp.json": REFUSED_MCP });
+    await h.write("warn-src", { "profile.yaml": SECRET_YAML, "mcp.json": REFUSED_MCP });
     await h.idx.scan();
     const r = await h.idx.copyFrom(
       { from: "warn-src", name: "warn-copy", displayName: "C", description: "A copy" },
       agent,
     );
     expect(r.issues.every((i) => i.severity === "warning")).toBe(true);
-    expect(h.read("warn-copy", "mcp.json")).toBe(REFUSED_MCP);
+    expect(await h.read("warn-copy", "mcp.json")).toBe(REFUSED_MCP);
   });
 });
 
@@ -324,9 +335,9 @@ describe("the browser proxy password on a profile's form save (browser spec §8.
   };
 
   test("a secret whose value has @ is refused on the password field, and nothing is written", async () => {
-    h.write("px", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("px", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
     await h.idx.scan();
-    const before = h.read("px", "profile.yaml");
+    const before = await h.read("px", "profile.yaml");
     const e = await formSave("px", browser("proxy-at")).then(
       () => undefined,
       (x: unknown) => x as { status: number; extra: unknown },
@@ -345,13 +356,13 @@ describe("the browser proxy password on a profile's form save (browser spec §8.
       },
     });
     expect(JSON.stringify(e)).not.toContain("has@sign");
-    expect(h.read("px", "profile.yaml")).toBe(before);
+    expect(await h.read("px", "profile.yaml")).toBe(before);
   });
 
   test("a fine value saves", async () => {
-    h.write("py", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
+    await h.write("py", { "profile.yaml": "description: P.\nharness: claude\nruntime: docker\n" });
     await h.idx.scan();
     await formSave("py", browser("proxy-ok"));
-    expect(h.read("py", "profile.yaml")).toContain("password: proxy-ok");
+    expect(await h.read("py", "profile.yaml")).toContain("password: proxy-ok");
   });
 });

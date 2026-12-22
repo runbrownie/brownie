@@ -48,20 +48,12 @@ async function walk(root: string, rel = ""): Promise<string[]> {
   return out;
 }
 
+/** A profile's `files/` tree, each file at the same path under the workdir's root. */
 export async function profileTargets(dir: string): Promise<{ from: string; to: string }[]> {
-  const out: { from: string; to: string }[] = [];
-  const agents = path.join(dir, "AGENTS.md");
-  if (
-    await lstat(agents).then(
-      () => true,
-      () => false,
-    )
-  )
-    out.push({ from: agents, to: "AGENTS.md" });
-  for (const r of await walk(path.join(dir, "files"))) {
-    out.push({ from: path.join(dir, "files", r), to: r });
-  }
-  return out;
+  return (await walk(path.join(dir, "files"))).map((r) => ({
+    from: path.join(dir, "files", r),
+    to: r,
+  }));
 }
 
 /** Writes targets into the workdir through `SafeFs`. A source symlink stays a link. */

@@ -39,6 +39,7 @@ import { ChiefOfStaffService } from "./chief-of-staff/chief-of-staff-service.ts"
 import { dbHiddenCarriers, dbSecretNames } from "./chief-of-staff/config-actions.ts";
 import { OrgActions } from "./chief-of-staff/org-actions.ts";
 import type { Config } from "./config.ts";
+import { ConfigDocuments } from "./config-docs/documents.ts";
 import { CredentialService } from "./credentials/credential-service.ts";
 import { ExpiryCheck } from "./credentials/expiry-check.ts";
 import { SignInAttempts } from "./credentials/sign-in/attempts.ts";
@@ -194,7 +195,7 @@ declare module "fastify" {
     /** Named workspaceLock because `lock` is a Fastify (websocket plugin) route method. */
     workspaceLock: KeyedMutex;
     profiles: ProfileIndex;
-    /** The `kits/<name>/` folders and their index; `default` is ensured at boot and on every scan. */
+    /** The kits: their documents and rows, `kits/<name>/` for their trees; `default` is ensured at boot and on every scan. */
     kits: KitIndex;
     /** An agent's effective config: its config files resolved for a start (spec §6.1). */
     resolver: ConfigResolver;
@@ -354,7 +355,12 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   if (config.allowLocalRuntime) await ensureHostBin(config.brownieHome, config.cliBundle);
 
   const lock = new KeyedMutex();
-  const configStore = new AgentConfigStore({ brownieHome: config.brownieHome, lock });
+  const configStore = new AgentConfigStore({
+    db: deps.db,
+    docs: new ConfigDocuments(deps.db),
+    brownieHome: config.brownieHome,
+    lock,
+  });
   // Who uses a credential, secret, project or skill: read from the agents' config files.
   const readModel = new ConfigReadModel({ db: deps.db, configs: configStore });
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
@@ -416,14 +422,13 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const tokens = new AgentTokens();
   const neighborhood = new Neighborhood(deps.db);
   const policy = new PolicyInputs({ db: deps.db });
-  // Spec §5.1: `kits/default/` exists from the first boot; a missing one is re-created, an invalid one left as is.
+  // Spec §5.1: `default` exists from the first boot; a missing one is re-created, an invalid one left as is.
   const kits = new KitIndex({
     db: deps.db,
     brownieHome: config.brownieHome,
     library,
     readModel,
     policy,
-    log: app.log,
     changes: () => configChanges,
     actions: orgActions,
   });

@@ -5,7 +5,7 @@ export const agentDir = (brownieHome: string, ref: string) => path.join(brownieH
 /** The agent's working directory, what it runs in. */
 export const agentWorkdir = (brownieHome: string, ref: string) =>
   path.join(agentDir(brownieHome, ref), "workspace");
-/** The agent's configuration files (agent.yaml, AGENTS.md, settings.json, mcp.json, skills/). */
+/** The agent's configuration on disk: its bundled skills (`skills/`) and avatar; its documents are in Postgres. */
 export const agentConfigDir = (brownieHome: string, ref: string) =>
   path.join(agentDir(brownieHome, ref), "config");
 /** Claude Code's own config dir (CLAUDE_CONFIG_DIR) inside the workdir. */

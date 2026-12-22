@@ -1,6 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { PolicyInputs } from "./policy-inputs.ts";
@@ -8,20 +7,19 @@ import { PolicyInputs } from "./policy-inputs.ts";
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 let policy: PolicyInputs;
 
-const writeProfile = (name: string, yaml: string) => {
-  const d = path.join(t.brownieHome, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(d, "profile.yaml"), yaml);
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-};
+const writeProfile = (name: string, yaml: string) =>
+  writeProfileFiles(t.db, t.brownieHome, name, {
+    "profile.yaml": yaml,
+    "AGENTS.md": `# ${name}\n`,
+  });
 
 beforeAll(async () => {
   t = await makeTestApp();
   await seedTestUser(t.db, "or");
   policy = new PolicyInputs({ db: t.db });
-  writeProfile("dockertpl", "description: D.\nharness: claude\nruntime: docker\n");
-  writeProfile("defaulted", "harness: claude\ndescription: D.\n");
-  writeProfile("localtpl", "description: L.\nharness: claude\nruntime: local\n");
+  await writeProfile("dockertpl", "description: D.\nharness: claude\nruntime: docker\n");
+  await writeProfile("defaulted", "harness: claude\ndescription: D.\n");
+  await writeProfile("localtpl", "description: L.\nharness: claude\nruntime: local\n");
   await t.app.profiles.scan();
 });
 afterAll(() => t.close());

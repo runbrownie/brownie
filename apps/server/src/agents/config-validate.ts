@@ -43,7 +43,7 @@ export type ConfigWrite = {
    */
   beforeRuntime?: "docker" | "local" | null;
   after: ConfigDoc;
-  /** The AGENTS.md being written, when it is. */
+  /** The persona.md being written, when it is. */
   afterPersona?: string;
   actor: Actor;
   /** The agent's handle, for its refusals (an agent target). */
@@ -290,7 +290,7 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
     if (!i.refs.kits.has(k)) issue(yamlFile, KIT_MSG.noSuchKit, `kits.${n}`);
 
   if (i.afterPersona !== undefined && Buffer.byteLength(i.afterPersona) > CONFIG_LIMITS.bytes)
-    issue("AGENTS.md", "AGENTS.md is over 256 KB.");
+    issue("persona.md", "persona.md is over 256 KB.");
 
   // 5. The runtime (spec §7.1a): fixed at creation for agent actors, a human may change it afterwards, and so may a
   // Chief of Staff acting for its owner, through the human's checks below (CoS spec §3.3; its own runtime is locked by

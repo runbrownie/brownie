@@ -1,17 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants, type Dirent } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import {
@@ -25,7 +14,6 @@ import {
   type ConfigHashes,
   canonicalJson,
   configFilesFor,
-  HARNESS_CONFIG_FILES,
   HARNESS_FIXED,
   HARNESSES,
   type HarnessId,
@@ -63,6 +51,13 @@ import { type PolicyInputs, resolveProfileRuntime } from "../agents/policy-input
 import { proxyPasswordProblem } from "../browser/proxy-conf.ts";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import type { Config } from "../config.ts";
+import {
+  CONFIG_STALE,
+  ConfigDocuments,
+  type DocOwner,
+  type DocsTx,
+} from "../config-docs/documents.ts";
+import { EXPORT_MSG } from "../config-docs/export.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { effortLookupFor } from "../harnesses/efforts.ts";
@@ -77,7 +72,7 @@ import { agentConfigDir } from "../workspace/paths.ts";
 import { avatarStat } from "./avatar.ts";
 import { KeyLock } from "./key-lock.ts";
 import { parseJson, parseYaml } from "./parse.ts";
-import { type ValidationContext, validateProfile } from "./validate.ts";
+import { type ProfileTexts, type ValidationContext, validateProfile } from "./validate.ts";
 import { agentYamlToProfile, applyConfigToYaml, copyIdentityToYaml } from "./yaml-write.ts";
 
 export type ProfileRow = typeof schema.profiles.$inferSelect;
@@ -120,14 +115,52 @@ function checkNew(b: { name: string; description: string }) {
   return d.data;
 }
 
+const importExists = (name: string) =>
+  new FieldError("name", EXPORT_MSG.exists("profile", name), "folder_exists");
 const exists = () => new FieldError("name", FIELD_MSG.profileExists, "folder_exists");
 
-async function isDir(p: string) {
-  try {
-    return (await stat(p)).isDirectory();
-  } catch {
-    return false;
+/** A base hash that misses: the configuration changed since the editor read it. */
+const changedOnDisk = (extra: Record<string, unknown>) =>
+  new ApiError(409, "changed_on_disk", CONFIG_STALE, extra);
+
+type StoredDocs = Map<string, { content: string; hash: string }>;
+
+/** The profile documents among an owner's documents, as texts. */
+function textsOf(docs: Map<string, string> | StoredDocs): ProfileTexts {
+  const out: ProfileTexts = {};
+  for (const f of PROFILE_FILES) {
+    const d = docs.get(f);
+    if (d !== undefined) out[f] = typeof d === "string" ? d : d.content;
   }
+  return out;
+}
+
+/** A profile's harness, read from its own profile.yaml (the harness can't change); undefined when unreadable. */
+function harnessIn(texts: ProfileTexts): HarnessId | undefined {
+  const y = parseYaml(texts["profile.yaml"] ?? "").value;
+  const h = harnessIdSchema.safeParse(isRecord(y) ? y.harness : undefined);
+  return h.success ? h.data : undefined;
+}
+
+/**
+ * The harness-owned document the form's `settings` part is read from and written to (spec §9.1): the harness's
+ * registered permissions file (settings.json while the harness is unreadable, as the validator does).
+ */
+function settingsFileOf(texts: ProfileTexts): "settings.json" | "codex.toml" {
+  const h = harnessIn(texts);
+  return h ? HARNESSES[h].permissionsFile : "settings.json";
+}
+
+/** The hashes of the documents the editor sends back, by name; one the profile's harness doesn't own is null. */
+function configHashes(docs: StoredDocs): ConfigHashes {
+  const out: ConfigHashes = {
+    "profile.yaml": null,
+    "settings.json": null,
+    "codex.toml": null,
+    "mcp.json": null,
+  };
+  for (const f of configFilesFor(harnessIn(textsOf(docs)))) out[f] = docs.get(f)?.hash ?? null;
+  return out;
 }
 
 /** Reads a file through a handle opened with `O_NOFOLLOW`: a link swapped in after the check fails (ELOOP). */
@@ -140,17 +173,18 @@ export async function readNoFollow(p: string): Promise<Buffer> {
   }
 }
 
-async function readOrNull(p: string): Promise<Buffer | null> {
-  try {
-    return await readFile(p);
-  } catch {
-    return null;
-  }
-}
-
+/**
+ * The profiles (spec §7.8): each one's documents (`profile.yaml`, `AGENTS.md`, `settings.json`/`codex.toml`,
+ * `mcp.json`) in `config_documents`, owned by its name, and its `profiles` row, the documents' latest parse, written in
+ * the same transaction as every document write. Its trees (`skills/`, `files/`, `avatar.svg`) stay in
+ * `profiles/<name>/` on disk. A read re-judges the row's references (secrets, credentials, kits, the Library), which
+ * change apart from the profile.
+ */
 export class ProfileIndex {
+  /** `profiles/`: where each profile's trees are, under its name. */
   readonly dir: string;
   private readonly db: Db;
+  private readonly docs: ConfigDocuments;
   private readonly serverConfig: Config;
   private readonly library: Pick<LibraryIndex, "resolveSkill">;
   private readonly policy: Pick<PolicyInputs, "runtimeOf">;
@@ -163,7 +197,7 @@ export class ProfileIndex {
   /**
    * One parse-upsert (and one row delete) at a time per profile, so the row always matches the last parse. Every
    * profile write (`writeFile`, `writeConfig`, `create`, `copyFrom`, `fromAgent`, `remove`) holds it too. NOT
-   * re-entrant: inside it call `indexLocked` and delete the row with the db, never `scanOne`, `index` or `scan`, and
+   * re-entrant: inside it call `indexLocked` and delete the row with the db, never `scanOne` or `scan`, and
    * never take a second profile's lock.
    */
   private readonly locks = new KeyLock();
@@ -190,13 +224,14 @@ export class ProfileIndex {
     harnesses?: Pick<HarnessRegistry, "get">;
     /** A secret's value by key, for the proxy password's value rule (browser spec §8.7); without it none is checked. */
     secretValue?: (key: string) => Promise<string | undefined>;
-    /** Records a profile write once it is on disk (spec §6.2). */
+    /** Records a profile write once it is stored (spec §6.2). */
     actions?: OrgActionsPort;
   }) {
     this.actions = d.actions;
     this.harnesses = d.harnesses;
     this.secretValue = d.secretValue;
     this.db = d.db;
+    this.docs = new ConfigDocuments(d.db);
     this.configs = d.configs;
     this.kits = d.kits;
     this.policy = d.policy;
@@ -221,7 +256,7 @@ export class ProfileIndex {
     };
   }
 
-  /** Spec §6.2: a profile write, once it is on disk (`OrgActions.emit` never throws). */
+  /** Spec §6.2: a profile write, once it is stored (`OrgActions.emit` never throws). */
   private async emit(
     actor: Actor,
     verb: "profile_created" | "profile_updated" | "profile_deleted",
@@ -235,29 +270,29 @@ export class ProfileIndex {
     return path.join(this.dir, name);
   }
 
-  /** Every profile on disk: a folder with a profile.yaml. */
+  private owner(name: string): DocOwner {
+    return { kind: "profile", id: name };
+  }
+
+  /** The profile's stored documents (empty for no profile). */
+  private stored(name: string): Promise<StoredDocs> {
+    return this.docs.read(this.owner(name));
+  }
+
+  /** Whether a new profile can't take `name`: it has documents, or a folder of trees is left at it. */
+  private async taken(name: string): Promise<boolean> {
+    if ((await this.stored(name)).size > 0) return true;
+    return !!(await lstat(this.folder(name)).catch(() => null));
+  }
+
+  /** Every profile: an owner of profile documents. */
   async names(): Promise<string[]> {
-    let entries: Dirent[];
-    try {
-      entries = await readdir(this.dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    const out: string[] = [];
-    for (const e of entries) {
-      if (e.name.startsWith(".") || !NAME_PATTERN.test(e.name)) continue;
-      if (!(e.isDirectory() || e.isSymbolicLink())) continue;
-      const p = path.join(this.dir, e.name);
-      if (!(await isDir(p))) continue;
-      if (!(await readOrNull(path.join(p, "profile.yaml")))) continue;
-      out.push(e.name);
-    }
-    return out.sort();
+    return this.docs.owners("profile");
   }
 
   /**
-   * What a profile's references must name. `"write"` re-indexes the kits, so a write (and a full scan) checks them as
-   * they are on disk now (spec §10.2 step 3); `"read"`, for one profile's reads, takes them from the kits rows. Built
+   * What a profile's references must name. `"write"` re-judges the kits, so a write (and a full scan) checks them as
+   * they are now (spec §10.2 step 3); `"read"`, for one profile's reads, takes them from the kits rows. Built
    * once per operation.
    */
   async context(use: "read" | "write"): Promise<ValidationContext> {
@@ -414,50 +449,83 @@ export class ProfileIndex {
     return (await this.secretUsers(new Map([[key, viaKits]]))).get(key) ?? [];
   }
 
-  private index(name: string, ctx: ValidationContext) {
-    return this.locks.run(name, () => this.indexLocked(name, ctx));
+  /** The documents parsed and validated as the row records them; reads only. */
+  private async parse(name: string, texts: ProfileTexts, ctx: ValidationContext) {
+    // The row is the index's: a missing secret key warns, so the profile stays valid and spawnable (spec §6).
+    const v = await validateProfile(texts, this.folder(name), name, { ...ctx, mode: "scan" });
+    const valid = !!v.config && !v.issues.some((i) => i.severity === "error");
+    return {
+      values: {
+        name,
+        config: v.config ? { ...v.config, bundledSkills: v.bundledSkills } : null,
+        issues: v.issues,
+        valid,
+        updatedAt: new Date(),
+      },
+      doc: docOf(v),
+    };
   }
 
-  /**
-   * Parses the folder and upserts its row. The files are the truth: the row is the latest parse, valid or not. A
-   * profile change reaches no agent, since an agent's config is a copy made at creation (spec §8.1).
-   */
-  private async indexLocked(
-    name: string,
-    ctx: ValidationContext,
-  ): Promise<{ row: ProfileRow; doc: ConfigDoc }> {
-    const dir = path.join(this.dir, name);
-    // The index is a scan: a missing secret key warns, so the profile stays valid and spawnable (spec §6).
-    const v = await validateProfile(dir, name, { ...ctx, mode: "scan" });
-    const valid = !!v.config && !v.issues.some((i) => i.severity === "error");
-    const values = {
-      name,
-      path: dir,
-      config: v.config ? { ...v.config, bundledSkills: v.bundledSkills } : null,
-      issues: v.issues,
-      valid,
-      scannedAt: new Date(),
-    };
-    const [row] = await this.db
+  private async upsert(
+    exec: Db | DocsTx,
+    values: Awaited<ReturnType<ProfileIndex["parse"]>>["values"],
+  ): Promise<ProfileRow> {
+    const [row] = await exec
       .insert(schema.profiles)
       .values(values)
       .onConflictDoUpdate({ target: schema.profiles.name, set: values })
       .returning();
     if (!row) throw new Error("profile upsert returned no row");
-    return { row, doc: docOf(v) };
+    return row;
   }
 
+  /**
+   * Re-parses the stored documents and upserts the row (undefined, and no row, when there is no profile.yaml): the
+   * references a profile names change apart from it. The caller holds the profile's lock.
+   */
+  private async indexLocked(
+    name: string,
+    ctx: ValidationContext,
+  ): Promise<{ row: ProfileRow; doc: ConfigDoc } | undefined> {
+    const texts = textsOf(await this.stored(name));
+    if (texts["profile.yaml"] === undefined) {
+      await this.deleteRowLocked(name);
+      return undefined;
+    }
+    const p = await this.parse(name, texts, ctx);
+    return { row: await this.upsert(this.db, p.values), doc: p.doc };
+  }
+
+  /**
+   * Parse on write: the documents (`null` deletes) and the row they parse to, in one transaction. `base` as
+   * `ConfigDocuments.write`. The caller holds the profile's lock.
+   */
+  private async save(
+    name: string,
+    files: Record<string, string | null>,
+    base: Record<string, string | null> | undefined,
+    ctx: ValidationContext,
+  ): Promise<{ row: ProfileRow; hashes: Record<string, string> }> {
+    let row: ProfileRow | undefined;
+    const hashes = await this.docs.write(this.owner(name), files, base, {
+      prepare: async (now) => (await this.parse(name, textsOf(now), ctx)).values,
+      commit: async (tx, values) => {
+        row = await this.upsert(tx, values);
+      },
+    });
+    if (!row) throw new Error("profile save wrote no row");
+    return { row, hashes };
+  }
+
+  /** Every profile re-judged from its documents; rows of profiles that are gone are deleted. */
   async scan(): Promise<ProfileRow[]> {
     const names = await this.names();
-    // A full scan (the list, boot) indexes the kits afresh once, so a kit made by hand counts at once.
+    // Judges the kits afresh once, so a kit fixed since counts at once.
     const ctx = await this.context("write");
     const rows: ProfileRow[] = [];
     for (const n of names) {
-      try {
-        rows.push((await this.index(n, ctx)).row);
-      } catch {
-        // An unreadable folder is skipped; its previous row stays until the folder is gone.
-      }
+      const full = await this.locks.run(n, () => this.indexLocked(n, ctx));
+      if (full) rows.push(full.row);
     }
     await this.db
       .delete(schema.profiles)
@@ -465,17 +533,11 @@ export class ProfileIndex {
     return rows;
   }
 
-  /** One profile re-indexed under its lock; `use` as `context`: a write (create, spawn, copy) judges its kits fresh. */
+  /** One profile re-judged under its lock; `use` as `context`: a write (create, spawn, copy) judges its kits fresh. */
   private async scanOneFull(name: string, use: "read" | "write" = "read") {
-    const dir = this.folder(name);
-    // The existence check is under the lock, so a scan started during `create` waits for the finished profile.
-    return this.locks.run(name, async () => {
-      if (!(await isDir(dir)) || !(await readOrNull(path.join(dir, "profile.yaml")))) {
-        await this.deleteRowLocked(name);
-        return undefined;
-      }
-      return this.indexLocked(name, await this.context(use));
-    });
+    this.folder(name);
+    // Under the lock, so a read started during `create` waits for the finished profile.
+    return this.locks.run(name, async () => this.indexLocked(name, await this.context(use)));
   }
 
   /** The harness a valid profile names (undefined when it is missing or invalid). */
@@ -545,30 +607,25 @@ export class ProfileIndex {
   async detail(name: string, viewer: Viewer): Promise<ProfileDetail> {
     const row = await this.scanOne(name);
     if (!row) throw notFound(name);
-    const files = await Promise.all(
-      PROFILE_FILES.map(async (file) => {
-        const buf = await readOrNull(path.join(row.path, file));
-        return {
-          file,
-          content: buf ? buf.toString("utf8") : null,
-          hash: buf ? fileHash(buf) : null,
-        };
-      }),
-    );
+    const docs = await this.stored(name);
+    const dir = this.folder(name);
     return {
       name,
-      path: row.path,
+      path: dir,
       ...(row.config ? { config: configOnly(row.config) } : {}),
-      files,
+      files: PROFILE_FILES.map((file) => {
+        const d = docs.get(file);
+        return { file, content: d?.content ?? null, hash: d?.hash ?? null };
+      }),
       issues: row.issues,
       spawnableBy: await this.spawnableBy(name, viewer),
-      avatar: await avatarStat(row.path, this.dir),
+      avatar: await avatarStat(dir, this.dir),
     };
   }
 
   /**
-   * What an agent's `get_profile` shows (I7 §7.1): the four files read with `lstat` first (a link is reported, never
-   * followed), the issues and the indexed config (null while profile.yaml doesn't parse). Never the folder's host path.
+   * What an agent's `get_profile` shows (I7 §7.1): the four documents with their hashes, the issues and the indexed
+   * config (null while profile.yaml doesn't parse). Never the folder's host path.
    */
   async orgView(name: string): Promise<{
     config: ProfileIndexed | null;
@@ -577,21 +634,10 @@ export class ProfileIndex {
   }> {
     const row = await this.scanOne(name);
     if (!row) throw notFound(name);
+    const docs = await this.stored(name);
     const files = Object.fromEntries(
-      await Promise.all(
-        PROFILE_FILES.map(async (file) => {
-          const target = path.join(row.path, file);
-          const st = await lstat(target).catch(() => null);
-          if (!st) return [file, null] as const;
-          if (!st.isFile()) return [file, { error: `${file} is a link; ask a human.` }] as const;
-          const buf = await readOrNull(target);
-          return [
-            file,
-            buf ? { content: buf.toString("utf8"), hash: fileHash(buf) } : null,
-          ] as const;
-        }),
-      ),
-    ) as Record<ProfileFile, { content: string; hash: string } | { error: string } | null>;
+      PROFILE_FILES.map((file) => [file, docs.get(file) ?? null] as const),
+    ) as Record<ProfileFile, { content: string; hash: string } | null>;
     return { config: row.config, files, issues: row.issues };
   }
 
@@ -600,7 +646,7 @@ export class ProfileIndex {
    * is validated as it would be written; an agent actor is also judged by `validateConfigWrite` (the agent policy over
    * the files as they are now and as written) and refused on the errors the write causes (absent from the current
    * issues). A human's write is saved with errors, as the editor shows them.
-   * Then temp + rename and `indexLocked`.
+   * Then the document and its row (`save`).
    */
   async writeFile(
     name: string,
@@ -610,28 +656,22 @@ export class ProfileIndex {
     actor: Actor,
     acknowledgedRisk?: string,
   ): Promise<{ hash: string; issues: ProfileIssue[] }> {
-    const dir = this.folder(name);
+    this.folder(name);
     const done = await this.locks.run(name, async () => {
       const ctx = await this.context("write");
-      if (!(await isDir(dir))) throw notFound(name);
-      const target = path.join(dir, file);
-      if (actor.kind === "agent") await this.refuseLinks(dir, name, target, file);
-      const current = await readOrNull(target);
-      const currentHash = current ? fileHash(current) : null;
-      if (currentHash !== baseHash)
-        throw new ApiError(
-          409,
-          "changed_on_disk",
-          "Changed on disk since you opened it. Reload to see the changes.",
-          { currentHash },
-        );
+      const docs = await this.stored(name);
+      if (!docs.has("profile.yaml")) throw notFound(name);
+      const current = docs.get(file)?.content ?? null;
+      const currentHash = docs.get(file)?.hash ?? null;
+      if (currentHash !== baseHash) throw changedOnDisk({ currentHash });
       // The harness is fixed for every actor, a human's raw edit included (spec §16).
       const fixed =
         file === "profile.yaml" ? harnessChangeIssue("profile.yaml", current, content) : null;
       if (fixed) throw invalidConfig([fixed]);
-      if (!actsAsHuman(actor)) await this.refuseAgentWrite(dir, name, ctx, file, content, actor);
+      const texts = textsOf(docs);
+      if (!actsAsHuman(actor)) await this.refuseAgentWrite(texts, name, ctx, file, content, actor);
       else if (file === "profile.yaml") {
-        const was = parseYaml((current ?? "").toString("utf8")).value;
+        const was = parseYaml(current ?? "").value;
         const now = parseYaml(content).value;
         // A Chief of Staff acting for its owner changes a profile's runtime as a human can (CoS spec §3.3).
         if (isRecord(now))
@@ -643,11 +683,8 @@ export class ProfileIndex {
             acknowledgedRisk,
           });
       }
-      const tmp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
-      await writeFile(tmp, content);
-      await rename(tmp, target);
-      const full = await this.indexLocked(name, ctx);
-      return { hash: fileHash(Buffer.from(content)), issues: full.row.issues };
+      const saved = await this.save(name, { [file]: content }, { [file]: baseHash }, ctx);
+      return { hash: saved.hashes[file] as string, issues: saved.row.issues };
     });
     await this.emit(actor, "profile_updated", name);
     return done;
@@ -678,31 +715,27 @@ export class ProfileIndex {
     if (issue) throw invalidConfig([issue]);
   }
 
-  /** An agent never writes through a link (matching `orgView`'s `lstat` rule). */
-  private async refuseLinks(dir: string, name: string, target: string, file: ProfileFile) {
-    if ((await lstat(dir)).isSymbolicLink())
-      throw new OrgRefusedError(`${name} is a link; ask a human.`);
-    const st = await lstat(target).catch(() => null);
-    if (st && !st.isFile()) throw new OrgRefusedError(`${file} is a link; ask a human.`);
-  }
-
   /**
-   * Throws when an agent's write touches a local runtime or causes an error (the validator's included). `before` is the
-   * folder as it is now, read under the lock. Reads only.
+   * Throws when an agent's write touches a local runtime or causes an error (the validator's included). `texts` are the
+   * documents as they are now, read under the lock. Reads only.
    */
   private async refuseAgentWrite(
-    dir: string,
+    texts: ProfileTexts,
     name: string,
     ctx: ValidationContext,
     file: ProfileFile,
     content: string,
     actor: Actor,
   ) {
-    const yamlText = await readOrNull(path.join(dir, "profile.yaml"));
-    if (!yamlText || parseYaml(yamlText.toString("utf8")).error)
+    const yamlText = texts["profile.yaml"];
+    if (yamlText === undefined || parseYaml(yamlText).error)
       throw new OrgRefusedError("profile.yaml has errors; ask a human to fix it.");
-    const was = await validateProfile(dir, name, { ...ctx, mode: "write" });
-    const now = await validateProfile(dir, name, { ...ctx, mode: "write" }, { [file]: content });
+    const dir = this.folder(name);
+    const was = await validateProfile(texts, dir, name, { ...ctx, mode: "write" });
+    const now = await validateProfile({ ...texts, [file]: content }, dir, name, {
+      ...ctx,
+      mode: "write",
+    });
     const had = new Set(
       [...was.issues, ...(await this.agentRules(docOf(was), docOf(was), ctx, actor, name))].map(
         issueKey,
@@ -766,18 +799,13 @@ export class ProfileIndex {
    * `bundledSkills` is its `skills/` folder names.
    */
   async readConfig(name: string): Promise<Omit<ProfileConfigResponse, "host">> {
-    const dir = this.folder(name);
-    // Existence, hashes and parse under one lock hold: a save can't land between them, and a read started during
-    // `create` waits for the finished profile instead of reporting a 404.
+    this.folder(name);
+    // Hashes and parse under one lock hold: a save can't land between them, and a read started during `create` waits
+    // for the finished profile instead of reporting a 404.
     const { hashes, full } = await this.locks.run(name, async () => {
-      if (!(await isDir(dir)) || !(await readOrNull(path.join(dir, "profile.yaml")))) {
-        await this.deleteRowLocked(name);
-        throw notFound(name);
-      }
-      return {
-        hashes: await this.configHashes(dir),
-        full: await this.indexLocked(name, await this.context("read")),
-      };
+      const full = await this.indexLocked(name, await this.context("read"));
+      if (!full) throw notFound(name);
+      return { hashes: configHashes(await this.stored(name)), full };
     });
     const { row, doc } = full;
     return {
@@ -788,48 +816,12 @@ export class ProfileIndex {
     };
   }
 
-  /** A profile's harness, read from its own profile.yaml (the harness can't change); undefined when unreadable. */
-  private async harnessInDir(dir: string) {
-    const buf = await readOrNull(path.join(dir, "profile.yaml"));
-    const y = buf ? parseYaml(buf.toString("utf8")).value : undefined;
-    const h = harnessIdSchema.safeParse(isRecord(y) ? y.harness : undefined);
-    return h.success ? h.data : undefined;
-  }
-
-  /**
-   * The harness-owned file the form's `settings` part is read from and written to (spec §9.1): the harness's
-   * registered permissions file (settings.json while the harness is unreadable, as the validator does).
-   */
-  private async settingsFileOf(dir: string): Promise<"settings.json" | "codex.toml"> {
-    const h = await this.harnessInDir(dir);
-    return h ? HARNESSES[h].permissionsFile : "settings.json";
-  }
-
-  /** The hashes of the files the editor sends back, by file name; a file the profile's harness doesn't own is null. */
-  private async configHashes(dir: string): Promise<ConfigHashes> {
-    const files = configFilesFor(await this.harnessInDir(dir));
-    const out: ConfigHashes = {
-      "profile.yaml": null,
-      "settings.json": null,
-      "codex.toml": null,
-      "mcp.json": null,
-    };
-    await Promise.all(
-      files.map(async (f) => {
-        const buf = await readOrNull(path.join(dir, f));
-        out[f] = buf ? fileHash(buf) : null;
-      }),
-    );
-    return out;
-  }
-
   /**
    * I2 §12.1 `PUT /api/profiles/:name/config`. Under the profile's lock: every base hash is checked (409
    * `changed_on_disk` with today's hashes), a doc key profile.yaml doesn't have (`name` included: names are
    * permanent) is a 400, the three new texts are built and the whole profile is validated as it would be written (an
-   * error gives a 400 and nothing is written), then only the files whose content changed are
-   * written (temp + rename), and the folder is rescanned inside the lock. Human only, by type: no agent policy runs
-   * here, so no agent path exists (spec §7.3a).
+   * error gives a 400 and nothing is written), then only the documents whose content changed are written, with the
+   * row, in one transaction. Human only, by type: no agent policy runs here, so no agent path exists (spec §7.3a).
    */
   async writeConfig(
     name: string,
@@ -838,24 +830,20 @@ export class ProfileIndex {
     _actor: Extract<Actor, { kind: "human" }>,
     acknowledgedRisk?: string,
   ): Promise<{ hashes: ConfigHashes; issues: ProfileIssue[]; changed: boolean }> {
-    const dir = this.folder(name);
-    if (!(await isDir(dir))) throw notFound(name);
+    this.folder(name);
     return this.locks.run(name, async () => {
-      const own = await this.settingsFileOf(dir);
+      const docs = await this.stored(name);
+      const texts = textsOf(docs);
+      const yamlText = texts["profile.yaml"];
+      if (yamlText === undefined) throw notFound(name);
+      const own = settingsFileOf(texts);
       const current = {
-        "profile.yaml": await readOrNull(path.join(dir, "profile.yaml")),
-        settings: await readOrNull(path.join(dir, own)),
-        "mcp.json": await readOrNull(path.join(dir, "mcp.json")),
+        settings: texts[own] ?? null,
+        "mcp.json": texts["mcp.json"] ?? null,
       };
-      if (!current["profile.yaml"]) throw notFound(name);
-      const hashes = await this.configHashes(dir);
+      const hashes = configHashes(docs);
       if (CONFIG_FILES.some((f) => hashes[f] !== baseHashes[f]))
-        throw new ApiError(
-          409,
-          "changed_on_disk",
-          "Changed on disk since you opened it. Reload to see the changes.",
-          { currentHashes: hashes },
-        );
+        throw changedOnDisk({ currentHashes: hashes });
 
       const unknown = Object.keys(doc.yaml).filter((k) => !Object.hasOwn(profileYamlShape, k));
       if (unknown.length)
@@ -867,7 +855,6 @@ export class ProfileIndex {
             path: `profile.${k}`,
           })),
         );
-      const yamlText = current["profile.yaml"].toString("utf8");
       const parsed = parseYaml(yamlText);
       if (parsed.error)
         throw invalidConfig([
@@ -897,10 +884,10 @@ export class ProfileIndex {
       if (yamlOut !== yamlText) next["profile.yaml"] = yamlOut;
       // codex.toml is TOML: the form's part is serialized from the doc (comments in it don't survive a form edit).
       const toml = (want: Record<string, unknown>) => {
-        const buf = current.settings;
+        const text = current.settings;
         let have: unknown = {};
         try {
-          have = buf ? parseToml(buf.toString("utf8")) : {};
+          have = text !== null ? parseToml(text) : {};
         } catch {
           have = undefined;
         }
@@ -908,8 +895,8 @@ export class ProfileIndex {
         next["codex.toml"] = stringifyToml(want);
       };
       const json = (file: "settings.json" | "mcp.json", want: unknown, empty: unknown) => {
-        const buf = file === "mcp.json" ? current["mcp.json"] : current.settings;
-        const have = buf ? parseJson(buf.toString("utf8")) : { value: empty };
+        const text = file === "mcp.json" ? current["mcp.json"] : current.settings;
+        const have = text !== null ? parseJson(text) : { value: empty };
         // Top-level keys the form doesn't know (mcp.json's) are the file's own: they stay.
         const merged =
           file === "mcp.json" && isRecord(have.value) && isRecord(want)
@@ -923,7 +910,10 @@ export class ProfileIndex {
       json("mcp.json", doc.mcp, { mcpServers: {} });
 
       const ctx = await this.context("write");
-      const v = await validateProfile(dir, name, { ...ctx, mode: "write" }, next);
+      const v = await validateProfile({ ...texts, ...next }, this.folder(name), name, {
+        ...ctx,
+        mode: "write",
+      });
       if (v.issues.some((i) => i.severity === "error")) throw invalidConfig(v.issues);
       // Browser spec §8.7: a changed Browser setting's proxy password is resolved now, so a value the proxy can't take
       // is refused at save on that field (as an agent's configure does). Never the value.
@@ -932,58 +922,40 @@ export class ProfileIndex {
         const issue = await this.proxyPasswordIssue(doc.yaml.browser);
         if (issue) throw invalidConfig([issue]);
       }
-
-      // All temps first, then the renames in sequence: a failed write leaves the profile as it was.
-      const temps: [string, string][] = [];
-      let failure: unknown;
-      try {
-        for (const [file, content] of Object.entries(next)) {
-          const target = path.join(dir, file);
-          const tmp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
-          temps.push([tmp, target]);
-          await writeFile(tmp, content);
-        }
-        // Renamed entries leave `temps`, so the cleanup below only removes what never got its turn.
-        for (let first = temps[0]; first; first = temps[0]) {
-          await rename(first[0], first[1]);
-          temps.shift();
-        }
-      } catch (err) {
-        failure = err;
-      } finally {
-        await Promise.all(temps.map(([tmp]) => rm(tmp, { force: true })));
+      const changed = Object.keys(next) as ProfileFile[];
+      if (!changed.length) {
+        const full = await this.indexLocked(name, ctx);
+        return { hashes, issues: full?.row.issues ?? v.issues, changed: false };
       }
-      // Even after a failed write the index must match the disk, and the author is this caller.
-      const row = await this.indexLocked(name, ctx).catch(() => undefined);
-      if (failure) throw failure;
-      const after = { ...hashes };
-      for (const [file, content] of Object.entries(next))
-        after[file as keyof ConfigHashes] = fileHash(Buffer.from(content));
+      const saved = await this.save(
+        name,
+        next,
+        Object.fromEntries(changed.map((f) => [f, docs.get(f)?.hash ?? null])),
+        ctx,
+      );
       return {
-        hashes: after,
-        issues: row?.row.issues ?? v.issues,
-        changed: Object.keys(next).length > 0,
+        hashes: { ...hashes, ...(saved.hashes as Partial<ConfigHashes>) },
+        issues: saved.row.issues,
+        changed: true,
       };
     });
   }
 
   async validate(name: string, file: ProfileFile, content: string): Promise<ProfileIssue[]> {
-    const dir = this.folder(name);
-    if (!(await isDir(dir))) throw notFound(name);
+    const texts = textsOf(await this.stored(name));
+    if (texts["profile.yaml"] === undefined) throw notFound(name);
     return (
-      await validateProfile(
-        dir,
-        name,
-        { ...(await this.context("write")), mode: "write" },
-        { [file]: content },
-      )
+      await validateProfile({ ...texts, [file]: content }, this.folder(name), name, {
+        ...(await this.context("write")),
+        mode: "write",
+      })
     ).issues;
   }
 
   /**
    * A blank profile: `profile.yaml` (the description, and `display_name` when given) and an `AGENTS.md`. A reserved
-   * name or a bad description is a 400 on its field, an existing folder a 409 on `name`; nothing is written then. An
-   * agent can't create a profile that would run locally (rule 7): with no `runtime:` it runs on docker.
+   * name or a bad description is a 400 on its field, a taken name a 409 on `name`; nothing is written then. An agent
+   * can't create a profile that would run locally (rule 7): with no `runtime:` it runs on docker.
    */
   async create(
     b: {
@@ -1007,10 +979,10 @@ export class ProfileIndex {
       throw new OrgRefusedError(LOCAL_RUNTIME_REFUSAL);
     const done = await this.locks.run(b.name, async () => {
       const ctx = await this.context("write");
-      await this.mkdirNew(dir);
-      try {
-        const displayName = b.displayName;
-        const yaml = stringify(
+      if (await this.taken(b.name)) throw exists();
+      const displayName = b.displayName;
+      const texts = {
+        "profile.yaml": stringify(
           {
             ...(displayName !== undefined ? { display_name: displayName } : {}),
             description,
@@ -1018,33 +990,83 @@ export class ProfileIndex {
             ...(b.credential !== undefined ? { credential: b.credential } : {}),
           },
           { lineWidth: 0 },
-        );
-        await writeFile(path.join(dir, "profile.yaml"), yaml);
-        await writeFile(path.join(dir, "AGENTS.md"), `# ${displayName ?? b.name}\n`);
-        // A credential is judged at the write, like a secret key: a refusal leaves nothing behind.
-        if (b.credential !== undefined) {
-          const v = await validateProfile(dir, b.name, { ...ctx, mode: "write" });
-          const issues = v.issues.filter((i) => i.severity === "error");
-          if (issues.length) throw invalidConfig(issues);
-        }
-      } catch (e) {
-        await rm(dir, { recursive: true, force: true });
-        throw e;
+        ),
+        "AGENTS.md": `# ${displayName ?? b.name}\n`,
+      };
+      // A credential is judged at the write, like a secret key: a refusal writes nothing.
+      if (b.credential !== undefined) {
+        const v = await validateProfile(texts, dir, b.name, { ...ctx, mode: "write" });
+        const issues = v.issues.filter((i) => i.severity === "error");
+        if (issues.length) throw invalidConfig(issues);
       }
-      const full = await this.indexLocked(b.name, ctx);
-      return { issues: full.row.issues };
+      return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
     });
     await this.emit(actor, "profile_created", b.name);
     return done;
   }
 
-  /** The new profile's folder: EEXIST is the 409 on the name field. */
-  private async mkdirNew(dir: string) {
-    await mkdir(this.dir, { recursive: true });
+  /** A profile's stored documents by name, for an export; 404 for no profile. */
+  async exportDocuments(name: string): Promise<Record<string, string>> {
+    this.folder(name);
+    const docs = await this.stored(name);
+    if (!docs.has("profile.yaml")) throw notFound(name);
+    return Object.fromEntries([...docs].map(([f, d]) => [f, d.content]));
+  }
+
+  /**
+   * An import: a new profile from an export's documents, written like a create (parse on write). A reserved name, a
+   * document that isn't a profile file or one with errors is refused and nothing is written; a taken name is a 409.
+   * Human only, by type. An imported local profile is a new local profile: its own acknowledgement (spec §13.1), as a
+   * copy's.
+   */
+  async importDocuments(
+    name: string,
+    documents: Record<string, string>,
+    actor: Extract<Actor, { kind: "human" }>,
+    acknowledgedRisk?: string,
+  ): Promise<{ issues: ProfileIssue[] }> {
+    if (!NAME_PATTERN.test(name)) throw new FieldError("name", MSG.nameChars);
+    if (isReservedProfileName(name)) throw new FieldError("name", MSG.nameReserved);
+    const known = PROFILE_FILES as readonly string[];
+    const stray = Object.keys(documents).find((f) => !known.includes(f));
+    if (stray !== undefined) throw new ApiError(422, "bad_export", EXPORT_MSG.unknownEntry(stray));
+    const texts = textsOf(new Map(Object.entries(documents)));
+    const yaml = parseYaml(texts["profile.yaml"] ?? "").value;
+    if (isRecord(yaml))
+      this.refuseUnacknowledgedLocal({
+        harness: yaml.harness,
+        before: undefined,
+        after: yaml.runtime,
+        acknowledgedRisk,
+      });
+    const done = await this.locks.run(name, async () => {
+      const ctx = await this.context("write");
+      if (await this.taken(name)) throw importExists(name);
+      const v = await validateProfile(texts, this.folder(name), name, { ...ctx, mode: "write" });
+      const errors = v.issues.filter((i) => i.severity === "error");
+      if (errors.length) throw invalidConfig(errors);
+      try {
+        return { issues: (await this.saveNew(name, texts, ctx)).row.issues };
+      } catch (e) {
+        if (e instanceof FieldError && e.code === "folder_exists") throw importExists(name);
+        throw e;
+      }
+    });
+    await this.emit(actor, "profile_created", name);
+    return done;
+  }
+
+  /** A new profile's documents and row; a name taken meanwhile (by another server process) is the 409 on `name`. */
+  private async saveNew(name: string, texts: ProfileTexts, ctx: ValidationContext) {
     try {
-      await mkdir(dir);
+      return await this.save(
+        name,
+        texts,
+        Object.fromEntries(PROFILE_FILES.map((f) => [f, null])),
+        ctx,
+      );
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EEXIST") throw exists();
+      if (e instanceof ApiError && e.code === "config_stale") throw exists();
       throw e;
     }
   }
@@ -1052,10 +1074,10 @@ export class ProfileIndex {
   /**
    * I7 §7.3: a new profile from an existing one. The source is checked (`scanOneFull` takes only its lock) and
    * `from === name` refused before the new name's lock is taken, and no step holds two locks, so crossed copies
-   * can't deadlock. Under the new name's lock: `mkdir` (EEXIST is a 409), then profile.yaml (description rewritten,
-   * display_name set or dropped, through the YAML Document, comments kept), the other three files as bytes and
-   * `skills/` entry by entry, every one `lstat`ed: a link refuses the whole copy and the half-made folder is removed.
-   * `files/` and `avatar.svg` stay behind. An agent actor is judged by the agent rules over the source and the copy.
+   * can't deadlock. Under the new name's lock: a taken name is a 409; the documents are copied (profile.yaml with the
+   * description rewritten and display_name set or dropped, through the YAML Document, comments kept) and `skills/`
+   * entry by entry, every one `lstat`ed: a link refuses the whole copy and the half-made folder is removed. `files/`
+   * and `avatar.svg` stay behind. An agent actor is judged by the agent rules over the source and the copy.
    */
   async copyFrom(
     b: {
@@ -1075,7 +1097,7 @@ export class ProfileIndex {
     const src = await this.scanOneFull(b.from, "write");
     if (!src) throw notFound(b.from);
     // Links first: a linked `skills/` is also a profile error, and the refusal should say which link it is.
-    const files = await this.planCopy(srcDir);
+    const files = await planSkills(srcDir);
     if (!src.row.valid || !src.row.config)
       throw new ApiError(409, "profile_invalid", `Profile ${b.from} has errors; fix it first.`, {
         issues: src.row.issues,
@@ -1096,66 +1118,39 @@ export class ProfileIndex {
         acknowledgedRisk: b.acknowledgedRisk,
       });
     }
+    const srcTexts = textsOf(await this.stored(b.from));
+    const texts: ProfileTexts = {
+      ...srcTexts,
+      "profile.yaml": copyIdentityToYaml(
+        srcTexts["profile.yaml"] ?? "",
+        b.displayName,
+        description,
+      ),
+    };
     const done = await this.locks.run(b.name, async () => {
-      await this.mkdirNew(dir);
+      if (await this.taken(b.name)) throw exists();
       try {
-        await this.copyFiles(srcDir, dir, files, { displayName: b.displayName, description });
-        if (!actsAsHuman(actor)) await this.refuseCopied(src.doc, dir, b.name, actor, ctx);
+        await copyTrees(srcDir, dir, files);
+        if (!actsAsHuman(actor)) await this.refuseCopied(src.doc, texts, b.name, actor, ctx);
+        return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
       } catch (e) {
         await rm(dir, { recursive: true, force: true });
         throw e;
       }
-      const full = await this.indexLocked(b.name, ctx);
-      return { issues: full.row.issues };
     });
     await this.emit(actor, "profile_created", b.name);
     return done;
   }
 
-  /**
-   * The files a copy takes, as paths relative to the profile: profile.yaml, the three other files that exist and
-   * every file under `skills/`. `lstat` on every entry: a link (or anything that isn't a file or folder) refuses the
-   * whole copy. Hidden entries of `skills/` are skipped, like validation.
-   */
-  private async planCopy(srcDir: string): Promise<string[]> {
-    const notLink = (rel: string, what: "file" | "folder") =>
-      new ApiError(400, "invalid_profile", `${rel} must be a ${what}, not a link.`);
-    const out: string[] = [];
-    // The harness-owned files come from the registry: a Codex profile's codex.toml travels with the copy.
-    for (const f of ["profile.yaml", "mcp.json", "AGENTS.md", ...HARNESS_CONFIG_FILES]) {
-      const st = await lstat(path.join(srcDir, f)).catch(() => null);
-      if (st && !st.isFile()) throw notLink(f, "file");
-      if (st) out.push(f);
-    }
-    const walk = async (rel: string) => {
-      for (const e of await readdir(path.join(srcDir, rel), { withFileTypes: true })) {
-        const r = `${rel}/${e.name}`;
-        if (e.isDirectory()) await walk(r);
-        else if (e.isFile()) out.push(r);
-        else throw notLink(r, "file");
-      }
-    };
-    const skills = await lstat(path.join(srcDir, "skills")).catch(() => null);
-    if (!skills) return out;
-    if (!skills.isDirectory()) throw notLink("skills/", "folder");
-    for (const entry of (await readdir(path.join(srcDir, "skills"))).sort()) {
-      if (entry.startsWith(".")) continue;
-      const rel = `skills/${entry}`;
-      if (!(await lstat(path.join(srcDir, rel))).isDirectory()) throw notLink(rel, "folder");
-      await walk(rel);
-    }
-    return out;
-  }
-
-  /** What was copied, not the snapshot: the new folder is validated and the agent rules run over it (spec §7.3). */
+  /** What was copied, not the snapshot: the copy is validated and the agent rules run over it (spec §7.3). */
   private async refuseCopied(
     before: ConfigDoc,
-    dir: string,
+    texts: ProfileTexts,
     name: string,
     actor: Actor,
     ctx: ValidationContext,
   ) {
-    const v = await validateProfile(dir, name, { ...ctx, mode: "write" });
+    const v = await validateProfile(texts, this.folder(name), name, { ...ctx, mode: "write" });
     const issues = dedupe([
       ...v.issues.filter((i) => i.severity === "error"),
       ...(await this.agentRules(before, docOf(v), ctx, actor, name)),
@@ -1163,28 +1158,10 @@ export class ProfileIndex {
     if (issues.length) throw invalidConfig(issues);
   }
 
-  private async copyFiles(
-    srcDir: string,
-    dir: string,
-    files: string[],
-    b: { displayName: string | undefined; description: string },
-  ) {
-    for (const rel of files) {
-      const bytes = await readNoFollow(path.join(srcDir, rel));
-      await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
-      await writeFile(
-        path.join(dir, rel),
-        rel === "profile.yaml"
-          ? copyIdentityToYaml(bytes.toString("utf8"), b.displayName, b.description)
-          : bytes,
-      );
-    }
-  }
-
   /**
    * Under the profile's lock: a profile that any non-terminated agent (archived included) names in `may_spawn` is a 409
-   * `profile_in_use` listing them, and nothing is deleted (spec §14). Otherwise the folder (a link is unlinked, never
-   * followed) and the row go. The same for humans and agents. Every agent refuses; one the actor can't see is named by
+   * `profile_in_use` listing them, and nothing is deleted (spec §14). Otherwise the documents and the row go in one
+   * transaction, then the folder of trees (a link is unlinked, never followed). The same for humans and agents. Every agent refuses; one the actor can't see is named by
    * its owner's label, never its handle or ref (vis §8).
    */
   async remove(name: string, actor: Actor): Promise<void> {
@@ -1209,29 +1186,29 @@ export class ProfileIndex {
           { agents, ...(chiefsOfStaff.length ? { chiefsOfStaff } : {}) },
         );
       }
-      let st: Awaited<ReturnType<typeof lstat>>;
-      try {
-        st = await lstat(dir);
-      } catch {
+      if (!(await this.stored(name)).has("profile.yaml")) {
         await this.deleteRowLocked(name);
         throw notFound(name);
       }
-      if (st.isSymbolicLink()) await unlink(dir);
-      else await rm(dir, { recursive: true });
-      await this.deleteRowLocked(name);
+      await this.docs.removeOwner(this.owner(name), async (tx) => {
+        await tx.delete(schema.profiles).where(eq(schema.profiles.name, name));
+      });
+      const st = await lstat(dir).catch(() => null);
+      if (st?.isSymbolicLink()) await unlink(dir);
+      else if (st) await rm(dir, { recursive: true });
     });
     await this.emit(actor, "profile_deleted", name);
     return done;
   }
 
   /**
-   * Save as profile (spec §8.2): a new profile from a non-terminated agent's `config/`. profile.yaml is its agent.yaml
+   * Save as profile (spec §8.2): a new profile from a non-terminated agent's config. profile.yaml is its agent.yaml
    * without `credential`, `projects` and `may_spawn` (`runtime` kept), with the description and `display_name` (given,
-   * else the agent's display name). `AGENTS.md`, `settings.json`, `mcp.json`, `avatar.svg` and `skills/` are copied,
-   * every entry `lstat`ed (a link refuses the whole save); the agent's `workspace/` is never read. The profile is built
-   * in a hidden staging folder and validated there before it is renamed into place: an error is a 400 with the issues
-   * and nothing is written. An agent actor can't save a local-runtime agent (rule 7) and is judged by the agent rules
-   * over the result.
+   * else the agent's display name). Its documents (`persona.md` as `AGENTS.md`, `settings.json`, `mcp.json`,
+   * `codex.toml`) are copied, and from disk `avatar.svg` and `skills/`, every entry `lstat`ed (a link refuses the whole
+   * save); the agent's `workspace/` is never read. The trees are built in a hidden staging folder and the profile is
+   * validated there before it is renamed into place: an error is a 400 with the issues and nothing is written. An agent
+   * actor can't save a local-runtime agent (rule 7) and is judged by the agent rules over the result.
    */
   async fromAgent(
     b: {
@@ -1262,7 +1239,6 @@ export class ProfileIndex {
     if (!agentRow) throw new ApiError(404, "agent_not_found", NO_AGENT_AT_REF);
     // Its role is built into Brownie, so nobody (its owner and itself included) copies it.
     if (agentRow.chief) throw chiefLocked(CHIEF_LOCKS.profile);
-    // A link at the agent's own folder or at one of the four files fails here (SafeFs).
     const agentFiles = await this.configs.read(b.agentRef);
     const yamlText = agentFiles["agent.yaml"].content;
     const parsed = yamlText === null ? null : parseYaml(yamlText);
@@ -1290,33 +1266,40 @@ export class ProfileIndex {
         after: value.runtime,
         acknowledgedRisk: b.acknowledgedRisk,
       });
-    const profileYaml = agentYamlToProfile(
-      yamlText,
-      b.displayName ?? agentRow.displayName,
-      description,
-      !actsAsHuman(actor) ? ["browser", "docker"] : [],
-    );
+    const texts: ProfileTexts = {
+      "profile.yaml": agentYamlToProfile(
+        yamlText,
+        b.displayName ?? agentRow.displayName,
+        description,
+        !actsAsHuman(actor) ? ["browser", "docker"] : [],
+      ),
+    };
+    const fromAgentDocs = {
+      "AGENTS.md": agentFiles["persona.md"].content,
+      "settings.json": agentFiles["settings.json"].content,
+      "mcp.json": agentFiles["mcp.json"].content,
+      "codex.toml": agentFiles["codex.toml"].content,
+    } as const;
+    for (const [f, content] of Object.entries(fromAgentDocs))
+      if (content !== null) texts[f as ProfileFile] = content;
+    // From disk: the bundled skills and the avatar.
     const srcDir = agentConfigDir(this.serverConfig.brownieHome, b.agentRef);
-    const files = (await this.planCopy(srcDir)).filter((f) => f !== "profile.yaml");
+    const files = await planSkills(srcDir);
     const avatar = await lstat(path.join(srcDir, "avatar.svg")).catch(() => null);
     if (avatar && !avatar.isFile())
       throw new ApiError(400, "invalid_profile", "avatar.svg must be a file, not a link.");
     if (avatar) files.push("avatar.svg");
 
     const done = await this.locks.run(b.name, async () => {
-      if (await lstat(dir).catch(() => null)) throw exists();
+      if (await this.taken(b.name)) throw exists();
       const ctx = await this.context("write");
       await mkdir(this.dir, { recursive: true });
       const staging = path.join(this.dir, `.${b.name}.${randomBytes(4).toString("hex")}.new`);
       await mkdir(staging);
+      let placed = false;
       try {
-        for (const rel of files) {
-          const bytes = await readNoFollow(path.join(srcDir, rel));
-          await mkdir(path.dirname(path.join(staging, rel)), { recursive: true });
-          await writeFile(path.join(staging, rel), bytes);
-        }
-        await writeFile(path.join(staging, "profile.yaml"), profileYaml);
-        const v = await validateProfile(staging, b.name, { ...ctx, mode: "write" });
+        await copyTrees(srcDir, staging, files);
+        const v = await validateProfile(texts, staging, b.name, { ...ctx, mode: "write" });
         const issues = dedupe([
           ...v.issues.filter((i) => i.severity === "error"),
           ...(!actsAsHuman(actor)
@@ -1324,19 +1307,23 @@ export class ProfileIndex {
             : []),
         ]);
         if (issues.length) throw invalidConfig(issues);
-        try {
-          await rename(staging, dir);
-        } catch (e) {
-          const code = (e as NodeJS.ErrnoException).code;
-          if (code === "EEXIST" || code === "ENOTEMPTY") throw exists();
-          throw e;
+        if (files.length) {
+          try {
+            await rename(staging, dir);
+            placed = true;
+          } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (code === "EEXIST" || code === "ENOTEMPTY") throw exists();
+            throw e;
+          }
         }
+        return { issues: (await this.saveNew(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        await rm(staging, { recursive: true, force: true });
+        if (placed) await rm(dir, { recursive: true, force: true });
         throw e;
+      } finally {
+        await rm(staging, { recursive: true, force: true });
       }
-      const full = await this.indexLocked(b.name, ctx);
-      return { issues: full.row.issues };
     });
     await this.emit(actor, "profile_created", b.name);
     return done;
@@ -1347,8 +1334,16 @@ export class ProfileIndex {
     await this.db.delete(schema.profiles).where(eq(schema.profiles.name, name));
   }
 
-  /** For agent creation: the validated profile, its folder, its indexed config and its ConfigDoc. */
-  async loadValid(name: string): Promise<{ dir: string; config: ProfileIndexed; doc: ConfigDoc }> {
+  /**
+   * For agent creation: the validated profile, its folder of trees, its indexed config, its ConfigDoc and its
+   * documents.
+   */
+  async loadValid(name: string): Promise<{
+    dir: string;
+    config: ProfileIndexed;
+    doc: ConfigDoc;
+    texts: ProfileTexts;
+  }> {
     const full = await this.scanOneFull(name, "write");
     if (!full) throw new ApiError(409, "profile_missing", `Profile ${name} no longer exists.`);
     const { row, doc } = full;
@@ -1361,7 +1356,12 @@ export class ProfileIndex {
           issues: row.issues,
         },
       );
-    return { dir: row.path, config: row.config, doc };
+    return {
+      dir: this.folder(name),
+      config: row.config,
+      doc,
+      texts: textsOf(await this.stored(name)),
+    };
   }
 }
 
@@ -1379,4 +1379,42 @@ function dedupe(issues: ProfileIssue[]): ProfileIssue[] {
     seen.add(k);
     return true;
   });
+}
+
+/**
+ * The files of a folder's `skills/` tree a copy takes, as paths relative to the folder (none when there is no
+ * `skills/`). `lstat` on every entry: a link (or anything that isn't a file or folder) refuses the whole copy. Hidden
+ * entries of `skills/` are skipped, like validation.
+ */
+async function planSkills(srcDir: string): Promise<string[]> {
+  const notLink = (rel: string, what: "file" | "folder") =>
+    new ApiError(400, "invalid_profile", `${rel} must be a ${what}, not a link.`);
+  const out: string[] = [];
+  const walk = async (rel: string) => {
+    for (const e of await readdir(path.join(srcDir, rel), { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(r);
+      else if (e.isFile()) out.push(r);
+      else throw notLink(r, "file");
+    }
+  };
+  const skills = await lstat(path.join(srcDir, "skills")).catch(() => null);
+  if (!skills) return out;
+  if (!skills.isDirectory()) throw notLink("skills/", "folder");
+  for (const entry of (await readdir(path.join(srcDir, "skills"))).sort()) {
+    if (entry.startsWith(".")) continue;
+    const rel = `skills/${entry}`;
+    if (!(await lstat(path.join(srcDir, rel))).isDirectory()) throw notLink(rel, "folder");
+    await walk(rel);
+  }
+  return out;
+}
+
+/** Copies `files` (relative paths) from `srcDir` to `dir`, never following a link; nothing is made for none. */
+async function copyTrees(srcDir: string, dir: string, files: string[]) {
+  for (const rel of files) {
+    const bytes = await readNoFollow(path.join(srcDir, rel));
+    await mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+    await writeFile(path.join(dir, rel), bytes);
+  }
 }

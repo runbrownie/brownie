@@ -90,14 +90,14 @@ beforeEach(async () => {
   });
   await h.secret("gh");
   await h.secret("vault-key-zq");
-  h.write("github", { "kit.yaml": "secrets:\n  GH_TOKEN: gh\n" });
+  await h.write("github", { "kit.yaml": "secrets:\n  GH_TOKEN: gh\n" });
 });
 afterEach(() => h.close());
 
 const carries = (kits: string[]) =>
   `harness: claude\nruntime: docker\ncredential: work\nkits: [${kits.join(", ")}]\n`;
-const edit = (kit: string, content: string) =>
-  h.idx.writeFile(kit, "kit.yaml", content, h.hashOf(kit, "kit.yaml"), human);
+const edit = async (kit: string, content: string) =>
+  h.idx.writeFile(kit, "kit.yaml", content, await h.hashOf(kit, "kit.yaml"), human);
 
 test("adding secrets NEW to kit github: each live carrier (a spawned one too) gets one restart check and a notice naming NEW; an archived carrier and a non-carrier get none", async () => {
   const lead = await h.agentWith({ handle: "lead", yaml: carries(["github"]) });
@@ -153,7 +153,7 @@ test("editing default reaches every live agent; a display_name edit restarts nob
 test("a refused write (stale hash) restarts nobody; concurrent saves of two kits both land without a deadlock", async () => {
   const a = await h.agentWith({ handle: "both", yaml: carries(["github", "acme"]) });
   w.running.add(a.id);
-  h.write("acme", { "kit.yaml": "env:\n  ACME: one\n" });
+  await h.write("acme", { "kit.yaml": "env:\n  ACME: one\n" });
   const [row] = await agentRecords(h.db, SYSTEM, eq(schema.agents.id, a.id));
   if (!row) throw new Error("no agent row");
 

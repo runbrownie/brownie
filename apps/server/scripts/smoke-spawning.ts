@@ -35,6 +35,7 @@ import Docker from "dockerode";
 import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
+import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { LABEL_AGENT_ID } from "../src/runtime/docker/containers.ts";
 import { A_HUMAN } from "../src/test/principals.ts";
 import { byHandle } from "./by-handle.ts";
@@ -368,12 +369,9 @@ const agentRow = async (handle: string) =>
     >`select a.id, a.kind, a.reports_to, a.terminated_at::text as terminated_at from agents a join principals p on p.id = a.id where p.handle = ${handle}`
   )[0];
 
+/** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  const dir = path.join(brownieHome, "profiles", name);
-  for (const [rel, content] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    writeFileSync(path.join(dir, rel), content);
-  }
+  return writeProfileFiles(app.db, brownieHome, name, files);
 }
 
 async function signUp(handle: string, name: string) {
@@ -475,7 +473,7 @@ try {
   );
   const PROFILES = ["lead", "helper", "tech-lead", "proxy-reviewer", "developer"];
   await step(`0. profiles ${PROFILES.join(", ")} (${runtime}, haiku) are valid`, async () => {
-    writeProfile("lead", {
+    await writeProfile("lead", {
       "profile.yaml": [
         "display_name: Lead",
         "description: Smoke spawning lead",
@@ -491,7 +489,7 @@ try {
         "",
       ].join("\n"),
     });
-    writeProfile("helper", {
+    await writeProfile("helper", {
       "profile.yaml": [
         "display_name: Helper",
         "description: Smoke spawning helper",
@@ -511,7 +509,7 @@ try {
       ["proxy-reviewer", "Proxy Reviewer"],
       ["developer", "Developer"],
     ] as const)
-      writeProfile(name, {
+      await writeProfile(name, {
         "profile.yaml": [
           `display_name: ${display}`,
           `description: Smoke spawning ${name}`,

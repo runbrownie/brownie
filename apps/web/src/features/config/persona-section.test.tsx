@@ -13,14 +13,14 @@ function show(props: HarnessProps & { readOnly?: boolean } = {}) {
   );
 }
 
-test("Persona edits the AGENTS.md draft and nothing else", async () => {
+test("Persona edits the persona.md draft and nothing else", async () => {
   const onFiles = vi.fn();
-  show({ files: { "AGENTS.md": "You review UI.\n" }, onFiles });
+  show({ files: { "persona.md": "You review UI.\n" }, onFiles });
   const box = screen.getByRole("textbox", { name: "Persona" });
   expect(box).toHaveValue("You review UI.\n");
   await userEvent.type(box, "!");
   const files = onFiles.mock.calls.at(-1)?.[0];
-  expect(files["AGENTS.md"]).toBe("You review UI.\n!");
+  expect(files["persona.md"]).toBe("You review UI.\n!");
   expect(files["agent.yaml"]).toBe("runtime: docker\n");
 });
 
@@ -31,7 +31,7 @@ test("an empty persona is an empty editor; the workspace notes are never shown",
 });
 
 test("read-only: the persona is text, its lines kept, with no textarea", () => {
-  show({ files: { "AGENTS.md": "# Role\nYou review." }, readOnly: true });
+  show({ files: { "persona.md": "# Role\nYou review." }, readOnly: true });
   expect(screen.queryByRole("textbox")).toBeNull();
   const value = screen.getByText("Persona", { selector: "dt" }).nextElementSibling;
   expect(value?.textContent).toBe("# Role\nYou review.");

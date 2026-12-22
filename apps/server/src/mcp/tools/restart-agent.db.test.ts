@@ -1,12 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { agentMentionOf, mentionOf } from "@brownie/shared/mentions";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TURN_CUT_OFF } from "../../agents/notices.ts";
+import { agentDoc, docAt, setAgentDoc } from "../../agents/testing/config-agents.ts";
 import { ev, FakeDriver } from "../../agents/testing/fake-driver.ts";
 import { makeTestApp, runtimeOf, signUp } from "../../test/helpers.ts";
 import { testRef } from "../../test/principals.ts";
-import { agentConfigDir } from "../../workspace/paths.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
 
 // I7 §9.1: restart_agent(target, note?, force?), for persistent agents only.
@@ -342,8 +340,8 @@ test("an idle report: the restart notice comes before the note on the next proce
   p?.emit(...ev.fullTurn());
   await (await runtimeOf(h.app, "dev"))?.settled();
   // A hand edit of agent.yaml (seeded as JSON, which is YAML) changes the model the next start uses.
-  const file = path.join(agentConfigDir(h.brownieHome, h.seededRef("dev")), "agent.yaml");
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), model: "opus" }));
+  const file = docAt(h.db, h.seededRef("dev"), "agent.yaml");
+  await setAgentDoc(file, JSON.stringify({ ...JSON.parse(await agentDoc(file)), model: "opus" }));
   const r = await call("lead", { target: "dev", note: "Pick up the new model." });
   expect(r.json).toMatchObject({ status: "restarted_idle" });
   await (await runtimeOf(h.app, "dev"))?.settled();

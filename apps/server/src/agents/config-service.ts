@@ -29,6 +29,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { type Document, isMap, parseDocument } from "yaml";
 import { proxyPasswordProblem } from "../browser/proxy-conf.ts";
 import type { Unsupported as BrowserUnsupported } from "../browser/support.ts";
+import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { ApiError } from "../errors.ts";
 import { effortLookupFor } from "../harnesses/efforts.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
@@ -46,12 +47,7 @@ import type { RuntimeLog } from "./agent-runtime.ts";
 import type { AgentService, UpdatePlan } from "./agent-service.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { type ConfigResolver, type Effective, effectiveHash } from "./config-resolver.ts";
-import {
-  type AgentConfigFiles,
-  type AgentConfigStore,
-  CONFIG_STALE,
-  storedRuntime,
-} from "./config-store.ts";
+import { type AgentConfigFiles, type AgentConfigStore, storedRuntime } from "./config-store.ts";
 import { type ConfigWrite, harnessChangeIssue, validateConfigWrite } from "./config-validate.ts";
 import { AgentStartError } from "./errors.ts";
 import type { Exec } from "./event-store.ts";
@@ -859,7 +855,7 @@ export class ConfigService {
     const localKits = !actsAsHuman(actor)
       ? await this.d.kits.locallyCarried(strs(after.doc.yaml.kits).filter((k) => !hadKits.has(k)))
       : new Set<string>();
-    const persona = changes["AGENTS.md"]?.content;
+    const persona = changes["persona.md"]?.content;
     const efforts = await effortLookupFor(this.d.harnesses, after.doc);
     const issues = validateConfigWrite({
       ...(efforts ? { efforts } : {}),
@@ -993,7 +989,7 @@ export function setCapabilityInYaml(text: string, c: AccessCapability, on: boole
 
 /** What a Chief of Staff's `agent.yaml` lets change (spec §3.4); every other key, and every other file, is built in. */
 const CHIEF_YAML_KEYS = new Set(["model", "effort", "credential", "kits"]);
-const CHIEF_LOCKED_FILES = ["settings.json", "codex.toml", "mcp.json", "AGENTS.md"] as const;
+const CHIEF_LOCKED_FILES = ["settings.json", "codex.toml", "mcp.json", "persona.md"] as const;
 
 /**
  * A Chief of Staff's config locks, whoever the actor is. Refuses a changed locked file or `agent.yaml` key with

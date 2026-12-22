@@ -1,11 +1,11 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { schema } from "@brownie/db";
+import { type Db, schema } from "@brownie/db";
 import {
   createFakeClaude,
   type FakeClaude,
@@ -23,6 +23,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { EventStore } from "../../agents/event-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp, runtimeOf } from "../../test/helpers.ts";
 import { A_HUMAN } from "../../test/principals.ts";
 import { asRunning } from "../../test/running.ts";
@@ -139,14 +140,11 @@ const tmp = (prefix: string) => {
 const until = (check: () => unknown | Promise<unknown>, timeout = 30_000) =>
   vi.waitFor(check, { timeout, interval: 100 });
 
-function writeProfile(home: string, name: string, yaml: string) {
-  const d = path.join(home, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(
-    path.join(d, "profile.yaml"),
-    `harness: claude\ndisplay_name: ${name}\ndescription: ${name}.\n${yaml}`,
-  );
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
+function writeProfile(db: Db, home: string, name: string, yaml: string) {
+  return writeProfileFiles(db, home, name, {
+    "profile.yaml": `harness: claude\ndisplay_name: ${name}\ndescription: ${name}.\n${yaml}`,
+    "AGENTS.md": `# ${name}\n`,
+  });
 }
 
 /** A host git repo with one commit, at its realpath (projects are stored that way). */
@@ -185,7 +183,7 @@ async function setup(o: {
   const t = await makeTestApp({ env });
   // Signing up makes the human `or` (principal and user); seeding one as well would take the handle twice.
   const cookie = (await t.signUpUser({ handle: "or" })).cookie;
-  writeProfile(home, "dock", "runtime: docker\n");
+  await writeProfile(t.db, home, "dock", "runtime: docker\n");
   const credId = crypto.randomUUID();
   await t.db.insert(schema.credentials).values({
     id: credId,
@@ -256,10 +254,10 @@ async function setupSpawned(scenario: string | FakeScenario, suffix = "a1") {
   const fake = installFakeClaude({ workdir: repo, scenario });
   expect(fake.bin).toBe(env.BROWNIE_DOCKER_CLAUDE_BIN);
   const fakeEnv = stringifyYaml({ env: fake.env });
-  writeProfile(home, "lead", `runtime: docker\n${fakeEnv}`);
+  await writeProfile(t.db, home, "lead", `runtime: docker\n${fakeEnv}`);
   // The kid lists no projects: a spawned agent takes its spawner's.
-  writeProfile(home, "kid", `runtime: docker\n${fakeEnv}`);
-  // may_spawn names only profiles the index holds as valid, and the index reads the folder on a scan.
+  await writeProfile(t.db, home, "kid", `runtime: docker\n${fakeEnv}`);
+  // may_spawn names only profiles the index holds as valid, and the index parses the documents on a scan.
   await t.app.profiles.scan();
   const credId = crypto.randomUUID();
   await t.db.insert(schema.credentials).values({
@@ -769,7 +767,7 @@ docker("Docker runtime (brownie-base:dev, fake claude)", { timeout: 120_000 }, (
     const local = createFakeClaude({ scenario: LONG });
     hostFakes.push(local);
     const w = await setup({ scenario: LONG, local });
-    writeProfile(w.home, "loc", "runtime: local\n");
+    await writeProfile(w.app.db, w.home, "loc", "runtime: local\n");
     await w.app.agents.create(
       {
         profile: "loc",

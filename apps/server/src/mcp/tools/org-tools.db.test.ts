@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -8,10 +8,12 @@ import { type Actor, RUNTIME_FIXED } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { parse, stringify } from "yaml";
-import { CONFIG_STALE } from "../../agents/config-store.ts";
+import { agentDoc, docAt, setAgentDoc } from "../../agents/testing/config-agents.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
+import { CONFIG_STALE } from "../../config-docs/documents.ts";
 import { agentRecords } from "../../principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "../../principals/viewer.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../../test/principals.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
@@ -61,16 +63,11 @@ const row = async (handle: string) => {
   if (!r) throw new Error(`no agent ${handle}`);
   return r;
 };
-const writeProfile = (name: string, extra = "") => {
-  const d = path.join(t.brownieHome, "profiles", name);
-  mkdirSync(d, { recursive: true });
-  writeFileSync(
-    path.join(d, "profile.yaml"),
-    `description: The ${name} profile\nharness: claude\nruntime: docker\n${extra}`,
-  );
-  writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
-  return d;
-};
+const writeProfile = (name: string, extra = "") =>
+  writeProfileFiles(t.db, t.brownieHome, name, {
+    "profile.yaml": `description: The ${name} profile\nharness: claude\nruntime: docker\n${extra}`,
+    "AGENTS.md": `# ${name}\n`,
+  });
 const body = (handle: string) => ({
   profile: "dev",
   handle,
@@ -119,8 +116,8 @@ beforeAll(async () => {
   await t.app.secrets.create({ key: "gh-key", displayName: "GitHub bot", value: SECRET }, SYSTEM);
   const repo = mkdtempSync(path.join(tmpdir(), "repo-"));
   await t.app.projects.create({ name: "site", hostPath: repo }, SYSTEM, A_HUMAN);
-  writeProfile("dev", `secrets:\n  GH_TOKEN: gh-key\n`);
-  writeProfile("lead");
+  await writeProfile("dev", `secrets:\n  GH_TOKEN: gh-key\n`);
+  await writeProfile("lead");
   await t.app.profiles.scan();
   await t.app.agents.create(body("hr-bot"), human);
   // A Chief of Staff whose owner is disabled: it lists the org tools but is a plain agent actor (not its human), so the
@@ -292,13 +289,11 @@ const runtimeOf = async (handle: string) =>
         "",
     ) as { runtime?: string }
   ).runtime;
-const localProfile = (name: string, harness: string) => {
-  writeProfile(name, "");
-  writeFileSync(
-    path.join(t.brownieHome, "profiles", name, "profile.yaml"),
-    `description: The ${name} profile\nharness: ${harness}\nruntime: local\n`,
-  );
-};
+const localProfile = (name: string, harness: string) =>
+  writeProfileFiles(t.db, t.brownieHome, name, {
+    "profile.yaml": `description: The ${name} profile\nharness: ${harness}\nruntime: local\n`,
+    "AGENTS.md": `# ${name}\n`,
+  });
 const codexArgs = (handle: string, extra: object = {}) =>
   createArgs(handle, { harness: "codex", profile: undefined, credential: "openai", ...extra });
 let n = 0;
@@ -313,7 +308,7 @@ test.each([
 ])(
   "a Chief of Staff's Codex create_agent with %s and no risk id is refused and creates nothing",
   async (_n, args) => {
-    localProfile("cx-loc", "codex");
+    await localProfile("cx-loc", "codex");
     await t.app.profiles.scan();
     const a = args();
     const r = await call("chief-ok", "create_agent", a);
@@ -329,7 +324,7 @@ test.each([
 ])(
   "a Chief of Staff's Codex create_agent with %s and the risk id is created local",
   async (_n, args) => {
-    localProfile("cx-loc", "codex");
+    await localProfile("cx-loc", "codex");
     await t.app.profiles.scan();
     const a = { ...args(), acknowledged_risk: "codex-local" };
     const r = await call("chief-ok", "create_agent", a);
@@ -344,7 +339,7 @@ test.each([
 ])(
   "a Chief of Staff's Claude create_agent with %s goes local with no argument",
   async (n, extra) => {
-    localProfile("loc", "claude");
+    await localProfile("loc", "claude");
     await t.app.profiles.scan();
     const handle = `cl-${n.length}`;
     const r = await call("chief-ok", "create_agent", createArgs(handle, extra));
@@ -368,8 +363,8 @@ test.each([
 ])(
   "a Chief of Staff's local create_agent (%s) is refused while the server turns local off",
   async (_n, args) => {
-    localProfile("loc", "claude");
-    localProfile("cx-loc", "codex");
+    await localProfile("loc", "claude");
+    await localProfile("cx-loc", "codex");
     await t.app.profiles.scan();
     const config = t.app.config as { allowLocalRuntime: boolean };
     config.allowLocalRuntime = false;
@@ -385,7 +380,7 @@ test.each([
 );
 
 test("a human's create from a profile that names local stays exempt while the server turns local off", async () => {
-  localProfile("loc", "claude");
+  await localProfile("loc", "claude");
   await t.app.profiles.scan();
   const config = t.app.config as { allowLocalRuntime: boolean };
   config.allowLocalRuntime = false;
@@ -694,7 +689,7 @@ test.each([
   ["a Chief of Staff acting for its owner", "chief-ok", true],
   ["a Chief of Staff of a disabled owner", "hr-bot", false],
 ])("%s naming a local profile in may_spawn", async (_n, who, allowed) => {
-  localProfile("loc-spawn", "claude");
+  await localProfile("loc-spawn", "claude");
   await t.app.profiles.scan();
   const handle = `spawner-${who}`;
   await t.app.agents.create(body(handle), human);
@@ -773,7 +768,7 @@ test("a Chief of Staff's write_agent_file can't remove a deny rule, and nothing 
 test("write_agent_file on itself: a Chief of Staff can't set chief_of_staff in agent.yaml or touch its built-in settings.json", async () => {
   const ref = await t.refOf("hr-bot");
   // A Chief's settings.json is built in (locked for the save path), so seed it on disk.
-  writeFileSync(path.join(t.brownieHome, "agents", ref, "config", "settings.json"), DENY);
+  await setAgentDoc(docAt(t.db, ref, "settings.json"), DENY);
   const before = (await filesOf("hr-bot")).files;
   const yaml = before["agent.yaml"];
   const escalate = await call("hr-bot", "write_agent_file", {
@@ -798,8 +793,8 @@ test("write_agent_file on itself: a Chief of Staff can't set chief_of_staff in a
 
 test("write_agent_file over a hand-broken settings.json is refused: only a human can repair it", async () => {
   const ref = await t.refOf("dev-1");
-  const file = path.join(t.brownieHome, "agents", ref, "config", "settings.json");
-  writeFileSync(file, '{ "permissions": { "deny": ["Bash(rm:*)"] }, }');
+  const file = docAt(t.db, ref, "settings.json");
+  await setAgentDoc(file, '{ "permissions": { "deny": ["Bash(rm:*)"] }, }');
   const before = (await filesOf("dev-1")).files;
   const r = await call("hr-bot", "write_agent_file", {
     target: "dev-1",
@@ -915,7 +910,7 @@ test("create_agent with only handle and reports_to creates a blank agent on dock
     runtime: "docker",
     credential: "work",
   });
-  expect(cfg.files["AGENTS.md"].content).toBeNull();
+  expect(cfg.files["persona.md"].content).toBeNull();
   const withKit = await call("hr-bot", "create_agent", {
     harness: "claude",
     handle: "bare-kit",
@@ -943,15 +938,12 @@ test("an agent editing its own description gets its restart with wake; another a
   }
 });
 
-test("get_profile returns files with hashes, and a linked file as an error", async () => {
-  const dir = writeProfile("linked");
-  writeFileSync(path.join(dir, "real.json"), "{}");
-  symlinkSync(path.join(dir, "real.json"), path.join(dir, "settings.json"));
+test("get_profile returns the documents with hashes, an absent one as null", async () => {
+  await writeProfile("shown");
   await t.app.profiles.scan();
-  const r = await call("hr-bot", "get_profile", { name: "linked" });
-  expect(r.json.files["settings.json"]).toEqual({ error: "settings.json is a link; ask a human." });
+  const r = await call("hr-bot", "get_profile", { name: "shown" });
   expect(r.json.files["profile.yaml"]).toMatchObject({
-    content: expect.stringContaining("linked"),
+    content: expect.stringContaining("shown"),
     hash: expect.any(String),
   });
   expect(r.json.files["mcp.json"]).toBeNull();
@@ -1049,9 +1041,12 @@ test("get_agent shows its own agent.yaml secrets as env, key and display name, n
 });
 
 test("get_agent shows a null display name when no secret row exists (the key is never echoed as a label)", async () => {
-  const file = path.join(t.brownieHome, "agents", await t.refOf("plain"), "config", "agent.yaml");
-  const doc = parse(readFileSync(file, "utf8"));
-  writeFileSync(file, stringify({ ...doc, secrets: { ...doc.secrets, OTHER_VAR: "no-row-key" } }));
+  const file = docAt(t.db, await t.refOf("plain"), "agent.yaml");
+  const doc = parse(await agentDoc(file));
+  await setAgentDoc(
+    file,
+    stringify({ ...doc, secrets: { ...doc.secrets, OTHER_VAR: "no-row-key" } }),
+  );
   const r = await call("hr-bot", "get_agent", { target: "plain" });
   expect(r.json.secrets).toContainEqual({
     env: "OTHER_VAR",

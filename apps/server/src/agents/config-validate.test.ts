@@ -632,7 +632,7 @@ describe("validateConfigWrite", () => {
 
   test("a persona over the size limit is an issue", () => {
     expect(messages(doc({}), { persona: "x".repeat(256 * 1024 + 1) })).toEqual([
-      "AGENTS.md is over 256 KB.",
+      "persona.md is over 256 KB.",
     ]);
   });
 });

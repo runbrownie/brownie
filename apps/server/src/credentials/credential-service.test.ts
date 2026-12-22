@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -6,10 +6,10 @@ import { createCredentialBodySchema, type ServerMessage } from "@brownie/shared"
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
-import { AgentConfigStore } from "../agents/config-store.ts";
 import { EventStore } from "../agents/event-store.ts";
-import { seedConfigAgent } from "../agents/testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
+import { ConfigDocuments } from "../config-docs/documents.ts";
 import { Vault } from "../crypto/vault.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
@@ -61,7 +61,7 @@ beforeAll(async () => {
   home = mkdtempSync(path.join(tmpdir(), "credentials-"));
   const readModel = new ConfigReadModel({
     db: t.db,
-    configs: new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() }),
+    configs: testConfigStore(t.db, home, new KeyedMutex()),
   });
   const runtimes = {
     credentialReplaced: (id: string) => void resets.push(id),
@@ -792,19 +792,15 @@ async function mkCred(name: string) {
 }
 
 async function profileNaming(name: string, credential: string, opts: { unparsed?: boolean } = {}) {
-  const dir = path.join(home, "profiles", name);
-  mkdirSync(dir, { recursive: true });
   const raw = `harness: claude\ncredential: ${credential}\n`;
-  writeFileSync(path.join(dir, "profile.yaml"), raw);
+  await new ConfigDocuments(t.db).write({ kind: "profile", id: name }, { "profile.yaml": raw });
   await t.db.insert(schema.profiles).values({
     name,
-    path: dir,
     config: opts.unparsed
       ? null
       : ({ harness: "claude", credential, bundledSkills: [] } as unknown as never),
     issues: [],
     valid: !opts.unparsed,
-    scannedAt: new Date(),
   });
 }
 

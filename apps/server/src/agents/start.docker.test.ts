@@ -34,15 +34,16 @@ import {
   testRef,
 } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
-import { agentConfigDir, claudeConfigDir } from "../workspace/paths.ts";
+import { claudeConfigDir } from "../workspace/paths.ts";
 import { Workspace } from "../workspace/workspace.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { ConfigResolver } from "./config-resolver.ts";
-import { AgentConfigStore } from "./config-store.ts";
+import type { AgentConfigStore } from "./config-store.ts";
 import { EventBus } from "./event-bus.ts";
 import { EventStore } from "./event-store.ts";
 import { AgentRuntimes } from "./runtimes.ts";
 import { createPrepareStart, type PrepareStart } from "./start.ts";
+import { docAt, setAgentDoc, testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { noForward, noopTokens, sendAs, silentLog } from "./testing/runtime-harness.ts";
@@ -170,11 +171,14 @@ async function setup(
     lock,
   });
   // What a create leaves behind: the agent's config files and an empty workspace.
-  const configs = new AgentConfigStore({ brownieHome: home, lock });
-  await configs.create(ref, {
-    "agent.yaml": `harness: claude\nruntime: docker\ncredential: work\n${image ? `image: ${image}\n` : ""}`,
-    "AGENTS.md": "# Dock\n",
-  });
+  const configs = testConfigStore(t.db, home, lock);
+  await configs.create(
+    { id: agent.id, ref },
+    {
+      "agent.yaml": `harness: claude\nruntime: docker\ncredential: work\n${image ? `image: ${image}\n` : ""}`,
+      "persona.md": "# Dock\n",
+    },
+  );
   mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,
@@ -289,9 +293,9 @@ async function setup(
  * Rewrites the agent's runtime in agent.yaml by hand (no API changes it after creation, a file edit can), and refreshes
  * the next image as `ConfigChanges` does on every change.
  */
-const handEditRuntime = (w: World, runtime: "docker" | "local") => {
-  writeFileSync(
-    path.join(agentConfigDir(w.home, w.ref), "agent.yaml"),
+const handEditRuntime = async (w: World, runtime: "docker" | "local") => {
+  await setAgentDoc(
+    docAt(t.db, w.ref, "agent.yaml"),
     `harness: claude\nruntime: ${runtime}\ncredential: work\n`,
   );
   w.runtimes.setNextImage(w.agent.id, w.runtimes.imageRef({ runtime, image: IMAGE }));
@@ -369,7 +373,7 @@ test("an agent.yaml hand-edited from Docker to local: its next start removes the
   expect(container(w)).toBeDefined();
   const execsBefore = execs(w).length;
 
-  handEditRuntime(w, "local");
+  await handEditRuntime(w, "local");
   await w.runtimes.refresh(w.agent.id);
   await w.runtimes.requestRestart(w.agent.id);
   await send(w, "again");
@@ -384,7 +388,7 @@ test("an agent.yaml hand-edited from Docker to local: its next start removes the
 
 test("a local start with Docker unreachable still starts: nothing can run in a daemon that is down", async () => {
   const w = await setup("reply", undefined, { BROWNIE_ALLOW_LOCAL_RUNTIME: "true" });
-  handEditRuntime(w, "local");
+  await handEditRuntime(w, "local");
   w.docker.down = Object.assign(new Error("connect ENOENT /var/run/docker.sock"), {
     code: "ENOENT",
     syscall: "connect",
@@ -873,10 +877,13 @@ async function secondProcess(w: World): Promise<{ id: string; rt: AgentRuntime }
   await t.db
     .insert(schema.agents)
     .values({ id, displayName: "Dock B", reportsTo: await testManagerUserId(t.db) });
-  await w.configs.create(ref, {
-    "agent.yaml": "harness: claude\nruntime: docker\ncredential: work\n",
-    "AGENTS.md": "# Dock B\n",
-  });
+  await w.configs.create(
+    { id, ref },
+    {
+      "agent.yaml": "harness: claude\nruntime: docker\ncredential: work\n",
+      "persona.md": "# Dock B\n",
+    },
+  );
   owners.set(id, w.agent.id);
   ownerRefs.set(w.agent.id, w.ref);
   const rt = await w.runtimes.byRef(ref, SYSTEM);

@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rmdir } from "node:fs/promises";
 import path from "node:path";
+import { type Db, schema } from "@brownie/db";
 import {
   AGENT_CONFIG_FILES,
   type AgentConfigFile,
@@ -22,7 +22,9 @@ import {
   toBrowserConfig,
   toDockerConfig,
 } from "@brownie/shared";
-import { ApiError, FieldError } from "../errors.ts";
+import { eq, inArray } from "drizzle-orm";
+import type { ConfigDocuments, DocOwner } from "../config-docs/documents.ts";
+import { FieldError } from "../errors.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { avatarStat, readAvatar } from "../profiles/avatar.ts";
 import { parseCodexToml, parseJson, parseYaml } from "../profiles/parse.ts";
@@ -30,7 +32,7 @@ import { redactOutput } from "../redact.ts";
 import { scanBundledSkills } from "../workspace/links.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
 import { agentConfigDir, agentDir } from "../workspace/paths.ts";
-import { SafeFs, UnsafePathError, WorkspaceError } from "../workspace/safe-fs.ts";
+import { SafeFs, UnsafePathError } from "../workspace/safe-fs.ts";
 
 export type AgentConfigFiles = Record<
   AgentConfigFile,
@@ -44,10 +46,6 @@ export type ParsedConfig =
 /** The agent's avatar, copied from its profile at creation (spec §5.1). */
 const AVATAR_FILE = "avatar.svg";
 
-export const CONFIG_STALE =
-  "This configuration changed since you opened it. Reload to see the change.";
-
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -87,12 +85,42 @@ export function storedRuntime(yamlText: string | null): "docker" | "local" | nul
   return r === undefined ? "docker" : r;
 }
 
-/** `agents/<ref>/config/`: the agent's configuration as files (spec §5). Every access goes through `SafeFs`. */
+/** The agent the store's documents belong to: its principal id owns them, its ref names its folder on disk. */
+export type ConfigAgent = { id: string; ref: string };
+
+/**
+ * An agent's configuration: its documents (`agent.yaml`, `persona.md`, `settings.json`/`codex.toml`, `mcp.json`) in
+ * `config_documents`, owned by its principal id (spec §7.8); its bundled skills and avatar stay in
+ * `agents/<ref>/config/` on disk, every access through `SafeFs`. Callers name the agent by its ref.
+ */
 export class AgentConfigStore {
-  constructor(private readonly d: { brownieHome: string; lock: KeyedMutex }) {}
+  constructor(
+    private readonly d: { db: Db; docs: ConfigDocuments; brownieHome: string; lock: KeyedMutex },
+  ) {}
 
   private root(ref: string) {
     return agentConfigDir(this.d.brownieHome, ref);
+  }
+
+  /** The documents' owner for a ref; null when no principal holds it. */
+  private async owner(ref: string): Promise<DocOwner | null> {
+    const [p] = await this.d.db
+      .select({ id: schema.principals.id })
+      .from(schema.principals)
+      .where(eq(schema.principals.ref, ref));
+    return p ? { kind: "agent", id: p.id } : null;
+  }
+
+  private async files(o: DocOwner | null): Promise<AgentConfigFiles> {
+    const docs = o
+      ? await this.d.docs.read(o)
+      : new Map<string, { content: string; hash: string }>();
+    const out = {} as AgentConfigFiles;
+    for (const f of AGENT_CONFIG_FILES) {
+      const doc = docs.get(f);
+      out[f] = { content: doc?.content ?? null, hash: doc?.hash ?? null };
+    }
+    return out;
   }
 
   /**
@@ -109,21 +137,20 @@ export class AgentConfigStore {
     return new SafeFs(this.root(ref));
   }
 
-  /** The four files with their hashes; a link (or anything not a regular file) anywhere fails. */
+  /** The documents with their hashes; both null for one that doesn't exist. */
   async read(ref: string): Promise<AgentConfigFiles> {
-    const safe = await this.safe(ref);
-    const out = {} as AgentConfigFiles;
-    for (const f of AGENT_CONFIG_FILES) {
-      const content = await readOne(safe, f);
-      out[f] = { content, hash: content === null ? null : sha256(content) };
-    }
-    return out;
+    return this.files(await this.owner(ref));
+  }
+
+  /** agent.yaml's text alone, for the lenient readers; null when absent. */
+  private async yamlText(ref: string): Promise<string | null> {
+    return (await this.read(ref))["agent.yaml"].content;
   }
 
   /** The harness agent.yaml names (read leniently from that file alone); undefined when unknown. */
   async harnessOf(ref: string): Promise<HarnessId | undefined> {
     try {
-      const y = parseYaml((await readOne(new SafeFs(this.root(ref)), "agent.yaml")) ?? "");
+      const y = parseYaml((await this.yamlText(ref)) ?? "");
       const h = harnessIdSchema.safeParse(isObj(y.value) ? y.value.harness : undefined);
       return h.success ? h.data : undefined;
     } catch {
@@ -137,7 +164,7 @@ export class AgentConfigStore {
    */
   async browserOf(ref: string): Promise<BrowserConfig> {
     try {
-      const y = parseYaml((await readOne(new SafeFs(this.root(ref)), "agent.yaml")) ?? "");
+      const y = parseYaml((await this.yamlText(ref)) ?? "");
       const b = browserYamlSchema.safeParse(isObj(y.value) ? y.value.browser : undefined);
       return toBrowserConfig(b.success ? b.data : undefined);
     } catch {
@@ -151,7 +178,7 @@ export class AgentConfigStore {
    */
   async dockerOf(ref: string): Promise<DockerConfig> {
     try {
-      const y = parseYaml((await readOne(new SafeFs(this.root(ref)), "agent.yaml")) ?? "");
+      const y = parseYaml((await this.yamlText(ref)) ?? "");
       const d = dockerYamlSchema.safeParse(isObj(y.value) ? y.value.docker : undefined);
       return toDockerConfig(d.success ? d.data : undefined);
     } catch {
@@ -160,13 +187,13 @@ export class AgentConfigStore {
   }
 
   /**
-   * The runtime of record (spec §7.1, fixed at creation): agent.yaml's `runtime` key, read from that file alone and
-   * leniently. Unknown when it can't be known (no `config/`, no or unreadable agent.yaml, not YAML, no or no valid
-   * `runtime`): never a default. No cache: the file is the truth, and it drives only the next start.
+   * The runtime of record (spec §7.1, fixed at creation): agent.yaml's `runtime` key, read from that document alone
+   * and leniently. Unknown when it can't be known (no or unreadable agent.yaml, not YAML, no or no valid `runtime`):
+   * never a default. No cache: the document is the truth, and it drives only the next start.
    */
   async runtimeOf(ref: string): Promise<RuntimeOfRecord> {
     try {
-      return runtimeKey(await readOne(new SafeFs(this.root(ref)), "agent.yaml")) ?? "unknown";
+      return runtimeKey(await this.yamlText(ref)) ?? "unknown";
     } catch {
       return "unknown";
     }
@@ -189,45 +216,50 @@ export class AgentConfigStore {
     }
   }
 
-  /** The caller holds `lock.run(ref)`. All base hashes are checked before anything is written. */
+  /**
+   * The caller holds `lock.run(ref)`. The changes are written in one transaction, and only when every base hash (null:
+   * the document must not exist) still matches: else CONFIG_STALE and nothing is written.
+   */
   async write(
     ref: string,
     changes: Partial<Record<AgentConfigFile, { content: string; baseHash: string | null }>>,
   ): Promise<AgentConfigFiles> {
-    const current = await this.read(ref);
+    const o = await this.owner(ref);
+    if (!o) throw new Error(`No principal holds ref ${ref}`);
     const entries = Object.entries(changes) as [
       AgentConfigFile,
       { content: string; baseHash: string | null },
     ][];
-    for (const [f, c] of entries) {
-      if (c.baseHash !== current[f].hash) throw new ApiError(409, "config_stale", CONFIG_STALE);
-    }
-    const safe = await this.safe(ref);
-    for (const [f, c] of entries) await safe.writeFile(f, c.content);
-    return this.read(ref);
+    await this.d.docs.write(
+      o,
+      Object.fromEntries(entries.map(([f, c]) => [f, c.content])),
+      Object.fromEntries(entries.map(([f, c]) => [f, c.baseHash])),
+    );
+    return this.files(o);
   }
 
   /**
-   * Claims `config/` (a non-recursive mkdir), writes the files, copies `skillsFrom/<name>/` folders into `skills/` and
-   * writes `avatar` as `avatar.svg`. Not transactional: a caller whose create fails afterwards calls `discard`.
+   * Claims `config/` on disk (a non-recursive mkdir), writes the documents under the agent's principal id, copies
+   * `skillsFrom/<name>/` folders into `config/skills/` and writes `avatar` as `config/avatar.svg`. The principal need
+   * not be committed yet. Not transactional: a caller whose create fails afterwards calls `discard`.
    */
   async create(
-    ref: string,
+    agent: ConfigAgent,
     files: Partial<Record<AgentConfigFile, string>>,
     skillsFrom?: string,
     avatar?: Buffer,
   ): Promise<void> {
-    await mkdir(agentDir(this.d.brownieHome, ref), { recursive: true });
-    const safe = await this.safe(ref);
+    await mkdir(agentDir(this.d.brownieHome, agent.ref), { recursive: true });
+    const safe = await this.safe(agent.ref);
     try {
-      await mkdir(this.root(ref));
+      await mkdir(this.root(agent.ref));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "EEXIST") {
         throw new FieldError("handle", FIELD_MSG.handleFolderExists, "folder_exists");
       }
       throw err;
     }
-    for (const [f, content] of Object.entries(files)) await safe.writeFile(f, content);
+    await this.d.docs.write({ kind: "agent", id: agent.id }, files);
     if (skillsFrom) {
       for (const e of await readdir(skillsFrom, { withFileTypes: true })) {
         if (e.isDirectory())
@@ -238,12 +270,13 @@ export class AgentConfigStore {
   }
 
   /**
-   * Removes a `config/` this process created (a failed create), never following a link, then the agent's folder when
-   * nothing else is left in it.
+   * Removes what a failed create made: the agent's documents, and the `config/` folder (never following a link), then
+   * the agent's folder when nothing else is left in it.
    */
-  async discard(ref: string): Promise<void> {
-    await (await this.safe(ref)).removeAll();
-    await rmdir(agentDir(this.d.brownieHome, ref)).catch(() => {});
+  async discard(agent: ConfigAgent): Promise<void> {
+    await this.d.docs.removeOwner({ kind: "agent", id: agent.id });
+    await (await this.safe(agent.ref)).removeAll();
+    await rmdir(agentDir(this.d.brownieHome, agent.ref)).catch(() => {});
   }
 
   /**
@@ -263,7 +296,7 @@ export class AgentConfigStore {
     return path.join(this.d.brownieHome, "agents");
   }
 
-  /** `parse` over the files on disk. */
+  /** `parse` over the stored documents. */
   async parsed(ref: string): Promise<ParsedConfig> {
     return this.parse(await this.read(ref));
   }
@@ -341,64 +374,47 @@ export class AgentConfigStore {
     return {
       yaml,
       doc: { yaml: yamlDoc, settings, mcp },
-      persona: files["AGENTS.md"].content,
+      persona: files["persona.md"].content,
     };
   }
 
-  /** Every agent folder with its parsed agent.yaml; null when the config is invalid or unreadable. */
+  /** Every agent with documents, by ref, as its principal id's documents' owners. */
+  private async agents(): Promise<{ ref: string; owner: DocOwner }[]> {
+    const ids = await this.d.docs.owners("agent");
+    if (ids.length === 0) return [];
+    const rows = await this.d.db
+      .select({ id: schema.principals.id, ref: schema.principals.ref })
+      .from(schema.principals)
+      .where(inArray(schema.principals.id, ids));
+    return rows
+      .map((r) => ({ ref: r.ref, owner: { kind: "agent", id: r.id } as DocOwner }))
+      .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+  }
+
+  /** Every agent with documents, with its parsed agent.yaml; null when the config is invalid. */
   async all(): Promise<{ ref: string; yaml: AgentYaml | null }[]> {
-    let names: string[];
-    try {
-      names = await readdir(path.join(this.d.brownieHome, "agents"));
-    } catch {
-      return [];
-    }
     const out: { ref: string; yaml: AgentYaml | null }[] = [];
-    for (const ref of names.sort()) {
-      if (ref.startsWith(".")) continue;
-      const r = await this.parsed(ref).catch(() => ({ issues: [] as ProfileIssue[] }));
-      out.push({ ref, yaml: "yaml" in r ? r.yaml : null });
+    for (const a of await this.agents()) {
+      const r = this.parse(await this.files(a.owner));
+      out.push({ ref: a.ref, yaml: "yaml" in r ? r.yaml : null });
     }
     return out;
   }
 
   /**
-   * Every agent folder with the profile names its agent.yaml's `may_spawn` lists, read from that file alone and
-   * leniently (spec §14): a broken settings.json or mcp.json, or a bad key elsewhere in agent.yaml, doesn't matter.
-   * Empty when agent.yaml is missing, unreadable, not YAML, not a mapping or has no `may_spawn` list; entries that aren't
+   * Every agent with documents, with the profile names its agent.yaml's `may_spawn` lists, read from that document
+   * alone and leniently (spec §14): a broken settings.json or mcp.json, or a bad key elsewhere in agent.yaml, doesn't
+   * matter. Empty when agent.yaml is missing, not YAML, not a mapping or has no `may_spawn` list; entries that aren't
    * strings are skipped.
    */
   async maySpawns(): Promise<{ ref: string; maySpawn: string[] }[]> {
-    let names: string[];
-    try {
-      names = await readdir(path.join(this.d.brownieHome, "agents"));
-    } catch {
-      return [];
-    }
     const out: { ref: string; maySpawn: string[] }[] = [];
-    for (const ref of names.sort()) {
-      if (ref.startsWith(".")) continue;
-      let text: string | null = null;
-      try {
-        text = await readOne(new SafeFs(this.root(ref)), "agent.yaml");
-      } catch {
-        // Unreadable: names none.
-      }
-      out.push({ ref, maySpawn: maySpawnKey(text) });
+    for (const a of await this.agents()) {
+      const text = (await this.files(a.owner))["agent.yaml"].content;
+      out.push({ ref: a.ref, maySpawn: maySpawnKey(text) });
     }
     return out;
   }
-}
-
-/** One config file's text; null when absent. A link, or anything not a regular file, throws. */
-async function readOne(safe: SafeFs, f: AgentConfigFile): Promise<string | null> {
-  const st = await safe.entry(f);
-  if (!st) return null;
-  const abs = path.join(safe.root, f);
-  if (st.isSymbolicLink()) throw new UnsafePathError(abs);
-  const buf = await safe.readIfRegular(f);
-  if (!buf) throw new WorkspaceError(`${abs} isn't a file; move it away.`);
-  return buf.toString("utf8");
 }
 
 /** Copies a trusted source folder into `dest` below the safe root; links and special files are skipped, never followed. */

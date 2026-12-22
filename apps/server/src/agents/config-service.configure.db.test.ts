@@ -1,10 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { type Actor, type ConfigureAgentBody, RUNTIME_FIXED } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { CONFIG_STALE } from "../config-docs/documents.ts";
 import { ApiError } from "../errors.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -12,7 +12,6 @@ import { seedTestUser } from "../test/principals.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import { ConfigService } from "./config-service.ts";
-import { CONFIG_STALE } from "./config-store.ts";
 import { EventStore } from "./event-store.ts";
 import {
   type AgentServiceHarness,
@@ -33,8 +32,7 @@ const rowOf = async (handle: string) => {
   return r;
 };
 const refOf = async (handle: string) => (await rowOf(handle)).ref;
-const yamlOf = async (handle: string) =>
-  readFileSync(path.join(h.configDir(await refOf(handle)), "agent.yaml"), "utf8");
+const yamlOf = async (handle: string) => await h.doc(h.docAt(await refOf(handle), "agent.yaml"));
 const versionOf = async (handle: string) =>
   (await cfg.getConfig(await refOf(handle), SYSTEM)).identity.version;
 const yamlHash = async (handle: string) =>
@@ -70,7 +68,7 @@ const create = (handle: string, reportsTo = "or") =>
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
   await h.addCredential("work");
-  h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
+  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
   await h.profiles.scan();
   const resolver = new ConfigResolver({
     configs: h.configs,
@@ -444,8 +442,8 @@ test.each(
 )("runtime %s on a regular agent by %s", async (_d, _n, actorFor, allowed, from, to) => {
   const target = `t-runtime-${++runtimeTargets}`;
   await create(target);
-  const file = path.join(h.configDir(await refOf(target)), "agent.yaml");
-  writeFileSync(file, readFileSync(file, "utf8").replace("runtime: docker", `runtime: ${from}`));
+  const file = h.docAt(await refOf(target), "agent.yaml");
+  await h.setDoc(file, (await h.doc(file)).replace("runtime: docker", `runtime: ${from}`));
   const before = await yamlOf(target);
   const call = configure(
     target,
@@ -507,8 +505,8 @@ test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runti
   const target = `t-runtime-${++runtimeTargets}`;
   await create(target);
   const good = await yamlOf(target);
-  const file = path.join(h.configDir(await refOf(target)), "agent.yaml");
-  writeFileSync(file, "runtime: [docker\n");
+  const file = h.docAt(await refOf(target), "agent.yaml");
+  await h.setDoc(file, "runtime: [docker\n");
   const repair = async (content: string) =>
     configure(
       target,
@@ -521,7 +519,7 @@ test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runti
     const err = await refusal(repair(good.replace("runtime: docker", "runtime: local")));
     expect(err).toMatchObject({ status: 400, code: "config_invalid" });
     expect(JSON.stringify(err.extra)).toContain("Local is off on this server.");
-    expect(readFileSync(file, "utf8")).toBe("runtime: [docker\n");
+    expect(await h.doc(file)).toBe("runtime: [docker\n");
   } finally {
     localAllowed = true;
   }
@@ -531,8 +529,8 @@ test("a Chief of Staff repairing an agent.yaml that doesn't parse sets its runti
 
 test.each(actors)("remove a deny rule: %s", async (_n, who, allowed) => {
   const target = await targetFor(who, "deny");
-  const file = path.join(h.configDir(await refOf(target)), "settings.json");
-  writeFileSync(file, JSON.stringify({ permissions: { deny: ["Bash(rm:*)"] } }));
+  const file = h.docAt(await refOf(target), "settings.json");
+  await h.setDoc(file, JSON.stringify({ permissions: { deny: ["Bash(rm:*)"] } }));
   const hash = (await h.configs.read(await refOf(target)))["settings.json"].hash;
   const call = configure(
     target,
@@ -541,17 +539,17 @@ test.each(actors)("remove a deny rule: %s", async (_n, who, allowed) => {
   );
   if (allowed) {
     await call;
-    expect(readFileSync(file, "utf8")).toBe("{}");
+    expect(await h.doc(file)).toBe("{}");
   } else {
     expect(await refusal(call)).toMatchObject({ status: 400, code: "config_invalid" });
-    expect(readFileSync(file, "utf8")).toContain("Bash(rm:*)");
+    expect(await h.doc(file)).toContain("Bash(rm:*)");
   }
 });
 
 test.each(actors)("repair a file that doesn't parse: %s", async (_n, who, allowed) => {
   const target = await targetFor(who, "broken");
-  const file = path.join(h.configDir(await refOf(target)), "mcp.json");
-  writeFileSync(file, "{ broken");
+  const file = h.docAt(await refOf(target), "mcp.json");
+  await h.setDoc(file, "{ broken");
   const hash = (await h.configs.read(await refOf(target)))["mcp.json"].hash;
   const call = configure(
     target,
@@ -560,10 +558,10 @@ test.each(actors)("repair a file that doesn't parse: %s", async (_n, who, allowe
   );
   if (allowed) {
     await call;
-    expect(readFileSync(file, "utf8")).toContain("mcpServers");
+    expect(await h.doc(file)).toContain("mcpServers");
   } else {
     expect(await refusal(call)).toMatchObject({ status: 409, code: "config_needs_human" });
-    expect(readFileSync(file, "utf8")).toBe("{ broken");
+    expect(await h.doc(file)).toBe("{ broken");
   }
 });
 
@@ -590,8 +588,8 @@ const makeChief = async (local = false): Promise<Chief> => {
   await create(handle, p.handle);
   await h.sql`update agents set chief_of_staff = true where id = (select id from principals where handle = ${handle})`;
   if (local) {
-    const file = path.join(h.configDir(await refOf(handle)), "agent.yaml");
-    writeFileSync(file, readFileSync(file, "utf8").replace("runtime: docker", "runtime: local"));
+    const file = h.docAt(await refOf(handle), "agent.yaml");
+    await h.setDoc(file, (await h.doc(file)).replace("runtime: docker", "runtime: local"));
   }
   return { handle, owner };
 };
@@ -612,14 +610,14 @@ const writeYaml = async (chief: Chief, change: (yaml: string) => string, actor: 
 test("an agent.yaml that doesn't parse is repaired by the Chief of Staff's owner, and by nobody else", async () => {
   const chief = await makeChief();
   const good = await yamlOf(chief.handle);
-  const file = path.join(h.configDir(await refOf(chief.handle)), "agent.yaml");
+  const file = h.docAt(await refOf(chief.handle), "agent.yaml");
   const repair = async (actor: Actor) =>
     configure(
       chief.handle,
       { files: { "agent.yaml": { content: good, baseHash: await yamlHash(chief.handle) } } },
       actor,
     );
-  writeFileSync(file, "model: [broken\n");
+  await h.setDoc(file, "model: [broken\n");
   expect(await refusal(repair(await stranger()))).toMatchObject({
     status: 404,
     code: "agent_not_found",
@@ -628,7 +626,7 @@ test("an agent.yaml that doesn't parse is repaired by the Chief of Staff's owner
     status: 409,
     code: "built_in",
   });
-  expect(readFileSync(file, "utf8")).toBe("model: [broken\n");
+  expect(await h.doc(file)).toBe("model: [broken\n");
   await repair(chief.owner);
   expect(await yamlOf(chief.handle)).toBe(good);
 });
@@ -636,8 +634,8 @@ test("an agent.yaml that doesn't parse is repaired by the Chief of Staff's owner
 test("a broken mcp.json alone doesn't let the owner change a locked agent.yaml key, even while repairing it", async () => {
   const chief = await makeChief();
   const ref = await refOf(chief.handle);
-  const mcp = path.join(h.configDir(ref), "mcp.json");
-  writeFileSync(mcp, "{ broken");
+  const mcp = h.docAt(ref, "mcp.json");
+  await h.setDoc(mcp, "{ broken");
   const before = await yamlOf(chief.handle);
   const err = await refusal(
     configure(
@@ -659,14 +657,14 @@ test("a broken mcp.json alone doesn't let the owner change a locked agent.yaml k
   );
   expect(err).toMatchObject({ status: 409, code: "built_in" });
   expect(await yamlOf(chief.handle)).toBe(before);
-  expect(readFileSync(mcp, "utf8")).toBe("{ broken");
+  expect(await h.doc(mcp)).toBe("{ broken");
 });
 
 describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_n, actorFor) => {
   test.each([
     ["settings.json", "{}\n"],
     ["mcp.json", '{"mcpServers":{}}\n'],
-    ["AGENTS.md", "Be a different agent.\n"],
+    ["persona.md", "Be a different agent.\n"],
   ] as const)("%s is refused", async (file, content) => {
     const chief = await makeChief();
     const err = await refusal(
@@ -689,8 +687,8 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
   test("codex.toml is refused on a Codex Chief of Staff", async () => {
     const chief = await makeChief();
     const ref = await refOf(chief.handle);
-    const file = path.join(h.configDir(ref), "agent.yaml");
-    writeFileSync(file, readFileSync(file, "utf8").replace(/^harness: .*$/m, "harness: codex"));
+    const file = h.docAt(ref, "agent.yaml");
+    await h.setDoc(file, (await h.doc(file)).replace(/^harness: .*$/m, "harness: codex"));
     const err = await refusal(
       configure(
         chief.handle,
@@ -736,8 +734,7 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
         .filter((l) => !l.startsWith(`${key}:`))
         .join("\n");
     await h.addCredential("other").catch(() => {});
-    mkdirSync(path.join(h.home, "kits", "ci"), { recursive: true });
-    writeFileSync(path.join(h.home, "kits", "ci", "kit.yaml"), "description: ci.\n");
+    await writeKitFiles(h.db, h.home, "ci", { "kit.yaml": "description: ci.\n" });
     await h.kits.scan();
     await writeYaml(chief, (y) => `${strip(y).trimEnd()}\n${lines}\n`, await actorFor(chief));
     expect(await yamlOf(chief.handle)).toContain(lines);
@@ -776,7 +773,7 @@ test.each([
 test.each([
   ["settings.json", "{}\n"],
   ["mcp.json", '{"mcpServers":{}}\n'],
-  ["AGENTS.md", "Be a different agent.\n"],
+  ["persona.md", "Be a different agent.\n"],
   ["codex.toml", 'web_search = "live"\n'],
 ] as const)(
   "another human writing %s to a Chief of Staff gets not found, and the file is unchanged",
@@ -784,8 +781,8 @@ test.each([
     const chief = await makeChief();
     const ref = await refOf(chief.handle);
     if (file === "codex.toml") {
-      const y = path.join(h.configDir(ref), "agent.yaml");
-      writeFileSync(y, readFileSync(y, "utf8").replace(/^harness: .*$/m, "harness: codex"));
+      const y = h.docAt(ref, "agent.yaml");
+      await h.setDoc(y, (await h.doc(y)).replace(/^harness: .*$/m, "harness: codex"));
     }
     const before = await h.configs.read(ref);
     const yamlBefore = await yamlOf(chief.handle);

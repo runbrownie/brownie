@@ -1,11 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: MCP files reference secrets as ${NAME}.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MCP_SECRET_MSG } from "@brownie/shared";
 import { expect, test } from "vitest";
 import { hostOnlyLibrary } from "../test/library.ts";
-import { readKit, validateKit } from "./validate.ts";
+import { type KitTexts, readKit, validateKit } from "./validate.ts";
 
 const claude = mkdtempSync(path.join(tmpdir(), "claude-"));
 const refs = {
@@ -14,16 +14,15 @@ const refs = {
   library: hostOnlyLibrary(claude, claude),
 };
 
-function kitWith(files: Record<string, string>) {
-  const dir = path.join(mkdtempSync(path.join(tmpdir(), "kit-")), "github");
-  mkdirSync(dir, { recursive: true });
-  for (const [f, c] of Object.entries({ "kit.yaml": "description: GitHub.\n", ...files }))
-    writeFileSync(path.join(dir, f), c);
-  return dir;
-}
+/** A kit read from its documents, with an empty folder of trees. */
+const kitWith = (files: KitTexts) =>
+  readKit(
+    { "kit.yaml": "description: GitHub.\n", ...files },
+    mkdtempSync(path.join(tmpdir(), "kit-")),
+  );
 
 const errorsOf = async (mcp: string) => {
-  const after = await readKit(kitWith({ "mcp.json": mcp }));
+  const after = await kitWith({ "mcp.json": mcp });
   const { issues } = await validateKit({ before: null, after, actor: null, refs, mode: "write" });
   return issues.filter((i) => i.severity === "error").map((i) => i.message);
 };
@@ -36,12 +35,10 @@ test("an MCP server named brownie is refused as reserved; one named factory is a
 });
 
 const mcpIssuesOf = async (server: unknown) => {
-  const after = await readKit(
-    kitWith({
-      "kit.yaml": "description: GitHub.\nsecrets:\n  GH: github-token\n",
-      "mcp.json": JSON.stringify({ mcpServers: { gh: server } }),
-    }),
-  );
+  const after = await kitWith({
+    "kit.yaml": "description: GitHub.\nsecrets:\n  GH: github-token\n",
+    "mcp.json": JSON.stringify({ mcpServers: { gh: server } }),
+  });
   const { issues } = await validateKit({
     before: null,
     after,

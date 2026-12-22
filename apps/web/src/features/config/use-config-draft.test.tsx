@@ -30,7 +30,7 @@ const loaded = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse =>
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": { content: YAML, hash: "y1" },
-    "AGENTS.md": { content: "# Role\n", hash: "a1" },
+    "persona.md": { content: "# Role\n", hash: "a1" },
     "settings.json": { content: null, hash: null },
     "mcp.json": { content: '{ "mcpServers": {} }\n', hash: "m1" },
     "codex.toml": { content: null, hash: null },
@@ -95,7 +95,7 @@ test("clean: the files are the loaded contents (an absent file is empty), nothin
   const { result } = setupAgent(loaded({ status: "next_start" }));
   expect(result.current.state.files).toEqual({
     "agent.yaml": YAML,
-    "AGENTS.md": "# Role\n",
+    "persona.md": "# Role\n",
     "settings.json": "",
     "mcp.json": '{ "mcpServers": {} }\n',
     "codex.toml": "",
@@ -108,10 +108,10 @@ test("clean: the files are the loaded contents (an absent file is empty), nothin
 test("setFile marks a file dirty; editing it back to the loaded text makes it clean", () => {
   mockApi({});
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", (prev) => `${prev}More.\n`));
-  expect(result.current.state.files["AGENTS.md"]).toBe("# Role\nMore.\n");
-  expect([...result.current.state.dirty]).toEqual(["AGENTS.md"]);
-  act(() => result.current.actions.setFile("AGENTS.md", () => "# Role\n"));
+  act(() => result.current.actions.setFile("persona.md", (prev) => `${prev}More.\n`));
+  expect(result.current.state.files["persona.md"]).toBe("# Role\nMore.\n");
+  expect([...result.current.state.dirty]).toEqual(["persona.md"]);
+  act(() => result.current.actions.setFile("persona.md", () => "# Role\n"));
   expect([...result.current.state.dirty]).toEqual([]);
 });
 
@@ -141,7 +141,7 @@ test("save sends only the dirty files, each with the hash it was loaded at", asy
         ...server,
         files: {
           ...server.files,
-          "AGENTS.md": { content: c["AGENTS.md"]?.content ?? null, hash: "a2" },
+          "persona.md": { content: c["persona.md"]?.content ?? null, hash: "a2" },
           "settings.json": { content: c["settings.json"]?.content ?? null, hash: "s2" },
         },
       };
@@ -151,7 +151,7 @@ test("save sends only the dirty files, each with the hash it was loaded at", asy
   });
   const { result } = setupAgent();
   act(() => {
-    result.current.actions.setFile("AGENTS.md", () => "# Role 2\n");
+    result.current.actions.setFile("persona.md", () => "# Role 2\n");
     result.current.actions.setFile("settings.json", () => '{ "a": 1 }\n');
   });
   let r: unknown;
@@ -160,13 +160,13 @@ test("save sends only the dirty files, each with the hash it was loaded at", asy
   });
   expect(api.calls.find((c) => c.method === "PUT")?.body).toEqual({
     files: {
-      "AGENTS.md": { content: "# Role 2\n", baseHash: "a1" },
+      "persona.md": { content: "# Role 2\n", baseHash: "a1" },
       "settings.json": { content: '{ "a": 1 }\n', baseHash: null },
     },
   });
   expect(r).toMatchObject({ saved: { files: true, identity: false } });
   expect([...result.current.state.dirty]).toEqual([]);
-  expect(result.current.state.files["AGENTS.md"]).toBe("# Role 2\n");
+  expect(result.current.state.files["persona.md"]).toBe("# Role 2\n");
 });
 
 test("a refetch while editing keeps the hash the edit started from, so the save is checked against it", async () => {
@@ -174,40 +174,40 @@ test("a refetch while editing keeps the hash the edit started from, so the save 
     [`PUT ${CONF}`]: () => json({ error: { code: "config_stale", message: "stale" } }, 409),
   });
   const { result, qc } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "mine\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "mine\n"));
   act(() => {
     const next = loaded();
-    next.files["AGENTS.md"] = { content: "theirs\n", hash: "a9" };
+    next.files["persona.md"] = { content: "theirs\n", hash: "a9" };
     qc.setQueryData(agentConfigQueryOptions(ANA).queryKey, next);
   });
-  expect(result.current.state.files["AGENTS.md"]).toBe("mine\n");
+  expect(result.current.state.files["persona.md"]).toBe("mine\n");
   await act(async () => {
     await result.current.actions.save();
   });
   expect(api.calls.find((c) => c.method === "PUT")?.body).toEqual({
-    files: { "AGENTS.md": { content: "mine\n", baseHash: "a1" } },
+    files: { "persona.md": { content: "mine\n", baseHash: "a1" } },
   });
 });
 
 test("a 409 sets stale and keeps the draft; reload drops the edits and shows the files as they are now", async () => {
   const now = loaded();
-  now.files["AGENTS.md"] = { content: "theirs\n", hash: "a9" };
+  now.files["persona.md"] = { content: "theirs\n", hash: "a9" };
   mockApi({
     [`PUT ${CONF}`]: () => json({ error: { code: "config_stale", message: "stale" } }, 409),
     [`GET ${URL}`]: () => json(now),
   });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "mine\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "mine\n"));
   await act(async () => {
     expect(await result.current.actions.save()).toBeNull();
   });
   expect(result.current.meta.stale).toBe(true);
-  expect(result.current.state.files["AGENTS.md"]).toBe("mine\n");
+  expect(result.current.state.files["persona.md"]).toBe("mine\n");
   await act(async () => {
     await result.current.actions.reload();
   });
   expect(result.current.meta.stale).toBe(false);
-  expect(result.current.state.files["AGENTS.md"]).toBe("theirs\n");
+  expect(result.current.state.files["persona.md"]).toBe("theirs\n");
   expect([...result.current.state.dirty]).toEqual([]);
 });
 
@@ -236,11 +236,11 @@ test("a 400 puts the save's issues in state, for the fields; the next save that 
 test("any other save error is thrown to the page", async () => {
   mockApi({ [`PUT ${CONF}`]: () => json({ error: { code: "boom", message: "Boom" } }, 500) });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "x\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "x\n"));
   await act(async () => {
     await expect(result.current.actions.save()).rejects.toMatchObject({ code: "boom" });
   });
-  expect([...result.current.state.dirty]).toEqual(["AGENTS.md"]);
+  expect([...result.current.state.dirty]).toEqual(["persona.md"]);
 });
 
 test("discard restores the loaded files and clears stale", async () => {
@@ -272,7 +272,7 @@ test("saving reports while the PUT is in flight; a save with nothing dirty sends
     expect(await result.current.actions.save()).toBeNull();
   });
   expect(api.calls).toEqual([]);
-  act(() => result.current.actions.setFile("AGENTS.md", () => "x\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "x\n"));
   let done!: Promise<unknown>;
   act(() => {
     done = result.current.actions.save();
@@ -292,25 +292,25 @@ test("a second save after a first success sends the new content with the hash th
       const n = api.calls.filter((x) => x.method === "PUT").length;
       const files = {
         ...loaded().files,
-        "AGENTS.md": { content: c["AGENTS.md"]?.content ?? null, hash: `a${n + 1}` },
+        "persona.md": { content: c["persona.md"]?.content ?? null, hash: `a${n + 1}` },
       };
       return json(configured(files));
     },
     [`GET ${URL}`]: () => new Promise(() => {}),
   });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "one\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "one\n"));
   await act(async () => {
     await result.current.actions.save();
   });
-  act(() => result.current.actions.setFile("AGENTS.md", () => "two\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "two\n"));
   await act(async () => {
     await result.current.actions.save();
   });
   const puts = api.calls.filter((c) => c.method === "PUT").map((c) => c.body);
   expect(puts).toEqual([
-    { files: { "AGENTS.md": { content: "one\n", baseHash: "a1" } } },
-    { files: { "AGENTS.md": { content: "two\n", baseHash: "a2" } } },
+    { files: { "persona.md": { content: "one\n", baseHash: "a1" } } },
+    { files: { "persona.md": { content: "two\n", baseHash: "a2" } } },
   ]);
 });
 
@@ -319,31 +319,31 @@ test("an edit made while a save is in flight is kept, rebased onto the saved fil
   const api = mockApi({
     [`PUT ${CONF}`]: () =>
       new Promise((res) => {
-        const files = { ...loaded().files, "AGENTS.md": { content: "one\n", hash: "a2" } };
+        const files = { ...loaded().files, "persona.md": { content: "one\n", hash: "a2" } };
         release = () => res(json(configured(files)));
       }),
     [`GET ${URL}`]: () => new Promise(() => {}),
   });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "one\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "one\n"));
   let first!: Promise<unknown>;
   act(() => {
     first = result.current.actions.save();
   });
   await waitFor(() => expect(result.current.meta.saving).toBe(true));
-  act(() => result.current.actions.setFile("AGENTS.md", () => "one and more\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "one and more\n"));
   await act(async () => {
     release();
     await first;
   });
-  expect(result.current.state.files["AGENTS.md"]).toBe("one and more\n");
-  expect([...result.current.state.dirty]).toEqual(["AGENTS.md"]);
+  expect(result.current.state.files["persona.md"]).toBe("one and more\n");
+  expect([...result.current.state.dirty]).toEqual(["persona.md"]);
   api.on(`PUT ${CONF}`, () => json(configured(loaded().files)));
   await act(async () => {
     await result.current.actions.save();
   });
   expect(api.calls.filter((c) => c.method === "PUT")[1]?.body).toEqual({
-    files: { "AGENTS.md": { content: "one and more\n", baseHash: "a2" } },
+    files: { "persona.md": { content: "one and more\n", baseHash: "a2" } },
   });
 });
 
@@ -355,7 +355,7 @@ test("a file edited only while a save is in flight keeps its old base, so a host
         // agent.yaml changed on the host meanwhile (a hand-edit for the next start): the save returns its new hash.
         const files = {
           ...loaded().files,
-          "AGENTS.md": { content: "one\n", hash: "a2" },
+          "persona.md": { content: "one\n", hash: "a2" },
           "agent.yaml": { content: "runtime: local\n", hash: "y9" },
         };
         release = () => res(json(configured(files)));
@@ -363,7 +363,7 @@ test("a file edited only while a save is in flight keeps its old base, so a host
     [`GET ${URL}`]: () => new Promise(() => {}),
   });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "one\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "one\n"));
   let first!: Promise<unknown>;
   act(() => {
     first = result.current.actions.save();
@@ -392,14 +392,14 @@ test("a reload whose refetch fails rejects and keeps the edits and the stale lin
     [`GET ${URL}`]: () => json({ error: { code: "boom", message: "Boom" } }, 500),
   });
   const { result } = setupAgent();
-  act(() => result.current.actions.setFile("AGENTS.md", () => "mine\n"));
+  act(() => result.current.actions.setFile("persona.md", () => "mine\n"));
   await act(async () => {
     await result.current.actions.save();
   });
   await act(async () => {
     await expect(result.current.actions.reload()).rejects.toBeDefined();
   });
-  expect(result.current.state.files["AGENTS.md"]).toBe("mine\n");
+  expect(result.current.state.files["persona.md"]).toBe("mine\n");
   expect(result.current.meta.stale).toBe(true);
 });
 
@@ -443,7 +443,7 @@ test("save: one request with identity.version and only the changed fields and fi
     [`PUT ${CONF}`]: () =>
       json(
         configured(
-          { ...loaded().files, "AGENTS.md": { content: "# Role 2\n", hash: "a2" } },
+          { ...loaded().files, "persona.md": { content: "# Role 2\n", hash: "a2" } },
           {
             agent: agentSummary({ handle: "ana", displayName: "Ana B" }),
             identity: savedIdentity({ displayName: "Ana B" }, "v2"),
@@ -457,7 +457,7 @@ test("save: one request with identity.version and only the changed fields and fi
   const { result } = setupAgent();
   act(() => {
     result.current.identity.set("displayName", "Ana B");
-    result.current.actions.setFile("AGENTS.md", () => "# Role 2\n");
+    result.current.actions.setFile("persona.md", () => "# Role 2\n");
   });
   await act(async () => {
     await result.current.actions.save();
@@ -466,7 +466,7 @@ test("save: one request with identity.version and only the changed fields and fi
   expect(puts).toHaveLength(1);
   expect(puts[0]?.body).toEqual({
     identity: { version: "v1", displayName: "Ana B" },
-    files: { "AGENTS.md": { content: "# Role 2\n", baseHash: "a1" } },
+    files: { "persona.md": { content: "# Role 2\n", baseHash: "a1" } },
   });
   expect(result.current.identity.changed).toEqual([]);
   expect(result.current.identity.values.displayName).toBe("Ana B");
@@ -584,7 +584,7 @@ test("a partial save (files saved, identity failed): the files are the new basel
     [`PUT ${CONF}`]: () =>
       json(
         configured(
-          { ...loaded().files, "AGENTS.md": { content: "# Role 2\n", hash: "a2" } },
+          { ...loaded().files, "persona.md": { content: "# Role 2\n", hash: "a2" } },
           { failed: "identity", message: IDENTITY_NOT_SAVED },
         ),
       ),
@@ -593,7 +593,7 @@ test("a partial save (files saved, identity failed): the files are the new basel
   const { result } = setupAgent();
   act(() => {
     result.current.identity.set("description", "Reviews code.");
-    result.current.actions.setFile("AGENTS.md", () => "# Role 2\n");
+    result.current.actions.setFile("persona.md", () => "# Role 2\n");
   });
   let r: unknown;
   await act(async () => {

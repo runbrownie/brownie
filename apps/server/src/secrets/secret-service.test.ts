@@ -70,20 +70,18 @@ const profile = (
 ) =>
   t.db.insert(schema.profiles).values({
     name,
-    path: `/p/${name}`,
     config: { secrets, kits: kitNames, bundledSkills: [] } as never,
     valid,
-    scannedAt: new Date(),
+    updatedAt: new Date(),
   });
 
 /** An indexed kit row (the table is what the used-by read sees), valid unless said. */
 const kit = (name: string, secrets: Record<string, string>, valid = true) =>
   t.db.insert(schema.kits).values({
     name,
-    path: `/k/${name}`,
     config: { secrets } as never,
     valid,
-    scannedAt: new Date(),
+    updatedAt: new Date(),
   });
 
 async function rowOf(key: string) {
@@ -336,7 +334,6 @@ test("usedBy and profiles.usingSecret list an agent and a profile whose browser.
   });
   await t.db.insert(schema.profiles).values({
     name: "browsing",
-    path: "/p/browsing",
     config: {
       secrets: {},
       kits: [],
@@ -347,7 +344,7 @@ test("usedBy and profiles.usingSecret list an agent and a profile whose browser.
       },
     } as never,
     valid: true,
-    scannedAt: new Date(),
+    updatedAt: new Date(),
   });
   const want = {
     kits: [],

@@ -2,10 +2,17 @@
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { BROWNIE_ENV_NAMES, emptyDoc, MCP_SECRET_MSG } from "@brownie/shared";
+import {
+  BROWNIE_ENV_NAMES,
+  emptyDoc,
+  MCP_SECRET_MSG,
+  PROFILE_FILES,
+  type ProfileFile,
+} from "@brownie/shared";
 import { describe, expect, test } from "vitest";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import {
+  type ProfileTexts,
   type SecretCheck,
   type ValidationContext,
   validateEffective,
@@ -27,22 +34,33 @@ const ctx: ValidationContext & { mode: SecretCheck } = {
   mode: "write",
 };
 
-function dirWith(files: Record<string, string>, name = "tech-lead") {
+/** A profile: its documents, and its trees (`skills/`, `files/`) in a folder on disk. */
+type Fixture = { texts: ProfileTexts; dir: string };
+
+function dirWith(files: Record<string, string>, name = "tech-lead"): Fixture {
   const root = mkdtempSync(path.join(tmpdir(), "profile-"));
   const dir = path.join(root, name);
+  mkdirSync(dir, { recursive: true });
+  const texts: ProfileTexts = {};
   for (const [f, c] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
-    writeFileSync(path.join(dir, f), c);
+    if ((PROFILE_FILES as readonly string[]).includes(f)) texts[f as ProfileFile] = c;
+    else {
+      mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      writeFileSync(path.join(dir, f), c);
+    }
   }
-  return dir;
+  return { texts, dir };
 }
+
+const check = (f: Fixture, name: string, c: ValidationContext & { mode: SecretCheck }) =>
+  validateProfile(f.texts, f.dir, name, c);
 const base = {
   "profile.yaml": "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: local\n",
   "AGENTS.md": "# TL\n",
 };
 
 test("a clean profile", async () => {
-  const r = await validateProfile(dirWith(base), "tech-lead", ctx);
+  const r = await check(dirWith(base), "tech-lead", ctx);
   expect(r.issues).toEqual([]);
   expect(r.config?.runtime).toBe("local");
   expect(r.settings).toEqual({});
@@ -54,7 +72,7 @@ test.each([
   ["team-max", "codex", ["team-max is a Claude Code credential; profile tech-lead runs on Codex."]],
   ["gone", "codex", ["No such credential."]],
 ])("a profile naming credential %s on %s: %j", async (credential, harness, messages) => {
-  const r = await validateProfile(
+  const r = await check(
     dirWith({
       ...base,
       "profile.yaml": `description: Leads.\nharness: ${harness}\ncredential: ${credential}\n`,
@@ -156,7 +174,7 @@ test.each([
       Object.entries({ ...base, ...files }).filter(([, v]) => v !== null),
     ) as Record<string, string>,
   );
-  const issues = (await validateProfile(dir, "tech-lead", ctx)).issues;
+  const issues = (await check(dir, "tech-lead", ctx)).issues;
   expect(issues.filter((i) => i.severity === "error").map((i) => i.message)).toContainEqual(
     expect.stringMatching(re),
   );
@@ -178,7 +196,7 @@ test.each([
   ],
 ])("warning: %s", async (_n, files, re) => {
   const issues = (
-    await validateProfile(dirWith({ ...base, ...files }), "tech-lead", { ...ctx, mode: "scan" })
+    await check(dirWith({ ...base, ...files }), "tech-lead", { ...ctx, mode: "scan" })
   ).issues;
   expect(issues.filter((i) => i.severity === "warning").map((i) => i.message)).toContainEqual(
     expect.stringMatching(re),
@@ -187,7 +205,7 @@ test.each([
 });
 
 test("schema issue carries the yaml line; json issue carries line and column", async () => {
-  const r = await validateProfile(
+  const r = await check(
     dirWith({
       ...base,
       "profile.yaml": "harness: claude\ndescription: Leads.\ndisplay_name: X\nskills:\n  - ..\n",
@@ -196,16 +214,12 @@ test("schema issue carries the yaml line; json issue carries line and column", a
     ctx,
   );
   expect(r.issues[0]).toMatchObject({ file: "profile.yaml", line: 5 });
-  const j = await validateProfile(
-    dirWith({ ...base, "settings.json": '{\n "a": 1,\n}' }),
-    "tech-lead",
-    ctx,
-  );
+  const j = await check(dirWith({ ...base, "settings.json": '{\n "a": 1,\n}' }), "tech-lead", ctx);
   expect(j.issues[0]).toMatchObject({ file: "settings.json", line: 3 });
 });
 
 test("an unknown key: the message stays constant, the path and line carry the key", async () => {
-  const r = await validateProfile(
+  const r = await check(
     dirWith({
       ...base,
       "profile.yaml": "harness: claude\ndescription: Leads.\ndisplay_name: X\nmodle: opus\n",
@@ -224,16 +238,8 @@ test("an unknown key: the message stays constant, the path and line carry the ke
   ]);
 });
 
-test("override substitutes unsaved content for one file", async () => {
-  const dir = dirWith(base);
-  const r = await validateProfile(dir, "tech-lead", ctx, {
-    "profile.yaml": "harness: claude\ndescription: Leads.\ndisplay_name: X\nmodle: x\n",
-  });
-  expect(r.issues.map((i) => i.path)).toContainEqual("profile.modle");
-});
-
 const issuesOf = async (files: Record<string, string>) =>
-  (await validateProfile(dirWith({ ...base, ...files }), "tech-lead", ctx)).issues;
+  (await check(dirWith({ ...base, ...files }), "tech-lead", ctx)).issues;
 const _messages = (issues: { message: string }[]) => issues.map((i) => i.message);
 
 test("plugin keys a human wrote in settings.json are accepted as they are", async () => {
@@ -246,31 +252,23 @@ test("plugin keys a human wrote in settings.json are accepted as they are", asyn
 });
 
 test("reserved files entries match case-insensitively", async () => {
-  const r = await validateProfile(dirWith({ ...base, "files/claude.md": "x" }), "tech-lead", ctx);
+  const r = await check(dirWith({ ...base, "files/claude.md": "x" }), "tech-lead", ctx);
   expect(r.issues.map((i) => i.message)).toContainEqual(expect.stringMatching(/files\/claude\.md/));
 });
 
 test("a profile file named .brownie is reserved; .factory is an ordinary file", async () => {
-  const reserved = await validateProfile(
-    dirWith({ ...base, "files/.brownie": "x" }),
-    "tech-lead",
-    ctx,
-  );
+  const reserved = await check(dirWith({ ...base, "files/.brownie": "x" }), "tech-lead", ctx);
   expect(reserved.issues.map((i) => i.message)).toContainEqual(
     expect.stringMatching(/files\/\.brownie/),
   );
-  const ordinary = await validateProfile(
-    dirWith({ ...base, "files/.factory": "x" }),
-    "tech-lead",
-    ctx,
-  );
+  const ordinary = await check(dirWith({ ...base, "files/.factory": "x" }), "tech-lead", ctx);
   expect(ordinary.issues.map((i) => i.message)).not.toContainEqual(
     expect.stringMatching(/files\/\.factory/),
   );
 });
 
 test("gate off: validator warns on runtime: local", async () => {
-  const r = await validateProfile(dirWith(base), "tech-lead", {
+  const r = await check(dirWith(base), "tech-lead", {
     ...ctx,
     localRuntimeAllowed: false,
   });
@@ -288,21 +286,21 @@ test("gate off: validator warns on runtime: local", async () => {
     "profile.yaml":
       "description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: docker\n",
   });
-  expect(
-    (await validateProfile(docker, "tech-lead", { ...ctx, localRuntimeAllowed: false })).issues,
-  ).toEqual([]);
+  expect((await check(docker, "tech-lead", { ...ctx, localRuntimeAllowed: false })).issues).toEqual(
+    [],
+  );
 });
 
 test("a profile image is any Docker reference: a bare local tag or a registry one", async () => {
   for (const image of ["smoke", "docker.io/library/ubuntu"]) {
     const yaml = `description: Leads.\ndisplay_name: Tech Lead\nharness: claude\nruntime: docker\nimage: ${image}\n`;
-    const r = await validateProfile(dirWith({ ...base, "profile.yaml": yaml }), "tech-lead", ctx);
+    const r = await check(dirWith({ ...base, "profile.yaml": yaml }), "tech-lead", ctx);
     expect(r.issues).toEqual([]);
   }
 });
 
 test("a settings.json defaultMode is an error", async () => {
-  const r = await validateProfile(
+  const r = await check(
     dirWith({ ...base, "settings.json": '{"permissions":{"defaultMode":"dontAsk"}}' }),
     "tech-lead",
     ctx,
@@ -319,7 +317,7 @@ test("an MCP reference to a secret or env var raises nothing", async () => {
       "harness: claude\ndescription: Leads.\ndisplay_name: X\nsecrets:\n  GH_TOKEN: github-token\nenv:\n  REGION: eu\n",
     "mcp.json": '{"mcpServers":{"gh":{"command":"x","env":{"T":"${GH_TOKEN}","R":"${REGION}"}}}}',
   };
-  expect((await validateProfile(dirWith(files), "tech-lead", ctx)).issues).toEqual([]);
+  expect((await check(dirWith(files), "tech-lead", ctx)).issues).toEqual([]);
 });
 
 test("a remote server's header naming a non-secret env var raises nothing", async () => {
@@ -330,11 +328,11 @@ test("a remote server's header naming a non-secret env var raises nothing", asyn
     "mcp.json":
       '{"mcpServers":{"r":{"url":"https://mcp.example.com","headers":{"A":"${REGION}"}}}}',
   };
-  expect((await validateProfile(dirWith(files), "tech-lead", ctx)).issues).toEqual([]);
+  expect((await check(dirWith(files), "tech-lead", ctx)).issues).toEqual([]);
 });
 
 test("validateProfile returns the parsed profile.yaml object", async () => {
-  const r = await validateProfile(dirWith(base), "tech-lead", ctx);
+  const r = await check(dirWith(base), "tech-lead", ctx);
   expect(r.yaml).toEqual({
     harness: "claude",
     description: "Leads.",
@@ -346,9 +344,9 @@ test("validateProfile returns the parsed profile.yaml object", async () => {
 test("a symlinked skill folder is an error", async () => {
   const dir = dirWith(base);
   const target = mkdtempSync(path.join(tmpdir(), "elsewhere-"));
-  mkdirSync(path.join(dir, "skills"));
-  symlinkSync(target, path.join(dir, "skills", "x"));
-  const r = await validateProfile(dir, "tech-lead", ctx);
+  mkdirSync(path.join(dir.dir, "skills"));
+  symlinkSync(target, path.join(dir.dir, "skills", "x"));
+  const r = await check(dir, "tech-lead", ctx);
   expect(r.issues).toEqual([
     expect.objectContaining({
       severity: "error",
@@ -360,8 +358,8 @@ test("a symlinked skill folder is an error", async () => {
 
 test("a symlinked skills folder is an error", async () => {
   const dir = dirWith(base);
-  symlinkSync(mkdtempSync(path.join(tmpdir(), "elsewhere-")), path.join(dir, "skills"));
-  const r = await validateProfile(dir, "tech-lead", ctx);
+  symlinkSync(mkdtempSync(path.join(tmpdir(), "elsewhere-")), path.join(dir.dir, "skills"));
+  const r = await check(dir, "tech-lead", ctx);
   expect(r.issues).toEqual([
     expect.objectContaining({
       severity: "error",
@@ -373,18 +371,18 @@ test("a symlinked skills folder is an error", async () => {
 
 test("real skill folders and dotfiles in skills/ are fine", async () => {
   const dir = dirWith({ ...base, "skills/a/SKILL.md": "x", "skills/.DS_Store": "x" });
-  expect((await validateProfile(dir, "tech-lead", ctx)).issues).toEqual([]);
+  expect((await check(dir, "tech-lead", ctx)).issues).toEqual([]);
 });
 
 test("the real skill folders come back sorted, as bundledSkills", async () => {
   const dir = dirWith({ ...base, "skills/zeta/SKILL.md": "x", "skills/alpha/SKILL.md": "x" });
-  expect((await validateProfile(dir, "tech-lead", ctx)).bundledSkills).toEqual(["alpha", "zeta"]);
-  expect((await validateProfile(dirWith(base), "tech-lead", ctx)).bundledSkills).toEqual([]);
+  expect((await check(dir, "tech-lead", ctx)).bundledSkills).toEqual(["alpha", "zeta"]);
+  expect((await check(dirWith(base), "tech-lead", ctx)).bundledSkills).toEqual([]);
 });
 
 test("an MCP server named brownie is refused as reserved; one named factory is accepted", async () => {
   const errorsOf = async (mcp: string) =>
-    (await validateProfile(dirWith({ ...base, "mcp.json": mcp }), "tech-lead", ctx)).issues
+    (await check(dirWith({ ...base, "mcp.json": mcp }), "tech-lead", ctx)).issues
       .filter((i) => i.severity === "error")
       .map((i) => i.message);
   expect(await errorsOf('{"mcpServers":{"brownie":{"command":"x"}}}')).toEqual([
@@ -442,7 +440,7 @@ test("a skill both listed and bundled is the in-layer pick-one issue (§7.2), an
         skills: ["grilling", "mine", "nope"],
       },
     },
-    { ...ctx, profileDir: dir },
+    { ...ctx, profileDir: dir.dir },
   );
   expect(issues.map((i) => [i.file, i.path, i.message])).toEqual([
     [
@@ -509,13 +507,13 @@ test("a malformed secrets: name is the schema's issue alone, not also a tier-1 o
 });
 
 test("schema issues are rooted like the semantic ones; a name key is an unknown field", async () => {
-  const r = await validateProfile(
+  const r = await check(
     dirWith({ ...base, "profile.yaml": "name: other\ndescription: D.\n" }),
     "tech-lead",
     ctx,
   );
   expect(r.issues.map((i) => [i.path, i.message])).toEqual([["profile.name", "Unknown field."]]);
-  const z = await validateProfile(
+  const z = await check(
     dirWith({
       ...base,
       "profile.yaml": "harness: claude\ndescription: Leads.\ndisplay_name: X\nmodle: o\n",
@@ -537,7 +535,7 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
     "%s is Reserved by Brownie. at its path, in both modes",
     async (name) => {
       for (const mode of ["write", "scan"] as const) {
-        const r = await validateProfile(withSecrets(`  ${name}: github-token\n`), "tech-lead", {
+        const r = await check(withSecrets(`  ${name}: github-token\n`), "tech-lead", {
           ...ctx,
           mode,
         });
@@ -554,14 +552,14 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
   );
 
   test("HTTPS_PROXY is fine in the profile itself (tier 2 is the agent policy's)", async () => {
-    const r = await validateProfile(withSecrets("  HTTPS_PROXY: github-token\n"), "tech-lead", ctx);
+    const r = await check(withSecrets("  HTTPS_PROXY: github-token\n"), "tech-lead", ctx);
     expect(r.issues).toEqual([]);
   });
 
   test.each(["ghpabc123", "ghp_abc123"])(
     "a pasted token (%s) is refused at write and never echoed",
     async (token) => {
-      const r = await validateProfile(withSecrets(`  GH_TOKEN: ${token}\n`), "tech-lead", ctx);
+      const r = await check(withSecrets(`  GH_TOKEN: ${token}\n`), "tech-lead", ctx);
       const errors = r.issues.filter((i) => i.severity === "error");
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatchObject({ path: "profile.secrets.GH_TOKEN" });
@@ -574,7 +572,7 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
     "a token as an env name (%s) reaches no issue, in both modes",
     async (token) => {
       for (const mode of ["write", "scan"] as const) {
-        const r = await validateProfile(withSecrets(`  ${token}: nope\n`), "tech-lead", {
+        const r = await check(withSecrets(`  ${token}: nope\n`), "tech-lead", {
           ...ctx,
           mode,
         });
@@ -595,7 +593,7 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
       "profile.yaml": `harness: claude\ndescription: Leads.\n${yaml}`,
     });
     for (const mode of ["write", "scan"] as const) {
-      const r = await validateProfile(dir, "tech-lead", { ...ctx, mode });
+      const r = await check(dir, "tech-lead", { ...ctx, mode });
       expect(r.issues.length).toBeGreaterThan(0);
       expect(r.issues.every((i) => i.path === `profile.${map}`)).toBe(true);
       expect(JSON.stringify(r.issues)).not.toContain("sk-proj");
@@ -606,7 +604,7 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
   test("write: a missing key is an error; scan: the same constant as a warning", async () => {
     const dir = withSecrets("  NPM_TOKEN: npm\n");
     const at = (mode: SecretCheck) =>
-      validateProfile(dir, "tech-lead", { ...ctx, mode }).then((r) =>
+      check(dir, "tech-lead", { ...ctx, mode }).then((r) =>
         r.issues.map((i) => [i.severity, i.path, i.message]),
       );
     expect(await at("write")).toEqual([["error", "profile.secrets.NPM_TOKEN", "No such secret."]]);
@@ -620,7 +618,7 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
         "harness: claude\ndescription: Leads.\ndisplay_name: X\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    password: nope\n",
     });
     const at = (mode: SecretCheck) =>
-      validateProfile(dir, "tech-lead", { ...ctx, mode }).then((r) =>
+      check(dir, "tech-lead", { ...ctx, mode }).then((r) =>
         r.issues.map((i) => [i.severity, i.path, i.message]),
       );
     expect(await at("write")).toEqual([
@@ -634,11 +632,11 @@ describe("secrets: ENV: key assignments on profile.yaml", () => {
       "profile.yaml":
         "harness: claude\ndescription: Leads.\ndisplay_name: X\nbrowser:\n  enabled: true\n  proxy:\n    server: socks5://p.example.com:1080\n    password: github-token\n",
     });
-    expect((await validateProfile(known, "tech-lead", ctx)).issues).toEqual([]);
+    expect((await check(known, "tech-lead", ctx)).issues).toEqual([]);
   });
 
   test("the same name in env and secrets is the in-layer constant", async () => {
-    const r = await validateProfile(
+    const r = await check(
       dirWith({
         ...base,
         "profile.yaml":
@@ -660,7 +658,7 @@ describe("kits: on profile.yaml", () => {
       "profile.yaml": "harness: claude\ndescription: Leads.\nkits: [github, ghost]\n",
     });
     const at = (mode: SecretCheck) =>
-      validateProfile(dir, "tech-lead", { ...ctx, mode }).then((r) =>
+      check(dir, "tech-lead", { ...ctx, mode }).then((r) =>
         r.issues.map((i) => [i.severity, i.path, i.message, i.line]),
       );
     expect(await at("write")).toEqual([["error", "profile.kits.1", "No such kit.", 3]]);
@@ -672,7 +670,7 @@ describe("kits: on profile.yaml", () => {
       ...base,
       "profile.yaml": "harness: claude\ndescription: Leads.\nkits: [github]\n",
     });
-    expect((await validateProfile(dir, "tech-lead", ctx)).issues).toEqual([]);
+    expect((await check(dir, "tech-lead", ctx)).issues).toEqual([]);
   });
 });
 

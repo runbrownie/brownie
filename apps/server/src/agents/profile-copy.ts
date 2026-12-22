@@ -1,8 +1,7 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import type { AgentConfigFile } from "@brownie/shared";
 import { parseDocument } from "yaml";
-import { ApiError } from "../errors.ts";
 import { readAvatar } from "../profiles/avatar.ts";
 import type { ProfileIndex } from "../profiles/profile-index.ts";
 
@@ -28,32 +27,20 @@ export type ProfileCopy = {
   avatar?: Buffer;
 };
 
-/** A profile file's text, or null when absent; a link (or anything not a regular file) refuses the copy. */
-async function profileFile(dir: string, file: string, profile: string): Promise<string | null> {
-  const abs = path.join(dir, file);
-  const st = await lstat(abs).catch(() => null);
-  if (!st) return null;
-  if (!st.isFile())
-    throw new ApiError(409, "profile_invalid", `Profile ${profile} has a link at ${file}.`);
-  return readFile(abs, "utf8");
-}
-
-/** Reads the profile's files for a copy; `profilesDir` bounds the avatar's link check. */
-export async function readProfileCopy(
-  p: Profile,
-  profile: string,
-  profilesDir: string,
-): Promise<ProfileCopy> {
-  const read = (f: string) => profileFile(p.dir, f, profile);
+/**
+ * What a copy takes of a profile: its documents (from `loadValid`), and from its folder on disk the `skills/` tree and
+ * the avatar (`profilesDir` bounds the avatar's link check).
+ */
+export async function readProfileCopy(p: Profile, profilesDir: string): Promise<ProfileCopy> {
   const skills = path.join(p.dir, "skills");
   const skillsFrom = (await lstat(skills).catch(() => null)) ? skills : undefined;
   const avatar = (await readAvatar(p.dir, profilesDir))?.body;
   return {
-    profileYaml: (await read("profile.yaml")) ?? "",
-    persona: await read("AGENTS.md"),
-    settings: await read("settings.json"),
-    mcp: await read("mcp.json"),
-    codexToml: await read("codex.toml"),
+    profileYaml: p.texts["profile.yaml"] ?? "",
+    persona: p.texts["AGENTS.md"] ?? null,
+    settings: p.texts["settings.json"] ?? null,
+    mcp: p.texts["mcp.json"] ?? null,
+    codexToml: p.texts["codex.toml"] ?? null,
     ...(skillsFrom ? { skillsFrom } : {}),
     ...(avatar ? { avatar } : {}),
   };
@@ -113,7 +100,7 @@ export const copyFiles = (
   agentYaml: string,
 ): Record<AgentConfigFile, string | null> => ({
   "agent.yaml": agentYaml,
-  "AGENTS.md": copy.persona,
+  "persona.md": copy.persona,
   "settings.json": copy.settings,
   "mcp.json": copy.mcp,
   "codex.toml": copy.codexToml,

@@ -9,7 +9,7 @@ import { jsonPathToLine } from "./json-path-line";
 
 const LANGUAGE: Record<AgentConfigFile, Lang> = {
   "agent.yaml": "yaml",
-  "AGENTS.md": "markdown",
+  "persona.md": "markdown",
   "settings.json": "json",
   "mcp.json": "json",
   // TOML has no grammar in the editor yet: plain text, checked by the server on save.

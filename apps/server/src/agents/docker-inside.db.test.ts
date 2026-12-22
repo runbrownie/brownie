@@ -37,12 +37,12 @@ import { claudeConfigDir } from "../workspace/paths.ts";
 import { Workspace } from "../workspace/workspace.ts";
 import type { AgentRuntime } from "./agent-runtime.ts";
 import { ConfigResolver } from "./config-resolver.ts";
-import { AgentConfigStore } from "./config-store.ts";
 import { EventBus } from "./event-bus.ts";
 import { EventStore } from "./event-store.ts";
 import { notices } from "./notices.ts";
 import { AgentRuntimes } from "./runtimes.ts";
 import { createPrepareStart } from "./start.ts";
+import { testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 import { noForward, noopTokens, sendAs, silentLog } from "./testing/runtime-harness.ts";
@@ -152,8 +152,11 @@ async function setup(o: {
     cliBundle,
     lock,
   });
-  const configs = new AgentConfigStore({ brownieHome: home, lock });
-  await configs.create(ref, { "agent.yaml": o.yaml, "AGENTS.md": "# Inside\n" });
+  const configs = testConfigStore(t.db, home, lock);
+  await configs.create(
+    { id: `0123abcd-${seq}`, ref },
+    { "agent.yaml": o.yaml, "persona.md": "# Inside\n" },
+  );
   mkdirSync(claudeConfigDir(workspace.workdir(ref)), { recursive: true });
   const brownieConfig = loadConfig({
     DATABASE_URL: t.url,

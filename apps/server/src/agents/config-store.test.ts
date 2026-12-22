@@ -10,163 +10,180 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { CONFIG_STALE, ConfigDocuments } from "../config-docs/documents.ts";
 import { ApiError, FieldError } from "../errors.ts";
-import { KeyedMutex } from "../workspace/lock.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { seedTestPrincipal } from "../test/principals.ts";
 import { agentConfigDir } from "../workspace/paths.ts";
 import { WorkspaceError } from "../workspace/safe-fs.ts";
-import { AgentConfigStore, storedRuntime } from "./config-store.ts";
+import type { AgentConfigStore } from "./config-store.ts";
+import { storedRuntime } from "./config-store.ts";
+import { testConfigStore } from "./testing/config-agents.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
 let store: AgentConfigStore;
+let seq = 0;
 const dir = (ref: string) => agentConfigDir(home, ref);
+/** A fresh agent principal: its id owns the documents, its ref names its folder. */
+const agent = async () => {
+  seq += 1;
+  const { id, ref } = await seedTestPrincipal(t.db, "agent", `cfg-${seq}`);
+  return { id, ref };
+};
 
-beforeEach(() => {
+beforeAll(async () => {
+  t = await createTestDb();
+});
+afterAll(() => t.close());
+beforeEach(async () => {
   home = mkdtempSync(path.join(tmpdir(), "cfg-store-"));
-  store = new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() });
+  store = testConfigStore(t.db, home);
+  await t.sql`delete from config_documents`;
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-test("write then read round-trips with sha256 hashes; absent files are null", async () => {
-  await store.create("a", {});
-  const empty = await store.read("a");
+test("write then read round-trips with sha256 hashes; absent documents are null", async () => {
+  const a = await agent();
+  await store.create(a, {});
+  const empty = await store.read(a.ref);
   expect(empty["agent.yaml"]).toEqual({ content: null, hash: null });
-  const r = await store.write("a", {
+  const r = await store.write(a.ref, {
     "agent.yaml": { content: "harness: claude\nruntime: docker\n", baseHash: null },
-    "AGENTS.md": { content: "# A\n", baseHash: null },
+    "persona.md": { content: "# A\n", baseHash: null },
   });
   expect(r["agent.yaml"]).toEqual({
     content: "harness: claude\nruntime: docker\n",
     hash: sha("harness: claude\nruntime: docker\n"),
   });
   expect(r["settings.json"]).toEqual({ content: null, hash: null });
-  expect(readFileSync(path.join(dir("a"), "AGENTS.md"), "utf8")).toBe("# A\n");
-  expect(await store.read("a")).toEqual(r);
+  expect(await store.read(a.ref)).toEqual(r);
 });
 
-test("a stale baseHash throws 409 with the current copy and writes nothing", async () => {
-  await store.create("a", {
+test("a write with a stale base hash is refused with the stale message", async () => {
+  const a = await agent();
+  await store.create(a, {
     "agent.yaml": "harness: claude\nruntime: docker\n",
-    "AGENTS.md": "one",
+    "persona.md": "one",
   });
   const err = await store
-    .write("a", {
-      "AGENTS.md": { content: "two", baseHash: sha("one") },
+    .write(a.ref, {
+      "persona.md": { content: "two", baseHash: sha("one") },
       "agent.yaml": { content: "harness: claude\nruntime: local\n", baseHash: sha("stale") },
     })
     .catch((e) => e);
   expect(err).toBeInstanceOf(ApiError);
-  expect(err).toMatchObject({
-    status: 409,
-    code: "config_stale",
-    message: "This configuration changed since you opened it. Reload to see the change.",
+  expect(err).toMatchObject({ status: 409, code: "config_stale", message: CONFIG_STALE });
+  // Nothing is written, not even the change whose base matched.
+  const now = await store.read(a.ref);
+  expect(now["persona.md"].content).toBe("one");
+  expect(now["agent.yaml"].content).toBe("harness: claude\nruntime: docker\n");
+  // A null base is stale once the document exists.
+  await expect(
+    store.write(a.ref, { "persona.md": { content: "three", baseHash: null } }),
+  ).rejects.toThrow(CONFIG_STALE);
+});
+
+test("an agent's persona is persona.md", async () => {
+  const a = await agent();
+  await store.create(a, {
+    "agent.yaml": "harness: claude\nruntime: docker\n",
+    "persona.md": "# Reviewer\nYou review.\n",
   });
-  expect(readFileSync(path.join(dir("a"), "AGENTS.md"), "utf8")).toBe("one");
-  expect(readFileSync(path.join(dir("a"), "agent.yaml"), "utf8")).toBe(
-    "harness: claude\nruntime: docker\n",
-  );
+  const r = await store.parsed(a.ref);
+  if ("issues" in r) throw new Error(JSON.stringify(r.issues));
+  expect(r.persona).toBe("# Reviewer\nYou review.\n");
+  // Stored as the persona.md document of the agent's principal id.
+  const docs = await new ConfigDocuments(t.db).read({ kind: "agent", id: a.id });
+  expect(docs.get("persona.md")?.content).toBe("# Reviewer\nYou review.\n");
 });
 
-test("a link anywhere in the config folder fails read with WorkspaceError", async () => {
-  await store.create("a", {});
-  const secret = path.join(home, "secret");
-  writeFileSync(secret, "x");
-  symlinkSync(secret, path.join(dir("a"), "agent.yaml"));
-  await expect(store.read("a")).rejects.toBeInstanceOf(WorkspaceError);
-  rmSync(path.join(dir("a"), "agent.yaml"));
-  const outside = mkdtempSync(path.join(tmpdir(), "out-"));
-  rmSync(dir("a"), { recursive: true });
-  symlinkSync(outside, dir("a"));
-  await expect(store.read("a")).rejects.toBeInstanceOf(WorkspaceError);
-});
-
-test("write refuses a linked config/ or agent.yaml with WorkspaceError and leaves the target unchanged", async () => {
-  await store.create("a", { "agent.yaml": "harness: claude\nruntime: docker\n" });
-  const target = path.join(home, "target.yaml");
-  writeFileSync(target, "keep\n");
-  rmSync(path.join(dir("a"), "agent.yaml"));
-  symlinkSync(target, path.join(dir("a"), "agent.yaml"));
-  const change = {
-    "agent.yaml": { content: "harness: claude\nruntime: local\n", baseHash: sha("keep\n") },
-  };
-  await expect(store.write("a", change)).rejects.toBeInstanceOf(WorkspaceError);
-  expect(readFileSync(target, "utf8")).toBe("keep\n");
-
-  const outside = mkdtempSync(path.join(tmpdir(), "out-"));
-  writeFileSync(path.join(outside, "agent.yaml"), "keep\n");
-  rmSync(dir("a"), { recursive: true });
-  symlinkSync(outside, dir("a"));
-  await expect(store.write("a", change)).rejects.toBeInstanceOf(WorkspaceError);
-  expect(readFileSync(path.join(outside, "agent.yaml"), "utf8")).toBe("keep\n");
-
-  // The agent's folder itself a link: its config/ is a real folder, outside agents/.
-  mkdirSync(path.join(outside, "config"));
-  writeFileSync(path.join(outside, "config", "agent.yaml"), "keep\n");
-  rmSync(dir("a"));
-  rmSync(path.dirname(dir("a")), { recursive: true });
-  symlinkSync(outside, path.dirname(dir("a")));
-  await expect(store.write("a", change)).rejects.toBeInstanceOf(WorkspaceError);
-  expect(readFileSync(path.join(outside, "config", "agent.yaml"), "utf8")).toBe("keep\n");
-  rmSync(outside, { recursive: true });
+test.each([
+  ["agent.yaml", { "agent.yaml": "runtime: [x" }],
+  [
+    "settings.json",
+    { "agent.yaml": "harness: claude\nruntime: docker\n", "settings.json": "{ not json" },
+  ],
+  ["mcp.json", { "agent.yaml": "harness: claude\nruntime: docker\n", "mcp.json": "[1" }],
+  [
+    "codex.toml",
+    { "agent.yaml": "harness: codex\nruntime: docker\n", "codex.toml": "web_search = " },
+  ],
+] as const)("a parse error names the document: %s", async (name, docs) => {
+  const a = await agent();
+  await store.create(a, docs);
+  const r = await store.parsed(a.ref);
+  expect("issues" in r && r.issues.map((i) => i.file)).toEqual([name]);
 });
 
 test("create refuses a linked config/ or agent folder and writes nothing through it", async () => {
   const outside = mkdtempSync(path.join(tmpdir(), "out-"));
   try {
-    mkdirSync(path.dirname(dir("a")), { recursive: true });
-    symlinkSync(outside, dir("a"));
+    const a = await agent();
+    mkdirSync(path.dirname(dir(a.ref)), { recursive: true });
+    symlinkSync(outside, dir(a.ref));
     await expect(
-      store.create("a", { "agent.yaml": "harness: claude\nruntime: local\n" }),
+      store.create(a, { "agent.yaml": "harness: claude\nruntime: local\n" }),
     ).rejects.toBeInstanceOf(FieldError);
-    expect(existsSync(path.join(outside, "agent.yaml"))).toBe(false);
+    expect((await store.read(a.ref))["agent.yaml"].content).toBeNull();
 
     // The agent's folder itself a link: config/ would land outside agents/.
+    const b = await agent();
     mkdirSync(path.join(home, "agents"), { recursive: true });
-    symlinkSync(outside, path.join(home, "agents", "b"));
+    symlinkSync(outside, path.join(home, "agents", b.ref));
     await expect(
-      store.create("b", { "agent.yaml": "harness: claude\nruntime: local\n" }),
+      store.create(b, { "agent.yaml": "harness: claude\nruntime: local\n" }),
     ).rejects.toBeInstanceOf(WorkspaceError);
-    expect(existsSync(path.join(outside, "config", "agent.yaml"))).toBe(false);
+    expect(existsSync(path.join(outside, "config"))).toBe(false);
+    expect((await store.read(b.ref))["agent.yaml"].content).toBeNull();
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
 });
 
+test("discard removes the agent's documents and its config/ folder", async () => {
+  const a = await agent();
+  await store.create(a, { "agent.yaml": "harness: claude\nruntime: local\n" });
+  await store.discard(a);
+  expect((await store.read(a.ref))["agent.yaml"].content).toBeNull();
+  expect(existsSync(dir(a.ref))).toBe(false);
+});
+
 test("discard refuses a linked agent folder and removes nothing outside agents/", async () => {
   const outside = mkdtempSync(path.join(tmpdir(), "out-"));
   try {
-    mkdirSync(path.join(outside, "config"), { recursive: true });
-    writeFileSync(path.join(outside, "config", "agent.yaml"), "harness: claude\nruntime: local\n");
+    const b = await agent();
+    mkdirSync(path.join(outside, "config", "skills"), { recursive: true });
+    writeFileSync(path.join(outside, "config", "skills", "SKILL.md"), "s");
     mkdirSync(path.join(home, "agents"), { recursive: true });
-    symlinkSync(outside, path.join(home, "agents", "b"));
-    await expect(store.discard("b")).rejects.toBeInstanceOf(WorkspaceError);
-    expect(existsSync(path.join(outside, "config", "agent.yaml"))).toBe(true);
+    symlinkSync(outside, path.join(home, "agents", b.ref));
+    await expect(store.discard(b)).rejects.toBeInstanceOf(WorkspaceError);
+    expect(existsSync(path.join(outside, "config", "skills", "SKILL.md"))).toBe(true);
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
 });
 
 test("parsed returns issues for broken yaml, never throws", async () => {
-  await store.create("a", { "agent.yaml": "runtime: [x" });
-  const r = await store.parsed("a");
-  expect(r).toMatchObject({ issues: [{ severity: "error", file: "agent.yaml" }] });
-  await store.create("b", { "agent.yaml": "harness: claude\nruntime: docker\nbogus: 1\n" });
-  expect(await store.parsed("b")).toMatchObject({ issues: [{ file: "agent.yaml" }] });
-  await store.create("c", {});
-  expect(await store.parsed("c")).toMatchObject({ issues: [{ file: "agent.yaml" }] });
-  await store.create("d", {
-    "agent.yaml": "harness: claude\nruntime: docker\n",
-    "settings.json": '{"env":{}}',
+  const [a, b, c] = [await agent(), await agent(), await agent()];
+  await store.create(a, { "agent.yaml": "runtime: [x" });
+  expect(await store.parsed(a.ref)).toMatchObject({
+    issues: [{ severity: "error", file: "agent.yaml" }],
   });
-  expect(await store.parsed("d")).toMatchObject({ issues: [{ file: "settings.json" }] });
+  await store.create(b, { "agent.yaml": "harness: claude\nruntime: docker\nbogus: 1\n" });
+  expect(await store.parsed(b.ref)).toMatchObject({ issues: [{ file: "agent.yaml" }] });
+  await store.create(c, {});
+  expect(await store.parsed(c.ref)).toMatchObject({ issues: [{ file: "agent.yaml" }] });
 });
 
 test("an unknown key in agent.yaml: a constant message, its path and line point at the key", async () => {
-  await store.create("u", {
+  const u = await agent();
+  await store.create(u, {
     "agent.yaml": "harness: claude\nruntime: docker\nchief_of_staff: true\n",
   });
-  expect(await store.parsed("u")).toMatchObject({
+  expect(await store.parsed(u.ref)).toMatchObject({
     issues: [{ file: "agent.yaml", message: "Unknown field.", path: "chief_of_staff", line: 3 }],
   });
 });
@@ -175,8 +192,9 @@ test.each([
   ["env", "env:\n  sk-proj-AbCdEf123: x\n"],
   ["secrets", "secrets:\n  sk-proj-AbCdEf123: GH\n"],
 ])("a token as a name in %s: the issue is at the map, never echoing it", async (map, yaml) => {
-  await store.create("t", { "agent.yaml": `harness: claude\nruntime: docker\n${yaml}` });
-  const r = await store.parsed("t");
+  const a = await agent();
+  await store.create(a, { "agent.yaml": `harness: claude\nruntime: docker\n${yaml}` });
+  const r = await store.parsed(a.ref);
   const issues = "issues" in r ? r.issues : [];
   expect(issues.length).toBeGreaterThan(0);
   expect(issues.every((i) => i.path === map)).toBe(true);
@@ -193,45 +211,44 @@ test("storedRuntime reads agent.yaml alone, leniently: absent is docker; unreada
   expect(storedRuntime(null)).toBeNull();
 });
 
-test("runtimeOf: the runtime of record, read from agent.yaml's runtime key alone; never a default", async () => {
-  await store.create("ok", {
-    "agent.yaml": "harness: claude\nruntime: local\n",
-    "settings.json": "{bad",
-  });
-  expect(await store.runtimeOf("ok")).toBe("local");
-  // A stray key or a bad field elsewhere doesn't matter: a start fails on those anyway.
-  await store.create("stray", {
-    "agent.yaml": "harness: claude\nruntime: docker\nbogus: 1\nmodel: 7\n",
-  });
-  expect(await store.runtimeOf("stray")).toBe("docker");
-  await store.create("absent", { "agent.yaml": "credential: work\n" });
-  expect(await store.runtimeOf("absent")).toBe("unknown");
-  await store.create("empty", { "agent.yaml": "" });
-  expect(await store.runtimeOf("empty")).toBe("unknown");
-  await store.create("bad", { "agent.yaml": "runtime: podman\n" });
-  expect(await store.runtimeOf("bad")).toBe("unknown");
-  await store.create("syntax", { "agent.yaml": "runtime: [docker\n" });
-  expect(await store.runtimeOf("syntax")).toBe("unknown");
-  await store.create("missing", { "AGENTS.md": "x" });
-  expect(await store.runtimeOf("missing")).toBe("unknown");
-  // No config/ at all (a terminated agent whose folder is gone).
-  expect(await store.runtimeOf("gone")).toBe("unknown");
-  // Unreadable: a link is never followed.
-  await store.create("link", {});
-  const target = path.join(home, "elsewhere.yaml");
-  writeFileSync(target, "harness: claude\nruntime: local\n");
-  symlinkSync(target, path.join(dir("link"), "agent.yaml"));
-  expect(await store.runtimeOf("link")).toBe("unknown");
+test.each([
+  [
+    "a bad settings.json beside it",
+    { "agent.yaml": "harness: claude\nruntime: local\n", "settings.json": "{bad" },
+    "local",
+  ],
+  [
+    "a stray key and a bad field",
+    { "agent.yaml": "harness: claude\nruntime: docker\nbogus: 1\nmodel: 7\n" },
+    "docker",
+  ],
+  ["no runtime key", { "agent.yaml": "credential: work\n" }, "unknown"],
+  ["an empty agent.yaml", { "agent.yaml": "" }, "unknown"],
+  ["a runtime that isn't one", { "agent.yaml": "runtime: podman\n" }, "unknown"],
+  ["a syntax error", { "agent.yaml": "runtime: [docker\n" }, "unknown"],
+  ["no agent.yaml", { "persona.md": "x" }, "unknown"],
+] as const)(
+  "runtimeOf, %s: read from agent.yaml's runtime key alone, never a default",
+  async (_, docs, want) => {
+    const a = await agent();
+    await store.create(a, docs);
+    expect(await store.runtimeOf(a.ref)).toBe(want);
+  },
+);
+
+test("runtimeOf a ref no principal holds is unknown", async () => {
+  expect(await store.runtimeOf("zzzzzzzz")).toBe("unknown");
 });
 
 test("parsed returns yaml, doc and persona for a valid config", async () => {
-  await store.create("a", {
+  const [a, b] = [await agent(), await agent()];
+  await store.create(a, {
     "agent.yaml": "harness: claude\nruntime: docker\nmodel: opus\n",
-    "AGENTS.md": "# Persona\n",
+    "persona.md": "# Persona\n",
     "settings.json": '{"permissions":{}}',
     "mcp.json": '{"mcpServers":{"x":{}}}',
   });
-  const r = await store.parsed("a");
+  const r = await store.parsed(a.ref);
   if ("issues" in r) throw new Error(JSON.stringify(r.issues));
   expect(r.yaml).toMatchObject({ runtime: "docker", model: "opus" });
   expect(r.doc).toEqual({
@@ -240,48 +257,53 @@ test("parsed returns yaml, doc and persona for a valid config", async () => {
     mcp: { mcpServers: { x: {} } },
   });
   expect(r.persona).toBe("# Persona\n");
-  await store.create("b", { "agent.yaml": "harness: claude\nruntime: local\n" });
-  const b = await store.parsed("b");
-  if ("issues" in b) throw new Error("issues");
-  expect(b.persona).toBeNull();
-  expect(b.doc.settings).toEqual({});
-  expect(b.doc.mcp).toEqual({ mcpServers: {} });
+  await store.create(b, { "agent.yaml": "harness: claude\nruntime: local\n" });
+  const pb = await store.parsed(b.ref);
+  if ("issues" in pb) throw new Error("issues");
+  expect(pb.persona).toBeNull();
+  expect(pb.doc.settings).toEqual({});
+  expect(pb.doc.mcp).toEqual({ mcpServers: {} });
 });
 
-test("all lists every agent folder, an invalid one as yaml null", async () => {
-  await store.create("good", { "agent.yaml": "harness: claude\nruntime: docker\n" });
-  await store.create("bad", { "agent.yaml": "runtime: [x" });
+test("all lists every agent with documents by ref, an invalid one as yaml null; maySpawns reads may_spawn alone", async () => {
+  expect(await store.all()).toEqual([]);
+  const [good, bad] = [await agent(), await agent()];
+  await store.create(good, {
+    "agent.yaml": "harness: claude\nruntime: docker\nmay_spawn: [dev]\n",
+  });
+  await store.create(bad, { "agent.yaml": "runtime: docker\nmay_spawn: [rev]\nbogus: 1\n" });
   const all = await store.all();
-  expect(all.map((a) => a.ref).sort()).toEqual(["bad", "good"]);
-  expect(all.find((a) => a.ref === "bad")?.yaml).toBeNull();
-  expect(all.find((a) => a.ref === "good")?.yaml).toMatchObject({ runtime: "docker" });
-  expect(
-    await new AgentConfigStore({
-      brownieHome: path.join(home, "none"),
-      lock: new KeyedMutex(),
-    }).all(),
-  ).toEqual([]);
+  expect(all.map((a) => a.ref).sort()).toEqual([good.ref, bad.ref].sort());
+  expect(all.find((a) => a.ref === bad.ref)?.yaml).toBeNull();
+  expect(all.find((a) => a.ref === good.ref)?.yaml).toMatchObject({ runtime: "docker" });
+  expect(new Map((await store.maySpawns()).map((m) => [m.ref, m.maySpawn]))).toEqual(
+    new Map([
+      [good.ref, ["dev"]],
+      [bad.ref, ["rev"]],
+    ]),
+  );
 });
 
 test("create claims the folder (folder_exists) and copies skills without following links", async () => {
+  const a = await agent();
   const src = mkdtempSync(path.join(tmpdir(), "skills-"));
   mkdirSync(path.join(src, "s1/sub"), { recursive: true });
   writeFileSync(path.join(src, "s1/SKILL.md"), "skill");
   writeFileSync(path.join(src, "s1/sub/x.txt"), "x");
   writeFileSync(path.join(home, "secret"), "PRIVATE");
   symlinkSync(path.join(home, "secret"), path.join(src, "s1/link"));
-  await store.create("a", { "AGENTS.md": "p" }, src);
-  expect(readFileSync(path.join(dir("a"), "skills/s1/SKILL.md"), "utf8")).toBe("skill");
-  expect(readFileSync(path.join(dir("a"), "skills/s1/sub/x.txt"), "utf8")).toBe("x");
-  expect(existsSync(path.join(dir("a"), "skills/s1/link"))).toBe(false);
-  const err = await store.create("a", {}).catch((e) => e);
+  await store.create(a, { "persona.md": "p" }, src);
+  expect(readFileSync(path.join(dir(a.ref), "skills/s1/SKILL.md"), "utf8")).toBe("skill");
+  expect(readFileSync(path.join(dir(a.ref), "skills/s1/sub/x.txt"), "utf8")).toBe("x");
+  expect(existsSync(path.join(dir(a.ref), "skills/s1/link"))).toBe(false);
+  const err = await store.create(a, {}).catch((e) => e);
   expect(err).toBeInstanceOf(FieldError);
   expect(err).toMatchObject({ status: 409, code: "folder_exists" });
 });
 
 const files = (over: Partial<Record<string, string>>) =>
   Object.fromEntries(
-    ["agent.yaml", "AGENTS.md", "settings.json", "mcp.json", "codex.toml"].map((f) => [
+    ["agent.yaml", "persona.md", "settings.json", "mcp.json", "codex.toml"].map((f) => [
       f,
       { content: over[f] ?? null },
     ]),
@@ -340,6 +362,7 @@ test("codex.toml: a TOML error, and a key Codex settings don't take, are issues 
 });
 
 test("the config files include codex.toml", async () => {
-  await store.create("a", { "codex.toml": 'web_search = "live"\n' });
-  expect((await store.read("a"))["codex.toml"]?.content).toBe('web_search = "live"\n');
+  const a = await agent();
+  await store.create(a, { "codex.toml": 'web_search = "live"\n' });
+  expect((await store.read(a.ref))["codex.toml"]?.content).toBe('web_search = "live"\n');
 });

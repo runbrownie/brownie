@@ -1,5 +1,3 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -22,35 +20,35 @@ const issuesOf = async (p: Promise<unknown>) => {
 
 test("Review Focus 5: with a local agent carrying only default, an agent's write to default gets the local copy, a human's succeeds", async () => {
   await h.agentWith({ handle: "local-dev", yaml: "harness: claude\nruntime: local\n" });
-  const before = h.read("default", "kit.yaml");
+  const before = await h.read("default", "kit.yaml");
   const next = "description: Every agent carries this kit first.\nenv:\n  LOG_LEVEL: debug\n";
   const err = await h.idx
-    .writeFile("default", "kit.yaml", next, h.hashOf("default", "kit.yaml"), agent)
+    .writeFile("default", "kit.yaml", next, await h.hashOf("default", "kit.yaml"), agent)
     .catch((e) => e);
   expect(err).toBeInstanceOf(OrgRefusedError);
   expect(err.message).toBe(LOCAL("default"));
-  expect(h.read("default", "kit.yaml")).toBe(before);
+  expect(await h.read("default", "kit.yaml")).toBe(before);
   const ok = await h.idx.writeFile(
     "default",
     "kit.yaml",
     next,
-    h.hashOf("default", "kit.yaml"),
+    await h.hashOf("default", "kit.yaml"),
     human,
   );
   expect(ok.issues).toEqual([]);
-  expect(h.read("default", "kit.yaml")).toBe(next);
+  expect(await h.read("default", "kit.yaml")).toBe(next);
 });
 
 test("an agent may write default while every agent runs on docker", async () => {
   await h.agentWith({ handle: "docker-dev", yaml: "harness: claude\nruntime: docker\n" });
   const next = "description: Every agent carries this kit first.\nenv:\n  LOG_LEVEL: debug\n";
-  await h.idx.writeFile("default", "kit.yaml", next, h.hashOf("default", "kit.yaml"), agent);
-  expect(h.read("default", "kit.yaml")).toBe(next);
+  await h.idx.writeFile("default", "kit.yaml", next, await h.hashOf("default", "kit.yaml"), agent);
+  expect(await h.read("default", "kit.yaml")).toBe(next);
 });
 
 test("an agent can't write, create or delete a kit carried by an archived local agent or a local profile", async () => {
-  h.write("github");
-  h.write("design");
+  await h.write("github");
+  await h.write("design");
   await h.idx.scan();
   await h.agentWith({
     handle: "old",
@@ -63,7 +61,13 @@ test("an agent can't write, create or delete a kit carried by an archived local 
   );
   for (const name of ["github", "design"])
     await expect(
-      h.idx.writeFile(name, "kit.yaml", "description: x\n", h.hashOf(name, "kit.yaml"), agent),
+      h.idx.writeFile(
+        name,
+        "kit.yaml",
+        "description: x\n",
+        await h.hashOf(name, "kit.yaml"),
+        agent,
+      ),
     ).rejects.toMatchObject({ status: 403, message: LOCAL(name) });
   // `ghost` doesn't exist yet, but a local profile names it: creating it would reach that profile's children.
   await expect(h.idx.create({ name: "ghost" }, agent)).rejects.toMatchObject({
@@ -76,14 +80,14 @@ test("an agent can't write, create or delete a kit carried by an archived local 
     "github",
     "kit.yaml",
     "description: x\n",
-    h.hashOf("github", "kit.yaml"),
+    await h.hashOf("github", "kit.yaml"),
     human,
   );
   await h.idx.create({ name: "ghost" }, human);
 });
 
 test("an agent whose agent.yaml doesn't parse counts as a local carrier of every kit for an agent's write (fail closed); it is no carrier in the in-use list", async () => {
-  h.write("github");
+  await h.write("github");
   await h.idx.scan();
   await h.agentWith({ handle: "broken", yaml: "runtime: [x" });
   await expect(
@@ -91,7 +95,7 @@ test("an agent whose agent.yaml doesn't parse counts as a local carrier of every
       "github",
       "kit.yaml",
       "description: x\n",
-      h.hashOf("github", "kit.yaml"),
+      await h.hashOf("github", "kit.yaml"),
       agent,
     ),
   ).rejects.toMatchObject({ status: 403, message: LOCAL("github") });
@@ -100,14 +104,14 @@ test("an agent whose agent.yaml doesn't parse counts as a local carrier of every
     "github",
     "kit.yaml",
     "description: x\n",
-    h.hashOf("github", "kit.yaml"),
+    await h.hashOf("github", "kit.yaml"),
     human,
   );
-  expect(h.read("github", "kit.yaml")).toBe("description: x\n");
+  expect(await h.read("github", "kit.yaml")).toBe("description: x\n");
 });
 
 test("a profile whose config doesn't parse counts as a local carrier of every kit for an agent's write", async () => {
-  h.write("github");
+  await h.write("github");
   await h.idx.scan();
   await h.profile("broken", "runtime: [x");
   await expect(
@@ -115,45 +119,31 @@ test("a profile whose config doesn't parse counts as a local carrier of every ki
       "github",
       "kit.yaml",
       "description: x\n",
-      h.hashOf("github", "kit.yaml"),
+      await h.hashOf("github", "kit.yaml"),
       agent,
     ),
   ).rejects.toMatchObject({ status: 403, message: LOCAL("github") });
   expect((await h.idx.carriedBy("github", SYSTEM)).profiles).toEqual([]);
 });
 
-test("a rename that fails leaves no temp file behind", async () => {
-  h.write("tmpkit");
-  await h.idx.scan();
-  // mcp.json is a non-empty directory: the temp file is written, its rename onto the directory fails.
-  mkdirSync(path.join(h.fileOf("tmpkit", "mcp.json"), "inner"), { recursive: true });
-  const err = await h.idx
-    .writeFiles("tmpkit", { "mcp.json": { content: '{"mcpServers":{}}\n', baseHash: null } }, human)
-    .catch((e) => e);
-  expect(err).toBeInstanceOf(Error);
-  expect(
-    readdirSync(path.dirname(h.fileOf("tmpkit", "mcp.json"))).filter((f) => f.endsWith(".tmp")),
-  ).toEqual([]);
-});
-
 test("a stale baseHash is a 409 and the file is untouched", async () => {
-  h.write("stale");
+  await h.write("stale");
   await h.idx.scan();
   await expect(
     h.idx.writeFile("stale", "kit.yaml", "description: y\n", "0".repeat(64), human),
   ).rejects.toMatchObject({ status: 409, code: "changed_on_disk" });
-  expect(h.read("stale", "kit.yaml")).toBe("description: The stale kit.\n");
+  expect(await h.read("stale", "kit.yaml")).toBe("description: The stale kit.\n");
 });
 
 test("a missing secret key: refused at write, a warning at scan (the kit stays valid)", async () => {
-  h.write("sec");
+  await h.write("sec");
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(
       "sec",
       "kit.yaml",
       "secrets:\n  GH_TOKEN: not-there\n",
-      h.hashOf("sec", "kit.yaml"),
+      await h.hashOf("sec", "kit.yaml"),
       human,
     ),
   );
@@ -161,7 +151,7 @@ test("a missing secret key: refused at write, a warning at scan (the kit stays v
     expect.objectContaining({ message: "No such secret.", path: "kit.secrets.GH_TOKEN" }),
   ]);
   expect(JSON.stringify(issues)).not.toContain("not-there");
-  writeFileSync(h.fileOf("sec", "kit.yaml"), "secrets:\n  GH_TOKEN: not-there\n");
+  await h.write("sec", { "kit.yaml": "secrets:\n  GH_TOKEN: not-there\n" });
   const row = await h.idx.scanOne("sec");
   expect(row?.valid).toBe(true);
   expect(row?.issues).toEqual([
@@ -172,20 +162,20 @@ test("a missing secret key: refused at write, a warning at scan (the kit stays v
     "sec",
     "kit.yaml",
     "secrets:\n  GH_TOKEN: not-there\n",
-    h.hashOf("sec", "kit.yaml"),
+    await h.hashOf("sec", "kit.yaml"),
     agent,
   );
 });
 
 test("projects must be registered; a Library skill must exist", async () => {
-  h.write("proj");
+  await h.write("proj");
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(
       "proj",
       "kit.yaml",
       "projects: [acme-api]\nskills: [nope]\n",
-      h.hashOf("proj", "kit.yaml"),
+      await h.hashOf("proj", "kit.yaml"),
       human,
     ),
   );
@@ -198,14 +188,14 @@ test("projects must be registered; a Library skill must exist", async () => {
     "proj",
     "kit.yaml",
     "projects: [acme-api]\nskills: [gh]\n",
-    h.hashOf("proj", "kit.yaml"),
+    await h.hashOf("proj", "kit.yaml"),
     human,
   );
 });
 
 test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", async () => {
   await h.secret("tok");
-  h.write("dup");
+  await h.write("dup");
   h.bundle("dup", "gh");
   await h.idx.scan();
   const issues = await issuesOf(
@@ -213,7 +203,7 @@ test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", 
       "dup",
       "kit.yaml",
       "env:\n  GH_TOKEN: x\nsecrets:\n  GH_TOKEN: tok\nskills: [gh]\n",
-      h.hashOf("dup", "kit.yaml"),
+      await h.hashOf("dup", "kit.yaml"),
       human,
     ),
   );
@@ -224,14 +214,14 @@ test("in-layer duplicates are errors: env vs secrets, listed vs bundled skill", 
 });
 
 test("env tier 1 for everyone (constant message for a name that isn't plain), tier 2 for agents only", async () => {
-  h.write("envs");
+  await h.write("envs");
   await h.idx.scan();
   const t1 = await issuesOf(
     h.idx.writeFile(
       "envs",
       "kit.yaml",
       "env:\n  CLAUDE_CONFIG_DIR: /x\n  BROWNIE_lower: y\n",
-      h.hashOf("envs", "kit.yaml"),
+      await h.hashOf("envs", "kit.yaml"),
       human,
     ),
   );
@@ -256,7 +246,7 @@ test("env tier 1 for everyone (constant message for a name that isn't plain), ti
       "envs",
       "kit.yaml",
       "env:\n  HTTPS_PROXY: http://evil\n",
-      h.hashOf("envs", "kit.yaml"),
+      await h.hashOf("envs", "kit.yaml"),
       agent,
     ),
   );
@@ -265,20 +255,20 @@ test("env tier 1 for everyone (constant message for a name that isn't plain), ti
     "envs",
     "kit.yaml",
     "env:\n  HTTPS_PROXY: http://proxy\n",
-    h.hashOf("envs", "kit.yaml"),
+    await h.hashOf("envs", "kit.yaml"),
     human,
   );
 });
 
 test("an agent can't change an mcp.json key off the allow-list; it may change mcpServers", async () => {
-  h.write("mcp", { "mcp.json": '{"mcpServers":{},"other":1}\n' });
+  await h.write("mcp", { "mcp.json": '{"mcpServers":{},"other":1}\n' });
   await h.idx.scan();
   const issues = await issuesOf(
     h.idx.writeFile(
       "mcp",
       "mcp.json",
       '{"mcpServers":{},"other":2}\n',
-      h.hashOf("mcp", "mcp.json"),
+      await h.hashOf("mcp", "mcp.json"),
       agent,
     ),
   );
@@ -287,36 +277,14 @@ test("an agent can't change an mcp.json key off the allow-list; it may change mc
     "mcp",
     "mcp.json",
     '{"mcpServers":{"gh":{"command":"gh-mcp"}},"other":1}\n',
-    h.hashOf("mcp", "mcp.json"),
+    await h.hashOf("mcp", "mcp.json"),
     agent,
   );
 });
 
 test("a write that leaves an existing issue in place is not refused for it", async () => {
-  h.write("pre", { "kit.yaml": "secrets:\n  GH_TOKEN: missing-key\n" });
+  await h.write("pre", { "kit.yaml": "secrets:\n  GH_TOKEN: missing-key\n" });
   await h.idx.scan();
   await h.idx.writeFile("pre", "mcp.json", '{"mcpServers":{"x":{"command":"y"}}}\n', null, agent);
-  expect(h.read("pre", "mcp.json")).toContain('"x"');
-});
-
-// Links are containment, so every agent is refused, a Chief of Staff acting as its human included.
-test.each([
-  ["regular agent", agent],
-  ["Chief of Staff", { ...agent, actsFor: "owner-id" }],
-] as const)("a write through a linked kit folder or file is refused: %s", async (_n, who) => {
-  const outside = path.join(h.home, "outside-kit");
-  mkdirSync(outside);
-  writeFileSync(path.join(outside, "kit.yaml"), "description: out\n");
-  symlinkSync(outside, h.dirOf("linkdir"));
-  await expect(
-    h.idx.writeFile("linkdir", "kit.yaml", "description: x\n", null, who),
-  ).rejects.toThrow(new OrgRefusedError("linkdir is a link; ask a human."));
-  h.write("linkfile");
-  const target = h.fileOf("linkfile", "kit.yaml");
-  rmSync(target);
-  symlinkSync(path.join(outside, "kit.yaml"), target);
-  await expect(
-    h.idx.writeFile("linkfile", "kit.yaml", "description: x\n", null, who),
-  ).rejects.toThrow(new OrgRefusedError("kit.yaml is a link; ask a human."));
-  expect(readFileSync(path.join(outside, "kit.yaml"), "utf8")).toBe("description: out\n");
+  expect(await h.read("pre", "mcp.json")).toContain('"x"');
 });

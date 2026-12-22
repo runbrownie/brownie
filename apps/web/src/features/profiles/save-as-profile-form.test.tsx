@@ -47,7 +47,7 @@ const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": file("runtime: docker\n", "h-yaml"),
-    "AGENTS.md": file("You review.\n", "h-md"),
+    "persona.md": file("You review.\n", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),
@@ -392,9 +392,9 @@ test("any other failure says 'Couldn't save' on the outcome line, not a toast; t
 
 test("a dirty page draft: the sheet says it saves the last saved version, and saves it", async () => {
   await openPage();
-  await userEvent.click(screen.getByRole("tab", { name: /AGENTS.md/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /persona.md/ }));
   const text = await waitFor(() => {
-    const t = screen.getByRole("textbox", { name: "AGENTS.md" });
+    const t = screen.getByRole("textbox", { name: "persona.md" });
     expect(t).toHaveAttribute("aria-labelledby");
     return t;
   });

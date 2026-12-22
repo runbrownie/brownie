@@ -36,7 +36,7 @@ export type ProfileConfigDraft = ConfigDraft<PutProfileConfigResponse>;
 
 const FILES: readonly AgentConfigFile[] = [
   "agent.yaml",
-  "AGENTS.md",
+  "persona.md",
   "settings.json",
   "mcp.json",
   "codex.toml",
@@ -62,7 +62,7 @@ export function docFiles(doc: ConfigDoc): Files {
   const own = ownFileOf(doc);
   return {
     "agent.yaml": Object.keys(doc.yaml).length === 0 ? "" : stringify(doc.yaml, { lineWidth: 0 }),
-    "AGENTS.md": "",
+    "persona.md": "",
     "settings.json": own === "settings.json" ? jsonText(doc.settings) : "",
     "mcp.json": jsonText(doc.mcp),
     "codex.toml": own === "codex.toml" ? tomlText(doc.settings) : "",

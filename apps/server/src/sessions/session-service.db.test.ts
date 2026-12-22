@@ -213,10 +213,11 @@ test("a session start sends peer_joined to the parent only, and a session_starte
   ]);
 });
 
-test("the parent's instruction file and config dirs are unchanged by a session start", async () => {
+test("the parent's instruction file, config dirs and config documents are unchanged by a session start", async () => {
   await parentRan();
   const own = tree(cfgOf());
   const config = tree(agentConfigDir(t.brownieHome, t.seededRef("cpo")));
+  const docs = await t.app.configStore.read(t.seededRef("cpo"));
   expect(Object.keys(own)).toContain("CLAUDE.md");
   await (await start()).started;
   const p = await procOf(await handleNamed("pricing"));
@@ -227,6 +228,7 @@ test("the parent's instruction file and config dirs are unchanged by a session s
   expect(own).not.toHaveProperty(memory);
   expect(tree(cfgOf())).toEqual({ ...own, [memory]: "<dir>" });
   expect(tree(agentConfigDir(t.brownieHome, t.seededRef("cpo")))).toEqual(config);
+  expect(await t.app.configStore.read(t.seededRef("cpo"))).toEqual(docs);
 });
 
 test("the session shares the parent's memory folder, and gets a copy of the session's sidecar folder", async () => {

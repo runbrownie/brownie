@@ -1,10 +1,10 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { makeTestApp } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 let cookie: string;
@@ -123,9 +123,6 @@ test("projects: create 201, list, patch, conflicts, delete 204 or 409", async ()
     archivedGrantedTo: [],
   });
   // Dropped from agent.yaml (a hand edit): no longer in use.
-  writeFileSync(
-    path.join(agentConfigDir(t.brownieHome, agent.ref), "agent.yaml"),
-    "harness: claude\nruntime: local\n",
-  );
+  await setAgentDoc(docAt(t.db, agent.ref, "agent.yaml"), "harness: claude\nruntime: local\n");
   expect((await call("DELETE", "/api/projects/app")).statusCode).toBe(204);
 });

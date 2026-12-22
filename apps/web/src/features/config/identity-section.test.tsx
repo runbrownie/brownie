@@ -30,7 +30,7 @@ const cfg = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": file(YAML, "h-yaml"),
-    "AGENTS.md": file("You review.\n", "h-md"),
+    "persona.md": file("You review.\n", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),
@@ -239,6 +239,6 @@ test("the agent.yaml tab says where identity is edited", async () => {
   expect(
     await screen.findByText("Identity is edited on the Configuration tab."),
   ).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("tab", { name: /AGENTS\.md/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /persona\.md/ }));
   expect(screen.queryByText("Identity is edited on the Configuration tab.")).toBeNull();
 });

@@ -218,7 +218,7 @@ function openAgent(
     host: { sysbox, defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
     files: {
       "agent.yaml": file(yaml, "h-yaml"),
-      "AGENTS.md": file("You review.\n", "h-md"),
+      "persona.md": file("You review.\n", "h-md"),
       "settings.json": file(null, null),
       "mcp.json": file(null, null),
       "codex.toml": file(null, null),

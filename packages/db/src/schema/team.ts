@@ -28,22 +28,26 @@ const ts = (n: string) => timestamp(n, { withTimezone: true });
 
 export const profiles = pgTable("profiles", {
   name: text("name").primaryKey(),
-  path: text("path").notNull(),
   /** The parsed profile.yaml plus `bundledSkills`: the real folder names under `skills/`. Null when it did not parse. */
   config: jsonb("config").$type<ProfileIndexed>(),
   issues: jsonb("issues").$type<ProfileIssue[]>().notNull().default([]),
   valid: boolean("valid").notNull().default(false),
-  scannedAt: ts("scanned_at").notNull(),
+  updatedAt: ts("updated_at")
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
 });
 
 export const kits = pgTable("kits", {
   name: text("name").primaryKey(),
-  path: text("path").notNull(),
   /** The parsed kit.yaml. Null when it did not parse. */
   config: jsonb("config").$type<KitYaml>(),
   issues: jsonb("issues").$type<ProfileIssue[]>().notNull().default([]),
   valid: boolean("valid").notNull().default(false),
-  scannedAt: ts("scanned_at").notNull(),
+  updatedAt: ts("updated_at")
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
 });
 
 export const projects = pgTable("projects", {

@@ -6,7 +6,9 @@ import { schema } from "@brownie/db";
 import { createFakeClaude } from "@brownie/harness/testing";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { writeKitFiles } from "../../kits/testing/kit-files.ts";
 import { makeFixtureRepo } from "../../library/testing/fixture-repo.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { secretValue } from "../../secrets/secret-service.ts";
 import { makeTestApp, TEST_ORIGIN } from "../../test/helpers.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
@@ -684,17 +686,15 @@ describe("no tool can set a secret value", () => {
         (await as("owner", "POST", "/api/secrets", { key, displayName: `S ${key}`, value: BASE }))
           .statusCode,
       ).toBe(201);
-    const prof = path.join(t.brownieHome, "profiles", "real-prof");
-    mkdirSync(prof, { recursive: true });
-    writeFileSync(
-      path.join(prof, "profile.yaml"),
-      "description: Real\nharness: claude\nruntime: docker\nsecrets: { TOK: s-one }\n",
-    );
-    writeFileSync(path.join(prof, "AGENTS.md"), "# real\n");
+    await writeProfileFiles(t.db, t.brownieHome, "real-prof", {
+      "profile.yaml":
+        "description: Real\nharness: claude\nruntime: docker\nsecrets: { TOK: s-one }\n",
+      "AGENTS.md": "# real\n",
+    });
     await t.app.profiles.scan();
-    const kit = path.join(t.brownieHome, "kits", "real-kit");
-    mkdirSync(kit, { recursive: true });
-    writeFileSync(path.join(kit, "kit.yaml"), "description: Real.\nsecrets: { TOK2: s-two }\n");
+    await writeKitFiles(t.db, t.brownieHome, "real-kit", {
+      "kit.yaml": "description: Real.\nsecrets: { TOK2: s-two }\n",
+    });
     await t.app.kits.scan();
     const added = await tool("add_skill_source", {
       kind: "folder",

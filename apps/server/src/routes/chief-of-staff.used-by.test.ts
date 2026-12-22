@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -7,6 +7,7 @@ import type { AgentsUsage, CredentialsUsage, DailyUsage, Totals } from "@brownie
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { insertTurn } from "../agents/testing/rows.ts";
+import { kitDoc } from "../kits/testing/kit-files.ts";
 import { makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
 
 /**
@@ -221,7 +222,7 @@ describe("row 18: a refusal names a hidden dependant by its label", () => {
       expect(res.json().error.code).toBe("kit_in_use");
       expectNoC(res.body, sees);
       expect(res.body.includes(LABEL)).toBe(!sees);
-      expect(existsSync(path.join(t.brownieHome, "kits", "acme"))).toBe(true);
+      expect(await kitDoc(t.db, "acme", "kit.yaml")).not.toBeNull();
     },
   );
 
@@ -273,7 +274,7 @@ describe("row 18: a refusal names a hidden dependant by its label", () => {
     expect(res.json().error).toMatchObject({ agents: [], chiefsOfStaff: [LABEL] });
     expect(res.json().error.message).toContain(`Carried by: ${LABEL}.`);
     expectNoC(res.body, false);
-    expect(existsSync(path.join(t.brownieHome, "kits", "private"))).toBe(true);
+    expect(await kitDoc(t.db, "private", "kit.yaml")).not.toBeNull();
   });
 });
 

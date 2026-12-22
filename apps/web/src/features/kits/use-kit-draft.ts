@@ -24,7 +24,7 @@ export type KitDraft = ConfigDraft<KitDetail>;
 
 /**
  * The form's files are an agent's (`agent.yaml`, `mcp.json`): a kit's kit.yaml is read into the yaml slot, so the
- * capability sections bind to it unchanged. A kit has no AGENTS.md or settings.json.
+ * capability sections bind to it unchanged. A kit has no persona.md or settings.json.
  */
 export const SLOT_OF: Record<KitFile, AgentConfigFile> = {
   "kit.yaml": "agent.yaml",
@@ -67,7 +67,7 @@ export function useKitDraft(kit: KitDetail): KitDraft {
   const files = useMemo(() => {
     const out: Record<AgentConfigFile, string> = {
       "agent.yaml": "",
-      "AGENTS.md": "",
+      "persona.md": "",
       "settings.json": "",
       "mcp.json": "",
       "codex.toml": "",

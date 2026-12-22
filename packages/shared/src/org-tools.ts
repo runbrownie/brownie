@@ -99,12 +99,16 @@ export const updateAgentToolSchema = z.strictObject({
     ),
 });
 
-/** `AGENTS.md` through a tool is at most this many bytes, so the JSON-escaped call fits the MCP body limit. */
+/** A persona (an agent's `persona.md`, a profile's `AGENTS.md`) through a tool is at most this many bytes, so the
+ * JSON-escaped call fits the MCP body limit. */
 export const AGENTS_MD_MAX_BYTES = 256 * 1024;
 
 const agentsMdFits = (v: { file: string; content: string }, ctx: z.RefinementCtx) => {
-  if (v.file === "AGENTS.md" && new TextEncoder().encode(v.content).length > AGENTS_MD_MAX_BYTES)
-    ctx.addIssue({ code: "custom", path: ["content"], message: "AGENTS.md is at most 256 KiB." });
+  if (
+    (v.file === "AGENTS.md" || v.file === "persona.md") &&
+    new TextEncoder().encode(v.content).length > AGENTS_MD_MAX_BYTES
+  )
+    ctx.addIssue({ code: "custom", path: ["content"], message: `${v.file} is at most 256 KiB.` });
 };
 
 /** One of an agent's config files, replaced whole (spec §11): the only way to change an agent's configuration. */

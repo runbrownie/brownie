@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -6,11 +6,13 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { ConfigResolver } from "../agents/config-resolver.ts";
-import { AgentConfigStore } from "../agents/config-store.ts";
+import type { AgentConfigStore } from "../agents/config-store.ts";
 import { secretStartError } from "../agents/errors.ts";
 import { PolicyInputs } from "../agents/policy-inputs.ts";
+import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { Vault } from "../crypto/vault.ts";
 import { KitIndex } from "../kits/kit-index.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary } from "../test/library.ts";
 import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
@@ -64,7 +66,7 @@ beforeEach(async () => {
   ]);
   lock = new KeyedMutex();
   const library = hostOnlyLibrary(hs, home);
-  configs = new AgentConfigStore({ brownieHome: home, lock });
+  configs = testConfigStore(t.db, home, lock);
   kits = new KitIndex({
     db: t.db,
     brownieHome: home,
@@ -84,9 +86,7 @@ beforeEach(async () => {
 });
 
 async function writeKit(name: string, yaml: string) {
-  const dir = path.join(home, "kits", name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "kit.yaml"), yaml);
+  await writeKitFiles(t.db, home, name, { "kit.yaml": yaml });
   await kits.scanOne(name);
 }
 
@@ -106,7 +106,7 @@ async function seedAgent(o: {
   });
   const ref = testRef(id);
   const yaml = o.kind === "ephemeral" ? o.yaml : `credential: work\n${o.yaml}`;
-  await configs.create(ref, { "agent.yaml": yaml, "AGENTS.md": "# Persona\n" });
+  await configs.create({ id, ref }, { "agent.yaml": yaml, "persona.md": "# Persona\n" });
   return { id, ref };
 }
 

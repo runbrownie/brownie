@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
 import { eq } from "drizzle-orm";
@@ -59,7 +57,7 @@ const rowOf = async (handle: string) => {
 beforeAll(async () => {
   h = await makeAgentServiceHarness();
   credentialId = await h.addCredential("work");
-  h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
+  await h.writeProfile("tpl", "description: tpl.\nharness: claude\nruntime: docker\n");
   await h.profiles.scan();
   const resolver = new ConfigResolver({
     configs: h.configs,
@@ -150,7 +148,7 @@ async function busy(handle: string) {
 test("a rename and a model change on a running agent: one pending restart, and its changes list the model change", async () => {
   const rt = await busy("ada");
   const { ref } = await rowOf("ada");
-  const yaml = readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8");
+  const yaml = await h.doc(h.docAt(ref, "agent.yaml"));
   const spy = vi.spyOn(rt, "requestRestart");
   const r = await cfg.configure(
     ref,
@@ -198,7 +196,7 @@ test("a rename and a model change on an idle running agent: one restart, and its
   const rt = await runtimes.get(id);
   await rt?.settled();
   if (!rt?.hasProcess()) throw new Error("no process");
-  const yaml = readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8");
+  const yaml = await h.doc(h.docAt(ref, "agent.yaml"));
   // What the pending restart said it applied, at every status it published.
   const seen: string[][] = [];
   const publish = vi.spyOn(rt, "live");
@@ -235,7 +233,7 @@ test("a human's credential change restarts the agent when idle with the change l
   const { id, ref } = await rowOf("cy");
   const startsBefore = driver.starts.length;
   const proc = driver.last;
-  const yaml = readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8");
+  const yaml = await h.doc(h.docAt(ref, "agent.yaml"));
   expect(yaml).toMatch(/credential: work/);
   await cfg.configure(
     ref,
@@ -288,7 +286,7 @@ test("an agent actor's credential change (an agent actor through the config serv
   const actor: Actor = { kind: "agent", id: boss.id, ref: boss.ref, handle: "boss" };
   const startsBefore = driver.starts.length;
   const proc = driver.last;
-  const yaml = readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8");
+  const yaml = await h.doc(h.docAt(ref, "agent.yaml"));
   const r = await cfg.configure(
     ref,
     {
@@ -307,9 +305,7 @@ test("an agent actor's credential change (an agent actor through the config serv
   expect(rt.live().restartPending).toBe(true);
   expect(proc.stopped).toBe(false);
   expect(driver.starts.length).toBe(startsBefore);
-  expect(readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8")).toMatch(
-    /credential: away/,
-  );
+  expect(await h.doc(h.docAt(ref, "agent.yaml"))).toMatch(/credential: away/);
   proc.emit(ev.end());
   await rt.settled();
   expect(rt.live().restartPending).toBe(false);
@@ -336,7 +332,7 @@ test("an agent actor's credential change (an agent actor through the config serv
 /** Saves agent.yaml with `edit` applied, as a human. */
 async function saveYaml(handle: string, edit: (yaml: string) => string) {
   const { ref } = await rowOf(handle);
-  const yaml = readFileSync(path.join(h.configDir(ref), "agent.yaml"), "utf8");
+  const yaml = await h.doc(h.docAt(ref, "agent.yaml"));
   await cfg.configure(
     ref,
     {

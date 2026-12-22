@@ -1355,9 +1355,7 @@ export class AgentService {
     const manager = await this.resolveManager(b.reportsTo, viewer);
 
     // Spec §8.1: the profile is copied into the new agent's `config/`, plus the body's projects, credential, may_spawn.
-    const copy = profile
-      ? await readProfileCopy(profile, profile.name, this.d.profiles.dir)
-      : NO_PROFILE_COPY;
+    const copy = profile ? await readProfileCopy(profile, this.d.profiles.dir) : NO_PROFILE_COPY;
     const { profileYaml, persona } = copy;
     const files = copyFiles(
       copy,
@@ -1461,6 +1459,7 @@ export class AgentService {
     // folders under the ref's lock (config/, then workspace/), then the rows. A failure after a folder removes what
     // this create made (AgentConfigStore.create isn't transactional); the rollback removes the principal.
     const made: {
+      id?: string;
       ref?: string;
       stage: "principal" | "folder" | "rows";
       config: boolean;
@@ -1488,13 +1487,14 @@ export class AgentService {
           throw err;
         });
         const { id } = principal;
+        made.id = id;
         made.ref = principal.ref;
         made.stage = "folder";
         await workspace.lock.run(principal.ref, async () => {
           const written = Object.fromEntries(
             Object.entries(files).filter(([, c]) => c !== null),
           ) as Partial<Record<AgentConfigFile, string>>;
-          await configs.create(principal.ref, written, copy.skillsFrom, copy.avatar);
+          await configs.create({ id, ref: principal.ref }, written, copy.skillsFrom, copy.avatar);
           made.config = true;
           await workspace.seedWorkspace(principal.ref, profile, prep);
         });
@@ -1533,10 +1533,10 @@ export class AgentService {
       if (err instanceof HandleTakenError) throw handleTaken();
       // folder_exists means that folder isn't ours: leave it alone (config/ is ours once its create returned).
       const foreign = err instanceof FieldError && err.code === "folder_exists";
-      const ref = made.ref;
-      if (ref && made.stage !== "principal") {
+      const { id: madeId, ref } = made;
+      if (madeId && ref && made.stage !== "principal") {
         if (made.config && !foreign) await workspace.discard(ref).catch(() => {});
-        if (made.config || !foreign) await configs.discard(ref).catch(() => {});
+        if (made.config || !foreign) await configs.discard({ id: madeId, ref }).catch(() => {});
       }
       throw made.stage === "folder" ? materializeFailure(err, actor) : err;
     }

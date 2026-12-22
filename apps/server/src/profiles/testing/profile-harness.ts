@@ -1,12 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Db, schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { AgentConfigStore } from "../../agents/config-store.ts";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
-import { seedConfigAgent } from "../../agents/testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-agents.ts";
 import { loadConfig } from "../../config.ts";
 import { testKitIndex } from "../../kits/testing/fake-kits.ts";
 import { agentActor } from "../../principals/agent-actor.ts";
@@ -14,7 +13,8 @@ import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
-import { fileHash, ProfileIndex } from "../profile-index.ts";
+import { ProfileIndex } from "../profile-index.ts";
+import { profileDoc, writeProfileFiles } from "./profile-files.ts";
 
 export const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 /** A regular agent: the index judges an actor by its kind alone, so no agent row is needed. */
@@ -56,7 +56,7 @@ export async function makeProfileHarness() {
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
   const policy = new PolicyInputs({ db: t.db });
-  const configs = new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() });
+  const configs = testConfigStore(t.db, home, new KeyedMutex());
   const library = hostOnlyLibrary(hostClaude, home);
   const kits = testKitIndex({ db: t.db, brownieHome: home, library, configs, policy });
   /** The vault's secret values by key, as the proxy password's value check reads them (browser spec §8.7). */
@@ -71,7 +71,6 @@ export async function makeProfileHarness() {
     secretValue: async (key) => secretValues.get(key),
   });
   const dirOf = (n: string) => path.join(home, "profiles", n);
-  const fileOf = (n: string, f: string) => path.join(dirOf(n), f);
   return {
     t,
     db: t.db,
@@ -80,24 +79,25 @@ export async function makeProfileHarness() {
     kits,
     configs,
     secretValues,
+    /** The profile's folder of trees (`skills/`, `files/`, `avatar.svg`). */
     dirOf,
-    fileOf,
-    read: (n: string, f: string) => readFileSync(fileOf(n, f), "utf8"),
-    hashOf: (n: string, f: string) => {
-      const p = fileOf(n, f);
-      return existsSync(p) ? fileHash(readFileSync(p)) : null;
+    /** A document's stored text; absent throws. */
+    async read(n: string, f: string) {
+      const d = await profileDoc(t.db, n, f);
+      if (!d) throw new Error(`no ${f} for profile ${n}`);
+      return d.content;
     },
-    /** `profiles/<name>/` with the given files; profile.yaml and AGENTS.md default to a valid minimal pair. */
-    write(name: string, files: Record<string, string> = {}) {
-      const all = {
+    hashOf: async (n: string, f: string) => (await profileDoc(t.db, n, f))?.hash ?? null,
+    /**
+     * A profile with the given files (`writeProfileFiles`: documents, and tree paths on disk); profile.yaml and
+     * AGENTS.md default to a valid minimal pair. Returns its folder of trees.
+     */
+    async write(name: string, files: Record<string, string | null> = {}) {
+      await writeProfileFiles(t.db, home, name, {
         "profile.yaml": `harness: claude\ndescription: The ${name} profile.\n`,
         "AGENTS.md": `# ${name}\n`,
         ...files,
-      };
-      for (const [rel, content] of Object.entries(all)) {
-        mkdirSync(path.dirname(fileOf(name, rel)), { recursive: true });
-        writeFileSync(fileOf(name, rel), content);
-      }
+      });
       return dirOf(name);
     },
     close: () => t.close(),

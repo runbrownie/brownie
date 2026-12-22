@@ -1,21 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
 import type { ConfigChanges } from "../../agents/config-changes.ts";
 import { ConfigReadModel } from "../../agents/config-read-model.ts";
-import { AgentConfigStore } from "../../agents/config-store.ts";
 import { PolicyInputs } from "../../agents/policy-inputs.ts";
-import { seedConfigAgent } from "../../agents/testing/config-agents.ts";
+import { seedConfigAgent, testConfigStore } from "../../agents/testing/config-agents.ts";
 import { loadConfig } from "../../config.ts";
-import { fileHash, ProfileIndex } from "../../profiles/profile-index.ts";
+import { ProfileIndex } from "../../profiles/profile-index.ts";
+import { writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
 import { KitIndex } from "../kit-index.ts";
+import { kitDoc, writeKitFiles } from "./kit-files.ts";
 
 export const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 /** A regular agent: the index judges an actor by its kind alone, so no agent row is needed. */
@@ -39,7 +40,7 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
     BROWNIE_HOST_CLAUDE_DIR: hostClaude,
   });
   const policy = new PolicyInputs({ db: t.db });
-  const configs = new AgentConfigStore({ brownieHome: home, lock: new KeyedMutex() });
+  const configs = testConfigStore(t.db, home, new KeyedMutex());
   const library = hostOnlyLibrary(hostClaude, home);
   const readModel = new ConfigReadModel({ db: t.db, configs });
   const idx = new KitIndex({
@@ -53,7 +54,6 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
   const profiles = new ProfileIndex({ db: t.db, config, library, policy, configs, kits: idx });
   await idx.ensureDefault();
   const dirOf = (n: string) => path.join(home, "kits", n);
-  const fileOf = (n: string, f: string) => path.join(dirOf(n), f);
   return {
     t,
     db: t.db,
@@ -62,20 +62,24 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
     configs,
     library,
     profiles,
+    /** The kit's folder of trees (`skills/`). */
     dirOf,
-    fileOf,
-    read: (n: string, f: string) => readFileSync(fileOf(n, f), "utf8"),
-    hashOf: (n: string, f: string) => {
-      const p = fileOf(n, f);
-      return existsSync(p) ? fileHash(readFileSync(p)) : null;
+    /** A document's stored text; absent throws. */
+    async read(n: string, f: string) {
+      const d = await kitDoc(t.db, n, f);
+      if (!d) throw new Error(`no ${f} for kit ${n}`);
+      return d.content;
     },
-    /** `kits/<name>/` with the given files; kit.yaml defaults to a one-line description. */
-    write(name: string, files: Record<string, string> = {}) {
-      const all = { "kit.yaml": `description: The ${name} kit.\n`, ...files };
-      for (const [rel, content] of Object.entries(all)) {
-        mkdirSync(path.dirname(fileOf(name, rel)), { recursive: true });
-        writeFileSync(fileOf(name, rel), content);
-      }
+    hashOf: async (n: string, f: string) => (await kitDoc(t.db, n, f))?.hash ?? null,
+    /**
+     * A kit with the given files (`writeKitFiles`: documents, and tree paths on disk); kit.yaml defaults to a one-line
+     * description. Returns its folder of trees.
+     */
+    async write(name: string, files: Record<string, string | null> = {}) {
+      await writeKitFiles(t.db, home, name, {
+        "kit.yaml": `description: The ${name} kit.\n`,
+        ...files,
+      });
       return dirOf(name);
     },
     /** A bundled skill `kits/<kit>/skills/<skill>/SKILL.md`. */
@@ -85,12 +89,12 @@ export async function makeKitHarness(o: { changes?: () => Pick<ConfigChanges, "k
       writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${skill}\ndescription: x\n---\n`);
       return d;
     },
-    /** A profile folder (indexed), e.g. one that carries a kit. */
+    /** A profile (indexed), e.g. one that carries a kit. */
     async profile(name: string, yaml: string) {
-      const d = path.join(home, "profiles", name);
-      mkdirSync(d, { recursive: true });
-      writeFileSync(path.join(d, "profile.yaml"), yaml);
-      writeFileSync(path.join(d, "AGENTS.md"), `# ${name}\n`);
+      await writeProfileFiles(t.db, home, name, {
+        "profile.yaml": yaml,
+        "AGENTS.md": `# ${name}\n`,
+      });
       await profiles.scanOne(name);
     },
     agentWith: (a: Parameters<typeof seedConfigAgent>[2]) => seedConfigAgent(t.db, home, a),

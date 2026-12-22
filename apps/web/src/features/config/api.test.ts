@@ -29,7 +29,7 @@ const before = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": { content: "runtime: docker\n", hash: "h1" },
-    "AGENTS.md": absent,
+    "persona.md": absent,
     "settings.json": absent,
     "mcp.json": absent,
     "codex.toml": absent,

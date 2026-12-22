@@ -75,7 +75,7 @@ const CHIEF_BUILT_IN_FILES: ReadonlySet<AgentConfigFile> = new Set([
   "settings.json",
   "codex.toml",
   "mcp.json",
-  "AGENTS.md",
+  "persona.md",
 ]);
 const toChiefRef = (s: Session | null) => s?.user.chiefOfStaff?.ref;
 const isFile = (v: unknown): v is AgentConfigFile =>
@@ -274,10 +274,10 @@ function AgentConfigEditor({
   const saveId = useId();
   const labelId = (f: AgentConfigFile) => `${tabsId}-${f}`;
   // The raw tabs: the neutral files and the agent's own harness-owned file (Codex: codex.toml, not settings.json). A
-  // Chief of Staff's role is not a file (CoS spec §3.4): its empty, unused AGENTS.md gets no tab.
+  // Chief of Staff's role is not a file (CoS spec §3.4): its empty, unused persona.md gets no tab.
   const shownFiles = useMemo(
     () =>
-      agentConfigFilesFor(agent.harness).filter((f) => !(agent.chiefOfStaff && f === "AGENTS.md")),
+      agentConfigFilesFor(agent.harness).filter((f) => !(agent.chiefOfStaff && f === "persona.md")),
     [agent.harness, agent.chiefOfStaff],
   );
 

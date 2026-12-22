@@ -1,5 +1,4 @@
-import { constants } from "node:fs";
-import { lstat, open, readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   type Actor,
@@ -38,19 +37,19 @@ export type KitRefs = {
   library: Pick<LibraryIndex, "resolveSkill">;
 };
 
-/** A kit folder as read: parse issues, the folder's structural issues, the doc and the bundled skill names. */
+/** A kit as read: parse issues, its `skills/` tree's structural issues, the doc and the bundled skill names. */
 export type KitRead = {
   doc: KitDoc;
   /** kit.yaml and mcp.json parse errors (and a missing kit.yaml). */
   parseIssues: ProfileIssue[];
-  /** Files a kit can't hold, and links anywhere in it. */
+  /** Links anywhere in its `skills/` tree. */
   structure: ProfileIssue[];
   /** The real folders under `skills/` with a usable name, sorted. */
   bundledSkills: string[];
 };
 
-/** Unsaved content standing in for files on disk. */
-export type KitOverrides = Partial<Record<KitFile, string>>;
+/** A kit's documents by name, as stored or as they would be written; an absent one is missing. */
+export type KitTexts = Partial<Record<KitFile, string>>;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -60,34 +59,6 @@ const err = (
   message: string,
   extra: Partial<ProfileIssue> = {},
 ): ProfileIssue => ({ severity: "error", file, message, ...extra });
-
-/** A file's text through `O_NOFOLLOW`; undefined when absent. A link is a structural issue, so it's never read. */
-async function readKitFile(
-  dir: string,
-  file: KitFile,
-  overrides: KitOverrides | undefined,
-  structure: ProfileIssue[],
-): Promise<string | undefined> {
-  if (overrides?.[file] !== undefined) return overrides[file];
-  const p = path.join(dir, file);
-  const st = await lstat(p).catch(() => undefined);
-  if (!st) return undefined;
-  if (!st.isFile()) {
-    structure.push(err(file, `${file} must be a file, not a link.`));
-    return undefined;
-  }
-  try {
-    const h = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      return await h.readFile("utf8");
-    } finally {
-      await h.close();
-    }
-  } catch {
-    structure.push(err(file, `${file} can't be read.`));
-    return undefined;
-  }
-}
 
 /** Every entry under `dir` (hidden ones too: a bundled skill is mounted whole) must be a real folder or file. */
 async function hasLink(dir: string): Promise<boolean> {
@@ -128,22 +99,18 @@ async function bundledSkills(dir: string, structure: ProfileIssue[]): Promise<st
   return names;
 }
 
-/** Reads a kit folder (spec §5.1, §5.3) with `overrides` standing in for unsaved files. Reads only. */
-export async function readKit(dir: string, overrides?: KitOverrides): Promise<KitRead> {
+/**
+ * Reads a kit (spec §5.1, §5.3): its documents (`texts`), and its `skills/` tree under `dir`, which stays on disk.
+ * Reads only.
+ */
+export async function readKit(texts: KitTexts, dir: string): Promise<KitRead> {
   const parseIssues: ProfileIssue[] = [];
-  const structure: ProfileIssue[] = [];
   let yaml: Record<string, unknown> = {};
   let mcp: KitDoc["mcp"] = { mcpServers: {} };
 
-  const own = await lstat(dir).catch(() => undefined);
-  if (own?.isSymbolicLink())
-    structure.push(err("kit.yaml", "The kit's folder must be a folder, not a link."));
-
-  const yamlText = await readKitFile(dir, "kit.yaml", overrides, structure);
-  if (yamlText === undefined) {
-    if (!structure.some((i) => i.file === "kit.yaml"))
-      parseIssues.push(err("kit.yaml", "kit.yaml is missing."));
-  } else {
+  const yamlText = texts["kit.yaml"];
+  if (yamlText === undefined) parseIssues.push(err("kit.yaml", "kit.yaml is missing."));
+  else {
     const y = parseYaml(yamlText);
     if (y.error)
       parseIssues.push(
@@ -154,7 +121,7 @@ export async function readKit(dir: string, overrides?: KitOverrides): Promise<Ki
     else parseIssues.push(err("kit.yaml", "kit.yaml must be a mapping."));
   }
 
-  const mcpText = await readKitFile(dir, "mcp.json", overrides, structure);
+  const mcpText = texts["mcp.json"];
   if (mcpText !== undefined) {
     const m = parseJson(mcpText);
     if (m.error)
@@ -166,13 +133,21 @@ export async function readKit(dir: string, overrides?: KitOverrides): Promise<Ki
     else mcp = { ...m.value, mcpServers: m.value.mcpServers };
   }
 
-  // ADR 0039: a kit can't carry a permission rule or a persona, even by accident.
-  for (const file of ["settings.json", "AGENTS.md"] as const)
-    if (await lstat(path.join(dir, file)).catch(() => undefined))
-      structure.push(err(file, `A kit can't hold ${file}.`));
+  return { doc: { yaml, mcp }, parseIssues, ...(await readKitTree(dir)) };
+}
 
-  const skills = own?.isSymbolicLink() ? [] : await bundledSkills(dir, structure);
-  return { doc: { yaml, mcp }, parseIssues, structure, bundledSkills: skills };
+/** A kit's `skills/` tree under `dir`, which stays on disk: its structural issues and its bundled skill names. */
+export async function readKitTree(
+  dir: string,
+): Promise<{ structure: ProfileIssue[]; bundledSkills: string[] }> {
+  const structure: ProfileIssue[] = [];
+  // The folder holds the tree: through a link it would be a folder anywhere on the host.
+  const own = await lstat(dir).catch(() => undefined);
+  if (own?.isSymbolicLink()) {
+    structure.push(err("skills", "The kit's folder must be a folder, not a link."));
+    return { structure, bundledSkills: [] };
+  }
+  return { structure, bundledSkills: await bundledSkills(dir, structure) };
 }
 
 export type KitValidation = {
@@ -187,8 +162,8 @@ export type KitValidation = {
 };
 
 /**
- * The one kit validator (spec §10.2), for every actor and every path, in order: the schema; `settings.json`/`AGENTS.md`
- * and links; in-layer duplicates; env tier 1, then tier 2 for agents; secret keys and projects; for agent actors the
+ * The one kit validator (spec §10.2), for every actor and every path, in order: the schema; links in `skills/`;
+ * in-layer duplicates; env tier 1, then tier 2 for agents; secret keys and projects; for agent actors the
  * rule-1 allow-list over the kit keys (the local-runtime rule is `KitIndex`'s, before any write). Messages never carry a value from a file: an env name
  * only when it is plain (`isStrictEnvDisplayName`), a secret key never.
  */
@@ -213,7 +188,7 @@ export async function validateKit(i: KitValidation): Promise<{
       }
   }
 
-  // 2. Files a kit can't hold, and links.
+  // 2. Links in `skills/`.
   issues.push(...i.after.structure);
 
   // 3. In-layer duplicates (env vs secrets is the schema's): a skill bundled here and listed from the Library. Read

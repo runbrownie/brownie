@@ -18,9 +18,10 @@ import { WorkspaceError } from "../workspace/links.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import type { Workspace } from "../workspace/workspace.ts";
 import { ConfigResolver } from "./config-resolver.ts";
-import { AgentConfigStore } from "./config-store.ts";
+import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
 import { createPrepareStart, type StartPreparer } from "./start.ts";
+import { testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
 
@@ -109,7 +110,7 @@ beforeEach(async () => {
   });
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), "bwn-start-cred-")));
   const lock = new KeyedMutex();
-  configs = new AgentConfigStore({ brownieHome: home, lock });
+  configs = testConfigStore(t.db, home, lock);
   const config = loadConfig({
     DATABASE_URL: t.url,
     BROWNIE_SECRET_KEY: KEY,
@@ -150,7 +151,7 @@ async function seedAgent(
     kind: o.kind ?? "persistent",
     reportsTo: o.reportsTo ?? (await testManagerUserId(t.db)),
   });
-  await configs.create(testRef(id), { "agent.yaml": yaml, "AGENTS.md": "" });
+  await configs.create({ id, ref: testRef(id) }, { "agent.yaml": yaml, "persona.md": "" });
   return reload(id);
 }
 

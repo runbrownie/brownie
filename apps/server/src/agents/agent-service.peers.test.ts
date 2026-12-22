@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { mentionOf } from "@brownie/shared/mentions";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SYSTEM } from "../principals/viewer.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { agentRowOf, makeTestApp } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
@@ -15,13 +14,10 @@ beforeEach(async () => {
     harnesses: { claude: { driver: new FakeDriver() } },
     env: { BROWNIE_AGENT_PORT: "0" },
   });
-  const d = path.join(h.brownieHome, "profiles", "lead");
-  mkdirSync(d, { recursive: true });
-  writeFileSync(
-    path.join(d, "profile.yaml"),
-    "description: Leads.\nharness: claude\nruntime: local\n",
-  );
-  writeFileSync(path.join(d, "AGENTS.md"), "# lead\n");
+  await writeProfileFiles(h.db, h.brownieHome, "lead", {
+    "profile.yaml": "description: Leads.\nharness: claude\nruntime: local\n",
+    "AGENTS.md": "# lead\n",
+  });
   const credId = randomUUID();
   await h.db.insert(schema.credentials).values({
     id: credId,

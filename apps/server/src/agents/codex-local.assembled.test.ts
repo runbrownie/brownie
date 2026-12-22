@@ -16,6 +16,7 @@ import { SYSTEM } from "../principals/viewer.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { mirrorCodexPrefixes } from "../workspace/bwn-rules.ts";
+import { agentDoc, docAt, setAgentDoc } from "./testing/config-agents.ts";
 
 /**
  * Local Codex agents (plan Task 10b, spec §13.1): the registered adapter, the real driver and mapper and the local
@@ -150,8 +151,8 @@ describe("a local Codex agent", () => {
   test("a forbidden command from codex.toml is rendered into the rules", async () => {
     const a = await seed("cxl-rules");
     const workdir = t.seededWorkdir("cxl-rules");
-    const toml = path.join(t.brownieHome, "agents", a.ref, "config", "codex.toml");
-    writeFileSync(toml, 'forbidden_commands = [["git", "push", "--force"]]\n');
+    const toml = docAt(t.db, a.ref, "codex.toml");
+    await setAgentDoc(toml, 'forbidden_commands = [["git", "push", "--force"]]\n');
     await send(a.ref, "hello");
     await until(async () => (await sessionId(a.id)) !== null);
     // The rule first, then its `bwn run` twins (spec §5.5a), as bare `bwn` and as the absolute path.
@@ -197,10 +198,7 @@ describe("the acknowledgement (spec §13.1)", () => {
 
     const ok = await create("cx-ack-b", { acknowledgedRisk: "codex-local" });
     expect(ok.statusCode).toBe(201);
-    const yaml = readFileSync(
-      path.join(t.brownieHome, "agents", ok.json().agent.ref, "config", "agent.yaml"),
-      "utf8",
-    );
+    const yaml = await agentDoc(docAt(t.db, ok.json().agent.ref, "agent.yaml"));
     expect(yaml).toContain("runtime: local");
     expect(yaml).not.toMatch(/acknowledged|codex-local/);
   });
@@ -233,15 +231,10 @@ describe("the acknowledgement (spec §13.1)", () => {
     const refused = await put(local, f1.hash);
     expect(refused.statusCode).toBe(400);
     expect(refused.body).toContain(ACK);
-    expect(
-      readFileSync(path.join(t.brownieHome, "agents", a.ref, "config", "agent.yaml"), "utf8"),
-    ).toContain(DOCKER);
+    expect(await agentDoc(docAt(t.db, a.ref, "agent.yaml"))).toContain(DOCKER);
 
     expect((await put(local, f1.hash, { acknowledgedRisk: "codex-local" })).statusCode).toBe(200);
-    const stored = readFileSync(
-      path.join(t.brownieHome, "agents", a.ref, "config", "agent.yaml"),
-      "utf8",
-    );
+    const stored = await agentDoc(docAt(t.db, a.ref, "agent.yaml"));
     expect(stored).toContain(LOCAL);
     expect(stored).not.toMatch(/acknowledged|codex-local/);
 

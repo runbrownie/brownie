@@ -44,7 +44,7 @@ const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": file("runtime: docker\nmodel: sonnet\n", "h-yaml"),
-    "AGENTS.md": file("You review.\n", "h-md"),
+    "persona.md": file("You review.\n", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),

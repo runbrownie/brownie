@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { type Actor, kitLocalRefusal, LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
@@ -8,6 +8,7 @@ import { parse } from "yaml";
 import { agentFolder } from "../drive/layout.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { FIELD_MSG } from "../field-messages.ts";
+import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -54,8 +55,8 @@ beforeAll(async () => {
   h = await makeAgentServiceHarness();
   human = { kind: "human", ref: await refOfHandle(h.db, "or"), handle: "or" };
   await h.addCredential("work");
-  tpl("dockertpl", "docker");
-  tpl("localtpl", "local");
+  await tpl("dockertpl", "docker");
+  await tpl("localtpl", "local");
   await h.profiles.scan();
   await h.svc.create(body("hr-bot"), human);
   await h.svc.create(body("target"), human);
@@ -134,7 +135,7 @@ test("an agent can't create a local agent: from a local profile, or by picking r
 });
 
 test("an agent may pick runtime docker at creation over a local profile", async () => {
-  h.writeProfile("bare", "harness: claude\ndescription: Bare.\n");
+  await h.writeProfile("bare", "harness: claude\ndescription: Bare.\n");
   await h.profiles.scan();
   expect(
     await h.svc.create({ ...body("dock-1", "localtpl"), runtime: "docker" }, hr),
@@ -155,9 +156,9 @@ test("an agent can't create with a may_spawn that names a local profile", async 
 });
 
 test("an agent can't create when the profile parses local though the index says docker", async () => {
-  tpl("drifting", "docker");
+  await tpl("drifting", "docker");
   await h.profiles.scan();
-  tpl("drifting", "local"); // edited on disk, not rescanned
+  await tpl("drifting", "local"); // edited on disk, not rescanned
   await expect(h.svc.create(body("drift-1", "drifting"), hr)).rejects.toThrow(
     new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
   );
@@ -165,9 +166,13 @@ test("an agent can't create when the profile parses local though the index says 
 });
 
 test("an agent creates from a profile the policy wouldn't let it write: the profile copy is its baseline", async () => {
-  h.writeProfile("rich", "harness: claude\ndescription: Rich.\nimage: ghcr.io/acme/agent:1\n", {
-    "settings.json": '{ "hooks": { "Stop": [] }, "permissions": { "deny": ["Bash(rm)"] } }\n',
-  });
+  await h.writeProfile(
+    "rich",
+    "harness: claude\ndescription: Rich.\nimage: ghcr.io/acme/agent:1\n",
+    {
+      "settings.json": '{ "hooks": { "Stop": [] }, "permissions": { "deny": ["Bash(rm)"] } }\n',
+    },
+  );
   await h.profiles.scan();
   await h.svc.create(body("rich-1", "rich"), hr);
   expect(await rowOf("rich-1")).toBeDefined();
@@ -292,7 +297,7 @@ test("an agent can't report to itself, and a write that finds its human manager 
 });
 
 test("model and effort come from agent.yaml, else null", async () => {
-  h.writeProfile(
+  await h.writeProfile(
     "modeled",
     "harness: claude\ndescription: Modeled.\nmodel: claude-sonnet-4-5\neffort: high\n",
   );
@@ -586,23 +591,20 @@ test("a long first message's first line is cut at 80 characters in the summary",
 
 // ---------- Kits at create: the local-kit refusal (Or §18a item 3) and an explicit empty list ----------
 
-const writeKit = (name: string) => {
-  const dir = path.join(h.home, "kits", name);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(path.join(dir, "kit.yaml"), "description: A kit.\n");
-};
+const writeKit = (name: string) =>
+  writeKitFiles(h.db, h.home, name, { "kit.yaml": "description: A kit.\n" });
 const kitsOf = async (handle: string) =>
   (
-    parse(readFileSync(path.join(h.configDir(await refOf(handle)), "agent.yaml"), "utf8")) as {
+    parse(await h.doc(h.docAt(await refOf(handle), "agent.yaml"))) as {
       kits?: string[];
     }
   ).kits;
 
 test("an agent's create_agent can't add a kit a local-runtime profile carries: Configure's refusal, nothing written", async () => {
-  writeKit("lockit");
-  writeKit("freekit");
-  tpl("lockit-local", "local", "kits: [lockit]\n");
-  tpl("lockit-docker", "docker", "kits: [lockit]\n");
+  await writeKit("lockit");
+  await writeKit("freekit");
+  await tpl("lockit-local", "local", "kits: [lockit]\n");
+  await tpl("lockit-docker", "docker", "kits: [lockit]\n");
   await h.profiles.scan();
   const before = agentFolders();
   // From a profile, and with no profile: the body's kit is the agent's addition.
@@ -655,8 +657,8 @@ test("an agent's create_agent can't add a kit a local-runtime profile carries: C
 });
 
 test("an explicit empty kits list gives an agent no kits though its profile lists some; omitted copies the profile's", async () => {
-  writeKit("lockit");
-  tpl("kitted", "docker", "kits: [lockit]\n");
+  await writeKit("lockit");
+  await tpl("kitted", "docker", "kits: [lockit]\n");
   await h.profiles.scan();
   await h.svc.create({ ...body("nk-1", "kitted"), kits: [] }, human);
   expect((await kitsOf("nk-1")) ?? []).toEqual([]);

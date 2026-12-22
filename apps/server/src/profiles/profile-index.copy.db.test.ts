@@ -8,16 +8,17 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
+import { LOCAL_RUNTIME_REFUSAL, PROFILE_FILES } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { localRefusalFor } from "../agents/config-validate.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
-import { seedConfigAgent } from "../agents/testing/config-agents.ts";
+import { agentDoc, docAt, seedConfigAgent, setAgentDocs } from "../agents/testing/config-agents.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { agentConfigDir, agentWorkdir } from "../workspace/paths.ts";
 import type { ProfileIndex } from "./profile-index.ts";
+import { profileDoc, writeProfileFiles } from "./testing/profile-files.ts";
 import {
   agent,
   human,
@@ -34,7 +35,16 @@ let actors: Awaited<ReturnType<typeof seedAgentActors>>;
 
 const dirOf = (n: string) => path.join(home, "profiles", n);
 const fileOf = (n: string, f: string) => path.join(dirOf(n), f);
-const read = (n: string, f: string) => readFileSync(fileOf(n, f));
+/** A document's text, or a tree file's from disk. */
+const read = async (n: string, f: string) =>
+  (PROFILE_FILES as readonly string[]).includes(f)
+    ? ((await profileDoc(h.db, n, f))?.content ?? null)
+    : readFileSync(fileOf(n, f), "utf8");
+/** Whether anything of profile `n` exists: a document, a row or its folder. */
+const exists = async (n: string) =>
+  (await profileDoc(h.db, n, "profile.yaml")) !== null ||
+  (await h.db.select().from(schema.profiles).where(eq(schema.profiles.name, n))).length > 0 ||
+  existsSync(dirOf(n));
 const b = (from: string, name: string) => ({
   from,
   name,
@@ -49,16 +59,12 @@ harness: claude
 runtime: docker
 effort: high # trailing note
 `;
-function source(name: string, files: Record<string, string> = {}) {
-  mkdirSync(dirOf(name), { recursive: true });
-  writeFileSync(fileOf(name, "profile.yaml"), files["profile.yaml"] ?? SRC_YAML);
-  writeFileSync(fileOf(name, "AGENTS.md"), "# persona\n");
-  for (const [f, c] of Object.entries(files))
-    if (f !== "profile.yaml") {
-      mkdirSync(path.dirname(fileOf(name, f)), { recursive: true });
-      writeFileSync(fileOf(name, f), c);
-    }
-}
+const source = (name: string, files: Record<string, string> = {}) =>
+  writeProfileFiles(h.db, home, name, {
+    "profile.yaml": SRC_YAML,
+    "AGENTS.md": "# persona\n",
+    ...files,
+  });
 
 beforeAll(async () => {
   h = await makeProfileHarness();
@@ -70,11 +76,11 @@ beforeAll(async () => {
 afterAll(() => h.close());
 
 test("a copy rewrites display_name and description and keeps comments", async () => {
-  source("src1", { "AGENTS.md": "# persona\n" });
+  await source("src1", { "AGENTS.md": "# persona\n" });
   await idx.scan();
   const { issues } = await idx.copyFrom(b("src1", "copy1"), human);
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  const text = read("copy1", "profile.yaml").toString("utf8");
+  const text = await read("copy1", "profile.yaml");
   expect(text).toContain("# keep this comment");
   expect(text).toContain("# trailing note");
   expect(text).not.toMatch(/^name:/m);
@@ -86,17 +92,17 @@ test("a copy rewrites display_name and description and keeps comments", async ()
 });
 
 test("a copy without a display name drops the source's: the new one defaults to its folder name", async () => {
-  source("src-nd");
+  await source("src-nd");
   await idx.scan();
   await idx.copyFrom({ from: "src-nd", name: "copy-nd", description: "Mine." }, human);
-  const text = read("copy-nd", "profile.yaml").toString("utf8");
+  const text = await read("copy-nd", "profile.yaml");
   expect(text).not.toContain("display_name");
   expect(text).toMatch(/^description: Mine\.$/m);
   expect((await idx.scanOne("copy-nd"))?.config?.displayName).toBe("copy-nd");
 });
 
 test("settings.json, mcp.json and AGENTS.md are copied byte for byte; files/ and avatar.svg are not", async () => {
-  source("src2", {
+  await source("src2", {
     "settings.json": '{ "hooks":   {"Stop": []} }\n',
     "mcp.json": '{"mcpServers":{}}',
     "AGENTS.md": "# persona\r\n\ttabs\n",
@@ -108,9 +114,9 @@ test("settings.json, mcp.json and AGENTS.md are copied byte for byte; files/ and
   await idx.scan();
   await idx.copyFrom(b("src2", "copy2"), human);
   for (const f of ["settings.json", "mcp.json", "AGENTS.md"])
-    expect(read("copy2", f).equals(read("src2", f))).toBe(true);
-  expect(read("copy2", "skills/a/SKILL.md").equals(read("src2", "skills/a/SKILL.md"))).toBe(true);
-  expect(read("copy2", "skills/a/sub/extra.txt").toString()).toBe("deep");
+    expect(await read("copy2", f)).toBe(await read("src2", f));
+  expect(await read("copy2", "skills/a/SKILL.md")).toBe(await read("src2", "skills/a/SKILL.md"));
+  expect(await read("copy2", "skills/a/sub/extra.txt")).toBe("deep");
   expect(existsSync(fileOf("copy2", "files"))).toBe(false);
   expect(existsSync(fileOf("copy2", "avatar.svg"))).toBe(false);
 });
@@ -121,10 +127,11 @@ test.each([
   ["a symlinked skills/", "root", "skills/ must be a folder, not a link."],
 ])("%s refuses the whole copy and leaves no folder behind", async (_n, kind, message) => {
   const name = `lnk-${kind}`;
-  source(name);
+  await source(name);
   const outside = path.join(home, "outside");
   mkdirSync(path.join(outside, "x"), { recursive: true });
   writeFileSync(path.join(outside, "f.md"), "secret");
+  mkdirSync(dirOf(name), { recursive: true });
   if (kind === "root") symlinkSync(outside, fileOf(name, "skills"));
   else {
     mkdirSync(fileOf(name, "skills/a"), { recursive: true });
@@ -135,24 +142,24 @@ test.each([
   await idx.scan();
   const to = `to-${kind}`;
   await expect(idx.copyFrom(b(name, to), human)).rejects.toThrow(message);
-  expect(existsSync(dirOf(to))).toBe(false);
+  expect(await exists(to)).toBe(false);
   expect(readdirSync(path.join(home, "profiles"))).not.toContain(to);
   expect(await h.db.select().from(schema.profiles).where(eq(schema.profiles.name, to))).toEqual([]);
 });
 
 test("an existing target name is a 409 on name and the target is untouched", async () => {
-  source("src3");
-  source("taken", { "AGENTS.md": "mine\n" });
+  await source("src3");
+  await source("taken", { "AGENTS.md": "mine\n" });
   await idx.scan();
   await expect(idx.copyFrom(b("src3", "taken"), human)).rejects.toMatchObject({
     status: 409,
     extra: { fields: { name: expect.any(String) } },
   });
-  expect(read("taken", "AGENTS.md").toString()).toBe("mine\n");
+  expect(await read("taken", "AGENTS.md")).toBe("mine\n");
 });
 
 test("copying onto the source's own name is refused at once", async () => {
-  source("same");
+  await source("same");
   await idx.scan();
   await expect(idx.copyFrom(b("same", "same"), human)).rejects.toMatchObject({
     status: 409,
@@ -161,8 +168,8 @@ test("copying onto the source's own name is refused at once", async () => {
 });
 
 test("two crossed copies both return instead of deadlocking", async () => {
-  source("ca");
-  source("cb");
+  await source("ca");
+  await source("cb");
   await idx.scan();
   const results = await Promise.allSettled([
     idx.copyFrom(b("ca", "cb"), human),
@@ -172,12 +179,12 @@ test("two crossed copies both return instead of deadlocking", async () => {
 });
 
 test("a source with errors is refused", async () => {
-  source("broken", { "settings.json": "{ nope" });
+  await source("broken", { "settings.json": "{ nope" });
   await idx.scan();
   await expect(idx.copyFrom(b("broken", "from-broken"), human)).rejects.toThrow(
     "Profile broken has errors; fix it first.",
   );
-  expect(existsSync(dirOf("from-broken"))).toBe(false);
+  expect(await exists("from-broken")).toBe(false);
 });
 
 test("an unknown source is a 404", async () => {
@@ -187,18 +194,18 @@ test("an unknown source is a 404", async () => {
 });
 
 test("an agent can't copy a local source", async () => {
-  source("localsrc", {
+  await source("localsrc", {
     "profile.yaml": "description: L.\nharness: claude\nruntime: local\n",
   });
   await idx.scan();
   await expect(idx.copyFrom(b("localsrc", "c-localsrc"), hr)).rejects.toThrow(
     new OrgRefusedError(LOCAL_RUNTIME_REFUSAL),
   );
-  expect(existsSync(dirOf("c-localsrc"))).toBe(false);
+  expect(await exists("c-localsrc")).toBe(false);
 });
 
 test("an agent copies a source holding hooks and gets no errors", async () => {
-  source("hooky", {
+  await source("hooky", {
     "settings.json": JSON.stringify({
       hooks: { Stop: [{ hooks: [{ type: "command", command: "true" }] }] },
     }),
@@ -206,27 +213,27 @@ test("an agent copies a source holding hooks and gets no errors", async () => {
   await idx.scan();
   const { issues } = await idx.copyFrom(b("hooky", "hooky-copy"), hr);
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  expect(read("hooky-copy", "settings.json").equals(read("hooky", "settings.json"))).toBe(true);
+  expect(await read("hooky-copy", "settings.json")).toBe(await read("hooky", "settings.json"));
 });
 
 test("a copy named new is a 400 on name, and nothing is written", async () => {
-  source("src-new");
+  await source("src-new");
   await idx.scan();
   await expect(idx.copyFrom(b("src-new", "new"), human)).rejects.toMatchObject({
     status: 400,
     extra: { fields: { name: "That name is reserved." } },
   });
-  expect(existsSync(dirOf("new"))).toBe(false);
+  expect(await exists("new")).toBe(false);
 });
 
 test("Review Focus 1: a source without a description is refused", async () => {
-  source("nodesc-src", { "profile.yaml": "harness: claude\ndisplay_name: X\n" });
+  await source("nodesc-src", { "profile.yaml": "harness: claude\ndisplay_name: X\n" });
   await idx.scan();
   await expect(idx.copyFrom(b("nodesc-src", "from-nodesc"), human)).rejects.toMatchObject({
     status: 409,
     code: "profile_invalid",
   });
-  expect(existsSync(dirOf("from-nodesc"))).toBe(false);
+  expect(await exists("from-nodesc")).toBe(false);
 });
 
 const AGENT_YAML = `# the agent's own note
@@ -247,9 +254,11 @@ async function sourceAgent(handle: string, yaml = AGENT_YAML) {
     mkdirSync(path.dirname(path.join(cfg, rel)), { recursive: true });
     writeFileSync(path.join(cfg, rel), c);
   };
-  put("AGENTS.md", "# agent persona\n");
-  put("settings.json", '{ "hooks": {} }\n');
-  put("mcp.json", '{"mcpServers":{}}');
+  await setAgentDocs(h.db, a.ref, {
+    "persona.md": "# agent persona\n",
+    "settings.json": '{ "hooks": {} }\n',
+    "mcp.json": '{"mcpServers":{}}',
+  });
   put("avatar.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>");
   put("skills/mine/SKILL.md", "---\nname: mine\ndescription: d\n---\nbody\n");
   const ws = agentWorkdir(home, a.ref);
@@ -265,7 +274,7 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
     human,
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  const text = read("saved", "profile.yaml").toString("utf8");
+  const text = await read("saved", "profile.yaml");
   expect(text).not.toMatch(/^(credential|projects|may_spawn):/m);
   expect(text).toMatch(/^runtime: docker$/m);
   expect(text).toMatch(/^model: opus$/m);
@@ -273,9 +282,16 @@ test("fromAgent drops credential, projects and may_spawn, keeps runtime, sets th
   // No display name given: the agent's display name (its handle in the fixture).
   expect(text).toMatch(/^display_name: saver$/m);
   expect(text).toContain("# the agent's own note");
-  for (const f of ["AGENTS.md", "settings.json", "mcp.json", "avatar.svg", "skills/mine/SKILL.md"])
-    expect(read("saved", f).equals(readFileSync(path.join(a.cfg, f)))).toBe(true);
-  expect(existsSync(fileOf("saved", "agent.yaml"))).toBe(false);
+  // The persona is saved as the profile's AGENTS.md.
+  for (const [f, doc] of [
+    ["AGENTS.md", "persona.md"],
+    ["settings.json", "settings.json"],
+    ["mcp.json", "mcp.json"],
+  ] as const)
+    expect(await read("saved", f)).toBe(await agentDoc(docAt(h.db, a.ref, doc)));
+  for (const f of ["avatar.svg", "skills/mine/SKILL.md"])
+    expect(await read("saved", f)).toBe(readFileSync(path.join(a.cfg, f), "utf8"));
+  expect(await profileDoc(h.db, "saved", "agent.yaml")).toBeNull();
   expect(existsSync(fileOf("saved", "workspace"))).toBe(false);
   expect(existsSync(fileOf("saved", "notes.txt"))).toBe(false);
   const row = await idx.scanOne("saved");
@@ -289,7 +305,7 @@ test("fromAgent takes a given display name", async () => {
     { name: "saved-named", displayName: "Nice", description: "D.", agentRef: a.ref },
     human,
   );
-  expect(read("saved-named", "profile.yaml").toString("utf8")).toMatch(/^display_name: Nice$/m);
+  expect(await read("saved-named", "profile.yaml")).toMatch(/^display_name: Nice$/m);
 });
 
 test("fromAgent with a multi-line description is a 400 One line only., and nothing is written", async () => {
@@ -297,23 +313,23 @@ test("fromAgent with a multi-line description is a 400 One line only., and nothi
   await expect(
     idx.fromAgent({ name: "saved-multi", description: "one\ntwo", agentRef: a.ref }, human),
   ).rejects.toMatchObject({ status: 400, extra: { fields: { description: "One line only." } } });
-  expect(existsSync(dirOf("saved-multi"))).toBe(false);
+  expect(await exists("saved-multi")).toBe(false);
 });
 
 test("fromAgent onto an existing profile is a 409 on name", async () => {
   const a = await sourceAgent("onto");
-  source("taken-fa", { "AGENTS.md": "mine\n" });
+  await source("taken-fa", { "AGENTS.md": "mine\n" });
   await expect(
     idx.fromAgent({ name: "taken-fa", description: "D.", agentRef: a.ref }, human),
   ).rejects.toMatchObject({ status: 409, extra: { fields: { name: expect.any(String) } } });
-  expect(read("taken-fa", "AGENTS.md").toString()).toBe("mine\n");
+  expect(await read("taken-fa", "AGENTS.md")).toBe("mine\n");
 });
 
 test("fromAgent from an unknown agent is a 404", async () => {
   await expect(
     idx.fromAgent({ name: "saved-ghost", description: "D.", agentRef: "zzzzzzzz" }, human),
   ).rejects.toMatchObject({ status: 404 });
-  expect(existsSync(dirOf("saved-ghost"))).toBe(false);
+  expect(await exists("saved-ghost")).toBe(false);
 });
 
 test("rule 7: an agent can't save a local-runtime agent as a profile; a human can", async () => {
@@ -321,9 +337,9 @@ test("rule 7: an agent can't save a local-runtime agent as a profile; a human ca
   await expect(
     idx.fromAgent({ name: "saved-local-a", description: "D.", agentRef: a.ref }, hr),
   ).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
-  expect(existsSync(dirOf("saved-local-a"))).toBe(false);
+  expect(await exists("saved-local-a")).toBe(false);
   await idx.fromAgent({ name: "saved-local-h", description: "D.", agentRef: a.ref }, human);
-  expect(read("saved-local-h", "profile.yaml").toString("utf8")).toMatch(/^runtime: local$/m);
+  expect(await read("saved-local-h", "profile.yaml")).toMatch(/^runtime: local$/m);
 });
 
 test("an agent's save drops the Browser and Docker inside settings (for humans); a human's keeps them", async () => {
@@ -332,10 +348,10 @@ test("an agent's save drops the Browser and Docker inside settings (for humans);
     `${AGENT_YAML}browser:\n  enabled: true\ndocker:\n  enabled: true\n`,
   );
   await idx.fromAgent({ name: "saved-by-agent-set", description: "D.", agentRef: a.ref }, hr);
-  const byAgent = read("saved-by-agent-set", "profile.yaml").toString("utf8");
+  const byAgent = await read("saved-by-agent-set", "profile.yaml");
   expect(byAgent).not.toMatch(/^(browser|docker):/m);
   await idx.fromAgent({ name: "saved-by-human-set", description: "D.", agentRef: a.ref }, human);
-  const byHuman = read("saved-by-human-set", "profile.yaml").toString("utf8");
+  const byHuman = await read("saved-by-human-set", "profile.yaml");
   expect(byHuman).toMatch(/^docker:$/m);
 });
 
@@ -346,7 +362,7 @@ test("an agent saves a docker agent as a profile", async () => {
     hr,
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  expect(existsSync(fileOf("saved-by-agent", "profile.yaml"))).toBe(true);
+  expect(await profileDoc(h.db, "saved-by-agent", "profile.yaml")).not.toBeNull();
 });
 
 test("Save as profile copies permission_mode: bypass and a custom image faithfully on a docker agent", async () => {
@@ -359,7 +375,7 @@ test("Save as profile copies permission_mode: bypass and a custom image faithful
     human,
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  const text = read("saved-bypass", "profile.yaml").toString("utf8");
+  const text = await read("saved-bypass", "profile.yaml");
   expect(text).toMatch(/^runtime: docker$/m);
   expect(text).toMatch(/^permission_mode: bypass$/m);
   expect(text).toMatch(/^image: ghcr\.io\/acme\/dev:1\.2$/m);
@@ -381,7 +397,7 @@ test("local + bypass can't result: an agent is refused (rule 7), a human gets a 
   await expect(
     idx.fromAgent({ name: "saved-lb-a", description: "D.", agentRef: a.ref }, hr),
   ).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
-  expect(existsSync(dirOf("saved-lb-a"))).toBe(false);
+  expect(await exists("saved-lb-a")).toBe(false);
   await expect(
     idx.fromAgent({ name: "saved-lb-h", description: "D.", agentRef: a.ref }, human),
   ).rejects.toMatchObject({
@@ -397,7 +413,7 @@ test("local + bypass can't result: an agent is refused (rule 7), a human gets a 
       ],
     },
   });
-  expect(existsSync(dirOf("saved-lb-h"))).toBe(false);
+  expect(await exists("saved-lb-h")).toBe(false);
   expect(readdirSync(path.join(home, "profiles")).filter((n) => n.includes("saved-lb"))).toEqual(
     [],
   );
@@ -413,8 +429,7 @@ const CODEX_TOML =
 async function codexAgent(handle: string) {
   const a = await seedConfigAgent(h.db, home, { handle, yaml: CODEX_YAML });
   const cfg = agentConfigDir(home, a.ref);
-  writeFileSync(path.join(cfg, "AGENTS.md"), "# codex persona\n");
-  writeFileSync(path.join(cfg, "codex.toml"), CODEX_TOML);
+  await setAgentDocs(h.db, a.ref, { "persona.md": "# codex persona\n", "codex.toml": CODEX_TOML });
   return { ...a, cfg };
 }
 
@@ -425,20 +440,20 @@ test("Save as profile carries a Codex agent's codex.toml, and a copy of that pro
     human,
   );
   expect(issues.filter((i) => i.severity === "error")).toEqual([]);
-  expect(read("codex-saved", "codex.toml").toString("utf8")).toBe(CODEX_TOML);
-  expect(existsSync(fileOf("codex-saved", "settings.json"))).toBe(false);
+  expect(await read("codex-saved", "codex.toml")).toBe(CODEX_TOML);
+  expect(await profileDoc(h.db, "codex-saved", "settings.json")).toBeNull();
   const detail = await idx.detail("codex-saved", SYSTEM);
   expect(detail.files.find((f) => f.file === "codex.toml")?.content).toBe(CODEX_TOML);
   const view = await idx.orgView("codex-saved");
   expect(view.files["codex.toml"]).toMatchObject({ content: CODEX_TOML });
 
   await idx.copyFrom(b("codex-saved", "codex-copy"), human);
-  expect(read("codex-copy", "codex.toml").toString("utf8")).toBe(CODEX_TOML);
+  expect(await read("codex-copy", "codex.toml")).toBe(CODEX_TOML);
   expect((await idx.scanOne("codex-copy"))?.valid).toBe(true);
 });
 
 test("a Codex profile with an invalid codex.toml is invalid and names codex.toml", async () => {
-  source("codex-bad", {
+  await source("codex-bad", {
     "profile.yaml": "display_name: X\ndescription: d\nharness: codex\nruntime: docker\n",
     "codex.toml": 'web_search = "sometimes"\n',
   });
@@ -448,7 +463,7 @@ test("a Codex profile with an invalid codex.toml is invalid and names codex.toml
 });
 
 test("a Codex profile with settings.json and a Claude profile with codex.toml are refused", async () => {
-  source("codex-foreign", {
+  await source("codex-foreign", {
     "profile.yaml": "display_name: X\ndescription: d\nharness: codex\nruntime: docker\n",
     "settings.json": "{}\n",
   });
@@ -461,7 +476,7 @@ test("a Codex profile with settings.json and a Claude profile with codex.toml ar
       message: "Codex agents don't use settings.json. Their permissions are in codex.toml.",
     }),
   );
-  source("claude-foreign", { "codex.toml": 'web_search = "live"\n' });
+  await source("claude-foreign", { "codex.toml": 'web_search = "live"\n' });
   const k = await idx.scanOne("claude-foreign");
   expect(k?.valid).toBe(false);
   expect(k?.issues).toContainEqual(
@@ -486,7 +501,7 @@ test.each(kinds)("save as profile of a local Codex agent: %s", async (_n, who, a
     handle: `codex-local-${who}`,
     yaml: "harness: codex\nruntime: local\n",
   });
-  writeFileSync(path.join(agentConfigDir(home, a.ref), "AGENTS.md"), "# codex persona\n");
+  await setAgentDocs(h.db, a.ref, { "persona.md": "# codex persona\n" });
   const name = `saved-codex-local-${who.toLowerCase()}`;
   const save = (acknowledgedRisk?: string) =>
     idx.fromAgent(
@@ -502,7 +517,7 @@ test.each(kinds)("save as profile of a local Codex agent: %s", async (_n, who, a
     await expect(save("codex-local")).rejects.toThrow(
       new OrgRefusedError(localRefusalFor("codex")),
     );
-    expect(existsSync(dirOf(name))).toBe(false);
+    expect(await exists(name)).toBe(false);
     return;
   }
   await expect(save()).rejects.toMatchObject({
@@ -516,13 +531,13 @@ test.each(kinds)("save as profile of a local Codex agent: %s", async (_n, who, a
       ],
     },
   });
-  expect(existsSync(dirOf(name))).toBe(false);
+  expect(await exists(name)).toBe(false);
   await save("codex-local");
-  expect(read(name, "profile.yaml").toString("utf8")).toMatch(/^runtime: local$/m);
+  expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
 });
 
 test.each(kinds)("copy of a local profile: %s", async (_n, who, allowed) => {
-  source(`localsrc-${who.toLowerCase()}`, {
+  await source(`localsrc-${who.toLowerCase()}`, {
     "profile.yaml": "description: L.\nharness: claude\nruntime: local\n",
   });
   await idx.scan();
@@ -530,9 +545,9 @@ test.each(kinds)("copy of a local profile: %s", async (_n, who, allowed) => {
   const copy = idx.copyFrom(b(`localsrc-${who.toLowerCase()}`, name), actors[who]);
   if (allowed) {
     await copy;
-    expect(read(name, "profile.yaml").toString("utf8")).toMatch(/^runtime: local$/m);
+    expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
   } else {
     await expect(copy).rejects.toThrow(new OrgRefusedError(LOCAL_RUNTIME_REFUSAL));
-    expect(existsSync(dirOf(name))).toBe(false);
+    expect(await exists(name)).toBe(false);
   }
 });

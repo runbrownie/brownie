@@ -36,7 +36,7 @@ const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": file(YAML, "h-yaml"),
-    "AGENTS.md": file("You review.\n", "h-md"),
+    "persona.md": file("You review.\n", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),
@@ -186,7 +186,7 @@ test("the page: Configuration first, then the mono file tabs; a footer in the fl
   expect(tabs.map((t) => t.textContent)).toEqual([
     "Configuration",
     "agent.yaml",
-    "AGENTS.md",
+    "persona.md",
     "settings.json",
     "mcp.json",
   ]);
@@ -417,17 +417,17 @@ test("a stale save: the reload copy with Reload, which drops the edits for the f
   expect(footer()).toBeNull();
 });
 
-test("a raw tab edits its file: AGENTS.md typed, marked unsaved, and saved alone", async () => {
+test("a raw tab edits its file: persona.md typed, marked unsaved, and saved alone", async () => {
   await open();
-  await userEvent.click(tab("AGENTS.md"));
-  const text = await fileText("AGENTS.md");
+  await userEvent.click(tab("persona.md"));
+  const text = await fileText("persona.md");
   expect(text).toHaveValue("You review.\n");
   await userEvent.type(text, "Be brief.");
-  expect(tab("AGENTS.md")).toHaveTextContent("(unsaved)");
+  expect(tab("persona.md")).toHaveTextContent("(unsaved)");
   await userEvent.click(save());
   await waitFor(() => expect(puts()).toHaveLength(1));
   expect(puts()[0]?.body).toEqual({
-    files: { "AGENTS.md": { content: "You review.\nBe brief.", baseHash: "h-md" } },
+    files: { "persona.md": { content: "You review.\nBe brief.", baseHash: "h-md" } },
   });
 });
 
@@ -511,8 +511,8 @@ async function expectReadOnly() {
       .queryAllByRole("button")
       .map((b) => b.textContent),
   ).toEqual(["Show in file"]);
-  await userEvent.click(tab("AGENTS.md"));
-  expect(await fileText("AGENTS.md")).toHaveAttribute("readonly");
+  await userEvent.click(tab("persona.md"));
+  expect(await fileText("persona.md")).toHaveAttribute("readonly");
 }
 
 const SPAWNED = "Spawned by @cto from profile designer. Its settings are fixed.";
@@ -630,8 +630,8 @@ test("archived: Unarchive to change it in the status line, read-only with no foo
   await userEvent.click(unarchive);
   await waitFor(() => expect(screen.queryByText("Unarchive to change it")).toBeNull());
   expect(api.calls.some((c) => c.method === "POST" && c.url.endsWith("/unarchive"))).toBe(true);
-  // Editable again: an edit in the open file tab (AGENTS.md, where the read-only check left it) brings the save bar.
-  await userEvent.type(await fileText("AGENTS.md"), "!");
+  // Editable again: an edit in the open file tab (persona.md, where the read-only check left it) brings the save bar.
+  await userEvent.type(await fileText("persona.md"), "!");
   expect(footer()).not.toBeNull();
 });
 
@@ -774,7 +774,7 @@ test("a Codex agent: Permissions is its form, the raw tabs are codex.toml (never
     within(screen.getByRole("tablist"))
       .getAllByRole("tab")
       .map((t) => t.textContent),
-  ).toEqual(["Configuration", "agent.yaml", "AGENTS.md", "mcp.json", "codex.toml"]);
+  ).toEqual(["Configuration", "agent.yaml", "persona.md", "mcp.json", "codex.toml"]);
   expect(screen.queryByText("Permission mode")).toBeNull();
   await userEvent.click(screen.getByRole("radio", { name: "Off" }));
   await userEvent.click(save());
@@ -984,7 +984,7 @@ test("a Chief of Staff's built-in sections are read-only lines with no Change: B
   expect(within(section).getByText("Browser · Off")).toBeInTheDocument();
   expect(within(section).queryByRole("checkbox")).toBeNull();
   expect(within(section).queryByRole("button")).toBeNull();
-  // Its persona is built in too: no AGENTS.md editor, and it says where its role comes from instead of "None".
+  // Its persona is built in too: no persona.md editor, and it says where its role comes from instead of "None".
   const persona = screen.getByRole("region", { name: "Persona" });
   expect(within(persona).queryByRole("textbox")).toBeNull();
   expect(
@@ -1052,10 +1052,10 @@ test("a Chief of Staff's image and warm window are read-only rows; its model and
   expect(within(section).getByRole("combobox", { name: "Model" })).toBeInTheDocument();
 });
 
-test("a Chief of Staff's Config has no AGENTS.md tab and no Save as profile", async () => {
+test("a Chief of Staff's Config has no persona.md tab and no Save as profile", async () => {
   await openChief();
   // Its role is not a file, and a profile from it would carry none of what makes it one.
-  expect(screen.queryByRole("tab", { name: /AGENTS\.md/ })).toBeNull();
+  expect(screen.queryByRole("tab", { name: /persona\.md/ })).toBeNull();
   expect(screen.getByRole("tab", { name: /agent\.yaml/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Save as profile" })).toBeNull();
   await userEvent.click(headerMenu());

@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { CONFIG_STALE } from "../agents/config-store.ts";
+import { CONFIG_STALE } from "../config-docs/documents.ts";
+import { kitDoc, writeKitFiles } from "../kits/testing/kit-files.ts";
+import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
 /** Plan Task 10: `/api/kits` and the effective view with sources (spec §7.2, §13.3). Needs Postgres. */
@@ -48,7 +48,12 @@ const call = async (
   bodies.push(r.body);
   return r;
 };
-const kitDir = (name: string) => path.join(t.brownieHome, "kits", name);
+/** A kit document's stored text; null when absent. */
+const doc = async (name: string, file: string) =>
+  (await kitDoc(t.app.db, name, file))?.content ?? null;
+/** A hand edit of a kit's documents, past the index's checks. */
+const setDocs = (name: string, files: Record<string, string | null>) =>
+  writeKitFiles(t.app.db, t.brownieHome, name, files);
 const hashes = async (name: string): Promise<Record<string, string | null>> =>
   Object.fromEntries(
     (await call("GET", `/api/kits/${name}`))
@@ -76,7 +81,7 @@ test("every route requires a signed-in user (401 before validation)", async () =
     expect((await t.app.inject({ method, url, payload: {} })).statusCode).toBe(401);
 });
 
-test("the route table has exactly the five kit routes: no rename, no PATCH, no single-file PUT", async () => {
+test("the route table has exactly the seven kit routes: no rename, no PATCH, no single-file PUT", async () => {
   // printRoutes draws a tree: the /api/kits node and the indented nodes under it, as "METHOD path" pairs.
   const lines = t.app.printRoutes({ commonPrefix: false }).split("\n");
   const start = lines.findIndex((l) => /── \/api\/kits\b/.test(l));
@@ -105,6 +110,8 @@ test("the route table has exactly the five kit routes: no rename, no PATCH, no s
       "GET /api/kits/:name",
       "PUT /api/kits/:name/files",
       "DELETE /api/kits/:name",
+      "GET /api/kits/:name/export",
+      "POST /api/kits/import",
     ].sort(),
   );
   expect((await call("PATCH", "/api/kits/default", { name: "x" })).statusCode).toBe(404);
@@ -164,13 +171,12 @@ test("list (default first), create 201, detail; a name anywhere but create is Un
     files: { "AGENTS.md": { content: "# x\n", baseHash: null } },
   });
   expect(badFile.statusCode).toBe(400);
-  expect(existsSync(path.join(kitDir("zeta"), "AGENTS.md"))).toBe(false);
+  expect(await doc("zeta", "AGENTS.md")).toBeNull();
 });
 
 test("PUT files is atomic: an invalid file writes none; a stale baseHash is the stale copy and writes none", async () => {
   expect((await call("POST", "/api/kits", { name: "atom" })).statusCode).toBe(201);
-  const yamlPath = path.join(kitDir("atom"), "kit.yaml");
-  const before = readFileSync(yamlPath, "utf8");
+  const before = await doc("atom", "kit.yaml");
   const h = await hashes("atom");
 
   // kit.yaml is fine; mcp.json maps a tier-1 env name: refused, and kit.yaml is not written either.
@@ -185,11 +191,11 @@ test("PUT files is atomic: an invalid file writes none; a stale baseHash is the 
   });
   expect(invalid.statusCode).toBe(400);
   expect(invalid.json().error.code).toBe("invalid_config");
-  expect(readFileSync(yamlPath, "utf8")).toBe(before);
-  expect(existsSync(path.join(kitDir("atom"), "mcp.json"))).toBe(false);
+  expect(await doc("atom", "kit.yaml")).toBe(before);
+  expect(await doc("atom", "mcp.json")).toBeNull();
 
-  // mcp.json's baseHash is stale (it says absent... but a file appeared): the stale copy, nothing written.
-  writeFileSync(path.join(kitDir("atom"), "mcp.json"), '{"mcpServers":{}}\n');
+  // mcp.json's baseHash is stale (it says absent... but one appeared): the stale copy, nothing written.
+  await setDocs("atom", { "mcp.json": '{"mcpServers":{}}\n' });
   const stale = await call("PUT", "/api/kits/atom/files", {
     files: {
       "kit.yaml": { content: "description: Changed.\n", baseHash: h["kit.yaml"] },
@@ -198,8 +204,8 @@ test("PUT files is atomic: an invalid file writes none; a stale baseHash is the 
   });
   expect(stale.statusCode).toBe(409);
   expect(stale.json().error).toMatchObject({ code: "config_stale", message: CONFIG_STALE });
-  expect(readFileSync(yamlPath, "utf8")).toBe(before);
-  expect(readFileSync(path.join(kitDir("atom"), "mcp.json"), "utf8")).toBe('{"mcpServers":{}}\n');
+  expect(await doc("atom", "kit.yaml")).toBe(before);
+  expect(await doc("atom", "mcp.json")).toBe('{"mcpServers":{}}\n');
 
   // Both current: both written, and the response is the kit's detail.
   const h2 = await hashes("atom");
@@ -211,8 +217,8 @@ test("PUT files is atomic: an invalid file writes none; a stale baseHash is the 
   });
   expect(ok.statusCode).toBe(200);
   expect(ok.json().kit).toMatchObject({ name: "atom", description: "Changed.", valid: true });
-  expect(readFileSync(yamlPath, "utf8")).toBe("description: Changed.\n");
-  expect(readFileSync(path.join(kitDir("atom"), "mcp.json"), "utf8")).toContain('"a"');
+  expect(await doc("atom", "kit.yaml")).toBe("description: Changed.\n");
+  expect(await doc("atom", "mcp.json")).toContain('"a"');
 });
 
 test("DELETE: default is a 400; a carried kit is 409 kit_in_use with the archived carrier marked; a free one 204", async () => {
@@ -230,11 +236,11 @@ test("DELETE: default is a 400; a carried kit is 409 kit_in_use with the archive
     agents: [{ handle: "old-carrier", archived: true }],
     profiles: [],
   });
-  expect(existsSync(kitDir("carried"))).toBe(true);
+  expect(await doc("carried", "kit.yaml")).not.toBeNull();
 
   expect((await call("POST", "/api/kits", { name: "free" })).statusCode).toBe(201);
   expect((await call("DELETE", "/api/kits/free")).statusCode).toBe(204);
-  expect(existsSync(kitDir("free"))).toBe(false);
+  expect(await doc("free", "kit.yaml")).toBeNull();
   expect((await call("DELETE", "/api/kits/free")).statusCode).toBe(404);
 });
 
@@ -285,7 +291,7 @@ test("a kit missing from an agent's list: the view marks it missing and doesn't 
   await kit("lost", "env:\n  LOST: here\n");
   await t.seedAgent({ handle: "lost-dev", yaml: { kits: ["lost", "ghost"] } });
   // A hand edit: kit.yaml maps a key the vault doesn't hold (a scan warns; the write would refuse).
-  writeFileSync(path.join(kitDir("lost"), "kit.yaml"), "secrets:\n  NOPE_TOKEN: no-such-key\n");
+  await setDocs("lost", { "kit.yaml": "secrets:\n  NOPE_TOKEN: no-such-key\n" });
   const r = await call("GET", `/api/agents/${await t.refOf("lost-dev")}/config`);
   expect(r.statusCode).toBe(200);
   const caps = r.json().capabilities;
@@ -305,7 +311,7 @@ test("a kit missing from an agent's list: the view marks it missing and doesn't 
   expect(r.json().effective).toBeNull();
 
   // An invalid kit is marked the same way.
-  writeFileSync(path.join(kitDir("lost"), "kit.yaml"), "env: [\n");
+  await setDocs("lost", { "kit.yaml": "env: [\n" });
   const inv = await call("GET", `/api/agents/${await t.refOf("lost-dev")}/config`);
   expect(inv.statusCode).toBe(200);
   expect(inv.json().capabilities.kits[1]).toEqual({
@@ -317,17 +323,14 @@ test("a kit missing from an agent's list: the view marks it missing and doesn't 
 
 test("the profile detail carries the same view, with the default kit as its first layer", async () => {
   await kit("prof-kit", "secrets:\n  GH_TOKEN: personal-token\n");
-  writeFileSync(
-    path.join(kitDir("default"), "kit.yaml"),
-    "description: Every agent carries this kit first.\nenv:\n  TEAM_WIDE: enabled\n",
-  );
-  const dir = path.join(t.brownieHome, "profiles/reviewer");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    path.join(dir, "profile.yaml"),
-    "description: Reviews.\nharness: claude\nruntime: docker\nkits: [prof-kit]\nsecrets:\n  GH_TOKEN: acme-bot-token\n",
-  );
-  writeFileSync(path.join(dir, "AGENTS.md"), "# reviewer\n");
+  await setDocs("default", {
+    "kit.yaml": "description: Every agent carries this kit first.\nenv:\n  TEAM_WIDE: enabled\n",
+  });
+  await writeProfileFiles(t.app.db, t.brownieHome, "reviewer", {
+    "profile.yaml":
+      "description: Reviews.\nharness: claude\nruntime: docker\nkits: [prof-kit]\nsecrets:\n  GH_TOKEN: acme-bot-token\n",
+    "AGENTS.md": "# reviewer\n",
+  });
   const r = await call("GET", "/api/profiles/reviewer");
   expect(r.statusCode).toBe(200);
   const caps = r.json().profile.capabilities;
@@ -341,8 +344,5 @@ test("the profile detail carries the same view, with the default kit as its firs
     source: { kind: "own" },
     overridden: [{ source: { kind: "kit", name: "prof-kit" } }],
   });
-  writeFileSync(
-    path.join(kitDir("default"), "kit.yaml"),
-    "description: Every agent carries this kit first.\n",
-  );
+  await setDocs("default", { "kit.yaml": "description: Every agent carries this kit first.\n" });
 });

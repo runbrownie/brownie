@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { schema } from "@brownie/db";
 import { createFakeClaude } from "@brownie/harness/testing";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { makeTestApp } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 import { SECRET_ENTRY_INVALID } from "./errors.ts";
+import { agentDoc, docAt, setAgentDoc } from "./testing/config-agents.ts";
 
 /**
  * Spec §6 through the real start path (REST message → runtime → prepareStart → error event, lastError, notices): a
@@ -48,11 +46,15 @@ const get = async (url: string) => {
   return res.body;
 };
 
-/** Every row of every table but `secrets` (which holds keys by design), as text. */
+/**
+ * Every row of every table but `secrets` (which holds keys by design) and `config_documents` (the agent's config as
+ * written, which is where the pasted text was put), as text.
+ */
 async function allRows(): Promise<string> {
   const tables = await t.sql<{ table_name: string }[]>`
     select table_name from information_schema.tables
-    where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'secrets'`;
+    where table_schema = 'public' and table_type = 'BASE TABLE'
+      and table_name not in ('secrets', 'config_documents')`;
   const out: string[] = [];
   for (const { table_name } of tables) {
     const rows = await t.sql.unsafe(`select t::text as row from "${table_name}" t`);
@@ -64,9 +66,9 @@ async function allRows(): Promise<string> {
 /** Seeds an agent, hand-writes its agent.yaml's `secrets:` block, messages it and waits for the failed start. */
 async function failedStart(handle: string, secretsYaml: string) {
   const agent = await t.seedAgent({ handle });
-  const file = path.join(agentConfigDir(t.brownieHome, agent.ref), "agent.yaml");
-  const own = JSON.parse(readFileSync(file, "utf8")) as { credential: string };
-  writeFileSync(
+  const file = docAt(t.db, agent.ref, "agent.yaml");
+  const own = JSON.parse(await agentDoc(file)) as { credential: string };
+  await setAgentDoc(
     file,
     `harness: claude\nruntime: local\ncredential: ${own.credential}\n${secretsYaml}`,
   );

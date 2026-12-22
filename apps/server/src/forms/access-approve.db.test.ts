@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { parse } from "yaml";
+import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
 import { sendAs } from "../agents/testing/runtime-harness.ts";
 import { callTool } from "../mcp/testing/mcp-client.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, runtimeOf, signUp, TEST_ORIGIN } from "../test/helpers.ts";
-import { agentConfigDir } from "../workspace/paths.ts";
 
 // Spec §5.3: approving an access request turns the setting on in agent.yaml as the human, once, and only for the
 // addressee. Sam is dev's and live's first human up (through lead); Bea is another human.
@@ -84,8 +83,7 @@ const call = (id: string, action: string, who: { cookie: string } = sam, payload
     ...(payload ? { payload } : {}),
   });
 const approve = (id: string, who: { cookie: string } = sam) => call(id, "approve", who);
-const yamlFile = (who: string) =>
-  `${agentConfigDir(h.app.config.brownieHome, refs[who] as string)}/agent.yaml`;
+const yamlFile = (who: string) => docAt(h.app.db, refs[who] as string, "agent.yaml");
 const rowOf = async (id: string) =>
   (
     await h.sql<{ state: string; answers: unknown; resolved_by: string | null }[]>`
@@ -110,7 +108,7 @@ test("approve writes browser.enabled: true in agent.yaml as the human, resolves 
     outcome: "approved",
     blocker: null,
   });
-  expect(parse(readFileSync(yamlFile("dev"), "utf8")).browser).toMatchObject({ enabled: true });
+  expect(parse(await agentDoc(yamlFile("dev"))).browser).toMatchObject({ enabled: true });
   expect(await rowOf(id)).toMatchObject({
     state: "answered",
     answers: { outcome: "approved" },
@@ -204,7 +202,7 @@ test("with Sysbox present, approve turns docker.enabled on with requestedBy and 
     outcome: "approved",
     blocker: null,
   });
-  expect(parse(readFileSync(yamlFile("dlive"), "utf8")).docker).toMatchObject({ enabled: true });
+  expect(parse(await agentDoc(yamlFile("dlive"))).docker).toMatchObject({ enabled: true });
   expect(await rowOf(id)).toMatchObject({
     state: "answered",
     answers: { outcome: "approved" },
@@ -242,12 +240,12 @@ test.each([
     const id = randomUUID();
     await h.sql`insert into form_requests (id, agent_id, user_id, kind, capability, reason, fields, created_at)
     values (${id}, ${ids[who] as string}, ${sam.user.id}, 'access', 'docker', 'Run tests', '[]'::jsonb, now())`;
-    const before = readFileSync(yamlFile(who), "utf8");
+    const before = await agentDoc(yamlFile(who));
     const r = await approve(id);
     expect(r.statusCode).toBe(409);
     expect(r.json().error).toMatchObject({ code: "cannot_approve", message: line });
     expect((await rowOf(id))?.state).toBe("open");
-    expect(readFileSync(yamlFile(who), "utf8")).toBe(before);
+    expect(await agentDoc(yamlFile(who))).toBe(before);
     expect(await changedEvents(who)).toEqual([]);
   },
 );
@@ -281,17 +279,17 @@ test("two approves at once: one write, one notice, the other 409 not_open", asyn
   expect(rs.find((r) => r.statusCode === 409)?.json().error).toMatchObject({ code: "not_open" });
   expect(await changedEvents("dev")).toHaveLength(1);
   expect(await approvedNotices("dev")).toHaveLength(1);
-  expect(parse(readFileSync(yamlFile("dev"), "utf8")).browser).toMatchObject({ enabled: true });
+  expect(parse(await agentDoc(yamlFile("dev"))).browser).toMatchObject({ enabled: true });
 });
 
 test("approve after the setting was turned on resolves as already_on, never an error", async () => {
   const id = await askAccess();
   const file = yamlFile("dev");
-  writeFileSync(
+  await setAgentDoc(
     file,
-    JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), browser: { enabled: true } }),
+    JSON.stringify({ ...JSON.parse(await agentDoc(file)), browser: { enabled: true } }),
   );
-  const before = readFileSync(file, "utf8");
+  const before = await agentDoc(file);
   const r = await approve(id);
   expect(r.statusCode).toBe(200);
   expect(r.json().request).toMatchObject({ state: "answered", outcome: "already_on" });
@@ -299,7 +297,7 @@ test("approve after the setting was turned on resolves as already_on, never an e
     answers: { outcome: "already_on" },
     resolved_by: null,
   });
-  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(await agentDoc(file)).toBe(before);
   expect(await changedEvents("dev")).toEqual([]);
   expect(await approvedNotices("dev")).toEqual([]);
 });
@@ -307,13 +305,13 @@ test("approve after the setting was turned on resolves as already_on, never an e
 test("agent.yaml that doesn't parse: 409 config_needs_repair, request still open, file unchanged", async () => {
   const id = await askAccess();
   const file = yamlFile("dev");
-  writeFileSync(file, "harness: [unclosed\n  runtime: : :\n");
-  const before = readFileSync(file, "utf8");
+  await setAgentDoc(file, "harness: [unclosed\n  runtime: : :\n");
+  const before = await agentDoc(file);
   const r = await approve(id);
   expect(r.statusCode).toBe(409);
   expect(r.json().error).toMatchObject({ code: "config_needs_repair" });
   expect((await rowOf(id))?.state).toBe("open");
-  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(await agentDoc(file)).toBe(before);
   expect(await approvedNotices("dev")).toEqual([]);
 });
 
@@ -385,8 +383,8 @@ test("a Chief of Staff's open request: approve is 409 cannot_approve with the co
   const id = randomUUID();
   await h.sql`insert into form_requests (id, agent_id, user_id, kind, capability, reason, fields, created_at)
     values (${id}, ${cos.id}, ${sam.user.id}, 'access', 'browser', 'Log in', '[]'::jsonb, now())`;
-  const file = `${agentConfigDir(h.app.config.brownieHome, cos.ref)}/agent.yaml`;
-  const before = existsSync(file) ? readFileSync(file, "utf8") : null;
+  const file = docAt(h.app.db, cos.ref, "agent.yaml");
+  const before = await agentDoc(file).catch(() => null);
   const r = await approve(id);
   expect(r.statusCode).toBe(409);
   expect(r.json().error).toMatchObject({
@@ -394,7 +392,7 @@ test("a Chief of Staff's open request: approve is 409 cannot_approve with the co
     message: "A Chief of Staff's browser is built in.",
   });
   expect((await rowOf(id))?.state).toBe("open");
-  expect(existsSync(file) ? readFileSync(file, "utf8") : null).toBe(before);
+  expect(await agentDoc(file).catch(() => null)).toBe(before);
 });
 
 test("approve on Docker inside when the Chief of Staff's write is built in: 409 cannot_approve with the config's message; the request stays open", async () => {
@@ -408,8 +406,8 @@ test("approve on Docker inside when the Chief of Staff's write is built in: 409 
   const id = randomUUID();
   await h.sql`insert into form_requests (id, agent_id, user_id, kind, capability, reason, fields, created_at)
     values (${id}, ${cos.id}, ${sam.user.id}, 'access', 'docker', 'Run tests', '[]'::jsonb, now())`;
-  const file = `${agentConfigDir(h.app.config.brownieHome, cos.ref)}/agent.yaml`;
-  const before = readFileSync(file, "utf8");
+  const file = docAt(h.app.db, cos.ref, "agent.yaml");
+  const before = await agentDoc(file);
   const r = await approve(id);
   expect(r.statusCode).toBe(409);
   expect(r.json().error).toMatchObject({
@@ -417,5 +415,5 @@ test("approve on Docker inside when the Chief of Staff's write is built in: 409 
     message: "A Chief of Staff's docker is built in.",
   });
   expect((await rowOf(id))?.state).toBe("open");
-  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(await agentDoc(file)).toBe(before);
 });

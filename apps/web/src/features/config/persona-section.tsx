@@ -7,12 +7,12 @@ import { useConfigScope } from "./scope";
 import { Section } from "./section";
 
 /**
- * Spec §8.4, §13.3: the persona is `config/AGENTS.md`, edited here as the same draft its file tab edits. The
+ * Spec §8.4, §13.3: the persona is the agent's `persona.md`, edited here as the same draft its file tab edits. The
  * workspace's AGENTS.md is the agent's own notes: never shown here.
  */
 export function PersonaSection() {
   const s = useConfigScope();
-  const text = s.state.files["AGENTS.md"];
+  const text = s.state.files["persona.md"];
   const { setFile } = s.actions;
   const { readOnly, asText } = s.meta;
   const chief = useChiefLock();
@@ -44,7 +44,7 @@ export function PersonaSection() {
             aria-describedby={describedBy}
             onChange={(e) => {
               const next = e.target.value;
-              setFile("AGENTS.md", () => next);
+              setFile("persona.md", () => next);
             }}
           />
         )}

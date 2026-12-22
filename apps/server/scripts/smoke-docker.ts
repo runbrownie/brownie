@@ -29,6 +29,7 @@ import Docker from "dockerode";
 import { buildApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { SYSTEM } from "../src/principals/viewer.ts";
+import { writeProfileFiles } from "../src/profiles/testing/profile-files.ts";
 import { dockerodeClient } from "../src/runtime/docker/client.ts";
 import { containerName, LABEL_AGENT_ID } from "../src/runtime/docker/containers.ts";
 import { A_HUMAN, principalSql, testRef } from "../src/test/principals.ts";
@@ -296,12 +297,9 @@ async function procs() {
     });
 }
 
+/** A profile in the built app's database (its documents), with any tree paths on disk. */
 function writeProfile(name: string, files: Record<string, string>) {
-  const dir = path.join(brownieHome, "profiles", name);
-  for (const [rel, content] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    writeFileSync(path.join(dir, rel), content);
-  }
+  return writeProfileFiles(app.db, brownieHome, name, files);
 }
 
 try {
@@ -368,7 +366,7 @@ try {
     app.projects.create({ name: "smoke-repo", hostPath: repoDir }, SYSTEM, A_HUMAN),
   );
   await step("0. docker profile (haiku, warm window 1 min, one skill) is valid", async () => {
-    writeProfile("dock", {
+    await writeProfile("dock", {
       "profile.yaml": [
         "display_name: Dock",
         "description: Smoke Docker profile",
@@ -465,24 +463,16 @@ try {
   // readOnly: true }` to `buildMounts` and make `checkMounts` return `mounts` as its first line; run, then revert.
   const configDir = agentConfigDir(config.brownieHome, refOf(agentId));
   const STEP_1B = "1b. config/ is not visible in the container";
-  must(
-    `${STEP_1B}: config/AGENTS.md exists on the host`,
-    existsSync(path.join(configDir, "AGENTS.md")),
-    configDir,
-  );
+  must(`${STEP_1B}: config/ exists on the host`, existsSync(configDir), configDir);
   const wsDir = await exec(["test", "-d", workdir]);
   must(
     `${STEP_1B}: the workspace is mounted at its host path`,
     wsDir.code === 0,
     `test -d ${workdir} → exit ${wsDir.code}`,
   );
-  const noConfig = await exec([
-    "sh",
-    "-c",
-    `test ! -e '${configDir}' && test ! -e '${configDir}/AGENTS.md'`,
-  ]);
+  const noConfig = await exec(["sh", "-c", `test ! -e '${configDir}'`]);
   check(
-    `${STEP_1B}: neither config/ nor config/AGENTS.md exists inside`,
+    `${STEP_1B}: config/ doesn't exist inside`,
     noConfig.code === 0,
     `test ! -e ${configDir} → exit ${noConfig.code}`,
   );

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
@@ -7,11 +7,12 @@ import type { Actor } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { parse } from "yaml";
+import { agentDoc, docAt, setAgentDoc, setAgentDocs } from "../../agents/testing/config-agents.ts";
 import { agentRecords } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
+import { profileDoc, writeProfileFiles } from "../../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../../test/principals.ts";
-import { agentConfigDir } from "../../workspace/paths.ts";
 import { callTool, mcpCall } from "../testing/mcp-client.ts";
 
 const PROFILE_TOOLS = [
@@ -35,7 +36,14 @@ const row = async (handle: string) => {
   return r;
 };
 const dirOf = (name: string) => path.join(t.brownieHome, "profiles", name);
-const read = (name: string, file: string) => readFileSync(path.join(dirOf(name), file), "utf8");
+/** A profile document's stored text; absent throws. */
+const read = async (name: string, file: string) => {
+  const d = await profileDoc(t.db, name, file);
+  if (!d) throw new Error(`no ${file} for profile ${name}`);
+  return d.content;
+};
+/** Whether the profile exists: it has a profile.yaml document. */
+const exists = async (name: string) => (await profileDoc(t.db, name, "profile.yaml")) !== null;
 const call = async (who: string, name: string, args: object) => {
   const r = await callTool(url, tok[who] as string, name, args);
   const text = r.content[0]?.text ?? "";
@@ -52,11 +60,12 @@ const orgFrames = (spy: ReturnType<typeof frames>) =>
   spy.mock.calls.map(([m]) => m).filter((m) => m.type === "org_action");
 const hashOf = async (who: string, name: string, file: string) =>
   (await call(who, "get_profile", { name })).json.files[file].hash as string;
-const writeProfile = (name: string, yaml: string) => {
-  mkdirSync(dirOf(name), { recursive: true });
-  writeFileSync(path.join(dirOf(name), "profile.yaml"), yaml);
-  writeFileSync(path.join(dirOf(name), "AGENTS.md"), `# ${name}\n`);
-};
+const writeProfile = (name: string, yaml: string, files: Record<string, string> = {}) =>
+  writeProfileFiles(t.db, t.brownieHome, name, {
+    "profile.yaml": yaml,
+    "AGENTS.md": `# ${name}\n`,
+    ...files,
+  });
 const leaks = () => [TOKEN, SECRET, t.brownieHome, t.config.hostClaudeDir, homedir(), repo];
 
 beforeAll(async () => {
@@ -82,20 +91,17 @@ beforeAll(async () => {
   repo = mkdtempSync(path.join(tmpdir(), "repo-"));
   await t.app.projects.create({ name: "site", hostPath: repo }, SYSTEM, A_HUMAN);
   // A valid source profile with a skill and a files/ folder (which a copy leaves behind).
-  writeProfile(
+  await writeProfile(
     "dev",
     "display_name: Developer\ndescription: The source\nharness: claude\nruntime: docker\n",
+    {
+      "AGENTS.md": "# Developer\n\nWrite code.\n",
+      "settings.json": "{}",
+      "skills/helper/SKILL.md": "---\nname: helper\ndescription: helps\n---\nBody\n",
+      "files/note.txt": "not copied",
+    },
   );
-  writeFileSync(path.join(dirOf("dev"), "AGENTS.md"), "# Developer\n\nWrite code.\n");
-  writeFileSync(path.join(dirOf("dev"), "settings.json"), "{}");
-  mkdirSync(path.join(dirOf("dev"), "skills", "helper"), { recursive: true });
-  writeFileSync(
-    path.join(dirOf("dev"), "skills", "helper", "SKILL.md"),
-    "---\nname: helper\ndescription: helps\n---\nBody\n",
-  );
-  mkdirSync(path.join(dirOf("dev"), "files"), { recursive: true });
-  writeFileSync(path.join(dirOf("dev"), "files", "note.txt"), "not copied");
-  writeProfile("lead", "description: Leads\nharness: claude\nruntime: docker\n");
+  await writeProfile("lead", "description: Leads\nharness: claude\nruntime: docker\n");
   await t.app.profiles.scan();
   const create = (handle: string, extra: object = {}) =>
     t.app.agents.create(
@@ -186,12 +192,12 @@ test("create_profile without from writes the scaffold, lists it and publishes pr
     });
     expect(r.err, r.text).toBe(false);
     expect(r.json).toEqual({ name: "scaffold", issues: [] });
-    expect(parse(read("scaffold", "profile.yaml"))).toEqual({
+    expect(parse(await read("scaffold", "profile.yaml"))).toEqual({
       display_name: "Scaffold",
       description: "Fresh",
       harness: "claude",
     });
-    expect(read("scaffold", "AGENTS.md")).toBe("# Scaffold\n");
+    expect(await read("scaffold", "AGENTS.md")).toBe("# Scaffold\n");
     expect((await call("hr-bot", "list_profiles", {})).json).toContainEqual(
       expect.objectContaining({ name: "scaffold", valid: true }),
     );
@@ -217,7 +223,7 @@ test("create_profile with a credential writes it to profile.yaml", async () => {
     credential: "team-key",
   });
   expect(r.err, r.text).toBe(false);
-  expect(parse(read("with-cred", "profile.yaml"))).toEqual({
+  expect(parse(await read("with-cred", "profile.yaml"))).toEqual({
     description: "Keyed",
     harness: "codex",
     credential: "team-key",
@@ -230,7 +236,7 @@ test("create_profile with a credential writes it to profile.yaml", async () => {
   });
   expect(bad.err).toBe(true);
   expect(bad.text).toContain("work is a Claude Code credential; profile bad-cred runs on Codex.");
-  expect(existsSync(dirOf("bad-cred"))).toBe(false);
+  expect(await exists("bad-cred")).toBe(false);
 });
 
 test("create_profile with from copies the files and skills, rewrites the identity and leaves files/ behind", async () => {
@@ -243,10 +249,10 @@ test("create_profile with from copies the files and skills, rewrites the identit
   });
   expect(r.err, r.text).toBe(false);
   expect(r.json.name).toBe("copy-of-dev");
-  const yaml = parse(read("copy-of-dev", "profile.yaml"));
+  const yaml = parse(await read("copy-of-dev", "profile.yaml"));
   expect(yaml).toMatchObject({ display_name: "Copy", description: "A copy", runtime: "docker" });
-  expect(read("copy-of-dev", "AGENTS.md")).toBe(read("dev", "AGENTS.md"));
-  expect(read("copy-of-dev", "settings.json")).toBe("{}");
+  expect(await read("copy-of-dev", "AGENTS.md")).toBe(await read("dev", "AGENTS.md"));
+  expect(await read("copy-of-dev", "settings.json")).toBe("{}");
   expect(existsSync(path.join(dirOf("copy-of-dev"), "skills", "helper", "SKILL.md"))).toBe(true);
   expect(existsSync(path.join(dirOf("copy-of-dev"), "files"))).toBe(false);
 });
@@ -262,7 +268,7 @@ test("create_profile from_agent saves the agent as a profile without its credent
     });
     expect(r.err, r.text).toBe(false);
     expect(r.json.name).toBe("seasoned-dev");
-    const yaml = parse(read("seasoned-dev", "profile.yaml"));
+    const yaml = parse(await read("seasoned-dev", "profile.yaml"));
     expect(yaml).toMatchObject({
       display_name: "Seasoned",
       description: "Saved from an agent",
@@ -270,7 +276,7 @@ test("create_profile from_agent saves the agent as a profile without its credent
     });
     for (const gone of ["credential", "projects", "may_spawn"])
       expect(yaml).not.toHaveProperty(gone);
-    expect(read("seasoned-dev", "AGENTS.md")).toBe(read("dev", "AGENTS.md"));
+    expect(await read("seasoned-dev", "AGENTS.md")).toBe(await read("dev", "AGENTS.md"));
     expect((await call("hr-bot", "list_profiles", {})).json).toContainEqual(
       expect.objectContaining({ name: "seasoned-dev", valid: true }),
     );
@@ -296,7 +302,7 @@ test("create_profile from_agent takes a handle and refuses someone who isn't an 
     from_agent: "@plain",
   });
   expect(r.err, r.text).toBe(false);
-  expect(existsSync(dirOf("plain-copy"))).toBe(true);
+  expect(await exists("plain-copy")).toBe(true);
   const ghost = await call("hr-bot", "create_profile", {
     harness: "claude",
     name: "ghost-copy",
@@ -304,7 +310,7 @@ test("create_profile from_agent takes a handle and refuses someone who isn't an 
     from_agent: "@ghost",
   });
   expect(ghost.err).toBe(true);
-  expect(existsSync(dirOf("ghost-copy"))).toBe(false);
+  expect(await exists("ghost-copy")).toBe(false);
 });
 
 test("create_profile refuses an existing name, a missing source, a reserved name and both sources, and writes nothing", async () => {
@@ -361,12 +367,13 @@ test("create_profile refuses an existing name, a missing source, a reserved name
   });
   expect(both.err).toBe(true);
   expect(both.text).toContain("Pick a profile or an agent to copy, not both.");
-  for (const n of ["new", "gone", "undescribed", "both"]) expect(existsSync(dirOf(n))).toBe(false);
+  for (const n of ["new", "gone", "undescribed", "both"]) expect(await exists(n)).toBe(false);
 });
 
 test("create_profile from an invalid source says so and leaves no folder", async () => {
-  writeProfile("broken", "description: Broken\nharness: claude\nruntime: docker\n");
-  writeFileSync(path.join(dirOf("broken"), "settings.json"), "{ not json");
+  await writeProfile("broken", "description: Broken\nharness: claude\nruntime: docker\n", {
+    "settings.json": "{ not json",
+  });
   const r = await call("hr-bot", "create_profile", {
     harness: "claude",
     name: "copy-of-broken",
@@ -374,7 +381,7 @@ test("create_profile from an invalid source says so and leaves no folder", async
     from: "broken",
   });
   expect(r).toMatchObject({ err: true, text: "Profile broken has errors; fix it first." });
-  expect(existsSync(dirOf("copy-of-broken"))).toBe(false);
+  expect(await exists("copy-of-broken")).toBe(false);
 });
 
 test("write_profile_file writes the file, returns its new hash, and get_profile reads that hash back", async () => {
@@ -386,13 +393,13 @@ test("write_profile_file writes the file, returns its new hash, and get_profile 
     base_hash: base,
   });
   expect(r.err, r.text).toBe(false);
-  expect(read("dev", "AGENTS.md")).toBe("# Developer\n\nWrite tests too.\n");
+  expect(await read("dev", "AGENTS.md")).toBe("# Developer\n\nWrite tests too.\n");
   expect(r.json.hash).toBe(await hashOf("hr-bot", "dev", "AGENTS.md"));
   expect(r.json.hash).not.toBe(base);
 });
 
 test("write_profile_file with a stale hash names the file and refuses the write", async () => {
-  const before = read("dev", "profile.yaml");
+  const before = await read("dev", "profile.yaml");
   const r = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "profile.yaml",
@@ -403,11 +410,11 @@ test("write_profile_file with a stale hash names the file and refuses the write"
     err: true,
     text: "profile.yaml changed since you read it; call get_profile again.",
   });
-  expect(read("dev", "profile.yaml")).toBe(before);
+  expect(await read("dev", "profile.yaml")).toBe(before);
 });
 
 test("write_profile_file can't make a profile run locally; the refusal names the field and writes nothing", async () => {
-  const before = read("dev", "profile.yaml");
+  const before = await read("dev", "profile.yaml");
   const r = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "profile.yaml",
@@ -416,11 +423,11 @@ test("write_profile_file can't make a profile run locally; the refusal names the
   });
   expect(r.err).toBe(true);
   expect(r.text).toContain("runtime");
-  expect(read("dev", "profile.yaml")).toBe(before);
+  expect(await read("dev", "profile.yaml")).toBe(before);
 });
 
 test("write_profile_file refuses can_spawn, as an argument and in profile.yaml", async () => {
-  const before = read("dev", "profile.yaml");
+  const before = await read("dev", "profile.yaml");
   const arg = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "AGENTS.md",
@@ -437,11 +444,11 @@ test("write_profile_file refuses can_spawn, as an argument and in profile.yaml",
     base_hash: await hashOf("hr-bot", "dev", "profile.yaml"),
   });
   expect(inYaml).toMatchObject({ err: true, text: "profile.can_spawn: Unknown field." });
-  expect(read("dev", "profile.yaml")).toBe(before);
+  expect(await read("dev", "profile.yaml")).toBe(before);
 });
 
 test("write_profile_file refuses a settings.json key outside the allowlist and leaves the file untouched", async () => {
-  const before = read("dev", "settings.json");
+  const before = await read("dev", "settings.json");
   const r = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "settings.json",
@@ -450,11 +457,11 @@ test("write_profile_file refuses a settings.json key outside the allowlist and l
   });
   expect(r.err).toBe(true);
   expect(r.text).toMatch(/hooks/);
-  expect(read("dev", "settings.json")).toBe(before);
+  expect(await read("dev", "settings.json")).toBe(before);
 });
 
 test("write_profile_file refuses AGENTS.md over 256 KiB in the schema, and publishes no org_action", async () => {
-  const before = read("dev", "AGENTS.md");
+  const before = await read("dev", "AGENTS.md");
   const big = await call("hr-bot", "write_profile_file", {
     name: "dev",
     file: "AGENTS.md",
@@ -463,7 +470,7 @@ test("write_profile_file refuses AGENTS.md over 256 KiB in the schema, and publi
   });
   expect(big.err).toBe(true);
   expect(big.text).toContain("256 KiB");
-  expect(read("dev", "AGENTS.md")).toBe(before);
+  expect(await read("dev", "AGENTS.md")).toBe(before);
   const spy = frames();
   try {
     await call("hr-bot", "write_profile_file", {
@@ -484,14 +491,14 @@ test("delete_profile of a profile someone may spawn is refused with the names, a
     err: true,
     text: `Can't delete lead: <@${await t.refOf("seasoned")}|seasoned> may spawn it. Remove it from their Spawning first.`,
   });
-  expect(existsSync(dirOf("lead"))).toBe(true);
+  expect(await exists("lead")).toBe(true);
 });
 
 test("delete_profile deletes a profile nobody may spawn; a second delete is not found", async () => {
   const r = await call("hr-bot", "delete_profile", { name: "scaffold" });
   expect(r.err, r.text).toBe(false);
   expect(r.json).toEqual({ name: "scaffold", deleted: true });
-  expect(existsSync(dirOf("scaffold"))).toBe(false);
+  expect(await exists("scaffold")).toBe(false);
   expect((await call("hr-bot", "list_profiles", {})).json).not.toContainEqual(
     expect.objectContaining({ name: "scaffold" }),
   );
@@ -501,10 +508,9 @@ test("delete_profile deletes a profile nobody may spawn; a second delete is not 
 });
 
 test("no profile tool result holds a secret value, a credential token or a host path", async () => {
-  writeFileSync(
-    path.join(dirOf("lead"), "mcp.json"),
-    JSON.stringify({ mcpServers: { gh: { command: "gh", env: { T: "$" + "{S}" } } } }),
-  );
+  await writeProfileFiles(t.db, t.brownieHome, "lead", {
+    "mcp.json": JSON.stringify({ mcpServers: { gh: { command: "gh", env: { T: "$" + "{S}" } } } }),
+  });
   await t.app.profiles.scan();
   // [tool, args, expectError]: only the calls marked true are meant to fail; every other call must succeed.
   const calls: [string, object, boolean][] = [
@@ -555,9 +561,9 @@ test("no profile tool result holds a secret value, a credential token or a host 
 
 test("create_profile from_agent by an agent leaves the agent's browser key out of the profile", async () => {
   const ref = await t.refOf("seasoned");
-  const file = path.join(agentConfigDir(t.brownieHome, ref), "agent.yaml");
-  const original = readFileSync(file, "utf8");
-  writeFileSync(file, `${original}browser:\n  enabled: true\n`);
+  const file = docAt(t.db, ref, "agent.yaml");
+  const original = await agentDoc(file);
+  await setAgentDoc(file, `${original}browser:\n  enabled: true\n`);
   try {
     const r = await call("hr-bot", "create_profile", {
       harness: "claude",
@@ -566,9 +572,9 @@ test("create_profile from_agent by an agent leaves the agent's browser key out o
       from_agent: ref,
     });
     expect(r.err, r.text).toBe(false);
-    expect(parse(read("seasoned-nobrowser", "profile.yaml"))).not.toHaveProperty("browser");
+    expect(parse(await read("seasoned-nobrowser", "profile.yaml"))).not.toHaveProperty("browser");
   } finally {
-    writeFileSync(file, original);
+    await setAgentDoc(file, original);
   }
 });
 
@@ -578,7 +584,7 @@ test.each([
 ])(
   "write_profile_file refuses a browser %s change: the Browser setting is for humans",
   async (_n, extra) => {
-    const before = read("dev", "profile.yaml");
+    const before = await read("dev", "profile.yaml");
     const r = await call("hr-bot", "write_profile_file", {
       name: "dev",
       file: "profile.yaml",
@@ -587,7 +593,7 @@ test.each([
     });
     expect(r.err).toBe(true);
     expect(r.text).toContain("The Browser setting is for humans.");
-    expect(read("dev", "profile.yaml")).toBe(before);
+    expect(await read("dev", "profile.yaml")).toBe(before);
   },
 );
 
@@ -617,9 +623,9 @@ test.each(
   ),
 )("write_profile_file with %s: %s", async (_rule, _who, caller, allowed, extra, text) => {
   const name = `w-${caller}-${randomUUID().slice(0, 6)}`;
-  writeProfile(name, "description: w\nharness: claude\nruntime: docker\n");
+  await writeProfile(name, "description: w\nharness: claude\nruntime: docker\n");
   await t.app.profiles.scan();
-  const before = read(name, "profile.yaml");
+  const before = await read(name, "profile.yaml");
   const r = await call(caller, "write_profile_file", {
     name,
     file: "profile.yaml",
@@ -628,11 +634,11 @@ test.each(
   });
   if (allowed) {
     expect(r.err, r.text).toBe(false);
-    expect(read(name, "profile.yaml")).toContain((extra ?? "").trim().split("\n")[0] ?? "");
+    expect(await read(name, "profile.yaml")).toContain((extra ?? "").trim().split("\n")[0] ?? "");
   } else {
     expect(r.err).toBe(true);
     expect(r.text).toContain(text);
-    expect(read(name, "profile.yaml")).toBe(before);
+    expect(await read(name, "profile.yaml")).toBe(before);
   }
 });
 
@@ -652,9 +658,9 @@ test.each(
   "write_profile_file changing a Claude profile's runtime %s by %s",
   async (_d, caller, allowed, from, to) => {
     const name = `l-${caller}-${from}`;
-    writeProfile(name, `description: w\nharness: claude\nruntime: ${from}\n`);
+    await writeProfile(name, `description: w\nharness: claude\nruntime: ${from}\n`);
     await t.app.profiles.scan();
-    const before = read(name, "profile.yaml");
+    const before = await read(name, "profile.yaml");
     const r = await call(caller, "write_profile_file", {
       name,
       file: "profile.yaml",
@@ -663,10 +669,10 @@ test.each(
     });
     if (allowed) {
       expect(r.err, r.text).toBe(false);
-      expect(read(name, "profile.yaml")).toContain(`runtime: ${to}`);
+      expect(await read(name, "profile.yaml")).toContain(`runtime: ${to}`);
     } else {
       expect(r.err).toBe(true);
-      expect(read(name, "profile.yaml")).toBe(before);
+      expect(await read(name, "profile.yaml")).toBe(before);
     }
   },
 );
@@ -675,9 +681,9 @@ test.each(writers)(
   "write_profile_file switching a Codex profile to local: %s",
   async (_who, caller, allowed) => {
     const name = `cx-${caller}`;
-    writeProfile(name, "description: w\nharness: codex\nruntime: docker\n");
+    await writeProfile(name, "description: w\nharness: codex\nruntime: docker\n");
     await t.app.profiles.scan();
-    const before = read(name, "profile.yaml");
+    const before = await read(name, "profile.yaml");
     const write = async (extra: object = {}) =>
       call(caller, "write_profile_file", {
         name,
@@ -690,18 +696,18 @@ test.each(writers)(
       const r = await write({ acknowledged_risk: "codex-local" });
       expect(r.err).toBe(true);
       expect(r.text).not.toContain(CODEX_RISK);
-      expect(read(name, "profile.yaml")).toBe(before);
+      expect(await read(name, "profile.yaml")).toBe(before);
       return;
     }
     for (const extra of [{}, { acknowledged_risk: "local" }]) {
       const r = await write(extra);
       expect(r).toMatchObject({ err: true });
       expect(r.text).toContain(CODEX_RISK);
-      expect(read(name, "profile.yaml")).toBe(before);
+      expect(await read(name, "profile.yaml")).toBe(before);
     }
     const ok = await write({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(read(name, "profile.yaml")).toContain("runtime: local");
+    expect(await read(name, "profile.yaml")).toContain("runtime: local");
   },
 );
 
@@ -710,9 +716,9 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
   "a Chief of Staff writing a Codex profile's runtime: local over %j needs the risk id",
   async (broken) => {
     const name = `cx-broken-${randomUUID().slice(0, 6)}`;
-    writeProfile(name, `description: w\nharness: codex\n${broken}`);
+    await writeProfile(name, `description: w\nharness: codex\n${broken}`);
     await t.app.profiles.scan();
-    const stored = read(name, "profile.yaml");
+    const stored = await read(name, "profile.yaml");
     const write = async (extra: object = {}) =>
       call("cos", "write_profile_file", {
         name,
@@ -724,10 +730,10 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
     const r = await write();
     expect(r.err).toBe(true);
     expect(r.text).toContain(CODEX_RISK);
-    expect(read(name, "profile.yaml")).toBe(stored);
+    expect(await read(name, "profile.yaml")).toBe(stored);
     const ok = await write({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(read(name, "profile.yaml")).toContain("runtime: local");
+    expect(await read(name, "profile.yaml")).toContain("runtime: local");
   },
 );
 
@@ -735,7 +741,7 @@ test.each(["runtime: kube\n", "runtime: 7\n", "runtime: [local\n"])(
 test.each(writers)(
   "create_profile copying a local Codex profile: %s",
   async (_who, caller, allowed) => {
-    writeProfile("cx-src", "description: w\nharness: codex\nruntime: local\n");
+    await writeProfile("cx-src", "description: w\nharness: codex\nruntime: local\n");
     await t.app.profiles.scan();
     const name = `cx-copy-${caller}`;
     const copy = (extra: object = {}) =>
@@ -748,23 +754,23 @@ test.each(writers)(
       });
     if (!allowed) {
       expect((await copy({ acknowledged_risk: "codex-local" })).err).toBe(true);
-      expect(existsSync(dirOf(name))).toBe(false);
+      expect(await exists(name)).toBe(false);
       return;
     }
     const r = await copy();
     expect(r.err).toBe(true);
     expect(r.text).toContain(CODEX_RISK);
-    expect(existsSync(dirOf(name))).toBe(false);
+    expect(await exists(name)).toBe(false);
     const ok = await copy({ acknowledged_risk: "codex-local" });
     expect(ok.err, ok.text).toBe(false);
-    expect(read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+    expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
   },
 );
 
 test.each(writers)(
   "create_profile copying a local Claude profile needs no argument for a Chief of Staff: %s",
   async (_who, caller, allowed) => {
-    writeProfile("cl-src", "description: w\nharness: claude\nruntime: local\n");
+    await writeProfile("cl-src", "description: w\nharness: claude\nruntime: local\n");
     await t.app.profiles.scan();
     const name = `cl-copy-${caller}`;
     const r = await call(caller, "create_profile", {
@@ -774,7 +780,7 @@ test.each(writers)(
       from: "cl-src",
     });
     expect(r.err, r.text).toBe(!allowed);
-    expect(existsSync(dirOf(name))).toBe(allowed);
+    expect(await exists(name)).toBe(allowed);
   },
 );
 
@@ -791,12 +797,10 @@ test.each(writers)("create_profile from a local Codex agent: %s", async (_who, c
     },
     human,
   );
-  const config = agentConfigDir(t.brownieHome, await t.refOf(handle));
-  writeFileSync(
-    path.join(config, "agent.yaml"),
-    "harness: codex\nruntime: local\ncredential: team-key\n",
-  );
-  rmSync(path.join(config, "settings.json"), { force: true });
+  await setAgentDocs(t.db, await t.refOf(handle), {
+    "agent.yaml": "harness: codex\nruntime: local\ncredential: team-key\n",
+    "settings.json": null,
+  });
   const name = `cx-saved-${caller}`;
   const save = (extra: object = {}) =>
     call(caller, "create_profile", {
@@ -808,22 +812,22 @@ test.each(writers)("create_profile from a local Codex agent: %s", async (_who, c
     });
   if (!allowed) {
     expect((await save({ acknowledged_risk: "codex-local" })).err).toBe(true);
-    expect(existsSync(dirOf(name))).toBe(false);
+    expect(await exists(name)).toBe(false);
     return;
   }
   const r = await save();
   expect(r.err).toBe(true);
   expect(r.text).toContain(CODEX_RISK);
-  expect(existsSync(dirOf(name))).toBe(false);
+  expect(await exists(name)).toBe(false);
   const ok = await save({ acknowledged_risk: "codex-local" });
   expect(ok.err, ok.text).toBe(false);
-  expect(read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
+  expect(await read(name, "profile.yaml")).toMatch(/^runtime: local$/m);
 });
 
 test("a Chief of Staff still edits a local profile's other fields", async () => {
-  writeProfile("l-other", "description: w\nharness: claude\nruntime: local\n");
+  await writeProfile("l-other", "description: w\nharness: claude\nruntime: local\n");
   await t.app.profiles.scan();
-  const before = read("l-other", "profile.yaml");
+  const before = await read("l-other", "profile.yaml");
   const r = await call("cos", "write_profile_file", {
     name: "l-other",
     file: "profile.yaml",
@@ -831,5 +835,5 @@ test("a Chief of Staff still edits a local profile's other fields", async () => 
     base_hash: await hashOf("cos", "l-other", "profile.yaml"),
   });
   expect(r.err, r.text).toBe(false);
-  expect(read("l-other", "profile.yaml")).toContain("description: edited");
+  expect(await read("l-other", "profile.yaml")).toContain("description: edited");
 });

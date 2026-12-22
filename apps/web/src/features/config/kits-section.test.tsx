@@ -298,7 +298,7 @@ const cfg = (): AgentConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   files: {
     "agent.yaml": file(YAML, "h-yaml"),
-    "AGENTS.md": file("", "h-md"),
+    "persona.md": file("", "h-md"),
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),

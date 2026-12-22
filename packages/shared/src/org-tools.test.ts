@@ -114,10 +114,10 @@ test("write_agent_file: one of the four config files, the whole content and the 
   expect(writeAgentFileToolSchema.safeParse(noHash).success).toBe(false);
 });
 
-test("write_agent_file: AGENTS.md over 256 KiB is refused in the schema", () => {
+test("write_agent_file: persona.md over 256 KiB is refused in the schema", () => {
   const r = writeAgentFileToolSchema.safeParse({
     target: "dev",
-    file: "AGENTS.md",
+    file: "persona.md",
     content: "x".repeat(256 * 1024 + 1),
     base_hash: "abc",
   });
@@ -188,7 +188,7 @@ test("write_kit_file takes kit.yaml or mcp.json, the whole content and a base ha
   const ok = { name: "design", file: "kit.yaml", content: "{}\n", base_hash: null };
   expect(writeKitFileToolSchema.safeParse(ok).success).toBe(true);
   expect(writeKitFileToolSchema.safeParse({ ...ok, file: "mcp.json" }).success).toBe(true);
-  for (const file of ["settings.json", "AGENTS.md", "profile.yaml"])
+  for (const file of ["settings.json", "AGENTS.md", "persona.md", "profile.yaml"])
     expect(writeKitFileToolSchema.safeParse({ ...ok, file }).success, file).toBe(false);
   expect(writeKitFileToolSchema.safeParse({ ...ok, base_hash: undefined }).success).toBe(false);
   expect(writeKitFileToolSchema.safeParse({ ...ok, new_name: "x" }).success).toBe(false);

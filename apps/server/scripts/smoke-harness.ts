@@ -19,6 +19,7 @@ import { PolicyInputs } from "../src/agents/policy-inputs.ts";
 import { createPrepareStart } from "../src/agents/start.ts";
 import { RecordingSlots } from "../src/agents/testing/slots.ts";
 import { loadConfig } from "../src/config.ts";
+import { ConfigDocuments } from "../src/config-docs/documents.ts";
 import { Vault } from "../src/crypto/vault.ts";
 import { createClaudeAdapter } from "../src/harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../src/harnesses/registry.ts";
@@ -57,7 +58,12 @@ await sql.unsafe(principalSql("smoke", "human", "smoke"));
 await sql`insert into users (id, name, email) values ('smoke', 'Smoke', 'smoke@example.invalid')`;
 const vault = new Vault(config.secretKey);
 const lock = new KeyedMutex();
-const configs = new AgentConfigStore({ brownieHome: config.brownieHome, lock });
+const configs = new AgentConfigStore({
+  db,
+  docs: new ConfigDocuments(db),
+  brownieHome: config.brownieHome,
+  lock,
+});
 const library = new LibraryIndex({
   db,
   readModel: new ConfigReadModel({ db, configs }),

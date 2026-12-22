@@ -25,7 +25,7 @@ beforeEach(() => {
     host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
     files: {
       "agent.yaml": file("runtime: docker\nmodel: sonnet\n", "h-yaml"),
-      "AGENTS.md": file("You review.\n", "h-md"),
+      "persona.md": file("You review.\n", "h-md"),
       "settings.json": file(null, null),
       "mcp.json": file(null, null),
       "codex.toml": file(null, null),
@@ -161,7 +161,7 @@ test("the nav is on the Configuration tab only, never on a raw file tab", async 
 test("sectionMarks: a yaml key back at its saved value is clean; an identity change marks identity", () => {
   const f = {
     "agent.yaml": "model: a\n",
-    "AGENTS.md": "",
+    "persona.md": "",
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",
@@ -190,7 +190,7 @@ test("the arrival tint stays on the ?section= section when another entry is clic
 test("an issue with no owning key marks the section of its file", () => {
   const f = {
     "agent.yaml": "",
-    "AGENTS.md": "",
+    "persona.md": "",
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",
