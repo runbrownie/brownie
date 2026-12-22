@@ -172,6 +172,16 @@ test("a real ancestor origin that disagrees with embed is refused", () => {
   });
 });
 
+test("a window that isn't framed is never started and posts nothing", () => {
+  const posted: unknown[] = [];
+  const win = Object.assign(new EventTarget(), {
+    postMessage: (data: unknown, targetOrigin: string) => posted.push({ data, targetOrigin }),
+  }) as unknown as Window;
+  Object.assign(win, { parent: win });
+  expect(startEmbedded({ shellOrigin: SHELL, v: 1 }, discovery, win)).toBeNull();
+  expect(posted).toEqual([]);
+});
+
 test("ancestorOrigins reporting 'null' (Firefox with no-referrer) falls back to embed", () => {
   const read = (embed: string) =>
     readEmbedCandidate(at(`?embed=${embed}&v=1`), memoryStorage(), true, ancestors("null"));

@@ -242,6 +242,10 @@ describe("BROWNIE_CLIENT_ORIGINS", () => {
     ["none", []],
     ["https://a.example, https://b.example:8443", ["https://a.example", "https://b.example:8443"]],
     ["https://web.usebrownie.co/", ["https://web.usebrownie.co"]],
+    ["https://App.Example.com", ["https://app.example.com"]],
+    ["https://b.example:443", ["https://b.example"]],
+    ["https://a.example,, https://b.example,", ["https://a.example", "https://b.example"]],
+    ["https://a.example, https://A.example:443/", ["https://a.example"]],
   ])("%s reads as %j", (value, expected) => {
     const env = value === undefined ? ok : { ...ok, BROWNIE_CLIENT_ORIGINS: value };
     expect(loadConfig(env).clientOrigins).toEqual(expected);

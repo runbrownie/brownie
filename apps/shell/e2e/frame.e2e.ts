@@ -591,6 +591,58 @@ async function run(context: BrowserContext) {
       return out.icons.map((i) => i.src).join(", ");
     });
 
+    // ---- A page outside A's client origins frames A, naming itself as the shell (spec §4.2, §7.1) ----
+    // The parent is a real page on loopback (D's offline page; D is no client origin of A): a document the run made
+    // itself (`page.route`) has no address, and Chromium's local network checks would refuse the frame for that alone.
+    await step("a parent outside A's client origins can't frame it and hears nothing", async () => {
+      const hostile = await context.newPage();
+      const said: string[] = [];
+      hostile.on("console", (m) => said.push(m.text()));
+      try {
+        const search = `?embed=${encodeURIComponent(D)}&v=1`;
+        // The header the browser enforces, read from this process (a refused frame's response is a failed request).
+        const { headers } = await api(A, `/${search}`);
+        const csp = String(headers["content-security-policy"] ?? "");
+        const ancestors = csp.split(";").find((d) => d.trim().startsWith("frame-ancestors"));
+        if (ancestors?.trim() !== `frame-ancestors 'self' ${SHELL}`)
+          throw new Error(`A's frame-ancestors is "${ancestors ?? "missing"}"`);
+        await hostile.goto(`${D}/offline.html`);
+        await hostile.evaluate(
+          ({ src, timeout }) => {
+            const w = window as unknown as { heard: string[] };
+            w.heard = [];
+            addEventListener("message", (e) => w.heard.push(e.origin));
+            const frame = document.createElement("iframe");
+            frame.src = src;
+            document.body.append(frame);
+            return new Promise((settled) => {
+              frame.addEventListener("load", settled, { once: true });
+              setTimeout(settled, timeout);
+            });
+          },
+          { src: `${A}/${search}`, timeout: STEP_MS },
+        );
+        const frame = await (await hostile.locator("iframe").elementHandle())?.contentFrame();
+        // A refused frame holds the browser's error page, never A's document.
+        const loaded = await frame?.evaluate(() => location.origin).catch(() => null);
+        if (loaded === A) throw new Error("the browser loaded A's document in the frame");
+        // Chromium says why it refused; a refusal for any other reason (local network checks) proves nothing here.
+        if (browserName === "chromium")
+          await until("Chromium's frame-ancestors refusal in the console", async () =>
+            said.some((l) => l.includes(`Framing '${A}/'`) && l.includes("frame-ancestors")),
+          );
+        // Long enough for A's frame to fetch discovery and post ready, had it loaded.
+        await new Promise((r) => setTimeout(r, 5_000));
+        const heard = await hostile.evaluate(
+          () => (window as unknown as { heard: string[] }).heard,
+        );
+        if (heard.length > 0) throw new Error(`the parent heard messages from ${heard}`);
+        return `${ancestors.trim()}; the frame holds ${loaded ?? "no document"}; no message in 5 s`;
+      } finally {
+        await hostile.close();
+      }
+    });
+
     // ---- Workspace A: add, sign up, persist ----
     await step("first run: adding A opens it as a pending add under the trust bar", async () => {
       await page.getByLabel("Server address").fill(A, { timeout: STEP_MS });

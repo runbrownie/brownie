@@ -149,6 +149,16 @@ test("a frame whose embed the server doesn't allow checks its session at once an
   expect(frame.posted).toEqual([]);
 });
 
+test("a frame whose real parent isn't its allowed embed posts nothing", async () => {
+  vi.useFakeTimers();
+  const frame = fakeFrame(`?embed=${encodeURIComponent(SHELL)}&v=1`);
+  Object.assign(frame.win.location, { ancestorOrigins: ["https://evil.example"] });
+  const booted = bootEmbedded(async () => discovery, frame.win);
+  await vi.advanceTimersByTimeAsync(3000);
+  await booted;
+  expect(frame.posted).toEqual([]);
+});
+
 test("the frame's token is never sent to another origin", async () => {
   const { inner } = network("shell-tok");
   await embeddedFrame();
