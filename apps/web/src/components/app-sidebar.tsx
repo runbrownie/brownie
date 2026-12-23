@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronsUpDown,
   Download,
+  Ellipsis,
   Folder,
   IdCard,
   Inbox,
@@ -25,8 +26,10 @@ import {
   Sun,
   UserPen,
 } from "lucide-react";
+import { useState } from "react";
 import { TruncTooltip } from "@/components/agent-chip";
 import { TeamRow } from "@/components/team-row";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,7 +66,6 @@ import { openPalette, prefetchPaletteData } from "@/features/palette/command-pal
 import { signOut as endSession } from "@/features/session/sign-out";
 import { sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
-
 import { openInApp } from "@/features/shell-app/open-in-app";
 import { type ShellState, useEmbedded, useEmbeddedSend } from "@/lib/embedded";
 import { usePref } from "@/lib/prefs";
@@ -99,10 +101,14 @@ function pushStateLabel(push: PushState): string | undefined {
   }
 }
 
-const nav = [
+/** On a phone these three stay; the rest sit under More. */
+const primaryNav = [
   { to: "/inbox", label: "Inbox", icon: Inbox },
   { to: "/tasks", label: "Tasks", icon: ListTodo },
   { to: "/files", label: "Team files", icon: Folder },
+] as const;
+
+const moreNav = [
   { to: "/profiles", label: "Profiles", icon: IdCard },
   { to: "/kits", label: "Kits", icon: Package },
   { to: "/skills", label: "Skills", icon: Blocks },
@@ -110,6 +116,8 @@ const nav = [
   { to: "/usage", label: "Usage", icon: ChartColumn },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
+
+type NavItem = (typeof primaryNav)[number] | (typeof moreNav)[number];
 
 /** A section stays highlighted on its detail routes (/agents/foo). "/" redirects to the Inbox. */
 const isActive = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
@@ -147,8 +155,10 @@ const SHELL_NOTIFICATIONS: Record<ShellState["notifications"], string | undefine
 };
 const shellNotificationsLabel = (n: ShellState["notifications"]) => SHELL_NOTIFICATIONS[n];
 
-const parseCollapsed = (raw: string) =>
-  raw === "true" ? true : raw === "false" ? false : undefined;
+const parseBool = (raw: string) => (raw === "true" ? true : raw === "false" ? false : undefined);
+
+/** The phone's More group, opened or closed by hand; a visit to one of its pages opens it without writing this. */
+const MORE_OPEN_KEY = "bwn-nav-more-open";
 
 const sidebarTrigger = () => document.querySelector<HTMLElement>('[data-sidebar="trigger"]');
 
@@ -166,12 +176,27 @@ export function AppSidebar() {
   const live = useIsLiveAgent(activeRef ?? "");
   // The drawer always shows the full tree; only the desktop rail is compressed.
   const collapsedRail = state === "collapsed" && !isMobile;
-  const [treeCollapsed, setTreeCollapsed] = usePref("bwn-tree-collapsed", false, parseCollapsed);
+  const [treeCollapsed, setTreeCollapsed] = usePref("bwn-tree-collapsed", false, parseBool);
   // An ended agent's session belongs to the Agents section; a live one's row is the highlight,
   // unless the tree is hidden (collapsed by the chevron, not the rail). Not active until we know.
   const agentsActive =
     isActive(pathname, "/agents") &&
     (!activeRef || live === false || (live === true && treeCollapsed && !collapsedRail));
+  // A phone's More: open when the user left it open, and for the visit while one of its pages is current. Closing
+  // it there holds until the current section changes (as the tree's revealed managers do).
+  const [moreStored, setMoreStored] = usePref(MORE_OPEN_KEY, false, parseBool);
+  const moreSection = moreNav.find((item) => isActive(pathname, item.to))?.to;
+  const [moreDismissed, setMoreDismissed] = useState(false);
+  const [dismissedFor, setDismissedFor] = useState(moreSection);
+  if (dismissedFor !== moreSection) {
+    setDismissedFor(moreSection);
+    setMoreDismissed(false);
+  }
+  const moreOpen = moreStored || (moreSection !== undefined && !moreDismissed);
+  const toggleMore = () => {
+    if (moreOpen && moreSection) setMoreDismissed(true);
+    setMoreStored(!moreOpen);
+  };
   // The _app guard has already loaded this query; it is null only for a moment during sign-out.
   const { data: session } = useQuery(sessionQueryOptions);
   const user = session?.user;
@@ -200,11 +225,62 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
 
+  const navRow = (item: NavItem) => {
+    const active = isActive(pathname, item.to);
+    const count = item.to === "/inbox" ? unread : 0;
+    return (
+      <SidebarMenuItem key={item.to}>
+        <SidebarMenuButton
+          asChild
+          isActive={active}
+          tooltip={count ? `${item.label} · ${count} unread` : item.label}
+          className={cn(
+            "relative gap-2.5 transition-colors duration-150 data-active:bg-sidebar-selected data-active:hover:bg-sidebar-selected",
+            isMobile ? "h-9" : "h-8",
+          )}
+        >
+          <Link
+            to={item.to}
+            onClick={closeMobile}
+            aria-current={active ? "page" : undefined}
+            {...(count ? { "aria-label": `${item.label}, ${count} unread` } : {})}
+          >
+            <item.icon aria-hidden="true" />
+            <span>{item.label}</span>
+            {count > 0 && (
+              <>
+                {/* Ink, never Caramel: the count is information, not "live". */}
+                <span
+                  aria-hidden="true"
+                  className="ml-auto text-[0.8125rem] text-muted-foreground tabular-nums group-data-[collapsible=icon]:hidden"
+                >
+                  {count > 99 ? "99+" : count}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 hidden size-1.5 rounded-full bg-foreground group-data-[collapsible=icon]:block"
+                />
+              </>
+            )}
+          </Link>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  };
+
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="h-12 justify-center px-3 py-0 group-data-[collapsible=icon]:px-2">
+      <SidebarHeader
+        className={cn(
+          "h-12 justify-center px-3 py-0 group-data-[collapsible=icon]:px-2",
+          // The phone's Search sits at the header's right edge, in line with the rows' trailing controls.
+          isMobile && "flex-row items-center gap-2 pr-2",
+        )}
+      >
         {embedded ? (
-          <TeamRow onOpenSwitcher={closeMobile} />
+          <div className="min-w-0 flex-1">
+            <TeamRow onOpenSwitcher={closeMobile} />
+          </div>
         ) : (
           <Link
             to="/inbox"
@@ -216,82 +292,82 @@ export function AppSidebar() {
             <Mark className="hidden size-5 group-data-[collapsible=icon]:block" />
           </Link>
         )}
+        {isMobile && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Search"
+            onPointerEnter={() => prefetchPaletteData(qc)}
+            onFocus={() => prefetchPaletteData(qc)}
+            onClick={() => {
+              closeMobile();
+              // It closes with the drawer: a plain close returns to the page header's menu button.
+              openPalette(sidebarTrigger);
+            }}
+            className="ml-auto size-10 shrink-0 text-sidebar-foreground"
+          >
+            <Search aria-hidden="true" className="size-5" />
+          </Button>
+        )}
       </SidebarHeader>
       {/* Large text on a short screen leaves the tree no room under the nav (200% at 390x844: a sliver
           under its sticky Agents row, so no agent row can be reached): the tree keeps 12rem, and the
           content scrolls as a whole when that and the nav don't fit. The rail clips, as before. */}
       <SidebarContent className="min-h-0 flex-col overflow-hidden overflow-y-auto">
-        {/* Opens the palette: a button, never active, with a rule under it (spec §10.2). */}
-        <SidebarGroup className="shrink-0 pb-0">
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                tooltip="Search"
-                aria-label="Search"
-                aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
-                onPointerEnter={() => prefetchPaletteData(qc)}
-                onFocus={() => prefetchPaletteData(qc)}
-                onClick={() => {
-                  closeMobile();
-                  // The row closes with the drawer: a plain close returns to the header's menu button.
-                  openPalette(isMobile ? sidebarTrigger : undefined);
-                }}
-                className={cn("gap-2.5 transition-colors duration-150", isMobile ? "h-9" : "h-8")}
-              >
-                <Search aria-hidden="true" />
-                <span>Search</span>
-                <Kbd keys={["Mod", "K"]} className="ml-auto group-data-[collapsible=icon]:hidden" />
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroup>
-        <SidebarSeparator className="group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:w-6" />
+        {/* Opens the palette: a button, never active, with a rule under it (spec §10.2). A phone has the header's
+            Search button instead. */}
+        {!isMobile && (
+          <>
+            <SidebarGroup className="shrink-0 pb-0">
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    tooltip="Search"
+                    aria-label="Search"
+                    aria-keyshortcuts={isMac() ? "Meta+K" : "Control+K"}
+                    onPointerEnter={() => prefetchPaletteData(qc)}
+                    onFocus={() => prefetchPaletteData(qc)}
+                    onClick={() => openPalette()}
+                    className="h-8 gap-2.5 transition-colors duration-150"
+                  >
+                    <Search aria-hidden="true" />
+                    <span>Search</span>
+                    <Kbd
+                      keys={["Mod", "K"]}
+                      className="ml-auto group-data-[collapsible=icon]:hidden"
+                    />
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroup>
+            <SidebarSeparator className="group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:w-6" />
+          </>
+        )}
         <SidebarGroup className="shrink-0">
           <SidebarGroupContent>
             <nav aria-label="Main">
               <SidebarMenu>
-                {nav.map((item) => {
-                  const active = isActive(pathname, item.to);
-                  const count = item.to === "/inbox" ? unread : 0;
-                  return (
-                    <SidebarMenuItem key={item.to}>
-                      <SidebarMenuButton
-                        asChild
-                        isActive={active}
-                        tooltip={count ? `${item.label} · ${count} unread` : item.label}
-                        className={cn(
-                          "relative gap-2.5 transition-colors duration-150 data-active:bg-sidebar-selected data-active:hover:bg-sidebar-selected",
-                          isMobile ? "h-9" : "h-8",
-                        )}
+                {(isMobile ? primaryNav : [...primaryNav, ...moreNav]).map(navRow)}
+                {isMobile && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      aria-expanded={moreOpen}
+                      onClick={toggleMore}
+                      className="h-9 gap-2.5 transition-colors duration-150"
+                    >
+                      <Ellipsis aria-hidden="true" />
+                      <span>More</span>
+                      {/* Lined up with the Agents head's chevron; it turns at once, never animated. */}
+                      <span
+                        aria-hidden="true"
+                        className="-mr-1 ml-auto flex size-6 items-center justify-center text-muted-foreground"
                       >
-                        <Link
-                          to={item.to}
-                          onClick={closeMobile}
-                          aria-current={active ? "page" : undefined}
-                          {...(count ? { "aria-label": `${item.label}, ${count} unread` } : {})}
-                        >
-                          <item.icon aria-hidden="true" />
-                          <span>{item.label}</span>
-                          {count > 0 && (
-                            <>
-                              {/* Ink, never Caramel: the count is information, not "live". */}
-                              <span
-                                aria-hidden="true"
-                                className="ml-auto text-[0.8125rem] text-muted-foreground tabular-nums group-data-[collapsible=icon]:hidden"
-                              >
-                                {count > 99 ? "99+" : count}
-                              </span>
-                              <span
-                                aria-hidden="true"
-                                className="absolute top-1.5 right-1.5 hidden size-1.5 rounded-full bg-foreground group-data-[collapsible=icon]:block"
-                              />
-                            </>
-                          )}
-                        </Link>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  );
-                })}
+                        <ChevronDown className={cn("size-4", !moreOpen && "-rotate-90")} />
+                      </span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                )}
+                {isMobile && moreOpen && moreNav.map(navRow)}
               </SidebarMenu>
             </nav>
           </SidebarGroupContent>

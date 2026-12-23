@@ -89,7 +89,8 @@ function MacSteps() {
   return (
     <ul className="grid gap-1">
       <li className="leading-6">
-        In Finder, select the folder and press <Kbd keys={["⌥", "⌘", "C"]} /> to copy its path.
+        In Finder, select the folder and press <Kbd keys={["⌥", "⌘", "C"]} everyPointer /> to copy
+        its path.
       </li>
       <li>Or drag the folder into Terminal to paste its path.</li>
       <li>
@@ -106,7 +107,7 @@ function LinuxSteps() {
         Run <code className="font-mono">pwd</code> in a terminal opened in the folder.
       </li>
       <li className="leading-6">
-        In the file manager, press <Kbd keys={["Ctrl", "L"]} /> and copy the location.
+        In the file manager, press <Kbd keys={["Ctrl", "L"]} everyPointer /> and copy the location.
       </li>
     </ul>
   );

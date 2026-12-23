@@ -7,11 +7,27 @@ export const isMac = () => {
   return /mac|iphone|ipad|ios/i.test(nav.userAgentData?.platform || navigator.platform);
 };
 
-/** Key caps for a shortcut hint: `<Kbd keys={["Mod", "K"]} />`. "Mod" is ⌘ on Apple platforms, else Ctrl. */
-export function Kbd({ keys, className }: { keys: string[]; className?: string }) {
+/** Key caps for a shortcut hint: `<Kbd keys={["Mod", "K"]} />`. "Mod" is ⌘ on Apple platforms, else Ctrl.
+ *  Not shown on coarse pointers, where there is rarely a keyboard to press them on; `everyPointer` keeps keys that
+ *  are part of a sentence about another machine (path help). */
+export function Kbd({
+  keys,
+  className,
+  everyPointer = false,
+}: {
+  keys: string[];
+  className?: string;
+  everyPointer?: boolean;
+}) {
   const mac = isMac();
   return (
-    <span className={cn("inline-flex items-center gap-1", className)}>
+    <span
+      className={cn(
+        "inline-flex items-center gap-1",
+        !everyPointer && "pointer-coarse:hidden",
+        className,
+      )}
+    >
       {keys.map((k, i) => (
         <kbd
           // biome-ignore lint/suspicious/noArrayIndexKey: a fixed, short list that never reorders
