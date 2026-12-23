@@ -96,7 +96,7 @@ describe("codex credential hooks (spec §8)", () => {
     ).toEqual({ message: signInAgain, rejected: true, lostSignIn: "acct-1" });
   });
 
-  // Codex 0.172.0's fixed messages (login/src/auth/manager.rs:235-239), verbatim.
+  // Codex 0.179.0's fixed messages (login/src/auth/manager.rs:255-260, unchanged since 0.172.0), verbatim.
   it.each([
     [
       "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",

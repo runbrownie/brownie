@@ -675,6 +675,29 @@ describe("errors and retries (F13, F14, §8.3)", () => {
     ]);
   });
 
+  test("Codex 0.179.0's gatewaySpendLimitExceeded is a plain error with Codex's message, not a rate limit", () => {
+    // A 429 `usage_limit_reached` + `spend_limit_reached` was `usageLimitExceeded` (a paused credential) up to 0.172.0;
+    // 0.179.0 splits it off. It doesn't reset with time, so the human reads Codex's (the gateway's) words as they are.
+    const { m } = mapper();
+    const message = "You've reached your spend limit. Contact your administrator for more access.";
+    const { events } = run(
+      m,
+      at([
+        turnStarted(),
+        note("error", {
+          error: { message, codexErrorInfo: "gatewaySpendLimitExceeded", additionalDetails: null },
+          willRetry: false,
+          threadId: T,
+          turnId: TURN,
+        }),
+      ]),
+    );
+    expect(ofType(events, "rate_limited")).toEqual([]);
+    expect(ofType(events, "error")).toEqual([
+      { type: "error", source: "api", message, code: "gatewaySpendLimitExceeded" },
+    ]);
+  });
+
   test.each([
     ["httpConnectionFailed", { httpConnectionFailed: { httpStatusCode: 401 } }],
     ["responseStreamConnectionFailed", { responseStreamConnectionFailed: { httpStatusCode: 403 } }],
