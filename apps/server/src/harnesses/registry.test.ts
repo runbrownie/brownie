@@ -45,7 +45,17 @@ test("the Claude adapter's fixed values", async () => {
     CLAUDE_CODE_OAUTH_TOKEN: "t",
   });
   expect(a.efforts()).toEqual(["low", "medium", "high", "xhigh", "max"]);
-  expect((await a.models()).map((m) => m.id)).toContain("sonnet");
+  // The current family (Claude Code 2.1.356's own list, and the API's `GET /v1/models`, 2026-12-23).
+  expect((await a.models()).map((m) => m.id)).toEqual([
+    "fable",
+    "opus",
+    "sonnet",
+    "haiku",
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+  ]);
 });
 
 const dockerWith = (o: {

@@ -184,7 +184,7 @@ test("an auth failure arriving while a stop is in flight neither overrides it no
   rt.afterExit = before.afterExit;
 });
 
-/** Codex's permanent refresh failure for a refresh token already used (Codex 0.172.0, verbatim). */
+/** Codex's permanent refresh failure for a refresh token already used (Codex 0.179.0, verbatim). */
 const REUSED: FakeCodexScenario = {
   onTurn: [
     { emit: { fixture: "synthetic/auth-failure", lines: [1, 4] } },

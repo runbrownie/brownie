@@ -33,9 +33,10 @@ export const codexSpendLimitMessage = (handle: string) =>
 export const CODEX_KEY_REJECTED = "OpenAI rejected this key.";
 
 /**
- * Codex 0.172.0's fixed words for a permanent refresh failure (`login/src/auth/manager.rs:235-239`): an `unauthorized`
- * error whose message holds this. The reason is told by the phrase after it. Pinned to that version: a Codex bump
- * re-checks these words, since an unmatched `auth` error is only logged and never marks a sign-in lost.
+ * Codex 0.179.0's fixed words for a permanent refresh failure (`login/src/auth/manager.rs:255-260`, unchanged since
+ * 0.172.0): an `unauthorized` error whose message holds this. The reason is told by the phrase after it. Pinned to that
+ * version: a Codex bump re-checks these words, since an unmatched `auth` error is only logged and never marks a sign-in
+ * lost.
  */
 const REFRESH_FAILED = "Your access token could not be refreshed";
 const REFRESH_REASONS: [string, RefreshFailure][] = [
@@ -48,7 +49,7 @@ const ACCOUNT_MISMATCH = "you have since logged out or signed in to another acco
 
 /** Why Codex couldn't refresh, from its message; `mismatch` for another account; undefined for any other words. */
 function refreshFailureOf(message: string): RefreshFailure | "mismatch" | undefined {
-  // Codex 0.172.0 (login/src/auth/manager.rs:235-239). `includes`, not `startsWith`: a prefix added on the way stays matched.
+  // Codex 0.179.0 (login/src/auth/manager.rs:255-260). `includes`, not `startsWith`: a prefix added on the way stays matched.
   if (!message.includes(REFRESH_FAILED)) return undefined;
   if (message.includes(ACCOUNT_MISMATCH)) return "mismatch";
   return REFRESH_REASONS.find(([phrase]) => message.includes(phrase))?.[1] ?? "other";
