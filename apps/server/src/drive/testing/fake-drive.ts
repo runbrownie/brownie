@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type AclEntry,
+  DRIVE_MAX_BYTES,
   DRIVE_NAME_REFUSED,
   DRIVE_TOO_LARGE,
   type DriveClient,
@@ -8,7 +9,6 @@ import {
   DriveError,
 } from "../client.ts";
 
-const MAX_BYTES = 72 * 1024 * 1024;
 const MAX_SEGMENT_BYTES = 255;
 
 type File = { id: string; version: number; body: Buffer; modifiedAt: string };
@@ -34,7 +34,7 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
   for await (const c of body as AsyncIterable<Buffer | string>) {
     const b = Buffer.from(c);
     total += b.length;
-    if (total > MAX_BYTES) {
+    if (total > DRIVE_MAX_BYTES) {
       (body as { destroy?: () => void }).destroy?.();
       throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
     }
@@ -120,7 +120,7 @@ export function createFakeDrive(o: { missingFolder?: "404" } = {}): DriveClient 
   };
   const put = (p: string, body: Buffer, o?: { ifMatch?: string; ifNoneMatch?: "*" }) => {
     checkName(p);
-    if (body.length > MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+    if (body.length > DRIVE_MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
     const cur = files.get(p);
     if (o?.ifNoneMatch === "*" && cur) throw new DriveError(412, "stale", "file already exists");
     if (o?.ifMatch && (!cur || etagOf(cur) !== o.ifMatch))

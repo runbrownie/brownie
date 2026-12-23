@@ -7,6 +7,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -265,15 +266,6 @@ describe("preview", () => {
     expect(e).toMatchObject({ extra: { fields: { path: MSG.folderHome } } });
   });
 
-  test("a repo over 50 MB is a form-level too_large error, with no field", async () => {
-    await makeFixtureRepo(repoDir(), {
-      commits: [{ "tdd/SKILL.md": md("tdd"), big: { bytes: 51 * 1024 * 1024 } }],
-    });
-    const e = await expectApi(preview(setup()), 400, "too_large");
-    expect(e.message).toBe("Folder is over 50 MB.");
-    expect(e.extra).toEqual({});
-  });
-
   test("a repo that returns another commit is a form-level commit_mismatch error, with no field", async () => {
     await makeFixtureRepo(repoDir(), { commits: [{ "tdd/SKILL.md": md("tdd") }] });
     // runGit spawns "git" from PATH: a wrapper named git, first on PATH, lies about HEAD.
@@ -312,6 +304,22 @@ describe("add", () => {
     mkdirSync(path.join(claude, "skills", "tdd"), { recursive: true });
     writeFileSync(path.join(claude, "skills", "tdd", "SKILL.md"), md("tdd"));
     await expectApi(s.svc.add(ghBody(p, ["tdd"]), OR, A_HUMAN), 409, "name_taken");
+  });
+
+  test("a folder add refuses a skill holding a file over 72 MB, naming it, and adds nothing", async () => {
+    const dir = path.join(tmp, "skills");
+    mkdirSync(path.join(dir, "a", "data"), { recursive: true });
+    writeFileSync(path.join(dir, "a", "SKILL.md"), md("a"));
+    writeFileSync(path.join(dir, "a", "data", "big.bin"), "");
+    truncateSync(path.join(dir, "a", "data", "big.bin"), 72 * 1024 * 1024 + 1);
+    const s = setup();
+    const e = await expectApi(
+      s.svc.add({ kind: "folder", path: dir, skills: ["a"] }, OR, A_HUMAN),
+      400,
+      "file_too_large",
+    );
+    expect(e.message).toBe("a/data/big.bin is over 72 MB, the drive's limit.");
+    expect(await s.store.all()).toEqual([]);
   });
 
   test("a folder add refuses a name a source holds", async () => {
@@ -422,6 +430,8 @@ describe("check and update", () => {
       "tdd/SKILL.md": md("tdd", "x: 1\n"),
       "gone/SKILL.md": md("gone"),
       "extra/SKILL.md": md("extra"),
+      // A folder named SKILL.md is not a skill file.
+      "notskill/SKILL.md/inner": "x",
     });
     const s = setup();
     const src = await addedAtOld(s, ["gone", "lint", "tdd"]);
@@ -488,6 +498,17 @@ describe("check and update", () => {
     expect(s.captured).toEqual([src.pin]);
     expect(s.lockFreeInCallback).toEqual([true]);
     expect(s.publishDepth.at(-1)).toBe(0);
+  });
+
+  test("an update keeps a skill added at the old pin after a check had staged the new commit", async () => {
+    const r = await twoCommitRepo(A, { ...A, "tdd/SKILL.md": md("tdd", "x: 1\n") });
+    const s = setup();
+    const src = await addedAtOld(s, ["tdd"]);
+    await s.svc.check(src.id, SYSTEM);
+    await s.svc.addSkills(src.id, ["lint"], OR);
+    const upd = await s.svc.update(src.id, r.shas[1] as string, OR, A_HUMAN);
+    expect(upd).toMatchObject({ pin: r.shas[1], skills: ["lint", "tdd"] });
+    expect(await onDrive(`/library/${src.id}/lint/SKILL.md`)).toBe(true);
   });
 
   test("an update that would remove a used skill names at most three users", async () => {
@@ -609,6 +630,21 @@ describe("find more skills", () => {
     const next = await s.svc.addSkills(source.id, ["lint"], OR);
     expect(next.skills).toEqual(["lint", "tdd"]);
     expect(Object.keys((await s.store.all())[0]?.trees ?? {}).sort()).toEqual(["lint", "tdd"]);
+  });
+
+  test("adding a skill to a folder source refuses one holding a file over 72 MB, naming it", async () => {
+    const dir = path.join(tmp, "skills");
+    for (const n of ["a", "b"]) {
+      mkdirSync(path.join(dir, n), { recursive: true });
+      writeFileSync(path.join(dir, n, "SKILL.md"), md(n));
+    }
+    const s = setup();
+    const { source } = await s.svc.add({ kind: "folder", path: dir, skills: ["a"] }, OR, A_HUMAN);
+    writeFileSync(path.join(dir, "b", "big.bin"), "");
+    truncateSync(path.join(dir, "b", "big.bin"), 72 * 1024 * 1024 + 1);
+    const e = await expectApi(s.svc.addSkills(source.id, ["b"], OR), 400, "file_too_large");
+    expect(e.message).toBe("b/big.bin is over 72 MB, the drive's limit.");
+    expect((await s.store.all())[0]?.skills).toEqual(["a"]);
   });
 });
 

@@ -15,6 +15,8 @@ export type AclEntry = { principal: `user:${string}` | `group:${string}`; write:
 
 export const DRIVE_NAME_REFUSED = "The drive doesn't allow this name.";
 export const DRIVE_TOO_LARGE = "Too large. The limit is 72 MB.";
+/** The largest file the drive takes: the mindmount API's request body limit. */
+export const DRIVE_MAX_BYTES = 72 * 1024 * 1024;
 
 export class DriveError extends Error {
   constructor(

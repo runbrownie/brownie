@@ -286,6 +286,47 @@ describe("skill sources", () => {
     expect(u.json.pin).toBe(shas[1]?.slice(0, 7));
   });
 
+  test("list_library gives a GitHub skill's repo, branch and folder in the repo, and a folder skill none of them", async () => {
+    await makeFixtureRepo(path.join(ghTmp, "gh", "acme", "where-repo.git"), {
+      commits: [
+        {
+          "skills/where-a/SKILL.md": md("where-a"),
+          "skills/where-b/SKILL.md": md("where-b"),
+          "tools/where-solo/SKILL.md": md("where-solo"),
+        },
+      ],
+    });
+    const gh = { kind: "github", repo: "acme/where-repo" };
+    for (const a of [
+      { ...gh, subpath: "skills", skills: ["where-a"] },
+      { ...gh, subpath: "tools/where-solo", skills: ["where-solo"] },
+      { kind: "folder", path: skillsFolder("where-f"), skills: ["where-f"] },
+    ]) {
+      const r = await tool("add_skill_source", a);
+      expect(r.err, r.text).toBe(false);
+    }
+    const rows = (await tool("list_library", { query: "where" })).json.skills as object[];
+    const strip = ({ source_id, pin, description, state, ...rest }: Record<string, unknown>) =>
+      rest;
+    expect(rows.map((r) => strip(r as Record<string, unknown>))).toEqual([
+      {
+        name: "where-a",
+        source: "github",
+        repo: "acme/where-repo",
+        branch: "main",
+        path: "skills/where-a",
+      },
+      {
+        name: "where-solo",
+        source: "github",
+        repo: "acme/where-repo",
+        branch: "main",
+        path: "tools/where-solo",
+      },
+      { name: "where-f", source: "folder" },
+    ]);
+  });
+
   test("a bad repo is refused with the REST sentence", async () => {
     const rest = await as("owner", "POST", "/api/library/sources/preview", {
       kind: "github",

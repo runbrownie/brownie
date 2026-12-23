@@ -3,6 +3,7 @@
  * on the host; the library code under test still goes through the hardened `runGit`.
  */
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +15,7 @@ export type FixtureEntry =
   | { exec: string }
   | { symlink: string }
   | { gitlink: true }
+  /** Random bytes: they don't compress, so a fetch that downloads them shows in its size. */
   | { bytes: number };
 
 export interface FixtureSpec {
@@ -61,6 +63,8 @@ export async function makeFixtureRepo(
   const main = spec.defaultBranch ?? "main";
   await git(dir, ["init", "-q", "-b", main]);
   await git(dir, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+  // As GitHub does: a partial clone (blob:none) is served, so a sparse checkout downloads only its own files.
+  await git(dir, ["config", "uploadpack.allowFilter", "true"]);
   const shas: string[] = [];
   for (const [i, files] of spec.commits.entries()) {
     for (const name of await readdir(dir)) {
@@ -73,7 +77,7 @@ export async function makeFixtureRepo(
       if (typeof entry === "string") await writeFile(abs, entry);
       else if ("exec" in entry) await writeFile(abs, entry.exec, { mode: 0o755 });
       else if ("symlink" in entry) await symlink(entry.symlink, abs);
-      else if ("bytes" in entry) await writeFile(abs, Buffer.alloc(entry.bytes, 97));
+      else if ("bytes" in entry) await writeFile(abs, randomBytes(entry.bytes));
       else gitlinks.push(rel);
     }
     await git(dir, ["add", "-A"]);

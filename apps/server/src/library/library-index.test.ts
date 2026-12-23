@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SkillSourceRow } from "@brownie/db";
@@ -661,3 +669,42 @@ test("a folder source is mirrored to the drive at each read: an edit lands, a de
   expect(groups[1]?.skills[0]).toMatchObject({ name: "a", description: "v2" });
   expect([...drive.files().keys()]).toEqual([`/library/${id}/a/SKILL.md`]);
 });
+
+test("a host or folder skill holding a file over 72 MB is unusable, naming the file, and nothing of it is mirrored", async () => {
+  const big = (dir: string) => {
+    writeFileSync(path.join(dir, "big.bin"), "");
+    truncateSync(path.join(dir, "big.bin"), 72 * 1024 * 1024 + 1);
+  };
+  big(host("h"));
+  const src = path.join(tmp, "folder");
+  big(md(path.join(src, "a"), "name: a\ndescription: d"));
+  const idx = make({ sources: [source({ kind: "folder", path: src, repo: null, skills: ["a"] })] });
+  const groups = await idx.skills(SYSTEM);
+  expect(groups[0]?.skills[0]).toMatchObject({
+    name: "h",
+    state: "unusable",
+    stateDetail: "h/big.bin is over 72 MB, the drive's limit.",
+  });
+  expect(groups[1]?.skills[0]).toMatchObject({
+    name: "a",
+    state: "unusable",
+    stateDetail: "a/big.bin is over 72 MB, the drive's limit.",
+  });
+  expect(await idx.resolveSkill("a")).toMatchObject({ ok: false, reason: "unusable" });
+  expect(drive.files().size).toBe(0);
+});
+
+test.each([
+  ["a one-skill subpath", { commit: SHA, exec: {}, one: true }, true],
+  ["a folder of skills", { commit: SHA, exec: {}, one: false }, false],
+  ["an install of another commit", { commit: "b".repeat(40), exec: {}, one: true }, null],
+])(
+  "a GitHub source's summary says whether its subpath is the one skill: %s",
+  async (_, install, want) => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    await drive.write(`/library/${id}/.brownie-install.json`, Buffer.from(JSON.stringify(install)));
+    const groups = await make({ sources: [source({ subpath: "skills/tdd" })] }).skills(SYSTEM);
+    const g = groups.find((x) => x.kind === "source");
+    expect(g?.kind === "source" && g.source.oneSkill).toBe(want);
+  },
+);

@@ -26,6 +26,7 @@ export const source = (id: string, o: Partial<SourceSummary> = {}): SourceSummar
   checking: null,
   update: false,
   checkFailed: false,
+  oneSkill: null,
   ...o,
 });
 

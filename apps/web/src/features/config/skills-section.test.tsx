@@ -57,6 +57,7 @@ const LIBRARY: SkillGroupsResponse = {
         checking: null,
         update: false,
         checkFailed: false,
+        oneSkill: false,
       },
       skills: [ok("from-github", "From GitHub."), bad("broken", "unusable")],
     },

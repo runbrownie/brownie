@@ -24,6 +24,11 @@ export const ALLOWED_GIT_OPTIONS: ReadonlySet<string> = new Set([
   "-q",
   "--format=%cI%x00%s",
   "-1",
+  // A partial clone with a sparse checkout (git-fetch.ts): only the files a step needs are downloaded.
+  "--filter=blob:none",
+  "--cone",
+  "--skip-checks",
+  "-z",
 ]);
 
 /**
