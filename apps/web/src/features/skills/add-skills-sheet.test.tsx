@@ -155,14 +155,17 @@ test.each([
   expect(d.getByLabelText(label)).toBeInvalid();
 });
 
-test("a folder over the size limit is a form-level outcome on Find, not a field error", async () => {
-  const message = "Folder is over 50 MB.";
+test("a repo that returns another commit is a form-level outcome on Find, not a field error", async () => {
+  const message = "The repo returned another commit.";
   const { user, dialog: d } = await open({
-    "POST /api/library/sources/preview": () => json({ error: { code: "too_large", message } }, 400),
+    "POST /api/library/sources/preview": () =>
+      json({ error: { code: "commit_mismatch", message } }, 400),
   });
-  await folderFind(user, d);
+  await user.click(d.getByRole("radio", { name: "GitHub" }));
+  await user.type(d.getByLabelText("Repository"), "acme/x");
+  await user.click(primary(d, "Find skills"));
   expect(await d.findByRole("alert")).toHaveTextContent(message);
-  expect(d.getByLabelText("Path")).toBeValid();
+  expect(d.getByLabelText("Repository")).toBeValid();
 });
 
 test("a repo that returns another commit is a form-level outcome on Add, not a field error", async () => {

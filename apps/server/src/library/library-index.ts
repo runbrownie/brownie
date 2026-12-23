@@ -209,11 +209,21 @@ export class LibraryIndex {
     return kitSkillFolder(kit, name);
   }
 
-  /** Mirrors a local skill folder to `folder` on the drive, unless it is unchanged since the last time. */
-  private async mirror(local: string, folder: string): Promise<void> {
+  /**
+   * Mirrors a local skill folder to `folder` on the drive, unless it is unchanged since the last time. A file too large
+   * for the drive refuses the skill before anything is written: the refusal comes back as the skill's unusable state.
+   */
+  private async mirror(local: string, folder: string): Promise<Found | undefined> {
     const sig = await folderSignature(local);
     if (this.mirrored.get(folder) === sig && (await this.drive.stat(`${folder}/SKILL.md`))) return;
-    await mirrorFolder(this.drive, local, folder);
+    try {
+      await mirrorFolder(this.drive, local, folder);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "file_too_large") {
+        return { state: "unusable", detail: e.message, dir: folder, description: "" };
+      }
+      throw e;
+    }
     this.mirrored.set(folder, sig);
   }
 
@@ -231,8 +241,7 @@ export class LibraryIndex {
     const local = await realpath(path.join(this.hostSkillsDir, name)).catch(() => undefined);
     if (!local) return { state: "missing", detail: "Missing", dir: "", description: "" };
     const folder = `${sourceFolder(HOST_SOURCE)}/${name}`;
-    await this.mirror(local, folder);
-    return inspectDrive(this.drive, folder);
+    return (await this.mirror(local, folder)) ?? inspectDrive(this.drive, folder);
   }
 
   /** One picked skill of a registered source, with its ref. */
@@ -249,8 +258,8 @@ export class LibraryIndex {
         return { state: "unusable", detail: "It's a link", dir, description: "", ref: "folder" };
       }
       const folder = `${sourceFolder(s.id)}/${name}`;
-      await this.mirror(dir, folder);
-      return { ...(await inspectDrive(this.drive, folder)), ref: "folder" };
+      const refused = await this.mirror(dir, folder);
+      return { ...(refused ?? (await inspectDrive(this.drive, folder))), ref: "folder" };
     }
     const sha = s.commit ?? "";
     const folder = `${sourceFolder(s.id)}/${name}`;
@@ -404,6 +413,9 @@ export class LibraryIndex {
       if (s.state === "ready") {
         for (const n of s.skills) rows.push(row(n, await this.registered(s, n)));
       }
+      // Known only from an install of the pin: where a skill sits in the repo follows from it.
+      const install = s.kind === "github" ? await readInstall(this.drive, s.id) : null;
+      const oneSkill = install?.commit === s.commit ? (install?.one ?? null) : null;
       groups.push({
         group: `source:${s.id}`,
         kind: "source",
@@ -421,6 +433,7 @@ export class LibraryIndex {
           checking: checkingSince ? { since: checkingSince } : null,
           update: s.updateCommit !== null,
           checkFailed: s.checkError !== null,
+          oneSkill,
         },
         skills: rows,
       });

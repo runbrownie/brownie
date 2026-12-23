@@ -135,6 +135,11 @@ export const sourceSummarySchema = z.object({
   update: z.boolean(),
   /** The last check couldn't reach the source. */
   checkFailed: z.boolean(),
+  /**
+   * GitHub: the subpath is itself the one skill (its SKILL.md is at the subpath), so a skill's folder in the repo is the
+   * subpath rather than `<subpath>/<skill>`. Null for a folder source, or before the pin is installed.
+   */
+  oneSkill: z.boolean().nullable(),
 });
 
 /**

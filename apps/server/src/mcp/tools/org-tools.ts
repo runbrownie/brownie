@@ -44,6 +44,7 @@ import {
   type KitIndex,
   kitInUseMessage,
 } from "../../kits/kit-index.ts";
+import { joinRepoPath } from "../../library/git-fetch.ts";
 import type { LibraryIndex } from "../../library/library-index.ts";
 import type { SourcesService } from "../../library/sources-service.ts";
 import type { AgentRecord } from "../../principals/principal-store.ts";
@@ -719,7 +720,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "list_library",
-      "List the Library's skills: name, description, source (host, folder, github, profile:<name> or kit:<name>), pin and state; a skill from a skill source carries its source_id, which update_skill_source and remove_skill_source take. Narrow with query.",
+      "List the Library's skills: name, description, source (host, folder, github, profile:<name> or kit:<name>), pin and state; a skill from a skill source carries its source_id, which update_skill_source and remove_skill_source take. A GitHub skill also carries where it comes from: repo (owner/name), branch, and path (the skill's folder in the repo). Narrow with query.",
       listLibraryToolSchema,
       async ({ query }) => {
         const groups = await d.library.skills(d.viewer);
@@ -736,6 +737,22 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
                     : "unknown";
           const pin = g.kind === "source" ? shortPin(g.source.pin) : null;
           const sourceId = g.kind === "source" ? g.source.id : null;
+          // Where a GitHub skill comes from; a folder source's host path stays hidden from agents.
+          const gh = g.kind === "source" && g.source.kind === "github" ? g.source : null;
+          const where = (name: string) =>
+            gh
+              ? {
+                  ...(gh.repo ? { repo: gh.repo } : {}),
+                  ...(gh.branch ? { branch: gh.branch } : {}),
+                  ...(gh.oneSkill !== null
+                    ? {
+                        path: gh.oneSkill
+                          ? (gh.subpath ?? "")
+                          : joinRepoPath(gh.subpath ?? "", name),
+                      }
+                    : {}),
+                }
+              : {};
           return g.skills
             .filter((s) => matches(query, s.name, s.description))
             .map((s) => ({
@@ -744,6 +761,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
               source,
               ...(pin ? { pin } : {}),
               ...(sourceId ? { source_id: sourceId } : {}),
+              ...where(s.name),
               state: s.state,
             }));
         });

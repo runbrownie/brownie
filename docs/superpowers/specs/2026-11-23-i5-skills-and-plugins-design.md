@@ -277,17 +277,18 @@ Every command starts with:
 
 **Resolve.** `git ls-remote <url> refs/heads/<branch>` (or `HEAD` plus `--symref HEAD`, to record the default branch's name). Only a line whose ref **equals** the requested ref counts; ls-remote's tail matching is never trusted. No match gives "No branch main in acme/x."
 
-**Fetch.**
-1. `git init -q <tmp>/co`
-2. `git -C co fetch --depth 1 --no-tags <url> <sha>`
-3. `git -C co checkout -q --detach FETCH_HEAD`
-4. `rev-parse HEAD` must equal `<sha>`, or fail closed: "acme/x didn't return commit a1b2c3d."
-5. `log -1 --format=%cI%x00%s` gives the date and subject.
-6. `rev-parse <sha>:<path>` gives each candidate's tree sha, where `<path>` joins the subpath and the skill name with no leading slash (an empty subpath gives `<skill>`).
+**Fetch.** A partial clone with a sparse checkout, so only the files a step needs come down:
+1. `git init -q <tmp>/co`, then `remote add origin <url>` and `config remote.origin.promisor true` / `remote.origin.partialclonefilter blob:none`
+2. `git -C co fetch --filter=blob:none --depth 1 --no-tags origin <sha>`: the commit and its trees, no file contents
+3. `sparse-checkout set --cone --skip-checks ./<folder>…`: the subpath when its skills are listed (a preview, finding more skills), or only the picked skills' folders when they are installed or compared (an add that re-fetches, an update, a refetch). A subpath that is itself one skill (`ls-tree` shows a `SKILL.md` in it) is checked out whole. The whole repo, with no sparse checkout, only for a preview with no subpath.
+4. `git -C co checkout -q --detach FETCH_HEAD`, which downloads the contents of the checked-out files only
+5. `rev-parse HEAD` must equal `<sha>`, or fail closed: "acme/x didn't return commit a1b2c3d."
+6. `log -1 --format=%cI%x00%s` gives the date and subject.
+7. `rev-parse <sha>:<path>` gives each candidate's tree sha, where `<path>` joins the subpath and the skill name with no leading slash (an empty subpath gives `<skill>`). New folders at an update's commit are listed from the trees (`ls-tree`), not from a checkout.
 
-The only bound on the download itself is the operation's time budget, and the spec says so. After the download:
+The only bound on the download itself is the operation's time budget; there is no size cap. After the download:
 - the subpath must resolve inside `co`, lexically and by `realpath`;
-- the checkout must be at most **50 MB**, counted with `lstat` and no following, else "acme/x is larger than 50 MB.";
+- a file over the drive's 72 MB limit fails the add or update before anything is written: "<skill>/<file> is over 72 MB, the drive's limit.";
 - submodules and LFS objects are not fetched (a gitlink is an empty folder), and the help line says so.
 
 **Store.**
@@ -838,7 +839,7 @@ Both sheets use `FormFrame`, I4's `useFieldErrors`, `FormOutcome` and `field-sta
   - Repository: "Use owner/repo or a github.com URL.", "Couldn't reach this repo." (the help covers private repos)
   - Branch: "No such branch."
   - Path in repo: "Not a folder in this repo."
-  - Form-level outcome: "Folder is over 50 MB.", "The repo returned another commit."
+  - Form-level outcome: "The repo returned another commit.", "<skill>/<file> is over 72 MB, the drive's limit."
 
   The longer messages in §6 are the server's log and peek wording. The API's field errors carry the short forms.
 - **On success:**
@@ -1076,7 +1077,7 @@ The plan's first PR 2 tasks turn this into scripts (`scripts/g1/run.sh`, `script
 
 - **`git-fetch`,** against a fixture repo built in the test (`git init`, commits, a symlink, a gitlink, a 51 MB blob, a `.claude-plugin/` skill, a mismatched frontmatter) and served through `file://` with `BROWNIE_GITHUB_URL`:
   - resolve: exact-match ls-remote (a decoy `refs/heads/x/refs/heads/main` is ignored) and the default branch's name;
-  - fetch: HEAD equals the sha (a fake `git` returning another commit fails closed); a symlink arrives as a file; a gitlink as an empty dir; the 50 MB cap; a subpath escape is refused;
+  - fetch: HEAD equals the sha (a fake `git` returning another commit fails closed); a symlink arrives as a file; a gitlink as an empty dir; a sparse fetch downloads only its folders; a subpath escape is refused;
   - the checkout is read-only, and `trees` is recorded;
   - the runner: env and `-c` flags exact (a fake `git` on `PATH` records argv and env, and host `GIT_*` doesn't pass); errors redacted.
 - **`LibraryIndex`:**

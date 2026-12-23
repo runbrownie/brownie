@@ -1,13 +1,14 @@
 /**
  * Pinned GitHub fetch into a read-only cache (spec §6.2, §6.3). Everything git runs through the
- * hardened `runGit`; the only bound on the download itself is the 180 s operation budget.
+ * hardened `runGit`; the only bound on the download itself is the 180 s operation budget. A fetch is a
+ * partial clone (`blob:none`) with a sparse checkout, so only the files of the folders a step needs come down.
  */
 import { chmod, lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { checkBranchName } from "@brownie/shared";
 import type { DriveClient } from "../drive/client.ts";
-import { CHECKOUT_MAX_ENTRIES, COMMIT_PATTERN as SHA } from "./common.ts";
-import { readInstall, writeInstall, writeLocalFolder } from "./drive-sync.ts";
+import { COMMIT_PATTERN as SHA } from "./common.ts";
+import { filesToWrite, readInstall, writeInstall, writeLocalFolder } from "./drive-sync.ts";
 import { GitError, runGit } from "./git.ts";
 
 const OPERATION_BUDGET_MS = 180_000;
@@ -98,18 +99,76 @@ export class CommitMismatchError extends GitError {
   }
 }
 
-/** Fetches one commit into `into` (made if missing) and checks it out, failing closed on a mismatch. */
+/**
+ * What a checkout holds: the whole subpath (to list the skills in it), or only the picked `skills` of it (to install or
+ * compare them). A subpath that is itself one skill is checked out whole either way; an empty subpath with no `skills`
+ * is the whole repo.
+ */
+export type CheckoutScope = { subpath: string; skills?: readonly string[] };
+
+/** The names in a tree listing (`ls-tree -z`), each with whether it is a folder. */
+function treeEntries(stdout: string): Array<{ name: string; dir: boolean }> {
+  return stdout
+    .split("\0")
+    .filter((l) => l !== "")
+    .map((l) => {
+      const tab = l.indexOf("\t");
+      return { name: l.slice(tab + 1), dir: l.slice(0, tab).split(" ")[1] === "tree" };
+    });
+}
+
+/** `<sha>:<subpath>`, or the commit itself for the top of the repo. */
+const treeOf = (sha: string, subpath: string) => (subpath === "" ? sha : `${sha}:${subpath}`);
+
+/** The tree at the subpath holds a SKILL.md: the subpath is itself the one skill. */
+async function subpathIsSkill(git: GitCall, co: string, sha: string, subpath: string) {
+  const { stdout } = await git(["ls-tree", "-z", treeOf(sha, subpath)], co);
+  return treeEntries(stdout).some((e) => e.name === "SKILL.md");
+}
+
+/** The folders a sparse checkout of `scope` holds, or null for the whole repo. */
+async function sparseFolders(
+  git: GitCall,
+  co: string,
+  sha: string,
+  scope: CheckoutScope,
+): Promise<string[] | null> {
+  const whole = scope.subpath === "" ? null : [scope.subpath];
+  if (scope.skills === undefined) return whole;
+  // A subpath git can't list (missing, a file) is checked out as asked, so the caller's subpath check refuses it.
+  const one = await subpathIsSkill(git, co, sha, scope.subpath).catch(() => true);
+  return one ? whole : scope.skills.map((n) => joinRepoPath(scope.subpath, n));
+}
+
+/**
+ * Fetches one commit into `into` (made if missing) and checks out what `scope` asks for, failing closed on a mismatch.
+ * The fetch brings the commit and its trees; the checkout downloads the contents of the checked-out files only.
+ */
 export async function fetchCommit(
   url: string,
   sha: string,
   into: string,
+  scope: CheckoutScope,
   o: GitFetchOptions,
 ): Promise<{ committedAt: string; subject: string }> {
   if (!SHA.test(sha)) throw new GitError("git failed: invalid commit.", "");
   return withBudget(o, async (git) => {
     await mkdir(into, { recursive: true });
     await git(["init", "-q"], into);
-    await git(["fetch", "--depth", "1", "--no-tags", url, sha], into);
+    // A promisor remote, so the checkout can fetch the contents the partial clone left out.
+    await git(["remote", "add", "origin", url], into);
+    await git(["config", "remote.origin.promisor", "true"], into);
+    await git(["config", "remote.origin.partialclonefilter", "blob:none"], into);
+    await git(["fetch", "--filter=blob:none", "--depth", "1", "--no-tags", "origin", sha], into);
+    const folders = await sparseFolders(git, into, sha, scope);
+    if (folders) {
+      // Cone mode takes folders; `./` keeps a name that starts with a dash from reading as an option, and
+      // `--skip-checks` lets a name with `*?[]\` through (git escapes it in the pattern).
+      await git(
+        ["sparse-checkout", "set", "--cone", "--skip-checks", ...folders.map((f) => `./${f}`)],
+        into,
+      );
+    }
     await git(["checkout", "-q", "--detach", "FETCH_HEAD"], into);
     const head = (await git(["rev-parse", "HEAD"], into)).stdout.trim();
     if (head !== sha) {
@@ -121,6 +180,32 @@ export async function fetchCommit(
       .replace(/\n$/, "")
       .split("\0");
     return { committedAt, subject };
+  });
+}
+
+/**
+ * The folders under `subpath` at `sha` that hold a SKILL.md, read from git's trees (a sparse checkout lacks the others),
+ * sorted; none when the subpath is itself one skill.
+ */
+export async function skillFolders(
+  co: string,
+  sha: string,
+  subpath: string,
+  o: Pick<GitFetchOptions, "signal" | "gitBin" | "budgetMs"> = {},
+): Promise<string[]> {
+  if (!SHA.test(sha)) throw new GitError("git failed: invalid commit.", "");
+  return withBudget({ allowFile: false, ...o }, async (git) => {
+    const top = treeEntries((await git(["ls-tree", "-z", treeOf(sha, subpath)], co)).stdout);
+    if (top.some((e) => e.name === "SKILL.md")) return [];
+    const dirs = top.filter((e) => e.dir && e.name !== ".git").map((e) => e.name);
+    if (dirs.length === 0) return [];
+    const { stdout } = await git(
+      ["ls-tree", "-z", treeOf(sha, subpath), ...dirs.map((d) => `./${d}/SKILL.md`)],
+      co,
+    );
+    return treeEntries(stdout)
+      .map((e) => e.name.slice(0, -"/SKILL.md".length))
+      .sort();
   });
 }
 
@@ -144,34 +229,6 @@ export async function treeShas(
     }
     return out;
   });
-}
-
-/**
- * Bytes of regular files under `dir`, without following links and without `.git`. Throws `over_cap` past `capBytes`
- * or past `maxEntries` files and folders (a tree of countless tiny files is as unreasonable as a big one).
- */
-export async function checkoutSize(
-  dir: string,
-  capBytes: number,
-  maxEntries = CHECKOUT_MAX_ENTRIES,
-): Promise<number> {
-  let total = 0;
-  let entries = 0;
-  const walk = async (d: string): Promise<void> => {
-    for (const e of await readdir(d, { withFileTypes: true })) {
-      if (e.name === ".git" && d === dir) continue;
-      if (++entries > maxEntries) throw new Error("over_cap");
-      const p = path.join(d, e.name);
-      const st = await lstat(p);
-      if (st.isDirectory()) await walk(p);
-      else {
-        total += st.size;
-        if (total > capBytes) throw new Error("over_cap");
-      }
-    }
-  };
-  await walk(dir);
-  return total;
 }
 
 const inside = (root: string, p: string) => p === root || p.startsWith(root + path.sep);
@@ -209,17 +266,21 @@ export async function installSkills(
     (st) => st.isFile(),
     () => false,
   );
+  const from = (n: string) => (one ? realSrc : path.join(realSrc, n));
+  // Every skill is checked before the drive is touched: a file too large for it leaves the install as it was.
+  for (const n of skills) {
+    if (!(await lstat(from(n))).isDirectory()) throw new Error(`${n} is not a folder.`);
+    await filesToWrite(from(n), n, true);
+  }
   const kept = o.keepExisting ? await readInstall(drive, sourceId) : null;
   const exec: Record<string, string> = { ...(kept?.exec ?? {}) };
   if (!o.keepExisting) await drive.removeFolder(into);
   for (const n of skills) {
-    const from = one ? realSrc : path.join(realSrc, n);
-    if (!(await lstat(from)).isDirectory()) throw new Error(`${n} is not a folder.`);
     await drive.removeFolder(`${into}/${n}`);
-    const r = await writeLocalFolder(drive, from, `${into}/${n}`, true);
+    const r = await writeLocalFolder(drive, from(n), `${into}/${n}`, true);
     for (const [rel, h] of Object.entries(r.exec)) exec[`${n}/${rel}`] = h;
   }
-  await writeInstall(drive, sourceId, { commit, exec });
+  await writeInstall(drive, sourceId, { commit, exec, one });
 }
 
 /** Removes a local tree, making folders writable first. Missing is fine. */

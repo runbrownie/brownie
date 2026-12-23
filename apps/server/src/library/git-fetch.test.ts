@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -17,7 +19,6 @@ import { readInstall } from "./drive-sync.ts";
 import { GitError, runGit } from "./git.ts";
 import {
   CommitMismatchError,
-  checkoutSize,
   fetchCommit,
   installSkills,
   joinRepoPath,
@@ -41,6 +42,8 @@ afterEach(async () => {
 });
 
 const o = { allowFile: true };
+/** The whole repo: no subpath, every skill. */
+const WHOLE = { subpath: "" };
 
 test("repoUrl joins base, owner and repo", () => {
   expect(repoUrl("https://github.com", { owner: "acme", repo: "x" })).toBe(
@@ -80,7 +83,7 @@ test("fetchCommit returns date and subject and checks out the commit", async () 
     commits: [{ "s/SKILL.md": "one" }, { "s/SKILL.md": "two" }],
   });
   const co = path.join(tmp, "co");
-  const r = await fetchCommit(f.url, f.shas[0] as string, co, o);
+  const r = await fetchCommit(f.url, f.shas[0] as string, co, WHOLE, o);
   expect(r.subject).toBe("commit 1");
   // #217: git's %cI prints UTC as "Z" or "+00:00" depending on the version: compare the instant.
   expect(Date.parse(r.committedAt)).toBe(Date.parse("2026-01-01T00:00:00Z"));
@@ -95,7 +98,7 @@ test("fetchCommit fails closed when git returns another commit", async () => {
     `#!/bin/sh\nfor a in "$@"; do if [ "$a" = rev-parse ]; then echo ${"b".repeat(40)}; exit 0; fi; done\nexec git "$@"\n`,
   );
   chmodSync(bin, 0o755);
-  const err = await fetchCommit(f.url, f.shas[0] as string, path.join(tmp, "co"), {
+  const err = await fetchCommit(f.url, f.shas[0] as string, path.join(tmp, "co"), WHOLE, {
     ...o,
     gitBin: bin,
     label: "acme/x",
@@ -112,9 +115,9 @@ test("fetchCommit and resolveRef stop at the operation budget", async () => {
   const slow = { ...o, gitBin: bin, budgetMs: 200 };
   const t0 = Date.now();
   await expect(resolveRef(f.url, "main", slow)).rejects.toThrow(/timed out/);
-  await expect(fetchCommit(f.url, f.shas[0] as string, path.join(tmp, "co"), slow)).rejects.toThrow(
-    GitError,
-  );
+  await expect(
+    fetchCommit(f.url, f.shas[0] as string, path.join(tmp, "co"), WHOLE, slow),
+  ).rejects.toThrow(GitError);
   expect(Date.now() - t0).toBeLessThan(5000);
 });
 
@@ -123,20 +126,10 @@ test("a symlink arrives as a regular file and a gitlink as an empty dir", async 
     commits: [{ real: "x", link: { symlink: "real" }, sub: { gitlink: true } }],
   });
   const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
+  await fetchCommit(f.url, f.shas[0] as string, co, WHOLE, o);
   expect(lstatSync(path.join(co, "link")).isFile()).toBe(true);
   expect(lstatSync(path.join(co, "sub")).isDirectory()).toBe(true);
   expect(readdirSync(path.join(co, "sub"))).toEqual([]);
-});
-
-test("checkoutSize counts the working tree and throws over_cap past the cap", async () => {
-  const f = await makeFixtureRepo(path.join(tmp, "r"), {
-    commits: [{ big: { bytes: 51 * 1024 * 1024 }, small: "abc" }],
-  });
-  const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
-  await expect(checkoutSize(co, 50 * 1024 * 1024)).rejects.toThrow("over_cap");
-  expect(await checkoutSize(co, 100 * 1024 * 1024)).toBe(51 * 1024 * 1024 + 3);
 });
 
 test("installSkills writes the picked skills to the drive without .git and records the executables", async () => {
@@ -151,7 +144,7 @@ test("installSkills writes the picked skills to the drive without .git and recor
     ],
   });
   const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
+  await fetchCommit(f.url, f.shas[0] as string, co, WHOLE, o);
   chmodSync(path.join(co, "skills/a/run.sh"), 0o755);
   const drive = createFakeDrive();
   await installSkills(drive, co, "skills", "/library/src1", "src1", ["a"], "sha1");
@@ -186,7 +179,7 @@ test("treeShas joins an empty subpath without a leading slash", async () => {
     commits: [{ "skill/SKILL.md": "x", "pre/skill/SKILL.md": "y" }],
   });
   const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
+  await fetchCommit(f.url, f.shas[0] as string, co, WHOLE, o);
   expect(joinRepoPath("", "skill")).toBe("skill");
   expect(joinRepoPath("pre", "skill")).toBe("pre/skill");
   const shas = await treeShas(co, f.shas[0] as string, [
@@ -201,7 +194,7 @@ test("treeShas joins an empty subpath without a leading slash", async () => {
 test("treeShas fails closed on an answer that isn't an object id", async () => {
   const f = await makeFixtureRepo(path.join(tmp, "r"), { commits: [{ "skill/SKILL.md": "x" }] });
   const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
+  await fetchCommit(f.url, f.shas[0] as string, co, WHOLE, o);
   const bin = path.join(tmp, "fakegit");
   writeFileSync(bin, "#!/bin/sh\necho not-a-sha\n");
   chmodSync(bin, 0o755);
@@ -209,16 +202,6 @@ test("treeShas fails closed on an answer that isn't an object id", async () => {
     GitError,
   );
   await expect(treeShas(co, "HEAD", ["skill"])).rejects.toThrow(GitError);
-});
-
-test("checkoutSize throws over_cap for a tree with too many files, however small", async () => {
-  const f = await makeFixtureRepo(path.join(tmp, "r"), {
-    commits: [{ a: "1", b: "2", "d/c": "3" }],
-  });
-  const co = path.join(tmp, "co");
-  await fetchCommit(f.url, f.shas[0] as string, co, o);
-  await expect(checkoutSize(co, 1024, 3)).rejects.toThrow("over_cap");
-  expect(await checkoutSize(co, 1024, 4)).toBe(3);
 });
 
 test("each git command is bounded by the remaining operation budget, not the 60 s default", async () => {
@@ -288,3 +271,122 @@ test.each([".git", "x/.GIT", "a/../.Git/objects"])(
     expect(drive.files().size).toBe(0);
   },
 );
+
+/** Every file under `dir` but `.git`, by relative path, sorted. */
+function filesIn(dir: string, rel = ""): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    if (e.name === ".git" && rel === "") continue;
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...filesIn(dir, r));
+    else out.push(r);
+  }
+  return out.sort();
+}
+
+/** Bytes of the files under `dir`: what a fetch put on disk. */
+function bytesIn(dir: string): number {
+  let n = 0;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    n += e.isDirectory() ? bytesIn(p) : statSync(p).size;
+  }
+  return n;
+}
+
+const BIG = 4 * 1024 * 1024;
+/** A monorepo: skills in a folder beside a big app, and one skill at the top. */
+const MONO = {
+  README: "r",
+  "top/SKILL.md": "top",
+  "skills/a/SKILL.md": "a",
+  "skills/a/sub/f": "f",
+  "skills/b/SKILL.md": "b",
+  "skills/b/data.bin": { bytes: BIG },
+  "app/blob.bin": { bytes: BIG },
+};
+
+test("fetchCommit of a subpath downloads and checks out only that folder (and the files above it)", async () => {
+  const f = await makeFixtureRepo(path.join(tmp, "r"), { commits: [MONO] });
+  const co = path.join(tmp, "co");
+  await fetchCommit(f.url, f.shas[0] as string, co, { subpath: "skills" }, o);
+  expect(filesIn(co)).toEqual([
+    "README",
+    "skills/a/SKILL.md",
+    "skills/a/sub/f",
+    "skills/b/SKILL.md",
+    "skills/b/data.bin",
+  ]);
+  // skills/b/data.bin came down; app/blob.bin, as big, never did.
+  const fetched = bytesIn(path.join(co, ".git"));
+  expect(fetched).toBeGreaterThan(BIG);
+  expect(fetched).toBeLessThan(2 * BIG);
+});
+
+test.each([
+  ["the picked skills of a subpath", "skills", ["a"], ["skills/a/SKILL.md", "skills/a/sub/f"]],
+  ["picked skills at the top of the repo", "", ["top"], ["top/SKILL.md"]],
+  [
+    "a subpath that is itself the one skill",
+    "skills/a",
+    ["a"],
+    ["skills/a/SKILL.md", "skills/a/sub/f"],
+  ],
+])("fetchCommit of %s downloads only those folders", async (_, subpath, skills, want) => {
+  const f = await makeFixtureRepo(path.join(tmp, "r"), { commits: [MONO] });
+  const co = path.join(tmp, "co");
+  await fetchCommit(f.url, f.shas[0] as string, co, { subpath, skills }, o);
+  expect(filesIn(co)).toEqual(["README", ...want].sort());
+  expect(bytesIn(path.join(co, ".git"))).toBeLessThan(BIG);
+});
+
+test.each(["-dash", "glob*[x]?", "sp ace"])(
+  "a subpath named %s is checked out as that folder, not read as an option or a pattern",
+  async (name) => {
+    const f = await makeFixtureRepo(path.join(tmp, "r"), {
+      commits: [{ [`${name}/SKILL.md`]: "x", [`${name}x/f`]: "near", "other/f": "y" }],
+    });
+    const co = path.join(tmp, "co");
+    await fetchCommit(f.url, f.shas[0] as string, co, { subpath: name }, o);
+    expect(filesIn(co)).toEqual([`${name}/SKILL.md`]);
+  },
+);
+
+test("installSkills refuses a picked skill holding a file over 72 MB, before it writes or removes anything", async () => {
+  const co = path.join(tmp, "co");
+  mkdirSync(path.join(co, "s/a"), { recursive: true });
+  mkdirSync(path.join(co, "s/b/data"), { recursive: true });
+  writeFileSync(path.join(co, "s/a/SKILL.md"), "a1");
+  writeFileSync(path.join(co, "s/b/SKILL.md"), "b1");
+  const drive = createFakeDrive();
+  await installSkills(drive, co, "s", "/library/x", "x", ["a"], "c1");
+  writeFileSync(path.join(co, "s/a/SKILL.md"), "a2");
+  writeFileSync(path.join(co, "s/b/data/big.bin"), "");
+  truncateSync(path.join(co, "s/b/data/big.bin"), 72 * 1024 * 1024 + 1);
+  await expect(
+    installSkills(drive, co, "s", "/library/x", "x", ["a", "b"], "c2"),
+  ).rejects.toMatchObject({
+    code: "file_too_large",
+    message: "b/data/big.bin is over 72 MB, the drive's limit.",
+  });
+  // The earlier install is untouched: same files, same pin.
+  expect([...drive.files().keys()].sort()).toEqual([
+    "/library/x/.brownie-install.json",
+    "/library/x/a/SKILL.md",
+  ]);
+  expect((await drive.read("/library/x/a/SKILL.md"))?.body.toString()).toBe("a1");
+  expect((await readInstall(drive, "x"))?.commit).toBe("c1");
+});
+
+test("installSkills records whether the subpath itself is the one skill", async () => {
+  const co = path.join(tmp, "co");
+  mkdirSync(path.join(co, "one"), { recursive: true });
+  mkdirSync(path.join(co, "many/a"), { recursive: true });
+  writeFileSync(path.join(co, "one/SKILL.md"), "one");
+  writeFileSync(path.join(co, "many/a/SKILL.md"), "a");
+  const drive = createFakeDrive();
+  await installSkills(drive, co, "one", "/library/o", "o", ["one"], "c1");
+  await installSkills(drive, co, "many", "/library/m", "m", ["a"], "c1");
+  expect((await readInstall(drive, "o"))?.one).toBe(true);
+  expect((await readInstall(drive, "m"))?.one).toBe(false);
+});

@@ -28,21 +28,20 @@ import { resolveHostFolder } from "../host-path.ts";
 import type { Viewer } from "../principals/viewer.ts";
 import { ensurePrivateDir, runtimeDir, runtimeRootPath } from "../runtime-dir.ts";
 import {
-  CHECKOUT_CAP_BYTES,
   checkErrorText,
   isDir,
   META_KEEP_MS,
   SUBJECT_MAX,
+  sha256,
   touchDir,
   UNDO_MS,
   usersLine,
 } from "./common.ts";
-import { readInstall, sourceFolder } from "./drive-sync.ts";
+import { filesToWrite, readInstall, sourceFolder } from "./drive-sync.ts";
 import { checkSkillFolder, type ForbiddenContext } from "./forbidden.ts";
 import { GitError, runGit } from "./git.ts";
 import {
   CommitMismatchError,
-  checkoutSize,
   fetchCommit,
   type GitFetchOptions,
   installSkills,
@@ -50,6 +49,7 @@ import {
   removeTree,
   repoUrl,
   resolveRef,
+  skillFolders,
   treeShas,
 } from "./git-fetch.ts";
 import { inspect } from "./library-index.ts";
@@ -64,7 +64,6 @@ export const SOURCE_MSG = {
   previewExpired: "Preview expired. Find skills again.",
   pickNotAllowed: "A chosen skill can't be added.",
   nameTaken: "A chosen skill's name was taken.",
-  folderOverSize: "Folder is over 50 MB.",
   repoOtherCommit: "The repo returned another commit.",
   noCache: "Fetch this source again first.",
   noUpdate: "Check for updates again.",
@@ -507,8 +506,9 @@ export class SourcesService {
           ? new FieldError("branch", MSG.branchMissing)
           : e;
       });
-      const meta = await fetchCommit(url, ref.sha, dir, o);
-      await this.checkCheckout(dir, subpath);
+      // The whole subpath: its skills are listed before any is picked.
+      const meta = await fetchCommit(url, ref.sha, dir, { subpath }, o);
+      await this.checkSubpath(dir, subpath);
       const root = path.join(dir, subpath);
       const found = await this.found(
         await candidates(root, path.basename(subpath) || norm.repo),
@@ -539,8 +539,8 @@ export class SourcesService {
   }
 
   /**
-   * Git failures reach the human as the one repo field message, except the two form-level outcomes of spec §10.4
-   * (a commit mismatch; the size cap is `checkCheckout`'s); the rest pass through.
+   * Git failures reach the human as the one repo field message, except a commit mismatch, a form-level outcome of spec
+   * §10.4; the rest pass through.
    */
   private fieldFor(e: unknown): unknown {
     if (e instanceof CommitMismatchError)
@@ -548,16 +548,8 @@ export class SourcesService {
     return e instanceof GitError ? new FieldError("repo", MSG.repoUnreachable) : e;
   }
 
-  /** The checkout is within the size cap and holds the subpath as a real folder. */
-  private async checkCheckout(dir: string, subpath: string): Promise<void> {
-    try {
-      await checkoutSize(dir, CHECKOUT_CAP_BYTES);
-    } catch (e) {
-      if (e instanceof Error && e.message === "over_cap") {
-        throw new ApiError(400, "too_large", SOURCE_MSG.folderOverSize);
-      }
-      throw e;
-    }
+  /** The checkout holds the subpath as a real folder. */
+  private async checkSubpath(dir: string, subpath: string): Promise<void> {
     const st = await lstat(path.join(dir, subpath)).catch(() => undefined);
     if (!st?.isDirectory()) throw new FieldError("subpath", MSG.subpathNotFolder);
   }
@@ -609,6 +601,9 @@ export class SourcesService {
       const rows = await this.live();
       const found = await this.found(await candidates(real, path.basename(real)), []);
       await this.checkPicks(b.skills, found, rows);
+      // A file the drive can't take would leave the skill incomplete there: refuse it now, naming it.
+      const one = (await readSkillMd(real)) !== null;
+      for (const n of b.skills) await filesToWrite(one ? real : path.join(real, n), n);
       const now = this.now();
       const row = this.newRow({ kind: "folder", path: real, skills: b.skills, by, now });
       await this.d.store.insert(row);
@@ -743,9 +738,10 @@ export class SourcesService {
         this.urlOf(row.repo ?? ""),
         row.commit,
         tmp,
+        { subpath, skills: row.skills },
         this.fetchOpts(row.repo ?? ""),
       );
-      await this.checkCheckout(tmp, subpath);
+      await this.checkSubpath(tmp, subpath);
       const trees = await this.treesOf(tmp, row.commit, subpath, row.skills);
       await libraryLock.run(LIBRARY_KEY, async () => {
         const now = await this.get(id).catch(() => undefined);
@@ -804,15 +800,17 @@ export class SourcesService {
     }
     const tmp = await this.stage(`find-${randomUUID()}`);
     try {
+      // The whole subpath: finding more skills lists them all.
       await fetchCommit(
         this.urlOf(row.repo ?? ""),
         row.commit ?? "",
         tmp,
+        { subpath: row.subpath ?? "" },
         this.fetchOpts(row.repo ?? ""),
       ).catch((e) => {
         throw this.fieldFor(e);
       });
-      await this.checkCheckout(tmp, row.subpath ?? "");
+      await this.checkSubpath(tmp, row.subpath ?? "");
       return await fn({
         root: path.join(tmp, row.subpath ?? ""),
         one: path.basename(row.subpath ?? "") || path.basename(row.repo ?? ""),
@@ -882,17 +880,27 @@ export class SourcesService {
 
   // Check ---------------------------------------------------------------------------------
 
-  /** The staged copy of an update commit, fetched if it isn't there (or was swept). */
+  /**
+   * The staged copy of an update commit with the source's picked skills, fetched if it isn't there (or was swept). It
+   * is keyed by the picks too, since it holds only theirs: a skill added since gets a copy of its own.
+   */
   private async updatePreview(row: SkillSourceRow, commit: string): Promise<string> {
-    const final = await this.stage(`upd-${row.id}-${commit}`);
+    const picks = sha256(JSON.stringify([...row.skills].sort())).slice(0, 16);
+    const final = await this.stage(`upd-${row.id}-${commit}-${picks}`);
     if (await isDir(final)) {
       await touchDir(final);
       return final;
     }
     const tmp = `${final}.tmp-${randomUUID()}`;
     try {
-      await fetchCommit(this.urlOf(row.repo ?? ""), commit, tmp, this.fetchOpts(row.repo ?? ""));
-      await this.checkCheckout(tmp, row.subpath ?? "");
+      await fetchCommit(
+        this.urlOf(row.repo ?? ""),
+        commit,
+        tmp,
+        { subpath: row.subpath ?? "", skills: row.skills },
+        this.fetchOpts(row.repo ?? ""),
+      );
+      await this.checkSubpath(tmp, row.subpath ?? "");
       await mkdir(path.dirname(final), { recursive: true });
       await rename(tmp, final).catch(async () => {
         if (!(await isDir(final))) throw new Error("preview rename failed");
@@ -1076,9 +1084,10 @@ export class SourcesService {
     }
     view.changed.sort((a, b) => Number(b.runsCodeChanged) - Number(a.runsCodeChanged));
     const picked = new Set(row.skills);
-    view.added = (await candidates(newRoot, ""))
-      .map((c) => c.name)
-      .filter((n) => !picked.has(n) && n !== "");
+    // From git's trees: the staged copy holds only the picked skills.
+    view.added = (
+      await skillFolders(co, row.updateCommit, subpath, { gitBin: this.d.gitBin })
+    ).filter((n) => !picked.has(n));
     return view;
   }
 
@@ -1092,6 +1101,10 @@ export class SourcesService {
       const row = await this.get(id);
       if (row.updateCommit !== commit || row.commit === null) {
         throw new ApiError(409, "stale_update", SOURCE_MSG.noUpdate);
+      }
+      // The staged copy holds the skills picked when it was read; a skill added since isn't in it.
+      if (row.skills.join("\0") !== first.skills.join("\0")) {
+        throw new ApiError(409, "pin_moved", SOURCE_MSG.pinMoved);
       }
       const subpath = row.subpath ?? "";
       const root = path.join(co, subpath);
@@ -1162,11 +1175,12 @@ export class SourcesService {
           this.urlOf(row.repo ?? ""),
           row.commit,
           tmp,
+          { subpath: row.subpath ?? "", skills: row.skills },
           this.fetchOpts(row.repo ?? ""),
         ).catch((e) => {
           throw this.fieldFor(e);
         });
-        await this.checkCheckout(tmp, row.subpath ?? "");
+        await this.checkSubpath(tmp, row.subpath ?? "");
         await libraryLock.run(LIBRARY_KEY, async () => {
           await installSkills(
             this.d.drive,
