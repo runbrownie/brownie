@@ -278,7 +278,8 @@ export function AppSidebar() {
         )}
       >
         {embedded ? (
-          <div className="min-w-0 flex-1">
+          // The team row overhangs its box by 6px; on a phone the margin keeps it clear of Search.
+          <div className={cn("min-w-0 flex-1", isMobile && "mr-1.5")}>
             <TeamRow onOpenSwitcher={closeMobile} />
           </div>
         ) : (
@@ -304,7 +305,7 @@ export function AppSidebar() {
               // It closes with the drawer: a plain close returns to the page header's menu button.
               openPalette(sidebarTrigger);
             }}
-            className="ml-auto size-10 shrink-0 text-sidebar-foreground"
+            className="ml-auto size-10 shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
           >
             <Search aria-hidden="true" className="size-5" />
           </Button>

@@ -9,7 +9,7 @@ export const isMac = () => {
 
 /** Key caps for a shortcut hint: `<Kbd keys={["Mod", "K"]} />`. "Mod" is ⌘ on Apple platforms, else Ctrl.
  *  Not shown on coarse pointers, where there is rarely a keyboard to press them on; `everyPointer` keeps keys that
- *  are part of a sentence about another machine (path help). */
+ *  are the content: path help's sentence about another machine, and the shortcuts sheet. */
 export function Kbd({
   keys,
   className,

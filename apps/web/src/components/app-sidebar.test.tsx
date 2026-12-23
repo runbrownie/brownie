@@ -292,6 +292,19 @@ test("on a phone More is open for the visit while one of its pages is current, w
   expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files"]);
 });
 
+test("on a phone More reopened by hand after closing it on one of its pages stays open after leaving", async () => {
+  const { nav, router } = await openPhoneNav("/skills");
+  const more = within(nav).getByRole("button", { name: "More" });
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "true");
+
+  await act(() => router.navigate({ to: "/inbox" }));
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+});
+
 test("on a phone Search is one icon button with no key hint, and it opens the palette", async () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   const { drawer } = await openPhoneNav("/inbox");
