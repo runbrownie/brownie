@@ -106,16 +106,23 @@ export class CommitMismatchError extends GitError {
  */
 export type CheckoutScope = { subpath: string; skills?: readonly string[] };
 
-/** The names in a tree listing (`ls-tree -z`), each with whether it is a folder. */
-function treeEntries(stdout: string): Array<{ name: string; dir: boolean }> {
+/** The names in a tree listing (`ls-tree -z`), each with its object type (`blob`, `tree`, `commit` for a gitlink). */
+function treeEntries(stdout: string): Array<{ name: string; type: string }> {
   return stdout
     .split("\0")
     .filter((l) => l !== "")
     .map((l) => {
       const tab = l.indexOf("\t");
-      return { name: l.slice(tab + 1), dir: l.slice(0, tab).split(" ")[1] === "tree" };
+      return { name: l.slice(tab + 1), type: l.slice(0, tab).split(" ")[1] ?? "" };
     });
 }
+
+/** A SKILL.md file (a folder or a gitlink of that name isn't one), at `name`'s end. */
+const isSkillMd = (e: { name: string; type: string }, name = "SKILL.md") =>
+  e.name === name && e.type === "blob";
+
+/** How many paths one `ls-tree` is given, so a folder of countless subfolders stays within argv and output limits. */
+const LS_TREE_BATCH = 500;
 
 /** `<sha>:<subpath>`, or the commit itself for the top of the repo. */
 const treeOf = (sha: string, subpath: string) => (subpath === "" ? sha : `${sha}:${subpath}`);
@@ -123,7 +130,7 @@ const treeOf = (sha: string, subpath: string) => (subpath === "" ? sha : `${sha}
 /** The tree at the subpath holds a SKILL.md: the subpath is itself the one skill. */
 async function subpathIsSkill(git: GitCall, co: string, sha: string, subpath: string) {
   const { stdout } = await git(["ls-tree", "-z", treeOf(sha, subpath)], co);
-  return treeEntries(stdout).some((e) => e.name === "SKILL.md");
+  return treeEntries(stdout).some((e) => isSkillMd(e));
 }
 
 /** The folders a sparse checkout of `scope` holds, or null for the whole repo. */
@@ -196,16 +203,21 @@ export async function skillFolders(
   if (!SHA.test(sha)) throw new GitError("git failed: invalid commit.", "");
   return withBudget({ allowFile: false, ...o }, async (git) => {
     const top = treeEntries((await git(["ls-tree", "-z", treeOf(sha, subpath)], co)).stdout);
-    if (top.some((e) => e.name === "SKILL.md")) return [];
-    const dirs = top.filter((e) => e.dir && e.name !== ".git").map((e) => e.name);
-    if (dirs.length === 0) return [];
-    const { stdout } = await git(
-      ["ls-tree", "-z", treeOf(sha, subpath), ...dirs.map((d) => `./${d}/SKILL.md`)],
-      co,
-    );
-    return treeEntries(stdout)
-      .map((e) => e.name.slice(0, -"/SKILL.md".length))
-      .sort();
+    if (top.some((e) => isSkillMd(e))) return [];
+    const dirs = top.filter((e) => e.type === "tree" && e.name !== ".git").map((e) => e.name);
+    const out: string[] = [];
+    for (let i = 0; i < dirs.length; i += LS_TREE_BATCH) {
+      const batch = dirs.slice(i, i + LS_TREE_BATCH);
+      const { stdout } = await git(
+        ["ls-tree", "-z", treeOf(sha, subpath), ...batch.map((d) => `./${d}/SKILL.md`)],
+        co,
+      );
+      for (const e of treeEntries(stdout)) {
+        const d = e.name.slice(0, -"/SKILL.md".length);
+        if (isSkillMd(e, `${d}/SKILL.md`)) out.push(d);
+      }
+    }
+    return out.sort();
   });
 }
 

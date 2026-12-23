@@ -1075,7 +1075,7 @@ The plan's first PR 2 tasks turn this into scripts (`scripts/g1/run.sh`, `script
 
 **Server.** DB tests get their database through `makeTestApp`/`createTestDb` (a copy of a template migrated once, `createMigratedTestDatabase`) and run in CI (a `checks` job plus four test shards); where the local Postgres role is unavailable they run only there. All tests follow AGENTS.md "Testing standards": behaviour, not CSS classes or existence; look and layout are checked in the browser evidence.
 
-- **`git-fetch`,** against a fixture repo built in the test (`git init`, commits, a symlink, a gitlink, a 51 MB blob, a `.claude-plugin/` skill, a mismatched frontmatter) and served through `file://` with `BROWNIE_GITHUB_URL`:
+- **`git-fetch`,** against a fixture repo built in the test (`git init`, commits, a symlink, a gitlink, a big blob outside the picked folders, a `.claude-plugin/` skill, a mismatched frontmatter) and served through `file://` with `BROWNIE_GITHUB_URL`:
   - resolve: exact-match ls-remote (a decoy `refs/heads/x/refs/heads/main` is ignored) and the default branch's name;
   - fetch: HEAD equals the sha (a fake `git` returning another commit fails closed); a symlink arrives as a file; a gitlink as an empty dir; a sparse fetch downloads only its folders; a subpath escape is refused;
   - the checkout is read-only, and `trees` is recorded;

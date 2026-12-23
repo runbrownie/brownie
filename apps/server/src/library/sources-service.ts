@@ -844,6 +844,11 @@ export class SourcesService {
       };
       // Names are checked before the install, so an absent one is a 400 and not a git failure.
       await notPickable(await this.live());
+      // A folder source's skill is mirrored as it is read: refuse one the drive can't hold now, as its add does.
+      if (first.kind === "folder") {
+        const oneSkill = (await readSkillMd(root)) !== null;
+        for (const n of fresh) await filesToWrite(oneSkill ? root : path.join(root, n), n);
+      }
       // The tree shas of new skills need git, which the checkout (with its .git) answers.
       const trees =
         checkout && first.commit && fresh.length > 0

@@ -430,6 +430,8 @@ describe("check and update", () => {
       "tdd/SKILL.md": md("tdd", "x: 1\n"),
       "gone/SKILL.md": md("gone"),
       "extra/SKILL.md": md("extra"),
+      // A folder named SKILL.md is not a skill file.
+      "notskill/SKILL.md/inner": "x",
     });
     const s = setup();
     const src = await addedAtOld(s, ["gone", "lint", "tdd"]);
@@ -628,6 +630,21 @@ describe("find more skills", () => {
     const next = await s.svc.addSkills(source.id, ["lint"], OR);
     expect(next.skills).toEqual(["lint", "tdd"]);
     expect(Object.keys((await s.store.all())[0]?.trees ?? {}).sort()).toEqual(["lint", "tdd"]);
+  });
+
+  test("adding a skill to a folder source refuses one holding a file over 72 MB, naming it", async () => {
+    const dir = path.join(tmp, "skills");
+    for (const n of ["a", "b"]) {
+      mkdirSync(path.join(dir, n), { recursive: true });
+      writeFileSync(path.join(dir, n, "SKILL.md"), md(n));
+    }
+    const s = setup();
+    const { source } = await s.svc.add({ kind: "folder", path: dir, skills: ["a"] }, OR, A_HUMAN);
+    writeFileSync(path.join(dir, "b", "big.bin"), "");
+    truncateSync(path.join(dir, "b", "big.bin"), 72 * 1024 * 1024 + 1);
+    const e = await expectApi(s.svc.addSkills(source.id, ["b"], OR), 400, "file_too_large");
+    expect(e.message).toBe("b/big.bin is over 72 MB, the drive's limit.");
+    expect((await s.store.all())[0]?.skills).toEqual(["a"]);
   });
 });
 

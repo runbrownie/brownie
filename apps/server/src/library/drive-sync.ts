@@ -85,7 +85,11 @@ const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 /** A skill holds a file the drive can't take: its add, update or mirror fails, naming the file. */
 export const fileTooLarge = (skill: string, rel: string) =>
-  new ApiError(400, "file_too_large", `${skill}/${rel} is over 72 MB, the drive's limit.`);
+  new ApiError(
+    400,
+    "file_too_large",
+    `${skill}/${rel} is over ${DRIVE_MAX_BYTES / 1024 / 1024} MB, the drive's limit.`,
+  );
 
 const nameRefused = (e: unknown) => e instanceof DriveError && e.status === 400;
 const tooLarge = (e: unknown) => e instanceof DriveError && e.status === 413;
