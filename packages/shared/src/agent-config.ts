@@ -20,7 +20,7 @@ import { profileYamlShape } from "./profiles.ts";
 
 /**
  * The documents an agent's configuration lives in (`config_documents`, owned by its principal id). Of the
- * harness-owned files (`settings.json`, `codex.toml`) a config holds only its own harness's (spec §9.1).
+ * harness-owned files (`settings.json`, `codex.toml`, `antigravity.json`) a config holds only its own harness's (spec §9.1).
  */
 export const AGENT_CONFIG_FILES = [
   "agent.yaml",
@@ -28,6 +28,7 @@ export const AGENT_CONFIG_FILES = [
   "settings.json",
   "mcp.json",
   "codex.toml",
+  "antigravity.json",
 ] as const;
 export type AgentConfigFile = (typeof AGENT_CONFIG_FILES)[number];
 

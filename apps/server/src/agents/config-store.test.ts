@@ -299,10 +299,9 @@ test("create from a profile copies its files, skills and avatar to the drive, ne
 
 const files = (over: Partial<Record<string, string>>) =>
   Object.fromEntries(
-    ["agent.yaml", "persona.md", "settings.json", "mcp.json", "codex.toml"].map((f) => [
-      f,
-      { content: over[f] ?? null },
-    ]),
+    ["agent.yaml", "persona.md", "settings.json", "mcp.json", "codex.toml", "antigravity.json"].map(
+      (f) => [f, { content: over[f] ?? null }],
+    ),
   ) as Parameters<AgentConfigStore["parse"]>[0];
 const CODEX_YAML = "harness: codex\nrunner: this-machine-docker\n";
 
@@ -357,6 +356,26 @@ test("codex.toml: a TOML error, and a key Codex settings don't take, are issues 
       message: "Unknown field.",
     }),
   ]);
+});
+
+test("the config files include antigravity.json, and a Claude agent holding it is refused", async () => {
+  const a = await agent();
+  await store.create(a, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+    "antigravity.json": '{ "deny": ["command(rm -rf)"] }\n',
+  });
+  const read = await store.read(a.ref);
+  expect(read["antigravity.json"]?.content).toBe('{ "deny": ["command(rm -rf)"] }\n');
+  expect(store.parse(read)).toEqual({
+    issues: [
+      {
+        severity: "error",
+        file: "antigravity.json",
+        message:
+          "Claude Code agents don't use antigravity.json. Their permissions are in settings.json.",
+      },
+    ],
+  });
 });
 
 test("the config files include codex.toml", async () => {

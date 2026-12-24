@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
-import { copyProfileTrees } from "./profile-copy.ts";
+import type { ProfileIndex } from "../profiles/profile-index.ts";
+import { copyFiles, copyProfileTrees, readProfileCopy } from "./profile-copy.ts";
 
 const text = async (drive: ReturnType<typeof createFakeDrive>, p: string) =>
   (await drive.read(p))?.body.toString();
@@ -45,4 +46,16 @@ test("an oversized avatar is not copied", async () => {
   await drive.write("/profiles/dev/avatar.svg", Buffer.alloc(256 * 1024 + 1, "x"));
   await copyProfileTrees(drive, "dev", "agent05");
   expect(await drive.stat("/avatars/agent05.svg")).toBeUndefined();
+});
+
+test("a copy carries an Antigravity profile's antigravity.json (its deny rules) to the agent", () => {
+  const profile = {
+    texts: {
+      "profile.yaml": "harness: antigravity\ndescription: The agy profile.\n",
+      "antigravity.json": '{ "deny": ["command(rm -rf)"] }\n',
+    },
+  } as unknown as Awaited<ReturnType<ProfileIndex["loadValid"]>>;
+  const files = copyFiles(readProfileCopy(profile, "agy"), "harness: antigravity\n");
+  expect(files["antigravity.json"]).toBe('{ "deny": ["command(rm -rf)"] }\n');
+  expect(files["settings.json"]).toBeNull();
 });

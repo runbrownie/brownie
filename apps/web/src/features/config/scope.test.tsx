@@ -13,6 +13,7 @@ const FILES: Files = {
   "settings.json": "",
   "mcp.json": '{\n  "mcpServers": {}\n}\n',
   "codex.toml": "",
+  "antigravity.json": "",
 };
 
 /** A draft over local state, shaped as a config draft (the files; no identity). */

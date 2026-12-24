@@ -47,7 +47,13 @@ const config = (): ProfileConfigResponse => ({
     settings: {},
     mcp: { mcpServers: {} },
   },
-  hashes: { "profile.yaml": "h-y1", "settings.json": "h-s1", "codex.toml": null, "mcp.json": null },
+  hashes: {
+    "profile.yaml": "h-y1",
+    "settings.json": "h-s1",
+    "codex.toml": null,
+    "antigravity.json": null,
+    "mcp.json": null,
+  },
   issues: [],
   bundledSkills: [],
 });
@@ -63,6 +69,7 @@ beforeEach(() => {
           "profile.yaml": "h-y2",
           "settings.json": "h-s1",
           "codex.toml": null,
+          "antigravity.json": null,
           "mcp.json": null,
         },
         issues: [],

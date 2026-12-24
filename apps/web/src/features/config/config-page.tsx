@@ -89,6 +89,7 @@ type Tab = "config" | AgentConfigFile;
 const CHIEF_BUILT_IN_FILES: ReadonlySet<AgentConfigFile> = new Set([
   "settings.json",
   "codex.toml",
+  "antigravity.json",
   "mcp.json",
   "persona.md",
 ]);

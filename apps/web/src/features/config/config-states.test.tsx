@@ -48,6 +48,7 @@ const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
     "settings.json": file(null, null),
     "mcp.json": file(null, null),
     "codex.toml": file(null, null),
+    "antigravity.json": file(null, null),
   },
   issues: [],
   identity: identity("ana", "v1"),

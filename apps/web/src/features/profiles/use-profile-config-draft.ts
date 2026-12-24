@@ -40,11 +40,13 @@ const FILES: readonly AgentConfigFile[] = [
   "settings.json",
   "mcp.json",
   "codex.toml",
+  "antigravity.json",
 ];
 const NO_HASHES: ConfigHashes = {
   "profile.yaml": null,
   "settings.json": null,
   "codex.toml": null,
+  "antigravity.json": null,
   "mcp.json": null,
 };
 const NO_ISSUES: readonly ProfileIssue[] = [];
@@ -58,7 +60,9 @@ const jsonText = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
  * profile.yaml's mapping (env, skills, model and the rest live there; spec §7.3). There is no persona here.
  */
 export function docFiles(doc: ConfigDoc): Files {
-  // The doc's `settings` is the harness-owned file's: codex.toml for a harness that has one, else settings.json.
+  // The doc's `settings` goes in the buffer ownFileOf names: codex.toml for Codex (TOML), else settings.json (JSON),
+  // Antigravity included: its antigravity.json is JSON and the server writes the part there. antigravity.json's own
+  // buffer stays empty, as the other harness's file does.
   const own = ownFileOf(doc);
   return {
     "agent.yaml": Object.keys(doc.yaml).length === 0 ? "" : stringify(doc.yaml, { lineWidth: 0 }),
@@ -66,6 +70,7 @@ export function docFiles(doc: ConfigDoc): Files {
     "settings.json": own === "settings.json" ? jsonText(doc.settings) : "",
     "mcp.json": jsonText(doc.mcp),
     "codex.toml": own === "codex.toml" ? tomlText(doc.settings) : "",
+    "antigravity.json": "",
   };
 }
 
@@ -73,7 +78,7 @@ export function docFiles(doc: ConfigDoc): Files {
 function ownFileOf(doc: Pick<ConfigDoc, "yaml">): "settings.json" | "codex.toml" {
   const h = harnessIdSchema.safeParse(doc.yaml.harness);
   // "settings.json" is the draft's buffer key for the settings part, not a file written: the server saves the part to
-  // the harness's own file (antigravity.json for Antigravity). antigravity.json is not an AgentConfigFile yet.
+  // the harness's own file (antigravity.json for Antigravity).
   return h.success && HARNESSES[h.data].permissionsFile === "codex.toml"
     ? "codex.toml"
     : "settings.json";

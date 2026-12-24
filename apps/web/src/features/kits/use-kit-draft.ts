@@ -71,6 +71,7 @@ export function useKitDraft(kit: KitDetail): KitDraft {
       "settings.json": "",
       "mcp.json": "",
       "codex.toml": "",
+      "antigravity.json": "",
     };
     for (const f of KIT_FILES) out[SLOT_OF[f]] = edits[f]?.content ?? read(kit, f).content;
     return out;

@@ -23,6 +23,8 @@ export type ProfileCopy = {
   mcp: string | null;
   /** A Codex profile's permissions (spec §9.3: copied as they are). */
   codexToml: string | null;
+  /** An Antigravity profile's permissions (its deny rules), copied as they are. */
+  antigravityJson: string | null;
   /** The profile whose trees (`files/`, `skills/`, `avatar.svg`) the agent's drive folder is seeded from. */
   fromProfile?: string;
 };
@@ -35,6 +37,7 @@ export function readProfileCopy(p: Profile, name: string): ProfileCopy {
     settings: p.texts["settings.json"] ?? null,
     mcp: p.texts["mcp.json"] ?? null,
     codexToml: p.texts["codex.toml"] ?? null,
+    antigravityJson: p.texts["antigravity.json"] ?? null,
     fromProfile: name,
   };
 }
@@ -100,6 +103,7 @@ export const NO_PROFILE_COPY: ProfileCopy = {
   settings: null,
   mcp: null,
   codexToml: null,
+  antigravityJson: null,
 };
 
 /** The config files of a copy, `agent.yaml` given. */
@@ -112,4 +116,5 @@ export const copyFiles = (
   "settings.json": copy.settings,
   "mcp.json": copy.mcp,
   "codex.toml": copy.codexToml,
+  "antigravity.json": copy.antigravityJson,
 });

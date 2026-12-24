@@ -399,6 +399,33 @@ test("an Antigravity profile's form writes antigravity.json (never settings.json
   });
 });
 
+test("an Antigravity profile's hash is keyed antigravity.json, and a stale one is refused", async () => {
+  await h.write("agy-stale", {
+    "profile.yaml": "harness: antigravity\ndescription: The agy-stale profile.\n",
+    "antigravity.json": '{ "deny": ["command(rm -rf)"] }\n',
+  });
+  await idx.scan();
+  const cfg = await idx.readConfig("agy-stale");
+  if (!cfg.doc) throw new Error(`agy-stale should be valid: ${JSON.stringify(cfg.issues)}`);
+  expect(cfg.hashes["antigravity.json"]).toBe(await h.hashOf("agy-stale", "antigravity.json"));
+  expect(cfg.hashes["settings.json"]).toBeNull();
+  // A stale hash is refused against antigravity.json.
+  await writeProfileFiles(h.db, h.home, "agy-stale", {
+    "antigravity.json": '{ "deny": ["command(git push)"] }\n',
+  });
+  await expect(
+    idx.writeConfig(
+      "agy-stale",
+      { ...cfg.doc, settings: { deny: ["command(curl)"] } },
+      cfg.hashes,
+      human as Extract<typeof human, { kind: "human" }>,
+    ),
+  ).rejects.toMatchObject({ code: "changed_on_disk" });
+  expect(JSON.parse(await h.read("agy-stale", "antigravity.json"))).toEqual({
+    deny: ["command(git push)"],
+  });
+});
+
 test("the lock holds a write: a loadValid started mid-write waits and sees the written file", async () => {
   await h.write("dev");
   await idx.scan();

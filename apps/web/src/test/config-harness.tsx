@@ -108,6 +108,7 @@ function useLocalDraft({
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",
+    "antigravity.json": "",
     ...start,
   }));
   const [files, setFiles] = useState(initial);

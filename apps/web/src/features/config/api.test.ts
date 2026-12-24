@@ -33,6 +33,7 @@ const before = (): AgentConfigResponse => ({
     "settings.json": absent,
     "mcp.json": absent,
     "codex.toml": absent,
+    "antigravity.json": absent,
   },
   issues: [],
   identity: {

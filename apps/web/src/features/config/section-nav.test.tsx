@@ -29,6 +29,7 @@ beforeEach(() => {
       "settings.json": file(null, null),
       "mcp.json": file(null, null),
       "codex.toml": file(null, null),
+      "antigravity.json": file(null, null),
     },
     issues: [],
     identity: {
@@ -164,6 +165,7 @@ test("sectionMarks: a yaml key back at its saved value is clean; an identity cha
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",
+    "antigravity.json": "",
   };
   const base = { saved: f, issues: [], identityChanged: [] };
   expect(sectionMarks({ ...base, files: f }).identity.dirty).toBe(false);
@@ -193,6 +195,7 @@ test("an issue with no owning key marks the section of its file", () => {
     "settings.json": "",
     "mcp.json": "",
     "codex.toml": "",
+    "antigravity.json": "",
   };
   const err = (file: "agent.yaml" | "settings.json", path?: string) =>
     sectionMarks({

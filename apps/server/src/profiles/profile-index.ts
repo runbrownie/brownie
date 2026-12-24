@@ -171,6 +171,7 @@ function configHashes(docs: StoredDocs): ConfigHashes {
     "profile.yaml": null,
     "settings.json": null,
     "codex.toml": null,
+    "antigravity.json": null,
     "mcp.json": null,
   };
   for (const f of configFilesFor(harnessIn(textsOf(docs)))) out[f] = docs.get(f)?.hash ?? null;
@@ -1359,6 +1360,7 @@ export class ProfileIndex {
       "settings.json": agentFiles["settings.json"].content,
       "mcp.json": agentFiles["mcp.json"].content,
       "codex.toml": agentFiles["codex.toml"].content,
+      "antigravity.json": agentFiles["antigravity.json"].content,
     } as const;
     for (const [f, content] of Object.entries(fromAgentDocs))
       if (content !== null) texts[f as ProfileFile] = content;
