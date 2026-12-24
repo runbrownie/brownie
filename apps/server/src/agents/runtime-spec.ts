@@ -97,6 +97,7 @@ export function buildRuntimeSpec(i: {
   harness: AgentRuntimeSpec["harness"];
   config: Pick<AgentRunConfig, "model" | "effort">;
   mounts: Mount[];
+  sessionMcpServers?: AgentRuntimeSpec["sessionMcpServers"];
 }): AgentRuntimeSpec {
   return {
     agentId: i.agentId,
@@ -108,5 +109,6 @@ export function buildRuntimeSpec(i: {
     ...(i.config.effort ? { effort: i.config.effort } : {}),
     harness: i.harness,
     mounts: i.mounts,
+    ...(i.sessionMcpServers?.length ? { sessionMcpServers: i.sessionMcpServers } : {}),
   };
 }

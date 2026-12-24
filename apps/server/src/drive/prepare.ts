@@ -1,3 +1,4 @@
+import type { AcpMcpServer } from "@brownie/harness";
 import { type Effective, KIT_INVALID_START } from "../agents/config-resolver.ts";
 import type {
   HarnessAdapter,
@@ -75,6 +76,8 @@ export type Prepared = {
   mcpLeftOut: { server: string; message: string }[];
   /** A ChatGPT agent's account file's etag as this start read it (runners spec §10.3). */
   accountEtag?: string;
+  /** The MCP servers an ACP harness takes per session (Antigravity). */
+  sessionMcpServers?: AcpMcpServer[];
 };
 
 /**

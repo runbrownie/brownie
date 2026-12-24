@@ -542,6 +542,7 @@ export function createPrepareStart(d: {
         harness: { id: config.harness, permissionMode: config.permissionMode },
         config,
         mounts: [],
+        ...(prepared.sessionMcpServers ? { sessionMcpServers: prepared.sessionMcpServers } : {}),
       });
       const withNotice = {
         ...(browserNotice ? { browserNotice } : {}),

@@ -1,4 +1,4 @@
-import type { HarnessDriver } from "@brownie/harness";
+import type { AcpMcpServer, HarnessDriver } from "@brownie/harness";
 import type {
   Capabilities,
   Command,
@@ -84,6 +84,8 @@ export type PreparedWorkspace = {
   mcpLeftOut: { server: string; message: string }[];
   /** A ChatGPT agent's account file's etag as this start read it (runners spec §10.3): a later failure is weighed by it. */
   accountEtag?: string;
+  /** The MCP servers an ACP harness takes per session (Antigravity); the start passes them into the runtime spec. */
+  sessionMcpServers?: AcpMcpServer[];
 };
 
 /** Why Codex couldn't refresh a ChatGPT sign-in, from its fixed words (`classifyCodexCredentialError`). */
