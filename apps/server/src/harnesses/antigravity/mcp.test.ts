@@ -19,7 +19,8 @@ const BROWNIE = {
   url: MCP_URL,
   headers: [{ name: "Authorization", value: "Bearer ${BROWNIE_AGENT_TOKEN}" }],
 };
-const SSE = "Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.";
+const SSE =
+  "Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL.";
 
 describe("agyMcpServers", () => {
   it("brownie's server is http with the token placeholder", () => {

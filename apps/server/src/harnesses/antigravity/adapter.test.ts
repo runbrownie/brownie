@@ -119,7 +119,8 @@ test("configIssues: an SSE server is Antigravity's own warning", () => {
     {
       severity: "warning",
       file: "mcp.json",
-      message: "Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.",
+      message:
+        "Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL.",
     },
   ]);
 });

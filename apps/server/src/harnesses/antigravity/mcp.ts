@@ -11,7 +11,8 @@ import type { EffectiveMcp } from "../codex/mcp.ts";
 type LeftOut = { server: string; message: string };
 
 /** CPO copy (spec §9): agy offers only stdio and Streamable HTTP MCP servers (F§2: `mcpCapabilities: {http: true}`). */
-export const AGY_SSE_MSG = "Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.";
+export const AGY_SSE_MSG =
+  "Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL.";
 
 /** What `bwn` reads to reach Brownie: a wrapped server's env carries both as placeholders the driver fills in. */
 const BWN_ENV_VARS = ["BROWNIE_AGENT_TOKEN", "BROWNIE_URL"];
