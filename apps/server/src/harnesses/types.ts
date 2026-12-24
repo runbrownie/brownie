@@ -28,8 +28,11 @@ export type ResolvedCredential = { kind: string; value?: string; accountKey?: st
  */
 export type CredentialDelivery = {
   env: Record<string, string>;
-  /** Env names the harness must not see, whatever a secret or the yaml `env:` calls them (the other credential's variable). */
-  unset?: string[];
+  /**
+   * Env names the harness must not see, whatever the yaml `env:` calls them (the other credential's variable). A pattern
+   * hides every name it matches (Antigravity: `GOOGLE_*` and `GEMINI_*`).
+   */
+  unset?: (string | RegExp)[];
 };
 
 /** A model a harness offers. `efforts` and `defaultEffort` are the model's own (Codex's `model/list`); Claude lists none. */

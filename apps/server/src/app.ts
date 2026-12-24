@@ -730,6 +730,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       chatgpt: (accountKey) =>
         chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
     },
+    agyModels: { credential: (name) => credentials.agyListCredential(name) },
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();

@@ -1,6 +1,7 @@
 import { createClaudeDriver, type DriverLog, type HarnessDriver } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
-import { createAntigravityStubAdapter } from "./antigravity/stub.ts";
+import { createAgyAdapter } from "./antigravity/adapter.ts";
+import type { AgyModelSource } from "./antigravity/models.ts";
 import { createClaudeAdapter } from "./claude/index.ts";
 import type { ClaudeVerifyPlace } from "./claude/verify.ts";
 import { createCodexAdapter } from "./codex/adapter.ts";
@@ -25,6 +26,8 @@ export function buildHarnessRegistry(o: {
   fetch?: typeof fetch;
   /** Where a Codex credential's model list comes from (runners spec §12.3). */
   codexModels?: CodexModelSource;
+  /** Where an Antigravity credential's model list comes from (spec §10). */
+  agyModels?: AgyModelSource;
 }): HarnessRegistry {
   // The drivers take each start's transport from the agent's runner (runners spec §12.1).
   const claudeDriver: HarnessDriver = createClaudeDriver(o.log ? { log: o.log } : {});
@@ -42,8 +45,12 @@ export function buildHarnessRegistry(o: {
     ...(o.fetch ? { fetch: o.fetch } : {}),
     ...(o.codexModels ? { models: o.codexModels } : {}),
   });
-  // Refused until its adapter lands (PR 4 replaces the stub).
-  const antigravity = createAntigravityStubAdapter(o.bins.antigravity);
+  const antigravity = createAgyAdapter({
+    bins: o.bins.antigravity,
+    ...(o.log ? { log: o.log } : {}),
+    ...(o.fetch ? { fetch: o.fetch } : {}),
+    ...(o.agyModels ? { models: o.agyModels } : {}),
+  });
   return createHarnessRegistry([claude, codex, antigravity], o.overrides, {
     docker: o.image.docker,
     image: o.image.ref,

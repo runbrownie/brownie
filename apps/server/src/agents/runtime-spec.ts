@@ -60,7 +60,10 @@ export function buildAgentEnv(
     else delete env[k];
   }
   Object.assign(env, extra.harnessEnv);
-  for (const k of extra.credential.unset ?? []) delete env[k]; // exactly one credential var
+  // Exactly one credential var: a name, or every name a pattern matches.
+  for (const u of extra.credential.unset ?? [])
+    for (const k of Object.keys(env))
+      if (typeof u === "string" ? k === u : u.test(k)) delete env[k];
   Object.assign(env, extra.credential.env);
   env.BROWNIE_URL = extra.listenerUrl;
   // With the setting off the names are dropped, so an agent's own env never carries them (config issue, §6.1).
