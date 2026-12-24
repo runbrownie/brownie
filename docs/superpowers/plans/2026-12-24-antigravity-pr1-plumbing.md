@@ -133,7 +133,7 @@ test("read keeps only well-formed rules", () =>
   - `terminationReason` ≤ 100;
   - `ConversationIds` ≤ 50 items;
   - `Subagents` ≤ 20 items, each `{Role?, TypeName?}`;
-  - `promptHash`: exactly 16 lowercase hex chars, accepted only on `SessionStart` with `conversationId ≠ rootConversationId` (a `superRefine`; spec §5.1).
+  - ~~`promptHash`~~: dropped after the PR 3 smoke (D27 revised). PR 4 removes it from the schema if PR 1 shipped it; `bwn hook` never sends it.
   - Every object is `.strip()`: unknown keys are dropped, not refused.
 
 - [ ] **Step 1: Write the failing tests**:
@@ -141,9 +141,7 @@ test("read keeps only well-formed rules", () =>
   - `"a CommandLine over 500 chars is refused"`;
   - `"an unknown hookEventName is refused"`;
   - `"Stop keeps fullyIdle and terminationReason"`;
-  - `"a child's SessionStart keeps promptHash"`;
-  - `"promptHash on the root's SessionStart or on PreToolUse is refused"`;
-  - `"a promptHash that isn't 16 hex chars is refused"`.
+  - (the `promptHash` tests are gone with the field, D27 revised).
 - [ ] **Step 2: Run** `pnpm vitest run packages/shared/src/harness-hooks.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** the schema and the type edits.
 - [ ] **Step 4: Run** the tests. Expected: PASS.

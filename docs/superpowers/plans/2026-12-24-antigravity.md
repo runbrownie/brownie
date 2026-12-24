@@ -84,7 +84,6 @@ export type HarnessHookPayload = {
   conversationId: string; rootConversationId: string;
   toolCall?: { id: string; name: string; args?: AgyHookArgs };
   error?: boolean; fullyIdle?: boolean; terminationReason?: string;
-  promptHash?: string; // child SessionStart only: sha256(lastUserInput)[:16]; the text itself never travels
 };
 export type AgyHookArgs = Partial<{ CommandLine: string; Role: string; TypeName: string; Action: string;
   ConversationIds: string[]; DurationSeconds: number; CronExpression: string; IsDaemon: boolean;
@@ -146,4 +145,4 @@ lastForkCut(agentId: string): Promise<{ cutId: string; contextTokens: number; co
 - §11 says the server branches are "a `switch` … with exhaustiveness". They are `if` chains and `Record` maps; PR 1 lists every site.
 - §11 says `permissionsFile` gains `"settings.json"` for agy; the plan uses `antigravity.json` (point 2).
 - `CALL_ID_META` for agy: whether `call_mcp_tool` carries a per-call `_meta` id is unknown until PR 3's smoke.
-- §5's `promptHash` match (`lastUserInput` = the entry's `Prompt`) is unconfirmed until PR 3's smoke; the fallback is in PR 3.
+- §5's `promptHash` match: the PR 3 smoke showed it never matches, so it's dropped (D27 revised). A child joins exactly when only one call is waiting; otherwise the card is uncertain.

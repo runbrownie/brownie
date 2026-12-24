@@ -205,14 +205,15 @@ The index's Global Constraints apply in full. Branch `feat/agy-4-server-adapter`
 **Interfaces:**
 - `bwn hook antigravity`:
   - reads stdin up to 256 KB (more → POST nothing);
-  - `JSON.parse`, then builds the payload: the allowlist from spec §5.1, `CommandLine` cut to 500, and `promptHash = sha256(lastUserInput).slice(0,16)` only on a child's `SessionStart`;
+  - `JSON.parse`, then builds the payload: the allowlist from spec §5.1, with `CommandLine` cut to 500 and a string `error` mapped to a boolean (`error: true` when non-empty). There's **no `promptHash`**: the PR 3 smoke showed it never matches (D27 revised), and `lastUserInput` is never read;
   - validates with `harnessHookPayloadSchema`;
   - POSTs with `io.fetch` (`AbortSignal.timeout(3000)`, `redirect: "error"`, Bearer `BROWNIE_AGENT_TOKEN`) to `${BROWNIE_URL}/api/harness-hooks`;
   - prints `{}` and exits 0 on every path. The harness name argument must be `antigravity`, or it does nothing.
 
 - [ ] **Step 1: Write the failing tests**:
   - CLI: `"forwards only allowlisted fields"` (a live-shaped input with `lastUserInput`, `transcriptPath`, `result` → none in the posted body);
-  - CLI: `"a child SessionStart posts promptHash, never the text"`;
+  - CLI: `"a child SessionStart posts no promptHash and never the text"`;
+  - CLI: `"a string error becomes error: true; an empty one is dropped"`;
   - CLI: `"a failed POST still prints {} and exits 0"`;
   - CLI: `"over 256 KB posts nothing"`;
   - route: `"a valid hook reaches harnessHook for the token's agent"`;
