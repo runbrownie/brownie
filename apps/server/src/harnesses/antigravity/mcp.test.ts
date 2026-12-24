@@ -171,4 +171,31 @@ describe("agyMcpServers", () => {
     ]);
     expect(agyConfigIssues({ mcpServers: [entry("fs", { command: "x" })] })).toEqual([]);
   });
+
+  it("a server that is neither stdio nor Streamable HTTP is the shape issue, as it is left out at start", () => {
+    const SHAPE = "Antigravity needs a command (stdio) or a Streamable HTTP URL.";
+    for (const value of [{ type: "websocket", url: "wss://h" }, { args: ["x"] }, "fs"]) {
+      const servers = [entry("odd", value)];
+      expect(agyMcpServers(servers, opts()).leftOut).toEqual([{ server: "odd", message: SHAPE }]);
+      expect(agyConfigIssues({ mcpServers: servers })).toEqual([
+        { severity: "warning", file: "mcp.json", message: SHAPE },
+      ]);
+    }
+    // Both issues at once, once each; stdio, http and Brownie's own add none.
+    expect(
+      agyConfigIssues({
+        mcpServers: [
+          entry("old", { type: "sse", url: "https://h/sse" }),
+          entry("a", { args: [] }),
+          entry("b", { type: "ws" }),
+          entry("fs", { command: "x" }),
+          entry("web", { type: "http", url: "https://h/mcp" }),
+          entry("brownie", "anything"),
+        ],
+      }),
+    ).toEqual([
+      { severity: "warning", file: "mcp.json", message: SSE },
+      { severity: "warning", file: "mcp.json", message: SHAPE },
+    ]);
+  });
 });

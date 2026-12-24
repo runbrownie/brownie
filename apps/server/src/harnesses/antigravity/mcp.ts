@@ -31,6 +31,18 @@ const pairs = (v: unknown): { name: string; value: string }[] =>
 
 const isSse = (v: unknown) => isObj(v) && v.type === "sse";
 
+/** CPO copy (spec §9): a server that is neither stdio (a command) nor Streamable HTTP (a url), nor SSE. */
+const AGY_SHAPE_MSG = "Antigravity needs a command (stdio) or a Streamable HTTP URL.";
+/**
+ * A server agy can't run by its shape alone (not SSE, which has its own copy): not an object, a `type` other than stdio
+ * or http, or neither a `command` nor a `url`. `translate` leaves these out.
+ */
+const isUnrunnable = (v: unknown) =>
+  !isSse(v) &&
+  (!isObj(v) ||
+    (v.type !== undefined && v.type !== "stdio" && v.type !== "http") ||
+    (typeof v.url !== "string" && typeof v.command !== "string"));
+
 /** The first `${VAR}` in `values` the driver couldn't fill in from the agent's env. */
 const firstUnknown = (values: string[], known: ReadonlySet<string>): string | undefined => {
   for (const v of values)
@@ -113,10 +125,7 @@ export function agyMcpServers(
     }
     const s = isObj(e.value) ? translate(e.key, e.value, plan, o.bwnPath) : undefined;
     if (!s) {
-      leftOut.push({
-        server: e.key,
-        message: "Antigravity needs a command (stdio) or a Streamable HTTP URL.",
-      });
+      leftOut.push({ server: e.key, message: AGY_SHAPE_MSG });
       continue;
     }
     // Only header and env values are filled in by the driver; a secret's own name in a wrapped server's env is gone.
@@ -134,11 +143,15 @@ export function agyMcpServers(
 }
 
 /**
- * Configure's view of what Antigravity can't run (spec §9): an SSE server, left out at start. A server left out for a
- * secret is the config validators' own warning, for every harness.
+ * Configure's view of what Antigravity can't run (spec §9): an SSE server, and one that is neither stdio nor Streamable
+ * HTTP, each left out at start. A server left out for a secret is the config validators' own warning, for every harness.
  */
 export function agyConfigIssues(effective: { mcpServers: EffectiveMcp }): ProfileIssue[] {
-  return effective.mcpServers.some((e) => e.key !== "brownie" && isSse(e.value))
-    ? [{ severity: "warning", file: "mcp.json", message: AGY_SSE_MSG }]
-    : [];
+  const others = effective.mcpServers.filter((e) => e.key !== "brownie");
+  const issues: ProfileIssue[] = [];
+  if (others.some((e) => isSse(e.value)))
+    issues.push({ severity: "warning", file: "mcp.json", message: AGY_SSE_MSG });
+  if (others.some((e) => isUnrunnable(e.value)))
+    issues.push({ severity: "warning", file: "mcp.json", message: AGY_SHAPE_MSG });
+  return issues;
 }
