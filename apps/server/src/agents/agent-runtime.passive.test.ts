@@ -44,6 +44,7 @@ async function make(
     errorKind?: string;
     /** Rows written before the runtime's `init()`, so its boot load sees them. */
     seed?: (id: string) => Promise<void>;
+    log?: { error: (...a: unknown[]) => void };
   } = {},
 ) {
   n += 1;
@@ -86,7 +87,7 @@ async function make(
       ...(o.browserNotice ? { browserNotice: o.browserNotice } : {}),
       ...(o.mcpNotice ? { mcpNotice: o.mcpNotice } : {}),
     }),
-    log: { debug() {}, info() {}, warn() {}, error() {} },
+    log: { debug() {}, info() {}, warn() {}, error() {}, ...o.log },
     slots: new RecordingSlots(),
   });
   await rt.init();
@@ -301,11 +302,57 @@ test("a docker_inside_unavailable notice wakes nothing by itself: passive", asyn
   expect(driver.starts).toHaveLength(0);
 });
 
+// ---------- Antigravity spec §3.1 (D38): the customizations a Docker start's home scrub removed ----------
+
+const removed = [
+  { path: ".agents/hooks.json", adds: "hooks" },
+  { path: ".gemini/config.json", adds: "environment variables" },
+] as const;
+const scrubbedRows = () =>
+  t.sql<{ body: string }[]>`
+    select body from messages where to_id = ${id} and notice = 'home_scrubbed' and state = 'pending'`;
+
+test("homeScrubbedNotice queues one passive home_scrubbed row naming each file, and starts nothing", async () => {
+  await rt.homeScrubbedNotice(removed);
+  await rt.settled();
+  expect((await scrubbedRows()).map((r) => r.body)).toEqual([
+    "Removed .agents/hooks.json from this agent's home: it would add hooks Brownie doesn't control. Antigravity settings come from Configure.\n" +
+      "Removed .gemini/config.json from this agent's home: it would add environment variables Brownie doesn't control. Antigravity settings come from Configure.",
+  ]);
+  expect(rt.hasDeliverable()).toBe(false); // wakes nothing by itself
+  expect(driver.starts).toHaveLength(0);
+  // It rides along with the next message.
+  await send("hello");
+  const sent = (driver.last.sent[0] ?? []).filter((m) => m.kind === "system");
+  expect(sent.map((m) => m.body)).toEqual([notices.homeScrubbed(removed)]);
+});
+
+test("homeScrubbedNotice after a committed termination queues nothing", async () => {
+  rt.markTerminated({ committed: true });
+  await rt.homeScrubbedNotice(removed);
+  await rt.settled();
+  expect(await scrubbedRows()).toEqual([]);
+  expect(driver.starts).toHaveLength(0);
+});
+
+test("homeScrubbedNotice swallows a failing addNotice and logs it", async () => {
+  const error = vi.fn();
+  await make({ log: { error } });
+  vi.spyOn(rt, "addNotice").mockRejectedValue(new Error("db down"));
+  await expect(rt.homeScrubbedNotice(removed)).resolves.toBeUndefined();
+  expect(error).toHaveBeenCalledWith(
+    expect.objectContaining({ err: expect.any(Error) }),
+    "queuing the home scrub notice failed",
+  );
+  expect(driver.starts).toHaveLength(0);
+});
+
 test.each([
   "browser_tool_missing",
   "browser_unsupported",
   "browser_start_failed",
   "mcp_left_out",
+  "home_scrubbed",
   "docker_inside_unavailable",
 ] as const)("a queued %s never wakes the agent at boot", async (notice) => {
   await store.createNotice({ toAgentId: id, notice, body: "x" });
