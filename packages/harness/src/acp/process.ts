@@ -47,12 +47,26 @@ const ACTIVITY = new Set([
 
 const ENV_REF = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
-/** The session's MCP servers with `${VAR}` in header and env values filled in from `env` (an unset one becomes empty). */
+/**
+ * The session's MCP servers with `${VAR}` in header and env values filled in from `env`. An unset one becomes empty,
+ * and `onUnset` hears its name (once per name).
+ */
 export function expandMcpServers(
   servers: AcpMcpServer[],
   env: Record<string, string>,
+  onUnset: (name: string) => void = () => {},
 ): AcpMcpServer[] {
-  const expand = (v: string) => v.replace(ENV_REF, (_, k: string) => env[k] ?? "");
+  const unset = new Set<string>();
+  const expand = (v: string) =>
+    v.replace(ENV_REF, (_, k: string) => {
+      const value = env[k];
+      if (value !== undefined) return value;
+      if (!unset.has(k)) {
+        unset.add(k);
+        onUnset(k);
+      }
+      return "";
+    });
   return servers.map((s) =>
     "type" in s
       ? { ...s, headers: s.headers.map((h) => ({ name: h.name, value: expand(h.value) })) }
@@ -72,6 +86,29 @@ function usageOf(raw: unknown): AcpUsage | undefined {
     outputTokens: n("outputTokens"),
     thoughtTokens: n("thoughtTokens"),
   };
+}
+
+/** `a + b`; either may be missing. */
+function plus(a: AcpUsage | undefined, b: AcpUsage | undefined): AcpUsage | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    ...a,
+    model: a.model ?? b.model,
+    inputTokens: a.inputTokens + b.inputTokens,
+    cachedReadTokens: a.cachedReadTokens + b.cachedReadTokens,
+    cachedWriteTokens: a.cachedWriteTokens + b.cachedWriteTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    thoughtTokens: a.thoughtTokens + b.thoughtTokens,
+  };
+}
+
+/** The write failed because the process's stdin is gone: the exit reports it, not the prompt. */
+function pipeGone(err: unknown): boolean {
+  if (err instanceof ProcessNotRunningError) return true;
+  const code = isObject(err) ? err.code : undefined;
+  return (
+    code === "EPIPE" || code === "ERR_STREAM_DESTROYED" || code === "ERR_STREAM_WRITE_AFTER_END"
+  );
 }
 
 /** `a - b`, never below zero: a prompt's usage is cumulative, so a turn after a Waiting stop counts only its own part. */
@@ -123,8 +160,12 @@ export class AcpProcess implements HarnessProcess {
   private turnStartedAt = 0;
   /** The `/compact` prompt in flight and the context size before it. */
   private compact: { promptId: number; preTokens: number } | undefined;
-  /** The usage already reported by a turn that ended while its prompt stayed open (Waiting). */
-  private promptBase: AcpUsage | undefined;
+  /** By prompt: the usage already reported by a turn that ended while that prompt stayed open (Waiting). */
+  private readonly promptBase = new Map<number, AcpUsage>();
+  /** Usage of prompts taken over during the open turn (each prompt's usage is its own): added at the turn's end. */
+  private carried: AcpUsage | undefined;
+  /** A turn_started went out and its turn_end has not. */
+  private turnOpen = false;
   private commandWaiters: ((c: Command[] | undefined) => void)[] = [];
   private stopRequested = false;
   private stopping: Promise<ExitInfo> | undefined;
@@ -166,7 +207,10 @@ export class AcpProcess implements HarnessProcess {
         this.rpc.close();
         // No turn is left open: the runtime closes an open turn on `exited`.
         for (const e of this.mapper.flush()) this.push(e, exitLine);
+        for (const l of this.mapper.stopThinking()) this.live.push({ ...l, line: exitLine });
         this.book.closeAll();
+        this.turnOpen = false;
+        this.carried = undefined;
         for (const e of this.tracker.onStop()) this.push(e, exitLine);
         for (const w of this.commandWaiters.splice(0)) w(undefined);
         this.push(
@@ -241,6 +285,7 @@ export class AcpProcess implements HarnessProcess {
         for (const e of this.mapper.flush()) this.push(e, line);
         this.endTurn({ isError: true, terminalReason: "aborted", ...this.origin(self) }, line);
       }
+      this.promptBase.clear();
     }
   }
 
@@ -255,9 +300,14 @@ export class AcpProcess implements HarnessProcess {
     const wait = this.tracker.waitState();
     if (!this.book.stopHook(wait.holds)) return;
     for (const e of this.mapper.flush()) this.push(e, line);
-    const usage = this.endTurn({ isError: false, ...this.origin(self) }, line);
+    const prompt = this.book.latest;
+    const usage = this.endTurn(
+      { isError: false, ...this.origin(self) },
+      line,
+      prompt === undefined ? undefined : this.promptBase.get(prompt),
+    );
     // The prompt stays open behind the wait: its later usage includes what was just reported.
-    if (this.book.promptOpen && usage) this.promptBase = usage;
+    if (prompt !== undefined && usage) this.promptBase.set(prompt, usage);
     if (wait.event) this.push(wait.event, line);
   }
 
@@ -337,7 +387,12 @@ export class AcpProcess implements HarnessProcess {
     const meta = profile.sessionMeta?.(spec);
     const base = {
       cwd: spec.cwd,
-      mcpServers: expandMcpServers(spec.sessionMcpServers ?? [], spec.env),
+      mcpServers: expandMcpServers(spec.sessionMcpServers ?? [], spec.env, (variable) =>
+        this.log.warn(
+          { ...this.ctx, variable },
+          "an MCP server value refers to an unset variable: it is left empty",
+        ),
+      ),
     };
     const during = fork ? "fork" : resumeSessionId ? "resume" : "new";
     let result: unknown;
@@ -443,7 +498,6 @@ export class AcpProcess implements HarnessProcess {
       for (const e of this.mapper.flush()) this.push(e, line);
       this.endTurn({ isError: false, ...this.origin(self) }, line);
     }
-    this.promptBase = undefined;
     if (startsTurn) this.startTurn(line);
     if (compact) this.compact = { promptId: id, preTokens: this.mapper.context()?.tokens ?? 0 };
     const { written, result } = this.rpc.call(
@@ -451,12 +505,48 @@ export class AcpProcess implements HarnessProcess {
       { sessionId: this.sessionId, prompt: [{ type: "text", text }] },
       PROMPT_TIMEOUT_MS,
     );
-    result.then(
-      (r) => this.answered(id, r),
-      (err: unknown) => this.failed(id, err),
-    );
+    result
+      .then(
+        (r) => this.settled(id, () => this.answered(id, r)),
+        (err: unknown) => this.settled(id, () => this.failed(id, err)),
+      )
+      .catch((err: unknown) => this.log.error({ ...this.ctx, err }, "session/prompt answer lost"));
     if (!compact) this.push({ type: "input_accepted" }, line);
-    await written;
+    try {
+      await written;
+    } catch (err) {
+      throw pipeGone(err) ? new ProcessNotRunningError() : err;
+    }
+  }
+
+  /**
+   * Runs a prompt's answer handler. Should it throw, the prompt still counts as resolved and a turn it left without
+   * a turn_end gets one, so no turn stays open.
+   */
+  private settled(id: number, handle: () => void) {
+    try {
+      handle();
+    } catch (err) {
+      this.log.error({ ...this.ctx, err }, "could not handle a session/prompt answer");
+      if (this.exited) return;
+      const line = this.rpc.line;
+      const self = this.book.turn === "self";
+      this.book.resolved(id);
+      this.promptBase.delete(id);
+      if (this.compact?.promptId === id) this.compact = undefined;
+      // The turn goes on only when the book still holds it (taken over by a newer prompt).
+      if (!this.turnOpen || this.book.turn !== "none") return;
+      try {
+        this.endTurn({ isError: true, terminalReason: "error", ...this.origin(self) }, line);
+      } catch (again) {
+        this.log.error({ ...this.ctx, err: again }, "could not end the turn");
+      }
+      if (this.turnOpen) {
+        this.turnOpen = false;
+        this.carried = undefined;
+        this.push({ type: "turn_end", isError: true, terminalReason: "error" }, line);
+      }
+    }
   }
 
   private answered(id: number, raw: unknown) {
@@ -466,14 +556,18 @@ export class AcpProcess implements HarnessProcess {
     const verdict = this.book.resolved(id);
     const compact = this.compact?.promptId === id ? this.compact : undefined;
     if (compact) this.compact = undefined;
-    // An older prompt answered while a newer one is open: the turn goes on under the newer one.
-    if (verdict === "taken_over") return;
-    for (const e of this.mapper.flush()) this.push(e, line);
-    if (verdict === "nothing") {
-      if (!this.book.promptOpen) this.promptBase = undefined;
+    const base = this.promptBase.get(id);
+    this.promptBase.delete(id);
+    const r = parsePromptResult(raw) ?? { stopReason: "end_turn" };
+    // An older prompt answered while a newer one is open: the turn goes on under the newer one, and its usage (less
+    // what a Waiting stop already reported) counts in that turn.
+    if (verdict === "taken_over") {
+      const own = usageOf(r.usage);
+      if (own) this.carried = plus(this.carried, minus(own, base));
       return;
     }
-    const r = parsePromptResult(raw) ?? { stopReason: "end_turn" };
+    for (const e of this.mapper.flush()) this.push(e, line);
+    if (verdict === "nothing") return;
     const cancelled = r.stopReason === "cancelled";
     let refusal: HarnessEvent | undefined;
     if (!cancelled) {
@@ -508,24 +602,24 @@ export class AcpProcess implements HarnessProcess {
         ...(usage ? { usage } : {}),
       },
       line,
+      base,
     );
-    if (!this.book.promptOpen) this.promptBase = undefined;
   }
 
   private failed(id: number, err: unknown) {
-    if (this.exited || err instanceof ProcessNotRunningError) return;
+    // A crash: the exit reports it.
+    if (this.exited || pipeGone(err)) return;
     const line = this.rpc.line;
     const self = this.book.turn === "self";
     const verdict = this.book.resolved(id);
     const compact = this.compact?.promptId === id ? this.compact : undefined;
     if (compact) this.compact = undefined;
+    const base = this.promptBase.get(id);
+    this.promptBase.delete(id);
     this.log.warn({ ...this.ctx, err }, "session/prompt failed");
     if (verdict === "taken_over") return;
     for (const e of this.mapper.flush()) this.push(e, line);
-    if (verdict === "nothing") {
-      if (!this.book.promptOpen) this.promptBase = undefined;
-      return;
-    }
+    if (verdict === "nothing") return;
     const message = err instanceof Error ? err.message : String(err);
     if (compact) this.push({ type: "compact_failed", trigger: "manual", error: message }, line);
     else
@@ -546,8 +640,8 @@ export class AcpProcess implements HarnessProcess {
         ...(compact ? { command: "compact" } : {}),
       },
       line,
+      base,
     );
-    if (!this.book.promptOpen) this.promptBase = undefined;
   }
 
   private origin(self: boolean): { originKind?: string } {
@@ -557,16 +651,19 @@ export class AcpProcess implements HarnessProcess {
 
   private startTurn(line: number) {
     this.turnStartedAt = Date.now();
+    this.turnOpen = true;
     this.push({ type: "turn_started" }, line);
   }
 
   /**
    * `usage` (when any is known) then `turn_end`, once; the mapper's turn state resets after. The usage is the prompt's
-   * so far, less what a Waiting stop inside the same prompt already reported; the cumulative figure is returned.
+   * so far, less `base` (what a Waiting stop inside the same prompt already reported), plus the usage of prompts
+   * taken over during the turn; the prompt's own cumulative figure is returned.
    */
-  private endTurn(f: TurnEndFields, line: number): AcpUsage | undefined {
+  private endTurn(f: TurnEndFields, line: number, base?: AcpUsage): AcpUsage | undefined {
     const total = f.usage ?? this.mapper.turnUsage();
-    const usage = total && minus(total, this.promptBase);
+    const usage = plus(total && minus(total, base), this.carried);
+    this.carried = undefined;
     if (usage)
       this.push(
         {
@@ -582,6 +679,7 @@ export class AcpProcess implements HarnessProcess {
         },
         line,
       );
+    for (const l of this.mapper.stopThinking()) this.live.push({ ...l, line });
     const cutId = this.mapper.lastMessageId();
     const ctx = this.mapper.context();
     this.push(
@@ -603,6 +701,7 @@ export class AcpProcess implements HarnessProcess {
       },
       line,
     );
+    this.turnOpen = false;
     this.mapper.resetTurn();
     return total;
   }

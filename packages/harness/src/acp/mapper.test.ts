@@ -61,6 +61,18 @@ describe("ACP mapper", () => {
     expect(m.lastText()).toBe("answer");
   });
 
+  it("stopThinking ends live thinking still on at a turn's end, once", () => {
+    const m = make();
+    expect(m.stopThinking()).toEqual([]);
+    m.update(chunk("hmm", "t1", "agent_thought_chunk"), 1, SID);
+    expect(m.stopThinking()).toEqual([{ type: "thinking_stop" }]);
+    expect(m.stopThinking()).toEqual([]);
+    // The next thought starts it again.
+    expect(m.update(chunk("again", "t2", "agent_thought_chunk"), 2, SID).live).toEqual([
+      { type: "thinking_start" },
+    ]);
+  });
+
   it("a tool call flushes the open text first", () => {
     const m = make();
     m.update(chunk("before", "m1"), 1, SID);
@@ -230,13 +242,16 @@ describe("ACP mapper", () => {
     m.update(
       parsed({
         sessionUpdate: "available_commands_update",
-        availableCommands: [{ name: "compact", description: "Compact it." }, { name: "bare" }],
+        availableCommands: [
+          { name: "compact", description: "Compact it.", input: { hint: "instructions" } },
+          { name: "bare" },
+        ],
       }),
       1,
       SID,
     );
     expect(m.commands()).toEqual([
-      { name: "compact", description: "Compact it.", argumentHint: "" },
+      { name: "compact", description: "Compact it.", argumentHint: "instructions" },
       { name: "bare", description: "", argumentHint: "" },
     ]);
   });
@@ -263,5 +278,16 @@ describe("ACP mapper", () => {
     expect(m.lastText()).toBe("second");
     m.resetTurn();
     expect(m.lastText()).toBe("");
+  });
+
+  it("resetTurn clears lastMessageId: a turn with no assistant message has none", () => {
+    const m = make();
+    m.update(chunk("first", "m1"), 1, SID);
+    m.flush();
+    expect(m.lastMessageId()).toBe("m1");
+    m.resetTurn();
+    expect(m.lastMessageId()).toBeUndefined();
+    m.update(toolCall("c1"), 2, SID);
+    expect(m.lastMessageId()).toBeUndefined();
   });
 });

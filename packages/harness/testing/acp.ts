@@ -38,12 +38,12 @@ export interface FakeAcpScenario {
   fork?: FakeAcpSessionAnswer;
   /**
    * The steps of the n-th `session/prompt`. A prompt arriving while one is open answers the open one
-   * `{stopReason: "end_turn"}` at once, and the open steps go on, then the new prompt's steps, under the new prompt.
+   * at once (with its `results` entry), and the open steps go on, then the new prompt's steps, under the new prompt.
    */
   onPrompt: FakeAcpStep[][];
   /** Run once, after the first prompt that ends with its steps done, with no prompt open (a pushed wake-up). */
   afterTurn?: FakeAcpStep[];
-  /** The n-th prompt's result; `{stopReason: "end_turn"}` by default. */
+  /** The n-th prompt's result, when it ends or is taken over; `{stopReason: "end_turn"}` by default. */
   results?: unknown[];
 }
 

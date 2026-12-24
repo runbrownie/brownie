@@ -66,6 +66,8 @@ const gate = async (name) => {
   while (!existsSync(`${dir}/gate-${name}`)) await sleep(10);
 };
 
+const resultOf = (n) => scenario.results?.[n] ?? { stopReason: "end_turn" };
+
 function answerPrompt(id, result) {
   log({ kind: "prompt_answered", id, result });
   respond(id, result);
@@ -104,7 +106,7 @@ async function runner() {
       continue;
     }
     if (!open) break;
-    answerPrompt(open.id, scenario.results?.[open.n] ?? { stopReason: "end_turn" });
+    answerPrompt(open.id, resultOf(open.n));
     open = undefined;
     if (scenario.afterTurn && !afterTurnDone) {
       afterTurnDone = true;
@@ -166,8 +168,8 @@ function handle(msg) {
     case "session/prompt": {
       if (params.sessionId !== sessionId)
         return fail(id, { code: -32002, message: `Session not found: ${params.sessionId}` });
-      // A prompt while one is open takes it over: the open one ends at once, its steps go on.
-      if (open) answerPrompt(open.id, { stopReason: "end_turn" });
+      // A prompt while one is open takes it over: the open one ends at once (with its result), its steps go on.
+      if (open) answerPrompt(open.id, resultOf(open.n));
       const n = prompts++;
       open = { id, n };
       queue.push(...(scenario.onPrompt[n] ?? []));

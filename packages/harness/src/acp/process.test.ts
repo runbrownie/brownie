@@ -7,8 +7,10 @@ import {
   type FakeAcpScenario,
 } from "../../testing/index.ts";
 import type { RpcError } from "../jsonrpc.ts";
+import type { LiveEvent } from "../live.ts";
 import type { DriverLog } from "../process-support.ts";
 import { localTransport } from "../transport/local.ts";
+import type { TransportFactory } from "../transport/types.ts";
 import {
   type AgentRuntimeSpec,
   type BrownieMessage,
@@ -16,7 +18,7 @@ import {
   ProcessNotRunningError,
 } from "../types.ts";
 import { createAcpDriver } from "./driver.ts";
-import type { AcpProfile, AcpTracker } from "./profile.ts";
+import { type AcpProfile, type AcpTracker, noTracker } from "./profile.ts";
 import { testProfile } from "./test-profile.ts";
 
 const human = (id: string, body: string): BrownieMessage => ({
@@ -52,6 +54,12 @@ const usageUpdate = (used: number, input = 10, output = 5) => ({
   size: 1000,
   _meta: { test: { usage: { input, output } } },
 });
+const thought = (text: string) => ({
+  sessionUpdate: "agent_thought_chunk",
+  content: { type: "text", text },
+});
+/** A plan update: its `plan_updated` event shows the updates before it were handled. */
+const marker = { sessionUpdate: "plan", entries: [] };
 const toolCall = (toolCallId: string) => ({
   sessionUpdate: "tool_call",
   toolCallId,
@@ -77,6 +85,7 @@ function run(
     profile?: AcpProfile;
     start?: Omit<HarnessStartOptions, "transport">;
     spec?: Partial<AgentRuntimeSpec>;
+    transport?: TransportFactory;
   } = {},
 ) {
   const fake = createFakeAcp(scenario);
@@ -84,7 +93,7 @@ function run(
   const log = capture();
   const p = createAcpDriver(o.profile ?? testProfile, { log }).start(spec(fake.bin, o.spec), {
     ...o.start,
-    transport: localTransport,
+    transport: o.transport ?? localTransport,
   });
   onTestFinished(async () => {
     await p.stop({ graceMs: 1000, termWaitMs: 1000 });
@@ -93,12 +102,18 @@ function run(
   const drained = (async () => {
     for await (const e of p.events) events.push(e);
   })();
-  return { fake, p, events, log, drained };
+  const live: LiveEvent[] = [];
+  void (async () => {
+    if (p.live) for await (const l of p.live) live.push(l);
+  })();
+  return { fake, p, events, live, log, drained };
 }
 
 const types = (events: HarnessEvent[]) => events.map((e) => e.type);
 const until = (cond: () => unknown) =>
   vi.waitFor(() => expect(cond()).toBeTruthy(), { timeout: 5000, interval: 10 });
+/** Lets the callbacks already queued run (a negative check after a synchronous call). */
+const settle = () => new Promise((r) => setImmediate(r));
 const count = (events: HarnessEvent[], type: HarnessEvent["type"]) =>
   events.filter((e) => e.type === type).length;
 const rpcs = (fake: FakeAcp, method: string) =>
@@ -235,6 +250,26 @@ test("a steer: two sends, one turn_started, one turn_end, after the second answe
   expect(rpcs(fake, "session/prompt")).toHaveLength(2);
 });
 
+test("a taken-over prompt's usage is added to the turn's", async () => {
+  const { fake, p, events } = run({
+    onPrompt: [[{ update: chunk("STARTED", "step-1") }, { gate: "steered" }], []],
+    results: [
+      { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10, thoughtTokens: 3 } },
+      { stopReason: "end_turn", usage: { inputTokens: 40, outputTokens: 4 } },
+    ],
+  });
+  await p.send([human("m1", "start")]);
+  await until(() => events.some((e) => e.type === "input_accepted"));
+  await p.send([human("m2", "steer")]);
+  await until(() => fake.log().some((e) => e.kind === "prompt_answered"));
+  fake.open("steered");
+  await until(() => events.some((e) => e.type === "turn_end"));
+  expect(count(events, "turn_end")).toBe(1);
+  expect(events.filter((e) => e.type === "usage")).toEqual([
+    expect.objectContaining({ inputTokens: 140, outputTokens: 14, reasoningTokens: 3 }),
+  ]);
+});
+
 test("a pushed update starts a self-started turn and the next send closes it", async () => {
   const { p, events } = run({
     onPrompt: [[{ update: chunk("hi", "step-1") }], []],
@@ -279,6 +314,14 @@ const holdingTracker = (): AcpTracker => ({
   onStop: () => [],
   parentOf: () => undefined,
 });
+/** A tracker with one open task: a stop ends it (`stopped`), and a wake-up reads as the task's. */
+const stoppingTracker = (): AcpTracker => ({
+  ...noTracker(),
+  wakeOrigin: () => "background_task",
+  onStop: () => [
+    { type: "background_task_finished", taskId: "t1", outcome: "stopped", summary: "stopped" },
+  ],
+});
 const stop = (conversationId = "root"): HarnessHookPayload => ({
   hookEventName: "Stop",
   conversationId,
@@ -294,6 +337,7 @@ test("own Stop with a test tracker holding: turn_end, then waiting, and the prom
           { update: chunk("Waiting on the timer.", "step-1") },
           { update: toolCall("call_1") },
           { update: usageUpdate(200) },
+          { update: marker },
           { gate: "woken" },
           { update: chunk("WOKE", "step-3") },
           { update: usageUpdate(260, 30, 9) },
@@ -303,19 +347,10 @@ test("own Stop with a test tracker holding: turn_end, then waiting, and the prom
     { profile: { ...testProfile, createTracker: holdingTracker } },
   );
   await p.send([human("m1", "wait")]);
-  await until(() => events.some((e) => e.type === "tool_call"));
-  await until(() =>
-    fake
-      .log()
-      .some(
-        (e) =>
-          e.kind === "notify" && (e.params as { update?: { used?: number } }).update?.used === 200,
-      ),
-  );
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => events.some((e) => e.type === "plan_updated"));
   // A child's Stop is not the agent's own.
   p.hook?.(stop("child-1"));
-  await new Promise((r) => setTimeout(r, 20));
+  await settle();
   expect(count(events, "turn_end")).toBe(0);
   p.hook?.(stop());
   await until(() => events.some((e) => e.type === "waiting"));
@@ -340,6 +375,130 @@ test("own Stop with a test tracker holding: turn_end, then waiting, and the prom
     originKind: "background_task",
     cutId: "step-3",
   });
+});
+
+test("a Waiting prompt taken over counts only its usage after the Stop, in the next turn", async () => {
+  const { fake, p, events } = run(
+    {
+      onPrompt: [
+        [
+          { update: chunk("Waiting on the timer.", "step-1") },
+          { update: usageUpdate(200, 10, 5) },
+          { update: marker },
+          { gate: "next" },
+        ],
+        [],
+      ],
+      results: [
+        { stopReason: "end_turn", usage: { inputTokens: 30, outputTokens: 9 } },
+        { stopReason: "end_turn", usage: { inputTokens: 7, outputTokens: 2 } },
+      ],
+    },
+    { profile: { ...testProfile, createTracker: holdingTracker } },
+  );
+  await p.send([human("m1", "wait")]);
+  await until(() => events.some((e) => e.type === "plan_updated"));
+  p.hook?.(stop());
+  await until(() => events.some((e) => e.type === "waiting"));
+  await p.send([human("m2", "next")]);
+  await until(() => fake.log().some((e) => e.kind === "prompt_answered"));
+  fake.open("next");
+  await until(() => count(events, "turn_end") === 2);
+  const usages = events.filter((e) => e.type === "usage");
+  expect(usages).toEqual([
+    expect.objectContaining({ inputTokens: 10, outputTokens: 5 }),
+    // (30 - 10) + 7 and (9 - 5) + 2: what the Stop reported is not counted again.
+    expect.objectContaining({ inputTokens: 27, outputTokens: 6 }),
+  ]);
+});
+
+test("interrupt during a self-started turn with no prompt open ends it here", async () => {
+  const { fake, p, events } = run(
+    {
+      onPrompt: [[{ update: chunk("hi", "step-1") }]],
+      afterTurn: [{ update: chunk("PUSHED", "step-2") }, { hang: true }],
+    },
+    { profile: { ...testProfile, createTracker: stoppingTracker } },
+  );
+  await p.send([human("m1", "hi")]);
+  await until(() => count(events, "turn_started") === 2);
+  await p.control("interrupt");
+  await until(() => count(events, "turn_end") === 2);
+  expect(types(events).slice(-3)).toEqual([
+    "background_task_finished",
+    "assistant_text",
+    "turn_end",
+  ]);
+  expect(events.at(-1)).toEqual({
+    type: "turn_end",
+    isError: true,
+    terminalReason: "aborted",
+    originKind: "background_task",
+    cutId: "step-2",
+  });
+  await until(() => rpcs(fake, "session/cancel").length === 1);
+  await settle();
+  expect(count(events, "turn_end")).toBe(2);
+});
+
+test("a throw while handling a prompt's answer still closes the turn", async () => {
+  let throws = 1;
+  const profile: AcpProfile = {
+    ...testProfile,
+    classifyFinal: () => {
+      if (throws-- > 0) throw new Error("classify broke");
+      return undefined;
+    },
+  };
+  const { p, events, log } = run(
+    { onPrompt: [[{ update: chunk("one", "step-1") }], [{ update: chunk("two", "step-2") }]] },
+    { profile },
+  );
+  await p.send([human("m1", "hi")]);
+  await until(() => count(events, "turn_end") === 1);
+  expect(events.at(-1)).toMatchObject({ type: "turn_end", isError: true, terminalReason: "error" });
+  expect(log.calls).toContainEqual([
+    expect.objectContaining({ err: new Error("classify broke") }),
+    "could not handle a session/prompt answer",
+  ]);
+  await p.send([human("m2", "again")]);
+  await until(() => count(events, "turn_end") === 2);
+  expect(count(events, "turn_started")).toBe(2);
+  expect(events.at(-1)).toMatchObject({ type: "turn_end", isError: false, cutId: "step-2" });
+});
+
+test("a failed write rejects the send with ProcessNotRunningError and reports no error", async () => {
+  const epipeOnPrompt: TransportFactory = (s, args) => {
+    const t = localTransport(s, args);
+    return {
+      get pid() {
+        return t.pid;
+      },
+      write: (line) =>
+        line.includes('"session/prompt"')
+          ? Promise.reject(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))
+          : t.write(line),
+      endInput: () => t.endInput(),
+      stdout: t.stdout,
+      stderr: t.stderr,
+      exit: t.exit,
+      terminate: () => t.terminate(),
+      forceKill: () => t.forceKill(),
+    };
+  };
+  const { p, events } = run({ onPrompt: [] }, { transport: epipeOnPrompt });
+  await expect(p.send([human("m1", "hi")])).rejects.toBeInstanceOf(ProcessNotRunningError);
+  await settle();
+  expect(count(events, "error")).toBe(0);
+  expect(count(events, "turn_end")).toBe(0);
+});
+
+test("live thinking still on when the turn ends stops with it", async () => {
+  const { p, events, live } = run({ onPrompt: [[{ update: thought("hmm") }]] });
+  await p.send([human("m1", "hi")]);
+  await until(() => events.some((e) => e.type === "turn_end"));
+  await until(() => live.some((l) => l.type === "thinking_stop"));
+  expect(live.map((l) => l.type)).toEqual(["thinking_start", "thinking_stop"]);
 });
 
 test("interrupt sends session/cancel and the turn ends cancelled", async () => {
@@ -552,11 +711,15 @@ test("exit mid-prompt rejects pending sends and ends with exited", async () => {
   await expect(p.send([human("m2", "again")])).rejects.toBeInstanceOf(ProcessNotRunningError);
   await expect(p.control("interrupt")).rejects.toBeInstanceOf(ProcessNotRunningError);
 
-  // A send still waiting on the handshake rejects when the process dies there.
-  const early = run({ newSession: { exit: 2 }, onPrompt: [] });
+  // A send still waiting on the handshake rejects when the process dies there; the tracker's stop comes before exited.
+  const early = run(
+    { newSession: { exit: 2 }, onPrompt: [] },
+    { profile: { ...testProfile, createTracker: stoppingTracker } },
+  );
   const pending = early.p.send([human("m1", "hi")]);
   await expect(pending).rejects.toBeInstanceOf(ProcessNotRunningError);
   await early.drained;
+  expect(types(early.events)).toEqual(["background_task_finished", "exited"]);
   expect(early.events.at(-1)).toMatchObject({ type: "exited", code: 2 });
 });
 
@@ -593,6 +756,22 @@ test("${VAR} in an MCP header or env value is expanded from env and never logged
   });
   expect(log.calls.length).toBeGreaterThan(0);
   expect(JSON.stringify(log.calls)).not.toContain(secret);
+});
+
+// biome-ignore lint/suspicious/noTemplateCurlyInString: a literal ${VAR} placeholder, as a profile writes it
+test("an unset ${VAR} becomes empty and logs a warning with its name", async () => {
+  const { fake, events, log } = run(
+    { onPrompt: [] },
+    { spec: { env: { PATH: process.env.PATH ?? "" }, sessionMcpServers: mcpServers.slice(1) } },
+  );
+  await until(() => events.some((e) => e.type === "session_started"));
+  expect(rpcs(fake, "session/new")[0]?.params).toMatchObject({
+    mcpServers: [{ env: [{ name: "API_KEY", value: "-x" }] }],
+  });
+  expect(log.calls).toContainEqual([
+    expect.objectContaining({ variable: "MCP_TOKEN" }),
+    expect.stringContaining("unset"),
+  ]);
 });
 
 test("commands() resolves with available_commands_update", async () => {

@@ -12,6 +12,9 @@ export interface AcpMapper {
   ): { events: HarnessEvent[]; live: LiveEventBody[] };
   /** The open assistant text, at a prompt's resolution. */
   flush(): HarnessEvent[];
+  /** `thinking_stop` when thinking is still on (at a turn's end or an exit), else nothing. */
+  stopThinking(): LiveEventBody[];
+  /** The turn's last assistant message id (its `cutId`); undefined when the turn had none. */
   lastMessageId(): string | undefined;
   /** The turn's final assistant text, for `classifyFinal`. */
   lastText(): string;
@@ -36,6 +39,12 @@ const contentText = (content: unknown[] | undefined, rawOutput: unknown): string
   if (parts.length > 0) return parts.join("\n");
   return typeof rawOutput === "string" ? rawOutput : "";
 };
+
+/** An available command's `input` (`{hint}` for free text) → its argument hint. */
+const hintOf = (input: unknown): string =>
+  input && typeof input === "object" && typeof (input as { hint?: unknown }).hint === "string"
+    ? (input as { hint: string }).hint
+    : "";
 
 export function createAcpMapper(profile: AcpProfile, tracker: AcpTracker): AcpMapper {
   let open: OpenText | undefined;
@@ -159,7 +168,7 @@ export function createAcpMapper(profile: AcpProfile, tracker: AcpTracker): AcpMa
           commands = x.commands.map((c) => ({
             name: c.name,
             description: c.description ?? "",
-            argumentHint: "",
+            argumentHint: hintOf(c.input),
           }));
           break;
         }
@@ -169,6 +178,11 @@ export function createAcpMapper(profile: AcpProfile, tracker: AcpTracker): AcpMa
       return { events, live };
     },
     flush,
+    stopThinking() {
+      const live: LiveEventBody[] = [];
+      stopThinking(live);
+      return live;
+    },
     lastMessageId: () => lastMessageId,
     lastText: () => lastText,
     context: () => context,
@@ -176,6 +190,7 @@ export function createAcpMapper(profile: AcpProfile, tracker: AcpTracker): AcpMa
     commands: () => commands,
     resetTurn() {
       turnUsage = undefined;
+      lastMessageId = undefined;
       lastText = "";
       thinking = false;
     },

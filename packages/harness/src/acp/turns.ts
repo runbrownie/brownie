@@ -17,6 +17,11 @@ export class TurnBook {
     return this.open.length > 0;
   }
 
+  /** The newest open prompt, if any. */
+  get latest(): number | undefined {
+    return this.open.at(-1);
+  }
+
   /** A `session/prompt` went out. `selfClosed`: a self-started turn was open and ends first. */
   prompt(id: number): { startsTurn: boolean; selfClosed: boolean } {
     const selfClosed = this.kind === "self";
