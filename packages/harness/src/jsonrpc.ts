@@ -59,9 +59,23 @@ export class RpcClient {
 
   /** Resolves with the result; rejects with RpcError, RpcTimeoutError, or the write's error (ProcessNotRunningError). */
   request(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
-    if (this.closed) return Promise.reject(new ProcessNotRunningError());
+    return this.call(method, params, timeoutMs).result;
+  }
+
+  /** A request whose write is awaitable on its own: `written` settles once the line is written (or failed to be). */
+  call(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+  ): { written: Promise<void>; result: Promise<unknown> } {
+    if (this.closed) {
+      const gone = Promise.reject(new ProcessNotRunningError());
+      gone.catch(() => {});
+      return { written: gone, result: Promise.reject(new ProcessNotRunningError()) };
+    }
     const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
+    let written!: Promise<void>;
+    const result = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(
         () => done(() => reject(new RpcTimeoutError(method, timeoutMs))),
         timeoutMs,
@@ -75,8 +89,10 @@ export class RpcClient {
         resolve: (r) => done(() => resolve(r)),
         reject: (e) => done(() => reject(e)),
       });
-      this.write({ id, method, params }).catch((err: Error) => this.pending.get(id)?.reject(err));
+      written = this.write({ id, method, params });
+      written.catch((err: Error) => this.pending.get(id)?.reject(err));
     });
+    return { written, result };
   }
 
   notify(method: string, params: unknown): Promise<void> {
