@@ -9,9 +9,20 @@ const GOOGLE_ENV = [/^GOOGLE_/, /^GEMINI_/];
  * env. Either way every `GOOGLE_*` and `GEMINI_*` name of the yaml env is hidden. Never logs or returns the key
  * anywhere but this env.
  */
+const KIND_NOUN: Record<string, string> = {
+  api_key: "Gemini API keys",
+  google: "Google accounts",
+  oauth_token: "Claude tokens",
+  chatgpt: "ChatGPT accounts",
+};
+
+/** The refusal for a kind Antigravity doesn't take, with the kind in words (CPO copy), never the raw name. */
+export const noAgyCredentialsMessage = (kind: string): string =>
+  `Antigravity has no ${KIND_NOUN[kind] ?? "credentials of that kind"}.`;
+
 export function deliverAgyCredential(c: ResolvedCredential): CredentialDelivery {
   if (c.kind === "google") return { env: {}, unset: GOOGLE_ENV };
   if (c.kind !== "api_key" || c.value === undefined)
-    throw new Error(`Antigravity has no ${c.kind} credentials.`);
+    throw new Error(noAgyCredentialsMessage(c.kind));
   return { env: { GEMINI_API_KEY: c.value }, unset: GOOGLE_ENV };
 }

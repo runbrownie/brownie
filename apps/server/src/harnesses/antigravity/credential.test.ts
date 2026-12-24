@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { buildAgentEnv } from "../../agents/runtime-spec.ts";
-import { deliverAgyCredential } from "./credential.ts";
+import { deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
 
 const KEY = "AIzaFAKE-credential-test";
 
@@ -48,7 +48,9 @@ test("a Google sign-in delivers no env and hides every GOOGLE_/GEMINI_ name", ()
 
 test("a kind Antigravity doesn't take is refused without its value", () => {
   expect(() => deliverAgyCredential({ kind: "oauth_token", value: KEY })).toThrow(
-    "Antigravity has no oauth_token credentials.",
+    "Antigravity has no Claude tokens.",
   );
   expect(() => deliverAgyCredential({ kind: "api_key" })).toThrow();
+  expect(noAgyCredentialsMessage("google")).toBe("Antigravity has no Google accounts.");
+  expect(noAgyCredentialsMessage("api_key")).toBe("Antigravity has no Gemini API keys.");
 });

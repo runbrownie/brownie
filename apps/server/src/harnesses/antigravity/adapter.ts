@@ -8,7 +8,7 @@ import {
 import { ANTIGRAVITY } from "@brownie/shared";
 import { agyHomeOf } from "../../drive/layout.ts";
 import type { HarnessAdapter } from "../types.ts";
-import { deliverAgyCredential } from "./credential.ts";
+import { deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
 import { agyConfigIssues } from "./mcp.ts";
 import { type AgyModelSource, agyModelLister } from "./models.ts";
 import { AGY_HOME_SCRUB } from "./repo-check.ts";
@@ -91,7 +91,7 @@ export function createAgyAdapter(o: {
         : Promise.resolve({
             ok: false,
             kind: "rejected",
-            message: `Antigravity has no ${kind} credentials.`,
+            message: noAgyCredentialsMessage(kind),
           }),
     classifyCredentialError: classifyAgyCredentialError,
     driver: createAgyDriver({ log }),
