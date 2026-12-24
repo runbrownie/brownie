@@ -370,4 +370,11 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - C5 and C6: the UI PR's call;
   - C2: the Meet step's Select predates T-23 and is left as is.
 - **The popover action (§4, CPO):** "Stop all background work", with the muted line "Stops its subagents, commands and timers, including servers it started." It uses the popover's destructive-confirm pattern if one exists; otherwise it's one click, like Stop.
-- **S5 placeholders:** folder paths, absolute, since agy's permission docs promise only absolute or workspace-relative paths (no `~`, no globs): `/home/agent/.ssh` for `read_file` / `write_file`, `git push` for `command`, `github.com` for the URL actions, `github/delete_repo` for `mcp`.
+- **S5, per-action placeholders and help** (designer; the help lines are copy pending the CPO):
+  - placeholders: `command` → `git push`; `read_file` → `/home/agent/.ssh`; `write_file` → `.github/workflows`; URL actions → `example.com`; `mcp` → `github/delete_repo`. agy's docs promise only absolute or workspace-relative paths (no `~`, no globs).
+  - help lines, each ending "A guard against mistakes, not a security boundary.":
+    - command: the line above;
+    - files: "Blocks this file, or everything in this folder.";
+    - URLs: "Blocks this domain and its subdomains.";
+    - mcp: "Blocks this tool; use server/* for all of a server's tools."
+  - A file target with `*` anywhere but standing alone gets the error "Use a folder path, not a glob." The policy refuses it too.
