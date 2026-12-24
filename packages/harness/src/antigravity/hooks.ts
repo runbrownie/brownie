@@ -95,6 +95,8 @@ export class AgySubagents {
     }
     const held = [...this.children.values()].filter((c) => c.begun && !c.key && !c.closed);
     const out: HarnessEvent[] = [];
+    // Live smoke (agy 1.6.4, D27): the child's lastUserInput hash did NOT equal the entry Prompt hash,
+    // so the oldest-free-entry fallback below is the normal path; the hash match is kept for when it does.
     // Exact hashes first, so a hash-less child never takes an entry another child's hash names.
     for (const c of held) {
       const entry = this.free.find((e) => e.promptHash && e.promptHash === c.promptHash);

@@ -147,7 +147,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 **Matching a child to its entry:**
 - The child's `SessionStart` hook carries `lastUserInput`, its own first prompt. `bwn hook` never forwards that text. It forwards only `promptHash` = sha256(lastUserInput)[:16], and only on `SessionStart` with `conversationId ≠ rootConversationId`.
 - The driver hashes each entry's `Prompt` from the `invoke_subagent` `rawInput` and matches exactly.
-- If no hash matches (not yet confirmed live that `lastUserInput` equals `Prompt`; the PR 3 smoke checks it), the child goes to the oldest open entry without a child. In that case the card shows its Role only when the call had a single entry.
+- If no hash matches (not yet confirmed live that `lastUserInput` equals `Prompt`; the PR 3 smoke checks it), the child goes to the oldest open entry without a child. Result of the PR 3 live smoke on agy 1.6.4: the child's `lastUserInput` hash did not equal the entry `Prompt` hash, so this oldest-entry fallback is the normal path. In that case the card shows its Role only when the call had a single entry.
 
 **What a card shows** (DESIGN amendment under Subagent cards):
 - **Header:** "Subagent · <Role>". `TypeName` is shown only when it isn't `self`.

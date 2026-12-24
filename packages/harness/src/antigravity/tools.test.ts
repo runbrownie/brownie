@@ -79,6 +79,16 @@ const CASES: [string, unknown, ToolArgs][] = [
     { op: "subagent", description: "2 subagents", prompt: "a" },
   ],
   [
+    "invoke_subagent",
+    { Prompt: "do it", Role: "worker", TypeName: "self" },
+    { op: "subagent", description: "worker", prompt: "do it" },
+  ],
+  [
+    "invoke_subagent",
+    { Prompt: "do it", Role: "worker", TypeName: "reviewer" },
+    { op: "subagent", description: "worker", prompt: "do it", subagentType: "reviewer" },
+  ],
+  [
     "call_mcp_tool",
     { ServerName: "srv", ToolName: "t", Arguments: { a: 1 } },
     { op: "mcp", server: "srv", tool: "t", arguments: { a: 1 } },

@@ -128,6 +128,13 @@ describe("matching children to entries", () => {
     expect(started(a.events)[0]).toMatchObject({ description: "solo" });
   });
 
+  test("a single entry and a non-matching hash still yields a card with the Role", () => {
+    const t = new AgyTracker(clock().now);
+    t.onTool(invoke("call_i", [{ Prompt: "one", Role: "solo", TypeName: "self" }]), undefined);
+    const a = t.onHook(start(A, "not the prompt"));
+    expect(started(a.events)[0]).toMatchObject({ description: "solo" });
+  });
+
   test("the flat rawInput (Prompt, Role, TypeName) is one entry", () => {
     const t = new AgyTracker(clock().now);
     t.onTool(

@@ -16,7 +16,12 @@ function edit(i: Input): ToolArgs {
 }
 
 function subagent(i: Input): ToolArgs {
-  const list = Array.isArray(i.Subagents) ? i.Subagents.map(asInput) : [];
+  // Live agy 1.6.4 sends one flat `{Prompt, Role, TypeName}`; a `Subagents[]` list is still read.
+  const list = Array.isArray(i.Subagents)
+    ? i.Subagents.map(asInput)
+    : i.Prompt !== undefined || i.Role !== undefined
+      ? [i]
+      : [];
   const first = list[0];
   if (!first) return { op: "subagent" };
   const type = str(first.TypeName);
@@ -28,7 +33,11 @@ function subagent(i: Input): ToolArgs {
   };
 }
 
-/** Antigravity's tool name and `rawInput` → the neutral `ToolArgs` (names fixed by the Task 7 smoke). */
+/**
+ * Antigravity's tool name and `rawInput` → the neutral `ToolArgs`. `invoke_subagent`, `run_command` and
+ * `send_message` names/keys are confirmed by the live smoke (agy 1.6.4); the rest are still from agy's
+ * tool docs and unconfirmed.
+ */
 export function agyToolArgs(call: AcpToolCall): ToolArgs {
   const i = asInput(call.rawInput);
   switch (call.name) {
