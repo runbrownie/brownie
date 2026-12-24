@@ -412,6 +412,34 @@ test("a Waiting prompt taken over counts only its usage after the Stop, in the n
   ]);
 });
 
+test("a hook's live progress from the tracker goes to the live stream", async () => {
+  const progress = {
+    type: "subagent_progress",
+    callId: "call_i/child-1",
+    description: "tester",
+    subagentType: "",
+    toolUses: 1,
+    durationMs: 10,
+  } as const;
+  const { p, events, live } = run(
+    { onPrompt: [[{ update: chunk("hi", "step-1") }, { update: marker }, { hang: true }]] },
+    {
+      profile: {
+        ...testProfile,
+        createTracker: () => ({
+          ...noTracker(),
+          onHook: () => ({ events: [], live: [progress], ownStop: false }),
+        }),
+      },
+    },
+  );
+  await p.send([human("m1", "hi")]);
+  await until(() => events.some((e) => e.type === "plan_updated"));
+  p.hook?.(stop("child-1"));
+  await until(() => live.some((l) => l.type === "subagent_progress"));
+  expect(live.find((l) => l.type === "subagent_progress")).toMatchObject(progress);
+});
+
 test("interrupt during a self-started turn with no prompt open ends it here", async () => {
   const { fake, p, events } = run(
     {

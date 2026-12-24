@@ -293,8 +293,9 @@ export class AcpProcess implements HarnessProcess {
   hook(payload: HarnessHookPayload): void {
     if (this.exited) return;
     const line = this.rpc.line;
-    const { events, ownStop } = this.tracker.onHook(payload);
+    const { events, live, ownStop } = this.tracker.onHook(payload);
     for (const e of events) this.push(e, line);
+    for (const l of live ?? []) this.live.push({ ...l, line });
     if (!ownStop) return;
     const self = this.book.turn === "self";
     const wait = this.tracker.waitState();
