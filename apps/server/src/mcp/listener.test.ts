@@ -627,3 +627,30 @@ test("a hook for an agent with no running process is 204 (the runtime drops it)"
   const { url, tokens } = await start({ harnessHook: () => undefined });
   expect((await hookPost(url, tokens.mint("agent-1").token, HOOK)).status).toBe(204);
 });
+
+test("a harnessHook that throws is still 204, and the log carries the error's name only", async () => {
+  const lines: string[] = [];
+  const sink = new Writable({
+    write(c, _e, cb) {
+      lines.push(String(c));
+      cb();
+    },
+  });
+  const logger = Fastify({ logger: { level: "info", stream: sink } }).log;
+  const secret = "synthetic-hook-failure-detail";
+  const { url, tokens } = await start({
+    log: logger as never,
+    harnessHook: () => {
+      throw new TypeError(`boom ${secret}`);
+    },
+  });
+  const r = await hookPost(url, tokens.mint("agent-1").token, {
+    ...HOOK,
+    toolCall: { ...HOOK.toolCall, args: { CommandLine: `ls ${secret}-body` } },
+  });
+  expect(r.status).toBe(204);
+  const failed = lines.map((l) => JSON.parse(l)).filter((l) => l.msg === "harness hook failed");
+  expect(failed).toHaveLength(1);
+  expect(failed[0]?.err).toEqual({ name: "TypeError" });
+  expect(lines.join("")).not.toContain(secret);
+});
