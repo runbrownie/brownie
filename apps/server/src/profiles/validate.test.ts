@@ -742,3 +742,64 @@ describe("a secret an MCP server can't be given (spec 5.5)", () => {
     expect(issues.map((i) => i.severity)).toEqual(["warning"]);
   });
 });
+
+describe("antigravity.json is an Antigravity agent's own file", () => {
+  const agy =
+    "description: Leads.\ndisplay_name: Tech Lead\nharness: antigravity\nrunner: this-machine-host\n";
+  const agyIssues = async (files: Record<string, string>) =>
+    (await check(dirWith({ ...base, "profile.yaml": agy, ...files }), "tech-lead", ctx)).issues;
+
+  test("an antigravity profile with settings.json gets the foreign-file refusal", async () => {
+    expect(await agyIssues({ "settings.json": "{}" })).toContainEqual({
+      severity: "error",
+      file: "settings.json",
+      message:
+        "Antigravity agents don't use settings.json. Their permissions are in antigravity.json.",
+    });
+  });
+
+  test("a claude profile with antigravity.json is refused", async () => {
+    const issues = await issuesOf({ "antigravity.json": "{}" });
+    expect(issues).toContainEqual({
+      severity: "error",
+      file: "antigravity.json",
+      message:
+        "Claude Code agents don't use antigravity.json. Their permissions are in settings.json.",
+    });
+  });
+
+  test("antigravity.json with an unknown key is an issue", async () => {
+    const issues = await agyIssues({ "antigravity.json": '{"allow":[]}' });
+    expect(issues.some((i) => i.file === "antigravity.json" && i.severity === "error")).toBe(true);
+  });
+
+  test("a deny rule that isn't action(target) is an issue at deny.<n>", async () => {
+    const issues = await agyIssues({ "antigravity.json": '{"deny":["nope"]}' });
+    expect(issues).toContainEqual({
+      severity: "error",
+      file: "antigravity.json",
+      path: "deny.0",
+      message: "Not an Antigravity rule: use action(target), like command(rm -rf).",
+    });
+  });
+
+  test("read_file(src/*.ts) is an issue: Use a folder path, not a glob.", async () => {
+    const issues = await agyIssues({ "antigravity.json": '{"deny":["read_file(src/*.ts)"]}' });
+    expect(issues).toContainEqual({
+      severity: "error",
+      file: "antigravity.json",
+      path: "deny.0",
+      message: "Use a folder path, not a glob.",
+    });
+  });
+
+  test("a valid antigravity.json becomes the doc's settings", async () => {
+    const r = await check(
+      dirWith({ ...base, "profile.yaml": agy, "antigravity.json": '{"deny":["command(rm -rf)"]}' }),
+      "tech-lead",
+      ctx,
+    );
+    expect(r.issues).toEqual([]);
+    expect(r.settings).toEqual({ deny: ["command(rm -rf)"] });
+  });
+});
