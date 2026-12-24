@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { findAgyCustomization } from "./repo-check.ts";
 
 /** A tree of files (`/a/b.json`) and folders (`/a/b/`, written with a trailing slash), as the check's fs. */
-function tree(entries: string[]) {
+function tree(entries: string[], links: string[] = []) {
+  const linkSet = new Set(links);
   const files = new Set(entries.filter((e) => !e.endsWith("/")));
   const dirs = new Set<string>();
   for (const e of entries) {
@@ -11,8 +12,9 @@ function tree(entries: string[]) {
     for (let i = 1; i <= n; i++) dirs.add(`/${parts.slice(0, i).join("/")}`);
   }
   return {
-    exists: async (p: string) => files.has(p) || dirs.has(p),
+    exists: async (p: string) => files.has(p) || dirs.has(p) || linkSet.has(p),
     isDir: async (p: string) => dirs.has(p),
+    isLink: async (p: string) => linkSet.has(p),
   };
 }
 
@@ -70,6 +72,26 @@ describe("findAgyCustomization", () => {
     expect(await findAgyCustomization("/top/r/p", co)).toBeUndefined();
     const fs = tree(["/top/.agents/hooks.json", "/top/r/.jj/", "/top/r/p/x"]);
     expect(await findAgyCustomization("/top/r/p", fs)).toBeUndefined();
+  });
+
+  it("a lone .jj root still checks the folders between cwd and it", async () => {
+    const fs = tree(["/top/r/.jj/", "/top/r/a/.agents/hooks.json", "/top/r/a/b/x"]);
+    expect((await findAgyCustomization("/top/r/a/b", fs))?.path).toBe("a/.agents/hooks.json");
+  });
+
+  it("a hooks file above a lone .jj root is ignored", async () => {
+    const fs = tree(["/top/.agents/hooks.json", "/top/r/.jj/", "/top/r/p/x"]);
+    expect(await findAgyCustomization("/top/r/p", fs)).toBeUndefined();
+  });
+
+  it("a link named agents/ or plugins/ counts as a hit", async () => {
+    const fs = tree(["/r/.git/"], ["/r/.agents/agents", "/r/_agent/plugins"]);
+    expect(await findAgyCustomization("/r", fs)).toEqual({
+      path: ".agents/agents",
+      adds: "agents",
+    });
+    const p = tree(["/r/.git/"], ["/r/_agent/plugins"]);
+    expect((await findAgyCustomization("/r", p))?.adds).toBe("plugins");
   });
 
   it("rules/, skills/, AGENTS.md and GEMINI.md are allowed", async () => {

@@ -55,11 +55,15 @@ export async function prepareAgyWorkspace(
  */
 async function refuseRepoCustomizations(ctx: WorkspaceContext): Promise<void> {
   const root = ctx.driveRoot.replace(/\/$/, "");
-  if (ctx.cwd !== root && !ctx.cwd.startsWith(`${root}/`)) return;
+  if (ctx.cwd !== root && !ctx.cwd.startsWith(`${root}/`)) {
+    ctx.log.info({ cwd: ctx.cwd }, "antigravity repo check skipped: workspace is not on the drive");
+    return;
+  }
   const cwd = ctx.cwd.slice(root.length) || "/";
   const found = await findAgyCustomization(cwd, {
     exists: async (p) => (await ctx.drive.stat(p)) !== undefined,
     isDir: async (p) => (await ctx.drive.stat(p))?.kind === "dir",
+    isLink: async (p) => (await ctx.drive.stat(p))?.kind === "link",
   });
   if (found) throw new WorkspaceError(agyCustomizationMessage(found), "config");
 }

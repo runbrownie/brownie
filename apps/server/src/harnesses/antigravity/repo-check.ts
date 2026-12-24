@@ -3,7 +3,12 @@ export type AgyCustomization = {
   adds: "hooks" | "MCP servers" | "agents" | "plugins" | "environment variables";
 };
 
-type CheckFs = { exists(p: string): Promise<boolean>; isDir(p: string): Promise<boolean> };
+type CheckFs = {
+  exists(p: string): Promise<boolean>;
+  isDir(p: string): Promise<boolean>;
+  /** A link is reported itself (the drive's stat is an lstat), so one to a folder is not `isDir`. */
+  isLink(p: string): Promise<boolean>;
+};
 
 const FOLDERS = [".agents", ".agent", "_agents", "_agent"];
 const FILES: [string, AgyCustomization["adds"], "file" | "dir"][] = [
@@ -20,7 +25,7 @@ const parent = (dir: string) => dir.slice(0, dir.lastIndexOf("/")) || "/";
  * Antigravity loads hooks, MCP servers, agents and plugins from a repo's `.agents/` (and its spellings) and
  * environment variables from `.gemini/config.json`, all of which would run beside Brownie's own (spec §3.1). Walks from
  * `cwd` up to the repository root (the first folder with `.git`, or with a `.jj` that has no `.git` beside it; with
- * none, only `cwd`) and returns the first hit, its path relative to `cwd` or, above it, to the repository root.
+ * none, only `cwd`) and returns the first hit (a link named like a folder counts as one), its path relative to `cwd` or, above it, to the repository root.
  */
 export async function findAgyCustomization(
   cwd: string,
@@ -44,7 +49,11 @@ export async function findAgyCustomization(
     for (const f of FOLDERS) {
       for (const [name, adds, kind] of FILES) {
         const p = join(join(dir, f), name);
-        if (kind === "dir" ? await fs.isDir(p) : (await fs.exists(p)) && !(await fs.isDir(p))) {
+        if (
+          kind === "dir"
+            ? (await fs.isDir(p)) || (await fs.isLink(p))
+            : (await fs.exists(p)) && !(await fs.isDir(p))
+        ) {
           return { path: rel(`${f}/${name}`), adds };
         }
       }

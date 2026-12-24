@@ -132,4 +132,21 @@ describe("prepareAgyWorkspace", () => {
     );
     expect(err.fix).toBe("config");
   });
+
+  it("skips the repo check off the drive (Docker) and logs it once", async () => {
+    const logs: [object, string][] = [];
+    const c = {
+      ...ctx(),
+      cwd: "/home/agent/work",
+      log: { info: (o: object, m: string) => logs.push([o, m]) },
+    };
+    await drive.write("/home/agent/work/.agents/hooks.json", Buffer.from("{}"));
+    await prepareAgyWorkspace(c, { home: HOME });
+    expect(logs).toEqual([
+      [
+        { cwd: "/home/agent/work" },
+        "antigravity repo check skipped: workspace is not on the drive",
+      ],
+    ]);
+  });
 });
