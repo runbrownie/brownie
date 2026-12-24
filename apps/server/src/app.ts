@@ -1874,6 +1874,7 @@ async function listenForAgents(
       resolver: d.resolver,
       log: d.log,
     }),
+    harnessHook: (id, p) => d.runtimes.byId(id)?.hook(p),
     log: d.log,
     relay: new BrowserRelay({
       tokens: d.tokens,

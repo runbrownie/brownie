@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { type HarnessHookPayload, harnessHookPayloadSchema } from "@brownie/shared";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { BrowserRelay } from "../browser/relay.ts";
@@ -12,6 +13,8 @@ import { inCidr } from "./bind-hosts.ts";
 import type { AgentTokens } from "./tokens.ts";
 
 export const AGENT_BODY_LIMIT = 512 * 1024;
+/** `POST /api/harness-hooks`: `bwn hook` caps agy's hook input at the same size (Antigravity spec §5.1). */
+export const HARNESS_HOOK_BODY_LIMIT = 256 * 1024;
 
 export interface AgentListenerInput {
   hosts: string[];
@@ -33,6 +36,11 @@ export interface AgentListenerInput {
   secrets: (agentId: string) => Promise<SecretsFetch>;
   /** `POST /api/git-credential`: the token's agent's credential for a git host, or undefined (fails closed). */
   gitCredential: (agentId: string, input: GitCredentialInput) => Promise<GitCredential | undefined>;
+  /**
+   * `POST /api/harness-hooks` (Antigravity spec §5.1): a validated hook for the token's agent's running process. An
+   * agent with no runtime or no process drops it.
+   */
+  harnessHook: (agentId: string, payload: HarnessHookPayload) => void;
   log: FastifyBaseLogger;
   /** The `/browser` WebSocket relay (browser spec §6.4); without it the listener answers no upgrade. */
   relay?: BrowserRelay;
@@ -55,6 +63,8 @@ export const LISTENER_ROUTES: readonly { method: string; url: string; auth: stri
   { method: "POST", url: "/api/secrets", auth: "agent token" },
   // git's credential for one https host, from the agent's `git:` map: never cached, never logged (runners spec §10.4).
   { method: "POST", url: "/api/git-credential", auth: "agent token" },
+  // `bwn hook`'s allowlisted agy hook fields, handed to the token's agent's own process only (Antigravity spec §5.1).
+  { method: "POST", url: "/api/harness-hooks", auth: "agent token" },
   // Answers 405 and runs nothing: the MCP transport is POST only.
   { method: "GET", url: "/mcp", auth: "source only" },
   { method: "DELETE", url: "/mcp", auth: "source only" },
@@ -74,7 +84,7 @@ const gitCredentialInput = z.object({
 
 const unauthorized = { error: { code: "unauthorized", message: "Unauthorized" } };
 /** The POST routes that take the agent token (the `onRequest` token hook). */
-const TOKEN_ROUTES = new Set(["/mcp", "/api/secrets", "/api/git-credential"]);
+const TOKEN_ROUTES = new Set(["/mcp", "/api/secrets", "/api/git-credential", "/api/harness-hooks"]);
 
 function bearer(header: string | undefined): string | undefined {
   const m = /^Bearer (\S+)$/i.exec(header ?? "");
@@ -124,7 +134,7 @@ function buildInstance(i: AgentListenerInput, allowed: (addr: string | undefined
         .send({ error: { code: "forbidden_origin", message: "Origin not allowed" } });
     }
   });
-  // 3. Token, on POST /mcp, /api/secrets and /api/git-credential.
+  // 3. Token, on POST /mcp, /api/secrets, /api/git-credential and /api/harness-hooks.
   app.addHook("onRequest", async (req, reply) => {
     if (req.method !== "POST" || !TOKEN_ROUTES.has(req.routeOptions.url ?? "")) return;
     const id = i.tokens.verify(bearer(req.headers.authorization));
@@ -185,6 +195,29 @@ function buildInstance(i: AgentListenerInput, allowed: (addr: string | undefined
         .code(404)
         .send({ error: { code: "no_credential", message: "No credential for this host" } });
     return reply.send(cred);
+  });
+  // The body is zod-checked (types and lengths, unknown keys dropped) and goes only to the token's agent: an agent can
+  // fake only its own rows. 204 whether or not a process took it.
+  app.post("/api/harness-hooks", { bodyLimit: HARNESS_HOOK_BODY_LIMIT }, async (req, reply) => {
+    const agentId = req.agentId;
+    if (!agentId) return reply.code(401).send(unauthorized);
+    let payload: HarnessHookPayload | undefined;
+    try {
+      const parsed = harnessHookPayloadSchema.safeParse(JSON.parse(String(req.body ?? "")));
+      if (parsed.success) payload = parsed.data;
+    } catch {
+      // Not JSON: refused below.
+    }
+    if (!payload)
+      return reply
+        .code(400)
+        .send({ error: { code: "invalid_request", message: "Invalid request" } });
+    try {
+      i.harnessHook(agentId, payload);
+    } catch (err) {
+      req.log.error({ err: { name: (err as Error)?.name } }, "harness hook failed");
+    }
+    return reply.code(204).send();
   });
   app.post("/mcp", async (req, reply) => {
     const agentId = req.agentId;

@@ -33,6 +33,7 @@ import {
   type HandbackReason,
   type HandoffLive,
   type HarnessEvent,
+  type HarnessHookPayload,
   type HarnessId,
   isBrowserProxyChange,
   isFactRow,
@@ -4139,6 +4140,14 @@ export class AgentRuntime {
   /** B2 §10 (Q79): when the open end-of-loop window began (the agent went working); undefined while it is idle. */
   loopStartedAt(): Date | undefined {
     return this.loop?.startedAt;
+  }
+
+  /**
+   * Antigravity spec §5.1: a validated hook from `POST /api/harness-hooks`, folded into the running process's events.
+   * With no process (gone, or never started) it is dropped: it never starts one.
+   */
+  hook(payload: HarnessHookPayload): void {
+    this.proc?.hook?.(payload);
   }
 
   /** True while a process exists or a start is under way (prepare to spawn): host writes to the workdir must be staged. */

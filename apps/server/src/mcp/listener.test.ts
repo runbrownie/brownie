@@ -45,6 +45,7 @@ async function start(over: Partial<Parameters<typeof startAgentListener>[0]> = {
     },
     secrets: async () => ({ ok: true, secrets: [] }),
     gitCredential: async () => undefined,
+    harnessHook: () => {},
     log,
     ...over,
   });
@@ -260,6 +261,7 @@ test("close() resolves while an SSE stream is open, and the stream is cancelled"
     mcp: h.mcp,
     secrets: async () => ({ ok: true, secrets: [] }),
     gitCredential: async () => undefined,
+    harnessHook: () => undefined,
     log,
   });
   const { reader, first } = await openStream(
@@ -322,6 +324,7 @@ test("a required host that can't be bound fails the start", async () => {
       mcp: async () => new Response("{}"),
       secrets: async () => ({ ok: true, secrets: [] }),
       gitCredential: async () => undefined,
+      harnessHook: () => undefined,
       log,
     }),
   ).rejects.toThrow(/could not bind 192\.0\.2\.1/);
@@ -392,6 +395,7 @@ test("C2: every listener route is classified with its auth; a new one fails unti
     "/mcp",
     "/api/secrets",
     "/api/git-credential",
+    "/api/harness-hooks",
   ]);
   expect(LISTENER_UPGRADES.map((u) => [u.path, u.auth])).toEqual([["/browser", "agent token"]]);
 });
@@ -555,4 +559,71 @@ test("a refusal is 404 and a malformed body is 400, neither echoing anything", a
   expect(JSON.stringify(await refused.json())).not.toContain("example.com");
   expect((await gitPost(url, token, "not json")).status).toBe(400);
   expect((await gitPost(url, token, { protocol: "https" })).status).toBe(400);
+});
+
+// ---------- POST /api/harness-hooks (Antigravity spec §5.1) ----------
+
+const hookPost = (url: string, token: string | undefined, body: unknown) =>
+  fetch(`${url}/api/harness-hooks`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+const HOOK = {
+  hookEventName: "PreToolUse",
+  conversationId: "conv-1",
+  rootConversationId: "conv-1",
+  toolCall: { id: "call-1", name: "run_command", args: { CommandLine: "ls" } },
+};
+
+test("a valid hook reaches harnessHook for the token's agent, unknown keys dropped", async () => {
+  const got: unknown[] = [];
+  const { url, tokens } = await start({ harnessHook: (id, p) => got.push([id, p]) });
+  tokens.mint("agent-b");
+  const r = await hookPost(url, tokens.mint("agent-a").token, {
+    ...HOOK,
+    agentId: "agent-b",
+    lastUserInput: "synthetic prompt",
+  });
+  expect(r.status).toBe(204);
+  expect(got).toEqual([["agent-a", HOOK]]);
+});
+
+test("POST /api/harness-hooks without or with a bad token is 401 and harnessHook is never called", async () => {
+  let calls = 0;
+  const { url } = await start({ harnessHook: () => calls++ });
+  expect((await hookPost(url, undefined, HOOK)).status).toBe(401);
+  expect((await hookPost(url, "bad-token", HOOK)).status).toBe(401);
+  expect(calls).toBe(0);
+});
+
+test("a body with a 600-char CommandLine, a bad event or not JSON is 400", async () => {
+  let calls = 0;
+  const { url, tokens } = await start({ harnessHook: () => calls++ });
+  const token = tokens.mint("agent-1").token;
+  const long = { ...HOOK, toolCall: { ...HOOK.toolCall, args: { CommandLine: "x".repeat(600) } } };
+  expect((await hookPost(url, token, long)).status).toBe(400);
+  expect((await hookPost(url, token, { ...HOOK, hookEventName: "Nope" })).status).toBe(400);
+  expect((await hookPost(url, token, "not json")).status).toBe(400);
+  expect(calls).toBe(0);
+});
+
+test("a body over 256 KB is refused before harnessHook", async () => {
+  let calls = 0;
+  const { url, tokens } = await start({ harnessHook: () => calls++ });
+  const r = await hookPost(url, tokens.mint("agent-1").token, {
+    ...HOOK,
+    pad: "x".repeat(300 * 1024),
+  });
+  expect(r.status).toBe(413);
+  expect(calls).toBe(0);
+});
+
+test("a hook for an agent with no running process is 204 (the runtime drops it)", async () => {
+  // The wiring is `runtimes.byId(id)?.hook(p)`: no runtime or no process does nothing.
+  const { url, tokens } = await start({ harnessHook: () => undefined });
+  expect((await hookPost(url, tokens.mint("agent-1").token, HOOK)).status).toBe(204);
 });

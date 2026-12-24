@@ -118,6 +118,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
       mcp: async () => new Response("{}"),
       secrets: async () => ({ ok: true, secrets: [] }),
       gitCredential: async () => undefined,
+      harnessHook: () => undefined,
       log: quietListenerLog,
     });
     const drivePath = driveSocket.path;
