@@ -106,7 +106,7 @@ The driver keeps a queue of open `session/prompt` requests and a **turn** state.
 - while subagents run, the agent is **Working**, with the "Waiting on subagents" timeline row;
 - with only shells or timers open, it is **Waiting**.
 
-**Stopping a wait:** with no Brownie turn open there's no Stop. The background-tasks popover gets one **"Stop all background work"** action, which sends `session/cancel` (agy has no per-task stop: `stop_task` stays off). Copy goes to the CPO.
+**Stopping a wait:** with no Brownie turn open there's no Stop. The background-tasks popover gets one **"Stop all background work"** action, which sends `session/cancel` (agy has no per-task stop: `stop_task` stays off). See §16 for the copy.
 
 - **Cancel and stop:** `control("interrupt")` sends `session/cancel`. It also stops the session's subagents and background tasks, daemons such as a dev server included (CHANGELOG 1.5.x). Stop's tooltip and the composer hint say so for Antigravity (CPO): "Stops the turn, its subagents and all background work, including servers it started." `stop()` sends `session/close`, then closes stdin, then signals.
 - **Compact:** `control("compact")` sends the prompt text `/compact` (advertised in `available_commands_update`, F§8) and emits `compacted` with pre and post sizes taken from the `usage_update`s around it.
@@ -369,4 +369,5 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - C4: `origin` on pushed turns (§4);
   - C5 and C6: the UI PR's call;
   - C2: the Meet step's Select predates T-23 and is left as is.
-- **Pending copy:** the "Stop all background work" action in the background-tasks popover (§4) goes to the CPO.
+- **The popover action (§4, CPO):** "Stop all background work", with the muted line "Stops its subagents, commands and timers, including servers it started." It uses the popover's destructive-confirm pattern if one exists; otherwise it's one click, like Stop.
+- **S5 placeholders:** folder paths, absolute, since agy's permission docs promise only absolute or workspace-relative paths (no `~`, no globs): `/home/agent/.ssh` for `read_file` / `write_file`, `git push` for `command`, `github.com` for the URL actions, `github/delete_repo` for `mcp`.
