@@ -71,6 +71,10 @@ const PROFILE_ROWS = ROWS.filter((k) => k !== "credential");
  * its default's label in the unset item.
  */
 const HARNESS_MODELS: Record<HarnessId, { unset: string; unsetEffort: string }> = {
+  antigravity: {
+    unset: RUN_SETTINGS_COPY.agyDefault,
+    unsetEffort: RUN_SETTINGS_COPY.modelDefault,
+  },
   claude: { unset: RUN_SETTINGS_COPY.claudeDefault, unsetEffort: RUN_SETTINGS_COPY.claudeDefault },
   codex: { unset: RUN_SETTINGS_COPY.codexDefault, unsetEffort: RUN_SETTINGS_COPY.modelDefault },
 };

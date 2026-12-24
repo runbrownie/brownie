@@ -29,6 +29,7 @@ export const KIND_LABEL: Record<CredentialKind, string> = {
   oauth_token: "OAuth token",
   api_key: "API key",
   chatgpt: "ChatGPT account",
+  google: "Google account",
 };
 
 /** "@a", "@a and @b", "@a, @b and @c". */

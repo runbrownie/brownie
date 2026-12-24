@@ -129,6 +129,7 @@ const LANGUAGE: Record<ProfileFile, Lang> = {
   // TOML has no grammar in the editor yet: plain text, with the Configuration tab's form as the checked way to edit it.
   "codex.toml": "plain",
   "mcp.json": "json",
+  "antigravity.json": "json",
 };
 
 /** Where the user was in the textarea fallback when the editor replaced it. */

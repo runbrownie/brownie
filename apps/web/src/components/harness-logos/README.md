@@ -1,6 +1,6 @@
 # Harness logos
 
-`claudecode.svg` and `codex.svg` are the monochrome (`currentColor`) marks from Lobe Icons,
+`antigravity.svg`, `claudecode.svg` and `codex.svg` are the monochrome (`currentColor`) marks from Lobe Icons,
 https://github.com/lobehub/lobe-icons, taken unmodified from `packages/static-svg/icons/` at commit
 `a94750e3f5f8fc33757b839d85030e742284e43a`. `LICENSE` is Lobe Icons' MIT license, from the same commit.
 

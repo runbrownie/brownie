@@ -222,6 +222,7 @@ export const RUN_SETTINGS_COPY = {
   /** A model or effort the agent doesn't set: Claude Code picks. */
   claudeDefault: "Claude Code default",
   codexDefault: "Codex default",
+  agyDefault: "Antigravity's default",
   modelDefault: "Model default",
   none: "None",
   minutes: "minutes",
