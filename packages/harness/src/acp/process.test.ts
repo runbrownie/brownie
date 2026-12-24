@@ -839,6 +839,20 @@ test("compact sends /compact and emits compacted with the sizes around it", asyn
   expect(events.at(-1)).toMatchObject({ type: "turn_end", command: "compact" });
 });
 
+test("compact whose context didn't shrink emits compacted without figures", async () => {
+  const { p, events } = run({
+    onPrompt: [[{ update: usageUpdate(500) }], [{ update: usageUpdate(500) }]],
+  });
+  await p.send([human("m1", "hi")]);
+  await until(() => count(events, "turn_end") === 1);
+  await p.control("compact");
+  await until(() => count(events, "turn_end") === 2);
+  expect(events.find((e) => e.type === "compacted")).toEqual({
+    type: "compacted",
+    trigger: "manual",
+  });
+});
+
 test("stop sends session/close, then ends the process", async () => {
   const { fake, p, events, drained } = run({ onPrompt: [] });
   await until(() => events.some((e) => e.type === "session_started"));

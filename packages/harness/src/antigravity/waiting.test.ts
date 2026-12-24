@@ -202,10 +202,34 @@ describe("schedule", () => {
   });
 });
 
+describe("wake origin", () => {
+  test("a self turn reads it once; a user turn starting clears it", () => {
+    const t = new AgyTracker(clock().now);
+    const input = { DurationSeconds: 1 };
+    t.onTool(call("call_s", "schedule", "in_progress", input), undefined);
+    t.onTool(call("call_s", "schedule", "completed", input), undefined);
+    // Read by the self turn it woke, then gone: the next self turn isn't stale.
+    expect(t.wakeOrigin()).toBe("cron");
+    expect(t.wakeOrigin()).toBeUndefined();
+    // A shell that ended during a user turn woke nothing once the next user turn starts.
+    const sh = { CommandLine: "sleep 9", WaitMsBeforeAsync: 1 };
+    t.onTool(call("call_1", "run_command", "in_progress", sh), undefined);
+    t.onHook(ownStop());
+    t.onTool(call("call_1", "run_command", "completed", sh), undefined);
+    t.turnStarted(true);
+    expect(t.wakeOrigin()).toBe("background_task");
+    t.onTool(call("call_2", "run_command", "in_progress", sh), undefined);
+    t.onHook(ownStop());
+    t.onTool(call("call_2", "run_command", "completed", sh), undefined);
+    t.turnStarted(false);
+    expect(t.wakeOrigin()).toBeUndefined();
+  });
+});
+
 describe("invoke_subagent and stop", () => {
   test("invoke_subagent completing ends nothing", () => {
     const t = new AgyTracker(clock().now);
-    const input = { Subagents: [{ Prompt: "p", Role: "echoer", TypeName: "self" }] };
+    const input = { Prompt: "p", Role: "echoer", TypeName: "self" };
     expect(t.onTool(call("call_i", "invoke_subagent", "in_progress", input), undefined)).toEqual(
       [],
     );

@@ -108,6 +108,15 @@ describe("classifyAgyToolFailure", () => {
       classifyAgyToolFailure(`${"x".repeat(600)} Matches user-configured deny rule.`)?.reason,
     ).toHaveLength(500);
   });
+  test("a key in the denied text is scrubbed", () => {
+    const reason = classifyAgyToolFailure(
+      "read_url_content https://x.test/?key=AIzaSECRET (run_command AIzaSECRET2): Matches user-configured deny rule.",
+    )?.reason;
+    expect(reason).toBe(
+      "read_url_content https://x.test/?key=… (run_command AIza…): Matches user-configured deny rule.",
+    );
+    expect(reason).not.toContain("SECRET");
+  });
   test("other failures", () => {
     expect(classifyAgyToolFailure("exit status 1")).toBeUndefined();
   });

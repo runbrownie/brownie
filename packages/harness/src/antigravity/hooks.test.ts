@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { HarnessEvent, HarnessHookPayload } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
 import type { AcpToolCall } from "../acp/profile.ts";
@@ -8,29 +7,27 @@ const ROOT = "11111111-1111-4111-8111-111111111111";
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-
 const clock = (start = 1_000_000) => {
   let t = start;
   return { now: () => t, tick: (ms: number) => (t += ms) };
 };
 
+/** agy 1.6.4's `invoke_subagent` input: one flat `{Prompt, Role, TypeName}` per call. */
 const invoke = (
   toolCallId: string,
-  subagents: { Prompt?: string; Role?: string; TypeName?: string }[],
+  input: { Prompt?: string; Role?: string; TypeName?: string },
   status: AcpToolCall["status"] = "in_progress",
 ): AcpToolCall => ({
   toolCallId,
   name: "invoke_subagent",
   status,
-  rawInput: { Subagents: subagents },
+  rawInput: input,
 });
 
-const start = (child: string, prompt?: string): HarnessHookPayload => ({
+const start = (child: string): HarnessHookPayload => ({
   hookEventName: "SessionStart",
   conversationId: child,
   rootConversationId: ROOT,
-  ...(prompt === undefined ? {} : { promptHash: hash(prompt) }),
 });
 const postTool = (
   child: string,
@@ -58,110 +55,95 @@ const started = (events: HarnessEvent[]) =>
       e.type === "background_task_started",
   );
 
-describe("matching children to entries", () => {
-  test("invoke_subagent with two same-Role entries: children matched by promptHash get two cards", () => {
+describe("joining children to calls", () => {
+  test("sequential calls: each child joins its call exactly and keeps its Role", () => {
     const t = new AgyTracker(clock().now);
     t.onTool(
-      invoke("call_i", [
-        { Prompt: "check the api", Role: "checker", TypeName: "self" },
-        { Prompt: "check the web", Role: "checker", TypeName: "reviewer" },
-      ]),
+      invoke("call_1", { Prompt: "check the api", Role: "checker", TypeName: "reviewer" }),
       undefined,
     );
-    // The second entry's child starts first: its hash, not its order, picks the entry.
-    const b = t.onHook(start(B, "check the web"));
-    expect(started(b.events)).toEqual([
+    const a = t.onHook(start(A));
+    expect(started(a.events)).toEqual([
       {
         type: "background_task_started",
-        taskId: `call_i/${B}`,
-        callId: "call_i",
+        taskId: `call_1/${A}`,
+        callId: "call_1",
         kind: "agent",
         description: "checker",
         subagentType: "reviewer",
       },
     ]);
-    expect(b.events.at(-1)).toEqual({
+    expect(a.events.at(-1)).toEqual({
       type: "background_tasks",
-      tasks: [{ taskId: `call_i/${B}`, kind: "agent", description: "checker" }],
+      tasks: [{ taskId: `call_1/${A}`, kind: "agent", description: "checker" }],
     });
-    const a = t.onHook(start(A, "check the api"));
-    expect(started(a.events)).toEqual([
+    t.onTool(
+      invoke("call_2", { Prompt: "check the web", Role: "checker", TypeName: "self" }),
+      undefined,
+    );
+    const b = t.onHook(start(B));
+    expect(started(b.events)).toEqual([
       {
         type: "background_task_started",
-        taskId: `call_i/${A}`,
-        callId: "call_i",
+        taskId: `call_2/${B}`,
+        callId: "call_2",
         kind: "agent",
         description: "checker",
       },
     ]);
-    expect(t.parentOf(A)).toBe(`call_i/${A}`);
-    expect(t.parentOf(B)).toBe(`call_i/${B}`);
+    expect(t.parentOf(A)).toBe(`call_1/${A}`);
+    expect(t.parentOf(B)).toBe(`call_2/${B}`);
     expect(t.waitState()).toEqual({
       holds: true,
       event: { type: "waiting", reason: "subagents" },
     });
   });
 
-  test("a child with no matching hash takes the oldest free entry", () => {
+  test("two parallel calls, children starting in reverse order: oldest call first, both cards uncertain", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(
-      invoke("call_i", [
-        { Prompt: "one", Role: "first" },
-        { Prompt: "two", Role: "second" },
-      ]),
-      undefined,
-    );
-    const a = t.onHook(start(A, "something else"));
-    // Matched without its hash in a two-entry call: no Role on the card.
-    expect(started(a.events)).toEqual([
-      { type: "background_task_started", taskId: `call_i/${A}`, callId: "call_i", kind: "agent" },
-    ]);
-    // The next child (no hash at all) takes the next free entry.
+    t.onTool(invoke("call_1", { Prompt: "one", Role: "first", TypeName: "reviewer" }), undefined);
+    t.onTool(invoke("call_2", { Prompt: "two", Role: "second", TypeName: "reviewer" }), undefined);
+    // B is really call_2's child, but nothing on the wire says so: it joins the oldest waiting call.
     const b = t.onHook(start(B));
-    expect(started(b.events)[0]?.taskId).toBe(`call_i/${B}`);
-  });
-
-  test("a hash-less child of a single-entry call keeps its Role", () => {
-    const t = new AgyTracker(clock().now);
-    t.onTool(invoke("call_i", [{ Prompt: "one", Role: "solo", TypeName: "self" }]), undefined);
+    expect(started(b.events)).toEqual([
+      { type: "background_task_started", taskId: `call_1/${B}`, callId: "call_1", kind: "agent" },
+    ]);
+    // Only one call waits now, but it was already in doubt: still no Role.
     const a = t.onHook(start(A));
-    expect(started(a.events)[0]).toMatchObject({ description: "solo" });
+    expect(started(a.events)).toEqual([
+      { type: "background_task_started", taskId: `call_2/${A}`, callId: "call_2", kind: "agent" },
+    ]);
+    expect(a.events.at(-1)).toEqual({
+      type: "background_tasks",
+      tasks: [
+        { taskId: `call_1/${B}`, kind: "agent" },
+        { taskId: `call_2/${A}`, kind: "agent" },
+      ],
+    });
   });
 
-  test("a single entry and a non-matching hash still yields a card with the Role", () => {
+  test("a call input without Prompt or Role waits for its update; the call keeps one card", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(invoke("call_i", [{ Prompt: "one", Role: "solo", TypeName: "self" }]), undefined);
-    const a = t.onHook(start(A, "not the prompt"));
-    expect(started(a.events)[0]).toMatchObject({ description: "solo" });
-  });
-
-  test("the flat rawInput (Prompt, Role, TypeName) is one entry", () => {
-    const t = new AgyTracker(clock().now);
-    t.onTool(
-      {
-        toolCallId: "call_i",
-        name: "invoke_subagent",
-        status: "in_progress",
-        rawInput: { Prompt: "echo", Role: "echoer", TypeName: "self" },
-      },
-      undefined,
-    );
-    const a = t.onHook(start(A, "echo"));
+    t.onTool({ toolCallId: "call_i", name: "invoke_subagent", status: "pending" }, undefined);
+    expect(t.waitState()).toEqual({ holds: false });
+    t.onTool(invoke("call_i", { Prompt: "echo", Role: "echoer", TypeName: "self" }), undefined);
+    // The same call seen again adds no second card.
+    t.onTool(invoke("call_i", { Prompt: "echo", Role: "echoer", TypeName: "self" }), undefined);
+    const a = t.onHook(start(A));
     expect(started(a.events)[0]).toMatchObject({ taskId: `call_i/${A}`, description: "echoer" });
+    expect(started(t.onHook(start(B)).events)).toEqual([]);
   });
 
-  test("a child's SessionStart before the invoke call is held, then matched", () => {
+  test("a child's SessionStart before the invoke call is held, then joined", () => {
     const c = clock();
     const t = new AgyTracker(c.now);
-    const early = t.onHook(start(A, "late call"));
+    const early = t.onHook(start(A));
     expect(early).toEqual({ events: [], live: [], ownStop: false });
     expect(t.parentOf(A)).toBeUndefined();
-    // Held, it still counts as subagent work.
-    expect(t.waitState()).toMatchObject({ holds: true });
-    // Its tool use before the match is kept, not dropped.
+    // Its tool use before the join is kept, not dropped.
     t.onHook(postTool(A, "call_7", "send_message"));
     c.tick(3000);
-    const matched = t.onTool(invoke("call_i", [{ Prompt: "late call", Role: "late" }]), undefined);
+    const matched = t.onTool(invoke("call_i", { Prompt: "late call", Role: "late" }), undefined);
     expect(matched.map((e) => e.type)).toEqual([
       "background_task_started",
       "tool_call",
@@ -171,14 +153,31 @@ describe("matching children to entries", () => {
     expect(matched[0]).toMatchObject({ taskId: `call_i/${A}`, description: "late" });
     expect(t.parentOf(A)).toBe(`call_i/${A}`);
   });
+
+  test("an unmatched held child alone doesn't hold the wait", () => {
+    const t = new AgyTracker(clock().now);
+    t.onHook(start(A));
+    expect(t.waitState()).toEqual({ holds: false });
+  });
+
+  test("a late child SessionStart after a stop brings no Waiting back", () => {
+    const t = new AgyTracker(clock().now);
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    expect(t.waitState()).toMatchObject({ holds: true });
+    t.onStop();
+    expect(t.waitState()).toEqual({ holds: false });
+    const late = t.onHook(start(A));
+    expect(late.events).toEqual([]);
+    expect(t.waitState()).toEqual({ holds: false });
+  });
 });
 
 describe("child hooks", () => {
   test("a child's PostToolUse is live progress on its card", () => {
     const c = clock();
     const t = new AgyTracker(c.now);
-    t.onTool(invoke("call_i", [{ Prompt: "p", Role: "tester", TypeName: "self" }]), undefined);
-    t.onHook(start(A, "p"));
+    t.onTool(invoke("call_i", { Prompt: "p", Role: "tester", TypeName: "self" }), undefined);
+    t.onHook(start(A));
     c.tick(4000);
     const out = t.onHook(postTool(A, "call_1", "run_command"));
     expect(out.events).toEqual([]);
@@ -189,7 +188,6 @@ describe("child hooks", () => {
         description: "tester",
         subagentType: "",
         toolUses: 1,
-        tokens: 0,
         durationMs: 4000,
         lastTool: "run_command",
       },
@@ -198,8 +196,8 @@ describe("child hooks", () => {
 
   test("a child's send_message PostToolUse becomes a tool row under its card", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(invoke("call_i", [{ Prompt: "p", Role: "r" }]), undefined);
-    t.onHook(start(A, "p"));
+    t.onTool(invoke("call_i", { Prompt: "p", Role: "r" }), undefined);
+    t.onHook(start(A));
     const out = t.onHook(postTool(A, "call_5", "send_message"));
     expect(out.events).toEqual([
       {
@@ -224,15 +222,10 @@ describe("child hooks", () => {
   test("a child's Stop fullyIdle finishes its card completed; with error, failed", () => {
     const c = clock();
     const t = new AgyTracker(c.now);
-    t.onTool(
-      invoke("call_i", [
-        { Prompt: "a", Role: "ra" },
-        { Prompt: "b", Role: "rb" },
-      ]),
-      undefined,
-    );
-    t.onHook(start(A, "a"));
-    t.onHook(start(B, "b"));
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    t.onHook(start(A));
+    t.onTool(invoke("call_j", { Prompt: "b", Role: "rb" }), undefined);
+    t.onHook(start(B));
     t.onHook(postTool(A, "call_1", "view_file"));
     t.onHook(postTool(A, "call_2", "run_command"));
     c.tick(72_000);
@@ -250,34 +243,29 @@ describe("child hooks", () => {
       },
       {
         type: "background_tasks",
-        tasks: [{ taskId: `call_i/${B}`, kind: "agent", description: "rb" }],
+        tasks: [{ taskId: `call_j/${B}`, kind: "agent", description: "rb" }],
       },
     ]);
     expect(t.wakeOrigin()).toBe("background_task");
     const b = t.onHook(stop(B, { error: true }));
-    expect(b.events[0]).toMatchObject({ taskId: `call_i/${B}`, outcome: "failed" });
+    expect(b.events[0]).toMatchObject({ taskId: `call_j/${B}`, outcome: "failed" });
     expect(t.waitState()).toEqual({ holds: false });
   });
 
   test("an error terminationReason fails the card", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(invoke("call_i", [{ Prompt: "a", Role: "ra" }]), undefined);
-    t.onHook(start(A, "a"));
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    t.onHook(start(A));
     const out = t.onHook(stop(A, { terminationReason: "error" }));
     expect(out.events[0]).toMatchObject({ outcome: "failed" });
   });
 
   test("manage_subagents kill stops the named child", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(
-      invoke("call_i", [
-        { Prompt: "a", Role: "ra" },
-        { Prompt: "b", Role: "rb" },
-      ]),
-      undefined,
-    );
-    t.onHook(start(A, "a"));
-    t.onHook(start(B, "b"));
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    t.onHook(start(A));
+    t.onTool(invoke("call_j", { Prompt: "b", Role: "rb" }), undefined);
+    t.onHook(start(B));
     const kill: AcpToolCall = {
       toolCallId: "call_k",
       name: "manage_subagents",
@@ -288,7 +276,7 @@ describe("child hooks", () => {
       { type: "background_task_finished", taskId: `call_i/${A}`, outcome: "stopped", summary: "" },
       {
         type: "background_tasks",
-        tasks: [{ taskId: `call_i/${B}`, kind: "agent", description: "rb" }],
+        tasks: [{ taskId: `call_j/${B}`, kind: "agent", description: "rb" }],
       },
     ]);
     // The same kill arriving as the root's hook ends nothing twice; kill_all ends the rest.
@@ -300,7 +288,7 @@ describe("child hooks", () => {
     });
     expect(viaHook.events[0]).toEqual({
       type: "background_task_finished",
-      taskId: `call_i/${B}`,
+      taskId: `call_j/${B}`,
       outcome: "stopped",
       summary: "",
     });
@@ -321,14 +309,9 @@ describe("child hooks", () => {
 
   test("onStop stops running children and drops pending entries", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(
-      invoke("call_i", [
-        { Prompt: "a", Role: "ra" },
-        { Prompt: "b", Role: "rb" },
-      ]),
-      undefined,
-    );
-    t.onHook(start(A, "a"));
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    t.onTool(invoke("call_j", { Prompt: "b", Role: "rb" }), undefined);
+    t.onHook(start(A));
     const out = t.onStop();
     expect(out).toEqual([
       { type: "background_task_finished", taskId: `call_i/${A}`, outcome: "stopped", summary: "" },
@@ -337,10 +320,10 @@ describe("child hooks", () => {
     expect(t.waitState()).toEqual({ holds: false });
   });
 
-  test("a failed invoke_subagent drops its unmatched entries", () => {
+  test("a failed invoke_subagent drops its waiting entry", () => {
     const t = new AgyTracker(clock().now);
-    t.onTool(invoke("call_i", [{ Prompt: "a", Role: "ra" }]), undefined);
-    t.onTool(invoke("call_i", [{ Prompt: "a", Role: "ra" }], "failed"), undefined);
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }), undefined);
+    t.onTool(invoke("call_i", { Prompt: "a", Role: "ra" }, "failed"), undefined);
     expect(t.waitState()).toEqual({ holds: false });
   });
 });

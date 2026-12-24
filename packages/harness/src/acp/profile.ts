@@ -47,8 +47,10 @@ export interface AcpTracker {
   };
   /** Whether open tasks hold agy's prompt open (shells, timers, subagents; not daemons), and the `waiting` event to emit after the turn ends (none for shells alone). */
   waitState(): { holds: boolean; event?: Extract<HarnessEvent, { type: "waiting" }> };
-  /** What woke a self-started turn: "background_task" or "cron" (spec §4), from the last finished task; goes to `turn_end.originKind`. */
+  /** What woke a self-started turn: "background_task" or "cron" (spec §4), from the last finished task; goes to `turn_end.originKind`. Read once per self turn: reading it consumes it. */
   wakeOrigin(): string | undefined;
+  /** A turn opened: `self` for a self-started one, false for a user prompt (a user turn clears any pending wake origin). */
+  turnStarted?(self: boolean): void;
   /** Cancel, close or exit: every open task and cron ends (`stopped`). */
   onStop(): HarnessEvent[];
   /** The subagent card key (`<invokeCallId>/<childConversationId>`, spec §5) a child conversation belongs to, once learned. */

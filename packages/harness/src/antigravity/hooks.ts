@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
 import type { HarnessEvent, HarnessHookPayload } from "@brownie/shared";
 import type { LiveEventBody } from "../live.ts";
 
 /**
- * Spec §5 and §5.1: Antigravity's subagent cards. Each `invoke_subagent` entry (`Subagents[i]`) waits for its child;
- * a child's `SessionStart` hook claims one (by `promptHash`, else the oldest free entry). The card is keyed
- * `<invokeCallId>/<childConversationId>`, and the child's hooks give its progress, its end and the tool rows ACP never shows.
+ * Spec §5 and §5.1: Antigravity's subagent cards. Each `invoke_subagent` call (agy 1.6.4 takes one flat
+ * `{Prompt, Role, TypeName}` per call) waits for its child; a child's `SessionStart` hook joins the call waiting for
+ * one: exactly when only one call waits, else the oldest, and then every waiting call's card is uncertain (a plain
+ * "Subagent": no Role, no type). The card is keyed `<invokeCallId>/<childConversationId>`, and the child's hooks give
+ * its progress, its end and the tool rows ACP never shows.
  */
 
 /** A child's tools whose calls never reach ACP (F§4, Google #2033): their rows come from the hooks. */
@@ -15,18 +16,16 @@ type Entry = {
   invokeCallId: string;
   role?: string;
   typeName?: string;
-  promptHash?: string;
-  /** The call had one entry: a child matched without its hash still shows the Role. */
-  single: boolean;
+  /** Two or more calls waited when a child joined: which child is whose isn't known, so the card shows no Role. */
+  uncertain: boolean;
 };
 
 type Row = { id: string; name: string; error: boolean };
 
 type Child = {
   id: string;
-  /** Its `SessionStart` arrived: only then can it claim an entry. */
+  /** Its `SessionStart` arrived: only then can it join a call. */
   begun: boolean;
-  promptHash?: string;
   startedAt: number;
   toolUses: number;
   lastTool?: string;
@@ -47,21 +46,22 @@ const asInput = (raw: unknown): Input =>
   raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Input) : {};
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
-/** sha256(text)[:16], hex: what `bwn hook` forwards for a child's first prompt. */
-export const agyPromptHash = (text: string): string =>
-  createHash("sha256").update(text).digest("hex").slice(0, 16);
-
-/** `rawInput` → its entries: `Subagents[]`, or the single flat `{Prompt, Role, TypeName}` seen live (F§4). */
-function entriesOf(raw: unknown): { prompt?: string; role?: string; typeName?: string }[] {
+/** `rawInput` → the call's one entry (the flat `{Prompt, Role, TypeName}`, F§4), or none before its input is known. */
+function entryOf(callId: string, raw: unknown): Entry | undefined {
   const i = asInput(raw);
-  const list = Array.isArray(i.Subagents) ? i.Subagents.map(asInput) : [i];
-  return list
-    .map((e) => ({ prompt: str(e.Prompt), role: str(e.Role), typeName: str(e.TypeName) }))
-    .filter((e) => e.prompt !== undefined || e.role !== undefined);
+  const role = str(i.Role);
+  if (str(i.Prompt) === undefined && role === undefined) return undefined;
+  const typeName = str(i.TypeName);
+  return {
+    invokeCallId: callId,
+    uncertain: false,
+    ...(role === undefined ? {} : { role }),
+    ...(typeName === undefined ? {} : { typeName }),
+  };
 }
 
 export class AgySubagents {
-  /** Every entry still waiting for a child, oldest first. */
+  /** Every call still waiting for its child, oldest first. */
   private free: Entry[] = [];
   private readonly invokes = new Set<string>();
   private readonly children = new Map<string, Child>();
@@ -73,43 +73,37 @@ export class AgySubagents {
     return this.children.get(child)?.key;
   }
 
-  /** Entries waiting for a child, held children and running cards: the parent waits on all of them. */
+  /**
+   * Calls waiting for a child and running cards: the parent waits on them. A child held before its call (begun,
+   * unmatched) doesn't hold on its own: after a cancel or stop a late `SessionStart` must not bring a Waiting back.
+   */
   holds(): boolean {
     if (this.free.length > 0) return true;
-    for (const c of this.children.values()) if (!c.closed && (c.key || c.begun)) return true;
+    for (const c of this.children.values()) if (!c.closed && c.key) return true;
     return false;
   }
 
-  /** An `invoke_subagent` call with its input: one entry per subagent, then held children are matched. */
+  /** An `invoke_subagent` call with its input: one entry, then held children join by the same rule. */
   invoke(callId: string, rawInput: unknown): HarnessEvent[] {
     if (this.invokes.has(callId)) return [];
-    const list = entriesOf(rawInput);
-    if (list.length === 0) return [];
+    const entry = entryOf(callId, rawInput);
+    if (!entry) return [];
     this.invokes.add(callId);
-    for (const e of list) {
-      const entry: Entry = { invokeCallId: callId, single: list.length === 1 };
-      if (e.role !== undefined) entry.role = e.role;
-      if (e.typeName !== undefined) entry.typeName = e.typeName;
-      if (e.prompt !== undefined) entry.promptHash = agyPromptHash(e.prompt);
-      this.free.push(entry);
-    }
-    const held = [...this.children.values()].filter((c) => c.begun && !c.key && !c.closed);
+    this.free.push(entry);
+    const held = [...this.children.values()]
+      .filter((c) => c.begun && !c.key && !c.closed)
+      .sort((a, b) => a.startedAt - b.startedAt);
+    // Two held children for the calls now waiting: which is whose isn't known either.
+    const ambiguous = held.length > 1;
     const out: HarnessEvent[] = [];
-    // Live smoke (agy 1.6.4, D27): the child's lastUserInput hash did NOT equal the entry Prompt hash,
-    // so the oldest-free-entry fallback below is the normal path; the hash match is kept for when it does.
-    // Exact hashes first, so a hash-less child never takes an entry another child's hash names.
     for (const c of held) {
-      const entry = this.free.find((e) => e.promptHash && e.promptHash === c.promptHash);
-      if (entry) out.push(...this.match(c, entry, true));
-    }
-    for (const c of held) {
-      const entry = c.key ? undefined : this.free[0];
-      if (entry) out.push(...this.match(c, entry, false));
+      if (this.free.length === 0) break;
+      out.push(...this.join(c, ambiguous));
     }
     return out;
   }
 
-  /** The call failed: its entries will get no child. */
+  /** The call failed: it will get no child. */
   invokeFailed(callId: string): void {
     this.free = this.free.filter((e) => e.invokeCallId !== callId);
   }
@@ -164,11 +158,8 @@ export class AgySubagents {
         if (c.begun) break;
         c.begun = true;
         c.startedAt = this.now();
-        if (p.promptHash !== undefined) c.promptHash = p.promptHash;
-        const byHash = this.free.find((e) => e.promptHash && e.promptHash === c.promptHash);
-        const entry = byHash ?? this.free[0];
         // No call yet (hooks race ACP): held until one arrives.
-        if (entry) events.push(...this.match(c, entry, byHash !== undefined));
+        if (this.free.length > 0) events.push(...this.join(c, false));
         break;
       }
       case "PostToolUse": {
@@ -198,12 +189,25 @@ export class AgySubagents {
     return { events, live };
   }
 
-  private match(c: Child, entry: Entry, byHash: boolean): HarnessEvent[] {
+  /**
+   * Spec §5 (D27 revised): the child joins the oldest waiting call. With exactly one waiting (and no rival child) the
+   * join is exact; with two or more, every waiting call is marked uncertain, the one joined now and the rest.
+   */
+  private join(c: Child, ambiguous: boolean): HarnessEvent[] {
+    const entry = this.free[0];
+    if (!entry) return [];
+    if (ambiguous || this.free.length > 1) for (const e of this.free) e.uncertain = true;
+    return this.match(c, entry);
+  }
+
+  private match(c: Child, entry: Entry): HarnessEvent[] {
     this.free = this.free.filter((e) => e !== entry);
     c.key = `${entry.invokeCallId}/${c.id}`;
-    // Spec §5: matched without its hash, the card shows the Role only when the call had one entry.
-    if (entry.role !== undefined && (byHash || entry.single)) c.description = entry.role;
-    if (entry.typeName && entry.typeName !== "self") c.subagentType = entry.typeName;
+    // An uncertain card is a plain "Subagent": no Role, no type.
+    if (!entry.uncertain) {
+      if (entry.role !== undefined) c.description = entry.role;
+      if (entry.typeName && entry.typeName !== "self") c.subagentType = entry.typeName;
+    }
     const out: HarnessEvent[] = [
       {
         type: "background_task_started",
@@ -240,7 +244,6 @@ export class AgySubagents {
       description: c.description ?? "",
       subagentType: c.subagentType ?? "",
       toolUses: c.toolUses,
-      tokens: 0,
       durationMs: this.now() - c.startedAt,
       ...(c.lastTool === undefined ? {} : { lastTool: c.lastTool }),
     };

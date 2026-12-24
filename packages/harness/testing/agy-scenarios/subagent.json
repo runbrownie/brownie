@@ -11,8 +11,7 @@
         "hook": {
           "hookEventName": "SessionStart",
           "conversationId": "9a39500b-56e3-4ed4-98fd-cd1cddd21b6c",
-          "rootConversationId": "$SESSION",
-          "promptHash": "e6f9153046417da6"
+          "rootConversationId": "$SESSION"
         }
       },
       {

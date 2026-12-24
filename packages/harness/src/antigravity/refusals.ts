@@ -67,7 +67,7 @@ export function classifyAgyToolFailure(
   text: string,
 ): { reasonType: "deny_rule"; reason: string } | undefined {
   if (!text.includes("Matches user-configured deny rule.")) return undefined;
-  return { reasonType: "deny_rule", reason: text.slice(0, 500) };
+  return { reasonType: "deny_rule", reason: scrubAgyText(text).slice(0, 500) };
 }
 
 /** A session call's JSON-RPC error → its `error` event; the codes `resume_*` feed the server's `isResumeUnrecoverable`. */

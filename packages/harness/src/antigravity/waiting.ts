@@ -55,6 +55,7 @@ export class AgyTracker implements AcpTracker {
   private readonly crons = new Set<string>();
   /** The open tasks, for `background_tasks` snapshots. */
   private readonly tasks = new Map<string, { kind: TaskKind; description?: string }>();
+  /** What finished last ("background_task" or "cron"), until a self turn reads it or a user turn starts. */
   private wake: string | undefined;
 
   constructor(private readonly now: () => number = Date.now) {
@@ -120,8 +121,16 @@ export class AgyTracker implements AcpTracker {
     return { holds: shell };
   }
 
+  /** Read once per self turn: consumed, so the next self turn never inherits a stale origin. */
   wakeOrigin(): string | undefined {
-    return this.wake;
+    const wake = this.wake;
+    this.wake = undefined;
+    return wake;
+  }
+
+  /** A user turn starts: what finished before it was seen in that turn, and woke nothing. */
+  turnStarted(self: boolean): void {
+    if (!self) this.wake = undefined;
   }
 
   onStop(): HarnessEvent[] {

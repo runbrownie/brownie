@@ -12,7 +12,6 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type HarnessEvent, harnessHookPayloadSchema } from "@brownie/shared";
 import { createAcpDriver } from "../src/acp/driver.ts";
-import { agyPromptHash } from "../src/antigravity/hooks.ts";
 import { AGY_ARGS, agyProfile } from "../src/antigravity/profile.ts";
 import { splitAgyCallId } from "../src/antigravity/tools.ts";
 import { AsyncQueue } from "../src/async-queue.ts";
@@ -165,8 +164,6 @@ const wire = {
   usage: 0,
   usageWithTurn: 0,
   tools: new Map<string, ToolSeen>(),
-  /** sha256(Prompt)[:16] of every invoke_subagent entry. */
-  promptHashes: new Set<string>(),
 };
 
 function seeTool(u: Obj) {
@@ -184,9 +181,6 @@ function seeTool(u: Obj) {
   if (!isObj(u.rawInput)) return;
   const raw = u.rawInput;
   for (const k of Object.keys(raw)) t.keys.add(k);
-  const entries = Array.isArray(raw.Subagents) ? raw.Subagents : "Role" in raw ? [raw] : [];
-  for (const e of entries)
-    if (isObj(e) && typeof e.Prompt === "string") wire.promptHashes.add(agyPromptHash(e.Prompt));
 }
 
 function observe(line: string) {
@@ -245,7 +239,6 @@ function tee(t: Transport): Transport {
 // ---- hooks: the scratch cwd's .agents/hooks.json runs hook.mjs, which appends to hooks.jsonl ---------------------
 
 const HOOK_JS = `// Smoke hook: appends the allowlisted payload (harnessHookPayloadSchema) plus key names; never text.
-import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 const out = (o) => appendFileSync(${JSON.stringify(HOOK_LOG)}, JSON.stringify(o) + "\\n");
 try {
@@ -255,7 +248,6 @@ try {
   const a = tc && tc.args && typeof tc.args === "object" ? tc.args : {};
   const cut = (v, n) => (typeof v === "string" ? v.slice(0, n) : undefined);
   const bool = (v) => (v === undefined || v === null ? undefined : Boolean(v));
-  const child = p.hookEventName === "SessionStart" && p.conversationId !== p.rootConversationId;
   const candidate = {
     hookEventName: p.hookEventName,
     conversationId: p.conversationId,
@@ -272,9 +264,6 @@ try {
     error: bool(p.error),
     fullyIdle: bool(p.fullyIdle),
     terminationReason: cut(p.terminationReason, 100),
-    ...(child && typeof p.lastUserInput === "string"
-      ? { promptHash: createHash("sha256").update(p.lastUserInput).digest("hex").slice(0, 16) }
-      : {}),
   };
   const r = harnessHookPayloadSchema.safeParse(candidate);
   out({
@@ -564,16 +553,6 @@ async function session() {
       childIds.length > 0 &&
         childIds.every((id) => childConvs.has(splitAgyCallId(id)?.child ?? "")),
     );
-    const childStarts = hooks.forwarded.filter(
-      (h) => h.hookEventName === "SessionStart" && h.conversationId !== h.rootConversationId,
-    );
-    const hashed = childStarts.filter((h) => h.promptHash !== undefined);
-    const d27 = hashed.length > 0 && hashed.every((h) => wire.promptHashes.has(h.promptHash ?? ""));
-    check("child SessionStart promptHash === sha256(Prompt)[:16]", d27);
-    say(`D27 lastUserInput==Prompt sha: ${yn(d27)}`);
-    say(
-      `D27 evidence: child SessionStarts=${childStarts.length}, with hash=${hashed.length}, entry Prompts hashed=${wire.promptHashes.size}`,
-    );
     const toolHooks = hooks.forwarded.filter(
       (h) => h.toolCall && h.toolCall.name !== "send_message",
     );
@@ -591,7 +570,7 @@ async function session() {
     const compacted = of("compacted")[0];
     check("/compact gives a compacted event", !!compacted);
     say(
-      `compacted: ${yn(!!compacted)}; postTokens < preTokens: ${yn(!!compacted && compacted.postTokens < compacted.preTokens)}`,
+      `compacted: ${yn(!!compacted)}; with figures (post < pre): ${yn(compacted?.postTokens !== undefined)}`,
     );
 
     // ---- the shapes ----

@@ -1,6 +1,12 @@
+import { readFileSync } from "node:fs";
 import type { HarnessEvent, HarnessHookPayload } from "@brownie/shared";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { createFakeAgy, type FakeAgy, type FakeAgyLogEntry } from "../../testing/index.ts";
+import {
+  createFakeAgy,
+  type FakeAgy,
+  type FakeAgyLogEntry,
+  type FakeAgyScenario,
+} from "../../testing/index.ts";
 import type { DriverLog } from "../process-support.ts";
 import { localTransport } from "../transport/local.ts";
 import type {
@@ -9,7 +15,6 @@ import type {
   HarnessProcess,
   HarnessStartOptions,
 } from "../types.ts";
-import { agyPromptHash } from "./hooks.ts";
 import { createAgyDriver } from "./index.ts";
 
 /**
@@ -54,7 +59,7 @@ const spec = (bin: string, over: Partial<AgentRuntimeSpec> = {}): AgentRuntimeSp
 const silent: DriverLog = { debug: () => {}, warn: () => {}, error: () => {} };
 
 async function run(
-  scenario: string,
+  scenario: string | FakeAgyScenario,
   o: { start?: Omit<HarnessStartOptions, "transport">; spec?: Partial<AgentRuntimeSpec> } = {},
 ) {
   let proc: HarnessProcess | undefined;
@@ -155,13 +160,14 @@ test("reply: session_started, a turn with text, usage without cost, turn_end wit
   expect(auth).toEqual([`Bearer ${TOKEN}`]);
 });
 
-test("tool-call: a foreground run_command is a shell call with its result, its permission allowed once", async () => {
+test("tool-call: a run_command that ends in time is a may-go-async shell call (background: true, from WaitMsBeforeAsync) with its result and no task, its permission allowed once", async () => {
   const { fake, p, events } = await run("tool-call");
   await p.send([human("m1", "Run echo ok")]);
   await until(() => count(events, "turn_end") === 1);
   expect(ofType(events, "tool_call")[0]).toMatchObject({
     callId: "call_4120938571029384756",
     name: "run_command",
+    // Every agy run_command carries WaitMsBeforeAsync, so `background` means "may go async", not "went".
     args: { op: "shell", command: "echo ok", background: true },
   });
   expect(ofType(events, "tool_result")[0]).toMatchObject({
@@ -175,7 +181,7 @@ test("tool-call: a foreground run_command is a shell call with its result, its p
   expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: false, cutId: "step-3" });
 });
 
-test("subagent: a card per child, its tool rows under the card, Waiting on subagents, the card done", async () => {
+test("subagent: one card per invoke_subagent call, the lone waiting call joined exactly (Role kept), its tool rows under the card, Waiting on subagents, the card done", async () => {
   const { fake, p, events } = await run("subagent");
   await p.send([human("m1", "Start one subagent")]);
   await until(() => events.some((e) => e.type === "turn_end" && e.originKind !== undefined));
@@ -208,20 +214,6 @@ test("subagent: a card per child, its tool rows under the card, Waiting on subag
   const ends = ofType(events, "turn_end");
   expect(ends.at(-1)).toMatchObject({ isError: false, originKind: "background_task" });
   expect(ends.at(-1)?.cutId).toBe("step-7");
-  // The child's SessionStart carried the hash of its Prompt.
-  const start = fake
-    .log()
-    .find(
-      (e) =>
-        e.kind === "hook" &&
-        e.payload.hookEventName === "SessionStart" &&
-        e.payload.conversationId === CHILD,
-    );
-  expect(start).toMatchObject({
-    payload: {
-      promptHash: agyPromptHash("Run the shell command `echo sub-ok` and report the output."),
-    },
-  });
 });
 
 test("background-command: the own Stop ends the turn with no waiting; the command's end wakes a turn", async () => {
@@ -467,9 +459,25 @@ test("compact: /compact is a prompt; compacted manual with the context before an
   expect(rpcs(fake, "session/prompt")[1]?.params).toMatchObject({
     prompt: [{ type: "text", text: "/compact" }],
   });
-  const compacted = ofType(events, "compacted")[0];
-  expect(compacted).toMatchObject({ trigger: "manual", preTokens: 11550 });
-  expect(compacted?.preTokens ?? 0).toBeGreaterThan(compacted?.postTokens ?? 0);
+  expect(ofType(events, "compacted")).toEqual([
+    { type: "compacted", trigger: "manual", preTokens: 11550, postTokens: 3120 },
+  ]);
+  expect(ofType(events, "turn_end")[1]).toMatchObject({ isError: false, command: "compact" });
+});
+
+test("compact: when the context didn't shrink, compacted carries no figures", async () => {
+  // The compact scenario with the size after /compact raised to the size before it.
+  const scenario = JSON.parse(
+    readFileSync(new URL("../../testing/agy-scenarios/compact.json", import.meta.url), "utf8"),
+  ) as { onPrompt: { update: { used?: number } }[][] };
+  const sized = scenario.onPrompt[1]?.[0];
+  if (sized) sized.update.used = 11550;
+  const { p, events } = await run(scenario as unknown as FakeAgyScenario);
+  await p.send([human("m1", "hi")]);
+  await until(() => count(events, "turn_end") === 1);
+  await p.control("compact");
+  await until(() => count(events, "turn_end") === 2);
+  expect(ofType(events, "compacted")).toEqual([{ type: "compacted", trigger: "manual" }]);
   expect(ofType(events, "turn_end")[1]).toMatchObject({ isError: false, command: "compact" });
 });
 
