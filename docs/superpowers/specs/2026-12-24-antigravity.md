@@ -84,6 +84,19 @@ Rules, skills, `AGENTS.md` and `GEMINI.md` are inert and stay allowed.
 
 **The refusal** is a `WorkspaceError(…, "config")` naming the first file found, its path relative to the workspace or the repo root (CPO, final): "Antigravity won't start: the workspace has {path}, which would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Remove it, then Restart." It shows as Errored with Restart, plus "Open in Files" when the file is in the drive. It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
 
+**On Docker the home is scrubbed instead (D38, R2).** There the cwd is `/home/agent`, the agent's own home volume, so the walk would find whatever the agent wrote into its home and refuse every later start. Instead, the adapter's `dockerHomeScrub` lists the same files under `$HOME`, and the first live process of the workspace removes them before agy starts, as Codex does for `.agents/skills`:
+- in `.agents/`, `.agent/`, `_agents/` and `_agent/`: `hooks.json`, `mcp_config.json`, `agents` and `plugins`;
+- and `.gemini/config.json`.
+
+`.agents/skills` and the other inert files stay. Host keeps the refusal: there the home is the person's own and is never scrubbed.
+
+**The scrub is never silent (CPO).** The home-scrub exec prints each entry it actually removed, and the start posts one notice line per file, in the existing start-notice path (as the MCP notice): "Removed {path} from this agent's home: it would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Antigravity settings come from Configure." Nothing there means no notice. How the exec reports it (#362 holds):
+- The script stays one `/bin/sh -c` constant with the fixed root-exec `PATH`, the paths as argv, never interpolated. It uses only shell builtins (`[`, `printf`) plus the `rm` it already runs: `rc=0; for p in "$@"; do if [ -e "$HOME/$p" ] || [ -L "$HOME/$p" ]; then if rm -rf -- "$HOME/$p"; then printf '%s\n' "$p"; else rc=1; fi; fi; done; exit $rc`. `-L` catches a dangling link. `rc` also stops a later success from hiding an earlier `rm` failure, which today's one-liner allows.
+- The server keeps only the stdout lines that are exactly one of the entries it asked for, once each, in its own order. Anything else is ignored, which fails closed. A non-zero exit is still "Could not clear the harness's user folders in the container."
+- Codex's scrub runs the same script, but its entry has no `adds`, so it never gets a notice. Its behavior is otherwise unchanged.
+
+**A start that joins a live workspace** skips the scrub, since that home is in use. It runs the same loop without the `rm` (check only), over the entries that have an `adds`. If any exists, the start refuses with the §3.1 copy above ("the workspace has .agents/hooks.json, …"), because the cwd is that home. Without this check, a joined start would load a file the scrub never removed.
+
 ## 4. Turns, steering, cancel, wake-ups
 
 The driver keeps a queue of open `session/prompt` requests and a **turn** state. Brownie's turn is not agy's prompt. Brownie's turn follows what the agent is doing, the way Claude's does: it ends when the agent stops and waits, even if agy's prompt stays open behind that wait (design review M1).
@@ -235,8 +248,10 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **`mcpServers` are passed on every new, resume, load and fork.** agy keeps them per session and doesn't save them (F§8).
   - Stdio entries `{name, command, args, env}` and HTTP entries `{type: "http", name, url, headers}`.
   - Brownie's own MCP server goes as HTTP with its bearer header.
-  - SSE isn't offered: a server that's SSE-only is a `configIssues` entry ("Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.").
-  - Secrets referenced by a server are wrapped with `bwn run`, as for Codex.
+  - SSE isn't offered: a server that's SSE-only is a `configIssues` entry ("Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL."). A server with neither a command nor a URL is one too ("Antigravity needs a command (stdio) or a Streamable HTTP URL.").
+  - Secrets referenced by a stdio server are wrapped with `bwn run`, as for Codex.
+  - An HTTP server whose headers reference a granted secret is left out with `MCP_SECRET_MSG.remote` and posted in the start's MCP notice, the same as Codex (R1, PR 4). It is not a new gap: an HTTP header can't go through `bwn run`.
+  - A server that uses a `${NAME}` that isn't one of the agent's env variables or granted secrets is left out with "It uses ${NAME}, which isn't one of this agent's env variables or secrets." (CPO).
 - **`session/load`** is used only by the fake's tests, never by a start. Brownie's own history is the record.
 
 ## 10. Models, efforts and usage
@@ -393,3 +408,5 @@ The plan (`docs/superpowers/plans/2026-12-24-antigravity.md`, "Spec points this 
 - **Per-session MCP servers:** `AgentRuntimeSpec.sessionMcpServers` (new). Header values keep `${VAR}`, and the driver fills them in from the env when it sends them.
 - **Stop all background work:** the interrupt route lets it through (instead of 409 `no_open_turn`) when background tasks are open on a harness without `stop_task`.
 - **Image pin:** two files, `agy-version` (`1.6.4`) and `agy-build` (Google's build id, needed by the download URL).
+- **D7 on Docker (D38, PR 4):** the home is scrubbed, with one notice per removed file; a joined start checks and refuses instead; Host refuses (§3.1).
+- **HTTP MCP headers with secrets (R1):** left out with `MCP_SECRET_MSG.remote`, as Codex does (§9).

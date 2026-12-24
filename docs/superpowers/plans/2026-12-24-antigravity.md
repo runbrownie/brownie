@@ -28,7 +28,10 @@
   - "Antigravity credential {name} is out of quota."
   - "Google rejected this key."
   - "Sign-in didn't complete. Try again."
-  - "Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL."
+  - "Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL."
+  - "Antigravity needs a command (stdio) or a Streamable HTTP URL."
+  - "It uses ${NAME}, which isn't one of this agent's env variables or secrets."
+  - "Removed {path} from this agent's home: it would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Antigravity settings come from Configure." (D38, one line per removed file)
   - Consent (§8, depends on M3, pending with Or): own-only "Only your agents can use this account. Google's terms don't allow sharing one person's plan."; shared "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other people's agents."
   - The rest (S2-S6, S9, S12, M6, the popover action) is quoted in the PR that uses it.
 - No "Preview" label, no backward compatibility, no data migrations (a generated drizzle schema migration is fine).

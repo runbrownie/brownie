@@ -119,6 +119,41 @@ The index's Global Constraints apply in full. Branch `feat/agy-4-server-adapter`
 - [ ] **Step 4: Run** the test. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(server): Antigravity refuses repo-level hooks, MCP servers, agents and plugins`.
 
+### Task 2b: On Docker, scrub the home and say so (D38, spec §3.1)
+
+**Files:**
+- Modify: `apps/server/src/harnesses/types.ts`: `dockerHomeScrub?: readonly { path: string; adds?: AgyCustomizationKind }[]`, with the kind union (`"hooks" | "MCP servers" | "agents" | "plugins" | "environment variables"`) exported from `antigravity/repo-check.ts` or moved to `types.ts`.
+- Modify: `apps/server/src/harnesses/codex/adapter.ts`: `[{ path: ".agents/skills" }]` (no `adds`: never a notice).
+- Modify: `apps/server/src/harnesses/antigravity/adapter.ts`: the list, built from the same table `repo-check.ts` walks, so the two can't drift:
+  - in `.agents`, `.agent`, `_agents` and `_agent`: `hooks.json` → hooks, `mcp_config.json` → MCP servers, `agents` → agents, `plugins` → plugins;
+  - `.gemini/config.json` → environment variables.
+- Modify: `apps/server/src/runtime/docker/exec-transport.ts`:
+  - `HOME_SCRUB` becomes the spec §3.1 script (builtins plus `rm`, argv only, `rc`), and a `HOME_CHECK` constant is the same loop without `rm`.
+  - `homeScrubOf` returns the entries.
+  - After an exit-0 scrub, the removed entries are the stdout lines that exactly match a requested path, deduped and in request order (fails closed). If any of them has an `adds`, call the new dep `homeScrubbed(agentId, removed: { path; adds }[])`.
+  - A joined start (today's early return) runs `HOME_CHECK` over the entries with `adds`. A hit fails the start with the §3.1 refusal copy, using the first hit's path and kind, the same way `SCRUB_FAILED` fails it. With no `adds` entries (Codex), it returns as today, with no exec.
+- Modify: `apps/server/src/app.ts` (`dockerTransportReads`): `homeScrubbed: (id, removed) => runtimes.byId(id)?.homeScrubbedNotice(removed)`. Add `AgentRuntime.homeScrubbedNotice`, which calls `addNotice("home_scrubbed", notices.homeScrubbed(removed))` and catches and logs like the MCP notice: it never fails the start. Also add the notice type wherever notice types are listed.
+- Modify: `apps/server/src/agents/notices.ts`: `homeScrubbed`, one line per file: `Removed {path} from this agent's home: it would add {adds} Brownie doesn't control. Antigravity settings come from Configure.`
+- Test: `exec-transport.test.ts`, the antigravity adapter test, `notices` test.
+
+**Interfaces:** Host is untouched (Task 2's refusal). The scrub runs on the first live process only, as today.
+
+- [ ] **Step 1: Write the failing tests**:
+  - `"a removed .agents/hooks.json posts the home_scrubbed notice naming it"`;
+  - `"nothing to remove posts no notice"`;
+  - `"two removed files give two lines, in list order"`;
+  - `"stdout lines that aren't a requested path are ignored"`;
+  - `"Codex's .agents/skills scrub posts no notice and runs the same argv"`;
+  - `"a failing rm before a succeeding one still fails the start with SCRUB_FAILED"` (the `rc` fix);
+  - `"a joined start with .agents/hooks.json present is refused with the §3.1 copy"`;
+  - `"a joined start with nothing present starts, and a joined Codex start runs no exec"`;
+  - `"the scrub and check execs use ROOT_EXEC_ENV and /bin/sh"` (#362);
+  - `"the adapter's scrub list and repo-check's table are the same files"`.
+- [ ] **Step 2: Run** `pnpm vitest run apps/server/src/runtime/docker/exec-transport.test.ts apps/server/src/harnesses/antigravity/` plus the notices test. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same tests, plus `apps/server/src/harnesses/codex/adapter.test.ts`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(server): Antigravity scrubs agent-written customizations from the Docker home and says so`.
+
 ### Task 3: MCP servers per session
 
 **Files:**
@@ -132,8 +167,10 @@ The index's Global Constraints apply in full. Branch `feat/agy-4-server-adapter`
   - A server whose command, args or env references a granted secret is wrapped with `bwn run`, reusing `planMcpSecrets` from `@brownie/shared` as `codex/mcp.ts` does.
   - Its `env` then carries `BROWNIE_AGENT_TOKEN` / `BROWNIE_URL` as `${…}` placeholders.
 - HTTP servers: headers are passed with `${VAR}` placeholders kept. The driver expands them from `spec.env` (PR 2).
-- An SSE server is left out, and `agyConfigIssues` gives the copy verbatim: `Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.`
-- An unknown `${VAR}` that isn't a granted secret or Brownie's goes to `leftOut`, with Codex's message.
+- An SSE server is left out, and `agyConfigIssues` gives the copy verbatim: `Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL.`
+- A server with neither a command nor a URL: `agyConfigIssues` gives `Antigravity needs a command (stdio) or a Streamable HTTP URL.`
+- An HTTP server whose headers reference a granted secret goes to `leftOut` with `MCP_SECRET_MSG.remote`, as Codex does (R1).
+- An unknown `${VAR}` that isn't one of the agent's env variables, a granted secret or Brownie's goes to `leftOut` with the CPO copy: `It uses ${NAME}, which isn't one of this agent's env variables or secrets.`
 
 - [ ] **Step 1: Write the failing tests**:
   - `"brownie's server is http with the token placeholder"`;
