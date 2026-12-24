@@ -176,7 +176,7 @@ export function createCodexAdapter(o: {
     contextFile: codexContextFile,
     instructions: { notesBy: "inline", notes: codexInstructionNotes },
     // Codex's user-scope skills: the container's writable layer outlives a process (spec §13.2).
-    dockerHomeScrub: [".agents/skills"],
+    dockerHomeScrub: [{ path: ".agents/skills" }],
     isResumeUnrecoverable,
   };
 }

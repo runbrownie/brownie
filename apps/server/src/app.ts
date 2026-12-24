@@ -78,7 +78,12 @@ import {
 } from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
 import { sweepThrowaways } from "./harnesses/throwaway.ts";
-import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses/types.ts";
+import type {
+  AgyCustomizationKind,
+  HarnessOverrides,
+  HarnessRegistry,
+  ImageLabels,
+} from "./harnesses/types.ts";
 import { corsHook } from "./http/cors.ts";
 import { InboxStore } from "./inbox/inbox-store.ts";
 import { KitIndex } from "./kits/kit-index.ts";
@@ -513,6 +518,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     commOf: (id: HarnessId) => harnesses.get(id).binary.name,
     binOf: (id: HarnessId) => harnesses.get(id).binary.docker,
     homeScrubOf: (id: HarnessId) => harnesses.get(id).dockerHomeScrub ?? [],
+    // Antigravity spec §3.1: the customizations a start's home scrub removed, told in a passive notice.
+    homeScrubbed: (id: string, removed: { path: string; adds: AgyCustomizationKind }[]) =>
+      void runtimes.byId(id)?.homeScrubbedNotice(removed),
     // A process's transport starts from its loaded runtime (built below), which names the agent. An unloaded one
     // (never expected) falls back to the agent itself, its own owner in B1; B2's sessions always have a runtime.
     ownerOf: (id: string) => {

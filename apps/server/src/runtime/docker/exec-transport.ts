@@ -8,6 +8,8 @@ import {
   type TransportExit,
 } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
+import { agyCustomizationMessage } from "../../harnesses/antigravity/repo-check.ts";
+import type { AgyCustomizationKind, HomeScrubEntry } from "../../harnesses/types.ts";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
 import type { WorkspaceHosts } from "../workspace-host.ts";
@@ -40,10 +42,16 @@ const AGENT_IDENTITY_ENV = {
   SHELL: "/bin/bash",
 } as const;
 /**
- * Empties each `$HOME/<path>` (argv entries, never interpolated) as the agent, before the harness starts. Runs under
- * `/bin/sh` with the fixed root-exec `PATH`, so the bare `rm` is `/usr/bin/rm`, never an agent-planted one.
+ * Removes each `$HOME/<path>` that exists (argv entries, never interpolated) as the agent, before the harness starts,
+ * and prints each path it removed, one per line (Antigravity spec §3.1). Runs under `/bin/sh` with the fixed root-exec
+ * `PATH`: `[` and `printf` are builtins and the bare `rm` is `/usr/bin/rm`, never an agent-planted one. `-L` catches a
+ * dangling link; `rc` keeps an earlier `rm` failure from being hidden by a later success.
  */
-export const HOME_SCRUB = 'for p in "$@"; do rm -rf -- "$HOME/$p"; done';
+export const HOME_SCRUB =
+  'rc=0; for p in "$@"; do if [ -e "$HOME/$p" ] || [ -L "$HOME/$p" ]; then if rm -rf -- "$HOME/$p"; then printf \'%s\\n\' "$p"; else rc=1; fi; fi; done; exit $rc';
+/** `HOME_SCRUB`'s loop without the `rm`: prints each path that exists (a joined start's check, spec §3.1). */
+export const HOME_CHECK =
+  'for p in "$@"; do if [ -e "$HOME/$p" ] || [ -L "$HOME/$p" ]; then printf \'%s\\n\' "$p"; fi; done';
 const SCRUB_FAILED = "Could not clear the harness's user folders in the container.";
 /** terminate never hangs a stop on a daemon that doesn't answer: past this it reports failure. */
 export const TERMINATE_BOUND_MS = 5_000;
@@ -95,7 +103,12 @@ export function dockerTransport(d: {
    * Folders under the container user's home the harness reads on its own (Codex's user-scope skills, spec §13.2),
    * emptied before every start so nothing the agent planted there persists into the next process. None: no exec.
    */
-  homeScrubOf?: (harnessId: HarnessId) => readonly string[];
+  homeScrubOf?: (harnessId: HarnessId) => readonly HomeScrubEntry[];
+  /**
+   * The customizations a start's scrub removed (the entries with `adds`), in the scrub list's order: told in a passive
+   * notice (Antigravity spec §3.1). Not awaited; it never fails the start.
+   */
+  homeScrubbed?: (agentId: string, removed: { path: string; adds: AgyCustomizationKind }[]) => void;
   /**
    * The workspace owner (id and ref) of an agent's process (B1): the container and its home are the owner's.
    * Absent or undefined: the agent is its own owner.
@@ -128,16 +141,36 @@ export function dockerTransport(d: {
     const pidFile = PLAIN_REF.test(spec.ref) ? harnessPidFile(spec.ref) : undefined;
     const scrub = d.homeScrubOf?.(spec.harness.id) ?? [];
     const owner = d.ownerOf?.(spec.agentId) ?? { id: spec.agentId, ref: spec.ref };
-    const scrubbed = async (id: string) => {
-      if (scrub.length === 0) return;
-      // Only the first live process of the workspace scrubs, so a start never empties a home another process uses.
-      if (d.hosts?.joined(owner.id, spec.agentId)) return;
+    /** The entries that are customizations: told when removed, and checked by a joined start (spec §3.1). */
+    const told = scrub.flatMap((e) => (e.adds ? [{ path: e.path, adds: e.adds }] : []));
+    /**
+     * Runs `script` over the entries' paths (argv, never interpolated). `hits`: the entries whose path is exactly one of
+     * its stdout lines, once each, in the entries' order; any other line is ignored (fails closed).
+     */
+    const homeExec = async <E extends HomeScrubEntry>(id: string, script: string, entries: E[]) => {
       const r = await d.docker.execRun(id, {
-        cmd: ["/bin/sh", "-c", HOME_SCRUB, "sh", ...scrub],
+        cmd: ["/bin/sh", "-c", script, "sh", ...entries.map((e) => e.path)],
         user: d.containers.execUser(),
         env: [...ROOT_EXEC_ENV, ...identityEnv()],
       });
-      if (r.code !== 0) throw new Error(SCRUB_FAILED);
+      const printed = new Set(r.stdout.split("\n"));
+      return { ok: r.code === 0, hits: entries.filter((e) => printed.has(e.path)) };
+    };
+    const scrubbed = async (id: string) => {
+      if (scrub.length === 0) return;
+      // Only the first live process of the workspace scrubs, so a start never empties a home another process uses.
+      // A joined start checks instead: a customization left there would be loaded, so it refuses (spec §3.1).
+      if (d.hosts?.joined(owner.id, spec.agentId)) {
+        if (told.length === 0) return;
+        const r = await homeExec(id, HOME_CHECK, told);
+        if (!r.ok) throw new Error(SCRUB_FAILED);
+        if (r.hits[0]) throw new Error(agyCustomizationMessage(r.hits[0]));
+        return;
+      }
+      const r = await homeExec(id, HOME_SCRUB, [...scrub]);
+      if (!r.ok) throw new Error(SCRUB_FAILED);
+      const removed = told.filter((e) => r.hits.some((h) => h.path === e.path));
+      if (removed.length) d.homeScrubbed?.(spec.agentId, removed);
     };
     /**
      * The process group this process leads, recorded once its start is verified (see `verify`). Only with `hosts`: a

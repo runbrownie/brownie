@@ -11,6 +11,7 @@ import type { HarnessAdapter } from "../types.ts";
 import { deliverAgyCredential } from "./credential.ts";
 import { agyConfigIssues } from "./mcp.ts";
 import { type AgyModelSource, agyModelLister } from "./models.ts";
+import { AGY_HOME_SCRUB } from "./repo-check.ts";
 import { GEMINI_KEY_REJECTED, verifyGeminiKey } from "./verify.ts";
 import { prepareAgyWorkspace } from "./workspace.ts";
 
@@ -99,6 +100,8 @@ export function createAgyAdapter(o: {
     configIssues: (e) => agyConfigIssues({ mcpServers: e.mcpServers }),
     processDir: agyHomeOf,
     contextFile: (processDir) => `${processDir}/AGENTS.md`,
+    // On Docker the cwd is the agent's home: its customizations are removed and told instead of refused (spec §3.1).
+    dockerHomeScrub: AGY_HOME_SCRUB,
     instructions: { notesBy: "inline", notes: agyInstructionNotes },
     isResumeUnrecoverable,
   };

@@ -92,6 +92,17 @@ export type PreparedWorkspace = {
 };
 
 /** Why Codex couldn't refresh a ChatGPT sign-in, from its fixed words (`classifyCodexCredentialError`). */
+/** What an Antigravity customization file would add beside Brownie's own (Antigravity spec §3.1). */
+export type AgyCustomizationKind =
+  | "hooks"
+  | "MCP servers"
+  | "agents"
+  | "plugins"
+  | "environment variables";
+
+/** One `dockerHomeScrub` entry: a path under `$HOME`, and what it would add when it is a customization (told). */
+export type HomeScrubEntry = { path: string; adds?: AgyCustomizationKind };
+
 export type RefreshFailure = "expired" | "reused" | "revoked" | "other";
 
 /** The harness's own lines in the generated instructions: no builder session names a harness. */
@@ -181,10 +192,12 @@ export interface HarnessAdapter {
   /** Where the generated instructions go: in the process's own folder. */
   contextFile(processDir: string): string;
   /**
-   * Folders under the container user's home the harness reads by itself, emptied before each Docker start (Codex's
-   * user-scope `.agents/skills`, spec §13.2). The host user's home (local runtime) is never touched.
+   * Files and folders under the container user's home the harness reads by itself, removed before the first live
+   * process of a workspace starts on Docker (Codex's user-scope `.agents/skills`, spec §13.2; Antigravity's
+   * customizations, Antigravity spec §3.1). An entry with `adds` is told in a `home_scrubbed` notice when it was removed,
+   * and refuses a start that joins a live workspace while it exists. The host user's home is never touched.
    */
-  dockerHomeScrub?: readonly string[];
+  dockerHomeScrub?: readonly HomeScrubEntry[];
   /** What the harness adds to the generated instructions' "Your workspace" (spec §15). */
   instructions: InstructionLines;
   /** Whether a failed `--resume` can never succeed on retry (the session is gone, or its history is unusable). */

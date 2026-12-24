@@ -7,6 +7,7 @@ import {
   createAgyAdapter,
   isResumeUnrecoverable,
 } from "./adapter.ts";
+import { findAgyCustomization } from "./repo-check.ts";
 
 type ErrorEvent = Extract<HarnessEvent, { type: "error" }>;
 const err = (code?: string): ErrorEvent => ({
@@ -123,4 +124,23 @@ test("configIssues: an SSE server is Antigravity's own warning", () => {
         "Antigravity can't use SSE MCP servers. Use a command (stdio) or a Streamable HTTP URL.",
     },
   ]);
+});
+
+test("D38: the adapter's scrub list and repo-check's table are the same files", async () => {
+  const scrub = adapter().dockerHomeScrub ?? [];
+  // Every spelling of the folder times its four files, plus the environment variables file.
+  expect(scrub).toHaveLength(4 * 4 + 1);
+  expect(scrub).toContainEqual({ path: ".agents/hooks.json", adds: "hooks" });
+  expect(scrub).toContainEqual({ path: "_agent/mcp_config.json", adds: "MCP servers" });
+  expect(scrub).toContainEqual({ path: ".gemini/config.json", adds: "environment variables" });
+  // Each entry, alone in a workspace, is exactly what the walk finds and refuses with.
+  for (const e of scrub) {
+    const p = `/w/${e.path}`;
+    const fs = {
+      exists: async (x: string) => x === p || p.startsWith(`${x}/`),
+      isDir: async (x: string) => p.startsWith(`${x}/`) || (x === p && !p.endsWith(".json")),
+      isLink: async () => false,
+    };
+    expect(await findAgyCustomization("/w", fs), e.path).toEqual(e);
+  }
 });

@@ -1,7 +1,6 @@
-export type AgyCustomization = {
-  path: string;
-  adds: "hooks" | "MCP servers" | "agents" | "plugins" | "environment variables";
-};
+import type { AgyCustomizationKind, HomeScrubEntry } from "../types.ts";
+
+export type AgyCustomization = { path: string; adds: AgyCustomizationKind };
 
 type CheckFs = {
   exists(p: string): Promise<boolean>;
@@ -11,11 +10,22 @@ type CheckFs = {
 };
 
 const FOLDERS = [".agents", ".agent", "_agents", "_agent"];
-const FILES: [string, AgyCustomization["adds"], "file" | "dir"][] = [
+const FILES: [string, AgyCustomizationKind, "file" | "dir"][] = [
   ["hooks.json", "hooks", "file"],
   ["mcp_config.json", "MCP servers", "file"],
   ["agents", "agents", "dir"],
   ["plugins", "plugins", "dir"],
+];
+/** Antigravity's environment variables file. */
+const ENV_FILE: AgyCustomization = { path: ".gemini/config.json", adds: "environment variables" };
+
+/**
+ * The same files under the Docker home (spec §3.1, D38): removed by the first live process's scrub, and checked by a
+ * start that joins a live workspace. Built from the table the walk uses, so the two can't drift.
+ */
+export const AGY_HOME_SCRUB: readonly HomeScrubEntry[] = [
+  ...FOLDERS.flatMap((f) => FILES.map(([name, adds]) => ({ path: `${f}/${name}`, adds }))),
+  ENV_FILE,
 ];
 
 const join = (dir: string, name: string) => (dir === "/" ? `/${name}` : `${dir}/${name}`);
@@ -58,8 +68,8 @@ export async function findAgyCustomization(
         }
       }
     }
-    if (await fs.exists(join(join(dir, ".gemini"), "config.json"))) {
-      return { path: rel(".gemini/config.json"), adds: "environment variables" };
+    if (await fs.exists(join(dir, ENV_FILE.path))) {
+      return { path: rel(ENV_FILE.path), adds: ENV_FILE.adds };
     }
   }
   return undefined;
