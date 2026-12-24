@@ -8,6 +8,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
@@ -547,10 +549,7 @@ describe("HOME_SCRUB and HOME_CHECK under /bin/sh", () => {
     });
     return { code: r.status, stdout: r.stdout };
   };
-  const scratch = () => {
-    mkdirSync("/tmp/dev-agy-pr4", { recursive: true });
-    return mkdtempSync("/tmp/dev-agy-pr4/home-");
-  };
+  const scratch = () => mkdtempSync(join(tmpdir(), "home-scrub-"));
 
   test("prints each path it removed, including a dangling link, and skips what isn't there", () => {
     const home = scratch();

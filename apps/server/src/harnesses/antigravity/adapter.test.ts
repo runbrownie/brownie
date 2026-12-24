@@ -19,7 +19,7 @@ const err = (code?: string): ErrorEvent => ({
 const key = { kind: "api_key", name: "gemini-team" };
 const google = (account?: { key: string }) => ({
   kind: "google",
-  name: "or@example.com",
+  name: "work@example.com",
   ...(account ? { account: { ...account, marked: false } } : {}),
 });
 const who = (credential?: object) => ({ handle: "a1", ...(credential ? { credential } : {}) });
@@ -37,12 +37,12 @@ test("classify: each code → its CPO copy", () => {
     rejected: true,
   });
   expect(c(err("agy_sign_in"), who(google({ key: "acct1" })) as never)).toEqual({
-    message: "Antigravity credential or@example.com needs you to sign in again.",
+    message: "Antigravity credential work@example.com needs you to sign in again.",
     rejected: false,
     lostSignIn: "acct1",
   });
   expect(c(err("agy_sign_in"), who(google()) as never)).toEqual({
-    message: "Antigravity credential or@example.com needs you to sign in again.",
+    message: "Antigravity credential work@example.com needs you to sign in again.",
     rejected: false,
   });
   expect(c(err("agy_sign_in"), who(key) as never)).toEqual({
