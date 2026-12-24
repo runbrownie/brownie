@@ -122,6 +122,50 @@ describe("joining children to calls", () => {
     });
   });
 
+  test("two held children, then two sequential calls: both cards uncertain", () => {
+    const t = new AgyTracker(clock().now);
+    t.onHook(start(A));
+    t.onHook(start(B));
+    const one = t.onTool(
+      invoke("call_1", { Prompt: "one", Role: "first", TypeName: "reviewer" }),
+      undefined,
+    );
+    expect(started(one)).toEqual([
+      { type: "background_task_started", taskId: `call_1/${A}`, callId: "call_1", kind: "agent" },
+    ]);
+    // B is the only held child for the only waiting call, but it might as well be call_1's: still no Role.
+    const two = t.onTool(
+      invoke("call_2", { Prompt: "two", Role: "second", TypeName: "reviewer" }),
+      undefined,
+    );
+    expect(started(two)).toEqual([
+      { type: "background_task_started", taskId: `call_2/${B}`, callId: "call_2", kind: "agent" },
+    ]);
+  });
+
+  test("a child that starts after a stop doesn't join the next turn's call", () => {
+    const t = new AgyTracker(clock().now);
+    t.turnStarted(false);
+    t.onTool(invoke("call_1", { Prompt: "one", Role: "first" }), undefined);
+    t.onStop();
+    expect(t.onHook(start(A)).events).toEqual([]);
+    t.turnStarted(false);
+    expect(
+      started(t.onTool(invoke("call_2", { Prompt: "two", Role: "second" }), undefined)),
+    ).toEqual([]);
+    expect(t.parentOf(A)).toBeUndefined();
+    // The next turn's own child joins its call exactly.
+    expect(started(t.onHook(start(B)).events)).toEqual([
+      {
+        type: "background_task_started",
+        taskId: `call_2/${B}`,
+        callId: "call_2",
+        kind: "agent",
+        description: "second",
+      },
+    ]);
+  });
+
   test("a call input without Prompt or Role waits for its update; the call keeps one card", () => {
     const t = new AgyTracker(clock().now);
     t.onTool({ toolCallId: "call_i", name: "invoke_subagent", status: "pending" }, undefined);

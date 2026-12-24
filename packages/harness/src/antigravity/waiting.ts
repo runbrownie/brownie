@@ -131,6 +131,7 @@ export class AgyTracker implements AcpTracker {
   /** A user turn starts: what finished before it was seen in that turn, and woke nothing. */
   turnStarted(self: boolean): void {
     if (!self) this.wake = undefined;
+    this.subagents.turnStarted();
   }
 
   onStop(): HarnessEvent[] {

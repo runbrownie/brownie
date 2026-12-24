@@ -26,6 +26,8 @@ type Child = {
   id: string;
   /** Its `SessionStart` arrived: only then can it join a call. */
   begun: boolean;
+  /** Held while a rival held child joined a call: whichever call it joins, its card shows no Role either. */
+  uncertain: boolean;
   startedAt: number;
   toolUses: number;
   lastTool?: string;
@@ -65,6 +67,8 @@ export class AgySubagents {
   private free: Entry[] = [];
   private readonly invokes = new Set<string>();
   private readonly children = new Map<string, Child>();
+  /** Stopped (cancel, exit) and no turn since: a child that shows up now is a leftover and joins nothing. */
+  private stopped = false;
 
   constructor(private readonly now: () => number) {}
 
@@ -93,8 +97,9 @@ export class AgySubagents {
     const held = [...this.children.values()]
       .filter((c) => c.begun && !c.key && !c.closed)
       .sort((a, b) => a.startedAt - b.startedAt);
-    // Two held children for the calls now waiting: which is whose isn't known either.
+    // Two held children for the calls now waiting: which is whose isn't known either, nor for the ones left held.
     const ambiguous = held.length > 1;
+    if (ambiguous) for (const c of held) c.uncertain = true;
     const out: HarnessEvent[] = [];
     for (const c of held) {
       if (this.free.length === 0) break;
@@ -126,9 +131,15 @@ export class AgySubagents {
   /** Cancel, close or exit: every card stops and nothing waits any more. */
   stopAll(): HarnessEvent[] {
     this.free = [];
+    this.stopped = true;
     const out: HarnessEvent[] = [];
     for (const c of this.children.values()) out.push(...this.close(c));
     return out;
+  }
+
+  /** A turn starts: children from here on may join its calls. */
+  turnStarted(): void {
+    this.stopped = false;
   }
 
   /** Folds one hook. The root's own hooks only matter for `manage_subagents`. */
@@ -145,10 +156,12 @@ export class AgySubagents {
       c = {
         id: p.conversationId,
         begun: false,
+        uncertain: false,
         startedAt: this.now(),
         toolUses: 0,
         rows: [],
-        closed: false,
+        // After a stop, before the next turn: a late child of the stopped turn, never to join a later call.
+        closed: this.stopped,
       };
       this.children.set(c.id, c);
     }
@@ -191,12 +204,14 @@ export class AgySubagents {
 
   /**
    * Spec §5 (D27 revised): the child joins the oldest waiting call. With exactly one waiting (and no rival child) the
-   * join is exact; with two or more, every waiting call is marked uncertain, the one joined now and the rest.
+   * join is exact; with two or more (or two held children, now or when this one was held), every waiting call is
+   * marked uncertain, the one joined now and the rest.
    */
   private join(c: Child, ambiguous: boolean): HarnessEvent[] {
     const entry = this.free[0];
     if (!entry) return [];
-    if (ambiguous || this.free.length > 1) for (const e of this.free) e.uncertain = true;
+    if (ambiguous || c.uncertain || this.free.length > 1)
+      for (const e of this.free) e.uncertain = true;
     return this.match(c, entry);
   }
 
