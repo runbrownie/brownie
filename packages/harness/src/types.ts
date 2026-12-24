@@ -6,6 +6,7 @@ import type {
   HarnessId,
   MessageKind,
 } from "@brownie/shared";
+import type { AcpMcpServer } from "./acp/profile.ts";
 import type { LiveEvent } from "./live.ts";
 import type { TransportFactory } from "./transport/types.ts";
 
@@ -33,6 +34,8 @@ export interface AgentRuntimeSpec {
   effort?: string;
   harness: HarnessLaunch;
   mounts: Mount[];
+  /** The MCP servers a harness takes per session (ACP); header and env values may hold `${VAR}`, expanded from `env` at send time. */
+  sessionMcpServers?: AcpMcpServer[];
 }
 
 export interface BrownieMessage {
