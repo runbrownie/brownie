@@ -163,6 +163,23 @@ describe("neutral harness events", () => {
       }).success,
     ).toBe(false);
   });
+
+  test("turn_end carries an optional cutId and context size", () => {
+    const end = anyEventSchema.parse({
+      type: "turn_end",
+      isError: false,
+      cutId: "msg_9",
+      context: { tokens: 1200, window: 1000000 },
+    });
+    expect(end).toMatchObject({ cutId: "msg_9", context: { tokens: 1200, window: 1000000 } });
+    expect(anyEventSchema.parse({ type: "turn_end", isError: false })).not.toHaveProperty("cutId");
+    const bad = (extra: object) =>
+      anyEventSchema.safeParse({ type: "turn_end", isError: false, ...extra }).success;
+    expect(bad({ cutId: "m".repeat(201) })).toBe(false);
+    expect(bad({ context: { tokens: -1 } })).toBe(false);
+    expect(bad({ context: { tokens: 1.5 } })).toBe(false);
+    expect(bad({ context: { tokens: 1, window: 0 } })).toBe(false);
+  });
 });
 
 describe("viewport_handback", () => {

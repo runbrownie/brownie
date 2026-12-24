@@ -350,6 +350,12 @@ test("a Claude snapshot isn't a Codex fork point", () => {
   );
 });
 
+test("an ACP session isn't a Codex fork point", () => {
+  expect(() => start(new Server(), { fork: { sessionId: "s", messageId: "m" } })).toThrow(
+    /Codex forks from a thread/,
+  );
+});
+
 test("a resume of a thread with no rollout is an unrecoverable resume error; sends are refused", async () => {
   const server = new Server({
     "thread/resume": (p) => ({
