@@ -169,6 +169,49 @@ test("Stop carries fullyIdle and terminationReason", async () => {
   ]);
 });
 
+test("long values are cut to the shared schema's limits, so the hook still posts", async () => {
+  const ids = Array.from({ length: 60 }, (_, i) => `conv-${i}`);
+  const h = harness(
+    JSON.stringify({
+      hookEventName: "Stop",
+      conversationId: "c",
+      rootConversationId: "c",
+      terminationReason: "r".repeat(150),
+      toolCall: {
+        id: "call-1",
+        name: "manage_subagents",
+        args: {
+          TypeName: "t".repeat(150),
+          Action: "a".repeat(150),
+          CronExpression: "*".repeat(150),
+          // One id over the schema's 200 chars is dropped, never cut into another id.
+          ConversationIds: ["x".repeat(201), ...ids],
+        },
+      },
+    }),
+  );
+  expect(await run(["hook", "antigravity"], h.io)).toBe(0);
+  expect(h.out).toEqual(["{}"]);
+  expect(seen.map((s) => s.body)).toEqual([
+    {
+      hookEventName: "Stop",
+      conversationId: "c",
+      rootConversationId: "c",
+      terminationReason: "r".repeat(100),
+      toolCall: {
+        id: "call-1",
+        name: "manage_subagents",
+        args: {
+          TypeName: "t".repeat(100),
+          Action: "a".repeat(100),
+          CronExpression: "*".repeat(100),
+          ConversationIds: ids.slice(0, 50),
+        },
+      },
+    },
+  ]);
+});
+
 test("a failed POST still prints {} and exits 0", async () => {
   status = 500;
   const refused = harness(JSON.stringify(LIVE));

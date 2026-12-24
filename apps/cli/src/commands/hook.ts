@@ -17,18 +17,22 @@ const str = (v: unknown, max?: number) =>
 const num = (v: unknown) => (typeof v === "number" ? v : undefined);
 const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
 
-/** Spec §5.1's fixed per-tool allowlist of short args; `CommandLine` is cut to 500 chars. */
+/**
+ * Spec §5.1's fixed per-tool allowlist of short args, each cut to the shared schema's limit (`harness-hooks.ts`) so a
+ * long value never makes the whole hook fail its parse. A conversation id is never cut (that would name another one):
+ * one over the limit is dropped, and the list keeps its first 50.
+ */
 function pickArgs(a: Obj): Obj {
   return {
     CommandLine: str(a.CommandLine, 500),
     Role: str(a.Role, 200),
-    TypeName: str(a.TypeName),
-    Action: str(a.Action),
+    TypeName: str(a.TypeName, 100),
+    Action: str(a.Action, 100),
     ConversationIds: Array.isArray(a.ConversationIds)
-      ? a.ConversationIds.filter((c) => typeof c === "string")
+      ? a.ConversationIds.filter((c) => typeof c === "string" && c.length <= 200).slice(0, 50)
       : undefined,
     DurationSeconds: num(a.DurationSeconds),
-    CronExpression: str(a.CronExpression),
+    CronExpression: str(a.CronExpression, 100),
     IsDaemon: bool(a.IsDaemon),
     WaitMsBeforeAsync: num(a.WaitMsBeforeAsync),
   };
@@ -59,7 +63,7 @@ function pick(p: Obj): Obj {
       : {}),
     error: mapError(p.error),
     fullyIdle: bool(p.fullyIdle),
-    terminationReason: str(p.terminationReason),
+    terminationReason: str(p.terminationReason, 100),
   };
 }
 
