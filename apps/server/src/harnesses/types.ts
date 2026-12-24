@@ -91,7 +91,6 @@ export type PreparedWorkspace = {
   sessionMcpServers?: AcpMcpServer[];
 };
 
-/** Why Codex couldn't refresh a ChatGPT sign-in, from its fixed words (`classifyCodexCredentialError`). */
 /** What an Antigravity customization file would add beside Brownie's own (Antigravity spec §3.1). */
 export type AgyCustomizationKind =
   | "hooks"
@@ -103,6 +102,7 @@ export type AgyCustomizationKind =
 /** One `dockerHomeScrub` entry: a path under `$HOME`, and what it would add when it is a customization (told). */
 export type HomeScrubEntry = { path: string; adds?: AgyCustomizationKind };
 
+/** Why Codex couldn't refresh a ChatGPT sign-in, from its fixed words (`classifyCodexCredentialError`). */
 export type RefreshFailure = "expired" | "reused" | "revoked" | "other";
 
 /** The harness's own lines in the generated instructions: no builder session names a harness. */
