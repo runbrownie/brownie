@@ -94,13 +94,13 @@ The driver keeps a queue of open `session/prompt` requests and a **turn** state.
 | A Brownie message while a turn runs | another `session/prompt` (**steer**, `midTurnInput: "steer"`), then `input_accepted` |
 | A Brownie message while **Waiting** (no Brownie turn open, agy's prompt still open) | `turn_started`, then a `session/prompt` that steers agy's open prompt (F§2) |
 | A prompt resolves while a newer one is pending | nothing: the turn was taken over (F§2) |
-| The agent's own `Stop` hook while agy's prompt is open **and Waiting tasks are open** (§5) | `turn_complete` with the usage so far. agy's prompt stays open, and the driver keeps it. |
-| The newest prompt resolves `end_turn` / `max_tokens` / `max_turn_requests` with a Brownie turn open | `turn_complete` with usage |
+| The agent's own `Stop` hook while agy's prompt is open **and Waiting tasks are open** (§5) | `turn_end` with the usage so far. agy's prompt stays open, and the driver keeps it. |
+| The newest prompt resolves `end_turn` / `max_tokens` / `max_turn_requests` with a Brownie turn open | `turn_end` with usage |
 | … with no Brownie turn open (the wait ended inside the same prompt) | it closes the self-started turn below |
 | … resolves `cancelled` | the interrupt's end, as today |
 | … resolves `refusal`, or the final text is a "⚠" refusal (§6) | `error` with the classified fix |
 | Any `session/update` with **no Brownie turn open** (a wake-up inside the still-open prompt, or a push with no prompt open) | `turn_started` (self-started, `selfStartedTurns`) with an `origin`: `background_task` when a shell or subagent just finished, `cron` when a `schedule` call just completed. Then its events. |
-| A self-started turn's end | the agent's own `Stop` hook (`conversationId` = the session's), or the open prompt resolving, then `turn_complete` (F§3). There's no timer. If the hook's POST is lost, the turn closes on the next certain event: the next prompt goes out, the session ends or resumes, or the process exits. |
+| A self-started turn's end | the agent's own `Stop` hook (`conversationId` = the session's), or the open prompt resolving, then `turn_end` (F§3). There's no timer. If the hook's POST is lost, the turn closes on the next certain event: the next prompt goes out, the session ends or resumes, or the process exits. |
 
 **Status** follows from this, exactly as for Claude:
 - while subagents run, the agent is **Working**, with the "Waiting on subagents" timeline row;
@@ -127,7 +127,7 @@ The driver tracks the background tasks from the tool calls themselves, with no u
 | `schedule` with `CronExpression` (with or without `IsDaemon`) | `cron_created` (human schedule from the expression, `nextFireAt` computed) | `cron_deleted` when its call completes or `MaxIterations` is reached |
 | `invoke_subagent`, one per entry in `Subagents[]` | `kind: agent`, `description` = Role, `subagentType` = TypeName | the child's `Stop` hook with `fullyIdle`, a `manage_subagents kill`/`kill_all`, the parent's cancel, or the session's end |
 
-When the agent's own `Stop` hook fires while the prompt is open and Waiting tasks exist, the driver emits `turn_complete` (§4), then `waiting {reason: "subagents"}` if any agent task is open, or `"sleep"` (with `durationMs`) for a timer. A shell alone emits no `waiting`: the background-tasks list carries it ("Waiting on 1 shell"), never "Sleeping". `background_tasks` snapshots follow every change.
+When the agent's own `Stop` hook fires while the prompt is open and Waiting tasks exist, the driver emits `turn_end` (§4), then `waiting {reason: "subagents"}` if any agent task is open, or `"sleep"` (with `durationMs`) for a timer. A shell alone emits no `waiting`: the background-tasks list carries it ("Waiting on 1 shell"), never "Sleeping". `background_tasks` snapshots follow every change.
 
 **Subagent rows.** Each `invoke_subagent` entry (`Subagents[i]`) becomes its own subagent card, keyed `<invokeCallId>/<childConversationId>`. That key is the `parentCallId` of the child's events, so several children from one call never share a transcript.
 
@@ -178,7 +178,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 | Any other `⚠` final text | an ordinary `error` with agy's text (the key is never echoed: §8 scrub) | |
 
 - **Resume:** both `-32002` and `-32603 "Failed to read session"` on `session/resume` count as **resume failed**. `isResumeUnrecoverable` is true for `-32002` and for a second `-32603`, and the existing **Start over** is the fallback.
-- **Crash:** exit with no `turn_complete` → the existing `error` path.
+- **Crash:** exit with no `turn_end` → the existing `error` path.
 
 ## 7. Permissions
 
@@ -229,7 +229,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **Main:** `session/new {cwd, mcpServers}`; restarts use `session/resume {sessionId, cwd, mcpServers}`. Resume doesn't replay (F§8). On a resume failure (§6), the existing Start over applies.
 - **Empty:** `session/new`.
 - **From main:** `session/fork {sessionId: <main's>, cwd, mcpServers, _meta: {jetbrains: {air: {fork: {messageId}}}}}`.
-  - `messageId` is the last `messageId` of the source's **last completed turn**. The driver records it on `turn_complete`, and the server stores it with the agent's harness session.
+  - `messageId` is the last `messageId` of the source's **last completed turn**. The driver records it on `turn_end`, and the server stores it with the agent's harness session.
   - `ForkPoint` gains `{ sessionId: string; messageId: string }`, opening the union to ACP.
   - `contextTokens` and `contextWindow` come from the source's last `usage_update` (`used`, `size`).
 - **`mcpServers` are passed on every new, resume, load and fork.** agy keeps them per session and doesn't save them (F§8).
@@ -271,7 +271,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 
 - **Shared plumbing:**
   - `harnessIdSchema` gains `antigravity`;
-  - `HarnessMeta.permissionsFile` gains `"settings.json"` for agy (it reuses the name, so the folder-scoped `foreignConfigFile` copy has to name the harness);
+  - `HarnessMeta.permissionsFile` gains `"antigravity.json"`: Brownie's own deny-rule file, which the start translates into agy's `antigravity-cli/settings.json` (as `codex.toml` becomes `config.toml`). Reusing the name `settings.json` would make it parse with Claude's schema;
   - `binary.name` / `imageLabel` unions;
   - `ForkPoint`;
   - the MCP tool-call id keys in `mcp/server.ts`: agy calls MCP through `call_mcp_tool`, with `ServerName` and `ToolName` in args;
@@ -279,7 +279,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - runner `CHECK_ORDER` (an `agy` binary check);
   - credential kinds plus the DB check;
   - `credentials_google_shape`.
-- **Server branches:** `session-service.ts`, `start-over.ts`, `credential-service.ts`, `routes/profiles.ts`, `runners/move.ts` and `runners-service.ts` gain an antigravity arm (each is a `switch` over `HarnessId` with exhaustiveness, so the compiler finds the rest).
+- **Server branches:** `session-service.ts`, `start-over.ts`, `credential-service.ts`, `routes/profiles.ts`, `runners/move.ts` and `runners-service.ts` gain an antigravity arm (these are `if` chains and `Record` maps; PR 1 lists every site).
 - **Chief of Staff:** its harness choice lists all three. The `"claude"` fallbacks that pick a harness for a new agent become "the org's default harness": the first with a usable credential, in the order Claude, Codex, Antigravity (CPO). `app.ts`'s `SIGN_IN_HARNESS` stays Claude: it is Claude's token sign-in.
 - **Web:** the logo, the harness picker, onboarding connect and meet (Antigravity's sign-in and key), profiles, cross-harness spawn, the consent note, config fields and scope, run settings, the add-credential form (Google sign-in and Gemini API key), and the Antigravity permissions form. Design goes to the designer.
 - **Docs:** `apps/docs/.../harnesses/antigravity.md`: sign-in, keys, deny rules, what Waiting and subagent rows show (no child text), the refused repo customizations, and the undocumented env vars it relies on.
@@ -381,3 +381,15 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - **`~/` is expanded by Brownie at each start** (CPO intent; agy's `~` handling isn't documented, so we don't rely on it). The rule is stored as typed (`read_file(~/.ssh)`). `prepareWorkspace` writes it into `settings.json` with a leading `~/` replaced by that runner's home for the process (Docker `/home/agent`, Host the host user's home), so a typed `~/.ssh` matches on every runner, and moving the agent to another runner stays correct. Any other `~` (like `~user`) is refused in the form and by the policy (CPO): "Use ~/ or an absolute path." The rows and the live preview show the rule as typed (`read_file(~/.ssh)`), never the expanded path.
   - **The popover action is one click, no confirm** (the designer, matching Stop). It shows "Stopping…" with a spinner, and a failure is a crimson line in the popover.
   - All S5 copy is approved by the CPO.
+
+## 17. Settled while planning (2026-12-24)
+
+The plan (`docs/superpowers/plans/2026-12-24-antigravity.md`, "Spec points this plan settles") settles these, and they override earlier text:
+- **Events:** `turn_end` plus `usage` (Brownie's names). `turn_end` gains `cutId` and `context`, and the fork cut is read from Brownie's own event log (`lastForkCut`), never from agy's files.
+- **Where the token is born:** `agy login` runs where Codex's sign-in runs (a throwaway container, or the host's tmp HOME). The server then copies the token file's bytes, opaque, never parsed or logged, into `/accounts/antigravity/<key>/.gemini/<AGY_TOKEN_FILE>`, as Codex moves `auth.json`. After that, it lives only in agy's file and the agents' links.
+- **Status at start** (pending the CPO's OK): the start checks that the account's token file exists and that the agent's link resolves (a lost sign-in fails the start), and the driver maps agy's `-32000 Authentication required` on `session/new` or resume to the sign-in-again state. Both fail loudly. `agy login --status` runs at sign-in and on Verify, in a throwaway. Running it before every start would need agy on the server.
+- **Resume:** `-32603` is retried once in the same process (`AcpProfile.retryResume`); after that it's unrecoverable, and Start over applies.
+- **Which `Stop` ends a turn:** a `Stop` hook whose `conversationId` equals its `rootConversationId`.
+- **Per-session MCP servers:** `AgentRuntimeSpec.sessionMcpServers` (new). Header values keep `${VAR}`, and the driver fills them in from the env when it sends them.
+- **Stop all background work:** the interrupt route lets it through (instead of 409 `no_open_turn`) when background tasks are open on a harness without `stop_task`.
+- **Image pin:** two files, `agy-version` (`1.6.4`) and `agy-build` (Google's build id, needed by the download URL).
