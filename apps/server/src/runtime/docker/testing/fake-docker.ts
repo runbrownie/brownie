@@ -715,6 +715,7 @@ function hasLabel(labels: Record<string, string>, filter: string): boolean {
 export const testImageLabels = () => ({
   claude: "io.brownie.claude.version",
   codex: "io.brownie.codex.version",
+  antigravity: "io.brownie.agy.version",
 });
 
 /** Whether two IPv4 CIDRs share an address. */

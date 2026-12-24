@@ -34,6 +34,7 @@ describe("loadConfig", () => {
     expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
     expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "/usr/local/bin/claude" });
     expect(c.harnessBins.codex).toEqual({ host: "codex", docker: "/usr/local/bin/codex" });
+    expect(c.harnessBins.antigravity).toEqual({ host: "agy", docker: "/usr/local/bin/agy" });
     expect(c.cliBundle).toMatch(/apps\/cli\/dist\/bwn\.js$/);
     expect(path.isAbsolute(c.cliBundle)).toBe(true);
   });

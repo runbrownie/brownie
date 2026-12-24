@@ -1,0 +1,26 @@
+import { expect, test } from "vitest";
+import {
+  AGY_TOKEN_FILE,
+  agyAccountFolder,
+  agyAccountTokenFile,
+  agyHomeFolder,
+  agyHomeOf,
+  isGeneratedFile,
+} from "./layout.ts";
+
+test("an Antigravity home's generated files are Brownie's; its own files aren't", () => {
+  expect(isGeneratedFile(".agy-home/config/hooks.json")).toBe(true);
+  expect(isGeneratedFile(".agy-home-s1/config/hooks.json")).toBe(true);
+  expect(isGeneratedFile(".agy-home/AGENTS.md")).toBe(true);
+  expect(isGeneratedFile(".agy-home/antigravity-cli/settings.json")).toBe(true);
+  expect(isGeneratedFile(".agy-home/config/agents/x.md")).toBe(false);
+});
+
+test("an Antigravity agent's home and account paths", () => {
+  expect(agyHomeFolder("a1")).toBe("/agents/a1/.agy-home");
+  expect(agyHomeFolder("a1", "s1")).toBe("/agents/a1/.agy-home-s1");
+  expect(agyHomeOf("/w", "s1", true)).toBe("/w/.agy-home");
+  expect(agyHomeOf("/w", "s1", false)).toBe("/w/.agy-home-s1");
+  expect(agyAccountFolder("k1")).toBe("/accounts/antigravity/k1");
+  expect(agyAccountTokenFile("k1")).toBe(`/accounts/antigravity/k1/.gemini/${AGY_TOKEN_FILE}`);
+});

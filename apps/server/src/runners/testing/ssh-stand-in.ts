@@ -234,6 +234,7 @@ export async function startStandIn(o: {
             imageLabels: () => ({
               claude: "io.brownie.claude.version",
               codex: "io.brownie.codex.version",
+              antigravity: "io.brownie.agy.version",
             }),
             serverId: async () => serverId,
             prefix: env.prefix,

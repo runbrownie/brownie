@@ -23,8 +23,8 @@ test("an installed harness is listed with its label, capabilities and credential
   h = await makeTestApp();
   const { res } = await harnessesOf(h.app);
   expect(res.statusCode).toBe(200);
-  const [claude, codex] = res.json().harnesses;
-  expect(res.json().harnesses).toHaveLength(2);
+  const [claude, codex, antigravity] = res.json().harnesses;
+  expect(res.json().harnesses).toHaveLength(3);
   expect(claude).toMatchObject({
     id: "claude",
     label: "Claude Code",
@@ -43,6 +43,8 @@ test("an installed harness is listed with its label, capabilities and credential
   expect(codex.harnessCapabilities.slashCommands).toBe(false);
   expect(codex.localRisk).toBe("codex-local");
   expect(claude).not.toHaveProperty("localRisk");
+  // The test app's BROWNIE_AGY_BIN names a missing file too.
+  expect(antigravity).toMatchObject({ id: "antigravity", label: "Antigravity", installed: false });
 });
 
 test("a harness whose binary doesn't run is reported not installed", async () => {

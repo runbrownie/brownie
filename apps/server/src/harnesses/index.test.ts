@@ -27,6 +27,7 @@ const base = () => ({
   bins: {
     claude: { host: "claude", docker: "/usr/local/bin/claude" },
     codex: { host: "codex", docker: "/usr/local/bin/codex" },
+    antigravity: { host: "agy", docker: "/usr/local/bin/agy" },
   },
   image: { docker: { imageLabels: async () => ({}) } as never, ref: "img" },
 });

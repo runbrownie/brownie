@@ -77,6 +77,7 @@ test("the harness list reports Codex installed when BROWNIE_CODEX_BIN answers", 
   ).toEqual([
     ["claude", true],
     ["codex", true],
+    ["antigravity", false],
   ]);
 });
 
@@ -339,6 +340,7 @@ describe("BROWNIE_CODEX_BIN pointing at a missing file", () => {
       ).toEqual([
         ["claude", true],
         ["codex", false],
+        ["antigravity", false],
       ]);
       const me = (
         await w.app.inject({ method: "GET", url: "/api/me", headers: { cookie: c } })

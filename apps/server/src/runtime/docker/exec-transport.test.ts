@@ -164,6 +164,7 @@ test("a Codex agent: terminate signals a `codex` pid and refuses any other, by t
     bins: {
       claude: { host: "claude", docker: "claude" },
       codex: { host: "codex", docker: "codex" },
+      antigravity: { host: "agy", docker: "/usr/local/bin/agy" },
     },
     image: {
       docker: { imageId: async () => undefined, imageLabel: async () => undefined },

@@ -160,7 +160,7 @@ function harnessIn(texts: ProfileTexts): HarnessId | undefined {
  * The harness-owned document the form's `settings` part is read from and written to (spec §9.1): the harness's
  * registered permissions file (settings.json while the harness is unreadable, as the validator does).
  */
-function settingsFileOf(texts: ProfileTexts): "settings.json" | "codex.toml" {
+function settingsFileOf(texts: ProfileTexts): "settings.json" | "codex.toml" | "antigravity.json" {
   const h = harnessIn(texts);
   return h ? HARNESSES[h].permissionsFile : "settings.json";
 }
@@ -908,7 +908,11 @@ export class ProfileIndex {
         if (have !== undefined && canonicalJson(have) === canonicalJson(want)) return;
         next["codex.toml"] = stringifyToml(want);
       };
-      const json = (file: "settings.json" | "mcp.json", want: unknown, empty: unknown) => {
+      const json = (
+        file: "settings.json" | "antigravity.json" | "mcp.json",
+        want: unknown,
+        empty: unknown,
+      ) => {
         const text = file === "mcp.json" ? current["mcp.json"] : current.settings;
         const have = text !== null ? parseJson(text) : { value: empty };
         // Top-level keys the form doesn't know (mcp.json's) are the file's own: they stay.
@@ -920,7 +924,8 @@ export class ProfileIndex {
         next[file] = `${JSON.stringify(merged, null, 2)}\n`;
       };
       if (own === "codex.toml") toml(doc.settings);
-      else json("settings.json", doc.settings, {});
+      // antigravity.json is JSON: the form's part is written to it as settings.json's is.
+      else json(own, doc.settings, {});
       json("mcp.json", doc.mcp, { mcpServers: {} });
 
       const ctx = await this.context("write");

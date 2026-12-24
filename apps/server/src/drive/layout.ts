@@ -18,6 +18,11 @@ export function codexHomeFolder(ref: string, sessionRef?: string): string {
   return `${agentFolder(ref)}/.codex-home${sessionRef ? `-${sessionRef}` : ""}`;
 }
 
+/** The agy home (`--gemini-dir`) of the agent's main session, or of one of its sessions. */
+export function agyHomeFolder(ref: string, sessionRef?: string): string {
+  return `${agentFolder(ref)}/.agy-home${sessionRef ? `-${sessionRef}` : ""}`;
+}
+
 /** One process's Claude config folder in its owner's folder: the owner's is `.claude-config`, a session's `.claude-config-<ref>`. */
 export const claudeConfigDirOf = (folder: string, ref: string, owner: boolean): string =>
   `${folder}/${owner ? ".claude-config" : `.claude-config-${ref}`}`;
@@ -26,12 +31,16 @@ export const claudeConfigDirOf = (folder: string, ref: string, owner: boolean): 
 export const codexHomeOf = (folder: string, ref: string, owner: boolean): string =>
   `${folder}/${owner ? ".codex-home" : `.codex-home-${ref}`}`;
 
+/** One process's agy home in its owner's folder: the owner's is `.agy-home`, a session's `.agy-home-<ref>`. */
+export const agyHomeOf = (folder: string, ref: string, owner: boolean): string =>
+  `${folder}/${owner ? ".agy-home" : `.agy-home-${ref}`}`;
+
 /**
  * The files Brownie writes in a config folder (spec §7.6), relative to the agent's folder: each is read-only for the
  * agent and its managers (`AclSync.generatedAcl`), and the file browser shows it but never saves it.
  */
 const GENERATED =
-  /^(\.claude-config(-[^/]+)?\/(CLAUDE\.md|settings\.json|mcp\.json)|\.codex-home(-[^/]+)?\/(config\.toml|AGENTS\.md|rules\/.+))$/;
+  /^(\.claude-config(-[^/]+)?\/(CLAUDE\.md|settings\.json|mcp\.json)|\.codex-home(-[^/]+)?\/(config\.toml|AGENTS\.md|rules\/.+)|\.agy-home(-[^/]+)?\/(AGENTS\.md|antigravity-cli\/settings\.json|config\/hooks\.json))$/;
 
 /** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
 export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
@@ -76,4 +85,17 @@ export function accountFolder(accountKey: string): string {
 /** The live ChatGPT sign-in of one account. */
 export function accountFile(accountKey: string): string {
   return `${accountFolder(accountKey)}/auth.json`;
+}
+
+/** One Antigravity Google account's folder: its ACL names the agents on the account. */
+export function agyAccountFolder(accountKey: string): string {
+  return `${ACCOUNTS}/antigravity/${accountKey}`;
+}
+
+/** agy's sign-in token file, relative to its gemini dir. */
+export const AGY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified";
+
+/** The live Google sign-in of one Antigravity account. */
+export function agyAccountTokenFile(accountKey: string): string {
+  return `${agyAccountFolder(accountKey)}/.gemini/${AGY_TOKEN_FILE}`;
 }

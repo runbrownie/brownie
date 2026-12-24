@@ -507,6 +507,8 @@ export class SessionService {
   ): Promise<Cut> {
     const missing = { ok: false as const, reason: anchorMissing(source.handle) };
     if (!source.sessionId) return missing;
+    // No Antigravity fork point until its adapter lands (PR 4).
+    if (harness === "antigravity") return missing;
     const { fs, configOf, project } = await workspaceFiles(this.d, source, harness);
     const sourceDir = configOf(source.ref, true);
     const sessionDir = configOf(session.ref, false);

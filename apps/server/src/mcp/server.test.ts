@@ -208,6 +208,15 @@ test("callIdOf reads a Codex caller's _meta.callId (its mcpToolCall item id), an
   expect(callIdOf({ mcpReq: { _meta: meta } }, undefined)).toBeNull();
 });
 
+test("callIdOf reads an Antigravity caller's _meta.callId, colon included", () => {
+  const of = (v: unknown) => callIdOf({ mcpReq: { _meta: { callId: v } } }, "antigravity");
+  expect(of("tool:call_01ABC-2")).toBe("tool:call_01ABC-2");
+  expect(of("x<script>")).toBeNull();
+  expect(of("a".repeat(201))).toBeNull();
+  // A Codex caller's id never takes the colon.
+  expect(callIdOf({ mcpReq: { _meta: { callId: "tool:call_01ABC-2" } } }, "codex")).toBeNull();
+});
+
 test("an agent id smuggled in the arguments is ignored: list_peers answers for the authenticated caller", async () => {
   const mcp = createBrownieMcp({
     version: "0.0.0",
