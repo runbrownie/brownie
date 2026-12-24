@@ -21,6 +21,7 @@ export const PROFILE_FILES = [
   "AGENTS.md",
   "settings.json",
   "codex.toml",
+  "antigravity.json",
   "mcp.json",
 ] as const;
 export type ProfileFile = (typeof PROFILE_FILES)[number];
