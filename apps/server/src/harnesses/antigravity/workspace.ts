@@ -1,8 +1,10 @@
 import { antigravityPermissions } from "@brownie/shared";
 import { emptyFolder, onRunner, syncLinks } from "../../drive/folders.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
+import { secretNamesOf } from "../codex/mcp.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { agyHooksJson } from "./hooks-json.ts";
+import { agyMcpServers } from "./mcp.ts";
 import { agyCustomizationMessage, findAgyCustomization } from "./repo-check.ts";
 import { agySettingsJson } from "./settings-json.ts";
 
@@ -11,7 +13,8 @@ import { agySettingsJson } from "./settings-json.ts";
  * generated `antigravity-cli/settings.json` (the deny rules, `modelProvider` for a key) and `config/hooks.json`, both
  * read-only for the agent, its skills as server links in `config/skills/`, and `config/agents`, `plugins` and `rules`
  * emptied with `mcp_config.json` reset to `{}` so an agent can't plant one beside Brownie's. The instruction file
- * (`AGENTS.md`) is written by `DrivePrepare`. MCP is per session (Task 3): none is written here.
+ * (`AGENTS.md`) is written by `DrivePrepare`. MCP servers go per session over ACP (spec §9): the start passes
+ * `sessionMcpServers` into the spec, with `${VAR}` placeholders the driver fills in, so none is written here.
  */
 export async function prepareAgyWorkspace(
   ctx: WorkspaceContext,
@@ -22,6 +25,14 @@ export async function prepareAgyWorkspace(
   await refuseRepoCustomizations(ctx);
   const runnerHome = onRunner(ctx.driveRoot, home);
   const perms = antigravityPermissions.read(ctx.effective.doc);
+  const { env } = ctx.effective.capabilities;
+  // Spec §5.5: a server referencing a granted secret runs under `bwn run`, or is left out and posted by the start.
+  const mcp = agyMcpServers(ctx.effective.capabilities.mcpServers, {
+    mcpUrl: ctx.mcpUrl,
+    secrets: secretNamesOf(env),
+    bwnPath: ctx.bwnPath,
+    envNames: new Set(env.filter((e) => e.value.kind === "literal").map((e) => e.key)),
+  });
   // Skills are relinked every start, so an agent can't plant one Brownie never sees.
   await syncLinks(
     drive,
@@ -44,7 +55,8 @@ export async function prepareAgyWorkspace(
     },
     skillsDir: `${runnerHome}/config/skills`,
     configDir: runnerHome,
-    mcpLeftOut: [],
+    mcpLeftOut: mcp.leftOut,
+    sessionMcpServers: mcp.servers,
   };
 }
 

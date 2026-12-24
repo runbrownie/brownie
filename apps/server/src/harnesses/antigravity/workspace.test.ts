@@ -1,4 +1,4 @@
-import type { Entry } from "@brownie/shared";
+import { type Entry, MCP_SECRET_MSG } from "@brownie/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Effective } from "../../agents/config-resolver.ts";
 import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
@@ -16,7 +16,9 @@ beforeEach(async () => {
   await drive.write(`${SKILL}/SKILL.md`, Buffer.from("---\nname: review\n---\n"));
 });
 
-function ctx(o: { deny?: string[]; credential?: string } = {}): WorkspaceContext {
+function ctx(
+  o: { deny?: string[]; credential?: string; mcp?: Entry<unknown>[]; env?: Entry<unknown>[] } = {},
+): WorkspaceContext {
   return {
     drive,
     agentFolder: "/agents/dev",
@@ -35,7 +37,7 @@ function ctx(o: { deny?: string[]; credential?: string } = {}): WorkspaceContext
     effective: {
       doc: { settings: { deny: o.deny ?? [] }, mcp: {} },
       config: { harness: "antigravity" },
-      capabilities: { mcpServers: [] as Entry<unknown>[], env: [] as Entry<unknown>[] },
+      capabilities: { mcpServers: o.mcp ?? [], env: o.env ?? [] },
     } as unknown as Effective,
   };
 }
@@ -119,6 +121,38 @@ describe("prepareAgyWorkspace", () => {
     });
     expect(p.configDir).toBe(`/home/agent/brownie${HOME}`);
     expect(p.mcpLeftOut).toEqual([]);
+  });
+
+  it("MCP servers go per session: none in mcp_config.json, a secret-header one left out", async () => {
+    const own = (key: string, value: unknown) =>
+      ({ key, value, source: { kind: "own" }, overridden: [] }) as Entry<unknown>;
+    const secretValue = "ghp_FAKEsecretvalue";
+    const logs: unknown[] = [];
+    const c = ctx({
+      mcp: [
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a ${VAR} placeholder under test
+        own("gh", { type: "http", url: "https://h/mcp", headers: { A: "Bearer ${GITHUB_TOKEN}" } }),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a ${VAR} placeholder under test
+        own("fs", { command: "node", env: { L: "${LOG}", T: "${GITHUB_TOKEN}" } }),
+      ],
+      env: [
+        own("GITHUB_TOKEN", { kind: "secret", key: "gh" }),
+        own("LOG", { kind: "literal", value: "debug" }),
+      ],
+    });
+    c.log = { info: (...a: unknown[]) => logs.push(a) };
+    const p = await prepareAgyWorkspace(c, { home: HOME });
+    expect(p.sessionMcpServers?.map((s) => [s.name, "command" in s ? s.command : s.url])).toEqual([
+      ["brownie", "http://host/mcp"],
+      ["fs", BWN],
+    ]);
+    expect(p.mcpLeftOut).toEqual([{ server: "gh", message: MCP_SECRET_MSG.remote }]);
+    expect(await text(`${HOME}/config/mcp_config.json`)).toBe("{}");
+    // Review Focus 2: names only, never a value, in the prepared workspace or the logs.
+    expect(JSON.stringify([p, logs])).not.toContain(secretValue);
+    for (const f of await drive.list(`${HOME}/config`))
+      if (f.kind === "file")
+        expect(await text(`${HOME}/config/${f.name}`)).not.toContain(secretValue);
   });
 
   it("refuses a repo's hooks.json with the §3.1 copy", async () => {
