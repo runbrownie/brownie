@@ -72,8 +72,8 @@ export function docFiles(doc: ConfigDoc): Files {
 /** The harness-owned file a profile's `settings` part lives in (spec §9.1): its harness's registered permissions file. */
 function ownFileOf(doc: Pick<ConfigDoc, "yaml">): "settings.json" | "codex.toml" {
   const h = harnessIdSchema.safeParse(doc.yaml.harness);
-  // Antigravity's antigravity.json is not an AgentConfigFile yet (its form lands in a later PR): until then its profile
-  // settings ride the JSON file, as Claude's do.
+  // "settings.json" is the draft's buffer key for the settings part, not a file written: the server saves the part to
+  // the harness's own file (antigravity.json for Antigravity). antigravity.json is not an AgentConfigFile yet.
   return h.success && HARNESSES[h.data].permissionsFile === "codex.toml"
     ? "codex.toml"
     : "settings.json";
