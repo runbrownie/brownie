@@ -92,7 +92,10 @@ export function agyAccountFolder(accountKey: string): string {
   return `${ACCOUNTS}/antigravity/${accountKey}`;
 }
 
-/** agy's sign-in token file, relative to its gemini dir. */
+/**
+ * agy's sign-in token file, relative to its gemini dir. Live check (agy 1.6.4, PR 3 smoke): `agy login --status` does
+ * not rewrite it (mtime, size and inode unchanged), so a status check is safe to run against a linked token.
+ */
 export const AGY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified";
 
 /** The live Google sign-in of one Antigravity account. */
