@@ -8,12 +8,14 @@ import {
   type TransportExit,
 } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
-import { agyCustomizationMessage } from "../../harnesses/antigravity/repo-check.ts";
 import type { AgyCustomizationKind, HomeScrubEntry } from "../../harnesses/types.ts";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
 import type { WorkspaceHosts } from "../workspace-host.ts";
 import type { DockerClient, ExecStream } from "./client.ts";
+
+/** A start refused with its own user-facing copy: its spawn error is shown as is (`refusal`). */
+class StartRefused extends Error {}
 
 /** A ref that is safe in a path and inside the wrapper's single quotes. */
 const PLAIN_REF = /^[A-Za-z0-9_-]+$/;
@@ -110,6 +112,11 @@ export function dockerTransport(d: {
    */
   homeScrubbed?: (agentId: string, removed: { path: string; adds: AgyCustomizationKind }[]) => void;
   /**
+   * The refusal a joined start gives when a customization is in the in-use home (Antigravity spec §3.1): shown to the
+   * user as is. Absent: the start still fails, with SCRUB_FAILED.
+   */
+  customizationRefusal?: (hit: { path: string; adds: AgyCustomizationKind }) => string;
+  /**
    * The workspace owner (id and ref) of an agent's process (B1): the container and its home are the owner's.
    * Absent or undefined: the agent is its own owner.
    */
@@ -164,7 +171,12 @@ export function dockerTransport(d: {
         if (told.length === 0) return;
         const r = await homeExec(id, HOME_CHECK, told);
         if (!r.ok) throw new Error(SCRUB_FAILED);
-        if (r.hits[0]) throw new Error(agyCustomizationMessage(r.hits[0]));
+        const hit = r.hits[0];
+        if (hit) {
+          // No refusal copy wired: still refused, with the scrub's own failure.
+          const copy = d.customizationRefusal?.(hit);
+          throw copy ? new StartRefused(copy) : new Error(SCRUB_FAILED);
+        }
         return;
       }
       const r = await homeExec(id, HOME_SCRUB, [...scrub]);
@@ -231,7 +243,10 @@ export function dockerTransport(d: {
                 settle({
                   code: null,
                   signal: null,
-                  spawnError: { message: err instanceof Error ? err.message : String(err) },
+                  spawnError: {
+                    message: err instanceof Error ? err.message : String(err),
+                    ...(err instanceof StartRefused ? { refusal: true } : {}),
+                  },
                 });
                 return undefined;
               },

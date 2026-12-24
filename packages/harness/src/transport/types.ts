@@ -3,8 +3,11 @@ import type { AgentRuntimeSpec } from "../types.ts";
 export interface TransportExit {
   code: number | null;
   signal: string | null;
-  /** Set when the process could not be started at all (e.g. the binary is missing). */
-  spawnError?: { code?: string; message: string };
+  /**
+   * Set when the process could not be started at all (e.g. the binary is missing). `refusal`: the message is a
+   * complete user-facing refusal (its own copy), shown as is rather than after "Could not start …".
+   */
+  spawnError?: { code?: string; message: string; refusal?: boolean };
 }
 
 /** The byte pipe to one harness process, wherever it runs. The harness's process class owns the protocol on top of it. */

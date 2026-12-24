@@ -12,7 +12,7 @@ import { PassThrough } from "node:stream";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
 import { describe, expect, test, vi } from "vitest";
-import { AGY_HOME_SCRUB } from "../../harnesses/antigravity/repo-check.ts";
+import { AGY_HOME_SCRUB, agyCustomizationMessage } from "../../harnesses/antigravity/repo-check.ts";
 import { buildHarnessRegistry } from "../../harnesses/index.ts";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
@@ -357,6 +357,7 @@ function agyStart(d: ReturnType<typeof fakeDocker>, o: { joined?: boolean } = {}
     commOf: () => "agy",
     homeScrubOf: (id) => (id === "antigravity" ? AGY_HOME_SCRUB : []),
     homeScrubbed: (agentId, removed) => told.push({ agentId, removed }),
+    customizationRefusal: agyCustomizationMessage,
     ...(o.joined ? { ownerOf: () => ({ id: "owner", ref: "own" }), hosts } : {}),
   })(o.joined ? { ...agySpec, agentId: "a1" } : agySpec, ["acp"], container);
   return { t, told };
@@ -447,21 +448,44 @@ test("D38: a non-zero scrub exit fails the start with SCRUB_FAILED even when it 
 test("D38: a joined start with .agents/hooks.json present is refused with the §3.1 copy", async () => {
   const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
   const { t, told } = agyStart(d, { joined: true });
-  expect((await t.exit).spawnError?.message).toBe(
-    "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
-  );
+  // A refusal: shown as is, not after "Could not start Antigravity:".
+  expect((await t.exit).spawnError).toEqual({
+    message:
+      "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
+    refusal: true,
+  });
   expect(d.execs.map((e) => e.cmd[2])).toEqual([HOME_CHECK]); // checked, never scrubbed
   expect(d.execs[0]?.cmd.slice(3)).toEqual(["sh", ...AGY_HOME_SCRUB.map((e) => e.path)]);
   expect(d.streams).toEqual([]);
   expect(told).toEqual([]);
 });
 
+test("D38: a joined start with a customization present and no refusal copy wired still fails (SCRUB_FAILED)", async () => {
+  const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
+  const hosts = new WorkspaceHosts();
+  hosts.acquire("owner", "a0");
+  hosts.acquire("owner", "a1");
+  const t = dockerTransport({
+    docker: d.client,
+    containers: d.containers,
+    commOf: () => "agy",
+    homeScrubOf: () => AGY_HOME_SCRUB,
+    ownerOf: () => ({ id: "owner", ref: "own" }),
+    hosts,
+  })({ ...agySpec, agentId: "a1" }, ["acp"], container);
+  expect((await t.exit).spawnError).toEqual({
+    message: "Could not clear the harness's user folders in the container.",
+  });
+  expect(d.streams).toEqual([]);
+});
+
 test("D38: a joined start's check that fails refuses the start (fails closed)", async () => {
   const d = fakeDocker({ checkCode: 1 });
   const { t } = agyStart(d, { joined: true });
-  expect((await t.exit).spawnError?.message).toBe(
-    "Could not clear the harness's user folders in the container.",
-  );
+  // Not a refusal: the driver says "Could not start Antigravity:" before it.
+  expect((await t.exit).spawnError).toEqual({
+    message: "Could not clear the harness's user folders in the container.",
+  });
   expect(d.streams).toEqual([]);
 });
 
@@ -962,4 +986,64 @@ test("a start that was never verified kills nothing at exit, even while a siblin
   e.s.finish(0);
   await u.exit;
   expect(e.execs.map((x) => x.cmd[0])).toEqual(["/bin/rm"]);
+});
+
+describe("D38: the error the driver emits for a Docker start that failed before agy ran", () => {
+  const registry = buildHarnessRegistry({
+    bins: {
+      claude: { host: "claude", docker: "claude" },
+      codex: { host: "codex", docker: "codex" },
+      antigravity: { host: "agy", docker: "/usr/local/bin/agy" },
+    },
+    image: {
+      docker: { imageId: async () => undefined, imageLabel: async () => undefined },
+      ref: "i",
+    },
+  });
+  /** Starts `harness`'s registered driver over the Docker transport and returns its error events. */
+  const errorsOf = async (
+    harness: HarnessId,
+    d: ReturnType<typeof fakeDocker>,
+    o: { joined?: boolean } = {},
+  ) => {
+    const hosts = new WorkspaceHosts();
+    hosts.acquire("owner", "a0");
+    if (o.joined) hosts.acquire("owner", "a1");
+    const transport = dockerTransport({
+      docker: d.client,
+      containers: d.containers,
+      commOf: (id) => registry.get(id).binary.name,
+      homeScrubOf: (id) => registry.get(id).dockerHomeScrub ?? [],
+      customizationRefusal: agyCustomizationMessage,
+      ...(o.joined ? { ownerOf: () => ({ id: "owner", ref: "own" }), hosts } : {}),
+    });
+    const s = {
+      ...spec,
+      ...(o.joined ? { agentId: "a1" } : {}),
+      env: { ...spec.env, BROWNIE_AGY_HOME: "/home/agent/workspace/.agy" },
+      harness: { id: harness, permissionMode: "auto" as const },
+    };
+    const p = registry
+      .get(harness)
+      .driver.start(s, { transport: (sp, args) => transport(sp, args, container) });
+    const errors: unknown[] = [];
+    for await (const e of p.events) if (e.type === "error") errors.push(e.message);
+    return errors;
+  };
+
+  test("a joined start's refusal is the §3.1 copy verbatim, with no prefix", async () => {
+    const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
+    expect(await errorsOf("antigravity", d, { joined: true })).toEqual([
+      "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
+    ]);
+  });
+
+  test("any other spawn error keeps its prefix, for Antigravity and Codex", async () => {
+    expect(await errorsOf("antigravity", fakeDocker({ scrubCode: 1 }))).toEqual([
+      "Could not start Antigravity: Could not clear the harness's user folders in the container.",
+    ]);
+    expect(await errorsOf("codex", fakeDocker({ scrubCode: 1 }))).toEqual([
+      "Could not start Codex: Could not clear the harness's user folders in the container.",
+    ]);
+  });
 });

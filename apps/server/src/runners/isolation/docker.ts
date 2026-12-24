@@ -177,12 +177,12 @@ export class DockerIsolation implements RunnerIsolation {
       /** This runner's id (its row's): the runner label of its browsers (spec §11), read when first needed. */
       runnerId: () => Promise<string>;
       /**
-       * `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub and its notice,
-       * the owner).
+       * `dockerTransport`'s per-harness and per-agent reads (the comm terminate checks, the home scrub, its notice and a
+       * joined start's refusal, the owner).
        */
       transport: Pick<
         Parameters<typeof dockerTransport>[0],
-        "commOf" | "homeScrubOf" | "homeScrubbed" | "ownerOf"
+        "commOf" | "homeScrubOf" | "homeScrubbed" | "customizationRefusal" | "ownerOf"
       > & {
         /** The harness binary inside the container (the adapter's `binary.docker`). */
         binOf: (harnessId: HarnessId) => string;

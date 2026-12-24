@@ -67,6 +67,7 @@ import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
+import { agyCustomizationMessage } from "./harnesses/antigravity/repo-check.ts";
 import { chatgptModels } from "./harnesses/codex/models.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
@@ -521,6 +522,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Antigravity spec §3.1: the customizations a start's home scrub removed, told in a passive notice.
     homeScrubbed: (id: string, removed: { path: string; adds: AgyCustomizationKind }[]) =>
       void runtimes.byId(id)?.homeScrubbedNotice(removed),
+    // Antigravity spec §3.1: a joined start refuses a customization in the in-use home, with the workspace's copy.
+    customizationRefusal: agyCustomizationMessage,
     // A process's transport starts from its loaded runtime (built below), which names the agent. An unloaded one
     // (never expected) falls back to the agent itself, its own owner in B1; B2's sessions always have a runtime.
     ownerOf: (id: string) => {
