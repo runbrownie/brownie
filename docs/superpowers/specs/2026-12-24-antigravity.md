@@ -378,6 +378,6 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
     - URLs: "Blocks this domain and its subdomains.";
     - mcp: "Blocks this tool; use server/* for all of a server's tools."
   - A file target with `*` anywhere but standing alone gets the error "Use a folder path, not a glob." The policy refuses it too.
-  - **`~/` is expanded by Brownie at each start** (CPO intent; agy's `~` handling isn't documented, so we don't rely on it). The rule is stored as typed (`read_file(~/.ssh)`). `prepareWorkspace` writes it into `settings.json` with a leading `~/` replaced by that runner's home for the process (Docker `/home/agent`, Host the host user's home), so a typed `~/.ssh` matches on every runner, and moving the agent to another runner stays correct. Any other `~` (like `~user`) gets the glob-style refusal "Use an absolute path; ~ isn't expanded." (copy pending the CPO).
+  - **`~/` is expanded by Brownie at each start** (CPO intent; agy's `~` handling isn't documented, so we don't rely on it). The rule is stored as typed (`read_file(~/.ssh)`). `prepareWorkspace` writes it into `settings.json` with a leading `~/` replaced by that runner's home for the process (Docker `/home/agent`, Host the host user's home), so a typed `~/.ssh` matches on every runner, and moving the agent to another runner stays correct. Any other `~` (like `~user`) is refused in the form and by the policy (CPO): "Use ~/ or an absolute path."
   - **The popover action is one click, no confirm** (the designer, matching Stop). It shows "Stopping…" with a spinner, and a failure is a crimson line in the popover.
-  - Approved by the CPO. Only the `~` error's copy is pending.
+  - All S5 copy is approved by the CPO.
