@@ -233,3 +233,90 @@ test("embedded, the menu has no Open in the Brownie app", async () => {
   const menu = await openUserMenu();
   expect(within(menu).queryByRole("menuitem", { name: "Open in the Brownie app" })).toBeNull();
 });
+
+/** Opens the phone's nav drawer on `path` and returns its Main nav. */
+async function openPhoneNav(path: string) {
+  fakeMatchMedia.install(true);
+  const utils = renderApp(path, alice);
+  await userEvent.click(await screen.findByRole("button", { name: "Toggle Sidebar" }));
+  const drawer = await screen.findByRole("dialog");
+  return { ...utils, drawer, nav: within(drawer).getByRole("navigation", { name: "Main" }) };
+}
+
+const hrefs = (nav: HTMLElement) =>
+  within(nav)
+    .getAllByRole("link")
+    .map((l) => l.getAttribute("href"));
+
+const MORE_PAGES = ["/profiles", "/kits", "/skills", "/schedules", "/usage", "/settings"];
+
+test("on a phone the nav shows Inbox, Tasks and Team files, and More discloses the rest, remembered per browser", async () => {
+  const first = await openPhoneNav("/inbox");
+  const more = within(first.nav).getByRole("button", { name: "More" });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/files"]);
+
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+
+  // A later visit in the same browser finds it open.
+  cleanup();
+  const again = await openPhoneNav("/tasks");
+  expect(within(again.nav).getByRole("button", { name: "More" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(hrefs(again.nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+});
+
+test("on a phone More is open for the visit while one of its pages is current, without remembering it", async () => {
+  const { nav, router } = await openPhoneNav("/skills");
+  const more = within(nav).getByRole("button", { name: "More" });
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(within(nav).getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page");
+
+  // Closed by hand, it stays closed on this page.
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  expect(within(nav).queryByRole("link", { name: "Skills" })).toBeNull();
+
+  // Another of its pages opens it again for that visit.
+  await act(() => router.navigate({ to: "/kits" }));
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(within(nav).getByRole("link", { name: "Kits" })).toHaveAttribute("aria-current", "page");
+
+  // Leaving its pages closes it again: the visit was never remembered.
+  await act(() => router.navigate({ to: "/inbox" }));
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files"]);
+});
+
+test("on a phone More reopened by hand after closing it on one of its pages stays open after leaving", async () => {
+  const { nav, router } = await openPhoneNav("/skills");
+  const more = within(nav).getByRole("button", { name: "More" });
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(more);
+  expect(more).toHaveAttribute("aria-expanded", "true");
+
+  await act(() => router.navigate({ to: "/inbox" }));
+  expect(more).toHaveAttribute("aria-expanded", "true");
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+});
+
+test("on a phone Search is one icon button with no key hint, and it opens the palette", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const { drawer } = await openPhoneNav("/inbox");
+  const search = within(drawer).getByRole("button", { name: "Search" });
+  expect(search).toHaveTextContent(/^$/);
+  await userEvent.click(search);
+  expect(await screen.findByRole("dialog", { name: "Search" })).toBeInTheDocument();
+});
+
+test("on a desktop the nav has no More: all nine sections are rows", async () => {
+  renderApp("/inbox", alice);
+  const nav = await screen.findByRole("navigation", { name: "Main" });
+  expect(within(nav).queryByRole("button", { name: "More" })).toBeNull();
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+});

@@ -72,7 +72,7 @@ export function ShortcutsSheet() {
                 {g.rows.map((r) => (
                   <li key={r.label} className="flex items-center justify-between gap-3 text-sm">
                     <span>{r.label}</span>
-                    <Kbd keys={r.keys} />
+                    <Kbd keys={r.keys} everyPointer />
                   </li>
                 ))}
               </ul>

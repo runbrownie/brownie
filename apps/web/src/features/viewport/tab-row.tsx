@@ -76,10 +76,10 @@ function TabTip({ tab, closeHint }: { tab: ViewportTab; closeHint?: ReactNode })
   );
 }
 
-/** The keyboard hint under a focused tab's tooltip. */
+/** The keyboard hint under a focused tab's tooltip; none on coarse pointers, where its key isn't shown. */
 function CloseHint() {
   return (
-    <span className="flex items-center gap-1.5 text-muted-foreground">
+    <span className="flex items-center gap-1.5 text-muted-foreground pointer-coarse:hidden">
       <Kbd keys={["Del"]} />
       closes the tab
     </span>
