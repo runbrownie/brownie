@@ -55,6 +55,28 @@ describe("sendMessagesBodySchema", () => {
 });
 
 describe("neutral harness events", () => {
+  test("compacted with its context sizes", () => {
+    const out = harnessEventSchema.parse({
+      type: "compacted",
+      trigger: "manual",
+      preTokens: 11550,
+      postTokens: 3120,
+    });
+    expect(out).toEqual({
+      type: "compacted",
+      trigger: "manual",
+      preTokens: 11550,
+      postTokens: 3120,
+    });
+  });
+
+  test("compacted without sizes (the context didn't shrink) is valid", () => {
+    expect(harnessEventSchema.parse({ type: "compacted", trigger: "manual" })).toEqual({
+      type: "compacted",
+      trigger: "manual",
+    });
+  });
+
   test("a tool call whose args don't match their op is refused", () => {
     expect(
       harnessEventSchema.safeParse({

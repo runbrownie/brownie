@@ -11,7 +11,11 @@ export function CompactionMarker({
   event: Extract<AnyEvent, { type: "compacted" }>;
   rowProps: Record<string, unknown>;
 }) {
-  const label = `Compacted (${event.trigger}) · ${formatTokens(event.preTokens)} → ${formatTokens(event.postTokens)} tokens`;
+  // Sizes are optional (Antigravity sends them only when the context shrank): without them, the label has no figures.
+  const label =
+    event.preTokens === undefined || event.postTokens === undefined
+      ? `Compacted (${event.trigger})`
+      : `Compacted (${event.trigger}) · ${formatTokens(event.preTokens)} → ${formatTokens(event.postTokens)} tokens`;
   const line = (
     <span className="flex items-center gap-3 text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
