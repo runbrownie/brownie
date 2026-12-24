@@ -1,7 +1,9 @@
 import { antigravityPermissions } from "@brownie/shared";
 import { emptyFolder, onRunner, syncLinks } from "../../drive/folders.ts";
+import { WorkspaceError } from "../../workspace/errors.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { agyHooksJson } from "./hooks-json.ts";
+import { agyCustomizationMessage, findAgyCustomization } from "./repo-check.ts";
 import { agySettingsJson } from "./settings-json.ts";
 
 /**
@@ -17,6 +19,7 @@ export async function prepareAgyWorkspace(
 ): Promise<PreparedWorkspace> {
   const { drive } = ctx;
   const { home } = o;
+  await refuseRepoCustomizations(ctx);
   const runnerHome = onRunner(ctx.driveRoot, home);
   const perms = antigravityPermissions.read(ctx.effective.doc);
   // Skills are relinked every start, so an agent can't plant one Brownie never sees.
@@ -43,4 +46,20 @@ export async function prepareAgyWorkspace(
     configDir: runnerHome,
     mcpLeftOut: [],
   };
+}
+
+/**
+ * Spec §3.1: a repo's own hooks, MCP servers, agents, plugins or environment variables would run beside Brownie's, so
+ * the start is refused. The server sees only the drive: a cwd outside the mounted drive (Docker's home) has nothing to
+ * check here.
+ */
+async function refuseRepoCustomizations(ctx: WorkspaceContext): Promise<void> {
+  const root = ctx.driveRoot.replace(/\/$/, "");
+  if (ctx.cwd !== root && !ctx.cwd.startsWith(`${root}/`)) return;
+  const cwd = ctx.cwd.slice(root.length) || "/";
+  const found = await findAgyCustomization(cwd, {
+    exists: async (p) => (await ctx.drive.stat(p)) !== undefined,
+    isDir: async (p) => (await ctx.drive.stat(p))?.kind === "dir",
+  });
+  if (found) throw new WorkspaceError(agyCustomizationMessage(found), "config");
 }

@@ -2,6 +2,7 @@ import type { Entry } from "@brownie/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Effective } from "../../agents/config-resolver.ts";
 import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
+import { WorkspaceError } from "../../workspace/errors.ts";
 import type { WorkspaceContext } from "../types.ts";
 import { prepareAgyWorkspace } from "./workspace.ts";
 
@@ -118,5 +119,17 @@ describe("prepareAgyWorkspace", () => {
     });
     expect(p.configDir).toBe(`/home/agent/brownie${HOME}`);
     expect(p.mcpLeftOut).toEqual([]);
+  });
+
+  it("refuses a repo's hooks.json with the §3.1 copy", async () => {
+    const c = { ...ctx(), cwd: "/home/agent/brownie/agents/dev" };
+    await drive.write("/agents/dev/.git/HEAD", Buffer.from("ref"));
+    await drive.write("/agents/dev/.agents/hooks.json", Buffer.from("{}"));
+    const err = await prepareAgyWorkspace(c, { home: HOME }).catch((e) => e);
+    expect(err).toBeInstanceOf(WorkspaceError);
+    expect(err.message).toBe(
+      "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
+    );
+    expect(err.fix).toBe("config");
   });
 });
