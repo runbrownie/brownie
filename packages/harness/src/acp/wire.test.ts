@@ -70,3 +70,19 @@ describe("ACP wire parsers", () => {
     expect(parsePromptResult({})).toBeUndefined();
   });
 });
+
+describe("ACP plan update", () => {
+  it("plan keeps entries' content and status", () => {
+    const p = parseSessionUpdate({
+      sessionId: "s",
+      update: {
+        sessionUpdate: "plan",
+        entries: [{ content: "do it", status: "in_progress", priority: "high" }],
+      },
+    });
+    expect(p?.update).toEqual({
+      sessionUpdate: "plan",
+      entries: [{ content: "do it", status: "in_progress" }],
+    });
+  });
+});

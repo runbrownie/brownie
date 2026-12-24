@@ -42,9 +42,20 @@ const commandsSchema = z.object({
   ),
 });
 
+const planSchema = z.object({
+  entries: z.array(
+    z.object({
+      content: z.string(),
+      status: z.enum(["pending", "in_progress", "completed"]).catch("pending"),
+    }),
+  ),
+});
+
 const configOptionsSchema = z.object({ configOptions: z.array(z.unknown()) });
 
 export type AcpAvailableCommand = z.infer<typeof commandsSchema>["availableCommands"][number];
+
+export type AcpPlanEntry = z.infer<typeof planSchema>["entries"][number];
 
 export type AcpUpdate =
   | { sessionUpdate: "agent_message_chunk"; text: string; messageId?: string }
@@ -55,6 +66,7 @@ export type AcpUpdate =
   | { sessionUpdate: "usage_update"; used: number; size: number; _meta?: unknown }
   | { sessionUpdate: "available_commands_update"; commands: AcpAvailableCommand[] }
   | { sessionUpdate: "config_option_update"; configOptions: unknown[] }
+  | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: string };
 
 const envelopeSchema = z.object({
@@ -114,6 +126,11 @@ export function parseSessionUpdate(
       const c = configOptionsSchema.safeParse(raw);
       if (!c.success) return unknown;
       return { sessionId, update: { sessionUpdate: kind, configOptions: c.data.configOptions } };
+    }
+    case "plan": {
+      const p = planSchema.safeParse(raw);
+      if (!p.success) return unknown;
+      return { sessionId, update: { sessionUpdate: kind, entries: p.data.entries } };
     }
     default:
       return unknown;
