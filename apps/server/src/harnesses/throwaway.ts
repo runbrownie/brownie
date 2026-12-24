@@ -182,7 +182,7 @@ const MAX_FILE_BYTES = 64 * 1024;
  * when it can't be read (missing, too large, the container gone, or no answer within the bound).
  */
 export async function readThrowawayFile(
-  docker: DockerClient,
+  docker: Pick<DockerClient, "execRun">,
   id: string,
   file: string,
 ): Promise<Buffer | undefined> {

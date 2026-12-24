@@ -67,6 +67,8 @@ export async function startHostPty(d: {
   command?: string[];
   /** Added to the allow-listed env (the Docker CLI's `DOCKER_HOST`). */
   extraEnv?: Record<string, string>;
+  /** The allow-listed env for the CLI; unset: `bridgeEnv` (Claude's). */
+  env?: (serverEnv: NodeJS.ProcessEnv, dir: string) => Record<string, string>;
   serverEnv?: NodeJS.ProcessEnv;
   spawnFn?: typeof spawn;
   /** Where the attempt's temp dir is made: the server's own folder, never the shared OS temp dir. */
@@ -86,7 +88,7 @@ export async function startHostPty(d: {
   try {
     // inside the try: spawn throws synchronously on bad arguments (e.g. a NUL in bin)
     child = (d.spawnFn ?? spawn)("python3", bridgeSpawnArgs(d.bin, d.command), {
-      env: { ...bridgeEnv(d.serverEnv ?? process.env, dir), ...d.extraEnv },
+      env: { ...(d.env ?? bridgeEnv)(d.serverEnv ?? process.env, dir), ...d.extraEnv },
       detached: true,
       stdio: ["pipe", "pipe", "pipe", "pipe"],
     });
@@ -232,7 +234,9 @@ export async function startDockerPty(d: {
   parent: string;
   serverEnv?: NodeJS.ProcessEnv;
   spawnFn?: typeof spawn;
-}): Promise<PtyRun> {
+  /** The `docker` argv for the container named `name`; unset: `dockerSetupTokenArgs`. */
+  args?: (name: string) => string[];
+}): Promise<PtyRun & { readonly name: string }> {
   const name = `brownie-${sid6(d.serverId)}-throwaway-${randomBytes(4).toString("hex")}`;
   const serverEnv = d.serverEnv ?? process.env;
   const extraEnv: Record<string, string> = {};
@@ -242,7 +246,7 @@ export async function startDockerPty(d: {
   }
   const run = await startHostPty({
     bin: d.dockerBin,
-    command: [d.dockerBin, ...dockerSetupTokenArgs({ ...d, name })],
+    command: [d.dockerBin, ...(d.args ? d.args(name) : dockerSetupTokenArgs({ ...d, name }))],
     ...(Object.keys(extraEnv).length ? { extraEnv } : {}),
     parent: d.parent,
     ...(d.serverEnv ? { serverEnv: d.serverEnv } : {}),
@@ -252,7 +256,7 @@ export async function startDockerPty(d: {
     await d.docker.remove(name, { force: true }).catch(() => {});
     return r;
   });
-  return { ...run, exit };
+  return { ...run, exit, name };
 }
 
 /**
