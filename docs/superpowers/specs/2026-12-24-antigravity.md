@@ -370,14 +370,14 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - C5 and C6: the UI PR's call;
   - C2: the Meet step's Select predates T-23 and is left as is.
 - **The popover action (§4, CPO):** "Stop all background work", with the muted line "Stops its subagents, commands and timers, including servers it started." It's one click, like Stop (see S5's notes).
-- **S5, per-action placeholders and help** (designer; the help lines are copy pending the CPO):
-  - placeholders: `command` → `git push`; `read_file` → `/home/agent/.ssh`; `write_file` → `.github/workflows`; URL actions → `example.com`; `mcp` → `github/delete_repo`. agy's docs promise only absolute or workspace-relative paths (no `~`, no globs).
+- **S5, per-action placeholders and help** (designer; copy approved by the CPO):
+  - placeholders: `command` → `git push`; `read_file` → `.env` (workspace-relative: `/home/agent` is the home only on Docker runners); `write_file` → `.github/workflows`; URL actions → `example.com`; `mcp` → `github/delete_repo`. agy's docs promise only absolute or workspace-relative paths (no `~`, no globs).
   - help lines, each ending "A guard against mistakes, not a security boundary.":
-    - command: the line above;
+    - command: "Blocks commands that start with this; start with regex: for a pattern.";
     - files: "Blocks this file, or everything in this folder.";
     - URLs: "Blocks this domain and its subdomains.";
     - mcp: "Blocks this tool; use server/* for all of a server's tools."
   - A file target with `*` anywhere but standing alone gets the error "Use a folder path, not a glob." The policy refuses it too.
-  - **`~` isn't expanded:** agy's docs promise only absolute or workspace-relative file targets, so a `~` rule would never match. The placeholder is `/home/agent/.ssh` (the Docker agent's home). A file target starting with `~` gets a form error and a policy refusal (copy pending the CPO; proposed: "Use an absolute path; ~ isn't expanded."). The form doesn't expand it, because the home differs per runner.
+  - **`~` isn't expanded:** agy's docs promise only absolute or workspace-relative file targets, so a `~` rule would never match. A file target starting with `~` gets a form error and a policy refusal (copy pending the CPO; proposed: "Use an absolute path; ~ isn't expanded."). The form doesn't expand it, because the home differs per runner.
   - **The popover action is one click, no confirm** (the designer, matching Stop). It shows "Stopping…" with a spinner, and a failure is a crimson line in the popover.
-  - Copy for the placeholders, help lines and errors above is held until the CPO confirms (CTO).
+  - Approved by the CPO. Only the `~` error's copy is pending.
