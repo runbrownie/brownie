@@ -374,10 +374,10 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - placeholders: `command` → `git push`; `read_file` → `~/.ssh` (expanded per runner at start, below); `write_file` → `.github/workflows`; URL actions → `example.com`; `mcp` → `github/delete_repo`. agy's docs promise only absolute or workspace-relative paths (no `~`, no globs).
   - help lines, each ending "A guard against mistakes, not a security boundary.":
     - command: "Blocks commands that start with this; start with regex: for a pattern.";
-    - files: "Blocks this file, or everything in this folder.";
+    - files: "Blocks this file, or everything in this folder. ~/ is the agent's home on its runner.";
     - URLs: "Blocks this domain and its subdomains.";
     - mcp: "Blocks this tool; use server/* for all of a server's tools."
   - A file target with `*` anywhere but standing alone gets the error "Use a folder path, not a glob." The policy refuses it too.
-  - **`~/` is expanded by Brownie at each start** (CPO intent; agy's `~` handling isn't documented, so we don't rely on it). The rule is stored as typed (`read_file(~/.ssh)`). `prepareWorkspace` writes it into `settings.json` with a leading `~/` replaced by that runner's home for the process (Docker `/home/agent`, Host the host user's home), so a typed `~/.ssh` matches on every runner, and moving the agent to another runner stays correct. Any other `~` (like `~user`) is refused in the form and by the policy (CPO): "Use ~/ or an absolute path." The rows and the live preview show the rule as typed (`read_file(~/.ssh)`), never the expanded path. Proposed addition to the files help line, pending the CPO: "~/ is the agent's home on its runner."
+  - **`~/` is expanded by Brownie at each start** (CPO intent; agy's `~` handling isn't documented, so we don't rely on it). The rule is stored as typed (`read_file(~/.ssh)`). `prepareWorkspace` writes it into `settings.json` with a leading `~/` replaced by that runner's home for the process (Docker `/home/agent`, Host the host user's home), so a typed `~/.ssh` matches on every runner, and moving the agent to another runner stays correct. Any other `~` (like `~user`) is refused in the form and by the policy (CPO): "Use ~/ or an absolute path." The rows and the live preview show the rule as typed (`read_file(~/.ssh)`), never the expanded path.
   - **The popover action is one click, no confirm** (the designer, matching Stop). It shows "Stopping…" with a spinner, and a failure is a crimson line in the popover.
   - All S5 copy is approved by the CPO.
