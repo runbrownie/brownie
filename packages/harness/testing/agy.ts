@@ -1,7 +1,10 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type HarnessHookPayload, harnessHookPayloadSchema } from "@brownie/shared";
 import type { FakeAcpLogEntry, FakeAcpScenario, FakeAcpSessionAnswer, FakeAcpStep } from "./acp.ts";
 
 /** A slice of a probe fixture in `fixtures/agy/` (1-based, inclusive): agy's updates and bubbled requests in it. */
@@ -27,6 +30,8 @@ export interface FakeAgy {
   bin: string;
   dir: string;
   log(): FakeAgyLogEntry[];
+  /** The `Authorization` header of each hook POST the sink received (`undefined` when absent). */
+  hookAuth: (string | undefined)[];
   /** Lets a `{gate: name}` step go on. */
   open(gate: string): void;
   /** Removes the directory (its wrapper holds the test env in plaintext). Idempotent. */
@@ -39,20 +44,48 @@ const SCENARIOS = fileURLToPath(new URL("./agy-scenarios/", import.meta.url));
 /**
  * Writes a wrapper script that sets the fake's config and execs it (`<dir>/agy`). `scenario` is a file name in
  * `agy-scenarios/` or a scenario. `env` is exported by the wrapper (the agent env is an allowlist). Needs no network,
- * no account and no key.
+ * no account and no key. With `hookSink`, a local HTTP server (127.0.0.1, random port; closed by `cleanup()`) receives
+ * the fake's hook POSTs (`FAKE_AGY_HOOK_URL`), validates each with `harnessHookPayloadSchema` and passes it to the sink
+ * (a bad body is a 400), as the server's hook route would.
  */
-export function createFakeAgy(
+export async function createFakeAgy(
   scenario: string | FakeAgyScenario,
-  opts: { env?: Record<string, string> } = {},
-): FakeAgy {
+  opts: { env?: Record<string, string>; hookSink?: (p: HarnessHookPayload) => void } = {},
+): Promise<FakeAgy> {
   const dir = mkdtempSync(path.join(tmpdir(), "fake-agy-"));
   const scenarioPath =
     typeof scenario === "string"
       ? path.join(SCENARIOS, `${scenario}.json`)
       : path.join(dir, "scenario.json");
   if (typeof scenario !== "string") writeFileSync(scenarioPath, JSON.stringify(scenario));
+  const hookAuth: (string | undefined)[] = [];
+  const sink = opts.hookSink;
+  const server = sink
+    ? createServer((req, res) => {
+        let body = "";
+        req.on("data", (c) => {
+          body += c;
+        });
+        req.on("end", () => {
+          hookAuth.push(req.headers.authorization);
+          try {
+            sink(harnessHookPayloadSchema.parse(JSON.parse(body)));
+            res.writeHead(204).end();
+          } catch {
+            res.writeHead(400).end();
+          }
+        });
+      })
+    : undefined;
+  if (server) await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const env = server
+    ? {
+        ...opts.env,
+        FAKE_AGY_HOOK_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/harness-hooks`,
+      }
+    : (opts.env ?? {});
   const bin = path.join(dir, "agy");
-  const extraEnv = Object.entries(opts.env ?? {})
+  const extraEnv = Object.entries(env)
     .map(([k, v]) => `export ${k}='${v.replaceAll("'", "'\\''")}'\n`)
     .join("");
   writeFileSync(
@@ -64,8 +97,13 @@ export function createFakeAgy(
     bin,
     dir,
     log: () => readLog(dir),
+    hookAuth,
     open: (gate) => writeFileSync(path.join(dir, `gate-${gate}`), ""),
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      server?.close();
+      server?.closeAllConnections();
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 

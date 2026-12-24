@@ -1,5 +1,3 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import type { HarnessEvent, HarnessHookPayload } from "@brownie/shared";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createFakeAgy, type FakeAgy, type FakeAgyLogEntry } from "../../testing/index.ts";
@@ -16,7 +14,7 @@ import { createAgyDriver } from "./index.ts";
 
 /**
  * Spec §13: `createAgyDriver` over `localTransport` against the fake `agy acp` and its scenarios. The fake POSTs its
- * hooks to a local sink here, which hands them to `proc.hook` as the server's hook route would.
+ * hooks to its `hookSink`, which hands them to `proc.hook` as the server's hook route would.
  */
 
 const TOKEN = "fake-agent-token";
@@ -55,33 +53,12 @@ const spec = (bin: string, over: Partial<AgentRuntimeSpec> = {}): AgentRuntimeSp
 
 const silent: DriverLog = { debug: () => {}, warn: () => {}, error: () => {} };
 
-/** A stand-in for `POST /api/harness-hooks`: checks the bearer token, then hands the payload to the process. */
-async function hookSink(deliver: (p: HarnessHookPayload) => void) {
-  const auth: (string | undefined)[] = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => {
-      body += c;
-    });
-    req.on("end", () => {
-      auth.push(req.headers.authorization);
-      deliver(JSON.parse(body) as HarnessHookPayload);
-      res.writeHead(204).end();
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  onTestFinished(() => new Promise<void>((r) => server.close(() => r())));
-  const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}/api/harness-hooks`, auth };
-}
-
 async function run(
   scenario: string,
   o: { start?: Omit<HarnessStartOptions, "transport">; spec?: Partial<AgentRuntimeSpec> } = {},
 ) {
   let proc: HarnessProcess | undefined;
-  const sink = await hookSink((payload) => proc?.hook?.(payload));
-  const fake = createFakeAgy(scenario, { env: { FAKE_AGY_HOOK_URL: sink.url } });
+  const fake = await createFakeAgy(scenario, { hookSink: (payload) => proc?.hook?.(payload) });
   onTestFinished(() => fake.cleanup());
   const s = spec(fake.bin, o.spec);
   const p = createAgyDriver({ log: silent }).start(s, {
@@ -96,7 +73,7 @@ async function run(
   const drained = (async () => {
     for await (const e of p.events) events.push(e);
   })();
-  return { fake, p, events, drained, auth: sink.auth };
+  return { fake, p, events, drained, auth: fake.hookAuth };
 }
 
 const types = (events: HarnessEvent[]) => events.map((e) => e.type);
@@ -125,7 +102,7 @@ const after = (events: HarnessEvent[], type: HarnessEvent["type"], n = 0) => {
 };
 
 test("the fake refuses to start without --gemini-dir (exit 2)", async () => {
-  const fake = createFakeAgy("reply");
+  const fake = await createFakeAgy("reply");
   onTestFinished(() => fake.cleanup());
   const p = localTransport(spec(fake.bin), ["acp"]);
   const exit = await p.exit;
@@ -494,4 +471,31 @@ test("compact: /compact is a prompt; compacted manual with the context before an
   expect(compacted).toMatchObject({ trigger: "manual", preTokens: 11550 });
   expect(compacted?.preTokens ?? 0).toBeGreaterThan(compacted?.postTokens ?? 0);
   expect(ofType(events, "turn_end")[1]).toMatchObject({ isError: false, command: "compact" });
+});
+
+test("hooks from the fake reach proc.hook and close a self-started turn", async () => {
+  let proc: HarnessProcess | undefined;
+  const hooks: HarnessHookPayload[] = [];
+  const fake = await createFakeAgy("schedule-wake", {
+    hookSink: (payload) => {
+      hooks.push(payload);
+      proc?.hook?.(payload);
+    },
+  });
+  onTestFinished(() => fake.cleanup());
+  const p = createAgyDriver({ log: silent }).start(spec(fake.bin), { transport: localTransport });
+  proc = p;
+  onTestFinished(async () => {
+    await p.stop({ graceMs: 1000, termWaitMs: 1000 });
+  });
+  const events: HarnessEvent[] = [];
+  void (async () => {
+    for await (const e of p.events) events.push(e);
+  })();
+  await p.send([human("m1", "Schedule a push")]);
+  await until(() => count(events, "turn_end") === 2);
+  expect(hooks.length).toBeGreaterThan(0);
+  expect(hooks.some((h) => h.hookEventName === "Stop")).toBe(true);
+  expect(ofType(events, "turn_end")[1]).toMatchObject({ originKind: "cron", isError: false });
+  expect(fake.hookAuth.every((a) => a === `Bearer ${TOKEN}`)).toBe(true);
 });
