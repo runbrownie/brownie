@@ -220,6 +220,10 @@ export class SessionService {
         .from(schema.turns)
         .where(eq(schema.turns.agentId, parent.id));
       if (!closed?.at) throw refuse(409, "no_completed_turn", noCompletedTurn(parent.handle));
+      // Antigravity forks at a turn's last message (spec §9): closed turns that recorded none are nothing to fork
+      // from yet either, never a fork at an undefined message (Review Focus 5).
+      if (harness === "antigravity" && !(await store.lastForkCut(parent.id)))
+        throw refuse(409, "no_completed_turn", noCompletedTurn(parent.handle));
     }
     await this.checkedFirstMessage(i);
     const named = await claimSessionHandle(parent.handle, i.name, (handle) =>
@@ -507,8 +511,16 @@ export class SessionService {
   ): Promise<Cut> {
     const missing = { ok: false as const, reason: anchorMissing(source.handle) };
     if (!source.sessionId) return missing;
-    // No Antigravity fork point until its adapter lands (PR 4).
-    if (harness === "antigravity") return missing;
+    // Antigravity (spec §9): agy's files are off-limits, so the cut is Brownie's own record of main's last turn, and
+    // `session/fork` copies the session itself: nothing to write.
+    if (harness === "antigravity") {
+      const cut = await this.d.store.lastForkCut(source.id);
+      if (!cut) return missing;
+      return {
+        ok: true,
+        from: { sessionId: source.sessionId, messageId: cut.cutId, ...sizeOf(cut) },
+      };
+    }
     const { fs, configOf, project } = await workspaceFiles(this.d, source, harness);
     const sourceDir = configOf(source.ref, true);
     const sessionDir = configOf(session.ref, false);

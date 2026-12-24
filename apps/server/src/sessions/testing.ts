@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { claudeProjectDirName } from "@brownie/harness";
+import type { HarnessEvent } from "@brownie/shared";
 import { vi } from "vitest";
 import { ev, type FakeDriver } from "../agents/testing/fake-driver.ts";
 import type { DriveClient } from "../drive/client.ts";
@@ -173,7 +174,14 @@ export function writeFile(file: string, content: string) {
 export async function completeTurn(
   t: TestApp,
   driver: FakeDriver,
-  o: { handle: string; ref: string; cookie: string; sessionId: string },
+  o: {
+    handle: string;
+    ref: string;
+    cookie: string;
+    sessionId: string;
+    /** The turn_end's extra fields (an ACP turn's `cutId` and `context`). */
+    end?: Partial<Extract<HarnessEvent, { type: "turn_end" }>>;
+  },
 ) {
   const before = driver.startsOf(o.handle).length;
   await t.app.inject({
@@ -187,7 +195,7 @@ export async function completeTurn(
   });
   const p = driver.startsOf(o.handle).at(-1);
   if (!p) throw new Error("no process");
-  p.emit(ev.session(o.sessionId), ev.turn(), ev.usage(), ev.end());
+  p.emit(ev.session(o.sessionId), ev.turn(), ev.usage(), ev.end(o.end));
   await (await runtimeOf(t.app, o.handle))?.settled();
   return p;
 }

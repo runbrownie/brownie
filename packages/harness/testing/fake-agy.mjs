@@ -37,9 +37,15 @@ function updateOf(lines, kind) {
   return l.msg.params.update;
 }
 
+// The boot probe's `agy --version` (spec §12): the version, as a pinned agy answers it, and nothing else runs.
+const argv = process.argv.slice(2);
+if (argv[0] === "--version") {
+  process.stdout.write("1.6.4\n");
+  process.exit(0);
+}
+
 // agy refuses nothing without `--gemini-dir`; the fake does, so a test proves the profile passes it (exit 2, as a CLI
 // usage error).
-const argv = process.argv.slice(2);
 const at = argv.indexOf("--gemini-dir");
 if (argv[0] !== "acp" || at === -1 || !argv[at + 1]?.startsWith("/")) {
   process.stderr.write("fake agy: usage: agy acp --gemini-dir <absolute dir>\n");
@@ -72,6 +78,10 @@ function expand(steps) {
       );
   });
 }
+
+// With no hook URL of its own, a hook goes where `bwn hook antigravity` sends it: the agent's listener (`BROWNIE_URL`).
+if (!process.env.FAKE_AGY_HOOK_URL && process.env.BROWNIE_URL)
+  process.env.FAKE_AGY_HOOK_URL = `${process.env.BROWNIE_URL}/api/harness-hooks`;
 
 const raw = JSON.parse(readFileSync(process.env.FAKE_AGY_SCENARIO, "utf8"));
 const scenario = {

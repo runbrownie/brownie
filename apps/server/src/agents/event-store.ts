@@ -1001,6 +1001,34 @@ export class EventStore {
   }
 
   /**
+   * Antigravity spec §9: where a From main forks the agent's ACP session, read from Brownie's own log (never agy's files):
+   * the newest `turn_end` that recorded a `cutId`, with its context size. Undefined when no turn recorded one yet.
+   */
+  async lastForkCut(
+    agentId: string,
+  ): Promise<{ cutId: string; contextTokens: number; contextWindow?: number } | undefined> {
+    const [r] = await this.db
+      .select({ payload: sessionEvents.payload })
+      .from(sessionEvents)
+      .where(
+        and(
+          eq(sessionEvents.agentId, agentId),
+          eq(sessionEvents.type, "turn_end"),
+          sql`${sessionEvents.payload}->>'cutId' is not null`,
+        ),
+      )
+      .orderBy(desc(sessionEvents.seq))
+      .limit(1);
+    if (!r) return undefined;
+    const p = r.payload as { cutId: string; context?: { tokens: number; window?: number } };
+    return {
+      cutId: p.cutId,
+      contextTokens: p.context?.tokens ?? 0,
+      ...(p.context?.window !== undefined ? { contextWindow: p.context.window } : {}),
+    };
+  }
+
+  /**
    * The agent's lowest stored seq (1 with none): 1 for most, the Start over marker's for a main that started over (its
    * earlier events moved to the ex-main), so a page never offers, or reaches for, what lies below it.
    */

@@ -5,7 +5,13 @@ import path from "node:path";
 import { createDb, type Db, schema } from "@brownie/db";
 import { createMigratedTestDatabase } from "@brownie/db/testing";
 import { createFakeClaude } from "@brownie/harness/testing";
-import { HARNESSES, type HarnessId, type Me, type SignUpInput } from "@brownie/shared";
+import {
+  type CredentialKind,
+  HARNESSES,
+  type HarnessId,
+  type Me,
+  type SignUpInput,
+} from "@brownie/shared";
 import type { FastifyInstance } from "fastify";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { type AppDeps, buildApp, loggerOptions } from "../app.ts";
@@ -295,6 +301,8 @@ export interface SeedAgentOptions {
    */
   yaml?: Record<string, unknown>;
   credentialValue?: string;
+  /** The credential's kind, over the harness's first (Antigravity's is Google, which needs an account). */
+  credentialKind?: CredentialKind;
   /** The principal id it reports to; defaults to the oldest user (`testManagerUserId`). */
   reportsTo?: string;
 }
@@ -319,7 +327,7 @@ export async function seedTestAgent(
     id: credentialId,
     name: credentialName,
     harness,
-    kind: HARNESSES[harness].credentialKinds[0] ?? "api_key",
+    kind: opts.credentialKind ?? HARNESSES[harness].credentialKinds[0] ?? "api_key",
     valueEnc: app.vault.seal(opts.credentialValue ?? "test-token", `credentials:${credentialId}`),
   });
   const principal = await seedTestPrincipal(app.db, "agent", handle);

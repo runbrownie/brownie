@@ -26,6 +26,10 @@ export const BROWNIE_ENV_NAMES: readonly string[] = [
   "ANTHROPIC_API_KEY",
   "DISABLE_AUTOUPDATER",
   "DISABLE_UPDATES",
+  // Antigravity's headless switches (spec §3): its process can't sign in or run without them as Brownie set them.
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "AGY_ACP_FORCE_FILE_STORAGE",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
   // The built-in browser's connection (an agent's own, set at start): no config file sets them.
   "AGENT_BROWSER_CDP",
   "AGENT_BROWSER_CDP_HEADERS",

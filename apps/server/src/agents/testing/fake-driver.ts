@@ -31,7 +31,7 @@ export type Write =
  * drive (the test home's fake one), named as the runner shows it.
  */
 function handleAtStart(spec: AgentRuntimeSpec): string | undefined {
-  const dir = spec.env.CLAUDE_CONFIG_DIR ?? spec.env.CODEX_HOME;
+  const dir = spec.env.CLAUDE_CONFIG_DIR ?? spec.env.CODEX_HOME ?? spec.env.BROWNIE_AGY_HOME;
   if (!dir) return undefined;
   for (const file of ["CLAUDE.md", "AGENTS.md"]) {
     const text = generatedFile(dir, file);

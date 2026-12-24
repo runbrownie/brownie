@@ -542,3 +542,40 @@ describe("loopOutcome", () => {
     expect(await store.loopOutcome("lo-fac", since)).toEqual({ told: false, owed: [] });
   });
 });
+
+test("lastForkCut returns the newest turn_end cut and context", async () => {
+  await insertAgent(t.sql, { id: "fc1", handle: "fc1" });
+  expect(await store.lastForkCut("fc1")).toBeUndefined();
+  await store.append("fc1", null, {
+    type: "turn_end",
+    isError: false,
+    cutId: "step-1",
+    context: { tokens: 100, window: 1_000_000 },
+  });
+  await store.append("fc1", null, {
+    type: "turn_end",
+    isError: false,
+    cutId: "step-4",
+    context: { tokens: 900, window: 1_000_000 },
+  });
+  expect(await store.lastForkCut("fc1")).toEqual({
+    cutId: "step-4",
+    contextTokens: 900,
+    contextWindow: 1_000_000,
+  });
+  // Another agent's cuts never leak in.
+  expect(await store.lastForkCut("a2")).toBeUndefined();
+});
+
+test("lastForkCut ignores turn_ends without cutId", async () => {
+  await insertAgent(t.sql, { id: "fc2", handle: "fc2" });
+  await store.append("fc2", null, { type: "turn_end", isError: false, cutId: "step-2" });
+  await store.append("fc2", null, { type: "turn_end", isError: true });
+  await store.append("fc2", null, {
+    type: "turn_end",
+    isError: false,
+    context: { tokens: 50 },
+  });
+  // No context recorded with the cut: a zero size, and no window.
+  expect(await store.lastForkCut("fc2")).toEqual({ cutId: "step-2", contextTokens: 0 });
+});
