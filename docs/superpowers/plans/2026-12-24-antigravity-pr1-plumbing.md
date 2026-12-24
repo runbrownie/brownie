@@ -17,7 +17,7 @@ Every `Record<HarnessId, …>` gains an entry, and every `=== "codex"` / `!== "c
 
 ## Global Constraints
 
-The index's Global Constraints apply in full (commits by Or Levi with no trailer, no merge/force-push/stash, scoped tests only, your own `DATABASE_URL` port, plain names on GitHub, final CPO copy verbatim). Branch `feat/agy-1-plumbing`, based on `spec/antigravity-harness`.
+The index's Global Constraints apply in full (commits by Or Levi with no trailer, no merge/force-push/stash, scoped tests only, your own `DATABASE_URL` port, plain names on GitHub, final CPO copy verbatim). Branch `spec/antigravity-harness` (PR #476; the spec PR doubles as PR 1).
 
 ## Review Focus
 

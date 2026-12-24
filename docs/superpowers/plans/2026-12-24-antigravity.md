@@ -41,7 +41,7 @@ Each PR's base branch is the previous PR's branch, and each is green on its own.
 
 | # | Branch | Scope | Plan | ≈ files |
 |---|---|---|---|---|
-| 1 | `feat/agy-1-plumbing` | Shared unions opened, `ANTIGRAVITY` meta and policy, DB check and migration, `ForkPoint` ACP arm, `turn_end.cutId/context`, hook payload schema, exhaustive switch arms (start refuses "Antigravity isn't installed on this server."), drive regex, `CHECK_ORDER`, MCP call-id key | `…-pr1-plumbing.md` | 40 |
+| 1 | `spec/antigravity-harness` (PR #476: the spec PR is PR 1) | Shared unions opened, `ANTIGRAVITY` meta and policy, DB check and migration, `ForkPoint` ACP arm, `turn_end.cutId/context`, hook payload schema, exhaustive switch arms (start refuses "Antigravity isn't installed on this server."), drive regex, `CHECK_ORDER`, MCP call-id key | `…-pr1-plumbing.md` | 40 |
 | 2 | `feat/agy-2-acp-driver` | `packages/harness/src/acp/` (shared JSON-RPC client moved out of `codex/`, `AcpProfile`, turns, mapper, process, driver) plus a generic `fake-acp.mjs` | `…-pr2-acp-driver.md` | 22 |
 | 3 | `feat/agy-3-agy-profile` | `packages/harness/src/antigravity/` (profile, refusals, tools, waiting, hooks), `fake-agy.mjs` with 18 scenarios, the live smoke | `…-pr3-agy-profile.md` | 40 |
 | 4 | `feat/agy-4-server-adapter` | Server adapter: workspace (gemini dir, generated files, §3.1 refusal), API key and verify, models, `bwn hook`, the listener route, `AgentRuntime.hook`, fork cut, registry and bins | `…-pr4-server-adapter.md` | 35 |

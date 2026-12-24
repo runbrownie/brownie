@@ -18,6 +18,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-antigravity.md` §4 (stopping a wait), §5 (cards), §11, §16 (M2, M3, M4, M5, M8, S2, S3, S4, S9, S11, S12, C1-C3, the popover action). Index: `docs/superpowers/plans/2026-12-24-antigravity.md`.
 
+
+## Carry-overs from PR 1 (CTO, 2026-12-24)
+
+- The SSH Host runner check probes `bin: id` (`app.ts` around line 653), which runs `antigravity --version`. Probe by the adapter's `binary.name` (`agy`) instead. Test: the antigravity row runs `agy --version`.
+
 ## Global Constraints
 
 The index's Global Constraints apply in full. Branch `feat/agy-7-ui`, based on `feat/agy-6-permissions`.

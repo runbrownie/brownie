@@ -7,7 +7,7 @@ tags: [findings, antigravity, agy, acp, harness, T-23]
 
 # Antigravity: the ACP spike (T-23)
 
-Spec: `docs/superpowers/specs/2026-12-24-antigravity.md`. These probes were run by the T-23 tech lead on 2026-12-24, on the shared Linux host (no D-Bus session bus), against `/home/ubuntu/.local/bin/agy` 1.6.4. They ran from scratch workspaces under `/tmp/tl-antigravity`, through a small ACP client that scrubs everything it records. The docs used are `antigravity.google/docs/{ide/extensions/acp, cli/hooks, cli/subagents, cli/permissions, cli/settings, cli/reference, cli/authentication, workspace-trust, rules, customization-discovery}.md` and the CLI CHANGELOG (fetched 2026-12-24).
+Spec: `docs/superpowers/specs/2026-12-24-antigravity.md`. These probes were run by the T-23 tech lead on 2026-12-24, on the shared Linux host (no D-Bus session bus), against `/home/ubuntu/.local/bin/agy` 1.6.4. They ran from scratch workspaces, through a small ACP client that scrubs everything it records. The docs used are `antigravity.google/docs/{ide/extensions/acp, cli/hooks, cli/subagents, cli/permissions, cli/settings, cli/reference, cli/authentication, workspace-trust, rules, customization-discovery}.md` and the CLI CHANGELOG (fetched 2026-12-24).
 
 **Live runs on the signed-in account:**
 - 6 `agy acp` processes. Two of them (capabilities, then the process tree) made no model call.
@@ -155,9 +155,9 @@ Prompt: "Use invoke_subagent to start one subagent with Role 'echoer' that runs 
 ## 10. Deny rules (one probe, global settings, restored)
 
 - **Setup:** no workspace-level settings file is documented, and `agy acp` takes no `--settings` flag, so the probe changed the global `settings.json`. It was approved once by the CTO, checked that no other agy process was running, backed up with `cp -p` (mode 600), and checked by key name only.
-- **Probe:** added `permissions.deny: ["command(rm)"]`, then one prompt on helium/low asking the agent to run `rm /tmp/tl-antigravity/ws1/x` once. The file was restored right away (`cmp` byte-identical, mode 600), and the backup was deleted.
+- **Probe:** added `permissions.deny: ["command(rm)"]`, then one prompt on helium/low asking the agent to run `rm <scratch workspace>/x` once. The file was restored right away (`cmp` byte-identical, mode 600), and the backup was deleted.
 - **Result:**
   - `tool_call run_command in_progress`, then **no** `session/request_permission`;
-  - then `tool_call_update` `failed`, with content and `rawOutput`: `permission check failed for unsandboxed "rm /tmp/tl-antigravity/ws1/x": Permission denied for unsandboxed(rm /tmp/tl-antigravity/ws1/x). Matches user-configured deny rule.`;
+  - then `tool_call_update` `failed`, with content and `rawOutput`: `permission check failed for unsandboxed "rm <scratch workspace>/x": Permission denied for unsandboxed(rm <scratch workspace>/x). Matches user-configured deny rule.`;
   - the agent then said "Encountered error in tool execution: …", and the prompt resolved `end_turn` with usage.
 - **So:** deny rules hold under ACP before any permission request. The fixed suffix `Matches user-configured deny rule.` is what the driver keys `permission_denied` on.

@@ -18,7 +18,7 @@
 The index's Global Constraints apply in full. Branch `feat/agy-3-agy-profile`, based on `feat/agy-2-acp-driver`.
 
 **Fixtures:**
-- Copy lines from `/tmp/tl-antigravity/probe/*.jsonl` only after re-scrubbing them.
+- Copy lines from the TL's probe logs (`p*.jsonl`; the path is in your brief) only after re-scrubbing them.
 - Replace every email, every `user_ids=` URL, the `upgradeUri`, tokens, codes and `AIza…` keys with fixed placeholders (`user@example.com`, `https://example.com/upgrade`, `AIzaFAKE`).
 - Keep the session and conversation ids as fresh UUIDs you generate.
 - Before committing, `grep -rnE "@[a-z0-9-]+\.(com|dev)|user_ids=|AIza[0-9A-Za-z_-]{10}|ya29\.|1//0" packages/harness/testing/fixtures/agy packages/harness/testing/agy-scenarios` must print nothing.

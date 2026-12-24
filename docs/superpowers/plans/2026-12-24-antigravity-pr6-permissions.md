@@ -17,6 +17,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-antigravity.md` §7, §16 S5 (both parts), S6. Index: `docs/superpowers/plans/2026-12-24-antigravity.md` (PR 1 defines `AGY_ACTIONS`, `parseAgyRule`, `agyRuleProblem`).
 
+
+## Carry-overs from PR 1 (CTO, 2026-12-24)
+
+- `regex:` flavour: agy is a Go binary, so its `regex:` rules are taken to be Go RE2. `agyRuleProblem` (PR 1, JS `RegExp`) must also refuse lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) and backreferences (`\1`-`\9`, `\k<`), with the existing "This regex doesn't compile." (no new copy). Test table: lookahead and backref refused, plain alternation and classes accepted. The docs page (PR 8) says "Go RE2 syntax". There's no live probe: it would need Or's global agy settings changed.
+- Until this PR, `AntigravityRawPermissions` shows Claude's `settingsFileNote` (a PR 1 interim). Replace it with the Antigravity form and the CPO note ("Antigravity runs without approval prompts…").
+- `antigravity.json` is already in the config-file lists (PR 1). The form writes it; don't re-add it.
+
 ## Global Constraints
 
 The index's Global Constraints apply in full. Branch `feat/agy-6-permissions`, based on `feat/agy-5-google-sign-in`.

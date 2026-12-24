@@ -18,6 +18,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-antigravity.md` §3, §3.1, §5.1, §6, §8 (API key), §9, §10. Index: `docs/superpowers/plans/2026-12-24-antigravity.md`.
 
+
+## Carry-overs from PR 1 (CTO, 2026-12-24)
+
+- The PR 1 stub adapter reports agy as installed on hosts that have it, and refuses every start. This PR deletes it, and the boot probe and runner check must come from the real adapter (test: the registry's antigravity adapter is the real one).
+- PR 1 already added `antigravity.json` to `CONFIG_FILES`, `configHashesSchema`, `AGENT_CONFIG_FILES`, `CHIEF_LOCKED_FILES` and the profile copy. Don't add it again; the workspace translates it into agy's `antigravity-cli/settings.json`, and the drive regex and the read-only marking must cover the generated file.
+
 ## Global Constraints
 
 The index's Global Constraints apply in full. Branch `feat/agy-4-server-adapter`, based on `feat/agy-3-agy-profile`.

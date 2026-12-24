@@ -16,7 +16,7 @@
 
 ## Global Constraints
 
-The index's Global Constraints apply in full. Branch `feat/agy-2-acp-driver`, based on `feat/agy-1-plumbing`. These are harness-package tests: no database. Run them with `pnpm vitest run packages/harness/src/acp/<file>.test.ts`.
+The index's Global Constraints apply in full. Branch `feat/agy-2-acp-driver`, based on `spec/antigravity-harness`. These are harness-package tests: no database. Run them with `pnpm vitest run packages/harness/src/acp/<file>.test.ts`.
 
 ## Review Focus
 
@@ -124,7 +124,7 @@ export type AcpUsage = { inputTokens: number; cachedReadTokens: number; cachedWr
 export const noTracker: () => AcpTracker;
 ```
 
-- [ ] **Step 1: Write the failing tests** for `wire.ts`. Feed the scrubbed F§1-§4 lines (copy 6 representative `session/update` lines from `/tmp/tl-antigravity/probe/p1.jsonl`, re-scrubbed, into `packages/harness/src/acp/__fixtures__/updates.json`):
+- [ ] **Step 1: Write the failing tests** for `wire.ts`. Feed the scrubbed F§1-§4 lines (copy 6 representative `session/update` lines from the TL's probe log `p1.jsonl` (path in your brief), re-scrubbed, into `packages/harness/src/acp/__fixtures__/updates.json`):
   - `"agent_message_chunk keeps messageId and text"`;
   - `"tool_call keeps toolCallId, name, status, rawInput"`;
   - `"usage_update reads used, size and _meta turnUsage"`;
@@ -266,4 +266,4 @@ Brownie's turn is not agy's prompt (spec §4): it ends when the agent stops and 
 - [ ] **Step 2: Run** `pnpm vitest run packages/harness/src/acp/process.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement** `process.ts`, `driver.ts`, the fake and the helper.
 - [ ] **Step 4: Run** every file under `packages/harness/src/acp/` plus `packages/harness/src/jsonrpc.test.ts`. Expected: PASS. Then `pnpm --filter @brownie/harness exec tsc --noEmit` and `pnpm biome check packages/harness`.
-- [ ] **Step 5: Commit** `feat(harness): the ACP driver and a generic fake ACP agent`. Open the PR against `feat/agy-1-plumbing`.
+- [ ] **Step 5: Commit** `feat(harness): the ACP driver and a generic fake ACP agent`. Open the PR against `spec/antigravity-harness`.

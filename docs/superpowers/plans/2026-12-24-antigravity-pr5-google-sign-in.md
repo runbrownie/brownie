@@ -17,6 +17,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-24-antigravity.md` §6 (sign-in rows), §8, §16 M3, M6, M7, S2, S3. Index: `docs/superpowers/plans/2026-12-24-antigravity.md` ("Spec points" 4 and 5).
 
+
+## Carry-overs from PR 1 (CTO, 2026-12-24)
+
+- `createCredentialBodySchema` (PR 1) accepts `{harness: antigravity, kind: google, value}`. The create route must refuse `kind: google` with a value: it's sign-in only, like `chatgpt`. Test: POST /credentials with google plus a value returns 400.
+
 ## Global Constraints
 
 The index's Global Constraints apply in full. Branch `feat/agy-5-google-sign-in`, based on `feat/agy-4-server-adapter`.
