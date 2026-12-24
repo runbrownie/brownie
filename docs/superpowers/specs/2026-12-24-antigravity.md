@@ -122,7 +122,7 @@ The driver keeps a queue of open `session/prompt` requests and a **turn** state.
 **Stopping a wait:** with no Brownie turn open there's no Stop. The background-tasks popover gets one **"Stop all background work"** action, which sends `session/cancel` (agy has no per-task stop: `stop_task` stays off). See §16 for the copy.
 
 - **Cancel and stop:** `control("interrupt")` sends `session/cancel`. It also stops the session's subagents and background tasks, daemons such as a dev server included (CHANGELOG 1.5.x). Stop's tooltip and the composer hint say so for Antigravity (CPO): "Stops the turn, its subagents and all background work, including servers it started." `stop()` sends `session/close`, then closes stdin, then signals.
-- **Compact:** `control("compact")` sends the prompt text `/compact` (advertised in `available_commands_update`, F§8) and emits `compacted` with pre and post sizes taken from the `usage_update`s around it.
+- **Compact:** `control("compact")` sends the prompt text `/compact` (advertised in `available_commands_update`, F§8) and emits `compacted`. Its `preTokens`/`postTokens`, taken from the `usage_update`s around it, are included only when post < pre; otherwise (the context didn't shrink, or a size is unknown) `compacted` carries neither, and the marker reads "Compacted (manual)" with no figures (D36). Both fields are optional in `harnessEventSchema`.
 - **`stop_task`:** not supported. There's no ACP verb for it, and the capability stays off.
 - **Commands:** `commands()` comes from `available_commands_update`, waiting at most 5 s after `session/new`. `slashCommands: true`. The composer sends `/<name> args` as prompt text.
 
@@ -138,19 +138,19 @@ The driver tracks the background tasks from the tool calls themselves, with no u
 | `run_command` with `IsDaemon: true` | `kind: shell`, `persistent` (doesn't hold Waiting) | its update, or `manage_task kill` |
 | `schedule` with `DurationSeconds` (a one-shot timer, not a cron) | `waiting {reason: "sleep", durationMs}` while it holds the turn; no `cron_created` | its `tool_call_update` completed |
 | `schedule` with `CronExpression` (with or without `IsDaemon`) | `cron_created` (human schedule from the expression, `nextFireAt` computed) | `cron_deleted` when its call completes or `MaxIterations` is reached |
-| `invoke_subagent`, one per entry in `Subagents[]` | `kind: agent`, `description` = Role, `subagentType` = TypeName | the child's `Stop` hook with `fullyIdle`, a `manage_subagents kill`/`kill_all`, the parent's cancel, or the session's end |
+| `invoke_subagent`, one per call | `kind: agent`, `description` = Role, `subagentType` = TypeName (neither on an uncertain card, below) | the child's `Stop` hook with `fullyIdle`, a `manage_subagents kill`/`kill_all`, the parent's cancel, or the session's end |
 
 When the agent's own `Stop` hook fires while the prompt is open and Waiting tasks exist, the driver emits `turn_end` (§4), then `waiting {reason: "subagents"}` if any agent task is open, or `"sleep"` (with `durationMs`) for a timer. A shell alone emits no `waiting`: the background-tasks list carries it ("Waiting on 1 shell"), never "Sleeping". `background_tasks` snapshots follow every change.
 
-**Subagent rows.** Each `invoke_subagent` entry (`Subagents[i]`) becomes its own subagent card, keyed `<invokeCallId>/<childConversationId>`. That key is the `parentCallId` of the child's events, so several children from one call never share a transcript.
+**Subagent rows.** Each `invoke_subagent` call (agy 1.6.4 takes one flat `{Prompt, Role, TypeName}` per call) becomes one subagent card, keyed `<invokeCallId>/<childConversationId>`. That key is the `parentCallId` of the child's events, so two children never share a transcript.
 
-**Matching a child to its entry:**
-- The child's `SessionStart` hook carries `lastUserInput`, its own first prompt. `bwn hook` never forwards that text. It forwards only `promptHash` = sha256(lastUserInput)[:16], and only on `SessionStart` with `conversationId ≠ rootConversationId`.
-- The driver hashes each entry's `Prompt` from the `invoke_subagent` `rawInput` and matches exactly.
-- If no hash matches (not yet confirmed live that `lastUserInput` equals `Prompt`; the PR 3 smoke checks it), the child goes to the oldest open entry without a child. Result of the PR 3 live smoke on agy 1.6.4: the child's `lastUserInput` hash did not equal the entry `Prompt` hash, so this oldest-entry fallback is the normal path. In that case the card shows its Role only when the call had a single entry.
+**Joining a child to its call** (D27 revised): nothing on the wire names a child's call. Result of the PR 3 live smoke on agy 1.6.4: the child's `lastUserInput` hash did not equal the call's `Prompt` hash, so there's no prompt matching and `bwn hook` forwards no prompt data at all (`lastUserInput` never travels). At a child's `SessionStart` (`conversationId ≠ rootConversationId`):
+- if exactly one `invoke_subagent` call has no child yet, the child joins it (exact): the card shows Role, TypeName and the prompt;
+- if two or more calls are waiting, the child joins the **oldest**, and every call waiting at that moment is marked **uncertain**: its card is a plain "Subagent", with no Role, no TypeName and no prompt (`background_task_started` carries no `description` or `subagentType`);
+- a child whose `SessionStart` comes before any call (hooks race ACP) is held, and joins by the same rule when a call arrives (two or more held children make that join uncertain too). A held child alone doesn't hold Waiting.
 
 **What a card shows** (DESIGN amendment under Subagent cards):
-- **Header:** "Subagent · <Role>". `TypeName` is shown only when it isn't `self`.
+- **Header:** "Subagent · <Role>" ("Subagent" alone on an uncertain card). `TypeName` is shown only when it isn't `self`.
 - **States:**
   - Running, from the child's `SessionStart` until its `Stop` hook with `fullyIdle`; then **Done**;
   - **Failed** when that `Stop` carries `error` or an error `terminationReason`;
@@ -170,7 +170,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 
 **`bwn hook antigravity`:**
 - reads stdin (capped at 256 KB);
-- keeps only `hookEventName`, `conversationId`, `rootConversationId`, `toolCall.{id,name}`, a fixed per-tool allowlist of short args (`CommandLine` truncated to 500 chars, `Role`, `TypeName`, `Action`, `ConversationIds`, `DurationSeconds`, `CronExpression`, `IsDaemon`, `WaitMsBeforeAsync`), `error` (a boolean only), `fullyIdle`, `terminationReason`, and on a child's `SessionStart` only, `promptHash` (§5);
+- keeps only `hookEventName`, `conversationId`, `rootConversationId`, `toolCall.{id,name}`, a fixed per-tool allowlist of short args (`CommandLine` truncated to 500 chars, `Role`, `TypeName`, `Action`, `ConversationIds`, `DurationSeconds`, `CronExpression`, `IsDaemon`, `WaitMsBeforeAsync`), `error`, `fullyIdle` and `terminationReason`. Live agy 1.6.4 sends `error` as a string (the PR 3 smoke saw string or absent), not a boolean: `bwn hook` (PR 4) maps a non-empty string to `true` and an empty or absent one to omitted, so `harnessHookPayloadSchema` keeps `error` a boolean. No prompt data travels (§5);
 - never forwards `lastUserInput`, `result`, `transcriptPath` or other args;
 - POSTs them to `POST /api/harness-hooks` with `BROWNIE_AGENT_TOKEN`, with a 3 s timeout;
 - always exits 0 and prints `{}`, so agy never blocks on it (hooks fail open).
@@ -343,7 +343,7 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
 
 - **M1, the turn model:** §4 and §5. Brownie's turn ends at the agent's own `Stop` hook when Waiting tasks are open, and a wake-up is a self-started turn with an `origin`. Status follows Claude's precedence, so DESIGN needs no change for status.
 - **M2, subagent cards:** §5.
-  - There's one card per `Subagents[]` entry, keyed `<invokeCallId>/<childConversationId>`.
+  - There's one card per `invoke_subagent` call (revised from "per `Subagents[]` entry": agy 1.6.4 takes one flat input per call, §5), keyed `<invokeCallId>/<childConversationId>`.
   - Child-to-entry matching uses the prompt hash, with a fallback.
   - The states come from the child's hooks, and the progress line drops tokens.
   - The Done body shows figures plus the no-text line.
