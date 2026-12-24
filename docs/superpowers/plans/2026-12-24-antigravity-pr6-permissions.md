@@ -20,7 +20,7 @@
 ## Global Constraints
 
 The index's Global Constraints apply in full. Branch `feat/agy-6-permissions`, based on `feat/agy-5-google-sign-in`.
-- Use the CPO copy verbatim (S5, S6). The `~` error's copy is pending the CPO: put it in `messages.ts` with a `// pending CPO` comment, and name it in the PR body.
+- Use the CPO copy verbatim (S5, S6). The `~user` error is "Use ~/ or an absolute path." (CPO, final).
 - Web tests: Testing Library by role and name. No CSS-class assertions.
 
 ## Review Focus
@@ -119,7 +119,7 @@ The index's Global Constraints apply in full. Branch `feat/agy-6-permissions`, b
   - `builtIn: "Built in"`;
   - `unreadable: "Couldn't read antigravity.json. Fix the file to change these."`;
   - `glob: "Use a folder path, not a glob."`;
-  - `tilde: "Use an absolute path; ~ isn't expanded."` (pending CPO).
+  - `tilde: "Use ~/ or an absolute path."`.
 - Component tree (composition, no boolean-prop modes):
   - `AntigravityPermissionsNote`: Codex's note pattern with `useRunnerNamed` and `unsandboxed`.
   - `AntigravityPermissionsForm`: the unreadable branch (`doc.antigravity === undefined` while the file text is non-empty), else `<DenyRules />` and `<BuiltInRules />`.

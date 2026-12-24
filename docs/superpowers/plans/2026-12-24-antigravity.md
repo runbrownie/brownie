@@ -143,9 +143,6 @@ lastForkCut(agentId: string): Promise<{ cutId: string; contextTokens: number; co
 
 ## Spec gaps left open (need a ruling; the plans flag them in their PR bodies)
 
-- `.gemini/config.json` adds env vars, not one of §3.1's four words (hooks, MCP servers, agents, plugins). PR 4 uses "hooks" until the CPO picks a word.
-- The "Stop all background work" failure line has no copy (§16 says only "a crimson line").
-- The `~user` refusal's copy is pending the CPO (§16).
 - §11 says the server branches are "a `switch` … with exhaustiveness". They are `if` chains and `Record` maps; PR 1 lists every site.
 - §11 says `permissionsFile` gains `"settings.json"` for agy; the plan uses `antigravity.json` (point 2).
 - `CALL_ID_META` for agy: whether `call_mcp_tool` carries a per-call `_meta` id is unknown until PR 3's smoke.

@@ -82,7 +82,7 @@ agy under ACP shows no trust prompt and loads a cwd's executable customizations 
 
 Rules, skills, `AGENTS.md` and `GEMINI.md` are inert and stay allowed.
 
-**The refusal** is a `WorkspaceError(…, "config")` naming the first file found, its path relative to the workspace or the repo root (CPO, final): "Antigravity won't start: the workspace has {path}, which would add {hooks | MCP servers | agents | plugins} Brownie doesn't control. Remove it, then Restart." It shows as Errored with Restart, plus "Open in Files" when the file is in the drive. It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
+**The refusal** is a `WorkspaceError(…, "config")` naming the first file found, its path relative to the workspace or the repo root (CPO, final): "Antigravity won't start: the workspace has {path}, which would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Remove it, then Restart." It shows as Errored with Restart, plus "Open in Files" when the file is in the drive. It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
 
 ## 4. Turns, steering, cancel, wake-ups
 
@@ -369,7 +369,7 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
   - C4: `origin` on pushed turns (§4);
   - C5 and C6: the UI PR's call;
   - C2: the Meet step's Select predates T-23 and is left as is.
-- **The popover action (§4, CPO):** "Stop all background work", with the muted line "Stops its subagents, commands and timers, including servers it started." It's one click, like Stop (see S5's notes).
+- **The popover action (§4, CPO):** "Stop all background work", with the muted line "Stops its subagents, commands and timers, including servers it started." It's one click, like Stop (see S5's notes). Failure line (CPO): "Couldn't stop background work. Try again."
 - **S5, per-action placeholders and help** (designer; copy approved by the CPO):
   - placeholders: `command` → `git push`; `read_file` → `~/.ssh` (expanded per runner at start, below); `write_file` → `.github/workflows`; URL actions → `example.com`; `mcp` → `github/delete_repo`. agy's docs promise only absolute or workspace-relative paths (no `~`, no globs).
   - help lines, each ending "A guard against mistakes, not a security boundary.":
@@ -387,7 +387,7 @@ The designer's review of fce457a. Product rulings are the CPO's, and copy is fin
 The plan (`docs/superpowers/plans/2026-12-24-antigravity.md`, "Spec points this plan settles") settles these, and they override earlier text:
 - **Events:** `turn_end` plus `usage` (Brownie's names). `turn_end` gains `cutId` and `context`, and the fork cut is read from Brownie's own event log (`lastForkCut`), never from agy's files.
 - **Where the token is born:** `agy login` runs where Codex's sign-in runs (a throwaway container, or the host's tmp HOME). The server then copies the token file's bytes, opaque, never parsed or logged, into `/accounts/antigravity/<key>/.gemini/<AGY_TOKEN_FILE>`, as Codex moves `auth.json`. After that, it lives only in agy's file and the agents' links.
-- **Status at start** (pending the CPO's OK): the start checks that the account's token file exists and that the agent's link resolves (a lost sign-in fails the start), and the driver maps agy's `-32000 Authentication required` on `session/new` or resume to the sign-in-again state. Both fail loudly. `agy login --status` runs at sign-in and on Verify, in a throwaway. Running it before every start would need agy on the server.
+- **Status at start** (approved by the CPO as the safeguard): the start checks that the account's token file exists and that the agent's link resolves (a lost sign-in fails the start), and the driver maps agy's `-32000 Authentication required` on `session/new` or resume to the sign-in-again state. Both fail loudly. `agy login --status` runs at sign-in and on Verify, in a throwaway. Running it before every start would need agy on the server.
 - **Resume:** `-32603` is retried once in the same process (`AcpProfile.retryResume`); after that it's unrecoverable, and Start over applies.
 - **Which `Stop` ends a turn:** a `Stop` hook whose `conversationId` equals its `rootConversationId`.
 - **Per-session MCP servers:** `AgentRuntimeSpec.sessionMcpServers` (new). Header values keep `${VAR}`, and the driver fills them in from the env when it sends them.

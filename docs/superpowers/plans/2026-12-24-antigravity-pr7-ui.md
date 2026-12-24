@@ -123,7 +123,7 @@ The index's Global Constraints apply in full. Branch `feat/agy-7-ui`, based on `
 - Modify: `apps/web/src/features/session/background-tasks.tsx`. For a harness without `stop_task`, the popover gets one **"Stop all background work"** action with the muted line "Stops its subagents, commands and timers, including servers it started."
   - It is one click, with no confirm.
   - While stopping it shows "Stopping…" with a spinner.
-  - A failure is a crimson line in the popover. The copy isn't in the spec: use the designer's string, or "Couldn't stop the background work. Try again." flagged in the PR for the CPO.
+  - A failure is a crimson line in the popover: "Couldn't stop background work. Try again." (CPO, final).
   - It calls the interrupt route (Task 1).
 - Modify: `apps/web/src/components/composer/stop-button.tsx` and the composer hint. For Antigravity, the tooltip is "Stops the turn, its subagents and all background work, including servers it started."
 - Modify: the error row (find it from `turn_end` / `error` rendering in `features/session`):

@@ -96,7 +96,7 @@ The index's Global Constraints apply in full. Branch `feat/agy-4-server-adapter`
   - `mcp_config.json` → MCP servers;
   - `agents/` → agents;
   - `plugins/` → plugins.
-- Then it checks `.gemini/config.json` → hooks. That file is env vars; its "adds" word is pending the CPO, so use `hooks` and note it in the PR.
+- Then it checks `.gemini/config.json` → `environment variables` (CPO, final).
 - `path` is relative to the workspace, or to the repo root when the hit is above the workspace.
 - The copy, verbatim (CPO): `Antigravity won't start: the workspace has {path}, which would add {adds} Brownie doesn't control. Remove it, then Restart.`
 

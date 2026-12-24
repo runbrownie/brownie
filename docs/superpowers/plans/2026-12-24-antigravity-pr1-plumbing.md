@@ -87,7 +87,7 @@ test("read keeps only well-formed rules", () =>
   - match `^(command|read_file|write_file|read_url|execute_url|download_url|mcp)\((.+)\)$`;
   - for a `command(regex:…)` target, `new RegExp(pattern)` inside try/catch (a throw → undefined);
   - for `read_file` / `write_file`: a `*` anywhere but as the whole target → undefined; a `~` other than a leading `~/` → undefined (spec §16 S5; `~/` is expanded at start in PR 6);
-  - export `agyRuleProblem(rule): string | undefined` beside it, giving the issue text: "Use a folder path, not a glob." for a glob, "Use an absolute path; ~ isn't expanded." for `~user` (copy pending the CPO, spec §16), else `Not an Antigravity rule: use action(target), like command(rm -rf).`;
+  - export `agyRuleProblem(rule): string | undefined` beside it, giving the issue text: "Use a folder path, not a glob." for a glob, "Use ~/ or an absolute path." for `~user` (CPO, final), else `Not an Antigravity rule: use action(target), like command(rm -rf).`;
   - `read` filters with `parseAgyRule`;
   - `loosens` mirrors `codexPermissions.loosens` (by string, `path: deny.<n>`).
 - [ ] **Step 4: Run** the test. Expected: PASS. Then `pnpm --filter @brownie/shared exec tsc --noEmit`: it lists every `Record<HarnessId, …>` site. Tasks 5-6 fix them, so this PR's typecheck is green only at the end.
