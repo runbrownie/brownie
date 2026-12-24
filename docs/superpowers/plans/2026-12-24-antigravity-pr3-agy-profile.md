@@ -270,7 +270,9 @@ The index's Global Constraints apply in full. Branch `feat/agy-3-agy-profile`, b
 - the child's `SessionStart` hook's `promptHash` equals sha256 of the entry's `Prompt` (spec §5's open check);
 - the hook `toolCall.id` joins the ACP local id;
 - the real tool names for the read / edit / search tools used (log the names only);
-- whether a per-call `_meta` id comes with MCP calls (for `CALL_ID_META`).
+- whether a per-call `_meta` id comes with MCP calls (for `CALL_ID_META`);
+- **whether `agy login --status` rewrites the token file** (PR 5 needs this). Run `agy login --status` (FORCE_FILE env, HOME untouched) once, and compare only `stat` of `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` (mtime, size, inode) before and after. Never open, read, copy or print the file. Record the answer in the PR body and in a comment beside `AGY_TOKEN_FILE`;
+- **whether the `-32603` resume error repeats on a retry**: `session/resume` twice on a random UUID, recording both codes. It needs no prompt (proxy review).
 
 **Hooks:** write the scratch cwd's `.agents/hooks.json` pointing at a `node` script inside the scratch folder that appends the allowlisted payload (via `harnessHookPayloadSchema`) to a scratch file.
 

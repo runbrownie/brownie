@@ -242,7 +242,7 @@ Brownie's turn is not agy's prompt (spec §4): it ends when the agent stops and 
     - Any elicitation or other request → `{outcome: {outcome: "cancelled"}}` for `session/elicitation`-like methods, else `RpcError(-32601)`.
   - **stop():** request `session/close` (2 s timeout, errors ignored), then `endInput`, the grace wait, terminate and the term wait (as `CodexProcess.doStop`).
   - **Exit:** `TurnBook.closeAll()` → `tracker.onStop()` events, then `exited`. Pending sends reject with `ProcessNotRunningError`.
-  - `commands()` resolves with the mapper's list once `available_commands_update` came, else `profile.commands` after 5 s.
+  - `commands()` resolves with the mapper's list once `available_commands_update` came, else `undefined` after 5 s (the `HarnessProcess.commands` contract). There's no fixed fallback list: `profile.commands` feeds only the adapter's `preStartCommands`, which the menu shows before the first start (proxy review).
 - `fake-acp.mjs` scenario (exported type `FakeAcpScenario`):
   - `{ newSession?, resume?, fork?, onPrompt: FakeAcpStep[][], afterTurn?: FakeAcpStep[], results?: unknown[] }`;
   - steps: `{update}`, `{request: {method, params}}`, `{sleep}`, `{hang: true}`, `{hook}` (POSTed to `FAKE_ACP_HOOK_URL` when set), `{exit}`;
