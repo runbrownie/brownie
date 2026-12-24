@@ -1,0 +1,22 @@
+{
+  "onPrompt": [
+    [
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "Working on it"
+          },
+          "messageId": "step-1"
+        }
+      },
+      {
+        "sleep": 50
+      },
+      {
+        "exit": 1
+      }
+    ]
+  ]
+}

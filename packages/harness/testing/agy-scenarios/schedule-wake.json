@@ -1,0 +1,54 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "schedule-push",
+          "lines": [2, 8]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "$SESSION",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 13695,
+        "outputTokens": 126,
+        "cachedReadTokens": 8998,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 81,
+        "totalTokens": 22819
+      }
+    }
+  ],
+  "afterTurn": [
+    {
+      "sleep": 50
+    },
+    {
+      "emit": {
+        "fixture": "schedule-push",
+        "lines": [10, 12]
+      }
+    },
+    {
+      "hook": {
+        "hookEventName": "Stop",
+        "conversationId": "$SESSION",
+        "rootConversationId": "$SESSION",
+        "fullyIdle": true,
+        "error": false
+      }
+    }
+  ]
+}

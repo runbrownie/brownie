@@ -152,6 +152,13 @@ export {
   type FakeAcpStep,
 } from "./acp.ts";
 export {
+  createFakeAgy,
+  type FakeAgy,
+  type FakeAgyLogEntry,
+  type FakeAgyScenario,
+  type FakeAgyStep,
+} from "./agy.ts";
+export {
   createFakeCodex,
   type FakeCodex,
   type FakeCodexLogEntry,

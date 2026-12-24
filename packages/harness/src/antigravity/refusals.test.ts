@@ -10,7 +10,7 @@ import {
 afterEach(() => vi.useRealTimers());
 
 const INVALID_KEY =
-  "\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID domain:googleapis.com metadata:{service:generativelanguage.googleapis.com}] key=AIzaSyFAKEFAKEFAKE_1234\n";
+  "\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key., Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID domain:googleapis.com metadata:{service:generativelanguage.googleapis.com}] key=AIzaFAKE_123\n";
 
 describe("classifyAgyFinal", () => {
   test("RESOURCE_EXHAUSTED with a reset time", () => {

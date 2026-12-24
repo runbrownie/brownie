@@ -1,0 +1,36 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "cancel",
+          "lines": [2, 7]
+        }
+      },
+      {
+        "hang": true
+      }
+    ]
+  ],
+  "onCancel": [
+    {
+      "emit": {
+        "fixture": "cancel",
+        "lines": [9, 9]
+      }
+    }
+  ],
+  "results": [
+    {
+      "stopReason": "cancelled",
+      "usage": {
+        "inputTokens": 13187,
+        "outputTokens": 159,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 114,
+        "totalTokens": 13346
+      }
+    }
+  ]
+}

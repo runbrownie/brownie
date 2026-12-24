@@ -1,0 +1,47 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "background-steer",
+          "lines": [2, 7]
+        }
+      },
+      {
+        "gate": "steer"
+      }
+    ],
+    [
+      {
+        "emit": {
+          "fixture": "background-steer",
+          "lines": [10, 14]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 2187,
+        "outputTokens": 90,
+        "cachedReadTokens": 9788,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 38,
+        "totalTokens": 12065
+      }
+    },
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 4713,
+        "outputTokens": 87,
+        "cachedReadTokens": 20151,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 77,
+        "totalTokens": 24951
+      }
+    }
+  ]
+}

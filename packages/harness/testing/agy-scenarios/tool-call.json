@@ -1,0 +1,187 @@
+{
+  "onPrompt": [
+    [
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 11402,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 2251,
+                "outputTokens": 98,
+                "cachedReadTokens": 9010,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 61,
+                "totalTokens": 11359
+              }
+            }
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_4120938571029384756",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          },
+          "status": "pending",
+          "kind": "execute",
+          "title": "echo ok",
+          "rawInput": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "$SESSION",
+            "toolCall": {
+              "sessionUpdate": "tool_call",
+              "toolCallId": "call_4120938571029384756",
+              "name": "run_command",
+              "args": {
+                "CommandLine": "echo ok",
+                "WaitMsBeforeAsync": 5000,
+                "toolSummary": "Run echo ok"
+              },
+              "status": "pending",
+              "kind": "execute",
+              "title": "echo ok",
+              "rawInput": {
+                "CommandLine": "echo ok",
+                "WaitMsBeforeAsync": 5000,
+                "toolSummary": "Run echo ok"
+              }
+            },
+            "options": [
+              {
+                "optionId": "allow",
+                "name": "Allow",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "deny",
+                "name": "Deny",
+                "kind": "reject_once"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_4120938571029384756",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          },
+          "status": "in_progress",
+          "kind": "execute",
+          "title": "echo ok",
+          "rawInput": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "call_4120938571029384756",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          },
+          "status": "completed",
+          "kind": "execute",
+          "title": "echo ok",
+          "rawInput": {
+            "CommandLine": "echo ok",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo ok"
+          },
+          "rawOutput": {
+            "output": "Command exited with code 0.\n\nCommand output:\nok\r\n",
+            "exit_code": 0
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "Command exited with code 0.\n\nCommand output:\nok\r\n"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "ok"
+          },
+          "messageId": "step-3"
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 11533,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 4570,
+                "outputTokens": 110,
+                "cachedReadTokens": 18020,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 70,
+                "totalTokens": 22700
+              }
+            }
+          }
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "$SESSION",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 4570,
+        "outputTokens": 110,
+        "cachedReadTokens": 18020,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 70,
+        "totalTokens": 22700
+      }
+    }
+  ]
+}

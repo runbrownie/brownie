@@ -1,0 +1,28 @@
+{
+  "onPrompt": [
+    [
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1048576
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "\n⚠ agent executor error: generating and executing: Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED. Your quota resets in 2h3m.\n"
+          },
+          "messageId": "step-1"
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn"
+    }
+  ]
+}

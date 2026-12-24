@@ -1,0 +1,34 @@
+{
+  "resume": {
+    "updates": [
+      {
+        "sessionUpdate": "usage_update",
+        "used": 13346,
+        "size": 1048576
+      }
+    ]
+  },
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "resume-fork",
+          "lines": [16, 21]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 13724,
+        "outputTokens": 42,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 40,
+        "totalTokens": 13766
+      }
+    }
+  ]
+}
