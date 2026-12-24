@@ -82,24 +82,33 @@ agy under ACP shows no trust prompt and loads a cwd's executable customizations 
 
 Rules, skills, `AGENTS.md` and `GEMINI.md` are inert and stay allowed.
 
-**The refusal** is a `WorkspaceError(…, "config")` naming the first file found (CPO, final): "Antigravity won't start here: `.agents/hooks.json` would add its own hooks or MCP servers. Remove it. Antigravity settings come from Configure." It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
+**The refusal** is a `WorkspaceError(…, "config")` naming the first file found, its path relative to the workspace or the repo root (CPO, final): "Antigravity won't start: the workspace has {path}, which would add {hooks | MCP servers | agents | plugins} Brownie doesn't control. Remove it, then Restart." It shows as Errored with Restart, plus "Open in Files" when the file is in the drive. It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
 
 ## 4. Turns, steering, cancel, wake-ups
 
-The driver keeps a queue of open `session/prompt` requests and a **turn** state. Brownie's turn is not agy's prompt.
+The driver keeps a queue of open `session/prompt` requests and a **turn** state. Brownie's turn is not agy's prompt. Brownie's turn follows what the agent is doing, the way Claude's does: it ends when the agent stops and waits, even if agy's prompt stays open behind that wait (design review M1).
 
 | Wire | Brownie |
 |---|---|
 | First `session/prompt` while idle | `turn_started` |
 | A Brownie message while a turn runs | another `session/prompt` (**steer**, `midTurnInput: "steer"`), then `input_accepted` |
+| A Brownie message while **Waiting** (no Brownie turn open, agy's prompt still open) | `turn_started`, then a `session/prompt` that steers agy's open prompt (F§2) |
 | A prompt resolves while a newer one is pending | nothing: the turn was taken over (F§2) |
-| The newest prompt resolves `end_turn` / `max_tokens` / `max_turn_requests` | `turn_complete` with usage |
+| The agent's own `Stop` hook while agy's prompt is open **and Waiting tasks are open** (§5) | `turn_complete` with the usage so far. agy's prompt stays open, and the driver keeps it. |
+| The newest prompt resolves `end_turn` / `max_tokens` / `max_turn_requests` with a Brownie turn open | `turn_complete` with usage |
+| … with no Brownie turn open (the wait ended inside the same prompt) | it closes the self-started turn below |
 | … resolves `cancelled` | the interrupt's end, as today |
 | … resolves `refusal`, or the final text is a "⚠" refusal (§6) | `error` with the classified fix |
-| A `session/update` with **no prompt open** | `turn_started` (self-started, `selfStartedTurns`), then its events |
-| A pushed turn's end | the agent's own `Stop` hook (`conversationId` = the session's), then `turn_complete` (F§3). There's no timer. If that hook's POST is lost, the open pushed turn closes on the next certain event: the next prompt goes out, the session ends or resumes, or the process exits. |
+| Any `session/update` with **no Brownie turn open** (a wake-up inside the still-open prompt, or a push with no prompt open) | `turn_started` (self-started, `selfStartedTurns`) with an `origin`: `background_task` when a shell or subagent just finished, `cron` when a `schedule` call just completed. Then its events. |
+| A self-started turn's end | the agent's own `Stop` hook (`conversationId` = the session's), or the open prompt resolving, then `turn_complete` (F§3). There's no timer. If the hook's POST is lost, the turn closes on the next certain event: the next prompt goes out, the session ends or resumes, or the process exits. |
 
-- **Cancel and stop:** `control("interrupt")` sends `session/cancel`. It also stops the session's subagents and background tasks (CHANGELOG 1.5.x). `stop()` sends `session/close`, then closes stdin, then signals.
+**Status** follows from this, exactly as for Claude:
+- while subagents run, the agent is **Working**, with the "Waiting on subagents" timeline row;
+- with only shells or timers open, it is **Waiting**.
+
+**Stopping a wait:** with no Brownie turn open there's no Stop. The background-tasks popover gets one **"Stop all background work"** action, which sends `session/cancel` (agy has no per-task stop: `stop_task` stays off). Copy goes to the CPO.
+
+- **Cancel and stop:** `control("interrupt")` sends `session/cancel`. It also stops the session's subagents and background tasks, daemons such as a dev server included (CHANGELOG 1.5.x). Stop's tooltip and the composer hint say so for Antigravity (CPO): "Stops the turn, its subagents and all background work, including servers it started." `stop()` sends `session/close`, then closes stdin, then signals.
 - **Compact:** `control("compact")` sends the prompt text `/compact` (advertised in `available_commands_update`, F§8) and emits `compacted` with pre and post sizes taken from the `usage_update`s around it.
 - **`stop_task`:** not supported. There's no ACP verb for it, and the capability stays off.
 - **Commands:** `commands()` comes from `available_commands_update`, waiting at most 5 s after `session/new`. `slashCommands: true`. The composer sends `/<name> args` as prompt text.
@@ -114,15 +123,32 @@ The driver tracks the background tasks from the tool calls themselves, with no u
 |---|---|---|
 | `run_command` with `WaitMsBeforeAsync` that is still `in_progress` after the async threshold (`IsDaemon` false) | `kind: shell`, `command` from `CommandLine` | its `tool_call_update` completed or failed |
 | `run_command` with `IsDaemon: true` | `kind: shell`, `persistent` (doesn't hold Waiting) | its update, or `manage_task kill` |
-| `schedule` (`DurationSeconds`, or `CronExpression` with or without `IsDaemon`) | `cron_created` (human schedule from the args; `nextFireAt` computed) | `cron_deleted` when its call completes (one-shot) or `MaxIterations` is reached |
+| `schedule` with `DurationSeconds` (a one-shot timer, not a cron) | `waiting {reason: "sleep", durationMs}` while it holds the turn; no `cron_created` | its `tool_call_update` completed |
+| `schedule` with `CronExpression` (with or without `IsDaemon`) | `cron_created` (human schedule from the expression, `nextFireAt` computed) | `cron_deleted` when its call completes or `MaxIterations` is reached |
 | `invoke_subagent`, one per entry in `Subagents[]` | `kind: agent`, `description` = Role, `subagentType` = TypeName | the child's `Stop` hook with `fullyIdle`, a `manage_subagents kill`/`kill_all`, the parent's cancel, or the session's end |
 
-When the agent's own `Stop` hook fires while the prompt is open and Waiting tasks exist, the driver emits `waiting {reason: "subagents"}` if any agent task is open, and `"sleep"` otherwise. `background_tasks` snapshots follow every change.
+When the agent's own `Stop` hook fires while the prompt is open and Waiting tasks exist, the driver emits `turn_complete` (§4), then `waiting {reason: "subagents"}` if any agent task is open, or `"sleep"` (with `durationMs`) for a timer. A shell alone emits no `waiting`: the background-tasks list carries it ("Waiting on 1 shell"), never "Sleeping". `background_tasks` snapshots follow every change.
 
-**Subagent rows.** Each `invoke_subagent` entry becomes a subagent row, keyed by the child's **conversation id**. The child id is learned from the first hook with `rootConversationId = <agent's conversation>` and `conversationId ≠ root` (its `SessionStart`), matched to the oldest open `invoke_subagent` entry without an id. Then:
-- **Progress (`progress.toolUses`, `lastTool`)** comes from the child's `PreToolUse` and `PostToolUse` hooks (F§4).
-- **Child tool calls on ACP** (`toolCallId = "<child>:call_…"`) become `tool_call` and `tool_result` events with `parentCallId` = the row's `invoke_subagent` call id. Hook ids join them exactly. Calls that never show on ACP (F§4: `send_message`) come from the hooks as `tool_call` events with `parentCallId`.
-- **Text:** none. agy drops child text on ACP (#2033), and the rows show only tool activity. This is the "only what agy reports" case in the brief. **Hooks do fire in subagents**, which was confirmed live.
+**Subagent rows.** Each `invoke_subagent` entry (`Subagents[i]`) becomes its own subagent card, keyed `<invokeCallId>/<childConversationId>`. That key is the `parentCallId` of the child's events, so several children from one call never share a transcript.
+
+**Matching a child to its entry:**
+- The child's `SessionStart` hook carries `lastUserInput`, its own first prompt. `bwn hook` never forwards that text. It forwards only `promptHash` = sha256(lastUserInput)[:16], and only on `SessionStart` with `conversationId ≠ rootConversationId`.
+- The driver hashes each entry's `Prompt` from the `invoke_subagent` `rawInput` and matches exactly.
+- If no hash matches (not yet confirmed live that `lastUserInput` equals `Prompt`; the PR 3 smoke checks it), the child goes to the oldest open entry without a child. In that case the card shows its Role only when the call had a single entry.
+
+**What a card shows** (DESIGN amendment under Subagent cards):
+- **Header:** "Subagent · <Role>". `TypeName` is shown only when it isn't `self`.
+- **States:**
+  - Running, from the child's `SessionStart` until its `Stop` hook with `fullyIdle`; then **Done**;
+  - **Failed** when that `Stop` carries `error` or an error `terminationReason`;
+  - **Stopped** on a `manage_subagents` kill, the parent's cancel, or the session's end.
+  - It's never Done when `invoke_subagent` itself completes (that happens 0.1 s in, F§4), and it's never "In background".
+- **Progress line:** "4 tool calls · Running `npm test`", from the child's hooks. There's no token figure: agy reports none per child. `progress.tokens` becomes optional, and the line drops the unit when it's absent.
+- **Tool rows:** the child's tool calls, from ACP (`<child>:call_…` → `parentCallId` = the card key) and from hooks for calls ACP never shows (F§4: `send_message`). Hook and ACP ids join exactly.
+- **Done body:**
+  - collapsed: the figures ("6 tool calls · 1m 12s");
+  - expanded: the prompt (`Prompt` from `rawInput`), the child's tool rows, and one muted line where a result would sit (CPO): "Antigravity doesn't report what subagents write."
+  - agy drops child text (#2033), so there's no result text. This is the brief's "only what agy reports" case. **Hooks do fire in subagents** (confirmed live).
 - **Permission requests** from children are answered by the same policy (§7).
 
 ### 5.1 The hook channel
@@ -131,7 +157,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 
 **`bwn hook antigravity`:**
 - reads stdin (capped at 256 KB);
-- keeps only `hookEventName`, `conversationId`, `rootConversationId`, `toolCall.{id,name}`, a fixed per-tool allowlist of short args (`CommandLine` truncated to 500 chars, `Role`, `TypeName`, `Action`, `ConversationIds`, `DurationSeconds`, `CronExpression`, `IsDaemon`, `WaitMsBeforeAsync`), `error` (a boolean only), `fullyIdle` and `terminationReason`;
+- keeps only `hookEventName`, `conversationId`, `rootConversationId`, `toolCall.{id,name}`, a fixed per-tool allowlist of short args (`CommandLine` truncated to 500 chars, `Role`, `TypeName`, `Action`, `ConversationIds`, `DurationSeconds`, `CronExpression`, `IsDaemon`, `WaitMsBeforeAsync`), `error` (a boolean only), `fullyIdle`, `terminationReason`, and on a child's `SessionStart` only, `promptHash` (§5);
 - never forwards `lastUserInput`, `result`, `transcriptPath` or other args;
 - POSTs them to `POST /api/harness-hooks` with `BROWNIE_AGENT_TOKEN`, with a 3 s timeout;
 - always exits 0 and prints `{}`, so agy never blocks on it (hooks fail open).
@@ -167,7 +193,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **`bwn run` mirror** (`mirrorAgyRules` in `workspace/bwn-rules.ts`, beside the others): each `command(<p>)` also gets `command(bwn run <p>)`, `command(bwn run -- <p>)` and the same with `bwnPath`. A `regex:` rule gets the same twins with the `bwn run` tokens as literal tokens before its pattern.
   - `bwn run` takes any number of `--env` pairs (there's no cap), and agy's command regex matches token by token. So no `--env` twins are generated: it's the same accepted gap as Codex's prefixes, and spec §5.5a gains a note beside Codex's. A table-driven test pins the twins.
 - **The form:** an **Antigravity permissions form** on Configure. It's a list of deny rules (action picker + target), with no shared permission language. Design goes to the designer.
-- **Host runner:** `localRisk: "antigravity"`. A human acknowledges, as for Codex.
+- **Host runner:** `localRisk: "antigravity-local"` (like `codex-local`). A human acknowledges, as for Codex.
 
 ## 8. Credentials and sign-in
 
@@ -189,7 +215,9 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - Each agent's start makes `<gemini-dir>/antigravity-cli/antigravity-oauth-token-unified` a **server link** to the account's file, read-write, so agy's refreshes reach every agent on the account.
   - A link that agy's atomic rewrite replaced is restored on the next start and logged as `google.link_restored` (Codex's `syncAccountLink` pattern).
   - Any other credential leaves no such link.
-- **Consent note** beside the Google sign-in (CPO, final): "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other people's agents."
+- **Consent note:** the muted hint under the "Sign in with Google" method in Add credential, and the sign-in row's second line in onboarding; not repeated in Sign in again. The text depends on **M3, which is pending with Or** (§16):
+  - if a `google` credential is its adder's own: "Only your agents can use this account. Google's terms don't allow sharing one person's plan.";
+  - if it stays shared: "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other people's agents."
 - **Name:** the credential's name defaults to the email shown at sign-in, and people can edit it. The email is stored nowhere else.
 - **A second sign-in to the same account** lands in the same folder (same key) and replaces the token there. Every agent on the account keeps working through its link.
 - **Status check, at sign-in and at every start:** `agy login --status` with `HOME=<account folder>` and the FORCE_FILE env must exit 0, and the agent's link must resolve to the account's file. A failure at sign-in is "Sign-in didn't complete. Try again."; at a start it's the lost-sign-in state ("Antigravity credential {name} needs you to sign in again."). So an agy bump that renames the token file fails loudly, never as a silently signed-out agent.
@@ -216,7 +244,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **Models:**
   - `models(credential)` runs `agy acp` once per credential (cached for 10 min) in a **throwaway gemini dir** (the credential's env or token link; the dir is deleted afterwards, so no empty session lands in any agent's history), using `initialize` → `session/new` → `session/close` with no prompt and no tokens spent.
   - It lists `configOptions.model.options` (families, for example `gemini-helium`), and `efforts` = `thought_level.options` (`low`, `medium`, `high`, `xhigh`).
-  - Before anything is listed, the adapter offers a static default (`gemini-helium` / `low`… from the pin).
+  - Before the list arrives, the picker shows the unset "Antigravity default" (§16 S11).
 - **Apply:** `session/set_config_option` for `model`, then `thought_level`, after new, resume and fork (F§1).
 - **Usage:**
   - `usage_update._meta.antigravity.turnUsage` (or the prompt's `usage`) → `turn_complete.usage` (input, output, cache read and write, thought).
@@ -255,7 +283,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **Chief of Staff:** its harness choice lists all three. The `"claude"` fallbacks that pick a harness for a new agent become "the org's default harness": the first with a usable credential, in the order Claude, Codex, Antigravity (CPO). `app.ts`'s `SIGN_IN_HARNESS` stays Claude: it is Claude's token sign-in.
 - **Web:** the logo, the harness picker, onboarding connect and meet (Antigravity's sign-in and key), profiles, cross-harness spawn, the consent note, config fields and scope, run settings, the add-credential form (Google sign-in and Gemini API key), and the Antigravity permissions form. Design goes to the designer.
 - **Docs:** `apps/docs/.../harnesses/antigravity.md`: sign-in, keys, deny rules, what Waiting and subagent rows show (no child text), the refused repo customizations, and the undocumented env vars it relies on.
-- **No "Preview" label.**
+- **No "Preview" label and no "Untested · beta" badge anywhere on Antigravity, the Google sign-in included.** This is Or's decision of 2026-12-24 and an explicit exception to DESIGN's Untested badge: "Don't do 'preview' - assume it's tested, and if we have a problem, we will open an issue and fix it later."
 
 ## 12. Image
 
@@ -293,3 +321,52 @@ Each PR is green on its own. The size is about Codex #242 plus part of #244.
 
 - **Undocumented pieces** (tied to the 1.6.4 hash and re-checked on every bump): the FORCE_FILE env vars, the token file name, the `_meta.jetbrains.air.fork` meta, the hook payload extras (`fullyIdle`) and the "⚠" text shapes.
 - **#2079 / #2033:** today child calls are prefixed and child text is dropped. If Google changes either one, the rows fall back to hooks only.
+
+## 16. Design review (2026-12-24)
+
+The designer's review of fce457a. Product rulings are the CPO's, and copy is final unless marked pending. The DESIGN.md amendments go in the UI PR (PR 7).
+
+- **M1, the turn model:** §4 and §5. Brownie's turn ends at the agent's own `Stop` hook when Waiting tasks are open, and a wake-up is a self-started turn with an `origin`. Status follows Claude's precedence, so DESIGN needs no change for status.
+- **M2, subagent cards:** §5.
+  - There's one card per `Subagents[]` entry, keyed `<invokeCallId>/<childConversationId>`.
+  - Child-to-entry matching uses the prompt hash, with a fallback.
+  - The states come from the child's hooks, and the progress line drops tokens.
+  - The Done body shows figures plus the no-text line.
+  - The header leaves out `self`.
+  - DESIGN amendment under Subagent cards: a harness that reports no subagent text or tokens shows figures and tool rows, plus the one-line note.
+- **M3, who can use a Google sign-in: pending with Or.** The CPO recommends that a `google` credential be usable only by its adder's agents (pickers hide it from others; onboarding never offers it as the team's account), with API keys staying shared. Build everything else now. The **credential owner and the picker filter are a separable task** in PR 5 and PR 7: `credentials.created_by` is the owner, and the filter applies to `kind = 'google'`. It lands or is dropped on Or's answer.
+- **M4:** no badge (Or), see §11.
+- **M5, picker:** DESIGN amendment to Choice cards: with three or more options the cards stack in one column (full width, same anatomy), and they go 3-up only when each card gets at least 11rem. Never 2 + 1.
+- **M6, lost sign-in per kind:** the server's lost-sign-in notice, Inbox item and push become per credential kind (the id is `<kind>_sign_in_lost`; ChatGPT's copy is unchanged), with the same deep link to Settings › Credentials. Google copy (CPO): "Google sign-in for {name} expired"; "{N} agents can't run Antigravity until you sign in again." (with a 1-agent form, as in the Codex string); push: "Google sign-in expired".
+- **M7, the token link in Files:** `.agy-home*/antigravity-cli/antigravity-oauth-token-unified` is listed with Codex's `auth.json` as a credential file. Files shows "This file holds a credential and is never shown." Add it to §11's drive layout.
+- **M8, no rate-limit line:** a harness with `rateLimitSignals: false` shows no `RateLimitLine` in Settings › Credentials. In Usage's Rate limit column it shows "—", labelled "Not reported". A refusal that pauses the credential still shows the usual "Rate-limited until 14:30".
+- **S2, Google sign-in panel:** reuse Claude's `SignInPanel`: "Open sign-in page" with Copy link, then the code field, then the host's primary.
+  - agy's `--no-browser` redirect is `https://antigravity.google/oauth-callback`, a Google-hosted page (found 2026-12-24), and agy's prompt accepts "the authorization code (or full callback URL)". So the field is **"Code or address"**, with "After you sign in, copy the code, or the whole address if the page doesn't load."
+  - Brownie's attempt lifetime is the same as Claude's sign-in (the PTY is killed then). Expired: "The sign-in expired. Start it again." Error: "Paste the code or the address." Duplicate account: "This Google account is already added as {name}."
+  - "Signed in as <email>" shows once, in the success outcome.
+  - The row uses the Antigravity mark, never Google's "G".
+- **S3, `google` rows:** the kind label is "Google account". The ⋯ menu has Sign in again and no Replace. Lost shows "Expired · sign in again". **Verify** runs `agy login --status` against the account folder: exit 0 = ok; otherwise the account is lost.
+- **S4, Gemini key:** the method order is Sign in with Google (preselected), then "Paste an API key" with the hint "From Google AI Studio". The field is masked with the reveal eye. A key not starting with `AIza` gets the soft warning "This doesn't look like a Gemini API key." (never blocking).
+- **S5, the permissions form:** built like Codex's Forbidden commands.
+  - Note: "Antigravity runs without approval prompts. Its limits are its container and the rules below." Host: "Here its only limit is the deny rules below."
+  - Actions, each in plain words with its id: Run a command · `command`; Read a file · `read_file`; Write a file · `write_file`; Read a URL · `read_url`; Open a page in the browser · `execute_url` (the browser subagent opening or redirecting to a page on a domain); Download a URL · `download_url`; Use an MCP tool · `mcp`.
+  - **How targets match** (permissions docs):
+    - `command`: by token prefix (`git push` blocks `git push --force`), or `regex:` with each whitespace token anchored;
+    - `read_file` / `write_file`: an absolute path, or one relative to the workspace, matching that file or everything under that folder. **No globs**; `*` means everything;
+    - URL actions: a domain and its subdomains;
+    - `mcp`: `server/tool` or `server/*`.
+  - Help line: "A command rule blocks commands that start with the target; start with regex: for a pattern. A guard against mistakes, not a security boundary." Agent refusal: "Deny rules can only be removed by a human." The error strings are as the designer proposed.
+  - A read-only "Built in · 2" group lists `command(agy logout)` and `command(agy login)`. The `bwn run` twins stay hidden.
+- **S6, spawn and Host:** `localRisk: "antigravity-local"`. `consentNote` gains Antigravity (CPO): "They run on Antigravity, with no approval prompts. Its limits are its container and the profile's deny rules." Host: "They run on Antigravity on the host, with no approval prompts. Their only limits are the profile's deny rules."
+- **S7:** §5 (shells aren't "Sleeping"; `DurationSeconds` is a sleep with `durationMs`; only `CronExpression` makes a cron).
+- **S9, refusals:** the error row and header show Brownie's sentence without agy's "⚠"; agy's text is in Show details, as untrusted text. Out of quota links to the credential (`?credential=`). A 429 with no reset time pauses the credential with the existing inexact pause (`rateLimitExact: false`), and the badge reads "retrying at …".
+- **S10:** §3.1 (CPO copy).
+- **S11, models:** until the per-credential list arrives, the picker shows the unset "Antigravity default" item; there's no static family, since a key and an account list different families. Options are labelled with ACP's `name`. A saved model the credential doesn't offer gets the warning "Not offered by credential {name}."
+- **S12, runner checks:** an Antigravity row ("Antigravity isn't installed for {user}." / "Agents here can't use Antigravity."). The rule for three harnesses: a warning while any other harness is installed, failed when none is.
+- **C1-C6:**
+  - C1: the logo from Lobe Icons' `antigravity.svg` (MIT, monochrome, `currentColor`), pinned, with harness-logos/README updated;
+  - C3: onboarding's team account (`ACCOUNT_OF.antigravity = "Google"`) waits on M3;
+  - C4: `origin` on pushed turns (§4);
+  - C5 and C6: the UI PR's call;
+  - C2: the Meet step's Select predates T-23 and is left as is.
+- **Pending copy:** the "Stop all background work" action in the background-tasks popover (§4) goes to the CPO.
