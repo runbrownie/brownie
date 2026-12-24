@@ -10,10 +10,10 @@ tags: [findings, antigravity, agy, acp, harness, T-23]
 Spec: `docs/superpowers/specs/2026-12-24-antigravity.md`. These probes were run by the T-23 tech lead on 2026-12-24, on the shared Linux host (no D-Bus session bus), against `/home/ubuntu/.local/bin/agy` 1.6.4. They ran from scratch workspaces under `/tmp/tl-antigravity`, through a small ACP client that scrubs everything it records. The docs used are `antigravity.google/docs/{ide/extensions/acp, cli/hooks, cli/subagents, cli/permissions, cli/settings, cli/reference, cli/authentication, workspace-trust, rules, customization-discovery}.md` and the CLI CHANGELOG (fetched 2026-12-24).
 
 **Live runs on the signed-in account:**
-- 5 `agy acp` processes. Two of them (capabilities, then the process tree) made no model call.
-- 12 prompts on `gemini-helium` at thinking level `low`, plus 1 self-started wake-up turn and 1 subagent.
+- 6 `agy acp` processes. Two of them (capabilities, then the process tree) made no model call.
+- 13 prompts on `gemini-helium` at thinking level `low`, plus 1 self-started wake-up turn and 1 subagent.
 
-**Runs with no account:** 3 `agy acp` processes and 1 `agy login --no-browser`, all on a scratch HOME or scratch `--gemini-dir`, with no credentials or a bogus API key. No global agy config was changed. The probes read no agy files other than the documented ones (`hooks.json` payloads, ACP).
+**Runs with no account:** 3 `agy acp` processes and 1 `agy login --no-browser`, all on a scratch HOME or scratch `--gemini-dir`, with no credentials or a bogus API key. Global agy config was changed once, for the deny probe of §10 (CTO-approved), and restored byte-identical. The probes read no agy files other than the documented ones (`hooks.json` payloads, ACP).
 
 ## Summary
 
@@ -23,6 +23,7 @@ Spec: `docs/superpowers/specs/2026-12-24-antigravity.md`. These probes were run 
 | Steering (a prompt while a turn runs) | **Pass**, with a wire detail the driver must handle (§2) |
 | Wake-up pushes after a turn | **Pass** for daemon work only. Non-daemon work keeps the turn open (§3). |
 | **Hooks inside subagents** | **Pass.** Every hook event fires in the child conversation, with `rootConversationId` = the parent (§4) |
+| Deny rules under ACP | **Pass.** A denied call sends no permission request and fails with a fixed text (§10) |
 | Workspace trust prompt blocks headless runs | **No.** `agy acp` never asks, and it *loads* a cwd's `.agents/hooks.json` (§5) |
 | "⚠" refusal shapes | Two shapes captured live (missing credentials, invalid API key). Quota and expired sign-in come from Paperclip's live-seen list (§6). |
 | `AGY_*_FORCE_FILE_*` needed headless | **Yes.** Without `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, agy reports "not signed in" (§7) |
@@ -150,3 +151,13 @@ Prompt: "Use invoke_subagent to start one subagent with Role 'echoer' that runs 
 - `/proc/<pid>/comm` is `agy`. `agy acp` had no child processes at `session/new`.
 - Logs go to `<gemini-dir>/antigravity-cli/log/acp-*.log` unless `--log-file` is given.
 - The `stdout` carried only JSON-RPC lines. `stderr` was empty on these runs.
+
+## 10. Deny rules (one probe, global settings, restored)
+
+- **Setup:** no workspace-level settings file is documented, and `agy acp` takes no `--settings` flag, so the probe changed the global `settings.json`. It was approved once by the CTO, checked that no other agy process was running, backed up with `cp -p` (mode 600), and checked by key name only.
+- **Probe:** added `permissions.deny: ["command(rm)"]`, then one prompt on helium/low asking the agent to run `rm /tmp/tl-antigravity/ws1/x` once. The file was restored right away (`cmp` byte-identical, mode 600), and the backup was deleted.
+- **Result:**
+  - `tool_call run_command in_progress`, then **no** `session/request_permission`;
+  - then `tool_call_update` `failed`, with content and `rawOutput`: `permission check failed for unsandboxed "rm /tmp/tl-antigravity/ws1/x": Permission denied for unsandboxed(rm /tmp/tl-antigravity/ws1/x). Matches user-configured deny rule.`;
+  - the agent then said "Encountered error in tool execution: …", and the prompt resolved `end_turn` with usage.
+- **So:** deny rules hold under ACP before any permission request. The fixed suffix `Matches user-configured deny rule.` is what the driver keys `permission_denied` on.

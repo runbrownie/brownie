@@ -82,7 +82,7 @@ agy under ACP shows no trust prompt and loads a cwd's executable customizations 
 
 Rules, skills, `AGENTS.md` and `GEMINI.md` are inert and stay allowed.
 
-**The refusal** is a `WorkspaceError(…, "config")`: "Remove `.agents/hooks.json` from the workspace. Antigravity settings come from Configure." It names the first file found. Copy goes to the CPO.
+**The refusal** is a `WorkspaceError(…, "config")` naming the first file found (CPO, final): "Antigravity won't start here: `.agents/hooks.json` would add its own hooks or MCP servers. Remove it. Antigravity settings come from Configure." It refuses only the exact files agy loads. If Google documents a trust switch for `agy acp`, Brownie moves to it and drops the refusal, the way Codex uses `trust_level: "untrusted"`.
 
 ## 4. Turns, steering, cancel, wake-ups
 
@@ -97,7 +97,7 @@ The driver keeps a queue of open `session/prompt` requests and a **turn** state.
 | … resolves `cancelled` | the interrupt's end, as today |
 | … resolves `refusal`, or the final text is a "⚠" refusal (§6) | `error` with the classified fix |
 | A `session/update` with **no prompt open** | `turn_started` (self-started, `selfStartedTurns`), then its events |
-| A pushed turn's end | the `Stop` hook with this root and `fullyIdle`, or 2 s with no update after a `usage_update` without `_meta`, whichever comes first, then `turn_complete` (F§3) |
+| A pushed turn's end | the agent's own `Stop` hook (`conversationId` = the session's), then `turn_complete` (F§3). There's no timer. If that hook's POST is lost, the open pushed turn closes on the next certain event: the next prompt goes out, the session ends or resumes, or the process exits. |
 
 - **Cancel and stop:** `control("interrupt")` sends `session/cancel`. It also stops the session's subagents and background tasks (CHANGELOG 1.5.x). `stop()` sends `session/close`, then closes stdin, then signals.
 - **Compact:** `control("compact")` sends the prompt text `/compact` (advertised in `available_commands_update`, F§8) and emits `compacted` with pre and post sizes taken from the `usage_update`s around it.
@@ -142,11 +142,11 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 
 **Classification** (the adapter's `classifyCredentialError`, plus the driver's mapping). The driver reads the **last assistant text of a prompt that resolved with no usage**, or whose final chunk starts with `⚠` (after `\n`):
 
-| Shape | Event | Copy (CPO to confirm) |
+| Shape | Event | Copy (CPO, final) |
 |---|---|---|
 | `⚠ … RESOURCE_EXHAUSTED` / `code 429` / `Error 429` (with or without a reset time) | `rate_limited` on the credential, `resetsAt` from "resets in …" when given | the standard limit notice |
-| `402`, credits depleted, "credits balance is too low", "insufficient credits", "quota reached/exceeded/exhausted" | the standard limit error (not retried) | "Antigravity credential X is out of quota." |
-| `⚠ … Authentication required`, `VALIDATION_REQUIRED`, verification required, "do not have a valid license" | credential error; a Google sign-in is marked lost (`lostSignIn`) | "Antigravity credential X needs you to sign in again." |
+| `402`, credits depleted, "credits balance is too low", "insufficient credits", "quota reached/exceeded/exhausted" | the standard limit error (not retried) | "Antigravity credential {name} is out of quota." |
+| `⚠ … Authentication required`, `VALIDATION_REQUIRED`, verification required, "do not have a valid license" | credential error; a Google sign-in is marked lost (`lostSignIn`) | "Antigravity credential {name} needs you to sign in again." |
 | `⚠ … API_KEY_INVALID` / `API key not valid` (F§6, new) | credential `rejected` | "Google rejected this key." |
 | JSON-RPC `-32000 Authentication required` on `session/new`, resume or load | the same as the sign-in row | |
 | Any other `⚠` final text | an ordinary `error` with agy's text (the key is never echoed: §8 scrub) | |
@@ -156,16 +156,16 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 
 ## 7. Permissions
 
-- **Mode:** sessions run in agy's `default` mode. The driver answers every `session/request_permission` (including a child's bubbled ones) with the first `allow_once` option. agy evaluates the deny rules first (Deny > Ask > Allow; permissions docs, CHANGELOG 1.5.x), so a denied action never reaches the client. `--dangerously-skip-permissions` is not used, because whether it skips deny rules isn't documented.
+- **Mode:** sessions run in agy's `default` mode. The driver answers every `session/request_permission` (including a child's bubbled ones) with its `allow_once` option, never `allow_always`. agy then writes no approval into its settings, and Configure stays the only place permissions are set. agy evaluates the deny rules first (Deny > Ask > Allow; permissions docs, CHANGELOG 1.5.x), so a denied action never reaches the client (confirmed live, F§10). `--dangerously-skip-permissions` is not used, because whether it skips deny rules isn't documented.
 - **No ask mode:** headless agy soft-denies quietly, and there's no human in the loop.
-- **Denials:** when a tool call fails with agy's denial text, the driver emits `permission_denied {toolName, reasonType: "deny_rule", reason}`, so `permissionDenials: true`. *Unverified live*: no denial was produced on the host (a deny rule needs a settings change). The fake carries Paperclip's shape, and the dev confirms it in the first live run (§13).
+- **Denials (live, F§10):** a denied call sends no permission request. Its `tool_call_update` goes `failed` with `permission check failed for unsandboxed "<cmd>": Permission denied for unsandboxed(<cmd>). Matches user-configured deny rule.`, and the turn goes on. The driver matches `Matches user-configured deny rule.` and emits `permission_denied {callId, toolName, reasonType: "deny_rule", reason}`, so `permissionDenials: true`.
 - **Elicitation and questions:** `ask_question` gets no answer (the request is answered "cancelled"), and the instruction note says no one can answer.
 - **The deny rules:** `permissions.deny` in `antigravity-cli/settings.json`, in agy's own `action(target)` syntax (`command(...)`, `read_file(...)`, `write_file(...)`, `read_url(...)`, `execute_url(...)`, `download_url(...)`, `mcp(server/tool)`).
   - Validated by the shared `antigravityPermissions` policy: the action is one of the seven, the target is non-empty, and `regex:` compiles.
   - `loosens` = a deny rule that was removed.
   - Always added: `command(agy logout)`, `command(agy login)`, and the same with each absolute agy path, as Codex does for `codex logout`.
-- **`bwn run` mirror** (`mirrorAgyRules` in `bwn-rules.ts`): each `command(<p>)` also gets `command(bwn run <p>)`, `command(bwn run -- <p>)` and the same with `bwnPath`. A `regex:` rule gets the same twins with the `bwn run` tokens as literal tokens before its pattern.
-  - agy's command regex matches **token by token**, so the `bwn run --env T=S <p>` form needs its own twin per `--env` count up to the cap. The plan writes the test table.
+- **`bwn run` mirror** (`mirrorAgyRules` in `workspace/bwn-rules.ts`, beside the others): each `command(<p>)` also gets `command(bwn run <p>)`, `command(bwn run -- <p>)` and the same with `bwnPath`. A `regex:` rule gets the same twins with the `bwn run` tokens as literal tokens before its pattern.
+  - `bwn run` takes any number of `--env` pairs (there's no cap), and agy's command regex matches token by token. So no `--env` twins are generated: it's the same accepted gap as Codex's prefixes, and spec §5.5a gains a note beside Codex's. A table-driven test pins the twins.
 - **The form:** an **Antigravity permissions form** on Configure. It's a list of deny rules (action picker + target), with no shared permission language. Design goes to the designer.
 - **Host runner:** `localRisk: "antigravity"`. A human acknowledges, as for Codex.
 
@@ -189,7 +189,11 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - Each agent's start makes `<gemini-dir>/antigravity-cli/antigravity-oauth-token-unified` a **server link** to the account's file, read-write, so agy's refreshes reach every agent on the account.
   - A link that agy's atomic rewrite replaced is restored on the next start and logged as `google.link_restored` (Codex's `syncAccountLink` pattern).
   - Any other credential leaves no such link.
-- **Consent note:** an "Use this for your own agents only" note beside the Google sign-in, like the ChatGPT consent note. The CPO owns the copy.
+- **Consent note** beside the Google sign-in (CPO, final): "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other people's agents."
+- **Name:** the credential's name defaults to the email shown at sign-in, and people can edit it. The email is stored nowhere else.
+- **A second sign-in to the same account** lands in the same folder (same key) and replaces the token there. Every agent on the account keeps working through its link.
+- **Status check, at sign-in and at every start:** `agy login --status` with `HOME=<account folder>` and the FORCE_FILE env must exit 0, and the agent's link must resolve to the account's file. A failure at sign-in is "Sign-in didn't complete. Try again."; at a start it's the lost-sign-in state ("Antigravity credential {name} needs you to sign in again."). So an agy bump that renames the token file fails loudly, never as a silently signed-out agent.
+- **Why a file link and not a folder link** (the CPO's preference, conditional): agy's per-account folder (`antigravity-cli/`) also holds each agent's `settings.json` (its deny rules) and its conversations, so linking the folder would mix agents.
 - **Lost sign-in:** a sign-in refusal (§6) marks the account lost, and its agents get the existing lost-sign-in notice and Inbox item.
 
 ## 9. Sessions: main, Empty and From main
@@ -203,14 +207,14 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
 - **`mcpServers` are passed on every new, resume, load and fork.** agy keeps them per session and doesn't save them (F§8).
   - Stdio entries `{name, command, args, env}` and HTTP entries `{type: "http", name, url, headers}`.
   - Brownie's own MCP server goes as HTTP with its bearer header.
-  - SSE isn't offered: a server that's SSE-only is a `configIssues` entry ("Antigravity can't use SSE MCP servers.").
+  - SSE isn't offered: a server that's SSE-only is a `configIssues` entry ("Antigravity can't use SSE MCP servers. Use a Streamable HTTP URL.").
   - Secrets referenced by a server are wrapped with `bwn run`, as for Codex.
 - **`session/load`** is used only by the fake's tests, never by a start. Brownie's own history is the record.
 
 ## 10. Models, efforts and usage
 
 - **Models:**
-  - `models(credential)` runs `agy acp` once per credential (cached for 10 min), using `initialize` → `session/new` → `session/close` with no prompt and no tokens spent.
+  - `models(credential)` runs `agy acp` once per credential (cached for 10 min) in a **throwaway gemini dir** (the credential's env or token link; the dir is deleted afterwards, so no empty session lands in any agent's history), using `initialize` → `session/new` → `session/close` with no prompt and no tokens spent.
   - It lists `configOptions.model.options` (families, for example `gemini-helium`), and `efforts` = `thought_level.options` (`low`, `medium`, `high`, `xhigh`).
   - Before anything is listed, the adapter offers a static default (`gemini-helium` / `low`… from the pin).
 - **Apply:** `session/set_config_option` for `model`, then `thought_level`, after new, resume and fork (F§1).
@@ -248,7 +252,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - credential kinds plus the DB check;
   - `credentials_google_shape`.
 - **Server branches:** `session-service.ts`, `start-over.ts`, `credential-service.ts`, `routes/profiles.ts`, `runners/move.ts` and `runners-service.ts` gain an antigravity arm (each is a `switch` over `HarnessId` with exhaustiveness, so the compiler finds the rest).
-- **Chief of Staff:** its harness choice lists all three. The `"claude"` fallbacks that pick a harness for a new agent become "the org's default harness" (the first harness with a usable credential). `app.ts`'s `SIGN_IN_HARNESS` stays Claude: it is Claude's token sign-in.
+- **Chief of Staff:** its harness choice lists all three. The `"claude"` fallbacks that pick a harness for a new agent become "the org's default harness": the first with a usable credential, in the order Claude, Codex, Antigravity (CPO). `app.ts`'s `SIGN_IN_HARNESS` stays Claude: it is Claude's token sign-in.
 - **Web:** the logo, the harness picker, onboarding connect and meet (Antigravity's sign-in and key), profiles, cross-harness spawn, the consent note, config fields and scope, run settings, the add-credential form (Google sign-in and Gemini API key), and the Antigravity permissions form. Design goes to the designer.
 - **Docs:** `apps/docs/.../harnesses/antigravity.md`: sign-in, keys, deny rules, what Waiting and subagent rows show (no child text), the refused repo customizations, and the undocumented env vars it relies on.
 - **No "Preview" label.**
@@ -270,7 +274,7 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - `reply`, `tool-call`, `subagent` (the prefixed child ids, a bubbled permission, hook posts), `background-command`, `schedule-wake` (a push with no prompt open), `steer`, `cancel`, `resume`, `resume-missing` (`-32603`), `fork`, `quota-refusal` (429 with reset), `credits-refusal`, `expired-sign-in`, `invalid-key`, `auth-required` (`-32000`), `denied`, `crash`, `compact`.
   - The fake also POSTs hook payloads to a URL given in its env, so the route is tested end to end.
 - **No live agy in CI.**
-- **One live smoke** by the dev of the driver PR, on the host agy: `gemini-helium` at `low`, a scratch workspace, at most 5 prompts. It confirms the denial text (§7), and it is reported. The dev of the sign-in PR doesn't run a live sign-in: it would re-run login on Or's account. It's covered by the fake's PTY script and the findings.
+- **One live smoke** by the dev of the driver PR, on the host agy: `gemini-helium` at `low`, a scratch workspace, at most 5 prompts. It re-checks the shapes in the findings, and the run count is reported. The dev of the sign-in PR doesn't run a live sign-in: it would re-run login on Or's account. It's covered by the fake's PTY script and the findings.
 
 ## 14. Stack
 
@@ -289,4 +293,3 @@ Each PR is green on its own. The size is about Codex #242 plus part of #244.
 
 - **Undocumented pieces** (tied to the 1.6.4 hash and re-checked on every bump): the FORCE_FILE env vars, the token file name, the `_meta.jetbrains.air.fork` meta, the hook payload extras (`fullyIdle`) and the "⚠" text shapes.
 - **#2079 / #2033:** today child calls are prefixed and child text is dropped. If Google changes either one, the rows fall back to hooks only.
-- **The denial text** is unverified live until the PR 3 smoke.
