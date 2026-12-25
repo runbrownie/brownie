@@ -821,7 +821,8 @@ export function buildRows(events: SessionEvent[]): {
   const textHead = headPending || (lastTurn !== undefined && lastTurn !== headTurn);
   if (!hasOpenStart) return { rows: top, open: undefined, textHead };
   const open: OpenTurnRows = { openSubagents: [] };
-  for (const row of tools.values()) {
+  // A joined launch card is stored under its call id and its task id: scan each row once.
+  for (const row of new Set(tools.values())) {
     if (row.seq <= lastTurnStartSeq || row.state !== "running") continue;
     if (row.kind === "subagent") open.openSubagents.push(row);
     else if (!open.newestOpenTool || row.seq > open.newestOpenTool.seq) open.newestOpenTool = row;
