@@ -489,3 +489,40 @@ test("all ended: no Stop all background work", async () => {
     screen.queryByRole("button", { name: "Stop all background work" }),
   ).not.toBeInTheDocument();
 });
+
+// Parallel subagents where Antigravity's report matched one to its call and left the other bare (D27).
+const tester: BackgroundTask = {
+  taskId: "s1",
+  kind: "agent",
+  description: "tester",
+  callId: "c1",
+  startedAt,
+  progress: { toolUses: 4 },
+};
+const uncertain: BackgroundTask = {
+  taskId: "s2",
+  kind: "agent",
+  description: "",
+  callId: "c2",
+  startedAt: "2026-11-30T10:07:00.000Z",
+  progress: { toolUses: 1 },
+};
+
+test("Running in background lists a matched and an uncertain subagent together", async () => {
+  renderInRouter(
+    <Harness
+      initial={agentSummary({
+        status: "working",
+        background: { tasks: [tester, uncertain], crons: 0 },
+      })}
+    />,
+  );
+  await userEvent.click(await trigger());
+  const dialog = await screen.findByRole("dialog", { name: "Running in background" });
+  expect(within(dialog).getByText("tester")).toBeInTheDocument();
+  expect(within(dialog).getByText("4 tool calls")).toBeInTheDocument();
+  // The one we couldn't match is bare: its noun, its own count and start, no role, no prompt.
+  const bare = within(dialog).getByText("Subagent").closest("[data-task-row]") as HTMLElement;
+  expect(bare).toHaveTextContent(`Subagentsince ${formatTime(uncertain.startedAt)}1 tool call`);
+  expect(within(dialog).getAllByText(/^since /)).toHaveLength(2);
+});
