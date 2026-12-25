@@ -14,6 +14,7 @@ import { Vault } from "../crypto/vault.ts";
 import { accountFile, accountFolder } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { FIELD_MSG } from "../field-messages.ts";
+import { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { codexCredentialHooks } from "../harnesses/codex/adapter.ts";
 import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
@@ -78,6 +79,7 @@ beforeAll(async () => {
     db: t.db,
     vault,
     accounts: new ChatgptAccounts({ drive }),
+    agyAccounts: new AgyAccounts({ drive }),
     harnesses,
     readModel,
     runtimes: runtimes as never,

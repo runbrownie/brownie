@@ -1,0 +1,233 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { schema } from "@brownie/db";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { ConfigReadModel } from "../agents/config-read-model.ts";
+import { EventStore } from "../agents/event-store.ts";
+import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
+import { Vault } from "../crypto/vault.ts";
+import { agyAccountFolder, agyAccountTokenFile } from "../drive/layout.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { createAgyAdapter, GOOGLE_SIGN_IN_EXPIRED } from "../harnesses/antigravity/adapter.ts";
+import { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
+import { agyAccountKey } from "../harnesses/antigravity/sign-in/login.ts";
+import type { AgyStatus } from "../harnesses/antigravity/sign-in/status.ts";
+import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { testInbox } from "../inbox/testing.ts";
+import { SYSTEM } from "../principals/viewer.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { A_HUMAN, seedTestUser } from "../test/principals.ts";
+import { KeyedMutex } from "../workspace/lock.ts";
+import { CredentialService, googleName } from "./credential-service.ts";
+
+// Spec §8, Review Focus 3. Synthetic emails and token bytes only: no agy runs here (Verify's status check is a fake).
+const EMAIL = "Person.Name@Example.com";
+const KEY = agyAccountKey(EMAIL);
+const NAME = "person-name-example-com";
+const token = (s: string) => Buffer.from(`{"fake":"agy-token-${s}"}\n`);
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+let home: string;
+const drive = createFakeDrive();
+let status: AgyStatus = "ok";
+const checked: string[] = [];
+const harnesses = createHarnessRegistry([
+  createAgyAdapter({
+    bins: { host: "/nonexistent/agy", docker: "/usr/local/bin/agy" },
+    statusCheck: async (key) => {
+      checked.push(key);
+      return status;
+    },
+  }),
+]);
+let svc: CredentialService;
+const restarts: string[] = [];
+
+beforeAll(async () => {
+  t = await createTestDb();
+  await seedTestUser(t.db, "or");
+  home = mkdtempSync(path.join(tmpdir(), "credentials-google-"));
+  const readModel = new ConfigReadModel({
+    db: t.db,
+    configs: testConfigStore(t.db, home, new KeyedMutex()),
+  });
+  svc = new CredentialService({
+    db: t.db,
+    vault: new Vault("t".repeat(40)),
+    accounts: new ChatgptAccounts({ drive }),
+    agyAccounts: new AgyAccounts({ drive }),
+    harnesses,
+    readModel,
+    runtimes: {
+      credentialReplaced: () => {},
+      requestRestart: async (id: string) => void restarts.push(id),
+    } as never,
+    inbox: testInbox(t.db, new EventStore(t.db), {
+      publishAll: () => {},
+      publishToUser: () => {},
+    }),
+    now: () => new Date(),
+  });
+});
+afterAll(() => t.close());
+beforeEach(() => {
+  status = "ok";
+  checked.length = 0;
+});
+
+async function rowOf(name: string) {
+  const [row] = await t.db
+    .select()
+    .from(schema.credentials)
+    .where(eq(schema.credentials.name, name));
+  if (!row) throw new Error(`no credential ${name}`);
+  return row;
+}
+const fileOf = async (key: string) => (await drive.read(agyAccountTokenFile(key)))?.body;
+
+test("a google sign-in stores the row (no value) and the token file under the account folder", async () => {
+  const r = await svc.fromGoogleSignIn({
+    userId: "u-or",
+    accountKey: KEY,
+    email: EMAIL,
+    bytes: token("one"),
+  });
+  expect(r).toMatchObject({
+    outcome: "added",
+    credential: { name: NAME, harness: "antigravity", kind: "google", rejected: false },
+  });
+  expect(await rowOf(NAME)).toMatchObject({
+    harness: "antigravity",
+    kind: "google",
+    accountKey: KEY,
+    valueEnc: null,
+    createdBy: "u-or",
+  });
+  expect(agyAccountTokenFile(KEY)).toBe(
+    `/accounts/antigravity/${KEY}/.gemini/antigravity-cli/antigravity-oauth-token-unified`,
+  );
+  expect((await fileOf(KEY))?.equals(token("one"))).toBe(true);
+});
+
+test("the name defaults to the email; the email is in no other column", async () => {
+  expect(googleName(EMAIL)).toBe(NAME);
+  expect(googleName("9@x.io")).toBe("x-io");
+  expect(googleName(`${"a".repeat(60)}@example.com`)).toHaveLength(37);
+  const row = await rowOf(NAME);
+  const { name: _name, ...rest } = row;
+  const text = JSON.stringify(rest).toLowerCase();
+  expect(text).not.toContain("person.name");
+  expect(text).not.toContain("example.com");
+  expect(text).not.toContain("person-name");
+});
+
+test("adding the same account again → duplicate with the first name; file unchanged", async () => {
+  const before = await drive.stat(agyAccountTokenFile(KEY));
+  const r = await svc.fromGoogleSignIn({
+    userId: "u-or",
+    accountKey: KEY,
+    email: EMAIL.toLowerCase(),
+    bytes: token("two"),
+  });
+  expect(r).toEqual({ duplicate: NAME });
+  expect((await fileOf(KEY))?.equals(token("one"))).toBe(true);
+  expect((await drive.stat(agyAccountTokenFile(KEY)))?.etag).toBe(before?.etag);
+  const rows = await t.db
+    .select()
+    .from(schema.credentials)
+    .where(eq(schema.credentials.accountKey, KEY));
+  expect(rows).toHaveLength(1);
+});
+
+test("sign in again replaces the file, keeps the row and clears lost", async () => {
+  const agent = await seedConfigAgent(t.db, home, {
+    handle: "gem",
+    yaml: `harness: antigravity\nrunner: this-machine-host\ncredential: ${NAME}\n`,
+  });
+  const before = await rowOf(NAME);
+  await t.db
+    .update(schema.credentials)
+    .set({ rejectedAt: new Date(), lastError: GOOGLE_SIGN_IN_EXPIRED })
+    .where(eq(schema.credentials.name, NAME));
+  restarts.length = 0;
+  const r = await svc.fromGoogleSignIn({
+    userId: "u-or",
+    accountKey: KEY,
+    email: EMAIL,
+    bytes: token("three"),
+    replace: NAME,
+  });
+  expect(r).toMatchObject({ outcome: "updated", credential: { name: NAME, rejected: false } });
+  const after = await rowOf(NAME);
+  expect(after.id).toBe(before.id);
+  expect(after).toMatchObject({ rejectedAt: null, lastError: null, accountKey: KEY });
+  expect((await fileOf(KEY))?.equals(token("three"))).toBe(true);
+  expect(restarts).toEqual([agent.id]);
+});
+
+test("sign in again as another Google account is refused and re-keys nothing", async () => {
+  const other = agyAccountKey("someone@example.com");
+  await expect(
+    svc.fromGoogleSignIn({
+      userId: "u-or",
+      accountKey: other,
+      email: "someone@example.com",
+      bytes: token("x"),
+      replace: NAME,
+    }),
+  ).rejects.toMatchObject({ status: 409, code: "credential_account_mismatch" });
+  expect((await rowOf(NAME)).accountKey).toBe(KEY);
+  expect(await drive.stat(agyAccountFolder(other))).toBeUndefined();
+});
+
+test("a second account whose default name is taken gets a free one", async () => {
+  const key = agyAccountKey("person.name@example.com.");
+  const r = await svc.fromGoogleSignIn({
+    userId: "u-or",
+    accountKey: key,
+    email: "person.name@example.com.",
+    bytes: token("b"),
+  });
+  expect(r).toMatchObject({ outcome: "added", credential: { name: `${NAME}-2` } });
+});
+
+test("a Google credential can't be created or replaced with a pasted value (sign-in only)", async () => {
+  for (const call of [
+    () =>
+      svc.create(
+        { name: "g-paste", harness: "antigravity", kind: "google", value: KEY, expiresAt: null },
+        SYSTEM,
+      ),
+    () => svc.replace(NAME, KEY, SYSTEM),
+  ])
+    await expect(call()).rejects.toMatchObject({
+      status: 400,
+      code: "credential_sign_in_only",
+      message: "Antigravity has no Google accounts.",
+    });
+  expect(checked).toEqual([]);
+  expect(await svc.nameTaken("g-paste")).toBe(false);
+});
+
+test("Verify runs the status check by account key: ok verifies, lost marks it, failed marks nothing", async () => {
+  status = "lost";
+  let c = await svc.reverify(NAME, SYSTEM);
+  expect(checked).toEqual([KEY]);
+  expect(c).toMatchObject({ rejected: true, lastError: GOOGLE_SIGN_IN_EXPIRED });
+  status = "ok";
+  c = await svc.reverify(NAME, SYSTEM);
+  expect(c).toMatchObject({ rejected: false, lastError: null });
+  status = "failed";
+  c = await svc.reverify(NAME, SYSTEM);
+  expect(c).toMatchObject({ rejected: false, lastError: "Couldn't reach Google. Try again." });
+});
+
+test("deleting an unused Google credential removes its account folder", async () => {
+  const key = agyAccountKey("person.name@example.com.");
+  await svc.remove(`${NAME}-2`, SYSTEM, A_HUMAN);
+  expect(await drive.stat(agyAccountFolder(key))).toBeUndefined();
+  expect(await drive.stat(agyAccountFolder(KEY))).toBeDefined();
+});

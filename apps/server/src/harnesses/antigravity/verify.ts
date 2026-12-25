@@ -3,7 +3,7 @@ import type { VerifyResult } from "../types.ts";
 
 const MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 export const GEMINI_KEY_REJECTED = "Google rejected this key.";
-const UNVERIFIED = "Couldn't reach Google. Try again.";
+export const GEMINI_UNVERIFIED = "Couldn't reach Google. Try again.";
 
 /**
  * Spec §8: a free `GET /v1beta/models?key=…` with the key, 10 s at most. 200 verified, 400/403 rejected, anything
@@ -28,5 +28,5 @@ export async function verifyGeminiKey(
     const text = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     log?.warn({ err: scrubAgyText(text) }, "gemini key check failed");
   }
-  return { ok: false, kind: "unreachable", message: UNVERIFIED };
+  return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
 }

@@ -32,7 +32,7 @@ export type AgyLoginPty = PtyRun & { readToken(): Promise<Buffer | undefined> };
 const MAX_TOKEN_BYTES = 64 * 1024;
 
 /** agy's own env for a headless sign-in (F§7): file token storage, no auto-update, and no key to fall back on. */
-const AGY_LOGIN_ENV = {
+export const AGY_LOGIN_ENV = {
   AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
   AGY_ACP_FORCE_FILE_STORAGE: "1",
   AGY_CLI_DISABLE_AUTO_UPDATE: "1",
@@ -115,7 +115,10 @@ type DockerInput = Omit<Parameters<typeof startDockerPty>[0], "dockerBin" | "arg
 export async function startAgyLoginPty(d: {
   dockerReady: () => boolean;
   docker: () => Promise<DockerInput>;
-  host: () => Omit<Parameters<typeof startHostPty>[0], "command" | "env">;
+  /** The host's agy (an absolute path: `AGY_LOGIN_SCRIPT` names it so) and where its HOME is made. */
+  host: () =>
+    | Omit<Parameters<typeof startHostPty>[0], "command" | "env">
+    | Promise<Omit<Parameters<typeof startHostPty>[0], "command" | "env">>;
   /** Tests: the Docker CLI lookup. */
   findDockerCli?: () => Promise<string | undefined>;
 }): Promise<AgyLoginPty> {
@@ -133,7 +136,7 @@ export async function startAgyLoginPty(d: {
         readThrowawayFile(i.docker, run.name, `${THROWAWAY_HOME}/.gemini/${AGY_TOKEN_FILE}`),
     };
   }
-  const h = d.host();
+  const h = await d.host();
   const run = await startHostPty({
     ...h,
     command: ["/bin/sh", "-c", AGY_LOGIN_SCRIPT(h.bin)],

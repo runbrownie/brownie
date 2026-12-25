@@ -49,9 +49,16 @@ export type RefreshOutcome =
   | "failed"
   | "stale";
 
-/** The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. */
-export async function lockAccount(exec: Exec, accountKey: string): Promise<void> {
-  await exec.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
+/**
+ * The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. `kind`: whose
+ * account (a Google sign-in's keys are another namespace).
+ */
+export async function lockAccount(
+  exec: Exec,
+  accountKey: string,
+  kind: "chatgpt" | "google" = "chatgpt",
+): Promise<void> {
+  await exec.execute(sql`select pg_advisory_xact_lock(hashtext(${`${kind}:${accountKey}`}))`);
 }
 
 /** Whether the account's sign-in is marked lost, read through `exec` (inside the account's lock, to act on it). */

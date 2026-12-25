@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nameSchema } from "./names.ts";
 import { credentialSummarySchema } from "./settings.ts";
 
 // Spec §8, F§7: Antigravity's Google sign-in (`agy login --no-browser` in a PTY). The view never holds the pasted code,
@@ -44,3 +45,19 @@ export const agySignInStateSchema = z.discriminatedUnion("state", [
   }),
 ]);
 export type AgySignInView = z.infer<typeof agySignInStateSchema>;
+
+/** The longest code (or callback URL) a person may paste. */
+export const AGY_SIGN_IN_MAX_CODE = 2048;
+
+/** `GET /api/agy-sign-in`: whether Antigravity is installed here, and the caller's attempt. */
+export const agySignInStatusSchema = z.object({
+  available: z.boolean(),
+  attempt: agySignInStateSchema,
+});
+export const agyAttemptResponseSchema = z.object({ attempt: agySignInStateSchema });
+/** Start: `replace` names the Google credential to sign in again. */
+export const startAgySignInBodySchema = z.strictObject({ replace: nameSchema.optional() });
+/** The pasted code or callback URL, written to agy as given. */
+export const agySignInCodeBodySchema = z.strictObject({
+  code: z.string().max(AGY_SIGN_IN_MAX_CODE, AGY_SIGN_IN_COPY.code_rejected),
+});

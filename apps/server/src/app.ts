@@ -68,6 +68,14 @@ import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
 import { agyCustomizationMessage } from "./harnesses/antigravity/repo-check.ts";
+import { AgyAccounts } from "./harnesses/antigravity/sign-in/accounts.ts";
+import { AgyLogin } from "./harnesses/antigravity/sign-in/login.ts";
+import { startAgyLoginPty } from "./harnesses/antigravity/sign-in/pty.ts";
+import {
+  agyStatusCheck,
+  containerAgyStatusRun,
+  hostAgyStatusRun,
+} from "./harnesses/antigravity/sign-in/status.ts";
 import { chatgptModels } from "./harnesses/codex/models.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
@@ -127,6 +135,7 @@ import { type PushSender, vapidSubject, webPushSender } from "./push/sender.ts";
 import { vapidKeys } from "./push/vapid.ts";
 import { redactLinkSig } from "./redact.ts";
 import { agentsRoutes } from "./routes/agents.ts";
+import { agySignInRoutes } from "./routes/agy-sign-in.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { chiefOfStaffRoutes } from "./routes/chief-of-staff.ts";
 import { claudeSignInRoutes } from "./routes/claude-sign-in.ts";
@@ -174,6 +183,7 @@ import { bootRunners, RunnerChecks, SshRunners } from "./runners/runners-service
 import { sshDockerIsolation } from "./runners/ssh-docker.ts";
 import { type DockerClient, dockerodeClient } from "./runtime/docker/client.ts";
 import { refreshSysbox, sysboxPort, sysboxSupport } from "./runtime/docker/sysbox.ts";
+import { findExecutable } from "./runtime/find-executable.ts";
 import { WorkspaceHosts } from "./runtime/workspace-host.ts";
 import { runtimeDir, runtimeRootPath } from "./runtime-dir.ts";
 import { ScheduleService } from "./scheduling/schedule-service.ts";
@@ -255,6 +265,8 @@ declare module "fastify" {
     signInAvailable(): Promise<boolean>;
     /** Spec §14: the in-memory "Sign in with ChatGPT" device attempts, one per user. */
     codexSignIn: CodexDeviceLogin;
+    /** Spec §8: the in-memory "Sign in with Google" attempts for Antigravity, one per user. */
+    agySignIn: AgyLogin;
     secrets: SecretService;
     /** Chief of Staff spec §9: form requests. */
     forms: FormService;
@@ -742,6 +754,21 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
     },
     agyModels: { credential: (name) => credentials.agyListCredential(name) },
+    // Spec §16 S3: Verify of a Google sign-in runs `agy login --status` on a copy of its token file, on this machine.
+    agyStatus: agyStatusCheck({
+      drive,
+      run: () =>
+        dockerReady()
+          ? containerAgyStatusRun({
+              docker,
+              image: config.defaultImage,
+              serverId: () => settings.serverId(),
+              bin: config.harnessBins.antigravity.docker,
+              log: app.log,
+            })
+          : hostAgyStatusRun({ bin: config.harnessBins.antigravity.host }),
+      log: app.log,
+    }),
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
@@ -1152,6 +1179,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     vault,
     accounts: new ChatgptAccounts({ drive }),
+    agyAccounts: new AgyAccounts({ drive }),
     harnesses,
     readModel,
     runtimes,
@@ -1223,6 +1251,35 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     }),
   );
   void app.codexSignIn.sweep().catch(() => {});
+  // Spec §8: `agy login --no-browser` where Codex's sign-in runs (a throwaway of the base image when This machine
+  // (Docker) is ready, else the host PTY in a fresh HOME); the token is stored by `fromGoogleSignIn`.
+  const agyLoginDirs = await runtimeDir("agy-login");
+  app.decorate(
+    "agySignIn",
+    new AgyLogin({
+      startPty: () =>
+        startAgyLoginPty({
+          dockerReady,
+          docker: async () => ({
+            image: config.defaultImage,
+            bin: config.harnessBins.antigravity.docker,
+            serverId: await settings.serverId(),
+            docker,
+            spawnFn: signInSpawn,
+            parent: agyLoginDirs,
+          }),
+          host: async () => {
+            // `AGY_LOGIN_SCRIPT` names agy by its absolute path (#362).
+            const bin = await findExecutable(config.harnessBins.antigravity.host);
+            if (!bin) throw new Error("agy isn't installed");
+            return { bin, spawnFn: signInSpawn, parent: agyLoginDirs };
+          },
+        }),
+      store: (r) => credentials.fromGoogleSignIn(r),
+      now: () => clock().getTime(),
+      log: app.log,
+    }),
+  );
   app.decorate(
     "usage",
     new UsageService({ db: deps.db, now: clock, timezone: () => config.teamTimezone }),
@@ -1477,6 +1534,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     // Sign-in attempts hold a host process (I3 §5.4): ended before the DB closes.
     await app.signIn.closeAll();
     await app.codexSignIn.close();
+    await app.agySignIn.close();
     // Every process has exited: no token may outlive it (spec §5.2). Then the agent listener (§5.3).
     tokens.revokeAll();
     await agentListener?.close();
@@ -1514,6 +1572,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(credentialsRoutes);
   await app.register(claudeSignInRoutes);
   await app.register(codexSignInRoutes, { harnesses });
+  await app.register(agySignInRoutes, { harnesses });
   await app.register(usageRoutes);
   await app.register(signUpStateRoutes, { db: deps.db });
   await app.register(usersRoutes);

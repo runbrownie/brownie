@@ -6,7 +6,10 @@
 //                       anything else prints "Invalid code" and exits 1; no line at all is agy's "login cancelled".
 //   login --status      with the token file there (and file token storage on, as agy needs headless), prints
 //                       "Signed in as Person@Example.com (Google OAuth)." and exits 0; otherwise "Error: not signed in", 1.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+//                       A token file holding `revoked` is not signed in; one holding `rotate` is rewritten with new
+//                       fake bytes first (a refresh that rotates the token, which agy 1.6.4 was not seen to do).
+//   --version           prints the pinned version, as the server's boot probe asks.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
@@ -18,8 +21,17 @@ const home = process.env.HOME ?? "";
 const tokenFile = path.join(home, ".gemini", process.env.FAKE_AGY_TOKEN_FILE || AGY_TOKEN_FILE);
 const args = process.argv.slice(2);
 
-if (args[0] === "login" && args[1] === "--status") {
-  if (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1" && existsSync(tokenFile)) {
+if (args[0] === "--version") {
+  process.stdout.write("1.6.4\n");
+  process.exit(0);
+} else if (args[0] === "login" && args[1] === "--status") {
+  const held = existsSync(tokenFile) ? readFileSync(tokenFile, "utf8") : undefined;
+  if (held?.includes("rotate")) writeFileSync(tokenFile, '{"fake":"agy-token-rotated"}\n');
+  if (
+    process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1" &&
+    held !== undefined &&
+    !held.includes("revoked")
+  ) {
     process.stdout.write("Signed in as Person@Example.com (Google OAuth).\n");
     process.exit(0);
   }

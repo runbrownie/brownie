@@ -15,7 +15,9 @@ import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
+import { noAgyCredentialsMessage } from "../harnesses/antigravity/credential.ts";
 import type { AgyListCredential } from "../harnesses/antigravity/models.ts";
+import type { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
 import type { CodexListCredential } from "../harnesses/codex/models.ts";
 import type { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
@@ -44,12 +46,39 @@ export function credentialExists(name: string) {
   return new ApiError(409, "credential_exists", `A credential named ${name} already exists.`);
 }
 
+/** A credential name's longest form (`nameSchema`). */
+const MAX_NAME = 40;
+
+/**
+ * A Google sign-in's default name: the email it signed in as (spec §8), in the form a credential name takes
+ * (`nameSchema`: lowercase letters, digits and hyphens, a letter first, 40 at most), so agents and routes can name it.
+ * `Person.Name@Example.com` → `person-name-example-com`.
+ */
+export function googleName(email: string): string {
+  const slug = email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .slice(0, MAX_NAME - 3)
+    .replace(/-+$/, "");
+  return slug.length >= 2 ? slug : "google";
+}
+
+/** A sign-in-only kind has no value to paste: a Google account is added by signing in (spec §8). */
+function signInOnly(kind: CredentialKind): void {
+  if (kind === "google")
+    throw new ApiError(400, "credential_sign_in_only", noAgyCredentialsMessage("google"));
+}
+
 export class CredentialService {
   constructor(
     private readonly d: {
       db: Db;
       vault: Vault;
       accounts: ChatgptAccounts;
+      /** Each Google sign-in's token file on the drive (Antigravity, spec §8). */
+      agyAccounts: Pick<AgyAccounts, "save" | "remove">;
       harnesses: HarnessRegistry;
       readModel: Pick<ConfigReadModel, "agents" | "credentialUsers">;
       runtimes: AgentRuntimes;
@@ -255,6 +284,7 @@ export class CredentialService {
     },
     viewer: Viewer,
   ): Promise<CredentialSummary> {
+    signInOnly(b.kind);
     // Cheap pre-check so a duplicate name doesn't cost a paid verification turn; the unique
     // violation in insertVerified still covers a race.
     if (await this.nameTaken(b.name)) throw credentialExists(b.name);
@@ -314,6 +344,7 @@ export class CredentialService {
       .from(schema.credentials)
       .where(eq(schema.credentials.id, id));
     if (!row) throw this.notFoundById();
+    signInOnly(row.kind);
     this.assertVerified(await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value));
     return this.replaceVerified(id, value, opts, viewer);
   }
@@ -349,8 +380,8 @@ export class CredentialService {
   /**
    * Marks the credential fresh and good, then restarts its users so they pick the change up. `newValue` is a
    * replaced value: its paused agents resume at once. A refreshed sign-in of the same account keeps its pause.
-   * `account`: a ChatGPT sign-in again; its file is saved and the lost mark cleared under the account's lock
-   * (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
+   * `account`: a ChatGPT (or Google) sign-in again; its file is saved and the lost mark cleared under the account's
+   * lock (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
    */
   private async writeFresh(
     id: string,
@@ -360,12 +391,15 @@ export class CredentialService {
         | ReturnType<typeof sql>;
     },
     viewer: Viewer,
-    opts: { newValue?: boolean; account?: { key: string; save: () => Promise<void> } } = {},
+    opts: {
+      newValue?: boolean;
+      account?: { key: string; kind?: "chatgpt" | "google"; save: () => Promise<void> };
+    } = {},
   ): Promise<CredentialSummary> {
     // Lock the row so the prior expiry_notified_at the Inbox is told about is the one this write cleared.
     const updated = await this.d.db.transaction(async (tx) => {
       if (opts.account) {
-        await lockAccount(tx, opts.account.key);
+        await lockAccount(tx, opts.account.key, opts.account.kind);
         await opts.account.save();
       }
       const [before] = await tx
@@ -386,7 +420,7 @@ export class CredentialService {
         .returning();
       // Its expiry notice is no longer current.
       if (before?.expiryNotifiedAt != null) this.d.inbox.changed(tx, "all");
-      // A lost ChatGPT sign-in signed in again: its Inbox item goes (runners spec §10.3).
+      // A lost ChatGPT (or Google) sign-in signed in again: its Inbox item goes (runners spec §10.3).
       await clearSignInLost(tx, id, this.d.inbox);
       return row;
     });
@@ -491,9 +525,97 @@ export class CredentialService {
     }
   }
 
-  private async freeName(base: string): Promise<string> {
+  /**
+   * A finished Google sign-in for Antigravity (spec §8; it proved itself with `agy login --status`, so nothing is
+   * verified here). The token file is written to the account folder first (in place after the first time: agents link
+   * to it), opaque and never logged, then the row: `{ harness: antigravity, kind: google, accountKey }` named after the
+   * email (`googleName`), which is stored nowhere else.
+   * - The account already has a credential and this isn't `replace` (Add credential, not Sign in again): its name, as
+   *   `duplicate`, and neither the row nor the file is touched (Review Focus 3).
+   * - `replace` (Sign in again): that credential's file is replaced, the row kept and its lost state cleared. It must be
+   *   the same Google account: a sign-in never re-keys a credential.
+   */
+  async fromGoogleSignIn(b: {
+    userId: string;
+    accountKey: string;
+    email: string;
+    bytes: Buffer;
+    replace?: string;
+  }): Promise<
+    { outcome: "added" | "updated"; credential: CredentialSummary } | { duplicate: string }
+  > {
+    const viewer: Viewer = { kind: "human", userId: b.userId };
+    const byAccount = async () => {
+      const [r] = await this.d.db
+        .select()
+        .from(schema.credentials)
+        .where(
+          and(
+            eq(schema.credentials.harness, "antigravity"),
+            eq(schema.credentials.accountKey, b.accountKey),
+          ),
+        );
+      return r;
+    };
+    if (b.replace !== undefined) {
+      const row = await this.rowByName(b.replace);
+      if (row.harness !== "antigravity" || row.kind !== "google")
+        throw new ApiError(409, "credential_not_google", `${row.name} isn't a Google sign-in.`);
+      if (row.accountKey !== b.accountKey)
+        throw new ApiError(
+          409,
+          "credential_account_mismatch",
+          "Sign in with the same Google account to replace this credential.",
+        );
+      const credential = await this.writeFresh(row.id, { expiresAt: null }, viewer, {
+        account: {
+          key: b.accountKey,
+          kind: "google",
+          save: () => this.d.agyAccounts.save(b.accountKey, b.bytes),
+        },
+      });
+      return { outcome: "updated", credential };
+    }
+    const own = await byAccount();
+    if (own) return { duplicate: own.name };
+    await this.d.agyAccounts.save(b.accountKey, b.bytes);
+    const base = googleName(b.email);
+    for (let attempt = 0; ; attempt++) {
+      const name = await this.freeName(base, "-");
+      try {
+        const [row] = await this.d.db
+          .insert(schema.credentials)
+          .values({
+            id: randomUUID(),
+            name,
+            harness: "antigravity",
+            kind: "google",
+            valueEnc: null,
+            accountKey: b.accountKey,
+            lastVerifiedAt: this.d.now(),
+            createdBy: b.userId,
+          })
+          .returning();
+        if (!row) throw new Error("credential insert returned no row");
+        return { outcome: "added", credential: await this.summarize(row, viewer) };
+      } catch (err) {
+        if (!pgCode(err, "23505")) {
+          if (!(await byAccount())) await this.d.agyAccounts.remove(b.accountKey);
+          throw err;
+        }
+        // A concurrent sign-in of this same account got there first: it is the credential.
+        const raced = await byAccount();
+        if (raced) return { duplicate: raced.name };
+        if (attempt < 5) continue; // the default name was taken meanwhile
+        await this.d.agyAccounts.remove(b.accountKey);
+        throw credentialExists(name);
+      }
+    }
+  }
+
+  private async freeName(base: string, sep = " "): Promise<string> {
     for (let n = 1; ; n++) {
-      const name = n === 1 ? base : `${base} ${n}`;
+      const name = n === 1 ? base : `${base.slice(0, MAX_NAME - String(n).length - 1)}${sep}${n}`;
       if (!(await this.nameTaken(name))) return name;
     }
   }
@@ -504,20 +626,23 @@ export class CredentialService {
 
   async reverify(name: string, viewer: Viewer): Promise<CredentialSummary> {
     const row = await this.rowByName(name);
-    // A ChatGPT sign-in has no stored value to check; Codex refreshes its own file.
-    if (row.valueEnc === null) return this.summarize(row, viewer);
     let value: string;
-    try {
-      value = this.d.vault.open(row.valueEnc, aad(row.id));
-    } catch (err) {
-      if (err instanceof VaultError)
-        throw new ApiError(
-          409,
-          "credential_undecryptable",
-          `Can't decrypt credential ${row.name}. Was BROWNIE_SECRET_KEY changed?`,
-        );
-      throw err;
-    }
+    // A Google sign-in is checked by its account (spec §16 S3: `agy login --status` on its token file).
+    if (row.kind === "google" && row.accountKey) value = row.accountKey;
+    // A ChatGPT sign-in has no stored value to check; Codex refreshes its own file.
+    else if (row.valueEnc === null) return this.summarize(row, viewer);
+    else
+      try {
+        value = this.d.vault.open(row.valueEnc, aad(row.id));
+      } catch (err) {
+        if (err instanceof VaultError)
+          throw new ApiError(
+            409,
+            "credential_undecryptable",
+            `Can't decrypt credential ${row.name}. Was BROWNIE_SECRET_KEY changed?`,
+          );
+        throw err;
+      }
     const r = await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value);
     const [updated] = await this.d.db
       .update(schema.credentials)
@@ -553,6 +678,13 @@ export class CredentialService {
         await this.d.accounts.remove(row.accountKey);
       } catch {
         this.d.log?.warn({}, "removing a deleted credential's ChatGPT sign-in files failed");
+      }
+    }
+    if (row.harness === "antigravity" && row.kind === "google" && row.accountKey) {
+      try {
+        await this.d.agyAccounts.remove(row.accountKey);
+      } catch {
+        this.d.log?.warn({}, "removing a deleted credential's Google sign-in files failed");
       }
     }
   }
