@@ -337,13 +337,14 @@ const invoke = (id: string, role = "echoer", prompt = "Echo **the** word") =>
       args: { op: "subagent", description: role, prompt },
     }),
   );
-const joined = (id: string, child: string, description?: string) =>
+const joined = (id: string, child: string, description?: string, uncertain = false) =>
   e({
     type: "background_task_started",
     taskId: `${id}/${child}`,
     callId: id,
     kind: "agent",
     ...(description ? { description } : {}),
+    ...(uncertain ? { uncertain: true } : {}),
   } as AnyEvent);
 const launched = (id: string) =>
   e({ type: "tool_result", callId: id, text: "", isError: false } as AnyEvent);
@@ -401,7 +402,7 @@ test("an uncertain card (several calls waiting) reads just Subagent and its chip
     rowsOf([
       e({ type: "turn_started" }),
       invoke("inv1", "first", "Prompt one"),
-      joined("inv1", "c1"),
+      joined("inv1", "c1", undefined, true),
     ]),
   );
   const h = header("2") as HTMLElement;
@@ -410,6 +411,14 @@ test("an uncertain card (several calls waiting) reads just Subagent and its chip
   fireEvent.click(h);
   expect(card("2").textContent).not.toContain("Prompt one");
   expect(card("2").textContent).not.toContain("first");
+});
+
+test("a certain join with no Role or type on the task keeps its call's Role and prompt: only the harness says uncertain", () => {
+  show(rowsOf([e({ type: "turn_started" }), invoke("inv1"), joined("inv1", "c1")]));
+  const h = header("2") as HTMLElement;
+  expect(h).toHaveAccessibleName("Subagent in this session · echoer · Running");
+  fireEvent.click(h);
+  expect(card("2").textContent).toContain("Echo the word");
 });
 
 test("running line without tokens: '4 tool calls · Running npm test', never '0 tokens'", () => {
@@ -502,4 +511,64 @@ test("a child stopped by a kill reads Stopped; one that failed reads Failed", ()
   );
   expect(chip("2")).toBe("Stopped");
   expect(chip("3")).toBe("Failed");
+});
+
+test("a launch that failed before its child joined shows its error, not the no-text note", () => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1"),
+      e({
+        type: "tool_result",
+        callId: "inv1",
+        text: "too many subagents running",
+        isError: true,
+      } as AnyEvent),
+      e({ type: "turn_end", isError: false } as AnyEvent),
+    ]),
+  );
+  expect(chip("2")).toBe("Failed");
+  expect(card("2").textContent).toContain("too many subagents running");
+  fireEvent.click(header("2") as HTMLElement);
+  expect(card("2").textContent).toContain("too many subagents running");
+  expect(card("2").textContent).not.toContain("Antigravity doesn't report");
+});
+
+test("a denied launch shows its denial, not the no-text note or a live line", () => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1"),
+      e({
+        type: "permission_denied",
+        callId: "inv1",
+        toolName: "invoke_subagent",
+        reasonType: "rule",
+        reason: "subagents are off here",
+      } as AnyEvent),
+      e({ type: "tool_result", callId: "inv1", text: "denied", isError: true } as AnyEvent),
+      e({ type: "turn_end", isError: false } as AnyEvent),
+    ]),
+  );
+  expect(chip("2")).toBe("Denied");
+  expect(card("2").textContent).toContain("Denied: subagents are off here");
+  fireEvent.click(header("2") as HTMLElement);
+  expect(card("2").textContent).not.toContain("Antigravity doesn't report");
+});
+
+test.each([
+  ["in its turn", false],
+  ["after its turn ended (Waiting on subagents)", true],
+])("Stop %s stops a launch whose child never joined", (_when, waiting) => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1"),
+      launched("inv1"),
+      ...(waiting ? [e({ type: "turn_end", isError: false } as AnyEvent)] : []),
+      e({ type: "control", cmd: "interrupt", by: "<@or>" } as AnyEvent),
+      ...(waiting ? [] : [e({ type: "turn_end", isError: true } as AnyEvent)]),
+    ]),
+  );
+  expect(chip("2")).toBe("Stopped");
 });

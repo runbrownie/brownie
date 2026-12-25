@@ -8,6 +8,7 @@ import { childrenOf } from "./display-passes";
 import { formatDuration, formatTokens } from "./format";
 import type { Row, SubagentRow, ToolRow } from "./rows";
 import { SubagentProgressLine } from "./subagent-progress-line";
+import { denialText } from "./tool-call-row";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -35,11 +36,16 @@ function newestTool(rows: readonly Row[]): ToolRow | undefined {
 }
 
 /** What the subagent answered: the finished background task's summary for an async call (never its
- *  launch notice), else the call's result. */
+ *  launch notice), else the call's result. A denied call says why; a launch whose child never joined says
+ *  how the launch went (its error). */
 function resultText(row: SubagentRow): string | undefined {
-  if (row.async) return row.summary || undefined;
+  if (row.denial) return denialText(row.denial.reason);
+  if (row.async && !unjoined(row)) return row.summary || undefined;
   return row.result?.text || undefined;
 }
+
+/** A launch (D37) whose child never joined: no child's figures or note, only the launch's own result. */
+const unjoined = (row: SubagentRow) => row.child !== undefined && row.child.taskId === undefined;
 
 /** Where a result would sit, for a harness that reports no subagent text (spec §5, CPO). */
 const NO_TEXT_NOTE = "Antigravity doesn't report what subagents write.";
@@ -83,7 +89,8 @@ export function SubagentCard({
   const description = nonBlank(named?.description) ?? (row.child ? undefined : row.call.name);
   const prompt = nonBlank(named?.prompt);
   const chip = row.denial ? "Denied" : CHIP[row.state];
-  const busy = row.state === "running" || row.state === "background";
+  // A denied call never ran: no live line, its denial instead.
+  const busy = !row.denial && (row.state === "running" || row.state === "background");
   // Cards are never numbered (that would claim a pairing): an absent part leaves no empty segment.
   const parts = [type, description].filter((p) => p !== undefined);
   return (
@@ -160,8 +167,9 @@ type BodyProps = {
 };
 
 /**
- * The card's body under its live line, picked from the card's data: the result (`ResultBody`), or, for a launched
- * child whose harness reports no subagent text (no result once it ended), the figures and the note (`FiguresBody`).
+ * The card's body under its live line, picked from the card's data: the result (`ResultBody`), or, for a joined
+ * launched child whose harness reports no subagent text (no result once it ended), the figures and the note
+ * (`FiguresBody`). A launch whose child never joined (it failed, was denied or stopped) shows its own result.
  */
 function SubagentBody({
   row,
@@ -179,7 +187,8 @@ function SubagentBody({
   const result = busy ? undefined : resultText(row);
   const figures = busy ? undefined : figuresText(row);
   const props = { rowKey: row.key, expanded, prompt, figures, children };
-  if (!busy && row.child && result === undefined) return <FiguresBody {...props} />;
+  if (!busy && row.child?.taskId !== undefined && result === undefined)
+    return <FiguresBody {...props} />;
   return <ResultBody {...props} result={result} />;
 }
 

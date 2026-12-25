@@ -82,6 +82,8 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     kind: taskKindSchema,
     description: z.string().optional(),
     subagentType: z.string().optional(),
+    /** Antigravity (D27): the child joined while several calls waited, so which call is its own isn't known. */
+    uncertain: z.literal(true).optional(),
     command: z.string().optional(),
     commandRedacted: z.literal(true).optional(),
     monitor: z

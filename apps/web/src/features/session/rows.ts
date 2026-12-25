@@ -486,7 +486,15 @@ export function buildRows(events: SessionEvent[]): {
     // The turn_end of that turn says the same as the "@x interrupted" row: one row, not two.
     const endsInterrupted = e.type === "turn_end" && e.isError && stopAsked;
     if (e.type === "turn_started" || e.type === "turn_end") stopAsked = false;
-    else if (e.type === "control" && e.cmd === "interrupt") stopAsked = true;
+    else if (e.type === "control" && e.cmd === "interrupt") {
+      stopAsked = true;
+      // The cancel stops every child (D37): a launch whose child hasn't joined never will, and gets no event.
+      for (const sub of backgrounded)
+        if (sub.child && sub.child.taskId === undefined) {
+          sub.state = "stopped";
+          backgrounded.delete(sub);
+        }
+    }
     if (e.type === "exited") {
       // Background tasks die with the process: one with no finish by now stopped.
       for (const call of tasks.values())
@@ -569,10 +577,8 @@ export function buildRows(events: SessionEvent[]): {
           // The launched child joined (D37): its rows and progress come under its key; it runs until its task ends.
           call.child = {
             taskId: e.taskId,
-            // D27: joined while several calls waited, the task carries neither Role nor type.
-            ...(e.description === undefined && e.subagentType === undefined
-              ? { uncertain: true as const }
-              : {}),
+            // D27: joined while several calls waited; the harness says so (a missing Role proves nothing).
+            ...(e.uncertain ? { uncertain: true as const } : {}),
           };
           if (call.state !== "failed") call.state = "running";
           tools.set(e.taskId, call);
