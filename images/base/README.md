@@ -1,6 +1,6 @@
 # Brownie base image
 
-`ghcr.io/usebrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code and Codex, for linux/amd64 and linux/arm64. It holds the `bwn` CLI (a root-owned copy in `/usr/local/bin`; the image tag pins its version, and the factory mounts no copy of its own), and reaches its MCP server over HTTP. Upgrading Claude Code or Codex means rebuilding the image.
+`ghcr.io/usebrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code, Codex and the Antigravity CLI (`agy`), for linux/amd64 and linux/arm64. It holds the `bwn` CLI (a root-owned copy in `/usr/local/bin`; the image tag pins its version, and the factory mounts no copy of its own), and reaches its MCP server over HTTP. Upgrading Claude Code, Codex or agy means rebuilding the image.
 
 ## Contents
 
@@ -9,6 +9,7 @@
 - **Default tools:** Node 24 with pnpm, and Python 3.12 with uv and poetry. Node, Python and pnpm are mise system installs under `/usr/local/share/mise`, selected by `/etc/mise/config.toml`; they run offline
 - **Claude Code:** `/usr/local/bin/claude`, auto-updater disabled. The version is the `io.brownie.claude.version` label
 - **Codex:** `/usr/local/bin/codex` and its code-mode host `/usr/local/bin/codex-code-mode-host` (Codex runs every tool through it), pinned release tarballs verified against `codex.sha256` and `codex-code-mode-host.sha256`. The version is the `io.brownie.codex.version` label
+- **Antigravity CLI:** `/usr/local/bin/agy`, root-owned, Google's pinned release tarball verified against `agy.sha256`; self-update is off (`AGY_CLI_DISABLE_AUTO_UPDATE=1`). The version is the `io.brownie.agy.version` label
 - **User:** non-root `agent`, `1000:1000` (bash), the image's `USER`. Everything the image ships outside `/home/agent` is root-owned and read-only; the agent writes only its home and its mounts. `agent` has passwordless `sudo`, but the factory runs containers with `no-new-privileges`, so it doesn't work there
 
 ## Tools and mise
@@ -111,14 +112,16 @@ Every tag is a manifest list for linux/amd64 and linux/arm64. Pin a digest for f
 
 ```
 v=$(curl -fsSL https://downloads.claude.ai/claude-code-releases/latest)
-docker build -t brownie-base:test -f images/base/Dockerfile --build-arg CLAUDE_CODE_VERSION=$v --build-arg DOCKER_VERSION=$(cat images/base/docker-version) --build-arg CODEX_VERSION=$(cat images/base/codex-version) --build-arg AGENT_BROWSER_VERSION=$(cat images/base/agent-browser-version) .
+docker build -t brownie-base:test -f images/base/Dockerfile --build-arg CLAUDE_CODE_VERSION=$v --build-arg DOCKER_VERSION=$(cat images/base/docker-version) --build-arg CODEX_VERSION=$(cat images/base/codex-version) --build-arg AGY_VERSION=$(cat images/base/agy-version) --build-arg AGY_BUILD=$(cat images/base/agy-build) --build-arg AGENT_BROWSER_VERSION=$(cat images/base/agent-browser-version) .
 images/base/test/smoke.sh brownie-base:test $v   # on macOS add SMOKE_SKIP_OWNERSHIP=1
 ```
 
-Run it from the repo root, which is the build context (`Dockerfile.dockerignore` lets in only what the image needs). The `cli` stage builds `bwn` on the image's own Node and pnpm. Claude Code, Codex and agent-browser come before it in the image, so a CLI change rebuilds only the last small layers.
+Run it from the repo root, which is the build context (`Dockerfile.dockerignore` lets in only what the image needs). The `cli` stage builds `bwn` on the image's own Node and pnpm. Claude Code, Codex, agy and agent-browser come before it in the image, so a CLI change rebuilds only the last small layers.
 
 The contract checks need GNU coreutils `timeout` on PATH (on macOS: `brew install coreutils`; `gtimeout` alone is not enough unless aliased).
 
 Hand-pinned versions (`YQ_VERSION`, `UV_VERSION`, `MISE_VERSION` with `mise.sha256`, `PNPM_VERSION`) are `ARG`s in the Dockerfile. When bumping, pick a release at least 7 days old; `mise.sha256` holds the `SHASUMS256.txt` lines of the two Linux binaries. Node 24 and Python 3.12 take the newest patch release at build time.
+
+Bumping agy takes three files: `agy-version` (what `agy --version` prints), `agy-build` (Google's build id: the download folder is `<version>-<build>`) and both lines of `agy.sha256`. The tarballs are `https://storage.googleapis.com/antigravity-public/antigravity-cli/<version>-<build>/linux-x64/cli_linux_x64.tar.gz` and `…/linux-arm/cli_linux_arm64.tar.gz`; download both into a scratch folder and put their `sha256sum` in `agy.sha256`, keyed `linux-x64` and `linux-arm64`. Each holds one binary, `antigravity`, at its root, installed as `/usr/local/bin/agy`.
 
 The build reads an optional `github_token` secret (mise lists GitHub releases while it installs the default tools): add `--secret id=github_token,env=GITHUB_TOKEN` when the unauthenticated rate limit gets in the way.

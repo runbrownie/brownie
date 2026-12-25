@@ -25,7 +25,9 @@ Environment variables (`npm start` loads `.env` if present):
 | `BROWNIE_DOCKER_CLAUDE_BIN` | no | `claude` | path to Claude Code inside the container image |
 | `BROWNIE_CLI_BUNDLE` | no | the built `apps/cli/dist/bwn.js` | the `bwn` CLI bundle that the `bwn` launcher written at startup for Host agents runs. Docker images carry their own |
 | `BROWNIE_CODEX_BIN` | no | `codex` | path to the `codex` executable on this machine; see "Codex" |
-| `BROWNIE_DOCKER_CODEX_BIN` | no | `codex` | path to Codex inside the container image |
+| `BROWNIE_DOCKER_CODEX_BIN` | no | `/usr/local/bin/codex` | path to Codex inside the container image |
+| `BROWNIE_AGY_BIN` | no | `agy` | path to the `agy` executable on this machine; see "Antigravity" |
+| `BROWNIE_DOCKER_AGY_BIN` | no | `/usr/local/bin/agy` | path to Antigravity inside the container image |
 | `BROWNIE_AGENT_PORT` | no | `PORT + 1` | port of the agent listener, the separate surface agents call (see "Agent listener") |
 | `BROWNIE_AGENT_HOST` | no | `127.0.0.1` | comma-separated IP addresses the agent listener binds; replaces the default list. The only way to bind `0.0.0.0` or `::` |
 | `BROWNIE_AGENT_SOCKET` | no | `$XDG_RUNTIME_DIR/brownie/agent.sock`, else `/tmp/brownie-<uid>/agent.sock` | the unix socket the agent listener also answers on (0600), for the Docker relay. Docker agents reach the listener at `http://brownie:7000` through the relay, Host agents at `http://127.0.0.1:${BROWNIE_AGENT_PORT}`: that is `BROWNIE_URL`, which `bwn run` uses to fetch the agent's secrets |

@@ -95,6 +95,8 @@ jobs:
     outputs:
       claude_version: ${{ steps.read.outputs.claude_version }}
       codex_version: ${{ steps.read.outputs.codex_version }}
+      agy_version: ${{ steps.read.outputs.agy_version }}
+      agy_build: ${{ steps.read.outputs.agy_build }}
       agent_browser_version: ${{ steps.read.outputs.agent_browser_version }}
       docker_version: ${{ steps.read.outputs.docker_version }}
     steps:
@@ -106,7 +108,7 @@ jobs:
         run: |
           semver='^[0-9]+\.[0-9]+\.[0-9]+$'
           docker_re='^5:[0-9]+\.[0-9]+\.[0-9]+-1~ubuntu\.24\.04~noble$'
-          for pair in claude:claude-code-version codex:codex-version agent_browser:agent-browser-version docker:docker-version; do
+          for pair in claude:claude-code-version codex:codex-version agy:agy-version agent_browser:agent-browser-version docker:docker-version; do
             key="${pair%%:*}"
             file="images/base/${pair#*:}"
             v="$(tr -d '\n' < "$file")"
@@ -115,6 +117,10 @@ jobs:
             [[ "$v" =~ $re ]] || { echo "::error::$file has an invalid version '$v'"; exit 1; }
             echo "${key}_version=$v" >> "$GITHUB_OUTPUT"
           done
+          # Google's download folder is <version>-<build>: the build id is pinned beside the version.
+          b="$(tr -d '\n' < images/base/agy-build)"
+          [[ "$b" =~ ^[0-9]+$ ]] || { echo "::error::images/base/agy-build has an invalid build id '$b'"; exit 1; }
+          echo "agy_build=$b" >> "$GITHUB_OUTPUT"
 
   # For each image: build it if it changed (or the previous release's image is missing), else retag the previous one.
   # Read-only and also run in a dry run, so the decision shows on the pull request.
@@ -182,6 +188,8 @@ jobs:
       push: false
       claude_version: ${{ needs.resolve.outputs.claude_version }}
       codex_version: ${{ needs.resolve.outputs.codex_version }}
+      agy_version: ${{ needs.resolve.outputs.agy_version }}
+      agy_build: ${{ needs.resolve.outputs.agy_build }}
       agent_browser_version: ${{ needs.resolve.outputs.agent_browser_version }}
       docker_version: ${{ needs.resolve.outputs.docker_version }}
       write_cache: false
@@ -225,6 +233,8 @@ jobs:
       ref: ${{ needs.plan.outputs.tag }}
       claude_version: ${{ needs.resolve.outputs.claude_version }}
       codex_version: ${{ needs.resolve.outputs.codex_version }}
+      agy_version: ${{ needs.resolve.outputs.agy_version }}
+      agy_build: ${{ needs.resolve.outputs.agy_build }}
       agent_browser_version: ${{ needs.resolve.outputs.agent_browser_version }}
       docker_version: ${{ needs.resolve.outputs.docker_version }}
       write_cache: false

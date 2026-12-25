@@ -15,6 +15,12 @@ on:
       codex_version:
         type: string
         required: true
+      agy_version:
+        type: string
+        required: true
+      agy_build:
+        type: string
+        required: true
       agent_browser_version:
         type: string
         required: true
@@ -81,6 +87,8 @@ jobs:
           build-args: |
             CLAUDE_CODE_VERSION=${{ inputs.claude_version }}
             CODEX_VERSION=${{ inputs.codex_version }}
+            AGY_VERSION=${{ inputs.agy_version }}
+            AGY_BUILD=${{ inputs.agy_build }}
             AGENT_BROWSER_VERSION=${{ inputs.agent_browser_version }}
             DOCKER_VERSION=${{ inputs.docker_version }}
           load: true
@@ -104,6 +112,8 @@ jobs:
           build-args: |
             CLAUDE_CODE_VERSION=${{ inputs.claude_version }}
             CODEX_VERSION=${{ inputs.codex_version }}
+            AGY_VERSION=${{ inputs.agy_version }}
+            AGY_BUILD=${{ inputs.agy_build }}
             AGENT_BROWSER_VERSION=${{ inputs.agent_browser_version }}
             DOCKER_VERSION=${{ inputs.docker_version }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true

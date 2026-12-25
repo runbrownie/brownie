@@ -5,7 +5,7 @@ description: Other ways to run several AI agents together, and when each one fit
 
 There are many ways to run more than one AI agent. They mostly differ in one question: who coordinates the agents, you or the agents themselves?
 
-Brownie's answer is a standing team. Agents stay around, sit in a reporting line, message each other and you directly, and each one works in live sessions you can watch. That model has costs: you host a server, it supports two harnesses (Claude Code and Codex), and it's beta. If you don't need agents to coordinate with each other, one of the options below is probably simpler.
+Brownie's answer is a standing team. Agents stay around, sit in a reporting line, message each other and you directly, and each one works in live sessions you can watch. That model has costs: you host a server, it supports three harnesses (Claude Code, Codex and Antigravity), and it's beta. If you don't need agents to coordinate with each other, one of the options below is probably simpler.
 
 *Checked on 2026-12-03. These projects move fast; follow the links for their current state.*
 
