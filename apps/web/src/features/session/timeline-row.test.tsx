@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { runnersQueryOptions } from "@/features/runners/api";
 import { agentsListQueryOptions } from "@/features/session/api";
+import { credentialsQueryOptions } from "@/features/settings/api";
 import { createQueryClient } from "@/lib/query-client";
 import { longPress } from "@/test/long-press";
 import { json, mockApi } from "@/test/mock-api";
@@ -251,8 +252,9 @@ async function routedRow(
     ),
   });
   const runner = createRoute({ getParentRoute: () => root, path: "/settings/runners/$name" });
+  const credentials = createRoute({ getParentRoute: () => root, path: "/settings/credentials" });
   const router = createRouter({
-    routeTree: root.addChildren([runner]),
+    routeTree: root.addChildren([runner, credentials]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   render(<RouterProvider router={router} />);
@@ -275,6 +277,93 @@ test.each(["unreachable", "ready"] as const)(
       ),
     );
     expect(row).toHaveTextContent("gpu-box is unreachable");
+  },
+);
+
+// Spec §6 and §16 S9 (CPO, final): an Antigravity refusal reads Brownie's sentence; agy's text is behind Show details.
+const agyAgent =
+  (credential: { name: string; kind: "google" | "api_key" }) =>
+  (qc: ReturnType<typeof createQueryClient>) => {
+    qc.setQueryData(agentsListQueryOptions("exclude").queryKey, [
+      agentSummary({ ref: refFor("dev"), harness: "antigravity", credential: credential.name }),
+    ]);
+    qc.setQueryData(credentialsQueryOptions.queryKey, [
+      {
+        ...credential,
+        harness: "antigravity",
+        lastVerifiedAt: null,
+        lastError: null,
+        expiresAt: null,
+        rejected: false,
+        usedBy: [],
+        archivedUsedBy: [],
+        profilesUsing: 0,
+        rateLimit: null,
+        createdBy: null,
+        createdAt: "2026-11-01T00:00:00.000Z",
+      },
+    ]);
+  };
+const agyRefusal = (code: string, message: string): AnyEvent => ({
+  type: "error",
+  source: "api",
+  code,
+  message,
+});
+
+test("a refusal shows the sentence without ⚠, agy's text under Show details", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [agyRefusal("agy_out_of_quota", "⚠ Individual quota reached for this account.")],
+    agyAgent({ name: "agy-team", kind: "google" }),
+  );
+  await waitFor(() =>
+    expect(row).toHaveTextContent("Antigravity credential agy-team is out of quota."),
+  );
+  expect(row).not.toHaveTextContent("⚠");
+  expect(row).not.toHaveTextContent("Individual quota reached");
+  const show = within(row).getByRole("button", { name: "Show details" });
+  expect(show).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(show);
+  expect(within(row).getByRole("button", { name: "Hide details" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(row).toHaveTextContent("⚠ Individual quota reached for this account.");
+});
+
+test("out of quota links to the credential", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [agyRefusal("agy_out_of_quota", "credits depleted")],
+    agyAgent({ name: "agy-team", kind: "api_key" }),
+  );
+  await waitFor(() =>
+    expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+      "href",
+      "/settings/credentials?credential=agy-team",
+    ),
+  );
+});
+
+test.each([
+  ["agy_sign_in", "google", "Antigravity credential agy-team needs you to sign in again."],
+  ["agy_sign_in", "api_key", "Google rejected this key."],
+  ["agy_key_rejected", "api_key", "Google rejected this key."],
+] as const)(
+  "an Antigravity %s refusal on a %s credential reads %s",
+  async (code, kind, sentence) => {
+    vi.useRealTimers();
+    const row = await routedRow(
+      [agyRefusal(code, "Authentication required")],
+      agyAgent({ name: "agy-team", kind }),
+    );
+    await waitFor(() => expect(row).toHaveTextContent(sentence));
+    expect(row).not.toHaveTextContent("Authentication required");
+    expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+      "href",
+      "/settings/credentials?credential=agy-team",
+    );
   },
 );
 

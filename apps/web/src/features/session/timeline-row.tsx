@@ -4,16 +4,18 @@ import {
   type SubagentProgress,
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert, CircleX, GitFork, ShieldAlert, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Isolated, UntrustedReason } from "@/components/untrusted-text";
+import { Isolated, UntrustedCode, UntrustedReason } from "@/components/untrusted-text";
 import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
 import { NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
+import { credentialsQueryOptions } from "@/features/settings/api";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
 import { AgentText } from "./agent-text";
@@ -426,6 +428,91 @@ function FixLink({
   );
 }
 
+type ErrorEvent = Extract<AnyEvent, { type: "error" }>;
+
+/** Antigravity's credential refusals (spec §6): the driver's codes, with agy's own text as the message. */
+const AGY_REFUSALS = new Set(["agy_out_of_quota", "agy_sign_in", "agy_key_rejected"]);
+const isAgyRefusal = (e: ErrorEvent) => e.code !== undefined && AGY_REFUSALS.has(e.code);
+
+/** Brownie's sentence for an Antigravity refusal (spec §6, CPO, final), as the server words it for the agent; undefined
+ *  while the credential it needs is unknown. */
+function agyRefusalSentence(
+  code: string | undefined,
+  name: string | undefined,
+  kind: string | undefined,
+): string | undefined {
+  if (code === "agy_key_rejected") return "Google rejected this key.";
+  if (name === undefined) return undefined;
+  if (code === "agy_out_of_quota") return `Antigravity credential ${name} is out of quota.`;
+  // A lost Google sign-in needs signing in again; for a key, agy's "Authentication required" is Google's rejection.
+  if (code === "agy_sign_in" && kind !== undefined)
+    return kind === "google"
+      ? `Antigravity credential ${name} needs you to sign in again.`
+      : "Google rejected this key.";
+  return undefined;
+}
+
+/**
+ * An Antigravity refusal (spec §16 S9): the header is Brownie's sentence, never agy's "⚠" text, which is untrusted and
+ * waits behind Show details. Its way out is the agent's credential in Settings › Credentials (`?credential=`).
+ */
+function AgyRefusalRow({
+  row,
+  agentRef,
+  rowProps,
+  fallback,
+}: {
+  row: Extract<Row, { kind: "error" }>;
+  agentRef: string;
+  rowProps: Record<string, unknown>;
+  /** The stored row, while the sentence's credential is unknown (none resolves, or still loading). */
+  fallback: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const name = useAgentSummary(agentRef, { refetchOnMount: false })?.credential ?? undefined;
+  const kind = useQuery({
+    ...credentialsQueryOptions,
+    enabled: row.event.code === "agy_sign_in" && name !== undefined,
+    select: (list) => list.find((c) => c.name === name)?.kind,
+  }).data;
+  const sentence = agyRefusalSentence(row.event.code, name, kind);
+  if (sentence === undefined) return fallback;
+  return (
+    <div {...rowProps} className="space-y-1">
+      <p className="flex items-center gap-1.5 text-sm">
+        <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+        <span className="min-w-0">
+          {sentence}
+          {row.count !== undefined && row.lastAt !== undefined && (
+            <span className="text-muted-foreground tabular-nums">
+              {` · ${row.count} times · last ${formatLastAt(new Date(row.lastAt), new Date())}`}
+            </span>
+          )}
+        </span>
+      </p>
+      <p className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
+        {name !== undefined && (
+          <>
+            <Link to="/settings/credentials" search={{ credential: name }} className={FIX_LINK}>
+              Open Settings → Credentials
+            </Link>
+            {" · "}
+          </>
+        )}
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="underline-offset-4 hover:underline"
+        >
+          {open ? "Hide details" : "Show details"}
+        </button>
+      </p>
+      {open && <UntrustedCode text={row.event.message} />}
+    </div>
+  );
+}
+
 /** Who started over: a person by their display name in plain text, an agent (or a word) as `Actor` does. */
 function Starter({ by }: { by: string }) {
   const b = formatBy(by);
@@ -703,8 +790,8 @@ export function TimelineRow(props: TimelineRowProps) {
       return <QuietLine rowProps={rp}>Result for an earlier call</QuietLine>;
     case "compaction":
       return <CompactionMarker event={row.event} rowProps={rp} />;
-    case "error":
-      return (
+    case "error": {
+      const stored = (
         <div {...rp} className="space-y-1">
           <p className="flex items-center gap-1.5 text-sm">
             <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
@@ -740,6 +827,12 @@ export function TimelineRow(props: TimelineRowProps) {
           )}
         </div>
       );
+      if (isAgyRefusal(row.event))
+        return (
+          <AgyRefusalRow row={row} agentRef={props.agentRef} rowProps={rp} fallback={stored} />
+        );
+      return stored;
+    }
     case "denied":
       return (
         <QuietLine

@@ -324,3 +324,182 @@ test("the overflow header reads like the cards: named as in this session", () =>
   const over = header("5") as HTMLElement;
   expect(over).toHaveAccessibleName("+2 more subagents in this session · 2 running");
 });
+
+// Antigravity (spec §5, D27 revised, D37): one card per `invoke_subagent` call, joined by its one child's task,
+// keyed `<callId>/<childConversationId>`. agy sends no TypeName for `self`, no tokens and no subagent text.
+const invoke = (id: string, role = "echoer", prompt = "Echo **the** word") =>
+  e(
+    toolCallEv({
+      type: "tool_call",
+      callId: id,
+      name: "invoke_subagent",
+      input: { Prompt: prompt, Role: role, TypeName: "self" },
+      args: { op: "subagent", description: role, prompt },
+    }),
+  );
+const joined = (id: string, child: string, description?: string) =>
+  e({
+    type: "background_task_started",
+    taskId: `${id}/${child}`,
+    callId: id,
+    kind: "agent",
+    ...(description ? { description } : {}),
+  } as AnyEvent);
+const launched = (id: string) =>
+  e({ type: "tool_result", callId: id, text: "", isError: false } as AnyEvent);
+const childCall = (key: string, callId: string, command: string) =>
+  inside(
+    key,
+    toolCallEv({
+      type: "tool_call",
+      callId,
+      name: "run_command",
+      input: { CommandLine: command },
+      args: { op: "shell", command, background: true },
+    }),
+  );
+const childDone = (key: string, over: Record<string, unknown> = {}) =>
+  e({
+    type: "background_task_finished",
+    taskId: key,
+    outcome: "completed",
+    summary: "",
+    usage: { toolUses: 6, tokens: 0, durationMs: 72_000 },
+    ...over,
+  } as AnyEvent);
+const agyProgress = (key: string, over: Partial<SubagentProgress> = {}): SubagentProgress => {
+  const { tokens: _none, ...p } = progress({
+    callId: key,
+    description: "echoer",
+    subagentType: "",
+  });
+  return { ...p, ...over };
+};
+
+test("an antigravity card: Subagent · echoer, no 'self' and no default type; Running from the launch, never In background", () => {
+  const events = [
+    e({ type: "turn_started" }),
+    invoke("inv1"),
+    launched("inv1"),
+    joined("inv1", "c1", "echoer"),
+    e({ type: "turn_end", isError: false } as AnyEvent),
+  ];
+  const view = show(rowsOf(events.slice(0, 2)));
+  const h = header("2") as HTMLElement;
+  expect(h).toHaveAccessibleName("Subagent in this session · echoer · Running");
+  expect(h.textContent).not.toMatch(/self|general-purpose/);
+  // The call's own result lands 0.1s in and only says it launched: still Running, then the child joins.
+  view.update(rowsOf(events.slice(0, 3)));
+  expect(chip("2")).toBe("Running");
+  // The parent's turn ends while its child runs (Waiting on subagents): the card still runs.
+  view.update(rowsOf(events));
+  expect(h).toHaveAccessibleName("Subagent in this session · echoer · Running");
+});
+
+test("an uncertain card (several calls waiting) reads just Subagent and its chip: no Role, no trailing ·, no prompt", () => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1", "first", "Prompt one"),
+      joined("inv1", "c1"),
+    ]),
+  );
+  const h = header("2") as HTMLElement;
+  expect(h).toHaveAccessibleName("Subagent in this session · Running");
+  expect(h.textContent).not.toContain("·");
+  fireEvent.click(h);
+  expect(card("2").textContent).not.toContain("Prompt one");
+  expect(card("2").textContent).not.toContain("first");
+});
+
+test("running line without tokens: '4 tool calls · Running npm test', never '0 tokens'", () => {
+  const key = "inv1/c1";
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1"),
+      joined("inv1", "c1", "echoer"),
+      childCall(key, "c1:call_1", "npm test"),
+    ]),
+    [agyProgress(key, { toolUses: 4 })],
+  );
+  expect(card("2").querySelector("[data-subagent-live]")?.textContent).toBe(
+    "4 tool calls · Running npm test",
+  );
+});
+
+test("done, collapsed: figures; expanded: prompt, tool rows, the no-text line", () => {
+  const key = "inv1/c1";
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1"),
+      launched("inv1"),
+      joined("inv1", "c1", "echoer"),
+      childCall(key, "c1:call_1", "npm test"),
+      inside(key, { type: "tool_result", callId: "c1:call_1", text: "", isError: false }),
+      childDone(key),
+    ]),
+  );
+  expect(chip("2")).toBe("Done");
+  expect(card("2").textContent).toContain("6 tool calls · 1m 12s");
+  expect(card("2").textContent).not.toContain("tokens");
+  expect(card("2").textContent).not.toContain("Antigravity doesn't report");
+  fireEvent.click(header("2") as HTMLElement);
+  const body = card("2").querySelector("[data-row-body]") as HTMLElement;
+  const text = body.textContent ?? "";
+  const [p = -1, t = -1, n = -1] = [
+    "Echo the word",
+    "npm test",
+    "Antigravity doesn't report what subagents write.",
+  ].map((s) => text.indexOf(s));
+  expect(p).toBeGreaterThanOrEqual(0);
+  expect(t).toBeGreaterThan(p);
+  expect(n).toBeGreaterThan(t);
+  expect(card("2").textContent).toContain("6 tool calls · 1m 12s");
+});
+
+test("two calls make two cards: each child's rows and progress stay under its own card by key", () => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1", "first"),
+      invoke("inv2", "second"),
+      joined("inv1", "c1", "first"),
+      joined("inv2", "c2", "second"),
+      childCall("inv2/c2", "c2:call_1", "ls two"),
+      childCall("inv1/c1", "c1:call_1", "ls one"),
+    ]),
+    [agyProgress("inv1/c1", { toolUses: 1 }), agyProgress("inv2/c2", { toolUses: 2 })],
+  );
+  expect(card("2").querySelector("[data-subagent-live]")?.textContent).toBe(
+    "1 tool call · Running ls one",
+  );
+  expect(card("3").querySelector("[data-subagent-live]")?.textContent).toBe(
+    "2 tool calls · Running ls two",
+  );
+  fireEvent.click(header("2") as HTMLElement);
+  fireEvent.click(header("3") as HTMLElement);
+  const one = card("2").querySelector("[data-row-body]")?.textContent ?? "";
+  const two = card("3").querySelector("[data-row-body]")?.textContent ?? "";
+  expect(one).toContain("ls one");
+  expect(one).not.toContain("ls two");
+  expect(two).toContain("ls two");
+  expect(two).not.toContain("ls one");
+});
+
+test("a child stopped by a kill reads Stopped; one that failed reads Failed", () => {
+  show(
+    rowsOf([
+      e({ type: "turn_started" }),
+      invoke("inv1", "first"),
+      invoke("inv2", "second"),
+      joined("inv1", "c1", "first"),
+      joined("inv2", "c2", "second"),
+      childDone("inv1/c1", { outcome: "stopped", usage: undefined }),
+      childDone("inv2/c2", { outcome: "failed" }),
+    ]),
+  );
+  expect(chip("2")).toBe("Stopped");
+  expect(chip("3")).toBe("Failed");
+});

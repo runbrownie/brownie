@@ -19,7 +19,7 @@ import { arrive, useArrivalTint } from "@/lib/use-arrival";
 import { childrenOf, groupOpen, heldSeqs, innerKey, isFold } from "./display-passes";
 import { arrivedSince, JumpPill } from "./jump-pill";
 import { rowOf } from "./row-of";
-import { type Row, textRowKey } from "./rows";
+import { type Row, type SubagentRow, textRowKey } from "./rows";
 import { registerTimelineRepin } from "./session-commands";
 import type { LiveText } from "./session-state";
 import { type StickToBottom, useStickToBottom } from "./stick-to-bottom";
@@ -551,11 +551,13 @@ function useProgressOf(subagents: readonly SubagentProgress[]): (row: Row) => Ro
   const memo = useMemo(() => {
     if (subagents.length === 0) return NO_ROW_PROGRESS;
     const byId = new Map(subagents.map((p) => [p.callId, p]));
+    // A launched child's progress is under its task key (D37), anything else's under its call.
+    const entry = (r: SubagentRow) => byId.get(r.child?.taskId ?? r.call.callId);
     const lists = new Map<string, ProgressList>();
     const of = (row: Row): RowProgress => {
-      if (row.kind === "subagent") return byId.get(row.call.callId);
+      if (row.kind === "subagent") return entry(row);
       if (row.kind !== "subagent_overflow") return undefined;
-      const next = row.children.map((c) => byId.get(c.call.callId));
+      const next = row.children.map(entry);
       if (next.every((p) => p === undefined)) return undefined;
       const prev = kept.current.get(row.key);
       const list =

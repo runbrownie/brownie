@@ -24,6 +24,9 @@ const taskState = (outcome: Ev<"background_task_finished">["outcome"]): Backgrou
  *  when its turn ended with no result. */
 export type SubagentState = "running" | "done" | "failed" | "background" | "stopped";
 
+/** Calls that only launch one child (D37): the card follows the child's task, never "In background". */
+const LAUNCHES_ONE_CHILD = new Set(["invoke_subagent"]);
+
 /** A Brownie tool call shown as its own block or line, paired with its result by `callId`. */
 type BrownieCall = {
   seq: number;
@@ -125,6 +128,17 @@ export type Row =
       toolUses?: number;
       tokens?: number;
       durationMs?: number;
+      /**
+       * A call that only launches one child (Antigravity's `invoke_subagent`, D37): its own result is the launch,
+       * so its state, tool rows and figures follow that child's task, keyed `<callId>/<child>`. The harness reports
+       * no subagent text and no tokens.
+       */
+      child?: {
+        /** The child's task once it joined: its key is the `parentCallId` of the child's rows and progress. */
+        taskId?: string;
+        /** It joined while several calls were waiting (D27): which call is its own isn't known. */
+        uncertain?: true;
+      };
       children: Row[];
       key: string;
     }
@@ -551,7 +565,18 @@ export function buildRows(events: SessionEvent[]): {
           top.push({ kind: "quiet", seq: se.seq, event: e, key: `${se.seq}` });
           break;
         }
-        if (call.kind === "subagent") {
+        if (call.kind === "subagent" && call.child) {
+          // The launched child joined (D37): its rows and progress come under its key; it runs until its task ends.
+          call.child = {
+            taskId: e.taskId,
+            // D27: joined while several calls waited, the task carries neither Role nor type.
+            ...(e.description === undefined && e.subagentType === undefined
+              ? { uncertain: true as const }
+              : {}),
+          };
+          if (call.state !== "failed") call.state = "running";
+          tools.set(e.taskId, call);
+        } else if (call.kind === "subagent") {
           call.async = true;
           // "stopped" too: an ended turn marks its open calls stopped, but a backgrounded subagent
           // outlives its turn; only an exit with no finish (below, in event order) stops it (U3 §12).
@@ -574,7 +599,8 @@ export function buildRows(events: SessionEvent[]): {
           call.summary = e.summary;
           if (e.usage) {
             call.toolUses = e.usage.toolUses;
-            call.tokens = e.usage.tokens;
+            // A launched child's harness reports no tokens (its usage says 0): no token figure, never "0 tokens".
+            if (!call.child) call.tokens = e.usage.tokens;
             call.durationMs = e.usage.durationMs;
           }
           backgrounded.delete(call);
@@ -635,17 +661,21 @@ export function buildRows(events: SessionEvent[]): {
           break;
         }
         if (e.args.op === "subagent") {
+          const launch = LAUNCHES_ONE_CHILD.has(e.name);
           const sub: SubagentRow = {
             kind: "subagent",
             seq: se.seq,
             at: se.at,
             call: e,
-            state: turnOver ? "stopped" : "running",
-            async: false,
+            // A launch outlives its turn (Waiting on subagents): only its child's end or an exit ends it.
+            state: turnOver && !launch ? "stopped" : "running",
+            async: launch,
             children: [],
             key: `${se.seq}`,
+            ...(launch ? { child: {} } : {}),
             ...(se.truncated ? { truncated: se.truncated } : {}),
           };
+          if (launch) backgrounded.add(sub);
           tools.set(e.callId, sub);
           place(sub, e.parentCallId);
           break;
@@ -680,7 +710,13 @@ export function buildRows(events: SessionEvent[]): {
         }
         call.result = e;
         call.resultAt = se.at;
-        if (call.kind === "subagent") {
+        if (call.kind === "subagent" && call.child) {
+          // Only the launch: a failed one gets no child, anything else waits for the child's task.
+          if (e.isError) {
+            call.state = "failed";
+            backgrounded.delete(call);
+          }
+        } else if (call.kind === "subagent") {
           const detail = e.detail?.op === "subagent" ? e.detail : undefined;
           if (detail?.async || call.async) {
             // The launch notice: the card stays in the background until the task finishes.

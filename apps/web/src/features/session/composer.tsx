@@ -2,6 +2,7 @@ import {
   type AgentSummary,
   ApiError,
   HARNESSES,
+  type HarnessId,
   MAX_BODY_BYTES,
   type QueueItem,
 } from "@brownie/shared";
@@ -47,6 +48,12 @@ const WAITS_NOTE: ComposerNote = {
 };
 /** The session composer's hint while a turn is open: raw input is held until it ends. */
 const RAW_TURN_NOTE: ComposerNote = { kind: "hint", text: "Runs after the current turn." };
+
+/** Stop's tooltip for a harness whose cancel stops more than the turn (spec §4, CPO). */
+export const STOP_TOOLTIP: Partial<Record<HarnessId, string>> = {
+  antigravity:
+    "Stops the turn, its subagents and all background work, including servers it started.",
+};
 /** Dropped or pasted files have no place in the raw session. */
 const RAW_FILES_NOTE = "Files can be sent from the chat";
 
@@ -350,6 +357,7 @@ export const Composer = memo(function SessionComposer({
       compacting={agent.compacting === true}
       stopEpoch={stopEpoch}
       onStop={stopEpoch === undefined || !interrupt ? undefined : onStop}
+      stopTooltip={agent.harness === null ? undefined : STOP_TOOLTIP[agent.harness]}
       hintMode="none"
       completions={completions}
       note={note}

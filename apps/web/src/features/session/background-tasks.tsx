@@ -1,8 +1,12 @@
 import { type AgentSummary, backgroundNoun } from "@brownie/shared";
-import { type RefObject, useCallback } from "react";
+import { CircleAlert, CircleStop } from "lucide-react";
+import { type RefObject, useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Drawer, DrawerContent } from "@/components/ui/drawer";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { Spinner } from "@/components/ui/spinner";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { postInterrupt } from "./api";
 import { BackgroundTaskRow } from "./background-task-row";
 import { type BackgroundRow, useBackgroundRows } from "./use-background-rows";
 
@@ -62,9 +66,66 @@ export function BackgroundTasksPanel({
         )}
         {crons > 0 && <p>{`Also kept awake by ${crons} ${crons === 1 ? "cron" : "crons"}.`}</p>}
       </div>
+      {/* No per-task stop (spec §4): one action stops it all, with or without an open turn. */}
+      {!allEnded &&
+        agent.harnessCapabilities?.backgroundTasks === true &&
+        agent.harnessCapabilities.stopTask === false && <StopAllBackground agentRef={agent.ref} />}
       <p role="status" aria-live="polite" className="sr-only">
         {allEnded ? "Nothing in flight now" : ""}
       </p>
+    </div>
+  );
+}
+
+/** The popover action's copy (spec §16, CPO, final). */
+const STOP_ALL = {
+  action: "Stop all background work",
+  note: "Stops its subagents, commands and timers, including servers it started.",
+  stopping: "Stopping…",
+  failed: "Couldn't stop background work. Try again.",
+} as const;
+
+/** An accepted stop that ended nothing by then can be tried again (Stop's own fallback, U3 §6.1). */
+const STOP_FALLBACK_MS = 10_000;
+
+/**
+ * "Stop all background work" (spec §4, §16): one click, no confirm, like Stop. It sends the interrupt, which for a
+ * harness with no `stop_task` cancels the session's work (`session/cancel`). It reads "Stopping…" with a spinner until
+ * the tasks end (the panel then drops it); a failure is a crimson line under it.
+ */
+function StopAllBackground({ agentRef }: { agentRef: string }) {
+  const [phase, setPhase] = useState<"idle" | "stopping" | "failed">("idle");
+  const stopping = phase === "stopping";
+  useEffect(() => {
+    if (!stopping) return;
+    const t = setTimeout(() => setPhase((p) => (p === "stopping" ? "idle" : p)), STOP_FALLBACK_MS);
+    return () => clearTimeout(t);
+  }, [stopping]);
+  function stop() {
+    if (stopping) return;
+    setPhase("stopping");
+    postInterrupt(agentRef).catch(() => setPhase("failed"));
+  }
+  return (
+    <div className="flex flex-col items-start gap-1 px-1 pt-2 text-[0.8125rem] leading-[1.125rem]">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-disabled={stopping}
+        aria-busy={stopping || undefined}
+        onClick={stop}
+      >
+        {stopping ? <Spinner /> : <CircleStop aria-hidden="true" />}
+        {stopping ? STOP_ALL.stopping : STOP_ALL.action}
+      </Button>
+      <p className="text-muted-foreground">{STOP_ALL.note}</p>
+      {phase === "failed" && (
+        <p role="alert" className="flex items-center gap-1.5 text-destructive">
+          <CircleAlert aria-hidden="true" className="size-3.5 shrink-0" />
+          {STOP_ALL.failed}
+        </p>
+      )}
     </div>
   );
 }
