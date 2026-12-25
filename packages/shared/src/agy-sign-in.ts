@@ -59,6 +59,13 @@ export const googleAddedByNote = (person: string) =>
   `Added by ${person} · only their agents can use it`;
 
 /**
+ * The failure line on another person's lost or rejected Google sign-in (CPO): it names who can fix it. With no known
+ * adder it is the bare word, since "sign in again" would point at someone who can't.
+ */
+export const googleOthersLostLine = (word: "Expired" | "Rejected", person: string | null) =>
+  person ? `${word} · only ${person} can sign in again` : word;
+
+/**
  * Whether `userId` (null: unknown) may use `c` for their agents, so a picker offers it: anything but a Google sign-in,
  * or a Google sign-in they added. One with no recorded adder is nobody's.
  */

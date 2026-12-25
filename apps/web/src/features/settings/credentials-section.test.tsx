@@ -374,6 +374,59 @@ test("another person's Google sign-in says who added it and that only their agen
   expect(screen.getAllByText(/only their agents can use it/)).toHaveLength(1);
 });
 
+test("another person's lost or rejected Google sign-in names who can sign in again; no known adder says only the state", () => {
+  renderSection([
+    google({
+      name: "or-google",
+      createdBy: "u-or",
+      addedBy: { id: "u-or", name: "Or" },
+      rejected: true,
+      lastError: GOOGLE_SIGN_IN_LOST,
+    }),
+    google({
+      name: "dana-google",
+      createdBy: "u-dana",
+      addedBy: { id: "u-dana", name: "Dana" },
+      rejected: true,
+      lastError: "invalid_grant",
+    }),
+    google({
+      name: "orphan-google",
+      createdBy: null,
+      rejected: true,
+      lastError: GOOGLE_SIGN_IN_LOST,
+    }),
+    google({ name: "my-google", rejected: true, lastError: GOOGLE_SIGN_IN_LOST }),
+  ]);
+  const row = (name: string) =>
+    screen.getByText(name).closest("[data-credential-row]") as HTMLElement;
+  expect(
+    within(row("or-google")).getByText("Expired · only Or can sign in again"),
+  ).toBeInTheDocument();
+  expect(
+    within(row("dana-google")).getByText("Rejected · only Dana can sign in again"),
+  ).toBeInTheDocument();
+  expect(within(row("orphan-google")).getByText("Expired")).toBeInTheDocument();
+  expect(within(row("my-google")).getByText("Expired · sign in again")).toBeInTheDocument();
+});
+
+test("another person's Google row's menu lists only Delete, with no empty strip; the viewer's own lists Sign in again then Delete", async () => {
+  renderSection([
+    google({ name: "or-google", createdBy: "u-or", addedBy: { id: "u-or", name: "Or" } }),
+    google({ name: "my-google" }),
+  ]);
+  await userEvent.click(screen.getByRole("button", { name: "Actions for or-google" }));
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Delete…"]);
+  expect(screen.queryAllByRole("separator")).toHaveLength(0);
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(screen.getByRole("button", { name: "Actions for my-google" }));
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+    "Sign in again",
+    "Delete…",
+  ]);
+  expect(screen.getAllByRole("separator")).toHaveLength(1);
+});
+
 test("another person's Google sign-in offers no Sign in again, even lost; the viewer's own does", async () => {
   renderSection([
     google({

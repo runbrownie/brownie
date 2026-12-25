@@ -5,6 +5,7 @@ import {
   credentialUsableBy,
   GOOGLE_SIGN_IN_LOST,
   googleAddedByNote,
+  googleOthersLostLine,
   HARNESS_NOT_INSTALLED_NOTE,
   HARNESSES,
   type HarnessId,
@@ -222,14 +223,28 @@ function ReplaceForm({
 
 /** `muted`: the credential expired, so its crimson expiry line already says it: a failed check then shows
  *  nothing, a verified or unverified state its muted form (no second crimson line, spec §8.4). */
-function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean }) {
+function VerificationState({
+  c,
+  muted,
+  othersGoogle,
+}: {
+  c: CredentialSummary;
+  muted: boolean;
+  /** Another person's Google sign-in: only its adder can sign in again, so the line names them. */
+  othersGoogle: boolean;
+}) {
   // A rejected ChatGPT or Google sign-in: icon and words (never colour alone), instead of "Verified …" or "Last check
   // failed". A lost one (its sign-in expired, T-23 §16 S3) says Expired.
   if (isSignInKind(c.kind) && c.rejected) {
+    const word = LOST.has(c.lastError ?? "") ? "Expired" : "Rejected";
     return (
       <span className={`flex items-start gap-1.5 ${smallClass} text-destructive`}>
         <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-        <span>{LOST.has(c.lastError ?? "") ? "Expired" : "Rejected"} · sign in again</span>
+        <span>
+          {othersGoogle
+            ? googleOthersLostLine(word, c.addedBy?.name ?? null)
+            : `${word} · sign in again`}
+        </span>
       </span>
     );
   }
@@ -323,6 +338,10 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   const needsSignIn =
     (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) ||
     (account && c.rejected && !p.othersGoogle);
+  // The menu's items above Delete; the separator shows only when there is one (another person's Google row has none).
+  const offersSignIn = oauth || (account && !p.othersGoogle);
+  const offersReplace = !account;
+  const showsOtherItem = offersSignIn || offersReplace;
   const intent = useMemo(
     () => sheetIntent("sign-in-again", { kind: "sign-in-again", name: c.name }),
     [c.name],
@@ -402,7 +421,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                   if (target) document.getElementById(target)?.focus();
                 }}
               >
-                {(oauth || (account && !p.othersGoogle)) && (
+                {offersSignIn && (
                   <AdaptiveMenuItem
                     opensOverlay
                     {...intent}
@@ -414,7 +433,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                     Sign in again
                   </AdaptiveMenuItem>
                 )}
-                {!account && (
+                {offersReplace && (
                   <AdaptiveMenuItem
                     onSelect={() => {
                       p.menuHandsOff.current = `field-credential-replace-${c.name}`;
@@ -424,7 +443,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                     {`Replace ${noun}`}
                   </AdaptiveMenuItem>
                 )}
-                <AdaptiveMenuSeparator />
+                {showsOtherItem && <AdaptiveMenuSeparator />}
                 <AdaptiveMenuItem
                   variant="destructive"
                   opensOverlay
@@ -443,7 +462,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
       >
         <RowName>{c.name}</RowName>
         <span className="text-[0.8125rem] md:w-24 md:shrink-0">{KIND_LABEL[c.kind]}</span>
-        <VerificationState c={c} muted={expired} />
+        <VerificationState c={c} muted={expired} othersGoogle={p.othersGoogle} />
         {keyRejected && replaceKey}
         {needsSignIn && buttonAfterFailure && signInButton}
         {ex.tone !== "none" && <ExpiryLine ex={ex} />}
