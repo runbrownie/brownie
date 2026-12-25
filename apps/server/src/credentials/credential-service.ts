@@ -15,6 +15,7 @@ import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
+import type { AgyListCredential } from "../harnesses/antigravity/models.ts";
 import type { CodexListCredential } from "../harnesses/codex/models.ts";
 import type { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
@@ -130,6 +131,33 @@ export class CredentialService {
       return { kind: "chatgpt", accountKey: row.accountKey };
     if (row?.kind === "api_key" && row.valueEnc)
       return { kind: "api_key", value: this.d.vault.open(row.valueEnc, aad(row.id)) };
+    return undefined;
+  }
+
+  /**
+   * The Antigravity credential a model list runs with (spec §10): the one named, else the team's first one by name that
+   * isn't rejected. Undefined: none (or the named one isn't Antigravity's).
+   */
+  async agyListCredential(name?: string): Promise<AgyListCredential | undefined> {
+    const rows = await this.d.db
+      .select()
+      .from(schema.credentials)
+      .where(
+        name === undefined
+          ? eq(schema.credentials.harness, "antigravity")
+          : and(eq(schema.credentials.harness, "antigravity"), eq(schema.credentials.name, name)),
+      );
+    const row = rows
+      .filter((r) => name !== undefined || !r.rejectedAt)
+      .sort((a, b) => a.name.localeCompare(b.name))[0];
+    if (row?.kind === "google" && row.accountKey)
+      return { name: row.name, kind: "google", accountKey: row.accountKey };
+    if (row?.kind === "api_key" && row.valueEnc)
+      return {
+        name: row.name,
+        kind: "api_key",
+        value: this.d.vault.open(row.valueEnc, aad(row.id)),
+      };
     return undefined;
   }
 

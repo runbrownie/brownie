@@ -31,7 +31,9 @@ const missing = (handle: string) => `Couldn't find @${handle}'s last completed t
 
 beforeEach(async () => {
   driver = new FakeDriver();
-  t = await makeTestApp({ harnesses: { claude: { driver }, codex: { driver } } });
+  t = await makeTestApp({
+    harnesses: { claude: { driver }, codex: { driver }, antigravity: { driver } },
+  });
   const me = await t.signUpUser({ handle: "or", name: "Or" });
   cookie = me.cookie;
   or = { id: me.user.id, name: me.user.name };
@@ -1040,6 +1042,54 @@ test("an Empty session has no snapshot, gets the memory link and its first messa
     startedFrom: "empty",
     firstMessage: { body: BRIEF },
   });
+});
+
+test("From main on an antigravity agent forks at the last cut", async () => {
+  await t.seedAgent({ handle: "ag", harness: "antigravity", credentialKind: "api_key" });
+  const ag = (await agentRowOf(t.app, "ag")) as AgentRecord;
+  const main = await completeTurn(t, driver, {
+    handle: "ag",
+    ref: ag.ref,
+    cookie,
+    sessionId: "agy-sess-1",
+    end: { cutId: "step-1", context: { tokens: 400, window: 1_000_000 } },
+  });
+  // A later turn (a self-started one) moves the cut; one that recorded no message leaves it.
+  main.emit(ev.turn(), ev.end({ cutId: "step-3", context: { tokens: 1200, window: 1_000_000 } }));
+  main.emit(ev.turn(), ev.end());
+  await (await runtimeOf(t.app, "ag"))?.settled();
+  const run = await t.app.sessions.start({
+    agent: ag,
+    from: "main",
+    starter: human(),
+    name: "pricing",
+    firstMessage: "Price it.",
+  });
+  await run.started;
+  const p = await procOf(await handleNamed("pricing"));
+  expect(p.opts.fork).toEqual({ sessionId: "agy-sess-1", messageId: "step-3" });
+});
+
+test("From main with no completed turn is refused (antigravity)", async () => {
+  await t.seedAgent({ handle: "ag", harness: "antigravity", credentialKind: "api_key" });
+  const ag = (await agentRowOf(t.app, "ag")) as AgentRecord;
+  const message = "@ag can start sessions from main once it finishes a turn.";
+  const fromMain = () =>
+    t.app.sessions.start({ agent: ag, from: "main", starter: human(), name: "pricing" });
+  await expect(fromMain()).rejects.toMatchObject({
+    status: 409,
+    code: "no_completed_turn",
+    message,
+  });
+  // A closed turn that recorded no cut (no assistant message) is still nothing to fork from: never a fork at an
+  // undefined message.
+  await completeTurn(t, driver, { handle: "ag", ref: ag.ref, cookie, sessionId: "agy-sess-1" });
+  await expect(fromMain()).rejects.toMatchObject({
+    status: 409,
+    code: "no_completed_turn",
+    message,
+  });
+  expect(await t.sql`select id from agents where kind = 'session'`).toEqual([]);
 });
 
 test("an Empty Codex session starts a fresh thread", async () => {

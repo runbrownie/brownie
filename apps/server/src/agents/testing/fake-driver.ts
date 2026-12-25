@@ -9,7 +9,13 @@ import {
   type LiveEvent,
   ProcessNotRunningError,
 } from "@brownie/harness";
-import type { Command, HarnessEvent, TaskKind, ToolArgs } from "@brownie/shared";
+import type {
+  Command,
+  HarnessEvent,
+  HarnessHookPayload,
+  TaskKind,
+  ToolArgs,
+} from "@brownie/shared";
 import { generatedFile } from "../../drive/testing/home-drive.ts";
 
 const REMINDER_PREFIX = "Before you go idle:";
@@ -25,7 +31,7 @@ export type Write =
  * drive (the test home's fake one), named as the runner shows it.
  */
 function handleAtStart(spec: AgentRuntimeSpec): string | undefined {
-  const dir = spec.env.CLAUDE_CONFIG_DIR ?? spec.env.CODEX_HOME;
+  const dir = spec.env.CLAUDE_CONFIG_DIR ?? spec.env.CODEX_HOME ?? spec.env.BROWNIE_AGY_HOME;
   if (!dir) return undefined;
   for (const file of ["CLAUDE.md", "AGENTS.md"]) {
     const text = generatedFile(dir, file);
@@ -41,6 +47,11 @@ export class FakeProcess implements HarnessProcess {
   /** Optional on HarnessProcess (U3 §11.1); tests push partial-message events with `emitLive`. */
   readonly live = new AsyncQueue<LiveEvent>();
   readonly writes: Write[] = [];
+  /** The harness hooks handed to it (`HarnessProcess.hook`, Antigravity spec §5.1). */
+  readonly hooks: HarnessHookPayload[] = [];
+  hook(payload: HarnessHookPayload): void {
+    this.hooks.push(payload);
+  }
   failWrites = false;
   private done = false;
   /** Its `exited` was emitted: the process is gone. */

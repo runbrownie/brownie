@@ -198,7 +198,9 @@ export class AcpProcess implements HarnessProcess {
             {
               type: "error",
               source: "spawn",
-              message: `Could not start ${profile.label}: ${x.spawnError.message}`,
+              message: x.spawnError.refusal
+                ? x.spawnError.message
+                : `Could not start ${profile.label}: ${x.spawnError.message}`,
             },
             exitLine,
           );

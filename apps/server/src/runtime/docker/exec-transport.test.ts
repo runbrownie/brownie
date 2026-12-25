@@ -1,7 +1,20 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { AGY_HOME_SCRUB, agyCustomizationMessage } from "../../harnesses/antigravity/repo-check.ts";
 import { buildHarnessRegistry } from "../../harnesses/index.ts";
 import type { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import { ROOT_EXEC_ENV } from "../../runners/isolation/docker/container-spec.ts";
@@ -10,6 +23,8 @@ import type { DockerClient, ExecStream } from "./client.ts";
 import {
   dockerTransport,
   HARNESS_WRAPPER,
+  HOME_CHECK,
+  HOME_SCRUB,
   harnessPidFile,
   parsePid,
   TERMINATE_BOUND_MS,
@@ -58,6 +73,11 @@ function fakeDocker(o: {
   killCode?: number;
   execError?: Error;
   scrubCode?: number;
+  /** The home scrub's stdout (the paths it removed). */
+  scrubOut?: string;
+  /** The joined start's home check: its stdout (the paths present) and exit code. */
+  checkOut?: string;
+  checkCode?: number;
   rmCode?: number;
 }) {
   const execs: Exec[] = [];
@@ -73,7 +93,9 @@ function fakeDocker(o: {
       if (e.cmd[0] === "/bin/cat" && e.cmd[1]?.startsWith("/proc/"))
         return { code: 0, stdout: o.comm ?? "" };
       if (e.cmd[0] === "/bin/kill") return { code: o.killCode ?? 0, stdout: "" };
-      if (e.cmd[0] === "/bin/sh") return { code: o.scrubCode ?? 0, stdout: "" };
+      if (e.cmd[0] === "/bin/sh" && e.cmd[2] === HOME_CHECK)
+        return { code: o.checkCode ?? 0, stdout: o.checkOut ?? "" };
+      if (e.cmd[0] === "/bin/sh") return { code: o.scrubCode ?? 0, stdout: o.scrubOut ?? "" };
       if (e.cmd[0] === "/bin/rm") return { code: o.rmCode ?? 0, stdout: "" };
       return { code: 1, stdout: "" };
     },
@@ -195,18 +217,12 @@ test("spec §13.2: a harness's user-scope folders in the container home are empt
     docker: d.client,
     containers: d.containers,
     commOf: () => "codex",
-    homeScrubOf: (id) => (id === "codex" ? [".agents/skills"] : []),
+    homeScrubOf: (id) => (id === "codex" ? [{ path: ".agents/skills" }] : []),
   })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
   await vi.waitFor(() => expect(d.streams).toHaveLength(1));
   expect(d.execs).toEqual([
     {
-      cmd: [
-        "/bin/sh",
-        "-c",
-        'for p in "$@"; do rm -rf -- "$HOME/$p"; done',
-        "sh",
-        ".agents/skills",
-      ],
+      cmd: ["/bin/sh", "-c", HOME_SCRUB, "sh", ".agents/skills"],
       user: "501:20",
       env: RUN_ENV,
     },
@@ -236,7 +252,7 @@ const execIdentityCases = {
       docker: d.client,
       containers: d.containers,
       commOf: () => "codex",
-      homeScrubOf: () => [".agents/skills"],
+      homeScrubOf: () => [{ path: ".agents/skills" }],
     })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
     await vi.waitFor(() => expect(d.streams).toHaveLength(1));
     expect(d.execs[0]?.user).toBe("501:20");
@@ -287,7 +303,7 @@ test("the home scrub runs only for a process that was the first live one of its 
       docker: d.client,
       containers: d.containers,
       commOf: () => "codex",
-      homeScrubOf: () => [".agents/skills"],
+      homeScrubOf: () => [{ path: ".agents/skills" }],
       ownerOf: () => ({ id: "owner", ref: "own" }),
       hosts,
     })(
@@ -319,12 +335,276 @@ test("a scrub that fails refuses the start (fails closed): no harness exec", asy
     docker: d.client,
     containers: d.containers,
     commOf: () => "codex",
-    homeScrubOf: () => [".agents/skills"],
+    homeScrubOf: () => [{ path: ".agents/skills" }],
   })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
   expect((await t.exit).spawnError?.message).toBe(
     "Could not clear the harness's user folders in the container.",
   );
   expect(d.streams).toEqual([]);
+});
+
+const agySpec = {
+  ...spec,
+  harness: { id: "antigravity" as const, permissionMode: "auto" as const },
+};
+/** An Antigravity start with the scrub list; `joined`: another process of the workspace is already live. */
+function agyStart(d: ReturnType<typeof fakeDocker>, o: { joined?: boolean } = {}) {
+  const told: { agentId: string; removed: { path: string; adds: string }[] }[] = [];
+  const hosts = new WorkspaceHosts();
+  hosts.acquire("owner", "a0");
+  if (o.joined) hosts.acquire("owner", "a1");
+  const t = dockerTransport({
+    docker: d.client,
+    containers: d.containers,
+    commOf: () => "agy",
+    homeScrubOf: (id) => (id === "antigravity" ? AGY_HOME_SCRUB : []),
+    homeScrubbed: (agentId, removed) => told.push({ agentId, removed }),
+    customizationRefusal: agyCustomizationMessage,
+    ...(o.joined ? { ownerOf: () => ({ id: "owner", ref: "own" }), hosts } : {}),
+  })(o.joined ? { ...agySpec, agentId: "a1" } : agySpec, ["acp"], container);
+  return { t, told };
+}
+
+test("D38: a removed .agents/hooks.json posts the home_scrubbed notice naming it", async () => {
+  const d = fakeDocker({ scrubOut: ".agents/hooks.json\n" });
+  const { t, told } = agyStart(d);
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(told).toEqual([
+    { agentId: "a1", removed: [{ path: ".agents/hooks.json", adds: "hooks" }] },
+  ]);
+  // The scrub ran over the whole list, as argv.
+  expect(d.execs[0]?.cmd).toEqual([
+    "/bin/sh",
+    "-c",
+    HOME_SCRUB,
+    "sh",
+    ...AGY_HOME_SCRUB.map((e) => e.path),
+  ]);
+  d.s.finish(0);
+  await t.exit;
+});
+
+test("D38: nothing to remove posts no notice", async () => {
+  const d = fakeDocker({ scrubOut: "" });
+  const { t, told } = agyStart(d);
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(told).toEqual([]);
+  d.s.finish(0);
+  await t.exit;
+});
+
+test("D38: two removed files give two lines, in list order", async () => {
+  // Printed out of order and twice: the list's order, once each.
+  const d = fakeDocker({
+    scrubOut: ".gemini/config.json\n_agent/plugins\n.gemini/config.json\n",
+  });
+  const { t, told } = agyStart(d);
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(told[0]?.removed).toEqual([
+    { path: "_agent/plugins", adds: "plugins" },
+    { path: ".gemini/config.json", adds: "environment variables" },
+  ]);
+  d.s.finish(0);
+  await t.exit;
+});
+
+test("D38: stdout lines that aren't a requested path are ignored", async () => {
+  const d = fakeDocker({
+    scrubOut:
+      "/home/agent/.agents/hooks.json\n.agents/hooks.json \n../etc/passwd\n.agents\n.agents/skills\n",
+  });
+  const { t, told } = agyStart(d);
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(told).toEqual([]);
+  d.s.finish(0);
+  await t.exit;
+});
+
+test("D38: Codex's .agents/skills scrub posts no notice and runs the same argv", async () => {
+  const d = fakeDocker({ scrubOut: ".agents/skills\n" });
+  const told: unknown[] = [];
+  const t = dockerTransport({
+    docker: d.client,
+    containers: d.containers,
+    commOf: () => "codex",
+    homeScrubOf: () => [{ path: ".agents/skills" }],
+    homeScrubbed: (...a) => told.push(a),
+  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(d.execs[0]?.cmd).toEqual(["/bin/sh", "-c", HOME_SCRUB, "sh", ".agents/skills"]);
+  expect(told).toEqual([]);
+  d.s.finish(0);
+  await t.exit;
+});
+
+test("D38: a non-zero scrub exit fails the start with SCRUB_FAILED even when it printed removals", async () => {
+  const d = fakeDocker({ scrubCode: 1, scrubOut: ".agents/hooks.json\n" });
+  const { t, told } = agyStart(d);
+  expect((await t.exit).spawnError?.message).toBe(
+    "Could not clear the harness's user folders in the container.",
+  );
+  expect(d.streams).toEqual([]);
+  expect(told).toEqual([]);
+});
+
+test("D38: a joined start with .agents/hooks.json present is refused with the §3.1 copy", async () => {
+  const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
+  const { t, told } = agyStart(d, { joined: true });
+  // A refusal: shown as is, not after "Could not start Antigravity:".
+  expect((await t.exit).spawnError).toEqual({
+    message:
+      "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
+    refusal: true,
+  });
+  expect(d.execs.map((e) => e.cmd[2])).toEqual([HOME_CHECK]); // checked, never scrubbed
+  expect(d.execs[0]?.cmd.slice(3)).toEqual(["sh", ...AGY_HOME_SCRUB.map((e) => e.path)]);
+  expect(d.streams).toEqual([]);
+  expect(told).toEqual([]);
+});
+
+test("D38: a joined start with a customization present and no refusal copy wired still fails (SCRUB_FAILED)", async () => {
+  const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
+  const hosts = new WorkspaceHosts();
+  hosts.acquire("owner", "a0");
+  hosts.acquire("owner", "a1");
+  const t = dockerTransport({
+    docker: d.client,
+    containers: d.containers,
+    commOf: () => "agy",
+    homeScrubOf: () => AGY_HOME_SCRUB,
+    ownerOf: () => ({ id: "owner", ref: "own" }),
+    hosts,
+  })({ ...agySpec, agentId: "a1" }, ["acp"], container);
+  expect((await t.exit).spawnError).toEqual({
+    message: "Could not clear the harness's user folders in the container.",
+  });
+  expect(d.streams).toEqual([]);
+});
+
+test("D38: a joined start's check that fails refuses the start (fails closed)", async () => {
+  const d = fakeDocker({ checkCode: 1 });
+  const { t } = agyStart(d, { joined: true });
+  // Not a refusal: the driver says "Could not start Antigravity:" before it.
+  expect((await t.exit).spawnError).toEqual({
+    message: "Could not clear the harness's user folders in the container.",
+  });
+  expect(d.streams).toEqual([]);
+});
+
+test("D38: a joined start with nothing present starts, and a joined Codex start runs no exec", async () => {
+  const d = fakeDocker({ checkOut: "something-else\n" });
+  const { t } = agyStart(d, { joined: true });
+  await vi.waitFor(() => expect(d.streams).toHaveLength(1));
+  expect(d.execs.filter((e) => e.cmd[0] === "/bin/sh").map((e) => e.cmd[2])).toEqual([HOME_CHECK]);
+  d.s.finish(0);
+  await t.exit;
+
+  const hosts = new WorkspaceHosts();
+  hosts.acquire("owner", "a0");
+  hosts.acquire("owner", "a1");
+  const c = fakeDocker({});
+  const ct = dockerTransport({
+    docker: c.client,
+    containers: c.containers,
+    commOf: () => "codex",
+    homeScrubOf: () => [{ path: ".agents/skills" }],
+    ownerOf: () => ({ id: "owner", ref: "own" }),
+    hosts,
+  })({ ...spec, harness: { id: "codex", permissionMode: "auto" } }, ["app-server"], container);
+  await vi.waitFor(() => expect(c.streams).toHaveLength(1));
+  expect(c.execs.filter((e) => e.cmd[0] === "/bin/sh")).toEqual([]);
+  c.s.finish(0);
+  await ct.exit;
+});
+
+test("#362: the scrub and check execs use ROOT_EXEC_ENV and /bin/sh", async () => {
+  const scrub = fakeDocker({});
+  const a = agyStart(scrub);
+  await vi.waitFor(() => expect(scrub.streams).toHaveLength(1));
+  const check = fakeDocker({});
+  const b = agyStart(check, { joined: true });
+  await vi.waitFor(() => expect(check.streams).toHaveLength(1));
+  for (const [d, script] of [
+    [scrub, HOME_SCRUB],
+    [check, HOME_CHECK],
+  ] as const) {
+    const e = d.execs[0];
+    expect(e?.cmd.slice(0, 3)).toEqual(["/bin/sh", "-c", script]);
+    expect(e?.user).toBe("501:20");
+    expect(e?.env).toEqual(RUN_ENV);
+  }
+  // Only builtins plus `rm`; the paths are never in the script.
+  for (const script of [HOME_SCRUB, HOME_CHECK]) expect(script).not.toMatch(/\.agents|\.gemini/);
+  scrub.s.finish(0);
+  check.s.finish(0);
+  await Promise.all([a.t.exit, b.t.exit]);
+});
+
+/** The scripts themselves, under a real `/bin/sh` in a scratch home with the root-exec PATH. */
+describe("HOME_SCRUB and HOME_CHECK under /bin/sh", () => {
+  const sh = (script: string, home: string, paths: string[]) => {
+    const r = spawnSync("/bin/sh", ["-c", script, "sh", ...paths], {
+      env: { PATH: ROOT_EXEC_ENV[0]?.slice("PATH=".length), HOME: home },
+      encoding: "utf8",
+    });
+    return { code: r.status, stdout: r.stdout };
+  };
+  const scratch = () => mkdtempSync(join(tmpdir(), "home-scrub-"));
+
+  test("prints each path it removed, including a dangling link, and skips what isn't there", () => {
+    const home = scratch();
+    try {
+      mkdirSync(`${home}/.agents/plugins/p`, { recursive: true });
+      writeFileSync(`${home}/.agents/hooks.json`, "{}");
+      symlinkSync(`${home}/nowhere`, `${home}/.agents/agents`);
+      mkdirSync(`${home}/.agents/skills`);
+      const paths = [
+        ".agents/hooks.json",
+        ".agents/mcp_config.json",
+        ".agents/agents",
+        ".agents/plugins",
+      ];
+      expect(sh(HOME_CHECK, home, paths)).toEqual({
+        code: 0,
+        stdout: ".agents/hooks.json\n.agents/agents\n.agents/plugins\n",
+      });
+      expect(sh(HOME_SCRUB, home, paths)).toEqual({
+        code: 0,
+        stdout: ".agents/hooks.json\n.agents/agents\n.agents/plugins\n",
+      });
+      expect(existsSync(`${home}/.agents/hooks.json`)).toBe(false);
+      expect(existsSync(`${home}/.agents/skills`)).toBe(true);
+      expect(sh(HOME_SCRUB, home, paths)).toEqual({ code: 0, stdout: "" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a failing rm before a succeeding one still fails the start with SCRUB_FAILED",
+    async () => {
+      const home = scratch();
+      try {
+        mkdirSync(`${home}/locked`);
+        writeFileSync(`${home}/locked/hooks.json`, "{}");
+        writeFileSync(`${home}/hooks.json`, "{}");
+        chmodSync(`${home}/locked`, 0o555);
+        const r = sh(HOME_SCRUB, home, ["locked/hooks.json", "hooks.json"]);
+        // The later success is printed, but the exit stays non-zero (`rc`).
+        expect(r).toEqual({ code: 1, stdout: "hooks.json\n" });
+        // And a transport whose scrub exec answers so refuses the start.
+        const d = fakeDocker({ scrubCode: r.code ?? 1, scrubOut: r.stdout });
+        const { t, told } = agyStart(d);
+        expect((await t.exit).spawnError?.message).toBe(
+          "Could not clear the harness's user folders in the container.",
+        );
+        expect(told).toEqual([]);
+      } finally {
+        chmodSync(`${home}/locked`, 0o755);
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 test("the comm check asks for the spec's harness id", async () => {
@@ -705,4 +985,64 @@ test("a start that was never verified kills nothing at exit, even while a siblin
   e.s.finish(0);
   await u.exit;
   expect(e.execs.map((x) => x.cmd[0])).toEqual(["/bin/rm"]);
+});
+
+describe("D38: the error the driver emits for a Docker start that failed before agy ran", () => {
+  const registry = buildHarnessRegistry({
+    bins: {
+      claude: { host: "claude", docker: "claude" },
+      codex: { host: "codex", docker: "codex" },
+      antigravity: { host: "agy", docker: "/usr/local/bin/agy" },
+    },
+    image: {
+      docker: { imageId: async () => undefined, imageLabel: async () => undefined },
+      ref: "i",
+    },
+  });
+  /** Starts `harness`'s registered driver over the Docker transport and returns its error events. */
+  const errorsOf = async (
+    harness: HarnessId,
+    d: ReturnType<typeof fakeDocker>,
+    o: { joined?: boolean } = {},
+  ) => {
+    const hosts = new WorkspaceHosts();
+    hosts.acquire("owner", "a0");
+    if (o.joined) hosts.acquire("owner", "a1");
+    const transport = dockerTransport({
+      docker: d.client,
+      containers: d.containers,
+      commOf: (id) => registry.get(id).binary.name,
+      homeScrubOf: (id) => registry.get(id).dockerHomeScrub ?? [],
+      customizationRefusal: agyCustomizationMessage,
+      ...(o.joined ? { ownerOf: () => ({ id: "owner", ref: "own" }), hosts } : {}),
+    });
+    const s = {
+      ...spec,
+      ...(o.joined ? { agentId: "a1" } : {}),
+      env: { ...spec.env, BROWNIE_AGY_HOME: "/home/agent/workspace/.agy" },
+      harness: { id: harness, permissionMode: "auto" as const },
+    };
+    const p = registry
+      .get(harness)
+      .driver.start(s, { transport: (sp, args) => transport(sp, args, container) });
+    const errors: unknown[] = [];
+    for await (const e of p.events) if (e.type === "error") errors.push(e.message);
+    return errors;
+  };
+
+  test("a joined start's refusal is the §3.1 copy verbatim, with no prefix", async () => {
+    const d = fakeDocker({ checkOut: ".agents/hooks.json\n" });
+    expect(await errorsOf("antigravity", d, { joined: true })).toEqual([
+      "Antigravity won't start: the workspace has .agents/hooks.json, which would add hooks Brownie doesn't control. Remove it, then Restart.",
+    ]);
+  });
+
+  test("any other spawn error keeps its prefix, for Antigravity and Codex", async () => {
+    expect(await errorsOf("antigravity", fakeDocker({ scrubCode: 1 }))).toEqual([
+      "Could not start Antigravity: Could not clear the harness's user folders in the container.",
+    ]);
+    expect(await errorsOf("codex", fakeDocker({ scrubCode: 1 }))).toEqual([
+      "Could not start Codex: Could not clear the harness's user folders in the container.",
+    ]);
+  });
 });

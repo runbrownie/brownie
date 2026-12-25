@@ -230,6 +230,7 @@ test("after a move the old agent token is refused by the listener", async () => 
     mcp: async () => new Response("{}", { status: 200 }),
     secrets: async () => ({ ok: true, secrets: [] }),
     gitCredential: async () => undefined,
+    harnessHook: () => undefined,
     log: listenerLog,
   });
   closers.push(listener.close);

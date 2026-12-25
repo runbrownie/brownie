@@ -624,7 +624,7 @@ export class EventStore {
    * fact wakes unless it is one of the passive facts (denied, turn_failed, recovered), which ride along instead.
    */
   private deliverableWhere() {
-    return sql`(${messages.kind} in ('message', 'task_assigned', 'task_comment', 'task_update', 'scheduled') or (${messages.kind} = 'system' and ${messages.notice} not in ('crons_stopped', 'config_changed', 'report_config_changed', 'viewport_tasks_stopped', 'browser_tool_missing', 'browser_unsupported', 'browser_start_failed', 'mcp_left_out', 'handoff_expired', 'docker_inside_unavailable', 'image_updated', 'denied', 'turn_failed', 'recovered')))`;
+    return sql`(${messages.kind} in ('message', 'task_assigned', 'task_comment', 'task_update', 'scheduled') or (${messages.kind} = 'system' and ${messages.notice} not in ('crons_stopped', 'config_changed', 'report_config_changed', 'viewport_tasks_stopped', 'browser_tool_missing', 'browser_unsupported', 'browser_start_failed', 'mcp_left_out', 'home_scrubbed', 'handoff_expired', 'docker_inside_unavailable', 'image_updated', 'denied', 'turn_failed', 'recovered')))`;
   }
   /**
    * Boot (S9 §5): at boot no runtime is loaded, so a pending row's write mark (`delivered_event_seq`, set when a batch
@@ -998,6 +998,34 @@ export class EventStore {
       .from(sessionEvents)
       .where(eq(sessionEvents.agentId, agentId));
     return Number(r?.m ?? 0);
+  }
+
+  /**
+   * Antigravity spec §9: where a From main forks the agent's ACP session, read from Brownie's own log (never agy's files):
+   * the newest `turn_end` that recorded a `cutId`, with its context size. Undefined when no turn recorded one yet.
+   */
+  async lastForkCut(
+    agentId: string,
+  ): Promise<{ cutId: string; contextTokens: number; contextWindow?: number } | undefined> {
+    const [r] = await this.db
+      .select({ payload: sessionEvents.payload })
+      .from(sessionEvents)
+      .where(
+        and(
+          eq(sessionEvents.agentId, agentId),
+          eq(sessionEvents.type, "turn_end"),
+          sql`${sessionEvents.payload}->>'cutId' is not null`,
+        ),
+      )
+      .orderBy(desc(sessionEvents.seq))
+      .limit(1);
+    if (!r) return undefined;
+    const p = r.payload as { cutId: string; context?: { tokens: number; window?: number } };
+    return {
+      cutId: p.cutId,
+      contextTokens: p.context?.tokens ?? 0,
+      ...(p.context?.window !== undefined ? { contextWindow: p.context.window } : {}),
+    };
   }
 
   /**

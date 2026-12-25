@@ -1,0 +1,108 @@
+import {
+  AGY_COMMANDS,
+  createAgyDriver,
+  type DriverLog,
+  silent,
+  type TransportFactory,
+} from "@brownie/harness";
+import { ANTIGRAVITY } from "@brownie/shared";
+import { agyHomeOf } from "../../drive/layout.ts";
+import type { HarnessAdapter } from "../types.ts";
+import { deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
+import { agyConfigIssues } from "./mcp.ts";
+import { type AgyModelSource, agyModelLister } from "./models.ts";
+import { AGY_HOME_SCRUB } from "./repo-check.ts";
+import { GEMINI_KEY_REJECTED, verifyGeminiKey } from "./verify.ts";
+import { prepareAgyWorkspace } from "./workspace.ts";
+
+/** What an Antigravity agent's instructions add to "Your workspace" (spec §3, verbatim). */
+export const agyInstructionNotes: readonly string[] = [
+  "- Never run `agy logout` or `agy login`: they sign out every agent on the account.",
+  "- Some actions are blocked by policy; if you need one, ask your manager.",
+  "- No one can answer here. Use send_message to ask your manager, or decide yourself.",
+];
+
+/**
+ * Spec §6: the driver's refusal codes in the CPO's words. A sign-in refusal is a lost Google sign-in (its account is
+ * marked, no retry), and for a key it is the key's rejection. The message is the adapter's own copy, never agy's text.
+ * Anything else is an ordinary error.
+ */
+export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCredentialError"]> = (
+  e,
+  who,
+) => {
+  const c = who.credential;
+  if (e.code === "agy_out_of_quota")
+    return c
+      ? { message: `Antigravity credential ${c.name} is out of quota.`, rejected: false }
+      : undefined;
+  if (e.code === "agy_key_rejected") return { message: GEMINI_KEY_REJECTED, rejected: true };
+  if (e.code === "agy_sign_in") {
+    if (c?.kind !== "google") return { message: GEMINI_KEY_REJECTED, rejected: true };
+    return {
+      message: `Antigravity credential ${c.name} needs you to sign in again.`,
+      rejected: false,
+      ...(c.account ? { lostSignIn: c.account.key } : {}),
+    };
+  }
+  return undefined;
+};
+
+/**
+ * Spec §6: a resume that can never succeed: the session is gone (`-32002`) or still unreadable after the driver's one
+ * retry of `-32603` (`retryResume`). Anything else is ordinary (when unsure, don't wipe the session).
+ */
+export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e) =>
+  e.code === "resume_missing" || e.code === "resume_unreadable";
+
+/** Antigravity behind the adapter (spec §2): `agy acp` over the agent's transport, a Gemini API key as env. */
+export function createAgyAdapter(o: {
+  bins: { host: string; docker: string };
+  log?: DriverLog;
+  fetch?: typeof fetch;
+  /** Where a credential's model list comes from (spec §10); unset: no list, "Antigravity default". */
+  models?: AgyModelSource;
+  /** Where the model list's throwaway runs (a test's fake); unset: the host binary. */
+  modelTransport?: TransportFactory;
+}): HarnessAdapter {
+  const log = o.log ?? silent;
+  return {
+    id: "antigravity",
+    label: ANTIGRAVITY.label,
+    binary: {
+      name: "agy",
+      host: o.bins.host,
+      docker: o.bins.docker,
+      imageLabel: "io.brownie.agy.version",
+    },
+    harnessCapabilities: ANTIGRAVITY.capabilities,
+    preStartCommands: AGY_COMMANDS,
+    credentialKinds: ANTIGRAVITY.credentialKinds,
+    configFiles: ANTIGRAVITY.configFiles,
+    ...agyModelLister({
+      bin: o.bins.host,
+      ...(o.models ? { source: o.models } : {}),
+      ...(o.modelTransport ? { transport: o.modelTransport } : {}),
+    }),
+    deliverCredential: deliverAgyCredential,
+    verifyCredential: (kind, value) =>
+      kind === "api_key"
+        ? verifyGeminiKey(value, o.fetch, log)
+        : Promise.resolve({
+            ok: false,
+            kind: "rejected",
+            message: noAgyCredentialsMessage(kind),
+          }),
+    classifyCredentialError: classifyAgyCredentialError,
+    driver: createAgyDriver({ log }),
+    // The gemini dir is the process's own folder (`.agy-home`), the config folder the start hands over.
+    prepareWorkspace: (ctx) => prepareAgyWorkspace(ctx, { home: ctx.configFolder }),
+    configIssues: (e) => agyConfigIssues({ mcpServers: e.mcpServers }),
+    processDir: agyHomeOf,
+    contextFile: (processDir) => `${processDir}/AGENTS.md`,
+    // On Docker the cwd is the agent's home: its customizations are removed and told instead of refused (spec §3.1).
+    dockerHomeScrub: AGY_HOME_SCRUB,
+    instructions: { notesBy: "inline", notes: agyInstructionNotes },
+    isResumeUnrecoverable,
+  };
+}

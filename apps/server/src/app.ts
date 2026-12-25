@@ -67,6 +67,7 @@ import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
 import { FormService } from "./forms/form-service.ts";
+import { agyCustomizationMessage } from "./harnesses/antigravity/repo-check.ts";
 import { chatgptModels } from "./harnesses/codex/models.ts";
 import { ChatgptAccounts } from "./harnesses/codex/sign-in/accounts.ts";
 import { CodexDeviceLogin } from "./harnesses/codex/sign-in/device-login.ts";
@@ -78,7 +79,12 @@ import {
 } from "./harnesses/codex/sign-in/refresh-run.ts";
 import { buildHarnessRegistry } from "./harnesses/index.ts";
 import { sweepThrowaways } from "./harnesses/throwaway.ts";
-import type { HarnessOverrides, HarnessRegistry, ImageLabels } from "./harnesses/types.ts";
+import type {
+  AgyCustomizationKind,
+  HarnessOverrides,
+  HarnessRegistry,
+  ImageLabels,
+} from "./harnesses/types.ts";
 import { corsHook } from "./http/cors.ts";
 import { InboxStore } from "./inbox/inbox-store.ts";
 import { KitIndex } from "./kits/kit-index.ts";
@@ -513,6 +519,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     commOf: (id: HarnessId) => harnesses.get(id).binary.name,
     binOf: (id: HarnessId) => harnesses.get(id).binary.docker,
     homeScrubOf: (id: HarnessId) => harnesses.get(id).dockerHomeScrub ?? [],
+    // Antigravity spec §3.1: the customizations a start's home scrub removed, told in a passive notice.
+    homeScrubbed: (id: string, removed: { path: string; adds: AgyCustomizationKind }[]) =>
+      void runtimes.byId(id)?.homeScrubbedNotice(removed),
+    // Antigravity spec §3.1: a joined start refuses a customization in the in-use home, with the workspace's copy.
+    customizationRefusal: agyCustomizationMessage,
     // A process's transport starts from its loaded runtime (built below), which names the agent. An unloaded one
     // (never expected) falls back to the agent itself, its own owner in B1; B2's sessions always have a runtime.
     ownerOf: (id: string) => {
@@ -730,6 +741,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       chatgpt: (accountKey) =>
         chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
     },
+    agyModels: { credential: (name) => credentials.agyListCredential(name) },
   });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
@@ -1865,6 +1877,7 @@ async function listenForAgents(
       resolver: d.resolver,
       log: d.log,
     }),
+    harnessHook: (id, p) => d.runtimes.byId(id)?.hook(p),
     log: d.log,
     relay: new BrowserRelay({
       tokens: d.tokens,

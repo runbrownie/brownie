@@ -33,6 +33,7 @@ import {
   type HandbackReason,
   type HandoffLive,
   type HarnessEvent,
+  type HarnessHookPayload,
   type HarnessId,
   isBrowserProxyChange,
   isFactRow,
@@ -57,7 +58,7 @@ import {
   browserErrorCode,
 } from "../browser/manager.ts";
 import type { SignInLost } from "../credentials/sign-in-lost.ts";
-import type { HarnessRegistry } from "../harnesses/types.ts";
+import type { AgyCustomizationKind, HarnessRegistry } from "../harnesses/types.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import { type FactDetail, type Forward, factFor } from "../messaging/forwarder.ts";
 import { peerLeftOf } from "../messaging/peer-body.ts";
@@ -432,6 +433,7 @@ const isPassive = (e: Entry): boolean =>
         e.row.notice === "browser_unsupported" ||
         e.row.notice === "browser_start_failed" ||
         e.row.notice === "mcp_left_out" ||
+        e.row.notice === "home_scrubbed" ||
         e.row.notice === "docker_inside_unavailable" ||
         e.row.notice === "image_updated" ||
         e.row.notice === "handoff_expired")));
@@ -1349,6 +1351,21 @@ export class AgentRuntime {
       else await this.wakeToDeliver("unarchived", { attempts: false, inline: false });
       this.publishStatus();
     });
+  }
+
+  /**
+   * Antigravity spec §3.1 (D38): the customizations this start's Docker home scrub removed, one passive `home_scrubbed`
+   * notice (as the MCP notice). Never fails the start: a failure is logged.
+   */
+  homeScrubbedNotice(
+    removed: readonly { path: string; adds: AgyCustomizationKind }[],
+  ): Promise<void> {
+    return this.run(async () => {
+      if (this.terminationCommitted) return;
+      await this.addNotice("home_scrubbed", notices.homeScrubbed(removed));
+    }).catch((err) =>
+      this.d.log.error({ err, agent: this.agent.handle }, "queuing the home scrub notice failed"),
+    );
   }
 
   /** `addNotice` as its own job, then a flush (never starts a process). */
@@ -4123,6 +4140,14 @@ export class AgentRuntime {
   /** B2 §10 (Q79): when the open end-of-loop window began (the agent went working); undefined while it is idle. */
   loopStartedAt(): Date | undefined {
     return this.loop?.startedAt;
+  }
+
+  /**
+   * Antigravity spec §5.1: a validated hook from `POST /api/harness-hooks`, folded into the running process's events.
+   * With no process (gone, or never started) it is dropped: it never starts one.
+   */
+  hook(payload: HarnessHookPayload): void {
+    this.proc?.hook?.(payload);
   }
 
   /** True while a process exists or a start is under way (prepare to spawn): host writes to the workdir must be staged. */

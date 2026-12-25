@@ -124,6 +124,7 @@ async function setup(m: BrowserManager = manager()) {
     mcp: async () => new Response("{}", { status: 200 }),
     secrets: async () => ({ ok: true, secrets: [] }),
     gitCredential: async () => undefined,
+    harnessHook: () => undefined,
     log,
     relay,
   });

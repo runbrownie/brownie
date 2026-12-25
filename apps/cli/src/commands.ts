@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Writable } from "node:stream";
 import { gitCredential } from "./commands/git-credential.ts";
 import { help } from "./commands/help.ts";
+import { hook } from "./commands/hook.ts";
 import { login } from "./commands/login.ts";
 import { logout } from "./commands/logout.ts";
 import { runCommand } from "./commands/run.ts";
@@ -64,6 +65,7 @@ export const COMMANDS: Command[] = [
     summary: "Git's credential helper: bwn git-credential get|store|erase",
     run: gitCredential,
   },
+  { name: "hook", summary: "Forward a harness hook to Brownie (used by Antigravity).", run: hook },
   { name: "help", summary: "Show this help", run: async (_a, io) => help(io) },
 ];
 

@@ -187,3 +187,19 @@ test("a tool result carrying a NUL is recorded and does not error the agent (#30
   );
   expect(results).toEqual(["\uFFFDbinary"]);
 });
+
+test("a harness hook reaches the running process; with none it changes nothing", async () => {
+  const p = {
+    hookEventName: "Stop",
+    conversationId: "c",
+    rootConversationId: "c",
+    fullyIdle: true,
+  } as const;
+  h.rt.hook(p);
+  await h.rt.settled();
+  expect(h.driver.starts).toHaveLength(0);
+  expect(await h.store.after(h.agentId, 0, 1000)).toEqual([]);
+  await idle();
+  h.rt.hook(p);
+  expect(h.driver.last.hooks).toEqual([p]);
+});

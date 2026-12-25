@@ -73,3 +73,23 @@ test("get of an unregistered id throws", () => {
   const registry = buildHarnessRegistry(base());
   expect(() => registry.get("gemini" as never)).toThrow("No harness adapter for gemini.");
 });
+
+test("the registry's antigravity adapter is the real one: it delivers a key and doesn't refuse a start", () => {
+  const registry = buildHarnessRegistry(base());
+  const a = registry.get("antigravity");
+  expect(a.binary).toEqual({
+    name: "agy",
+    host: "agy",
+    docker: "/usr/local/bin/agy",
+    imageLabel: "io.brownie.agy.version",
+  });
+  expect(a.deliverCredential({ kind: "api_key", value: "AIzaFAKE-registry" }).env).toEqual({
+    GEMINI_API_KEY: "AIzaFAKE-registry",
+  });
+  expect(a.instructions.notes).toHaveLength(3);
+  expect(a.preStartCommands.length).toBeGreaterThan(0);
+  // The real driver needs its gemini dir; the stub refused with "isn't installed" before looking at the spec.
+  expect(() => a.driver.start({ env: {} } as never, { transport: () => ({}) as never })).toThrow(
+    "BROWNIE_AGY_HOME is missing",
+  );
+});
