@@ -28,10 +28,13 @@ export const GOOGLE_CONSENT_NOTE =
 export const GOOGLE_FREE_PLAN = "The free plan works.";
 
 /**
- * The Google method's second line, in Add credential and in onboarding's sign-in row (CPO, PR 7 round 1): what it
- * runs, as ChatGPT's "(runs Codex)", then the consent note and the free plan.
+ * The Google method's hint in Add credential (CPO, PR 7 round 1): the consent note, then the free plan. No "(runs
+ * Antigravity)": ChatGPT's Settings hint has no "(runs Codex)" either.
  */
-export const GOOGLE_METHOD_HINT = `(runs Antigravity) ${GOOGLE_CONSENT_NOTE} ${GOOGLE_FREE_PLAN}`;
+export const GOOGLE_METHOD_HINT = `${GOOGLE_CONSENT_NOTE} ${GOOGLE_FREE_PLAN}`;
+
+/** Onboarding's Google row, which has no harness card above it: what it runs first, as ChatGPT's "(runs Codex)". */
+export const GOOGLE_ROW_NOTE = `(runs Antigravity) ${GOOGLE_METHOD_HINT}`;
 
 /** agy's prompt takes the code or the whole callback URL (spec §16 S2). */
 const GOOGLE_CODE: CodeFieldCopy = {

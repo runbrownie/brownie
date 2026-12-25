@@ -600,10 +600,10 @@ describe("Antigravity", () => {
         .map((r) => r.id),
     ).toEqual(["credential-method-google", "credential-method-api_key"]);
     expect(google).toBeChecked();
-    // The Google method's muted hint: what it runs, the consent note and the free plan; the key's hint is its own.
+    // The Google method's muted hint: the consent note and the free plan, without "(runs Antigravity)"; the key's hint is its own.
     expect(
       within(form).getByText(
-        "(runs Antigravity) Only your agents can use this account. Google's terms don't allow sharing one person's plan. The free plan works.",
+        "Only your agents can use this account. Google's terms don't allow sharing one person's plan. The free plan works.",
       ),
     ).toBeInTheDocument();
     expect(within(form).getByRole("radio", { name: /Paste an API key/ })).toBeInTheDocument();

@@ -12,7 +12,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { notify } from "@/components/ui/toaster";
 import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
 import {
-  GOOGLE_METHOD_HINT,
+  GOOGLE_ROW_NOTE,
   GOOGLE_SIGN_IN_MSG,
   GoogleSignInPanel,
 } from "@/features/settings/agy-sign-in/google-sign-in";
@@ -33,7 +33,7 @@ const CHATGPT_ROW = {
   note: "Use your ChatGPT account (runs Codex)",
 };
 /** Antigravity's row (spec §8): its second line is the Google method's hint, the consent note in it. */
-const GOOGLE_ROW = { label: GOOGLE_SIGN_IN_MSG.method, note: GOOGLE_METHOD_HINT };
+const GOOGLE_ROW = { label: GOOGLE_SIGN_IN_MSG.method, note: GOOGLE_ROW_NOTE };
 const KEY_TOGGLE = "Use an API key or token";
 const STARTING = "Starting…";
 /** Elapsed time joins the waiting line after 10 s (DESIGN.md: long operations). */
