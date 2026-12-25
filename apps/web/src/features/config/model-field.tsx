@@ -29,12 +29,18 @@ export function ModelField({
   unsetLabel,
   models,
   pending,
+  credential,
 }: {
   unsetLabel?: string;
   /** The harness's own model list (spec §13.6). */
   models?: readonly HarnessModel[];
   /** The harness's list hasn't landed: a set model isn't Custom yet (nothing shifts when it does). */
   pending?: boolean;
+  /**
+   * The credential the list is for, when each credential lists its own models (Antigravity): a saved model it
+   * doesn't list stays selected with a warning, rather than reading as Custom.
+   */
+  credential?: string;
 }) {
   const { scope, own, set } = useScalar("model");
   const note = useFieldNote("model");
@@ -53,8 +59,16 @@ export function ModelField({
   if (!r.ok) return <WrongType field="model" label="Model" />;
   const model = r.value;
   const known = new Set(models?.map((m) => m.id));
+  const notOffered =
+    credential !== undefined &&
+    model !== undefined &&
+    !pending &&
+    known.size > 0 &&
+    !known.has(model)
+      ? RUN_SETTINGS_COPY.notOffered(credential)
+      : undefined;
   const showCustom =
-    (model !== undefined && !pending && !known.has(model)) ||
+    (model !== undefined && !pending && !known.has(model) && notOffered === undefined) ||
     (customAt !== null &&
       customAt.model === model &&
       (customAt.draft === TYPED || customAt.draft === scope.state.doc));
@@ -93,7 +107,7 @@ export function ModelField({
         label="Model"
         help={help}
         error={showCustom ? undefined : note.error}
-        warning={note.warning}
+        warning={note.warning ?? notOffered}
       >
         {({ id, describedBy, invalid }) => (
           <Select value={selected} onValueChange={choose} disabled={readOnly}>
@@ -114,6 +128,9 @@ export function ModelField({
               }}
             >
               {unsetLabel ? <SelectItem value={INHERIT}>{unsetLabel}</SelectItem> : null}
+              {notOffered !== undefined && model !== undefined ? (
+                <SelectItem value={model}>{model}</SelectItem>
+              ) : null}
               {models?.map((m) => (
                 <SelectItem key={m.id} value={m.id} textValue={m.label ?? m.id}>
                   {m.label ?? m.id}

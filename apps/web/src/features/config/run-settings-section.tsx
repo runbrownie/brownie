@@ -107,6 +107,7 @@ export function useModelRows(
   return {
     models,
     pending,
+    credential,
     efforts: chosen?.efforts ?? def?.efforts ?? HARNESSES[harness].efforts,
     unsetModel: def ? `${meta.unset} (${def.id})` : meta.unset,
     unsetEffort: meta.unsetEffort,
@@ -283,6 +284,9 @@ function RunSettings({
             unsetLabel={modelRows.unsetModel}
             models={modelRows.models}
             pending={modelRows.pending}
+            {...(harness === "antigravity" && modelRows.credential
+              ? { credential: modelRows.credential }
+              : {})}
           />
         );
       case "effort":
