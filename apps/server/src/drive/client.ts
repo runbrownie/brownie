@@ -46,6 +46,7 @@ export interface DriveClient {
   move(from: string, to: string): Promise<void>;
   /** A missing path is success. */
   remove(path: string): Promise<void>;
+  /** Deletes the folder and everything in it. A missing folder is success. */
   removeFolder(path: string): Promise<void>;
   link(path: string, target: string): Promise<void>;
   unlink(path: string): Promise<void>;
@@ -233,7 +234,9 @@ export function httpDriveClient(o: {
       else await ok(res);
     },
     async removeFolder(p) {
-      await ok(await call("POST", "/v1/delete-folder", { json: { path: p } }));
+      const res = await call("POST", "/v1/delete-folder", { json: { path: p } });
+      if (res.status === 404) missing(res);
+      else await ok(res);
     },
     // The API takes absolute paths; the mount shows the link relative to its folder.
     async link(p, target) {

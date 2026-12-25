@@ -224,6 +224,11 @@ export function driveContract(make: () => DriveClient) {
       await expect(drive.remove(`${root}/gone`)).resolves.toBeUndefined();
     });
 
+    test("removeFolder of a missing folder resolves", async () => {
+      const { drive, root } = fresh();
+      await expect(drive.removeFolder(`${root}/gone`)).resolves.toBeUndefined();
+    });
+
     test("removeFolder deletes the files under it", async () => {
       const { drive, root } = fresh();
       await drive.write(`${root}/x/a`, Buffer.from("1"));

@@ -67,7 +67,6 @@ import {
   driveTree,
   plannedTree,
   planSkillFiles,
-  removeTree,
   removeWritten,
   type TreeView,
   writeNewTree,
@@ -1271,7 +1270,7 @@ export class ProfileIndex {
       await this.docs.removeOwner(this.owner(name), async (tx) => {
         await tx.delete(schema.profiles).where(eq(schema.profiles.name, name));
       });
-      await removeTree(this.drive, dir);
+      await this.drive.removeFolder(dir);
     });
     await this.emit(actor, "profile_deleted", name);
     return done;

@@ -24,7 +24,6 @@ import { eq, inArray } from "drizzle-orm";
 import type { ConfigDocuments, DocOwner } from "../config-docs/documents.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { agentFolder, avatarFile } from "../drive/layout.ts";
-import { removeTree } from "../drive/trees.ts";
 import { avatarStat, readAvatar } from "../profiles/avatar.ts";
 import { parseCodexToml, parseJson, parseYaml } from "../profiles/parse.ts";
 import { redactOutput } from "../redact.ts";
@@ -224,7 +223,7 @@ export class AgentConfigStore {
   /** Removes what a failed create made: the agent's documents, its folder on the drive and its avatar. */
   async discard(agent: ConfigAgent): Promise<void> {
     await this.d.docs.removeOwner({ kind: "agent", id: agent.id });
-    await removeTree(this.d.drive, agentFolder(agent.ref));
+    await this.d.drive.removeFolder(agentFolder(agent.ref));
     await this.d.drive.remove(avatarFile(agent.ref));
   }
 

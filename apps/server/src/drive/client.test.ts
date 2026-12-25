@@ -85,6 +85,18 @@ describe("httpDriveClient with an injected fetch", () => {
     expect(header).toBe("/d/a%20b/%C3%A9.txt");
   });
 
+  test("removing a folder that isn't there is success, and any other refusal rejects", async () => {
+    let answer = jsonRes({ code: "not_found", message: "not found" }, 404);
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async () => answer,
+    });
+    await expect(drive.removeFolder("/d/gone")).resolves.toBeUndefined();
+    answer = jsonRes({ code: "forbidden", message: "no" }, 403);
+    await expect(drive.removeFolder("/d/theirs")).rejects.toMatchObject({ status: 403 });
+  });
+
   test("a 404 on stat and list cancels the response body", async () => {
     let cancelled = 0;
     const notFound = () =>
