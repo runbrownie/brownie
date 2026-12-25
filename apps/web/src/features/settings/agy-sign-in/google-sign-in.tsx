@@ -33,8 +33,12 @@ export const GOOGLE_FREE_PLAN = "The free plan works.";
  */
 export const GOOGLE_METHOD_HINT = `${GOOGLE_CONSENT_NOTE} ${GOOGLE_FREE_PLAN}`;
 
-/** Onboarding's Google row, which has no harness card above it: what it runs first, as ChatGPT's "(runs Codex)". */
-export const GOOGLE_ROW_NOTE = `(runs Antigravity) ${GOOGLE_METHOD_HINT}`;
+/**
+ * Onboarding's Google row, which has no harness card above it. Composed as its siblings ("Use your ChatGPT account
+ * (runs Codex)"): a lead-in with the parenthesis, then the short consent note and the free plan (CPO, PR 7 round 2).
+ * The terms reason stays in the Settings method hint, where there is room.
+ */
+export const GOOGLE_ROW_NOTE = `Use your Google account (runs Antigravity). Only your agents can use it. ${GOOGLE_FREE_PLAN}`;
 
 /** agy's prompt takes the code or the whole callback URL (spec §16 S2). */
 const GOOGLE_CODE: CodeFieldCopy = {
