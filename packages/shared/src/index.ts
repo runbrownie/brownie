@@ -3,6 +3,7 @@ export * from "./actor.ts";
 export * from "./agent-config.ts";
 export * from "./agent-policy.ts";
 export * from "./agents.ts";
+export * from "./agy-sign-in.ts";
 export * from "./api-fetch.ts";
 export * from "./avatar.ts";
 export * from "./background.ts";
