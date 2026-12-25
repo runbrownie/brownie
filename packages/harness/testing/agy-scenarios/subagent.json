@@ -1,0 +1,96 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "subagent",
+          "lines": [2, 4]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "SessionStart",
+          "conversationId": "9a39500b-56e3-4ed4-98fd-cd1cddd21b6c",
+          "rootConversationId": "$SESSION"
+        }
+      },
+      {
+        "emit": {
+          "fixture": "subagent",
+          "lines": [5, 6]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "$SESSION",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      },
+      {
+        "emit": {
+          "fixture": "subagent",
+          "lines": [7, 11]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "PostToolUse",
+          "conversationId": "9a39500b-56e3-4ed4-98fd-cd1cddd21b6c",
+          "rootConversationId": "$SESSION",
+          "toolCall": {
+            "id": "call_3336897541410876132",
+            "name": "run_command",
+            "args": {
+              "CommandLine": "echo sub-ok",
+              "WaitMsBeforeAsync": 5000
+            }
+          },
+          "error": false
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "PostToolUse",
+          "conversationId": "9a39500b-56e3-4ed4-98fd-cd1cddd21b6c",
+          "rootConversationId": "$SESSION",
+          "toolCall": {
+            "id": "call_11630182557915533314",
+            "name": "send_message"
+          },
+          "error": false
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "9a39500b-56e3-4ed4-98fd-cd1cddd21b6c",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      },
+      {
+        "emit": {
+          "fixture": "subagent",
+          "lines": [12, 13]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 6938,
+        "outputTokens": 212,
+        "cachedReadTokens": 27855,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 139,
+        "totalTokens": 35005
+      }
+    }
+  ]
+}

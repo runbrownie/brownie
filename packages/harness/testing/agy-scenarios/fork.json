@@ -1,0 +1,34 @@
+{
+  "fork": {
+    "updates": [
+      {
+        "sessionUpdate": "usage_update",
+        "used": 11198,
+        "size": 1048576
+      }
+    ]
+  },
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "resume-fork",
+          "lines": [32, 38]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 11295,
+        "outputTokens": 51,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 36,
+        "totalTokens": 11346
+      }
+    }
+  ]
+}

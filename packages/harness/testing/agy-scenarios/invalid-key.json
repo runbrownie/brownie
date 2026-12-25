@@ -1,0 +1,17 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "invalid-key",
+          "lines": [8, 10]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn"
+    }
+  ]
+}

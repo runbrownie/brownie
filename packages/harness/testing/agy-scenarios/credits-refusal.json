@@ -1,0 +1,28 @@
+{
+  "onPrompt": [
+    [
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1048576
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "\n⚠ agent executor error: generating and executing: Error 402, Message: Your AI credits balance is too low to continue., Status: FAILED_PRECONDITION\n"
+          },
+          "messageId": "step-1"
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn"
+    }
+  ]
+}

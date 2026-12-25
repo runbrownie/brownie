@@ -50,23 +50,7 @@ export const harnessHookPayloadSchema = z
     error: z.boolean().optional(),
     fullyIdle: z.boolean().optional(),
     terminationReason: z.string().max(100).optional(),
-    /** A child's `SessionStart` only: sha256(lastUserInput)[:16]; the text itself never travels (spec §5). */
-    promptHash: z
-      .string()
-      .regex(/^[0-9a-f]{16}$/)
-      .optional(),
   })
-  .strip()
-  .superRefine((p, ctx) => {
-    if (
-      p.promptHash !== undefined &&
-      (p.hookEventName !== "SessionStart" || p.conversationId === p.rootConversationId)
-    )
-      ctx.addIssue({
-        code: "custom",
-        path: ["promptHash"],
-        message: "promptHash is only for a child's SessionStart",
-      });
-  });
+  .strip();
 
 export type HarnessHookPayload = z.infer<typeof harnessHookPayloadSchema>;

@@ -1,0 +1,3 @@
+{"t":54107,"dir":">","msg":{"jsonrpc":"2.0","id":17,"method":"session/prompt","params":{"sessionId":"acfaf58f-44bc-48b1-b994-30117dab1de0","prompt":[{"type":"text","text":"/compact"}]}}}
+{"t":57932,"dir":"<","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acfaf58f-44bc-48b1-b994-30117dab1de0","update":{"sessionUpdate":"usage_update","used":12913,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":3024,"outputTokens":458,"cachedReadTokens":9431,"cachedWriteTokens":0,"thoughtTokens":18,"totalTokens":12913}}}}}}}
+{"t":57970,"dir":"<","msg":{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":3024,"outputTokens":458,"cachedReadTokens":9431,"cachedWriteTokens":0,"thoughtTokens":18,"totalTokens":12913}},"id":17}}

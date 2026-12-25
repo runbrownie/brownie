@@ -28,7 +28,8 @@ export type LiveEventBody =
       description: string;
       subagentType: string;
       toolUses: number;
-      tokens: number;
+      /** Absent when the harness reports none per subagent (Antigravity). */
+      tokens?: number;
       durationMs: number;
       lastTool?: string;
     }

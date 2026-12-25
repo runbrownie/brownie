@@ -158,8 +158,8 @@ export class AcpProcess implements HarnessProcess {
   /** Sends go out one after another, in order. */
   private chain: Promise<void> = Promise.resolve();
   private turnStartedAt = 0;
-  /** The `/compact` prompt in flight and the context size before it. */
-  private compact: { promptId: number; preTokens: number } | undefined;
+  /** The `/compact` prompt in flight and the context size before it (when known). */
+  private compact: { promptId: number; preTokens: number | undefined } | undefined;
   /** By prompt: the usage already reported by a turn that ended while that prompt stayed open (Waiting). */
   private readonly promptBase = new Map<number, AcpUsage>();
   /** Usage of prompts taken over during the open turn (each prompt's usage is its own): added at the turn's end. */
@@ -293,8 +293,9 @@ export class AcpProcess implements HarnessProcess {
   hook(payload: HarnessHookPayload): void {
     if (this.exited) return;
     const line = this.rpc.line;
-    const { events, ownStop } = this.tracker.onHook(payload);
+    const { events, live, ownStop } = this.tracker.onHook(payload);
     for (const e of events) this.push(e, line);
+    for (const l of live ?? []) this.live.push({ ...l, line });
     if (!ownStop) return;
     const self = this.book.turn === "self";
     const wait = this.tracker.waitState();
@@ -498,8 +499,11 @@ export class AcpProcess implements HarnessProcess {
       for (const e of this.mapper.flush()) this.push(e, line);
       this.endTurn({ isError: false, ...this.origin(self) }, line);
     }
-    if (startsTurn) this.startTurn(line);
-    if (compact) this.compact = { promptId: id, preTokens: this.mapper.context()?.tokens ?? 0 };
+    if (startsTurn) {
+      this.tracker.turnStarted?.(false);
+      this.startTurn(line);
+    }
+    if (compact) this.compact = { promptId: id, preTokens: this.mapper.context()?.tokens };
     const { written, result } = this.rpc.call(
       "session/prompt",
       { sessionId: this.sessionId, prompt: [{ type: "text", text }] },
@@ -581,16 +585,20 @@ export class AcpProcess implements HarnessProcess {
         };
     }
     if (refusal) this.push(refusal, line);
-    if (compact && !refusal && !cancelled)
+    if (compact && !refusal && !cancelled) {
+      // Spec §4 (D36): the sizes only when the context shrank; otherwise the marker carries no figures.
+      const pre = compact.preTokens;
+      const post = this.mapper.context()?.tokens;
+      const shrank = pre !== undefined && post !== undefined && post < pre;
       this.push(
         {
           type: "compacted",
           trigger: "manual",
-          preTokens: compact.preTokens,
-          postTokens: this.mapper.context()?.tokens ?? 0,
+          ...(shrank ? { preTokens: pre, postTokens: post } : {}),
         },
         line,
       );
+    }
     const usage = usageOf(r.usage) ?? this.mapper.turnUsage();
     this.endTurn(
       {
@@ -721,8 +729,10 @@ export class AcpProcess implements HarnessProcess {
     if (this.sessionId && parsed.sessionId && parsed.sessionId !== this.sessionId) return;
     const kind = parsed.update.sessionUpdate;
     // Before session_started the updates are the handshake's (commands, config), not a wake-up.
-    if (this.sessionStarted && ACTIVITY.has(kind) && this.book.update().startsSelfTurn)
+    if (this.sessionStarted && ACTIVITY.has(kind) && this.book.update().startsSelfTurn) {
+      this.tracker.turnStarted?.(true);
       this.startTurn(line);
+    }
     let mapped: ReturnType<AcpMapper["update"]> = { events: [], live: [] };
     try {
       mapped = this.mapper.update(parsed.update, line, this.sessionId ?? parsed.sessionId);

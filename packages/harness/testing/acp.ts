@@ -45,6 +45,8 @@ export interface FakeAcpScenario {
   afterTurn?: FakeAcpStep[];
   /** The n-th prompt's result, when it ends or is taken over; `{stopReason: "end_turn"}` by default. */
   results?: unknown[];
+  /** Updates sent on `session/cancel` before the `cancelled` answer (a running tool's `failed` update). */
+  onCancel?: { update: Record<string, unknown> }[];
 }
 
 export type FakeAcpLogEntry =
@@ -55,6 +57,8 @@ export type FakeAcpLogEntry =
   | { kind: "response"; jsonrpc?: string; id: string | number; result?: unknown; error?: unknown }
   /** A notification the fake sent. */
   | { kind: "notify"; method: string; params: unknown }
+  /** A `{hook}` step, as POSTed (or not, with no hook URL). */
+  | { kind: "hook"; payload: Record<string, unknown> }
   /** The fake answered a `session/prompt`. */
   | { kind: "prompt_answered"; id: string | number; result: unknown }
   | { kind: "exit"; code: number };

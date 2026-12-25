@@ -129,8 +129,9 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("compacted"),
     trigger: z.enum(["manual", "auto"]),
-    preTokens: z.number(),
-    postTokens: z.number(),
+    /** Both or neither: Antigravity reports them only when the context shrank (spec §4, D36). */
+    preTokens: z.number().optional(),
+    postTokens: z.number().optional(),
     summary: z.string().optional(),
   }),
   z.object({

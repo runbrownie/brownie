@@ -51,3 +51,8 @@ test("the summary still toggles its details", () => {
   fireEvent.click(details.querySelector("summary") as HTMLElement, { detail: 0 });
   expect(details.open).toBe(true);
 });
+
+test("a compaction with no sizes shows no figures", () => {
+  render(<CompactionMarker event={{ type: "compacted", trigger: "manual" }} rowProps={{}} />);
+  expect(screen.getByText("Compacted (manual)")).toBeTruthy();
+});

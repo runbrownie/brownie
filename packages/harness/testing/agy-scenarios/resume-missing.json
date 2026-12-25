@@ -1,0 +1,9 @@
+{
+  "resume": {
+    "error": {
+      "code": -32603,
+      "message": "Failed to read session 00000000-0000-0000-0000-000000000000; retry, or load it with session/load"
+    }
+  },
+  "onPrompt": []
+}

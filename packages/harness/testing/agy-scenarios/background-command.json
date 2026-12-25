@@ -1,0 +1,59 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "background-steer",
+          "lines": [2, 7]
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "STARTED"
+          },
+          "messageId": "step-12"
+        }
+      },
+      {
+        "emit": {
+          "fixture": "background-steer",
+          "lines": [11, 11]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "$SESSION",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      },
+      {
+        "sleep": 50
+      },
+      {
+        "emit": {
+          "fixture": "background-steer",
+          "lines": [12, 14]
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 4713,
+        "outputTokens": 87,
+        "cachedReadTokens": 20151,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 77,
+        "totalTokens": 24951
+      }
+    }
+  ]
+}

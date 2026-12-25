@@ -1,0 +1,34 @@
+{
+  "onPrompt": [
+    [
+      {
+        "emit": {
+          "fixture": "reply",
+          "lines": [2, 5]
+        }
+      },
+      {
+        "hook": {
+          "hookEventName": "Stop",
+          "conversationId": "$SESSION",
+          "rootConversationId": "$SESSION",
+          "fullyIdle": true,
+          "error": false
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 11186,
+        "outputTokens": 12,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 10,
+        "totalTokens": 11198
+      }
+    }
+  ]
+}

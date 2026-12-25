@@ -1,6 +1,7 @@
 export * from "./acp/driver.ts";
 export * from "./acp/process.ts";
 export * from "./acp/profile.ts";
+export * from "./antigravity/index.ts";
 export * from "./async-queue.ts";
 export * from "./claude/args.ts";
 export * from "./claude/driver.ts";

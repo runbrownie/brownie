@@ -1,0 +1,80 @@
+{
+  "onPrompt": [
+    [
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "hi"
+          },
+          "messageId": "step-1"
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 11550,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 4500,
+                "outputTokens": 158,
+                "cachedReadTokens": 18339,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 106,
+                "totalTokens": 22997
+              }
+            }
+          }
+        }
+      }
+    ],
+    [
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 3120,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 3024,
+                "outputTokens": 458,
+                "cachedReadTokens": 9431,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 18,
+                "totalTokens": 12913
+              }
+            }
+          }
+        }
+      }
+    ]
+  ],
+  "results": [
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 4500,
+        "outputTokens": 158,
+        "cachedReadTokens": 18339,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 106,
+        "totalTokens": 22997
+      }
+    },
+    {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 3024,
+        "outputTokens": 458,
+        "cachedReadTokens": 9431,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 18,
+        "totalTokens": 12913
+      }
+    }
+  ]
+}

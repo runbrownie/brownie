@@ -6,6 +6,7 @@ import type {
   ToolArgs,
 } from "@brownie/shared";
 import type { RpcError } from "../jsonrpc.ts";
+import type { LiveEventBody } from "../live.ts";
 import type { AgentRuntimeSpec } from "../types.ts";
 
 export type AcpToolCall = {
@@ -38,12 +39,18 @@ export type AcpUsage = {
 export interface AcpTracker {
   /** Every tool_call / tool_call_update, after its own event; returns events to emit after it. */
   onTool(call: AcpToolCall, parentCallId: string | undefined): HarnessEvent[];
-  /** A hook from `HarnessProcess.hook`. `ownStop`: the session's own agent stopped (a `Stop` whose `conversationId` is the root's, not a child's). */
-  onHook(p: HarnessHookPayload): { events: HarnessEvent[]; ownStop: boolean };
+  /** A hook from `HarnessProcess.hook`. `ownStop`: the session's own agent stopped (a `Stop` whose `conversationId` is the root's, not a child's). `live`: never-persisted progress (a subagent card's counters). */
+  onHook(p: HarnessHookPayload): {
+    events: HarnessEvent[];
+    live?: LiveEventBody[];
+    ownStop: boolean;
+  };
   /** Whether open tasks hold agy's prompt open (shells, timers, subagents; not daemons), and the `waiting` event to emit after the turn ends (none for shells alone). */
   waitState(): { holds: boolean; event?: Extract<HarnessEvent, { type: "waiting" }> };
-  /** What woke a self-started turn: "background_task" or "cron" (spec §4), from the last finished task; goes to `turn_end.originKind`. */
+  /** What woke a self-started turn: "background_task" or "cron" (spec §4), from the last finished task; goes to `turn_end.originKind`. Read once per self turn: reading it consumes it. */
   wakeOrigin(): string | undefined;
+  /** A turn opened: `self` for a self-started one, false for a user prompt (a user turn clears any pending wake origin). */
+  turnStarted?(self: boolean): void;
   /** Cancel, close or exit: every open task and cron ends (`stopped`). */
   onStop(): HarnessEvent[];
   /** The subagent card key (`<invokeCallId>/<childConversationId>`, spec §5) a child conversation belongs to, once learned. */

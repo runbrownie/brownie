@@ -119,46 +119,17 @@ test("Stop keeps fullyIdle and terminationReason", () => {
   });
 });
 
-test("a child's SessionStart keeps promptHash", () => {
+test("a child's SessionStart carries no prompt data: a promptHash or lastUserInput is stripped", () => {
   const out = harnessHookPayloadSchema.parse({
     hookEventName: "SessionStart",
     conversationId: CHILD,
     rootConversationId: ROOT,
     promptHash: "0123456789abcdef",
+    lastUserInput: "secret prompt",
   });
-  expect(out.promptHash).toBe("0123456789abcdef");
-});
-
-test("promptHash on the root's SessionStart or on PreToolUse is refused", () => {
-  expect(
-    harnessHookPayloadSchema.safeParse({
-      hookEventName: "SessionStart",
-      conversationId: ROOT,
-      rootConversationId: ROOT,
-      promptHash: "0123456789abcdef",
-    }).success,
-  ).toBe(false);
-  expect(
-    harnessHookPayloadSchema.safeParse({
-      hookEventName: "PreToolUse",
-      conversationId: CHILD,
-      rootConversationId: ROOT,
-      promptHash: "0123456789abcdef",
-      toolCall: { id: "call_1", name: "run_command" },
-    }).success,
-  ).toBe(false);
-});
-
-test("a promptHash that isn't 16 hex chars is refused", () => {
-  const withHash = (promptHash: string) =>
-    harnessHookPayloadSchema.safeParse({
-      hookEventName: "SessionStart",
-      conversationId: CHILD,
-      rootConversationId: ROOT,
-      promptHash,
-    }).success;
-  expect(withHash("0123456789abcde")).toBe(false);
-  expect(withHash("0123456789abcdef0")).toBe(false);
-  expect(withHash("0123456789ABCDEF")).toBe(false);
-  expect(withHash("0123456789abcdeg")).toBe(false);
+  expect(out).toEqual({
+    hookEventName: "SessionStart",
+    conversationId: CHILD,
+    rootConversationId: ROOT,
+  });
 });

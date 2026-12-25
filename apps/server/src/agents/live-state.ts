@@ -65,7 +65,7 @@ export class LiveState {
     if (e.type === "subagent_progress") {
       if (e.line < this.subagentsEndedBefore || this.finishedSubagents.has(e.callId)) return;
       const { type: _t, line: _l, ...p } = e;
-      this.subagents.set(e.callId, p);
+      this.subagents.set(e.callId, { ...p, tokens: p.tokens ?? 0 });
       this.subagentsDirty = true;
       this.schedule(false);
       this.onProgress?.(e.callId);
