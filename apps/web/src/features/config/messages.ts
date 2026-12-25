@@ -296,6 +296,10 @@ export const ANTIGRAVITY_PERMISSIONS_COPY = {
   empty: "No deny rules.",
   help: "A command rule blocks commands that start with the target; start with regex: for a pattern. A guard against mistakes, not a security boundary.",
   builtIn: "Built in",
+  builtInSource: "Brownie adds these",
+  // The editor's live preview, before the rule as it will be stored (as typed, never `~/` expanded).
+  previewAdd: "Adds",
+  previewSave: "Saves as",
   unreadable: "Couldn't read antigravity.json. Fix the file to change these.",
   // The editor's errors are `agyRuleProblem`'s (shared), which says these two; they're here as the copy of record.
   glob: "Use a folder path, not a glob.",

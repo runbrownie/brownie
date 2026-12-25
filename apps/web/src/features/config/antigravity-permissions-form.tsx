@@ -31,6 +31,12 @@ const BUILT_IN: readonly Rule[] = [
 ];
 const GROUP_LABEL = "text-[0.8125rem] text-muted-foreground";
 const ROW = "flex min-h-8 items-start gap-2 rounded-md px-2 pointer-coarse:min-h-10";
+/** A rule as typed, in mono (as Codex's forbidden commands), wrapping anywhere. */
+const RULE = "font-mono text-[0.8125rem] whitespace-pre-wrap [overflow-wrap:anywhere]";
+/** On touch the editor's fields grow to the buttons' 40px, so its one row (or its stack) reads as one control set. */
+const COARSE_FIELD = "pointer-coarse:h-10";
+
+const ruleOf = (r: Rule) => `${r.action}(${r.target})`;
 
 /** The `action(target)` entries of `deny`, each with its index in the file's own list (a bad entry is skipped). */
 function rulesOf(agy: unknown): (Rule & { index: number; rule: string })[] {
@@ -114,15 +120,18 @@ function DenyRules() {
     rules.some((r) => r.index !== except && r.rule === rule);
   const close = () => setEditing(NONE);
 
+  // One note slot (design review): the list's line, or while an editor is open, the editor's own line or error in its place.
+  const open = editing.kind !== "none";
   return (
     <FieldShell
       name="agyDeny"
       label={COPY.deny}
       legend
       hideLabel
-      error={issue?.error}
-      warning={issue?.warning}
-      help={COPY.help}
+      noNote={open}
+      error={open ? undefined : issue?.error}
+      warning={open ? undefined : issue?.warning}
+      help={open ? undefined : COPY.help}
     >
       {({ describedBy }) => (
         <div data-list="agyDeny" className="grid gap-1">
@@ -152,7 +161,7 @@ function DenyRules() {
                 <li key={`${r.index}:${r.rule}`} className={ROW}>
                   {editing.kind === "edit" && editing.index === r.index ? (
                     <DenyRuleEditor
-                      label={COPY.editLabel}
+                      mode="edit"
                       initial={r}
                       taken={(rule) => taken(rule, r.index)}
                       onSave={(rule) => {
@@ -180,7 +189,7 @@ function DenyRules() {
           {editing.kind === "add" ? (
             <div className="px-2">
               <DenyRuleEditor
-                label={COPY.addLabel}
+                mode="add"
                 initial={{ action: AGY_ACTIONS[0], target: "" }}
                 taken={(rule) => taken(rule)}
                 onSave={(rule) => {
@@ -197,16 +206,17 @@ function DenyRules() {
   );
 }
 
-/** A rule as typed (never `~/` expanded): its action in plain words with its id, then the target in mono. */
+/**
+ * A rule as typed (never `~/` expanded), one mono string: `read_file(~/.ssh)`. Assistive tech reads it in plain words
+ * instead ("Read a file: ~/.ssh"), so the id isn't spelled out to it.
+ */
 function RuleText({ rule, note }: { rule: Rule; note?: RowNote | undefined }) {
   return (
     <div className="min-w-0 flex-1 py-1.5">
-      <p className="flex flex-wrap items-baseline gap-x-2">
-        <span
-          className={GROUP_LABEL}
-        >{`${AGY_RULE_CATALOGUE[rule.action].label} · ${rule.action}`}</span>
-        <span className="min-w-0 font-mono text-[0.8125rem] whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {rule.target}
+      <p className="text-[0.8125rem]">
+        <span className="sr-only">{`${AGY_RULE_CATALOGUE[rule.action].label}: ${rule.target}`}</span>
+        <span aria-hidden="true" className={RULE}>
+          {ruleOf(rule)}
         </span>
       </p>
       {note ? (
@@ -222,18 +232,20 @@ function RuleText({ rule, note }: { rule: Rule; note?: RowNote | undefined }) {
 }
 
 /**
- * One rule's editor: the action, then the target with that action's placeholder and help. Save (or Enter) checks the
- * rule as agy will get it, before `~/` is expanded; a refused rule keeps the editor open with the reason in place of
- * the help. Escape and Cancel drop it. The target takes focus when it opens.
+ * One rule's editor: the action, then the target with that action's placeholder, the live preview of the rule as it will
+ * be stored, and the action's help. Add or Save (or Enter) checks the rule as agy will get it, before `~/` is expanded;
+ * a refused rule keeps the editor open with the reason in place of the help. Escape and Cancel drop it. The target
+ * takes focus when it opens. Below 40rem it stacks in one order whatever the action (Action, Target, preview, note,
+ * buttons), so the note always sits under the target; from 40rem the controls share one row.
  */
 function DenyRuleEditor({
-  label,
+  mode,
   initial,
   taken,
   onSave,
   onCancel,
 }: {
-  label: string;
+  mode: "add" | "edit";
   initial: Rule;
   taken(rule: string): boolean;
   onSave(rule: string): void;
@@ -243,12 +255,14 @@ function DenyRuleEditor({
   const [target, setTarget] = useState(initial.target);
   const [error, setError] = useState<string>();
   const noteId = useId();
+  const previewId = useId();
   const entry = AGY_RULE_CATALOGUE[action];
+  const label = mode === "add" ? COPY.addLabel : COPY.editLabel;
+  const t = target.trim();
+  const rule = t === "" ? undefined : ruleOf({ action, target: t });
 
   function save() {
-    const t = target.trim();
-    if (t === "") return;
-    const rule = `${action}(${t})`;
+    if (!rule) return;
     const problem = agyRuleProblem(rule) ?? (taken(rule) ? CONFIG_FIELD_MSG.duplicate : undefined);
     if (problem) setError(problem);
     else onSave(rule);
@@ -263,64 +277,94 @@ function DenyRuleEditor({
       onCancel();
     }
   }
+  const describedBy =
+    [rule ? previewId : undefined, noteDescribedBy(noteId, { help: entry.help, error })]
+      .filter(Boolean)
+      .join(" ") || undefined;
   return (
-    <div className="grid min-w-0 flex-1 gap-1.5 py-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Select
-          value={action}
-          onValueChange={(v) => {
-            setAction(v as AgyAction);
-            setError(undefined);
-          }}
-        >
-          <SelectTrigger aria-label={COPY.actionLabel} className="w-auto shrink-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {AGY_ACTIONS.map((a) => (
-              <SelectItem key={a} value={a} description={<code className="font-mono">{a}</code>}>
-                {AGY_RULE_CATALOGUE[a].label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Input
-          autoFocus
-          value={target}
-          placeholder={entry.placeholder}
-          aria-label={label}
-          aria-describedby={noteDescribedBy(noteId, { help: entry.help, error })}
-          aria-invalid={error ? true : undefined}
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-40 flex-1 font-mono"
-          onChange={(e) => {
-            setTarget(e.target.value);
-            setError(undefined);
-          }}
-          onKeyDown={onKeyDown}
-        />
+    <fieldset
+      aria-label={label}
+      className="grid min-w-0 flex-1 gap-1.5 py-1 sm:grid-cols-[auto_minmax(10rem,1fr)_auto] sm:gap-x-2"
+    >
+      <Select
+        value={action}
+        onValueChange={(v) => {
+          setAction(v as AgyAction);
+          setError(undefined);
+        }}
+      >
+        <SelectTrigger aria-label={COPY.actionLabel} className={`sm:w-auto ${COARSE_FIELD}`}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {AGY_ACTIONS.map((a) => (
+            <SelectItem key={a} value={a} description={<code className="font-mono">{a}</code>}>
+              {AGY_RULE_CATALOGUE[a].label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Input
+        autoFocus
+        value={target}
+        placeholder={entry.placeholder}
+        aria-label={label}
+        aria-describedby={describedBy}
+        aria-invalid={error ? true : undefined}
+        autoComplete="off"
+        spellCheck={false}
+        className={`font-mono ${COARSE_FIELD}`}
+        onChange={(e) => {
+          setTarget(e.target.value);
+          setError(undefined);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      {/* The line stays reserved while the target is empty, so the note and buttons never move as you type. */}
+      <p
+        id={previewId}
+        className="min-h-[1.125rem] text-[0.8125rem] leading-[1.125rem] text-muted-foreground sm:col-span-full"
+      >
+        {rule ? (
+          <>
+            {mode === "add" ? COPY.previewAdd : COPY.previewSave}{" "}
+            <code className={`${RULE} text-foreground`}>{rule}</code>
+          </>
+        ) : null}
+      </p>
+      <div className="min-w-0 sm:col-span-full">
+        <FieldNote id={noteId} help={entry.help} error={error} />
+      </div>
+      <div className="flex items-center gap-2 sm:col-start-3 sm:row-start-1">
         <Button type="button" variant="ghost" inForm onClick={save}>
-          Save
+          {mode === "add" ? "Add" : "Save"}
         </Button>
         <Button type="button" variant="ghost" inForm onClick={onCancel}>
           Cancel
         </Button>
       </div>
-      <FieldNote id={noteId} help={entry.help} error={error} />
-    </div>
+    </fieldset>
   );
 }
 
-/** The rules Brownie always adds (spec §16 S5), read-only: "Built in · 2". */
+/** The rules Brownie always adds (spec §16 S5), read-only: "Built in · 2", with the muted "Brownie adds these". */
 function BuiltInRules() {
   const groupId = useId();
+  const sourceId = useId();
   return (
     <div className="grid gap-1">
-      <p id={groupId} className="flex min-h-7 items-center text-[0.8125rem] text-muted-foreground">
-        {COPY.builtIn} · {BUILT_IN.length}
-      </p>
-      <ul aria-labelledby={groupId} className="grid">
+      <div>
+        <p
+          id={groupId}
+          className="flex min-h-7 items-center text-[0.8125rem] text-muted-foreground"
+        >
+          {COPY.builtIn} · {BUILT_IN.length}
+        </p>
+        <p id={sourceId} className={GROUP_LABEL}>
+          {COPY.builtInSource}
+        </p>
+      </div>
+      <ul aria-labelledby={groupId} aria-describedby={sourceId} className="grid">
         {BUILT_IN.map((r) => (
           <li key={r.target} className={ROW}>
             <RuleText rule={r} />

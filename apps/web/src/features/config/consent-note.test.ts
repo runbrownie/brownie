@@ -84,9 +84,9 @@ test.each([
     "They run on Antigravity on the host, with no approval prompts. Their only limits are the profile's deny rules.",
   ],
   [
-    "SSH Host (no spec copy: the Host sentence)",
+    "SSH Host (names the host and user, as Codex's does)",
     sshHostRunner,
-    "They run on Antigravity on the host, with no approval prompts. Their only limits are the profile's deny rules.",
+    "They run on Antigravity on gpu-box as ubuntu, with no approval prompts. Their only limits are the profile's deny rules.",
   ],
 ])("an Antigravity profile on %s", (_n, runner, want) => {
   expect(consentNote(p({ harness: "antigravity", permissionMode: undefined, runner }))).toBe(want);

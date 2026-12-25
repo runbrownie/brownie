@@ -30,6 +30,12 @@ const filesOf = (fn: ReturnType<typeof vi.fn>): Record<string, string> =>
 const lastDeny = (fn: ReturnType<typeof vi.fn>): unknown =>
   JSON.parse(filesOf(fn)["antigravity.json"] ?? "{}").deny;
 const denyList = () => screen.getByRole("list", { name: "Deny rules · 2" });
+const LIST_HELP =
+  "A command rule blocks commands that start with the target; start with regex: for a pattern. A guard against mistakes, not a security boundary.";
+const COMMAND_HELP =
+  "Blocks commands that start with this; start with regex: for a pattern. A guard against mistakes, not a security boundary.";
+/** The open editor, named by its target's label. */
+const editor = (name: "Add deny rule" | "Edit deny rule") => screen.getByRole("group", { name });
 
 async function pickAction(name: string) {
   await userEvent.click(screen.getByRole("combobox", { name: "Action" }));
@@ -54,20 +60,20 @@ test("the note follows the runner: container vs host copy", () => {
   ).toBeInTheDocument();
 });
 
-test("lists stored rules as 'Run a command · command' with the target, as typed", () => {
+test("lists stored rules as typed, one mono string, with the plain words for assistive tech", () => {
   show();
   expect(screen.getByText("Deny rules · 2")).toBeInTheDocument();
-  const rows = within(denyList()).getAllByRole("listitem");
-  expect(within(rows[0] as HTMLElement).getByText("Run a command · command")).toBeInTheDocument();
-  expect(within(rows[0] as HTMLElement).getByText("git push")).toBeInTheDocument();
-  expect(within(rows[1] as HTMLElement).getByText("Read a file · read_file")).toBeInTheDocument();
+  const rows = within(denyList()).getAllByRole("listitem") as HTMLElement[];
+  const [first, second] = rows as [HTMLElement, HTMLElement];
+  expect(within(first).getByText("command(git push)")).toHaveClass("font-mono");
+  expect(within(first).getByText("command(git push)")).toHaveAttribute("aria-hidden", "true");
+  expect(within(first).getByText("Run a command: git push")).toHaveClass("sr-only");
   // Never the expanded path.
-  expect(within(rows[1] as HTMLElement).getByText("~/.ssh")).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      "A command rule blocks commands that start with the target; start with regex: for a pattern. A guard against mistakes, not a security boundary.",
-    ),
-  ).toBeInTheDocument();
+  expect(within(second).getByText("read_file(~/.ssh)")).toBeInTheDocument();
+  expect(within(second).getByText("Read a file: ~/.ssh")).toBeInTheDocument();
+  // The id is never set beside the words.
+  expect(screen.queryByText(/ · read_file/)).toBeNull();
+  expect(screen.getByText(LIST_HELP)).toBeInTheDocument();
 });
 
 test("empty: No deny rules.", () => {
@@ -81,17 +87,62 @@ test("Add → pick Read a file → shows the ~/.ssh placeholder and the files he
   await userEvent.click(screen.getByRole("button", { name: "Add" }));
   const box = screen.getByRole("textbox", { name: "Add deny rule" });
   expect(box).toHaveAttribute("placeholder", "git push");
-  expect(
-    screen.getByText(
-      "Blocks commands that start with this; start with regex: for a pattern. A guard against mistakes, not a security boundary.",
-    ),
-  ).toBeInTheDocument();
+  expect(box).toHaveAccessibleDescription(COMMAND_HELP);
   await pickAction("Read a file");
   expect(screen.getByRole("textbox", { name: "Add deny rule" })).toHaveAttribute(
     "placeholder",
     "~/.ssh",
   );
-  expect(screen.getByText(FILES_HELP)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Add deny rule" })).toHaveAccessibleDescription(
+    FILES_HELP,
+  );
+});
+
+test("one note at a time: the editor's line takes the list's slot, and an error takes it in turn", async () => {
+  show();
+  expect(screen.getByRole("group", { name: "Deny rules" })).toHaveAccessibleDescription(LIST_HELP);
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  // The list's line is gone while editing, so it never stacks under (or contradicts) the editor's.
+  expect(screen.queryByText(LIST_HELP)).toBeNull();
+  expect(screen.getByRole("group", { name: "Deny rules" })).not.toHaveAccessibleDescription();
+  await pickAction("Read a file");
+  expect(screen.queryByText(LIST_HELP)).toBeNull();
+  expect(screen.getAllByText(FILES_HELP)).toHaveLength(1);
+  const box = screen.getByRole("textbox", { name: "Add deny rule" });
+  await userEvent.type(box, "~bob{Enter}");
+  expect(box).toHaveAccessibleDescription("Adds read_file(~bob) Use ~/ or an absolute path.");
+  await userEvent.click(within(editor("Add deny rule")).getByRole("button", { name: "Cancel" }));
+  expect(screen.getByText(LIST_HELP)).toBeInTheDocument();
+});
+
+test("the live preview shows the rule as it will be stored, hidden while the target is empty", async () => {
+  show();
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.queryByText(/^Adds/)).toBeNull();
+  await pickAction("Read a file");
+  await userEvent.type(screen.getByRole("textbox", { name: "Add deny rule" }), "~/.aws");
+  // As typed: never with ~/ expanded.
+  expect(screen.getByRole("textbox", { name: "Add deny rule" })).toHaveAccessibleDescription(
+    `Adds read_file(~/.aws) ${FILES_HELP}`,
+  );
+  await userEvent.clear(screen.getByRole("textbox", { name: "Add deny rule" }));
+  expect(screen.queryByText(/^Adds/)).toBeNull();
+});
+
+test("editing previews 'Saves as' and the primary reads Save; adding, the primary reads Add", async () => {
+  show();
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(within(editor("Add deny rule")).getByRole("button", { name: "Add" })).toBeInTheDocument();
+  expect(within(editor("Add deny rule")).queryByRole("button", { name: "Save" })).toBeNull();
+  await userEvent.click(within(editor("Add deny rule")).getByRole("button", { name: "Cancel" }));
+  await userEvent.click(screen.getByRole("button", { name: "More actions for read_file(~/.ssh)" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+  expect(screen.getByRole("textbox", { name: "Edit deny rule" })).toHaveAccessibleDescription(
+    `Saves as read_file(~/.ssh) ${FILES_HELP}`,
+  );
+  expect(
+    within(editor("Edit deny rule")).getByRole("button", { name: "Save" }),
+  ).toBeInTheDocument();
 });
 
 test.each([
@@ -124,7 +175,7 @@ test.each([
     "placeholder",
     placeholder,
   );
-  expect(screen.getByText(help)).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Add deny rule" })).toHaveAccessibleDescription(help);
 });
 
 test("saving command(git push) writes it to antigravity.json", async () => {
@@ -132,7 +183,7 @@ test("saving command(git push) writes it to antigravity.json", async () => {
   show({ onFiles, files: { "antigravity.json": "" } });
   await userEvent.click(screen.getByRole("button", { name: "Add" }));
   await userEvent.type(screen.getByRole("textbox", { name: "Add deny rule" }), "git push");
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await userEvent.click(within(editor("Add deny rule")).getByRole("button", { name: "Add" }));
   expect(lastDeny(onFiles)).toEqual(["command(git push)"]);
   expect(screen.queryByRole("textbox", { name: "Add deny rule" })).toBeNull();
   // Never settings.json.
@@ -176,7 +227,7 @@ test.each([
   await userEvent.click(screen.getByRole("button", { name: "Add" }));
   await pickAction(action);
   await userEvent.type(screen.getByRole("textbox", { name: "Add deny rule" }), target);
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await userEvent.click(within(editor("Add deny rule")).getByRole("button", { name: "Add" }));
   expect(screen.getByText(message)).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Add deny rule" })).toBeInTheDocument();
   expect(onFiles).not.toHaveBeenCalled();
@@ -251,14 +302,15 @@ test("a refused change shows the validator's message under its row", () => {
   expect(within(row).getByText("Deny rules can only be removed by a human.")).toBeInTheDocument();
 });
 
-test("Built in · 2 lists the two agy rules, without a menu", () => {
+test("Built in · 2 lists the two agy rules raw, with its source line and without a menu", () => {
   show();
   const builtIn = screen.getByRole("list", { name: "Built in · 2" });
+  expect(builtIn).toHaveAccessibleDescription("Brownie adds these");
   const rows = within(builtIn).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
-  expect(within(rows[0] as HTMLElement).getByText("Run a command · command")).toBeInTheDocument();
-  expect(within(rows[0] as HTMLElement).getByText("agy logout")).toBeInTheDocument();
-  expect(within(rows[1] as HTMLElement).getByText("agy login")).toBeInTheDocument();
+  expect(within(rows[0] as HTMLElement).getByText("command(agy logout)")).toHaveClass("font-mono");
+  expect(within(rows[0] as HTMLElement).getByText("Run a command: agy logout")).toBeInTheDocument();
+  expect(within(rows[1] as HTMLElement).getByText("command(agy login)")).toBeInTheDocument();
   expect(within(builtIn).queryByRole("button")).toBeNull();
   // The bwn run twins are never shown.
   expect(screen.queryByText(/bwn run/)).toBeNull();
@@ -281,6 +333,6 @@ test("read-only scope shows static values and no Add", () => {
   show({ readOnly: true });
   expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
   expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();
-  expect(within(denyList()).getByText("git push")).toBeInTheDocument();
+  expect(within(denyList()).getByText("command(git push)")).toBeInTheDocument();
   expect(screen.getByRole("list", { name: "Built in · 2" })).toBeInTheDocument();
 });

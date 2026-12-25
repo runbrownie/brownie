@@ -25,6 +25,11 @@ type Props = {
   legendAction?: (a: { id: string; describedBy?: string; invalid: boolean }) => ReactNode;
   /** Rendered after the note line (a summary under a group). */
   below?: ReactNode;
+  /**
+   * No note line: a control inside the group has the field's note slot for now (a list's open editor shows its own
+   * help or error there), so two notes never stack. Pass no help, error or warning with it.
+   */
+  noNote?: boolean;
   /** Extra persistent ids, appended to the visible note's id. */
   describedBy?: string;
   /**
@@ -58,6 +63,7 @@ export function FieldShell({
   noteAction,
   legendAction,
   below,
+  noNote,
   describedBy: extra,
   hideLabel,
   plainLabel,
@@ -71,7 +77,9 @@ export function FieldShell({
   const body = children({ id, describedBy, invalid: Boolean(error) });
   const tail = (
     <>
-      <FieldNote id={id} help={help} error={error} warning={warning} errorAction={noteAction} />
+      {noNote ? null : (
+        <FieldNote id={id} help={help} error={error} warning={warning} errorAction={noteAction} />
+      )}
       {below}
     </>
   );

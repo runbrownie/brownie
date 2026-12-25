@@ -30,8 +30,11 @@ function permissionSentence(p: ProfileSummary, spawner: HarnessId | undefined): 
   }
   if (p.harness === "antigravity") {
     const label = HARNESSES.antigravity.label;
-    // Spec §16 S6. The spec has no SSH variant: any unsandboxed runner gets the Host sentence.
-    return p.runner?.capabilities.sandboxed === false
+    // Spec §16 S6; the SSH sentence mirrors Codex's (CPO, PR 6 design review).
+    const runner = p.runner;
+    if (runner?.capabilities.sandboxed === false && runner.sshUser)
+      return `They run on ${label} on ${runner.label} as ${runner.sshUser}, with no approval prompts. Their only limits are the profile's deny rules.`;
+    return runner?.capabilities.sandboxed === false
       ? `They run on ${label} on the host, with no approval prompts. Their only limits are the profile's deny rules.`
       : `They run on ${label}, with no approval prompts. Its limits are its container and the profile's deny rules.`;
   }
