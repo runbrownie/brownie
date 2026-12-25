@@ -95,6 +95,7 @@ export function StopButton({
       size={icon ? "icon" : "default"}
       aria-label={icon ? label : undefined}
       aria-disabled={!enabled}
+      aria-description={tooltip}
       className={className}
       aria-busy={pending || undefined}
       onClick={stop}

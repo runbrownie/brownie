@@ -5,6 +5,8 @@ import type { AgySignIn } from "./use-agy-sign-in";
 /** Antigravity's Google sign-in copy (CPO, spec §16 S2, S4). */
 export const GOOGLE_SIGN_IN_MSG = {
   method: "Sign in with Google",
+  /** The idle line above Start sign-in (CPO): the credential isn't per agent. */
+  idleHelp: "Sign in with the Google account whose Antigravity plan your agents should use.",
   apiKeyHint: "From Google AI Studio",
   /** "Signed in as <email>": the success line, shown once. */
   signedInAs: (email: string) => `Signed in as ${email}`,
@@ -39,5 +41,13 @@ export function GoogleSignInPanel({
   frame: "inline" | "sheet";
   codeRef: RefObject<HTMLInputElement | null>;
 }) {
-  return <SignInPanel s={s} frame={frame} codeRef={codeRef} codeField={GOOGLE_CODE} />;
+  return (
+    <SignInPanel
+      s={s}
+      frame={frame}
+      codeRef={codeRef}
+      codeField={GOOGLE_CODE}
+      idleHelp={GOOGLE_SIGN_IN_MSG.idleHelp}
+    />
+  );
 }

@@ -84,6 +84,13 @@ import { cancelCreateAttempt } from "./sign-in/use-sign-in";
 
 const FIELDS = ["value"] as const;
 
+/** The sign-in button a deleted token comes back with, by kind (CPO): Google and ChatGPT name their own. */
+function signInAgainWith(kind: CredentialSummary["kind"] | undefined) {
+  if (kind === "google") return "Sign in with Google";
+  if (kind === "chatgpt") return "Sign in with ChatGPT";
+  return "Sign in with Claude";
+}
+
 type Outcome = { tone: "success" | "error" | "pending"; content: ReactNode; focusKey?: number };
 
 const handles = (names: string[]) => cappedList(names.map((s) => `@${s}`));
@@ -763,8 +770,8 @@ export function CredentialsSection(p: { arriveAt?: string }) {
             "Its API key is erased and can't be shown again."
           ) : (
             <>
-              Its token is erased and can't be shown again. To use it later, add it again with Sign
-              in with Claude.
+              Its token is erased and can't be shown again. To use it later, add it again with{" "}
+              {signInAgainWith(confirming?.kind)}.
             </>
           )
         }

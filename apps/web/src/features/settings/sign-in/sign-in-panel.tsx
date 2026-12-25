@@ -68,11 +68,14 @@ export function SignInPanel({
   frame,
   codeRef,
   codeField = CLAUDE_CODE,
+  idleHelp,
 }: {
   s: PanelSignIn;
   frame: "inline" | "sheet";
   codeRef: RefObject<HTMLInputElement | null>;
   codeField?: CodeFieldCopy;
+  /** A muted line while idle, above the host's Start sign-in; gone once a line (unavailable, ended) or an attempt shows. */
+  idleHelp?: string;
 }) {
   const copy = useCopy();
   const noteId = useId();
@@ -82,6 +85,9 @@ export function SignInPanel({
   return (
     <div ref={s.panelRef} data-sign-in-panel="" className="field-stack min-w-0">
       <div aria-live="polite">{!ready && s.line ? <PanelLine line={s.line} /> : null}</div>
+      {idleHelp && s.phase === "idle" && !s.line ? (
+        <p className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">{idleHelp}</p>
+      ) : null}
       {ready ? (
         <>
           <div className="grid min-w-0 gap-1.5">

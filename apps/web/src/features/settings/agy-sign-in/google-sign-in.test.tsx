@@ -93,6 +93,15 @@ async function startSignIn(form: HTMLElement) {
   return within(form).findByRole("link", { name: /Open sign-in page/ });
 }
 
+test("the idle help line shows once above Start sign-in and is gone while waiting", async () => {
+  const HELP = "Sign in with the Google account whose Antigravity plan your agents should use.";
+  const { form } = renderForm();
+  await within(form).findByRole("button", { name: "Start sign-in" });
+  expect(await within(form).findAllByText(HELP)).toHaveLength(1);
+  await startSignIn(form);
+  expect(within(form).queryByText(HELP)).toBeNull();
+});
+
 test("Google sign-in: open page, paste code, success shows Signed in as", async () => {
   routes[CODE] = () =>
     ok({

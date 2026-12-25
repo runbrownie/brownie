@@ -282,6 +282,23 @@ test("credential row: Verify visible, Replace token and Delete… in the menu; u
   expect(api.calls.some((c) => c.url === "/api/credentials/spare/verify")).toBe(true);
 });
 
+test.each([
+  ["google", "Sign in with Google"],
+  ["chatgpt", "Sign in with ChatGPT"],
+])("deleting a %s credential tells to add it again with %s", async (kind, method) => {
+  world({ credentials: [cred({ name: "work", kind } as Partial<CredentialSummary>)] });
+  renderApp("/settings/credentials", alice);
+  const region = await section("Credentials");
+  await waitFor(() => expect(row(region, "work")).toBeDefined());
+  await userEvent.click(
+    within(row(region, "work")).getByRole("button", { name: "Actions for work" }),
+  );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+  expect(screen.getByRole("alertdialog", { name: "Delete credential work?" })).toHaveTextContent(
+    `Its token is erased and can't be shown again. To use it later, add it again with ${method}.`,
+  );
+});
+
 test("deleting an unused credential confirms, then calls DELETE", async () => {
   const { api, state } = world({
     credentials: [cred({ name: "work" })],
