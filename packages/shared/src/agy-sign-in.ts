@@ -26,6 +26,46 @@ export const AGY_SIGN_IN_COPY = {
   start_failed: "Couldn't start sign-in. Try again.",
 } as const satisfies Partial<Record<AgySignInFailure, string>>;
 
+/**
+ * The `duplicate` failure by whose the account is (CPO): `name`, the person's own credential that holds it; `addedBy`,
+ * the person who added it, when it is someone else's; neither, someone else's whose adder can't be named.
+ */
+export const AGY_DUPLICATE_COPY = {
+  own: AGY_SIGN_IN_COPY.duplicate,
+  addedBy: "This Google account was already added by {person}.",
+  unnamed: "This Google account is already added.",
+} as const;
+
+/** The `duplicate` failure's line for its view's fields (`AGY_DUPLICATE_COPY`). */
+export function agyDuplicateCopy(v: { name?: string; addedBy?: string }): string {
+  if (v.name !== undefined) return AGY_DUPLICATE_COPY.own.replace("{name}", v.name);
+  if (v.addedBy !== undefined) return AGY_DUPLICATE_COPY.addedBy.replace("{person}", v.addedBy);
+  return AGY_DUPLICATE_COPY.unnamed;
+}
+
+// T-23 spec §16 M3, own-only (CPO): a Google sign-in is the person's who added it. Only that person's agents can use
+// it and only they can sign in again; everyone sees it in Settings › Credentials, pickers leave it out. Kept together
+// here (and in the server's `credentials/google-owner.ts`) so the decision is one place to revert.
+
+/** The consent line under a Google sign-in (CPO, verbatim). */
+export const AGY_GOOGLE_CONSENT =
+  "Only your agents can use this account. Google's terms don't allow sharing one person's plan.";
+
+/** The muted line on a Google sign-in's row in Settings › Credentials (CPO 8). */
+export const googleAddedByNote = (person: string) =>
+  `Added by ${person} · only their agents can use it`;
+
+/**
+ * Whether `userId` (null: unknown) may use `c` for their agents, so a picker offers it: anything but a Google sign-in,
+ * or a Google sign-in they added. One with no recorded adder is nobody's.
+ */
+export function credentialUsableBy(
+  c: { kind: string; createdBy: string | null },
+  userId: string | null,
+): boolean {
+  return c.kind !== "google" || (c.createdBy !== null && userId !== null && c.createdBy === userId);
+}
+
 export const agySignInStateSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("idle") }),
   z.strictObject({ state: z.literal("starting") }),
@@ -44,8 +84,10 @@ export const agySignInStateSchema = z.discriminatedUnion("state", [
   z.strictObject({
     state: z.literal("failed"),
     reason: z.enum(AGY_SIGN_IN_FAILURES),
-    /** `duplicate`: the name of the credential that already holds this Google account. */
+    /** `duplicate`: the name of the person's own credential that already holds this Google account. */
     name: z.string().optional(),
+    /** `duplicate`: the person who added it, when it is someone else's (unset when they can't be named). */
+    addedBy: z.string().optional(),
   }),
 ]);
 export type AgySignInView = z.infer<typeof agySignInStateSchema>;

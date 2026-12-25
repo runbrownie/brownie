@@ -191,6 +191,34 @@ describe("agy sign-in routes", () => {
     60_000,
   );
 
+  // T-23 spec §16 M3 (CPO 8): Sign in again is only for the person who added the Google sign-in.
+  it("replace on another person's (or nobody's) Google sign-in is refused (403) before anything runs", async () => {
+    const { app, cookie } = await boot();
+    const other = await signUp(app);
+    const db = (t as NonNullable<typeof t>).db;
+    for (const [id, name, createdBy] of [
+      ["c-theirs", "their-google", other.user.id],
+      ["c-orphan", "orphan-google", null],
+    ] as const)
+      await db.insert(schema.credentials).values({
+        id,
+        name,
+        harness: "antigravity",
+        kind: "google",
+        valueEnc: null,
+        accountKey: agyAccountKey(`${name}@example.com`),
+        createdBy,
+      });
+    for (const name of ["their-google", "orphan-google"]) {
+      const r = await call(cookie, "POST", "/api/agy-sign-in", { replace: name });
+      expect(r.statusCode).toBe(403);
+      expect(r.json().error.code).toBe("credential_not_yours");
+    }
+    expect((await call(cookie, "GET", "/api/agy-sign-in")).json().attempt).toEqual({
+      state: "idle",
+    });
+  });
+
   it("replace on a credential that isn't a Google sign-in is refused (409); a missing one 404", async () => {
     const { cookie } = await boot();
     await (t as NonNullable<typeof t>).db.insert(schema.credentials).values({

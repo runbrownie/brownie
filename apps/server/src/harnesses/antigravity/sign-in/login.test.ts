@@ -5,7 +5,12 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CredentialSummary } from "@brownie/shared";
+import {
+  AGY_GOOGLE_CONSENT,
+  agyDuplicateCopy,
+  type CredentialSummary,
+  googleAddedByNote,
+} from "@brownie/shared";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { AgyLogin, type AgyStore, agyAccountKey, parseAgyPrompt } from "./login.ts";
 import { type AgyLoginPty, startAgyLoginPty } from "./pty.ts";
@@ -205,6 +210,35 @@ describe("AgyLogin", () => {
       name: "Work Google",
     });
     expect(ptys[0]?.killed()).toBe(true);
+  });
+
+  // T-23 spec §16 M3 (CPO 9): an account someone else added names that person, never their credential.
+  it("a duplicate another person added fails naming that person, or nobody when they can't be named", async () => {
+    for (const [addedBy, view] of [
+      ["Sam", { state: "failed", reason: "duplicate", addedBy: "Sam" }],
+      [null, { state: "failed", reason: "duplicate" }],
+    ] as const) {
+      const { login, ptys } = harness({
+        store: async () => ({ duplicate: "Work Google", addedBy }),
+      });
+      await login.start("u1", {});
+      expect(await login.submit("u1", "good-code")).toEqual(view);
+      expect(ptys[0]?.killed()).toBe(true);
+    }
+  });
+
+  it("the duplicate copy reads for each case (CPO)", () => {
+    expect(agyDuplicateCopy({ name: "work" })).toBe(
+      "This Google account is already added as work.",
+    );
+    expect(agyDuplicateCopy({ addedBy: "Sam" })).toBe(
+      "This Google account was already added by Sam.",
+    );
+    expect(agyDuplicateCopy({})).toBe("This Google account is already added.");
+    expect(AGY_GOOGLE_CONSENT).toBe(
+      "Only your agents can use this account. Google's terms don't allow sharing one person's plan.",
+    );
+    expect(googleAddedByNote("Or")).toBe("Added by Or · only their agents can use it");
   });
 
   it("signing in again with a different account fails with account_mismatch, the PTY killed", async () => {

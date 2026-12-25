@@ -37,6 +37,11 @@ export const credentialSummarySchema = z.object({
   pauseExact: z.boolean().optional(),
   /** The id of the human who added it; null for one added before this was recorded, or whose adder was deleted. */
   createdBy: z.string().nullable(),
+  /**
+   * Who added it, by display name (T-23 spec §16 M3: a Google sign-in's row says whose it is); null when nobody is
+   * recorded or the person has no name. Absent from an older server.
+   */
+  addedBy: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
   /** ISO time it was added: onboarding preselects the viewer's newest. */
   createdAt: z.string(),
 });

@@ -102,7 +102,10 @@ function readCheck(buf: string, closed: boolean): Check {
     : { kind: "failed", reason: "incomplete" };
 }
 
-/** Keeps the sign-in: adds the credential (or replaces `replace`'s token), or names the one that has the account. */
+/**
+ * Keeps the sign-in: adds the credential (or replaces `replace`'s token), or names the one that has the account and,
+ * when someone else added it, that person (`addedBy`; null: they can't be named, spec §16 M3).
+ */
 export type AgyStore = (r: {
   userId: string;
   accountKey: string;
@@ -111,7 +114,7 @@ export type AgyStore = (r: {
   replace?: string;
 }) => Promise<
   | { outcome: "added" | "updated"; credential: CredentialSummary }
-  | { duplicate: string }
+  | { duplicate: string; addedBy?: string | null }
   | { mismatch: true }
 >;
 
@@ -380,7 +383,14 @@ export class AgyLogin {
       return;
     }
     if ("duplicate" in stored) {
-      this.fail(a, "duplicate", undefined, stored.duplicate);
+      // Someone else's account names that person, never their credential (CPO 9).
+      const { addedBy } = stored;
+      this.fail(
+        a,
+        "duplicate",
+        undefined,
+        addedBy === undefined ? { name: stored.duplicate } : addedBy === null ? {} : { addedBy },
+      );
       return;
     }
     a.final = {
@@ -401,9 +411,9 @@ export class AgyLogin {
     a: Attempt,
     reason: AgySignInFailure,
     logReason?: string,
-    name?: string,
+    fields: { name?: string; addedBy?: string } = {},
   ): AgySignInView {
-    a.final = { state: "failed", reason, ...(name !== undefined ? { name } : {}) };
+    a.final = { state: "failed", reason, ...fields };
     a.state = "failed";
     this.finish(a, logReason ?? reason);
     return a.final;

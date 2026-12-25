@@ -5,6 +5,7 @@ import {
   CREDENTIAL_CHANGED,
   type CredentialKind,
   type CredentialSummary,
+  credentialUsableBy,
   GOOGLE_SIGN_IN_LOST,
   type HarnessId,
   MSG,
@@ -25,6 +26,7 @@ import type { InboxStore } from "../inbox/inbox-store.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
 import { lockAccount } from "./chatgpt-refresh.ts";
+import { adderNames, assertSignInAgainAllowed, pickerOwner } from "./google-owner.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
 import { clearSignInLost, type SignInLost } from "./sign-in-lost.ts";
 
@@ -117,13 +119,18 @@ export class CredentialService {
     };
   }
 
-  /** `snapshot`: the agents `viewer` may see, read once by a list. */
+  /** `snapshot`: the agents `viewer` may see, and `names` the adders' names, read once by a list. */
   private async summarize(
     row: typeof schema.credentials.$inferSelect,
     viewer: Viewer,
     snapshot?: ConfigAgent[],
+    names?: Map<string, string>,
   ): Promise<CredentialSummary> {
     const u = await this.users(row.name, snapshot ?? (await this.d.readModel.agents(viewer)));
+    const adder =
+      row.createdBy === null
+        ? undefined
+        : (names ?? (await adderNames(this.d.db, [row.createdBy]))).get(row.createdBy);
     return {
       name: row.name,
       harness: row.harness,
@@ -136,6 +143,8 @@ export class CredentialService {
       archivedUsedBy: handles(u.archived),
       profilesUsing: u.profiles.length,
       createdBy: row.createdBy,
+      addedBy:
+        row.createdBy !== null && adder !== undefined ? { id: row.createdBy, name: adder } : null,
       createdAt: row.createdAt.toISOString(),
       ...toRateLimitState(row, this.d.now()),
     };
@@ -242,23 +251,31 @@ export class CredentialService {
     );
   }
 
+  /** Every credential (Settings › Credentials lists everyone's Google sign-ins too: spec §16 M3, CPO 8). */
   async list(viewer: Viewer): Promise<CredentialSummary[]> {
-    const all = await this.d.db.select().from(schema.credentials);
-    // Spec §16 M3: a Google sign-in is its adder's own, so another user's list leaves it out (the system sees all). One
-    // with no recorded adder (deleted since) is nobody's.
-    const user =
-      viewer.kind === "human" ? viewer.userId : viewer.kind === "agent" ? viewer.actsFor : null;
-    const rows =
-      viewer.kind === "system"
-        ? all
-        : all.filter((r) => r.kind !== "google" || (r.createdBy !== null && r.createdBy === user));
-    // One read of the agents' configs for every credential listed.
-    const snapshot = await this.d.readModel.agents(viewer);
+    const rows = await this.d.db.select().from(schema.credentials);
+    // One read of the agents' configs, and of the adders' names, for every credential listed.
+    const [snapshot, names] = await Promise.all([
+      this.d.readModel.agents(viewer),
+      adderNames(
+        this.d.db,
+        rows.map((r) => r.createdBy),
+      ),
+    ]);
     return Promise.all(
       rows
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((r) => this.summarize(r, viewer, snapshot)),
+        .map((r) => this.summarize(r, viewer, snapshot, names)),
     );
+  }
+
+  /**
+   * What a picker offers `viewer` to give an agent (spec §16 M3): `list` without another person's Google sign-in, nor
+   * one whose adder is gone. An agent's picker is its owner's; the system's is everything.
+   */
+  async listUsable(viewer: Viewer): Promise<CredentialSummary[]> {
+    const [all, owner] = await Promise.all([this.list(viewer), pickerOwner(this.d.db, viewer)]);
+    return owner === undefined ? all : all.filter((c) => credentialUsableBy(c, owner));
   }
 
   async nameTaken(name: string): Promise<boolean> {
@@ -275,6 +292,7 @@ export class CredentialService {
         id: schema.credentials.id,
         name: schema.credentials.name,
         kind: schema.credentials.kind,
+        createdBy: schema.credentials.createdBy,
       })
       .from(schema.credentials)
       .where(eq(schema.credentials.name, name));
@@ -542,7 +560,8 @@ export class CredentialService {
    * - The account already has a credential and this isn't `replace` (Add credential, not Sign in again): its name, as
    *   `duplicate`, and neither the row nor the file is touched (Review Focus 3).
    * - `replace` (Sign in again): that credential's file is replaced, the row kept and its lost state cleared. It must be
-   *   the same Google account: a sign-in never re-keys a credential.
+   *   the same Google account: a sign-in never re-keys a credential. Only the person who added it may (spec §16 M3).
+   * - `duplicate` is someone else's (M3, CPO 9): `addedBy` names that person (null: they can't be named).
    */
   async fromGoogleSignIn(b: {
     userId: string;
@@ -552,10 +571,20 @@ export class CredentialService {
     replace?: string;
   }): Promise<
     | { outcome: "added" | "updated"; credential: CredentialSummary }
-    | { duplicate: string }
+    | { duplicate: string; addedBy?: string | null }
     | { mismatch: true }
   > {
     const viewer: Viewer = { kind: "human", userId: b.userId };
+    const duplicate = async (r: typeof schema.credentials.$inferSelect) =>
+      r.createdBy !== null && r.createdBy === b.userId
+        ? { duplicate: r.name }
+        : {
+            duplicate: r.name,
+            addedBy:
+              r.createdBy === null
+                ? null
+                : ((await adderNames(this.d.db, [r.createdBy])).get(r.createdBy) ?? null),
+          };
     const byAccount = async () => {
       const [r] = await this.d.db
         .select()
@@ -572,6 +601,7 @@ export class CredentialService {
       const row = await this.rowByName(b.replace);
       if (row.harness !== "antigravity" || row.kind !== "google")
         throw new ApiError(409, "credential_not_google", `${row.name} isn't a Google sign-in.`);
+      assertSignInAgainAllowed(row, b.userId);
       if (row.accountKey !== b.accountKey) return { mismatch: true };
       const credential = await this.writeFresh(row.id, { expiresAt: null }, viewer, {
         account: {
@@ -583,7 +613,7 @@ export class CredentialService {
       return { outcome: "updated", credential };
     }
     const own = await byAccount();
-    if (own) return { duplicate: own.name };
+    if (own) return duplicate(own);
     await this.d.agyAccounts.save(b.accountKey, b.bytes);
     const base = googleName(b.email);
     for (let attempt = 0; ; attempt++) {
@@ -611,7 +641,7 @@ export class CredentialService {
         }
         // A concurrent sign-in of this same account got there first: it is the credential.
         const raced = await byAccount();
-        if (raced) return { duplicate: raced.name };
+        if (raced) return duplicate(raced);
         if (attempt < 5) continue; // the default name was taken meanwhile
         await this.d.agyAccounts.remove(b.accountKey);
         throw credentialExists(name);

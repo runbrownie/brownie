@@ -8,6 +8,7 @@ import {
 import type { FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { signedInUser } from "../auth/scope.ts";
+import { assertSignInAgainAllowed } from "../credentials/google-owner.ts";
 import { ApiError } from "../errors.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 
@@ -44,6 +45,8 @@ export const agySignInRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry
         const row = await app.credentials.byName(replace);
         if (!row) throw new ApiError(404, "credential_not_found", MSG.credentialDeleted);
         if (row.kind !== "google") throw new ApiError(409, "sign_in_state", MSG.signInState);
+        // Spec §16 M3: only the person who added it signs it in again.
+        assertSignInAgainAllowed(row, userId);
       }
       return {
         attempt: await app.agySignIn.start(userId, replace !== undefined ? { replace } : {}),

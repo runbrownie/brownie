@@ -485,8 +485,11 @@ test("a model list whose call failed still writes back the copy Codex refreshed"
   expect(w.logs).toContain("chatgpt.written_back");
 });
 
-/** A Google sign-in credential (spec §8) and `agents` Antigravity agents on it, with its token file on the drive. */
-async function googleWith(agents: number) {
+/**
+ * A Google sign-in credential (spec §8) and `agents` Antigravity agents on it, with its token file on the drive. Or
+ * added it unless `createdBy` says otherwise (null: its adder is gone).
+ */
+async function googleWith(agents: number, createdBy: string | null = or.id) {
   const accountKey = randomUUID().replaceAll("-", "").slice(0, 16);
   const name = `google-${accountKey}`;
   const id = randomUUID();
@@ -497,6 +500,7 @@ async function googleWith(agents: number) {
     kind: "google",
     valueEnc: null,
     accountKey,
+    createdBy,
   });
   await appDrive.write(agyAccountTokenFile(accountKey), Buffer.from("FAKE-agy-token"));
   const addAgent = () =>
@@ -595,6 +599,45 @@ test("the google notice uses the CPO copy and id google_sign_in_lost", async () 
   await h.db
     .delete(schema.pushSubscriptions)
     .where(eq(schema.pushSubscriptions.id, `sub-${g.accountKey}`));
+});
+
+/** `userId`'s Inbox items about the credential. */
+const itemsOf = async (userId: string, name: string) =>
+  (await h.app.inbox.inboxPage(userId, undefined, 200, { all: true })).items.filter(
+    (i) => i.link.kind === "credential" && i.link.name === name,
+  );
+
+// T-23 spec §16 M3 (CPO 7): only the person who added a Google sign-in can sign in again, so only they are told.
+test("a lost google sign-in's item goes only to the person who added it, its count kept", async () => {
+  const sam = await signUp(h.app, { handle: "sam-lost" });
+  const g = await googleWith(2);
+  await h.app.signInLost.raise("google", g.accountKey, { etag: await g.etag() });
+  const [mine] = await itemsOf(or.id, g.name);
+  expect(mine?.preview).toBe("2 agents can't run Antigravity until you sign in again.");
+  expect(await itemsOf(sam.user.id, g.name)).toEqual([]);
+  // Updating the count still reaches only the adder.
+  await g.addAgent();
+  await h.app.signInLost.raise("google", g.accountKey);
+  expect((await itemsOf(or.id, g.name)).map((i) => i.preview)).toEqual([
+    "3 agents can't run Antigravity until you sign in again.",
+  ]);
+  expect(await itemsOf(sam.user.id, g.name)).toEqual([]);
+  // A ChatGPT sign-in's item still goes to everyone.
+  const s = await signInWith(1);
+  await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
+  expect(await itemsOf(sam.user.id, s.name)).toHaveLength(1);
+  expect(await itemsOf(or.id, s.name)).toHaveLength(1);
+});
+
+test("a lost google sign-in whose adder is gone tells nobody (it still marks it lost)", async () => {
+  const g = await googleWith(1, null);
+  await h.app.signInLost.raise("google", g.accountKey, { etag: await g.etag() });
+  expect((await credentialOf(g.id))?.lastError).toBe(GOOGLE_SIGN_IN_LOST);
+  const [item] = await h.db
+    .select({ id: schema.messages.id })
+    .from(schema.messages)
+    .where(eq(schema.messages.subjectCredentialId, g.id));
+  expect(item).toBeUndefined();
 });
 
 test("chatgpt's notice id and copy are unchanged", () => {

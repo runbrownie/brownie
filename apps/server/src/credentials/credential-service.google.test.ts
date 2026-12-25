@@ -313,11 +313,65 @@ describe("who can use a google sign-in", () => {
     });
   });
 
-  test("another user's picker list hides my google credential", async () => {
+  test("the refusal is the CPO's line", () => {
+    expect(GOOGLE_CREDENTIAL_NOT_YOURS("work")).toBe(
+      "work is a Google sign-in another person added. Pick one of your own.",
+    );
+  });
+
+  // CPO 8: Settings › Credentials shows everyone's Google sign-ins (admins need to see what exists); only pickers hide them.
+  test("everyone's list shows my google credential, with who added it", async () => {
     const names = async (v: Viewer) => (await svc.list(v)).map((c) => c.name);
     expect(await names(orViewer)).toContain(NAME);
-    expect(await names(samViewer)).not.toContain(NAME);
+    expect(await names(samViewer)).toContain(NAME);
     expect(await names(SYSTEM)).toContain(NAME);
+    const mine = (await svc.list(samViewer)).find((c) => c.name === NAME);
+    expect(mine?.addedBy).toEqual({ id: "u-or", name: "Or" });
+    expect((await svc.list(samViewer)).find((c) => c.name === KEYS_NAME)?.addedBy).toEqual({
+      id: "u-or",
+      name: "Or",
+    });
+  });
+
+  test("another user's picker list hides my google credential", async () => {
+    const names = async (v: Viewer) => (await svc.listUsable(v)).map((c) => c.name);
+    expect(await names(orViewer)).toContain(NAME);
+    expect(await names(samViewer)).not.toContain(NAME);
+    expect(await names(samViewer)).toContain(KEYS_NAME);
+    expect(await names(SYSTEM)).toContain(NAME);
+    // An agent's picker is its owner's: an agent of Or's sees it, one of Sam's doesn't.
+    const orsAgent = await seedConfigAgent(t.db, home, { handle: "ors-dev", reportsTo: "u-or" });
+    const samsAgent = await seedConfigAgent(t.db, home, { handle: "sams-dev", reportsTo: "u-sam" });
+    const agentViewer = (id: string): Viewer => ({ kind: "agent", agentId: id, actsFor: null });
+    expect(await names(agentViewer(orsAgent.id))).toContain(NAME);
+    expect(await names(agentViewer(samsAgent.id))).not.toContain(NAME);
+    expect(await names(agentViewer(samsAgent.id))).toContain(KEYS_NAME);
+  });
+
+  test("only the person who added a google sign-in can sign in again", async () => {
+    await expect(
+      svc.fromGoogleSignIn({
+        userId: "u-sam",
+        accountKey: KEY,
+        email: EMAIL,
+        bytes: token("sams"),
+        replace: NAME,
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "credential_not_yours" });
+    expect((await fileOf(KEY))?.equals(token("sams"))).toBe(false);
+  });
+
+  // CPO 9: the same account added by someone else names that person, not the credential.
+  test("another user adding the same account → duplicate naming the adder; nothing written", async () => {
+    const before = await drive.stat(agyAccountTokenFile(KEY));
+    const r = await svc.fromGoogleSignIn({
+      userId: "u-sam",
+      accountKey: KEY,
+      email: EMAIL,
+      bytes: token("sam"),
+    });
+    expect(r).toEqual({ duplicate: NAME, addedBy: "Or" });
+    expect((await drive.stat(agyAccountTokenFile(KEY)))?.etag).toBe(before?.etag);
   });
 
   test("saving an agent of another user with my google credential is refused", async () => {
@@ -343,12 +397,34 @@ describe("who can use a google sign-in", () => {
       accountKey: agyAccountKey("orphan@example.com"),
       createdBy: null,
     });
-    const names = async (v: Viewer) => (await svc.list(v)).map((c) => c.name);
+    // Listed in Settings (with no adder to name), but in nobody's picker.
+    const listed = (await svc.list(samViewer)).find((c) => c.name === ORPHAN);
+    expect(listed?.addedBy).toBeNull();
+    const names = async (v: Viewer) => (await svc.listUsable(v)).map((c) => c.name);
     expect(await names(orViewer)).not.toContain(ORPHAN);
     expect(await names(samViewer)).not.toContain(ORPHAN);
-    // An agent acting for no one sees no sign-in with no adder either.
+    // An agent with no resolvable owner sees no sign-in with no adder either.
     expect(await names({ kind: "agent", agentId: "a1", actsFor: null })).not.toContain(ORPHAN);
     expect(await names(SYSTEM)).toContain(ORPHAN);
+    // Adding its account again: nobody to name.
+    await expect(
+      svc.fromGoogleSignIn({
+        userId: "u-or",
+        accountKey: agyAccountKey("orphan@example.com"),
+        email: "orphan@example.com",
+        bytes: token("orphan"),
+      }),
+    ).resolves.toEqual({ duplicate: ORPHAN, addedBy: null });
+    // Nobody can sign it in again.
+    await expect(
+      svc.fromGoogleSignIn({
+        userId: "u-or",
+        accountKey: agyAccountKey("orphan@example.com"),
+        email: "orphan@example.com",
+        bytes: token("orphan"),
+        replace: ORPHAN,
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "credential_not_yours" });
     expect(await saveIssues(ORPHAN, "u-or")).toEqual([GOOGLE_CREDENTIAL_NOT_YOURS(ORPHAN)]);
     expect(googleOwnerIssue(await rowOf(ORPHAN), "u-or")).toBe(GOOGLE_CREDENTIAL_NOT_YOURS(ORPHAN));
   });
@@ -362,7 +438,7 @@ describe("who can use a google sign-in", () => {
   });
 
   test("api keys stay shared", async () => {
-    expect((await svc.list(samViewer)).map((c) => c.name)).toContain(KEYS_NAME);
+    expect((await svc.listUsable(samViewer)).map((c) => c.name)).toContain(KEYS_NAME);
     expect(await saveIssues(KEYS_NAME, "u-sam")).toEqual([]);
     expect(googleOwnerIssue(await rowOf(KEYS_NAME), "u-sam")).toBeNull();
   });

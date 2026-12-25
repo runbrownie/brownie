@@ -118,11 +118,16 @@ export class SignInLost {
           .where(byAccount(accountKey, kind));
       } else if (!(await markedLost(tx, accountKey, kind))) return;
       const [cred] = await tx
-        .select({ id: credentials.id })
+        .select({ id: credentials.id, createdBy: credentials.createdBy })
         .from(credentials)
         .where(byAccount(accountKey, kind));
       const id = cred?.id;
       if (!id || agents === 0) return;
+      // Spec §16 M3 (CPO 7): a Google sign-in's item goes only to the person who added it (only they can sign in
+      // again); one whose adder is gone tells nobody. A ChatGPT sign-in's goes to everyone.
+      const adder = cred.createdBy;
+      if (kind === "google" && adder === null) return;
+      const to = kind === "google" && adder !== null ? { userId: adder } : ("all" as const);
       const [item] = await tx
         .select({ id: messages.id, body: messages.body })
         .from(messages)
@@ -134,7 +139,7 @@ export class SignInLost {
             kind: "system",
             notice: signInLostNotice(kind),
             subjectCredentialId: id,
-            to: "all",
+            to,
             inboxKind: "credential",
             body,
             urgent: false,
@@ -145,7 +150,7 @@ export class SignInLost {
       }
       if (item.body === body) return;
       await tx.update(messages).set({ body }).where(eq(messages.id, item.id));
-      this.d.inbox.changed(tx, "all");
+      this.d.inbox.changed(tx, to === "all" ? "all" : [to.userId]);
     });
   }
 }
