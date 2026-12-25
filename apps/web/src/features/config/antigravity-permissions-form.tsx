@@ -260,6 +260,8 @@ function DenyRuleEditor({
   const label = mode === "add" ? COPY.addLabel : COPY.editLabel;
   const t = target.trim();
   const rule = t === "" ? undefined : ruleOf({ action, target: t });
+  // A rule the save was just refused for isn't previewed: the line keeps its height, the error takes the note.
+  const preview = error ? undefined : rule;
 
   function save() {
     if (!rule) return;
@@ -278,7 +280,7 @@ function DenyRuleEditor({
     }
   }
   const describedBy =
-    [rule ? previewId : undefined, noteDescribedBy(noteId, { help: entry.help, error })]
+    [preview ? previewId : undefined, noteDescribedBy(noteId, { help: entry.help, error })]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -325,10 +327,10 @@ function DenyRuleEditor({
         id={previewId}
         className="min-h-[1.125rem] text-[0.8125rem] leading-[1.125rem] text-muted-foreground sm:col-span-full"
       >
-        {rule ? (
+        {preview ? (
           <>
             {mode === "add" ? COPY.previewAdd : COPY.previewSave}{" "}
-            <code className={`${RULE} text-foreground`}>{rule}</code>
+            <code className={`${RULE} text-foreground`}>{preview}</code>
           </>
         ) : null}
       </p>

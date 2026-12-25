@@ -803,6 +803,8 @@ test("a Chief of Staff's write_agent_file can't remove an antigravity.json deny 
   });
   expect(added.err, added.text).toBe(false);
   expect((await filesOf("agy-1")).files["antigravity.json"].content).toContain("command(git push)");
+  // The credentials list is asserted exactly by a later test: leave none behind.
+  await t.db.delete(schema.credentials).where(eq(schema.credentials.name, "agy-key"));
 });
 
 test("write_agent_file on itself: a Chief of Staff can't set chief_of_staff in agent.yaml or touch its built-in settings.json", async () => {

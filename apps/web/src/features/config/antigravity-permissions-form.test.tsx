@@ -110,7 +110,7 @@ test("one note at a time: the editor's line takes the list's slot, and an error 
   expect(screen.getAllByText(FILES_HELP)).toHaveLength(1);
   const box = screen.getByRole("textbox", { name: "Add deny rule" });
   await userEvent.type(box, "~bob{Enter}");
-  expect(box).toHaveAccessibleDescription("Adds read_file(~bob) Use ~/ or an absolute path.");
+  expect(box).toHaveAccessibleDescription("Use ~/ or an absolute path.");
   await userEvent.click(within(editor("Add deny rule")).getByRole("button", { name: "Cancel" }));
   expect(screen.getByText(LIST_HELP)).toBeInTheDocument();
 });
@@ -209,6 +209,8 @@ test("a glob target shows 'Use a folder path, not a glob.' and keeps the editor 
   await userEvent.clear(box);
   await userEvent.type(box, "src/*.ts{Enter}");
   expect(screen.getByText("Use a folder path, not a glob.")).toBeInTheDocument();
+  // A refused rule isn't previewed.
+  expect(screen.queryByText(/Saves as/)).not.toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Edit deny rule" })).toHaveValue("src/*.ts");
   expect(screen.getByRole("textbox", { name: "Edit deny rule" })).toHaveAttribute(
     "aria-invalid",
