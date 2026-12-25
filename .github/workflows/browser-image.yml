@@ -63,4 +63,4 @@ jobs:
       target: browser
       tags: |
         main
-      image: ghcr.io/usebrownie/brownie/browser
+      image: ghcr.io/runbrownie/brownie/browser

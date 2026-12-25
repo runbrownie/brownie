@@ -30,8 +30,8 @@ describe("loadConfig", () => {
   test("S5 defaults", () => {
     const c = loadConfig(ok);
     expect(c.allowHostRunners).toBe(false);
-    expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:main");
-    expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
+    expect(c.defaultImage).toBe("ghcr.io/runbrownie/brownie/base:main");
+    expect(c.browserImage).toBe("ghcr.io/runbrownie/brownie/browser:main");
     expect(c.harnessBins.claude).toEqual({ host: "claude", docker: "/usr/local/bin/claude" });
     expect(c.harnessBins.codex).toEqual({ host: "codex", docker: "/usr/local/bin/codex" });
     expect(c.harnessBins.antigravity).toEqual({ host: "agy", docker: "/usr/local/bin/agy" });

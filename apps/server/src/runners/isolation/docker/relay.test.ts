@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { FakeDockerClient } from "../../../runtime/docker/testing/fake-docker.ts";
 import { ensureRelay, joinRelay, leaveRelay } from "./relay.ts";
 
-const IMAGE = "ghcr.io/usebrownie/brownie/relay:test";
+const IMAGE = "ghcr.io/runbrownie/brownie/relay:test";
 let docker: FakeDockerClient;
 let dir: string;
 let socket: string;

@@ -27,7 +27,7 @@ const URL = `/api/agents/${ANA}/config`;
 const CONF = `/api/agents/${ANA}/configure`;
 const YAML = "# picked by Or\nrunner: this-machine-docker\nmodel: opus # keep\n";
 const loaded = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   files: {
     "agent.yaml": { content: YAML, hash: "y1" },
     "persona.md": { content: "# Role\n", hash: "a1" },

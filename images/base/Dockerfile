@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# ghcr.io/usebrownie/brownie/base — see images/base/README.md and
+# ghcr.io/runbrownie/brownie/base — see images/base/README.md and
 # docs/superpowers/specs/2026-11-18-s2-base-image-design.md
 # The build context is the repo root, limited to what Dockerfile.dockerignore lets in.
 
@@ -329,7 +329,7 @@ RUN printf '[credential]\n\thelper = !/usr/local/bin/bwn git-credential\n' > /et
 COPY --from=cli --chmod=0755 /src/apps/cli/dist/bwn.js /usr/local/bin/bwn
 
 # 13. metadata
-LABEL org.opencontainers.image.source="https://github.com/usebrownie/brownie" \
+LABEL org.opencontainers.image.source="https://github.com/runbrownie/brownie" \
       org.opencontainers.image.description="Brownie agent base image: Ubuntu 24.04, developer toolchain with mise, Docker Engine, Claude Code, Codex, Antigravity CLI (agy) and agent-browser" \
       org.opencontainers.image.licenses="Apache-2.0" \
       io.brownie.claude.version="${CLAUDE_CODE_VERSION}" \

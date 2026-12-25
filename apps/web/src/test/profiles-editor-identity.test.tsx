@@ -41,7 +41,7 @@ const detail = () => ({
   },
 });
 const config = (): ProfileConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   doc: {
     yaml: { harness: "claude", display_name: "Designer", description: "Reviews designs." },
     settings: {},

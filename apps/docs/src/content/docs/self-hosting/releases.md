@@ -6,7 +6,7 @@ Brownie has one version number, `0.0.N`, shared by the server, the web app, the 
 
 ## What a release is
 
-A release is a git tag `v0.0.N` on `main`, with a GitHub Release whose notes list the merged pull requests. Each release publishes `ghcr.io/usebrownie/brownie/base:0.0.N` and `ghcr.io/usebrownie/brownie/browser:0.0.N`. An image whose inputs didn't change since the previous release is the previous release's image under the new tag, not a rebuild. Base's inputs are `images/base/`, the CLI and its dependencies; browser's are `images/browser/`.
+A release is a git tag `v0.0.N` on `main`, with a GitHub Release whose notes list the merged pull requests. Each release publishes `ghcr.io/runbrownie/brownie/base:0.0.N` and `ghcr.io/runbrownie/brownie/browser:0.0.N`. An image whose inputs didn't change since the previous release is the previous release's image under the new tag, not a rebuild. Base's inputs are `images/base/`, the CLI and its dependencies; browser's are `images/browser/`.
 
 Between releases, `main` publishes `:main` for each image, rebuilt whenever its inputs change and once a week. There is no `:latest` tag.
 
@@ -32,7 +32,7 @@ An agent's home, with its tools, and its files on the drive are kept. Agents tha
 
 ## Custom images
 
-Build custom images `FROM ghcr.io/usebrownie/brownie/base:0.0.N`, matching the Brownie version you run, and rebuild them after each upgrade: Brownie never rebuilds or updates a custom image. Install system-wide in your Dockerfile; the [base image README](https://github.com/usebrownie/brownie/blob/main/images/base/README.md#extending) shows how.
+Build custom images `FROM ghcr.io/runbrownie/brownie/base:0.0.N`, matching the Brownie version you run, and rebuild them after each upgrade: Brownie never rebuilds or updates a custom image. Install system-wide in your Dockerfile; the [base image README](https://github.com/runbrownie/brownie/blob/main/images/base/README.md#extending) shows how.
 
 ## Making a release
 

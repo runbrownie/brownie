@@ -26,7 +26,7 @@ test("config queries are keyed per agent and profile and never served stale", ()
 });
 
 const before = (): AgentConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   files: {
     "agent.yaml": { content: "runner: this-machine-docker\n", hash: "h1" },
     "persona.md": absent,

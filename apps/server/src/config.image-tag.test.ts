@@ -11,16 +11,16 @@ describe("BROWNIE_IMAGE_TAG", () => {
   test("unset: the build's tag makes both default images", () => {
     const c = loadConfig(ok);
     expect(c.imageTag).toBe("0.0.3");
-    expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:0.0.3");
-    expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:0.0.3");
-    expect(c.relayImage).toBe("ghcr.io/usebrownie/brownie/relay:0.0.3");
+    expect(c.defaultImage).toBe("ghcr.io/runbrownie/brownie/base:0.0.3");
+    expect(c.browserImage).toBe("ghcr.io/runbrownie/brownie/browser:0.0.3");
+    expect(c.relayImage).toBe("ghcr.io/runbrownie/brownie/relay:0.0.3");
   });
 
   test("main: a release build tracks the :main images", () => {
     const c = loadConfig({ ...ok, BROWNIE_IMAGE_TAG: "main" });
     expect(c.imageTag).toBe("main");
-    expect(c.defaultImage).toBe("ghcr.io/usebrownie/brownie/base:main");
-    expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
+    expect(c.defaultImage).toBe("ghcr.io/runbrownie/brownie/base:main");
+    expect(c.browserImage).toBe("ghcr.io/runbrownie/brownie/browser:main");
   });
 
   test("an explicit image wins over the tag, each on its own", () => {
@@ -30,7 +30,7 @@ describe("BROWNIE_IMAGE_TAG", () => {
       BROWNIE_DEFAULT_IMAGE: "ghcr.io/acme/agent:7",
     });
     expect(c.defaultImage).toBe("ghcr.io/acme/agent:7");
-    expect(c.browserImage).toBe("ghcr.io/usebrownie/brownie/browser:main");
+    expect(c.browserImage).toBe("ghcr.io/runbrownie/brownie/browser:main");
     expect(
       loadConfig({ ...ok, BROWNIE_BROWSER_IMAGE: "ghcr.io/acme/browser:2" }).browserImage,
     ).toBe("ghcr.io/acme/browser:2");

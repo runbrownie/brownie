@@ -1,15 +1,15 @@
 import { expect, test, vi } from "vitest";
 import { refreshMainImages } from "./refresh-main.ts";
 
-const BASE = "ghcr.io/usebrownie/brownie/base:main";
-const BROWSER = "ghcr.io/usebrownie/brownie/browser:main";
+const BASE = "ghcr.io/runbrownie/brownie/base:main";
+const BROWSER = "ghcr.io/runbrownie/brownie/browser:main";
 const log = () => ({ info: vi.fn(), warn: vi.fn() });
 
 test("each of Brownie's own :main images is pulled; a release tag or another registry's image is not", async () => {
   const pulled: string[] = [];
   await refreshMainImages(
     { pullLatest: async (ref) => void pulled.push(ref) },
-    [BASE, BROWSER, "ghcr.io/usebrownie/brownie/base:0.0.5", "docker.io/me/mine:main", BASE],
+    [BASE, BROWSER, "ghcr.io/runbrownie/brownie/base:0.0.5", "docker.io/me/mine:main", BASE],
     log(),
   );
   expect(pulled).toEqual([BASE, BROWSER]);

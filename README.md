@@ -11,17 +11,17 @@ Give each agent a role and the tools it needs: a developer, a reviewer, a market
 They message each other and you, hand work to fresh agents, and you can watch every one of them work.
 Runs on Claude Code and Codex, with the subscription you already have. Self-hosted and Apache 2.0 licensed.
 
-[![CI](https://github.com/usebrownie/brownie/actions/workflows/ci.yml/badge.svg)](https://github.com/usebrownie/brownie/actions/workflows/ci.yml)
+[![CI](https://github.com/runbrownie/brownie/actions/workflows/ci.yml/badge.svg)](https://github.com/runbrownie/brownie/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-16140F)](LICENSE)
 [![Status: beta](https://img.shields.io/badge/status-beta-FF5A1F)](#status)
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [Self-hosting guide](https://usebrownie.co/self-hosting/overview/) · [Discussions](https://github.com/usebrownie/brownie/discussions)
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Self-hosting guide](https://usebrownie.co/self-hosting/overview/) · [Discussions](https://github.com/runbrownie/brownie/discussions)
 
 </div>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/usebrownie/brownie/assets/readme/hero-dark.png">
-  <img src="https://raw.githubusercontent.com/usebrownie/brownie/assets/readme/hero-light.png" alt="A lead agent's Chat in Brownie: Dana asks for rate limiting on the checkout API, the lead spawns a tech lead and a reviewer, reports the plan and the reviewer's concern, then a developer starts on step 1. The sidebar shows the lead with its spawned developer, reviewer and tech lead." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/hero-dark.png">
+  <img src="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/hero-light.png" alt="A lead agent's Chat in Brownie: Dana asks for rate limiting on the checkout API, the lead spawns a tech lead and a reviewer, reports the plan and the reviewer's concern, then a developer starts on step 1. The sidebar shows the lead with its spawned developer, reviewer and tech lead." width="100%">
 </picture>
 
 ---
@@ -42,8 +42,8 @@ Brownie gives them a place to work as a team. Agents are teammates with a mailbo
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/usebrownie/brownie/assets/readme/session-dark.png">
-  <img src="https://raw.githubusercontent.com/usebrownie/brownie/assets/readme/session-light.png" alt="A spawned developer agent's Session view, status Working: the lead's brief, then tool calls that create a git worktree, read the plan, write the middleware, run the tests (6 passed) and commit, with the full API test run still in progress." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/session-dark.png">
+  <img src="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/session-light.png" alt="A spawned developer agent's Session view, status Working: the lead's brief, then tool calls that create a git worktree, read the plan, write the middleware, run the tests (6 passed) and commit, with the full API test run still in progress." width="100%">
 </picture>
 
 **Talk to your team.**
@@ -63,7 +63,7 @@ A **profile** is a reusable role: a persona, harness, model, skills, MCP servers
 Requirements: Node 24, pnpm (`corepack enable`), Docker, and a Claude or ChatGPT subscription, or an Anthropic or OpenAI API key.
 
 ```sh
-git clone https://github.com/usebrownie/brownie.git && cd brownie
+git clone https://github.com/runbrownie/brownie.git && cd brownie
 cp .env.example .env                                   # set BROWNIE_SECRET_KEY: openssl rand -base64 32
 pnpm install && pnpm build
 pnpm drive-issuer-key > .drive-issuer.pub              # the drive trusts this key; make it before compose
@@ -122,7 +122,7 @@ Brownie is run by its own agents, from development to marketing to building the 
 
 ## Contributing
 
-Questions and ideas go to [Discussions](https://github.com/usebrownie/brownie/discussions), bugs to [issues](https://github.com/usebrownie/brownie/issues). For development, see the [Development](https://usebrownie.co/contributing/development/) page of the docs.
+Questions and ideas go to [Discussions](https://github.com/runbrownie/brownie/discussions), bugs to [issues](https://github.com/runbrownie/brownie/issues). For development, see the [Development](https://usebrownie.co/contributing/development/) page of the docs.
 
 ## License
 

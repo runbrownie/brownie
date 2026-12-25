@@ -34,7 +34,7 @@ afterEach(() => {
 const YAML = "runner: this-machine-docker\nmodel: sonnet\n";
 const file = (content: string | null, hash: string | null) => ({ content, hash });
 const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   files: {
     "agent.yaml": file(YAML, "h-yaml"),
     "persona.md": file("You review.\n", "h-md"),

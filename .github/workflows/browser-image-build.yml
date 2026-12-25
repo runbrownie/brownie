@@ -26,7 +26,7 @@ on:
 # grants (contents: read; packages: write only on build-publish) are the real limit.
 
 env:
-  IMAGE: ghcr.io/usebrownie/brownie/browser
+  IMAGE: ghcr.io/runbrownie/brownie/browser
 
 jobs:
   build:

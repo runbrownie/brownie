@@ -22,8 +22,8 @@ export default defineConfig({
       },
       favicon: "/favicon.svg",
       head: analyticsHead(),
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/usebrownie/brownie" }],
-      editLink: { baseUrl: "https://github.com/usebrownie/brownie/edit/main/apps/docs/" },
+      social: [{ icon: "github", label: "GitHub", href: "https://github.com/runbrownie/brownie" }],
+      editLink: { baseUrl: "https://github.com/runbrownie/brownie/edit/main/apps/docs/" },
       components: {
         PageTitle: "./src/components/PageTitle.astro",
         Footer: "./src/components/Footer.astro",

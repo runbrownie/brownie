@@ -82,7 +82,7 @@ browser:
 - The proxy is for the browser only. The agent's own traffic (its shell, its tools, the model) does not go through it.
 - A proxy change applies at the browser's next restart: Brownie puts the browser to sleep to apply it, and if a person has taken it over or a handoff request is open, it waits until that ends. Changing the secret's value doesn't put the browser to sleep: it applies at the browser's next start.
 - With a proxy set, the browser also runs with Chromium's `--webrtc-ip-handling-policy=disable_non_proxied_udp`, so WebRTC doesn't reveal your computer's address. In Brownie's check, a page with no STUN server gathered no candidate at all with a proxy, and one local (mDNS) host candidate without.
-- The password never goes into the browser's flags, the process list, an event, a log line or the agent's environment. This follows Brownie's secrets model: an agent that is allowed to edit its own secrets mapping could map the secret itself. That is the same for every secret, and is tracked as [issue #299](https://github.com/usebrownie/brownie/issues/299).
+- The password never goes into the browser's flags, the process list, an event, a log line or the agent's environment. This follows Brownie's secrets model: an agent that is allowed to edit its own secrets mapping could map the secret itself. That is the same for every secret, and is tracked as [issue #299](https://github.com/runbrownie/brownie/issues/299).
 
 ## Memory and size
 
@@ -114,7 +114,7 @@ The browser container needs Docker on the agent's runner (this machine's Docker,
 3. **Anything an agent prepared before a takeover** is not stopped by the cut. For example, a page script it injected, or a local process it detached on a local runtime.
 4. **The browser is detectable as automated by sites that look for agent-browser's `Runtime.enable` trace.** Cloudflare's managed checkbox fails with agent-browser's own click, so the agent asks for a handoff and a person clicks it. CreepJS rates the container 44% "like-headless" because there's no GPU.
 5. **The browser reaches your LAN** like any desktop browser on this computer. A Docker agent's browser is covered by the [hardening](/self-hosting/hardening/) egress rules once you add them; a Host agent's isn't.
-6. **A proxy carries browser traffic only.** The agent's own traffic isn't proxied. The proxy password is a team secret, and like every secret an agent allowed to edit its own secrets mapping could map it ([#299](https://github.com/usebrownie/brownie/issues/299)).
+6. **A proxy carries browser traffic only.** The agent's own traffic isn't proxied. The proxy password is a team secret, and like every secret an agent allowed to edit its own secrets mapping could map it ([#299](https://github.com/runbrownie/brownie/issues/299)).
 7. **Memory:** about 580 MB per awake browser. There's no cap.
 
 ## Security

@@ -20,8 +20,8 @@ Environment variables (`npm start` loads `.env` if present):
 | `BROWNIE_HOST_CLAUDE_DIR` | no | `~/.claude` | the Claude folder on this machine; host skills are read from its `skills/` subfolder (named in an agent's `skills:` list), and a leading `~` is expanded |
 | `BROWNIE_ALLOW_HOST_RUNNERS` | no | `false` | `true` makes This machine (Host) available, so agents with `runner: this-machine-host` start; see "Host runners" |
 | `BROWNIE_IMAGE_TAG` | no | Brownie's version when built at that release tag, else `main` | tag of Brownie's own images (`base`, `browser`) in the two defaults below. `main` also pulls the newest `:main` images at startup. Set `main` on a release build to track `:main`; see "Releases and upgrades" |
-| `BROWNIE_DEFAULT_IMAGE` | no | `ghcr.io/usebrownie/brownie/base:<BROWNIE_IMAGE_TAG>` | image for Docker agents that set no `image:` |
-| `BROWNIE_BROWSER_IMAGE` | no | `ghcr.io/usebrownie/brownie/browser:<BROWNIE_IMAGE_TAG>` | image of the agents' browser containers; see "Built-in browser" |
+| `BROWNIE_DEFAULT_IMAGE` | no | `ghcr.io/runbrownie/brownie/base:<BROWNIE_IMAGE_TAG>` | image for Docker agents that set no `image:` |
+| `BROWNIE_BROWSER_IMAGE` | no | `ghcr.io/runbrownie/brownie/browser:<BROWNIE_IMAGE_TAG>` | image of the agents' browser containers; see "Built-in browser" |
 | `BROWNIE_DOCKER_CLAUDE_BIN` | no | `claude` | path to Claude Code inside the container image |
 | `BROWNIE_CLI_BUNDLE` | no | the built `apps/cli/dist/bwn.js` | the `bwn` CLI bundle that the `bwn` launcher written at startup for Host agents runs. Docker images carry their own |
 | `BROWNIE_CODEX_BIN` | no | `codex` | path to the `codex` executable on this machine; see "Codex" |

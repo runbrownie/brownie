@@ -34,7 +34,7 @@ import {
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
-const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
+const IMAGE = "ghcr.io/runbrownie/brownie/browser:latest";
 const NAME = profileOf(REF);
 /** The same agent's browser labels of another server, and of a former runner of this one. */
 const OTHER_SERVER = { ...TEST_BROWSER_OWNER, serverId: "00000000-0000-4000-8000-0000000000ff" };

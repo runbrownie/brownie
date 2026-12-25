@@ -25,7 +25,7 @@ import type { Workload } from "./types.ts";
  */
 const BROWSER_IMAGE =
   process.env.BROWNIE_TEST_BROWSER_IMAGE ??
-  `ghcr.io/usebrownie/brownie/browser:${BROWNIE_IMAGE_TAG}`;
+  `ghcr.io/runbrownie/brownie/browser:${BROWNIE_IMAGE_TAG}`;
 /** A cap no load here reaches: the natural peak. */
 const UNCAPPED = 1000;
 const AGENTS = 3;
