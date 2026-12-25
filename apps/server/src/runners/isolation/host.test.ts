@@ -782,3 +782,28 @@ test("mindmount takes the version from the second word of its --version line", a
   // The pinned version only counts as the version, not as any other word of the line.
   expect(await line("mindmount 0.0.2 (0.0.1-rc.1)\n")).toMatchObject({ status: "failed" });
 });
+
+test("a Host's paths home is the host user's home, and the harness runs with that HOME", () => {
+  const connection = new FakeConnection();
+  const spawn = vi.spyOn(connection, "spawn") as unknown as {
+    mock: { calls: [string[], { env: Record<string, string> }][] };
+  };
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/bh/bin",
+    home: "/home/hostuser",
+    drive: NO_MOUNT,
+    serverEnv: { PATH: "/usr/bin", HOME: "/somewhere/else" },
+  });
+  const { home } = host.paths("ada");
+  expect(home).toBe("/home/hostuser");
+  expect(host.paths("ada").realHome).toBeUndefined();
+  const w = { ownerId: "o1", ownerRef: "ada", cwd: "/c", driveRoot: "/d", home } as Workload;
+  host.transport(
+    w,
+    { env: { PATH: "/usr/bin", HOME: "/somewhere/else" }, bin: "claude", cwd: "/c" } as never,
+    [],
+  );
+  expect(spawn.mock.calls[0]?.[1]).toMatchObject({ env: { HOME: home } });
+});

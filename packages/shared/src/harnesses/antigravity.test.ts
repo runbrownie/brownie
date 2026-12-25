@@ -39,10 +39,39 @@ test("agyRuleProblem words each refusal", () => {
   expect(agyRuleProblem("rm -rf")).toBe(
     "Not an Antigravity rule: use action(target), like command(rm -rf).",
   );
-  expect(agyRuleProblem("command(regex:[)")).toBe(
-    "Not an Antigravity rule: use action(target), like command(rm -rf).",
-  );
 });
+
+// agy matches a command regex with RE2: no lookaround, no backreferences (spec §16 S5).
+test.each([
+  ["a bad pattern", "command(regex:[)", "This regex doesn't compile."],
+  ["a lookahead", "command(regex:^rm (?=-rf))", "This regex doesn't compile."],
+  ["a negative lookahead", "command(regex:^git (?!status))", "This regex doesn't compile."],
+  ["a lookbehind", "command(regex:(?<=sudo )rm)", "This regex doesn't compile."],
+  ["a negative lookbehind", "command(regex:(?<!sudo )rm)", "This regex doesn't compile."],
+  ["a numbered backreference", "command(regex:(a)\\1)", "This regex doesn't compile."],
+  ["a named backreference", "command(regex:(?<x>a)\\k<x>)", "This regex doesn't compile."],
+  ["an alternation", "command(regex:^(rm|mv) )", undefined],
+  ["a character class", "command(regex:^curl [^|]*\\|)", undefined],
+  ["a named group", "command(regex:(?<x>a)b)", undefined],
+  ["an escaped backslash before a digit", "command(regex:a\\\\1)", undefined],
+  ["a lookahead inside a character class", "command(regex:[(?=]x)", undefined],
+  [
+    "a backreference after a character class",
+    "command(regex:[a](b)\\1)",
+    "This regex doesn't compile.",
+  ],
+  ["an escaped slash", "command(regex:^rm\\/tmp)", undefined],
+  [
+    "an escaped bracket before a lookahead",
+    "command(regex:\\[(?=a))",
+    "This regex doesn't compile.",
+  ],
+  ["\\Z, which RE2 lacks", "command(regex:a\\Z)", "This regex doesn't compile."],
+  ["a stray letter escape", "command(regex:\\q)", "This regex doesn't compile."],
+  ["an inline flag", "command(regex:(?i)curl)", "This regex doesn't compile."],
+])("agyRuleProblem on a regex rule with %s", (_n, rule, want) =>
+  expect(agyRuleProblem(rule)).toBe(want),
+);
 
 test("removing a deny rule loosens; adding one doesn't", () => {
   const before = { deny: ["command(rm)", "mcp(x/*)"] };

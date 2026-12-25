@@ -173,8 +173,10 @@ export class HostIsolation implements RunnerIsolation {
 
   /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */
   paths(ownerRef: string): WorkloadPaths {
-    const driveRoot = hostMountPoint(ownerRef, this.d.home ?? os.homedir());
+    const home = this.d.home ?? os.homedir();
+    const driveRoot = hostMountPoint(ownerRef, home);
     return {
+      home,
       cwd: path.join(driveRoot, "agents", ownerRef),
       driveRoot,
       bwn: path.join(this.d.bwnDir, "bwn"),
@@ -451,8 +453,12 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /** The harness spawned on the Connection (today's `localTransport`): detached, with exactly the spec's env. */
-  transport(_w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
-    return this.d.connection.spawn([spec.bin, ...args], { env: spec.env, cwd: spec.cwd });
+  transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
+    // HOME is the workload's `home` (the host user's), the one `paths().home` and the deny rules' `~/` expand to.
+    return this.d.connection.spawn([spec.bin, ...args], {
+      env: { ...spec.env, HOME: w.home },
+      cwd: spec.cwd,
+    });
   }
 
   /**

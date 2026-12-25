@@ -762,6 +762,51 @@ test("a Chief of Staff's write_agent_file can't remove a deny rule, and nothing 
   expect((await filesOf("dev-1")).files["settings.json"]).toEqual(settings);
 });
 
+test("a Chief of Staff's write_agent_file can't remove an antigravity.json deny rule, and adding one saves", async () => {
+  await t.app.agents.create(body("agy-1"), human);
+  const ref = await t.refOf("agy-1");
+  await t.db.insert(schema.credentials).values({
+    id: randomUUID(),
+    name: "agy-key",
+    harness: "antigravity",
+    kind: "api_key",
+    valueEnc: Buffer.from("x"),
+  });
+  const yamlDoc = docAt(t.db, ref, "agent.yaml");
+  await setAgentDoc(
+    yamlDoc,
+    (await agentDoc(yamlDoc))
+      .replace(/^harness: .*$/m, "harness: antigravity")
+      .replace(/^credential: .*$/m, "credential: agy-key"),
+  );
+  const rules = JSON.stringify({ deny: ["command(rm -rf)", "read_file(~/.ssh)"] });
+  await setAgentDoc(docAt(t.db, ref, "antigravity.json"), rules);
+  const g = await call("hr-bot", "get_agent", { target: "agy-1" });
+  const file = g.json.files["antigravity.json"];
+  expect(file.content).toBe(rules);
+  const dropped = await call("hr-bot", "write_agent_file", {
+    target: "agy-1",
+    file: "antigravity.json",
+    content: JSON.stringify({ deny: ["read_file(~/.ssh)"] }),
+    base_hash: file.hash,
+  });
+  expect(dropped.err).toBe(true);
+  expect(dropped.text).toContain("Deny rules can only be removed by a human.");
+  expect((await filesOf("agy-1")).files["antigravity.json"]).toEqual(file);
+  const added = await call("hr-bot", "write_agent_file", {
+    target: "agy-1",
+    file: "antigravity.json",
+    content: JSON.stringify({
+      deny: ["command(rm -rf)", "read_file(~/.ssh)", "command(git push)"],
+    }),
+    base_hash: file.hash,
+  });
+  expect(added.err, added.text).toBe(false);
+  expect((await filesOf("agy-1")).files["antigravity.json"].content).toContain("command(git push)");
+  // The credentials list is asserted exactly by a later test: leave none behind.
+  await t.db.delete(schema.credentials).where(eq(schema.credentials.name, "agy-key"));
+});
+
 test("write_agent_file on itself: a Chief of Staff can't set chief_of_staff in agent.yaml or touch its built-in settings.json", async () => {
   const ref = await t.refOf("hr-bot");
   // A Chief's settings.json is built in (locked for the save path), so seed it on disk.

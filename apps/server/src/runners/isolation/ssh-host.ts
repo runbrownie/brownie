@@ -326,6 +326,9 @@ export class SshHostIsolation implements RunnerIsolation {
       cwd: posix.join(driveRoot, "agents", ownerRef),
       driveRoot,
       bwn: posix.join(this.bwnDir(), "bwn"),
+      // The HOME the agent's process runs with (`transport`, `runAsAgent`): its own home, not the SSH user's.
+      home: this.agentHome(ownerRef),
+      realHome: this.home(),
     };
   }
 

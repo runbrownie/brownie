@@ -399,6 +399,7 @@ function codexStart(ref: string, accountKey: string): PrepareInput {
     cwd: "/home/agent",
     driveRoot: "/home/agent/brownie",
     bwnPath: "/usr/local/bin/bwn",
+    home: "/home/agent",
     handle: ref,
     self: { ref, handle: ref },
     displayName: "Dev",

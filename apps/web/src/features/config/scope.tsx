@@ -44,10 +44,17 @@ export type ConfigFormProps = ConfigDraft & {
 type FieldIssues = { error?: string; warning?: string; items: Map<string, RowNote> };
 
 /**
- * The config files as one tolerant doc for the fields: agent.yaml's mapping, settings.json and mcp.json parsed. A file
- * that doesn't parse reads as undefined (its fields read nothing; Raw is where it gets fixed).
+ * The config files as one tolerant doc for the fields: agent.yaml's mapping, settings.json, mcp.json, codex.toml and
+ * antigravity.json parsed. A file that doesn't parse reads as undefined (its fields read nothing; Raw is where it gets
+ * fixed).
  */
-export type ConfigDocView = { yaml: unknown; settings: unknown; mcp: unknown; codex: unknown };
+export type ConfigDocView = {
+  yaml: unknown;
+  settings: unknown;
+  mcp: unknown;
+  codex: unknown;
+  antigravity: unknown;
+};
 type DocPart = keyof ConfigDocView;
 
 export type ConfigScope = {
@@ -85,7 +92,11 @@ export function useConfigScope(): ConfigScope {
   return s;
 }
 
-const JSON_FILE = { settings: "settings.json", mcp: "mcp.json" } as const;
+const JSON_FILE = {
+  settings: "settings.json",
+  mcp: "mcp.json",
+  antigravity: "antigravity.json",
+} as const;
 /** The doc part an issue's file is read into. */
 const PART_OF: Partial<Record<ProfileIssue["file"], DocPart>> = {
   "agent.yaml": "yaml",
@@ -94,6 +105,7 @@ const PART_OF: Partial<Record<ProfileIssue["file"], DocPart>> = {
   "settings.json": "settings",
   "mcp.json": "mcp",
   "codex.toml": "codex",
+  "antigravity.json": "antigravity",
 };
 
 /** The field an issue lands on (by its file and path) and the item under it; null when no field owns it. A
@@ -224,12 +236,17 @@ export function ConfigFormScope({
   const settingsText = files["settings.json"];
   const mcpText = files["mcp.json"];
   const codexText = files["codex.toml"];
+  const antigravityText = files["antigravity.json"];
   // Parsed per file, so a keystroke in one file never re-parses the others.
   const yaml = useMemo(() => readYamlRecord(yamlText) ?? undefined, [yamlText]);
   const settings = useMemo(() => readJson(settingsText), [settingsText]);
   const mcp = useMemo(() => readJson(mcpText), [mcpText]);
   const codex = useMemo(() => readTomlRecord(codexText) ?? undefined, [codexText]);
-  const doc = useMemo(() => ({ yaml, settings, mcp, codex }), [yaml, settings, mcp, codex]);
+  const antigravity = useMemo(() => readJson(antigravityText), [antigravityText]);
+  const doc = useMemo(
+    () => ({ yaml, settings, mcp, codex, antigravity }),
+    [yaml, settings, mcp, codex, antigravity],
+  );
   const savedYamlText = state.saved?.["agent.yaml"] ?? yamlText;
   const savedYaml = useMemo(() => readYamlRecord(savedYamlText) ?? undefined, [savedYamlText]);
 
@@ -260,7 +277,7 @@ export function ConfigFormScope({
         setFile("codex.toml", (text) =>
           writeTomlRecord(text, (prev) => setAt(prev, rest, next(readValue(prev, rest)))),
         );
-      else if (part === "settings" || part === "mcp")
+      else if (part === "settings" || part === "mcp" || part === "antigravity")
         setFile(JSON_FILE[part], (text) =>
           writeJsonAt(text, rest, next, part === "mcp" ? keepMcpServers : keepNothing),
         );

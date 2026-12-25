@@ -1,5 +1,6 @@
+import { agyRuleProblem } from "@brownie/shared";
 import { expect, test } from "vitest";
-import { mirrorClaudeRules, mirrorCodexPrefixes } from "./bwn-rules.ts";
+import { mirrorAgyRules, mirrorClaudeRules, mirrorCodexPrefixes } from "./bwn-rules.ts";
 
 const BWN = "/opt/brownie/bin/bwn";
 
@@ -86,4 +87,68 @@ test("Codex forbidden prefixes gain bwn run twins, deduplicated", () => {
     ["bwn", "run", "sudo"],
     ["bwn", "run", "--", "sudo"],
   ]);
+});
+
+test.each([
+  [
+    "command(git push)",
+    [
+      "command(bwn run git push)",
+      "command(bwn run -- git push)",
+      `command(${BWN} run git push)`,
+      `command(${BWN} run -- git push)`,
+    ],
+  ],
+  [
+    "command(regex:^curl .*)",
+    [
+      "command(regex:bwn run ^curl .*)",
+      "command(regex:bwn run -- ^curl .*)",
+      "command(regex:\\/opt\\/brownie\\/bin\\/bwn run ^curl .*)",
+      "command(regex:\\/opt\\/brownie\\/bin\\/bwn run -- ^curl .*)",
+    ],
+  ],
+  ["mcp(x/*)", []],
+  ["read_file(~/.ssh)", []],
+])("Antigravity %s gets its twins only", (rule, twins) => {
+  expect(mirrorAgyRules([rule], BWN)).toEqual(twins);
+});
+
+test("Antigravity twins are deduplicated and need a path only when it differs", () => {
+  expect(mirrorAgyRules(["command(rm)", "command(rm)"], "")).toEqual([
+    "command(bwn run rm)",
+    "command(bwn run -- rm)",
+  ]);
+});
+
+test("a regex rule's twins still compile", () => {
+  for (const twin of mirrorAgyRules(["command(regex:^curl .*)"], BWN)) {
+    expect(() => new RegExp(twin.slice("command(regex:".length, -1))).not.toThrow();
+    expect(agyRuleProblem(twin)).toBeUndefined();
+  }
+});
+
+/**
+ * agy matches a command rule token by token (RE2 per token). A JS `RegExp` can't take the twin whole: its `^` sits
+ * after the escaped launcher tokens, where it matches nothing. So this simulates agy's per-token reading: split the
+ * pattern and the command on whitespace, every pattern token must match its command token, and every pattern token
+ * must have a command token. It pins that the escaped launcher tokens match literally and the original pattern's
+ * tokens are untouched, not how real agy matches the twin (unchecked live).
+ */
+const tokenMatch = (pattern: string, command: string) => {
+  const pt = pattern.split(/\s+/);
+  const ct = command.split(/\s+/);
+  return pt.length <= ct.length && pt.every((t, i) => new RegExp(t).test(ct[i] as string));
+};
+
+test("a regex rule's twin matches bwn run <command> token by token, and not `curly`", () => {
+  const twins = mirrorAgyRules(["command(regex:^curl .*)"], BWN).map((t) =>
+    t.slice("command(regex:".length, -1),
+  );
+  expect(twins).toHaveLength(4);
+  const bare = twins[0] as string;
+  expect(tokenMatch(bare, "bwn run curl https://x")).toBe(true);
+  expect(tokenMatch(bare, "bwn run curly")).toBe(false);
+  expect(tokenMatch(twins[1] as string, "bwn run -- curl https://x")).toBe(true);
+  expect(tokenMatch(twins[2] as string, `${BWN} run curl https://x`)).toBe(true);
 });

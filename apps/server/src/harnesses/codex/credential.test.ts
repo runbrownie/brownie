@@ -55,6 +55,7 @@ const input = (credential: PrepareInput["credential"]): PrepareInput => ({
   cwd: "/home/agent",
   driveRoot: "/home/agent/brownie",
   bwnPath: "/usr/local/bin/bwn",
+  home: "/home/agent",
   handle: "dev",
   self: { ref: "dev", handle: "dev" },
   displayName: "Dev",

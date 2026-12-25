@@ -42,6 +42,7 @@ const refs = () => ({
   credentials: new Map<string, HarnessId>([
     ["work", "claude"],
     ["openai-key", "codex"],
+    ["google-key", "antigravity"],
     ["team-key", "codex"],
     ["team-max", "claude"],
   ]),
@@ -593,6 +594,25 @@ describe("validateConfigWrite", () => {
     expect(messages(codex([["git", "push"]]), { before: two })).toEqual([]);
   });
 
+  test("Antigravity: an agent removing a deny rule gets the loosens issue on antigravity.json; adding one passes", () => {
+    const agy = (deny: string[]) =>
+      doc({ harness: "antigravity", credential: "google-key" }, { settings: { deny } });
+    const two = agy(["command(git push)", "read_file(~/.ssh)"]);
+    expect(check(agy(["command(git push)"]), { actor: agent, before: two })).toEqual([
+      expect.objectContaining({
+        file: "antigravity.json",
+        message: "Deny rules can only be removed by a human.",
+      }),
+    ]);
+    expect(
+      messages(agy(["command(git push)", "read_file(~/.ssh)", "url(example.com)"]), {
+        actor: agent,
+        before: two,
+      }),
+    ).toEqual([]);
+    expect(messages(agy(["command(git push)"]), { before: two })).toEqual([]);
+  });
+
   test("an agent removing a deny rule is refused", () => {
     const before = doc({}, { settings: { permissions: { deny: ["Bash(rm:*)"] } } });
     expect(messages(doc({}), { actor: agent, before })).toEqual([
@@ -902,6 +922,38 @@ describe("local Codex (spec §13.1)", () => {
       else expect(out).toEqual([RUNNER_FIXED, "Only a human can run Codex on a Host runner."]);
     },
   );
+});
+
+describe("local Antigravity (spec §13.1, S6)", () => {
+  const agy = (yaml: Record<string, unknown> = {}) =>
+    doc({ harness: "antigravity", credential: "google-key", ...yaml });
+  const ACK = "Running Antigravity on a Host runner needs your explicit acknowledgement.";
+
+  test("a human's create or change to a Host runner needs the antigravity-local acknowledgement", () => {
+    expect(messages(agy({ runner: "this-machine-host" }), { before: null })).toEqual([ACK]);
+    expect(messages(agy({ runner: "this-machine-host" }), { before: agy() })).toEqual([ACK]);
+    expect(
+      messages(agy({ runner: "this-machine-host" }), {
+        before: agy(),
+        acknowledgedRisk: "codex-local",
+      }),
+    ).toEqual([ACK]);
+    expect(
+      messages(agy({ runner: "this-machine-host" }), {
+        before: agy(),
+        acknowledgedRisk: "antigravity-local",
+      }),
+    ).toEqual([]);
+  });
+  test("an agent actor's Host write is a human-only refusal", () => {
+    expect(
+      messages(agy({ runner: "this-machine-host" }), {
+        actor: agent,
+        before: agy({ runner: "this-machine-host" }),
+        beforeRunner: "this-machine-host",
+      }),
+    ).toContain("Only a human can run Antigravity on a Host runner.");
+  });
 });
 
 describe("a profile's credential", () => {

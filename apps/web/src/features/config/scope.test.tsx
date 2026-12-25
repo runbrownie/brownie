@@ -2,7 +2,7 @@ import type { AgentConfigFile, ProfileIssue } from "@brownie/shared";
 import { act, renderHook } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 import { expect, test } from "vitest";
-import { ConfigFormScope, useConfigScope, useFieldNote } from "./scope";
+import { ConfigFormScope, issueOwner, useConfigScope, useFieldNote } from "./scope";
 import type { ConfigDraft } from "./use-config-draft";
 import { writeYamlRecord } from "./yaml-record";
 
@@ -62,7 +62,24 @@ test("the scope reads the files as one doc: agent.yaml's mapping, settings.json 
     settings: {},
     mcp: { mcpServers: {} },
     codex: {},
+    antigravity: {},
   });
+});
+
+test("update writes an antigravity.json path into antigravity.json, and leaves settings.json alone", () => {
+  const { result } = setup();
+  act(() => result.current.scope.actions.update(["antigravity", "deny"], () => ["command(rm)"]));
+  expect(JSON.parse(result.current.scope.state.files["antigravity.json"])).toEqual({
+    deny: ["command(rm)"],
+  });
+  expect(result.current.scope.state.doc.antigravity).toEqual({ deny: ["command(rm)"] });
+  expect(result.current.scope.state.files["settings.json"]).toBe("");
+});
+
+test("an antigravity.json issue lands on the deny rules, on its row", () => {
+  expect(
+    issueOwner({ severity: "error", file: "antigravity.json", path: "deny.2", message: "x" }),
+  ).toEqual({ field: "agyDeny", item: "2" });
 });
 
 test("update writes a codex.toml path into codex.toml, and leaves settings.json alone", () => {

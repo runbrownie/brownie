@@ -226,9 +226,19 @@ export class FakeIsolation implements RunnerIsolation {
   /** As the real isolations lay them out: Docker's home, and Host's mount point under a fake home. */
   paths(ownerRef: string) {
     if (this.kind === "docker")
-      return { cwd: "/home/agent", driveRoot: "/home/agent/brownie", bwn: "/usr/local/bin/bwn" };
+      return {
+        cwd: "/home/agent",
+        driveRoot: "/home/agent/brownie",
+        bwn: "/usr/local/bin/bwn",
+        home: "/home/agent",
+      };
     const driveRoot = `/fake/${ownerRef}/brownie`;
-    return { cwd: `${driveRoot}/agents/${ownerRef}`, driveRoot, bwn: "/fake/bin/bwn" };
+    return {
+      cwd: `${driveRoot}/agents/${ownerRef}`,
+      driveRoot,
+      bwn: "/fake/bin/bwn",
+      home: `/fake/${ownerRef}/home`,
+    };
   }
 
   async ensure(w: WorkloadSpec, signal: AbortSignal) {
