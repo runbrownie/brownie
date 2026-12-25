@@ -10,6 +10,8 @@ export const GOOGLE_SIGN_IN_MSG = {
   apiKeyHint: "From Google AI Studio",
   /** "Signed in as <email>": the success line, shown once. */
   signedInAs: (email: string) => `Signed in as ${email}`,
+  /** Settings' one success line for a Google sign-in added (CPO, PR 7 round 1): the name, then the email, once. */
+  added: (name: string, email: string) => `Added ${name} · signed in as ${email}`,
 } as const;
 
 /**

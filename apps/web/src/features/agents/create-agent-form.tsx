@@ -35,6 +35,7 @@ import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { profilesQueryOptions } from "@/features/profiles/api";
 import { RUNNER_COPY } from "@/features/runners/messages";
 import { RunnerField } from "@/features/runners/runner-field";
+import { GOOGLE_SIGN_IN_MSG } from "@/features/settings/agy-sign-in/google-sign-in";
 import { credentialsQueryOptions, secretsQueryOptions } from "@/features/settings/api";
 import { AddCredentialForm } from "@/features/settings/forms/add-credential-form";
 import { AddSecretForm } from "@/features/settings/forms/add-secret-form";
@@ -364,14 +365,17 @@ function Credential() {
       embed={s.credentialAdd.embed}
       existing={s.credentialNames}
       onCancel={s.credentialAdd.cancel}
-      onDone={(c) =>
+      onDone={(c, signedInAs) =>
         void s.credentialAdd.finish(
           credentialsQueryOptions.queryKey,
           withItem(c),
           () => {
             s.set.credential(c.name);
-            // A ChatGPT sign-in toasts "Added <name>" itself: no second line.
-            if (c.kind !== "chatgpt") setAdded(`Added ${c.name}.`);
+            // A ChatGPT sign-in toasts "Added <name>" itself: no second line. A Google sign-in names its account once.
+            if (c.kind !== "chatgpt")
+              setAdded(
+                signedInAs ? GOOGLE_SIGN_IN_MSG.added(c.name, signedInAs) : `Added ${c.name}.`,
+              );
           },
           byId("field-credential"),
         )

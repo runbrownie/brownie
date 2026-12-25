@@ -76,12 +76,21 @@ export function reportsRateLimit(
   return pausedUntil !== undefined && new Date(pausedUntil).getTime() > now;
 }
 
-/** Where a table has a Rate limit cell and the harness reports none (M8): a dash, read as "Not reported". */
-export function RateLimitNotReported() {
+/**
+ * Where a table has a Rate limit cell and the harness reports none (M8): a dash, read as "Not reported". Stacked under
+ * the name (no column header to explain a dash), it says so in words (CPO, PR 7 round 1).
+ */
+export function RateLimitNotReported({ stacked = false }: { stacked?: boolean }) {
   return (
     <span className={`${smallClass} text-muted-foreground`}>
-      <span aria-hidden="true">—</span>
-      <span className="sr-only">Not reported</span>
+      {stacked ? (
+        "Rate limit not reported"
+      ) : (
+        <>
+          <span aria-hidden="true">—</span>
+          <span className="sr-only">Not reported</span>
+        </>
+      )}
     </span>
   );
 }

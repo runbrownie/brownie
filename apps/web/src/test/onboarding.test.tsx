@@ -716,6 +716,16 @@ test.each([
     "Use the team's Codex account",
   ],
   [
+    "Gemini API key",
+    [{ ...credential("work"), harness: "antigravity" as const, kind: "api_key" as const }],
+    "Use the team's Gemini API key",
+  ],
+  [
+    "Google sign-in",
+    [{ ...credential("work"), harness: "antigravity" as const, kind: "google" as const }],
+    "Use the team's Google account",
+  ],
+  [
     "mixed",
     [credential("a"), { ...credential("b"), harness: "codex" as const, kind: "api_key" as const }],
     "Use a team account",

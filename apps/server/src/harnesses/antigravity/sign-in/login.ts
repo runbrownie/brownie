@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  AGY_SIGN_IN_COPY,
+  AGY_SIGN_IN_CODE_EMPTY,
   type AgySignInFailure,
   type AgySignInView,
   type CredentialSummary,
@@ -255,7 +255,7 @@ export class AgyLogin {
     if (a.state !== "waiting_code" || !a.pty) throw err.state();
     // One line only: a newline would answer a prompt agy hasn't asked. The attempt keeps waiting.
     if (code.trim() === "" || code.length > MAX_CODE || hasControl(code))
-      throw new FieldError("code", AGY_SIGN_IN_COPY.code_rejected);
+      throw new FieldError("code", AGY_SIGN_IN_CODE_EMPTY);
     for (const t of a.timers) this.clearTimer(t);
     a.timers.clear();
     a.state = "checking";

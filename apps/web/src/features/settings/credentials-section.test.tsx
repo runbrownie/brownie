@@ -11,6 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { Profiler } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { notify } from "@/components/ui/toaster";
 import { credentialsQueryOptions, harnessesQueryOptions } from "@/features/settings/api";
 import { bindSheetQueryClient, sheetBodies } from "@/features/sheets/sheet-bodies";
 import { json, mockApi } from "@/test/mock-api";
@@ -22,6 +23,7 @@ const navigate = vi.fn();
 const openSheet = vi.fn();
 const expirySpy = vi.fn();
 
+vi.mock("@/components/ui/toaster", () => ({ notify: vi.fn() }));
 vi.mock("@tanstack/react-router", async (orig) => ({
   ...(await orig<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
@@ -554,4 +556,62 @@ test("no rate-limit line for Antigravity rows; a refusal's pause still shows (M8
     expect(row(name)).not.toHaveTextContent(/rate-limit|Rate-limited|Within limits/i);
   expect(row("gem-paused")).toHaveTextContent(/Rate-limited/);
   expect(row("claude-work")).toHaveTextContent("No rate-limit data yet");
+});
+
+test("a Google sign-in added in Settings says so in one inline line, with the account's email, and no toast", async () => {
+  const added = google({ name: "dana-google" });
+  mockApi({
+    "GET /api/harnesses": () =>
+      json({
+        harnesses: [
+          {
+            id: "antigravity",
+            label: HARNESSES.antigravity.label,
+            installed: true,
+            harnessCapabilities: HARNESSES.antigravity.capabilities,
+            credentialKinds: [...HARNESSES.antigravity.credentialKinds],
+          },
+        ],
+      }),
+    "GET /api/credentials": () => json({ credentials: [added] }),
+    "GET /api/agy-sign-in": () => json({ available: true, attempt: { state: "idle" } }),
+    "POST /api/agy-sign-in": () =>
+      json({
+        attempt: {
+          state: "waiting_code",
+          url: "https://accounts.example.com/o/oauth2/auth?state=SYNTHETIC",
+          expiresAt: new Date(Date.now() + 9 * 60_000).toISOString(),
+        },
+      }),
+    "POST /api/agy-sign-in/code": () =>
+      json({
+        attempt: { state: "done", credential: added, email: "dana@example.com", outcome: "added" },
+      }),
+  });
+  renderSection([]);
+  await userEvent.click(screen.getByRole("button", { name: "Add credential" }));
+  const form = await screen.findByRole("form", { name: "Add credential" });
+  await userEvent.click(await within(form).findByRole("button", { name: "Start sign-in" }));
+  await userEvent.type(await within(form).findByLabelText("Code or address"), "4/SYNTHETIC");
+  await userEvent.click(within(form).getByRole("button", { name: "Sign in and add" }));
+  const line = await screen.findByText("Added dana-google · signed in as dana@example.com");
+  expect(line).toBeInTheDocument();
+  expect(screen.getAllByText(/dana@example\.com/)).toHaveLength(1);
+  expect(notify).not.toHaveBeenCalled();
+});
+
+test("?credential= names an Antigravity credential a refusal named: its row is scrolled to, tinted and focused", async () => {
+  renderSection(
+    [
+      cred(),
+      google({ rejected: true, lastError: GOOGLE_SIGN_IN_LOST }),
+      google({ name: "gem-key", kind: "api_key" }),
+    ],
+    { arriveAt: "gem" },
+  );
+  const row = document.querySelector<HTMLElement>('[data-name="gem"]');
+  await waitFor(() => expect(row).toHaveAttribute("data-arrived"));
+  expect(within(row as HTMLElement).getByRole("button", { name: "Sign in again" })).toHaveFocus();
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll("[data-arrived]")).toHaveLength(1);
 });

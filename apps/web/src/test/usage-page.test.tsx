@@ -244,6 +244,9 @@ test("usage shows — Not reported for Antigravity, and a refusal's pause still 
   expect(cells[1]).toHaveTextContent("Google account");
   expect(cells[4]).toHaveTextContent("—");
   expect(within(cells[4] as HTMLElement).getByText("Not reported")).toBeInTheDocument();
+  // Stacked under the name (below md), where no column header explains a dash: muted words instead.
+  expect(cells[0]).toHaveTextContent("Rate limit not reported");
+  expect(cells[0]).not.toHaveTextContent("—");
   expect(google).not.toHaveTextContent(/No rate-limit data|Within limits/);
   expect(within(key as HTMLElement).getAllByRole("cell")[4]).toHaveTextContent(/^Rate-limited/);
 });

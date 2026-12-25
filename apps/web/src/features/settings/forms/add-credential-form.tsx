@@ -118,7 +118,8 @@ export function AddCredentialForm({
   submitLabel?: string;
   /** False when the form opens with its host's page rather than on a press: the page's own focus stays. */
   autoFocus?: boolean;
-  onDone(c: CredentialSummary): void;
+  /** `signedInAs`: a Google sign-in's email, for the host's one success line (spec §8: shown once, kept nowhere). */
+  onDone(c: CredentialSummary, signedInAs?: string): void;
   onCancel(): void;
 }) {
   const qc = useQueryClient();
@@ -212,9 +213,9 @@ export function AddCredentialForm({
           : undefined,
     },
   });
-  const done = (c: CredentialSummary) => {
+  const done = (c: CredentialSummary, signedInAs?: string) => {
     if (pick) remember(c.harness);
-    onDone(c);
+    onDone(c, signedInAs);
   };
   // The panel has settled the credential on the server: the list has it, the form hands it to its host.
   async function finishChatgpt(n: string) {
@@ -226,11 +227,8 @@ export function AddCredentialForm({
     } else onCancel();
   }
   const s = useSignIn({ purpose: "create", fields: f, outcome: o, onDone: done });
-  // The success line names the Google account once ("Signed in as <email>"); the email is kept nowhere.
-  const finishGoogle = (r: AgyDone) => {
-    notify({ text: GOOGLE_SIGN_IN_MSG.signedInAs(r.email) });
-    done(r.credential);
-  };
+  // The host's success line names the Google account once, with the credential; the email is kept nowhere.
+  const finishGoogle = (r: AgyDone) => done(r.credential, r.email);
   const g = useAgySignIn({
     purpose: "create",
     fields: f,

@@ -1,4 +1,5 @@
 import {
+  AGY_SIGN_IN_CODE_EMPTY,
   AGY_SIGN_IN_COPY,
   AGY_SIGN_IN_DUPLICATE_UNNAMED,
   type AgySignInView,
@@ -232,7 +233,7 @@ export function useAgySignIn(o: {
     if (pending !== undefined || checking || !waiting) return;
     o.outcome.clear();
     if (code.trim() === "") {
-      o.fields.set("code", AGY_SIGN_IN_COPY.code_rejected, { focus: true });
+      o.fields.set("code", AGY_SIGN_IN_CODE_EMPTY, { focus: true });
       return;
     }
     setPending("submit");

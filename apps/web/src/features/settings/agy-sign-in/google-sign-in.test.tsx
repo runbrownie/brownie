@@ -102,7 +102,7 @@ test("the idle help line shows once above Start sign-in and is gone while waitin
   expect(within(form).queryByText(HELP)).toBeNull();
 });
 
-test("Google sign-in: open page, paste code, success shows Signed in as", async () => {
+test("Google sign-in: open page, paste code, the host gets the credential and the email it signed in as", async () => {
   routes[CODE] = () =>
     ok({
       attempt: {
@@ -124,17 +124,17 @@ test("Google sign-in: open page, paste code, success shows Signed in as", async 
   expect(primary(form)).toHaveTextContent("Sign in and add");
   await userEvent.type(field, SYN_CODE);
   await userEvent.click(primary(form));
-  await waitFor(() => expect(onDone).toHaveBeenCalledWith(cred()));
+  // The email goes to the host's one success line, with the name: shown once, no toast.
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(cred(), "person@example.com"));
   expect(calls.find((c) => `${c.method} ${c.url}` === CODE)?.body).toEqual({ code: SYN_CODE });
   // The start names nothing for a new credential: the server names it from the account.
   expect(calls.find((c) => `${c.method} ${c.url}` === START)?.body).toEqual({});
-  expect(notify).toHaveBeenCalledTimes(1);
-  expect(notify).toHaveBeenCalledWith({ text: "Signed in as person@example.com" });
+  expect(notify).not.toHaveBeenCalled();
 });
 
 test.each([
   ["expired", undefined, AGY_SIGN_IN_COPY.expired],
-  ["code_rejected", undefined, "Paste the code or the address."],
+  ["code_rejected", undefined, "Google didn't accept that code. Start sign-in again."],
   ["incomplete", undefined, "Sign-in didn't complete. Try again."],
   ["duplicate", "work-google", "This Google account is already added as work-google."],
   ["duplicate", undefined, "This Google account is already added."],
@@ -182,7 +182,9 @@ test("while agy checks past the submit's wait, the form polls the view for the o
       attempt: { state: "done", credential: cred(), email: "p@example.com", outcome: "added" },
     });
   await userEvent.click(primary(form));
-  await waitFor(() => expect(onDone).toHaveBeenCalledWith(cred()), { timeout: 4000 });
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(cred(), "p@example.com"), {
+    timeout: 4000,
+  });
 });
 
 test("closing the form while the page waits for a code cancels the attempt on the server", async () => {

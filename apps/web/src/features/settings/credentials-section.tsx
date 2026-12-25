@@ -39,6 +39,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { chiefsOfStaffOf } from "@/features/principals/hidden-carriers";
+import { GOOGLE_SIGN_IN_MSG } from "@/features/settings/agy-sign-in/google-sign-in";
 import {
   credentialsQueryOptions,
   deleteCredential,
@@ -742,12 +743,19 @@ export function CredentialsSection(p: { arriveAt?: string }) {
             setAdding(false);
             focusLater("credentials-add");
           }}
-          onDone={(c) => {
+          onDone={(c, signedInAs) => {
             upsert(c);
             setAdding(false);
-            // A ChatGPT sign-in toasts "Added <name>" itself as the form closes: no second line.
+            // A ChatGPT sign-in toasts "Added <name>" itself as the form closes: no second line. A Google sign-in's
+            // line names the account it signed in as, once.
             if (c.kind !== "chatgpt")
-              setOutcome({ tone: "success", content: `Added ${c.name}.`, focusKey: Date.now() });
+              setOutcome({
+                tone: "success",
+                content: signedInAs
+                  ? GOOGLE_SIGN_IN_MSG.added(c.name, signedInAs)
+                  : `Added ${c.name}.`,
+                focusKey: Date.now(),
+              });
             void refresh();
           }}
         />

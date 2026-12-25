@@ -18,13 +18,16 @@ export type AgySignInFailure = (typeof AGY_SIGN_IN_FAILURES)[number];
 /** The failure copy (CPO, verbatim). */
 export const AGY_SIGN_IN_COPY = {
   expired: "The sign-in expired. Start it again.",
-  code_rejected: "Paste the code or the address.",
+  code_rejected: "Google didn't accept that code. Start sign-in again.",
   incomplete: "Sign-in didn't complete. Try again.",
   duplicate: "This Google account is already added as {name}.",
   account_mismatch:
     "That was a different Google account. Sign in with the same one to replace this credential.",
   start_failed: "Couldn't start sign-in. Try again.",
 } as const satisfies Partial<Record<AgySignInFailure, string>>;
+
+/** A paste refused before it reaches agy (empty, or not one line): the attempt keeps waiting for the code. */
+export const AGY_SIGN_IN_CODE_EMPTY = "Paste the code or the address.";
 
 /** The duplicate failure when the server names no credential. */
 export const AGY_SIGN_IN_DUPLICATE_UNNAMED = "This Google account is already added.";
@@ -108,5 +111,5 @@ export const agyAttemptResponseSchema = z.object({ attempt: agySignInStateSchema
 export const startAgySignInBodySchema = z.strictObject({ replace: nameSchema.optional() });
 /** The pasted code or callback URL, written to agy as given. */
 export const agySignInCodeBodySchema = z.strictObject({
-  code: z.string().max(AGY_SIGN_IN_MAX_CODE, AGY_SIGN_IN_COPY.code_rejected),
+  code: z.string().max(AGY_SIGN_IN_MAX_CODE, AGY_SIGN_IN_CODE_EMPTY),
 });

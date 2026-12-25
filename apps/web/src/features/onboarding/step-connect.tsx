@@ -30,11 +30,16 @@ export const STEP_ONE_HELP_WITH_GOOGLE =
 const SHARED_NOTE = "Shared with everyone on this team";
 
 /** The account a harness's credential is, by the name the person signed in with (design §3.1, §3.2). */
-const ACCOUNT_OF: Record<HarnessId, string> = {
-  antigravity: "Google",
+const ACCOUNT_OF: Record<Exclude<HarnessId, "antigravity">, string> = {
   claude: "Claude",
   codex: "Codex",
 };
+
+/** What the team radio offers, named by the credential's kind where its harness has two (TL, PR 7 round 1). */
+function accountLabel(c: Pick<CredentialSummary, "harness" | "kind">): string {
+  if (c.harness === "antigravity") return c.kind === "google" ? "Google account" : "Gemini API key";
+  return `${ACCOUNT_OF[c.harness]} account`;
+}
 
 /** A credential step 2 can run with (as step 2 reads it): one that wasn't rejected. */
 const usable = (c: CredentialSummary) => !c.rejected;
@@ -151,9 +156,9 @@ export function StepConnectBody({
 
   const harnesses = new Set(usableOnes.map((c) => c.harness));
   const mixed = harnesses.size > 1;
-  const teamLabel = mixed
-    ? "Use a team account"
-    : `Use the team's ${ACCOUNT_OF[usableOnes[0]?.harness ?? "claude"]} account`;
+  // One harness: the selected credential names it (Antigravity's two kinds read differently).
+  const teamLabel =
+    mixed || !current ? "Use a team account" : `Use the team's ${accountLabel(current)}`;
   return (
     <div className="grid gap-6">
       <div className="grid gap-3">
