@@ -3,6 +3,7 @@ import { emptyFolder, onRunner, syncLinks } from "../../drive/folders.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
 import { secretNamesOf } from "../codex/mcp.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
+import { checkAgyAccountFile, syncAgyTokenLink } from "./credential.ts";
 import { agyHooksJson } from "./hooks-json.ts";
 import { agyMcpServers } from "./mcp.ts";
 import { agyCustomizationMessage, findAgyCustomization } from "./repo-check.ts";
@@ -14,7 +15,9 @@ import { agySettingsJson } from "./settings-json.ts";
  * read-only for the agent, its skills as server links in `config/skills/`, and `config/agents`, `plugins` and `rules`
  * emptied with `mcp_config.json` reset to `{}` so an agent can't plant one beside Brownie's. The instruction file
  * (`AGENTS.md`) is written by `DrivePrepare`. MCP servers go per session over ACP (spec §9): the start passes
- * `sessionMcpServers` into the spec, with `${VAR}` placeholders the driver fills in, so none is written here.
+ * `sessionMcpServers` into the spec, with `${VAR}` placeholders the driver fills in, so none is written here. A Google
+ * sign-in's token is a server link to its account's file (spec §8, `syncAgyTokenLink`), and a missing account file fails
+ * the start as a lost sign-in; any other credential leaves no token file.
  */
 export async function prepareAgyWorkspace(
   ctx: WorkspaceContext,
@@ -40,6 +43,9 @@ export async function prepareAgyWorkspace(
     ctx.skills.map((s) => ({ name: s.name, target: s.dir })),
   );
   for (const d of ["agents", "plugins", "rules"]) await emptyFolder(drive, `${home}/config/${d}`);
+  const account = ctx.credential.kind === "google" ? ctx.credential.accountKey : undefined;
+  const accountEtag = account === undefined ? undefined : await checkAgyAccountFile(drive, account);
+  await syncAgyTokenLink(drive, home, account, ctx.log);
   await drive.write(`${home}/config/mcp_config.json`, Buffer.from("{}"));
   await ctx.writeGenerated(
     `${home}/antigravity-cli/settings.json`,
@@ -57,6 +63,7 @@ export async function prepareAgyWorkspace(
     configDir: runnerHome,
     mcpLeftOut: mcp.leftOut,
     sessionMcpServers: mcp.servers,
+    ...(accountEtag !== undefined ? { accountEtag } : {}),
   };
 }
 

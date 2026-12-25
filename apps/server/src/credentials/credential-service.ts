@@ -5,6 +5,7 @@ import {
   CREDENTIAL_CHANGED,
   type CredentialKind,
   type CredentialSummary,
+  GOOGLE_SIGN_IN_LOST,
   type HarnessId,
   MSG,
 } from "@brownie/shared";
@@ -26,7 +27,7 @@ import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
 import { lockAccount } from "./chatgpt-refresh.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
-import { clearSignInLost } from "./sign-in-lost.ts";
+import { clearSignInLost, type SignInLost } from "./sign-in-lost.ts";
 
 const aad = (id: string) => `credentials:${id}`;
 
@@ -88,6 +89,8 @@ export class CredentialService {
       log?: { warn: (obj: object, msg: string) => void };
       /** Records a removal once it has committed (spec §6.2): by name, never the value. */
       actions?: OrgActionsPort;
+      /** T-23 spec §16 M6: a Google sign-in Verify found lost raises its per-kind lost-sign-in item. */
+      signInLost?: Pick<SignInLost, "raise">;
     },
   ) {}
 
@@ -655,6 +658,20 @@ export class CredentialService {
       )
       .where(eq(schema.credentials.id, row.id))
       .returning();
+    // A lost Google sign-in (marked by its `lastError`, as ChatGPT's is) tells people the way a refusal does. Its
+    // agents' count and the one Inbox item are `SignInLost`'s; it raises only while the mark is still there.
+    if (
+      !r.ok &&
+      r.kind === "rejected" &&
+      row.kind === "google" &&
+      row.accountKey &&
+      r.message === GOOGLE_SIGN_IN_LOST
+    )
+      await this.d.signInLost
+        ?.raise("google", row.accountKey)
+        .catch((err: unknown) =>
+          this.d.log?.warn({ err }, "could not raise the lost Google sign-in's Inbox item"),
+        );
     return this.summarize(updated ?? row, viewer);
   }
 

@@ -43,7 +43,7 @@ const prepare = () =>
     harnesses,
     generatedAcl: async () => [],
     log: { info: (o, msg) => void logged.push({ o, msg }) },
-    onSignInLost: async (accountKey, etag) => void lost.push([accountKey, etag]),
+    onSignInLost: async (_kind, accountKey, etag) => void lost.push([accountKey, etag]),
   });
 
 /** A Codex start of `dev` on a Docker runner, on `credential`. */

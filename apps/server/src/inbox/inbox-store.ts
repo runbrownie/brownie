@@ -6,7 +6,7 @@ import {
   type InboxItem,
   MESSAGE_KINDS,
   plainPreview,
-  SIGN_IN_LOST_NOTICE,
+  signInLostKind,
   taskKey,
 } from "@brownie/shared";
 import {
@@ -450,7 +450,7 @@ export class InboxStore {
             expiresAt: r.credExpiresAt?.toISOString() ?? null,
             // A lost sign-in's item lives only while the sign-in is lost: signing in again deletes it.
             current:
-              r.m.notice === SIGN_IN_LOST_NOTICE ||
+              signInLostKind(r.m.notice) !== undefined ||
               r.credNotifiedAt?.getTime() === r.m.createdAt.getTime(),
           },
           link: { kind: "credential", name: r.credName },

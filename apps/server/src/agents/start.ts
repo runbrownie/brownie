@@ -13,6 +13,7 @@ import {
 import type { Config } from "../config.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import type { DrivePrepare, Prepared } from "../drive/prepare.ts";
+import { agySignInAgain } from "../harnesses/antigravity/credential.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { Neighborhood } from "../messaging/neighborhood.ts";
 import {
@@ -497,8 +498,12 @@ export function createPrepareStart(d: {
           mcpUrl: `${listenerUrl}/mcp`,
         });
       } catch (err) {
-        if (err instanceof AccountLostError)
-          throw new SignInLostStartError(err.message, err.diagnosis, cred.name);
+        if (err instanceof AccountLostError) {
+          // T-23 spec §8: a lost Google sign-in at a start names its credential, as a refusal does.
+          const message = err.kind === "google" ? agySignInAgain(cred.name) : err.message;
+          const diagnosis = err.kind === "google" ? message : err.diagnosis;
+          throw new SignInLostStartError(message, diagnosis, cred.name, err.kind);
+        }
         if (err instanceof WorkspaceError)
           throw new AgentStartError(err.message, err.fix, err.diagnosis);
         throw err;

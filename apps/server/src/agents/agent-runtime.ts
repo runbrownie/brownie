@@ -37,14 +37,17 @@ import {
   type HarnessId,
   isBrowserProxyChange,
   isFactRow,
+  isSignInKind,
   type LiveCron as LiveCronView,
   type LiveFrame,
   type MessageKind,
   type PausingFor,
   type QueueItem,
   type SessionEvent,
-  SIGN_IN_LOST_NOTICE,
+  type SignInKind,
   type SysboxSupport,
+  signInLostNotice,
+  signInLostTitle,
   statusOf,
   type TakeoverLive,
   taskKey,
@@ -267,16 +270,25 @@ export function mergeSnapshot(prev: ProcessPart | undefined, snap: ProcessPart):
   return { proc: snap.proc, descendants: [...byPid.values()] };
 }
 
-/** Runners spec §10.3: the agent's quiet notice row for a lost ChatGPT sign-in; it links to Settings → Credentials. */
-function signInLostNotice(harness: HarnessId, credential: string) {
+/**
+ * Runners spec §10.3, T-23 spec §16 M6: the agent's quiet notice row for a lost sign-in of `kind`; it links to Settings →
+ * Credentials.
+ */
+function signInLostRow(harness: HarnessId, kind: SignInKind, credential: string) {
   return {
     type: "notice" as const,
     harness,
-    nativeType: SIGN_IN_LOST_NOTICE,
-    text: `ChatGPT sign-in for ${credential} expired, sign in again`,
+    nativeType: signInLostNotice(kind),
+    text: `${signInLostTitle(kind, credential)}, sign in again`,
     level: "warning" as const,
   };
 }
+
+/** The harness a sign-in of `kind` runs. */
+const HARNESS_OF_SIGN_IN: Record<SignInKind, HarnessId> = {
+  chatgpt: "codex",
+  google: "antigravity",
+};
 
 /** The process part with the carried pids added to its descendants (the process's own entry wins on a shared pid). */
 function withCarried(
@@ -4603,7 +4615,10 @@ export class AgentRuntime {
     // Runners spec §10.3: a start that found the account file unusable gets the same quiet notice row as a stream that
     // lost the sign-in.
     if (raw instanceof SignInLostStartError)
-      await this.append(null, signInLostNotice("codex", raw.credential));
+      await this.append(
+        null,
+        signInLostRow(HARNESS_OF_SIGN_IN[raw.kind], raw.kind, raw.credential),
+      );
     await this.setErrored(message, "start");
     this.publishStatus();
     return known ? err : new AgentStartError(message);
@@ -5267,11 +5282,15 @@ export class AgentRuntime {
       ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
       : undefined;
     const signIn = this.d.signInLost;
+    const credentialKind = identity?.kind;
+    const signInKind = isSignInKind(credentialKind) ? credentialKind : undefined;
     const account =
-      identity?.kind === "chatgpt" && identity.accountKey && signIn
+      signInKind && identity?.accountKey && signIn
         ? {
             key: identity.accountKey,
-            ...(await signIn.stateOf(identity.accountKey).catch(() => ({ marked: false }))),
+            ...(await signIn
+              .stateOf(signInKind, identity.accountKey)
+              .catch(() => ({ marked: false }))),
           }
         : undefined;
     const credential = identity
@@ -5299,15 +5318,23 @@ export class AgentRuntime {
       });
       lost = verdict === "lost";
     }
-    if (lost && credential) {
+    if (lost && credential && signInKind) {
       // Runners spec §10.3: no retry (the sign-in is gone). The agent errors, its quiet notice row links to Settings →
       // Credentials, and the account's one Inbox item counts it (`SignInLost` marks the credential lost).
       await this.setErrored(bad.message, "start");
-      await this.append(this.openTurnId, signInLostNotice(this.procHarness, credential.name));
-      // A sign-in already marked lost raises here; one the server's refresh just found lost was raised by it.
+      await this.append(
+        this.openTurnId,
+        signInLostRow(this.procHarness, signInKind, credential.name),
+      );
+      // A ChatGPT sign-in already marked lost raises here; one the server's refresh just found lost was raised by it.
+      // A Google sign-in's refusal marks it lost here, while its token file is still the one this process started on.
       if (bad.lostSignIn !== undefined)
         await signIn
-          ?.raise(bad.lostSignIn)
+          ?.raise(
+            signInKind,
+            bad.lostSignIn,
+            signInKind === "google" ? { etag: startEtag } : undefined,
+          )
           .catch((err: unknown) =>
             this.d.log.error(
               { err, agent: this.agent.handle },

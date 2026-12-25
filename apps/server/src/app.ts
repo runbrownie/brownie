@@ -427,6 +427,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // The skills' carriers read the config store, the kits and the Library, which exist further down.
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
   let accounts: (() => Promise<AccountCarrier[]>) | undefined;
+  let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
   const acl = new AclSync({
     db: deps.db,
     drive,
@@ -446,6 +447,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Who uses a credential, secret, project or skill: read from the agents' config files.
   const readModel = new ConfigReadModel({ db: deps.db, configs: configStore });
   accounts = accountCarriers({ db: deps.db, readModel });
+  // T-23 spec §16 M6: who is on each Google account, for its lost-sign-in count.
+  googleAccounts = accountCarriers({ db: deps.db, readModel, kind: "google" });
   // S10 §8.2: the settings row loads before anything that reads it (the runtimes, boot reconciliation).
   const settings = await TeamSettings.load(deps.db, app.log, () => orgActions);
   app.decorate("teamSettings", settings);
@@ -469,12 +472,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.decorate("orgActions", orgActions);
   // C1: every Inbox write tells its people once it has committed.
   const inbox = new InboxStore({ db: deps.db, store, bus, log: app.log });
-  // Runners spec §10.3: a lost ChatGPT sign-in's one Inbox item per account.
+  // Runners spec §10.3, T-23 spec §16 M6: a lost sign-in's one Inbox item per account, per kind.
   const signInLost = new SignInLost({
     db: deps.db,
     drive,
     inbox,
-    carriers: async () => (accounts ? accounts() : []),
+    carriers: async (kind) => {
+      const of = kind === "google" ? googleAccounts : accounts;
+      return of ? of() : [];
+    },
     // The clock is set further down; read when the item is written.
     now: () => clock(),
     // Built further down; read when an agent reports a refresh failure.
@@ -804,7 +810,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
     log: app.log,
-    onSignInLost: (accountKey, etag) => signInLost.raise(accountKey, { etag }),
+    onSignInLost: (kind, accountKey, etag) => signInLost.raise(kind, accountKey, { etag }),
   });
   // Runners spec §11: whether the browser can run is its runner's to say (its Isolation's), asked of the agent's runner
   // by name. A runner this server doesn't know has nothing to warn about here: the browser's own start reads it as
@@ -1187,6 +1193,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     now: clock,
     log: app.log,
     actions: orgActions,
+    signInLost,
   });
   app.decorate("credentials", credentials);
   // I3 §5.4: before UserAdminService, which ends a disabled user's attempt.
@@ -1454,7 +1461,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     lock,
     now: clock,
     log: app.log,
-    onLost: (accountKey) => signInLost.raise(accountKey),
+    onLost: (accountKey) => signInLost.raise("chatgpt", accountKey),
   });
   const expiryCheck = new ExpiryCheck({
     db: deps.db,

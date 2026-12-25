@@ -117,11 +117,40 @@ export type Envelope = z.infer<typeof envelopeSchema>;
 
 /** `notice` is a Brownie notice (an agent errored, ...); `credential` is a Brownie fact about a credential; a chat message is the Chat's, never an item (I1 §6.7). */
 export const INBOX_KINDS = ["notice", "mention", "task_event", "credential"] as const;
+/** The credential kinds that are an account sign-in, whose sign-in can be lost (runners spec §10.3, T-23 spec §8). */
+export const SIGN_IN_KINDS = ["chatgpt", "google"] as const;
+export type SignInKind = (typeof SIGN_IN_KINDS)[number];
+export const isSignInKind = (kind: string | null | undefined): kind is SignInKind =>
+  (SIGN_IN_KINDS as readonly string[]).includes(kind ?? "");
+
 /**
- * Runners spec §10.3: the notice of a lost ChatGPT sign-in, on the account's one `credential` Inbox item and on each
- * affected agent's quiet notice row (its `nativeType`).
+ * Runners spec §10.3, T-23 spec §16 M6: the notice of a lost sign-in, per credential kind (`<kind>_sign_in_lost`), on
+ * the account's one `credential` Inbox item and on each affected agent's quiet notice row (its `nativeType`).
  */
-export const SIGN_IN_LOST_NOTICE = "chatgpt_sign_in_lost";
+export const signInLostNotice = (kind: SignInKind) => `${kind}_sign_in_lost` as const;
+
+/** The kind whose lost-sign-in notice `notice` is; undefined for any other notice. */
+export function signInLostKind(notice: string | null | undefined): SignInKind | undefined {
+  return SIGN_IN_KINDS.find((k) => notice === signInLostNotice(k));
+}
+
+/** Who a lost sign-in is with, and the harness its agents can't run (ChatGPT's copy unchanged; Google's is the CPO's). */
+const SIGN_IN_OF: Record<SignInKind, { account: string; harness: string }> = {
+  chatgpt: { account: "ChatGPT", harness: "Codex" },
+  google: { account: "Google", harness: "Antigravity" },
+};
+
+/** The lost sign-in's line, naming the credential: "Google sign-in for {name} expired". */
+export const signInLostTitle = (kind: SignInKind, name: string): string =>
+  `${SIGN_IN_OF[kind].account} sign-in for ${name} expired`;
+
+/** The Inbox item's body: how many agents are on the account. */
+export const signInLostBody = (kind: SignInKind, agents: number): string =>
+  `${agents} ${agents === 1 ? "agent" : "agents"} can't run ${SIGN_IN_OF[kind].harness} until you sign in again.`;
+
+/** The push's title: it names no account (a lock screen). */
+export const signInLostPush = (kind: SignInKind): string =>
+  `${SIGN_IN_OF[kind].account} sign-in expired`;
 export const loopHoldSchema = z.object({
   id: z.string(),
   agents: z.tuple([

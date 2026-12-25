@@ -1,10 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
-import { CHATGPT_SIGN_IN_LOST } from "@brownie/shared";
+import {
+  CHATGPT_SIGN_IN_LOST,
+  GOOGLE_SIGN_IN_LOST,
+  signInLostBody,
+  signInLostKind,
+  signInLostNotice,
+  signInLostPush,
+  signInLostTitle,
+} from "@brownie/shared";
 import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
-import { accountFile } from "../drive/layout.ts";
+import { accountFile, agyAccountTokenFile } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { containerRefreshRunner } from "../harnesses/codex/sign-in/refresh-run.ts";
 import { FakePushSender } from "../push/sender.ts";
@@ -84,7 +92,7 @@ const itemsAbout = async (name: string) =>
 test("three agents losing one sign-in make one Inbox item that counts three", async () => {
   const s = await signInWith(3);
 
-  for (let i = 0; i < 3; i++) await h.app.signInLost.raise(s.accountKey, missing);
+  for (let i = 0; i < 3; i++) await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
 
   const items = await itemsAbout(s.name);
   expect(items).toHaveLength(1);
@@ -104,12 +112,12 @@ test("three agents losing one sign-in make one Inbox item that counts three", as
 
 test("a second loss on the same account updates the item instead of adding one", async () => {
   const s = await signInWith(1);
-  await h.app.signInLost.raise(s.accountKey, missing);
+  await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
   const [first] = await itemsAbout(s.name);
   expect(first?.preview).toBe("1 agent can't run Codex until you sign in again.");
 
   await s.addAgent();
-  await h.app.signInLost.raise(s.accountKey, missing);
+  await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
 
   const items = await itemsAbout(s.name);
   expect(items.map((i) => i.id)).toEqual([first?.id]);
@@ -136,7 +144,7 @@ test("the push names no account", async () => {
   });
   sender.sent.length = 0;
 
-  await h.app.signInLost.raise(s.accountKey, missing);
+  await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
   await h.app.push.idle();
 
   expect(sender.sent).toHaveLength(1);
@@ -155,7 +163,7 @@ test("the push names no account", async () => {
 
 test("signing in again clears the item", async () => {
   const s = await signInWith(2);
-  await h.app.signInLost.raise(s.accountKey, missing);
+  await h.app.signInLost.raise("chatgpt", s.accountKey, missing);
   expect(await itemsAbout(s.name)).toHaveLength(1);
 
   await h.app.credentials.fromChatgptSignIn({
@@ -168,11 +176,11 @@ test("signing in again clears the item", async () => {
   const [row] = await h.db.select().from(schema.credentials).where(eq(schema.credentials.id, s.id));
   expect(row?.rejectedAt).toBeNull();
   // A raise for the old loss, arriving after the sign-in: nothing is re-marked, no item.
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise("chatgpt", s.accountKey);
   expect(await itemsAbout(s.name)).toEqual([]);
   expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
   // A later loss (a start that found the file unusable) raises a new item.
-  await h.app.signInLost.raise(s.accountKey, {
+  await h.app.signInLost.raise("chatgpt", s.accountKey, {
     etag: (await appDrive.stat(accountFile(s.accountKey)))?.etag,
   });
   expect(await itemsAbout(s.name)).toHaveLength(1);
@@ -212,7 +220,7 @@ test("a sign-in the server's refresh marked dead raises the same item", async ()
     lock: new KeyedMutex(),
     now: () => NOW,
     log: { info: quiet, warn: quiet, error: quiet },
-    onLost: (accountKey) => h.app.signInLost.raise(accountKey),
+    onLost: (accountKey) => h.app.signInLost.raise("chatgpt", accountKey),
   });
 
   await refresh.run();
@@ -224,7 +232,7 @@ test("a sign-in the server's refresh marked dead raises the same item", async ()
     preview: "2 agents can't run Codex until you sign in again.",
   });
   // An agent of the account losing it as well updates that item.
-  await h.app.signInLost.raise(s.accountKey);
+  await h.app.signInLost.raise("chatgpt", s.accountKey);
   expect((await itemsAbout(s.name)).map((i) => i.id)).toEqual(items.map((i) => i.id));
 });
 
@@ -288,7 +296,7 @@ function accountWorld(
     log: { ...log, warn: log.info, error: log.info },
     onLost: async (accountKey) => {
       await o.beforeRaise?.();
-      await lost.raise(accountKey);
+      await lost.raise("chatgpt", accountKey);
     },
   });
   const lost = new SignInLost({
@@ -346,7 +354,7 @@ test("a reused token on an unchanged file whose server refresh fails for good is
 
   expect(await w.lost.confirm(s.accountKey, await w.etag())).toBe("lost");
   // A second agent of the account reporting the same: the account is marked already, the item stays one.
-  await w.lost.raise(s.accountKey);
+  await w.lost.raise("chatgpt", s.accountKey);
 
   expect(w.codex.runs).toBe(1);
   const items = await itemsAbout(s.name);
@@ -402,7 +410,7 @@ test("a start's unusable file is not marked lost once a fresh file replaced it",
   // A fresh sign-in wrote the file after the start read it.
   await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
 
-  await w.lost.raise(s.accountKey, { etag: seen });
+  await w.lost.raise("chatgpt", s.accountKey, { etag: seen });
 
   expect(w.logs).toContain("chatgpt.refresh_raced");
   expect(await itemsAbout(s.name)).toEqual([]);
@@ -475,4 +483,126 @@ test("a model list whose call failed still writes back the copy Codex refreshed"
   const now = await w.drive.read(accountFile(s.accountKey));
   expect(JSON.parse(now?.body.toString("utf8") ?? "{}").tokens.refresh_token).toBe("rt-9");
   expect(w.logs).toContain("chatgpt.written_back");
+});
+
+/** A Google sign-in credential (spec §8) and `agents` Antigravity agents on it, with its token file on the drive. */
+async function googleWith(agents: number) {
+  const accountKey = randomUUID().replaceAll("-", "").slice(0, 16);
+  const name = `google-${accountKey}`;
+  const id = randomUUID();
+  await h.db.insert(schema.credentials).values({
+    id,
+    name,
+    harness: "antigravity",
+    kind: "google",
+    valueEnc: null,
+    accountKey,
+  });
+  await appDrive.write(agyAccountTokenFile(accountKey), Buffer.from("FAKE-agy-token"));
+  const addAgent = () =>
+    h.seedAgent({
+      handle: `agy${++n}`,
+      harness: "antigravity",
+      credentialKind: "api_key",
+      yaml: { credential: name },
+    });
+  for (let i = 0; i < agents; i++) await addAgent();
+  const etag = async () => (await appDrive.stat(agyAccountTokenFile(accountKey)))?.etag;
+  return { accountKey, name, id, addAgent, etag };
+}
+
+test("raise(google) marks only google rows of that key", async () => {
+  const g = await googleWith(1);
+  // A ChatGPT sign-in that happens to carry the same account key.
+  const other = randomUUID();
+  await h.db.insert(schema.credentials).values({
+    id: other,
+    name: `chatgpt-same-${g.accountKey}`,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: g.accountKey,
+  });
+
+  await h.app.signInLost.raise("google", g.accountKey, { etag: await g.etag() });
+
+  const row = await credentialOf(g.id);
+  expect(row?.rejectedAt).not.toBeNull();
+  expect(row?.lastError).toBe(GOOGLE_SIGN_IN_LOST);
+  const untouched = await credentialOf(other);
+  expect(untouched?.rejectedAt).toBeNull();
+  expect(untouched?.lastError).toBeNull();
+  expect(await h.app.signInLost.stateOf("google", g.accountKey)).toEqual({ marked: true });
+  expect(await h.app.signInLost.stateOf("chatgpt", g.accountKey)).toEqual({ marked: false });
+  // A start that read an older token file than the one there now marks nothing.
+  const g2 = await googleWith(1);
+  await h.app.signInLost.raise("google", g2.accountKey, { etag: '"older"' });
+  expect((await credentialOf(g2.id))?.rejectedAt).toBeNull();
+  expect(await itemsAbout(g2.name)).toEqual([]);
+});
+
+test("the google notice uses the CPO copy and id google_sign_in_lost", async () => {
+  const g = await googleWith(1);
+  const [session] = await h.db
+    .select({ id: schema.sessions.id })
+    .from(schema.sessions)
+    .where(eq(schema.sessions.userId, or.id))
+    .orderBy(desc(schema.sessions.createdAt))
+    .limit(1);
+  if (!session) throw new Error("no session");
+  await h.app.push.baseline(or.id);
+  await h.db.insert(schema.pushSubscriptions).values({
+    id: `sub-${g.accountKey}`,
+    userId: or.id,
+    sessionId: session.id,
+    endpoint: `https://push.example.test/${g.accountKey}`,
+    p256dh: "p256dh-key",
+    auth: "auth-key",
+  });
+  sender.sent.length = 0;
+
+  await h.app.signInLost.raise("google", g.accountKey, { etag: await g.etag() });
+  await h.app.push.idle();
+
+  const [first] = await itemsAbout(g.name);
+  expect(first).toMatchObject({
+    kind: "credential",
+    notice: "google_sign_in_lost",
+    preview: "1 agent can't run Antigravity until you sign in again.",
+    link: { kind: "credential", name: g.name },
+    credential: { name: g.name, current: true },
+  });
+  expect(sender.sent).toHaveLength(1);
+  expect(sender.sent[0]?.payload).toMatchObject({
+    title: "Google sign-in expired",
+    url: `/settings/credentials?${new URLSearchParams({ credential: g.name })}`,
+  });
+  const shown = `${sender.sent[0]?.payload?.title} ${sender.sent[0]?.payload?.body}`;
+  expect(shown).not.toContain(g.name);
+  expect(shown).not.toContain(g.accountKey);
+  // A second agent losing it updates the one item.
+  await g.addAgent();
+  await h.app.signInLost.raise("google", g.accountKey);
+  const items = await itemsAbout(g.name);
+  expect(items.map((i) => i.id)).toEqual([first?.id]);
+  expect(items[0]?.preview).toBe("2 agents can't run Antigravity until you sign in again.");
+  expect(signInLostTitle("google", "work")).toBe("Google sign-in for work expired");
+  expect(signInLostBody("google", 3)).toBe(
+    "3 agents can't run Antigravity until you sign in again.",
+  );
+  expect(signInLostPush("google")).toBe("Google sign-in expired");
+  expect(signInLostKind("google_sign_in_lost")).toBe("google");
+  await h.db
+    .delete(schema.pushSubscriptions)
+    .where(eq(schema.pushSubscriptions.id, `sub-${g.accountKey}`));
+});
+
+test("chatgpt's notice id and copy are unchanged", () => {
+  expect(signInLostNotice("chatgpt")).toBe("chatgpt_sign_in_lost");
+  expect(signInLostKind("chatgpt_sign_in_lost")).toBe("chatgpt");
+  expect(signInLostKind("reminder")).toBeUndefined();
+  expect(signInLostTitle("chatgpt", "team")).toBe("ChatGPT sign-in for team expired");
+  expect(signInLostBody("chatgpt", 1)).toBe("1 agent can't run Codex until you sign in again.");
+  expect(signInLostBody("chatgpt", 2)).toBe("2 agents can't run Codex until you sign in again.");
+  expect(signInLostPush("chatgpt")).toBe("ChatGPT sign-in expired");
 });

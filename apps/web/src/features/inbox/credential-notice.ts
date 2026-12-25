@@ -1,4 +1,4 @@
-import { SIGN_IN_LOST_NOTICE } from "@brownie/shared";
+import { signInLostKind, signInLostTitle } from "@brownie/shared";
 import { deletedName } from "@/features/sessions/copy";
 import { expiryState } from "@/features/settings/sign-in/expiry";
 import type { InboxItem } from "./api";
@@ -23,9 +23,10 @@ export type CredentialLine = { tone: "muted" | "warning" | "crimson"; text: stri
  *  body. `now` is a parameter so a memoised row computes from its prop only. */
 export function credentialLine(item: InboxItem, now: Date): CredentialLine {
   const c = item.credential;
-  // Runners spec §10.3: a lost ChatGPT sign-in's item exists only while it is lost; its body is the count.
-  if (c && item.notice === SIGN_IN_LOST_NOTICE)
-    return { tone: "crimson", text: `ChatGPT sign-in for ${c.name} expired` };
+  // Runners spec §10.3, T-23 §16 M6: a lost sign-in's item (per kind) exists only while it is lost; its body is the
+  // count.
+  const lost = signInLostKind(item.notice);
+  if (c && lost) return { tone: "crimson", text: signInLostTitle(lost, c.name) };
   if (!c?.current) return { tone: "muted", text: "Signed in again" };
   const ex = expiryState(c.expiresAt, now);
   return ex.tone === "none"

@@ -5,10 +5,10 @@ import {
   silent,
   type TransportFactory,
 } from "@brownie/harness";
-import { ANTIGRAVITY } from "@brownie/shared";
+import { ANTIGRAVITY, GOOGLE_SIGN_IN_LOST } from "@brownie/shared";
 import { agyHomeOf } from "../../drive/layout.ts";
 import type { HarnessAdapter, VerifyResult } from "../types.ts";
-import { deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
+import { agySignInAgain, deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
 import { agyConfigIssues } from "./mcp.ts";
 import { type AgyModelSource, agyModelLister } from "./models.ts";
 import { AGY_HOME_SCRUB } from "./repo-check.ts";
@@ -41,7 +41,7 @@ export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCre
   if (e.code === "agy_sign_in") {
     if (c?.kind !== "google") return { message: GEMINI_KEY_REJECTED, rejected: true };
     return {
-      message: `Antigravity credential ${c.name} needs you to sign in again.`,
+      message: agySignInAgain(c.name),
       rejected: false,
       ...(c.account ? { lostSignIn: c.account.key } : {}),
     };
@@ -56,12 +56,10 @@ export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCre
 export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e) =>
   e.code === "resume_missing" || e.code === "resume_unreadable";
 
-/** A lost Google sign-in, as Verify records it (spec §16 M6's push copy: it names no account). */
-export const GOOGLE_SIGN_IN_EXPIRED = "Google sign-in expired";
-
 /**
  * Spec §16 S3: Verify of a Google sign-in is `agy login --status` against its account's token file (`agyStatusCheck`):
- * exit 0 verified, any other exit lost. A check that never ran to an exit marks nothing.
+ * exit 0 verified, any other exit lost (`lastError` is the lost mark, `GOOGLE_SIGN_IN_LOST`, so `SignInLost` raises its
+ * item). A check that never ran to an exit marks nothing.
  */
 async function verifyGoogle(
   accountKey: string,
@@ -70,7 +68,7 @@ async function verifyGoogle(
   if (!check) return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
   const s = await check(accountKey);
   if (s === "ok") return { ok: true };
-  if (s === "lost") return { ok: false, kind: "rejected", message: GOOGLE_SIGN_IN_EXPIRED };
+  if (s === "lost") return { ok: false, kind: "rejected", message: GOOGLE_SIGN_IN_LOST };
   return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
 }
 

@@ -2,6 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
+import { GOOGLE_SIGN_IN_LOST } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
@@ -10,7 +11,7 @@ import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agent
 import { Vault } from "../crypto/vault.ts";
 import { agyAccountFolder, agyAccountTokenFile } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
-import { createAgyAdapter, GOOGLE_SIGN_IN_EXPIRED } from "../harnesses/antigravity/adapter.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
 import { agyAccountKey } from "../harnesses/antigravity/sign-in/login.ts";
 import type { AgyStatus } from "../harnesses/antigravity/sign-in/status.ts";
@@ -45,6 +46,8 @@ const harnesses = createHarnessRegistry([
 ]);
 let svc: CredentialService;
 const restarts: string[] = [];
+/** What Verify told `SignInLost` (spec §16 M6): a lost Google sign-in raises its per-kind notice. */
+const raised: [string, string][] = [];
 
 beforeAll(async () => {
   t = await createTestDb();
@@ -70,6 +73,7 @@ beforeAll(async () => {
       publishToUser: () => {},
     }),
     now: () => new Date(),
+    signInLost: { raise: async (kind, accountKey) => void raised.push([kind, accountKey]) },
   });
 });
 afterAll(() => t.close());
@@ -150,7 +154,7 @@ test("sign in again replaces the file, keeps the row and clears lost", async () 
   const before = await rowOf(NAME);
   await t.db
     .update(schema.credentials)
-    .set({ rejectedAt: new Date(), lastError: GOOGLE_SIGN_IN_EXPIRED })
+    .set({ rejectedAt: new Date(), lastError: GOOGLE_SIGN_IN_LOST })
     .where(eq(schema.credentials.name, NAME));
   restarts.length = 0;
   const r = await svc.fromGoogleSignIn({
@@ -216,7 +220,8 @@ test("Verify runs the status check by account key: ok verifies, lost marks it, f
   status = "lost";
   let c = await svc.reverify(NAME, SYSTEM);
   expect(checked).toEqual([KEY]);
-  expect(c).toMatchObject({ rejected: true, lastError: GOOGLE_SIGN_IN_EXPIRED });
+  expect(c).toMatchObject({ rejected: true, lastError: GOOGLE_SIGN_IN_LOST });
+  expect(raised).toEqual([["google", KEY]]);
   status = "ok";
   c = await svc.reverify(NAME, SYSTEM);
   expect(c).toMatchObject({ rejected: false, lastError: null });

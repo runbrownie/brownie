@@ -183,4 +183,21 @@ describe("prepareAgyWorkspace", () => {
       ],
     ]);
   });
+
+  it("a google start checks the account file, links the token and returns the file's etag", async () => {
+    const key = "0123456789abcdef";
+    const account = `/accounts/antigravity/${key}/.gemini/antigravity-cli/antigravity-oauth-token-unified`;
+    await drive.write(account, Buffer.from("FAKE-agy-token"));
+    const c = { ...ctx(), credential: { kind: "google", accountKey: key } };
+    const out = await prepareAgyWorkspace(c, { home: HOME });
+    expect(out.accountEtag).toBe((await drive.stat(account))?.etag);
+    expect(
+      await drive.stat(`${HOME}/antigravity-cli/antigravity-oauth-token-unified`),
+    ).toMatchObject({ kind: "link", linkTarget: account });
+    // Moved to a key: the link goes.
+    await prepareAgyWorkspace(ctx({ credential: "api_key" }), { home: HOME });
+    expect(
+      await drive.stat(`${HOME}/antigravity-cli/antigravity-oauth-token-unified`),
+    ).toBeUndefined();
+  });
 });

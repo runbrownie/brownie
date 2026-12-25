@@ -217,7 +217,7 @@ function fakeSignInLost(verdict: "stale" | "good" | "lost") {
     raised,
     signInLost: {
       stateOf: async () => ({ marked: false }),
-      raise: async (account: string) => void raised.push(account),
+      raise: async (_kind: string, account: string) => void raised.push(account),
       // A server refresh that finds the sign-in lost raises the item itself (`ChatgptRefresh.onLost`).
       confirm: async (account: string, etag: string | undefined) => {
         confirmed.push([account, etag]);

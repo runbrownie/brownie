@@ -1,4 +1,4 @@
-import { isStrictEnvDisplayName, type TaskKind } from "@brownie/shared";
+import { isStrictEnvDisplayName, type SignInKind, type TaskKind } from "@brownie/shared";
 import { ApiError } from "../errors.ts";
 
 export type StartFix = "credentials" | "secrets" | "credential" | "runner" | "config";
@@ -33,14 +33,16 @@ export class MovePendingError extends AgentStartError {
   }
 }
 /**
- * A start that found its ChatGPT account file unusable (runners spec §10.3): the sign-in is lost. Besides the start's
- * error, the agent gets the same quiet notice row its stream adds when Codex loses the sign-in, naming `credential`.
+ * A start that found its account file unusable (runners spec §10.3, T-23 spec §8): the sign-in of `kind` is lost.
+ * Besides the start's error, the agent gets the same quiet notice row its stream adds when its harness loses the
+ * sign-in, naming `credential`.
  */
 export class SignInLostStartError extends AgentStartError {
   constructor(
     message: string,
     diagnosis: string,
     readonly credential: string,
+    readonly kind: SignInKind = "chatgpt",
   ) {
     super(message, "credentials", diagnosis);
     this.name = "SignInLostStartError";
