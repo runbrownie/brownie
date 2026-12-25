@@ -29,9 +29,6 @@ export const AGY_SIGN_IN_COPY = {
 /** A paste refused before it reaches agy (empty, or not one line): the attempt keeps waiting for the code. */
 export const AGY_SIGN_IN_CODE_EMPTY = "Paste the code or the address.";
 
-/** The duplicate failure when the server names no credential. */
-export const AGY_SIGN_IN_DUPLICATE_UNNAMED = "This Google account is already added.";
-
 /**
  * The `duplicate` failure by whose the account is (CPO): `name`, the person's own credential that holds it; `addedBy`,
  * the person who added it, when it is someone else's; neither, someone else's whose adder can't be named.

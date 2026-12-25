@@ -1,3 +1,4 @@
+import { AGY_GOOGLE_CONSENT } from "@brownie/shared";
 import type { RefObject } from "react";
 import { type CodeFieldCopy, SignInPanel } from "@/features/settings/sign-in/sign-in-panel";
 import type { AgySignIn } from "./use-agy-sign-in";
@@ -14,24 +15,15 @@ export const GOOGLE_SIGN_IN_MSG = {
   added: (name: string, email: string) => `Added ${name} · signed in as ${email}`,
 } as const;
 
-/**
- * The consent note (spec §8): the muted hint under "Sign in with Google" in Add credential, and the sign-in row's
- * second line in onboarding; never repeated in Sign in again. Its text hangs on M3 (who may use a Google sign-in),
- * still open with Or: this is the one place to switch. Now: the own-only text. If a Google sign-in stays shared, it
- * becomes "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other
- * people's agents."
- */
-export const GOOGLE_CONSENT_NOTE =
-  "Only your agents can use this account. Google's terms don't allow sharing one person's plan.";
-
 /** The free-plan hint (CPO, PR 7 round 1): it sits next to the consent note, never on the harness card. */
 export const GOOGLE_FREE_PLAN = "The free plan works.";
 
 /**
- * The Google method's hint in Add credential (CPO, PR 7 round 1): the consent note, then the free plan. No "(runs
+ * The Google method's hint in Add credential (CPO, PR 7 round 1): the consent note (spec §8, shared
+ * `AGY_GOOGLE_CONSENT`; never repeated in Sign in again), then the free plan. No "(runs
  * Antigravity)": ChatGPT's Settings hint has no "(runs Codex)" either.
  */
-export const GOOGLE_METHOD_HINT = `${GOOGLE_CONSENT_NOTE} ${GOOGLE_FREE_PLAN}`;
+export const GOOGLE_METHOD_HINT = `${AGY_GOOGLE_CONSENT} ${GOOGLE_FREE_PLAN}`;
 
 /**
  * Onboarding's Google row, which has no harness card above it. Composed as its siblings ("Use your ChatGPT account

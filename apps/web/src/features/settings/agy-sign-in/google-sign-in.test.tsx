@@ -133,14 +133,14 @@ test("Google sign-in: open page, paste code, the host gets the credential and th
 });
 
 test.each([
-  ["expired", undefined, AGY_SIGN_IN_COPY.expired],
-  ["code_rejected", undefined, "Google didn't accept that code. Start sign-in again."],
-  ["incomplete", undefined, "Sign-in didn't complete. Try again."],
-  ["duplicate", "work-google", "This Google account is already added as work-google."],
-  ["duplicate", undefined, "This Google account is already added."],
-] as const)("each failure shows its CPO sentence: %s", async (reason, name, text) => {
-  routes[CODE] = () =>
-    ok({ attempt: { state: "failed", reason, ...(name !== undefined ? { name } : {}) } });
+  ["expired", {}, AGY_SIGN_IN_COPY.expired],
+  ["code_rejected", {}, "Google didn't accept that code. Start sign-in again."],
+  ["incomplete", {}, "Sign-in didn't complete. Try again."],
+  ["duplicate", { name: "work-google" }, "This Google account is already added as work-google."],
+  ["duplicate", { addedBy: "Dana Levi" }, "This Google account was already added by Dana Levi."],
+  ["duplicate", {}, "This Google account is already added."],
+] as const)("each failure shows its CPO sentence: %s %o", async (reason, fields, text) => {
+  routes[CODE] = () => ok({ attempt: { state: "failed", reason, ...fields } });
   const { form, onDone } = renderForm();
   await startSignIn(form);
   await userEvent.type(within(form).getByLabelText("Code or address"), SYN_CODE);

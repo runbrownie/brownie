@@ -1,9 +1,9 @@
 import {
   AGY_SIGN_IN_CODE_EMPTY,
   AGY_SIGN_IN_COPY,
-  AGY_SIGN_IN_DUPLICATE_UNNAMED,
   type AgySignInView,
   ApiError,
+  agyDuplicateCopy,
   type CredentialSummary,
   MSG,
 } from "@brownie/shared";
@@ -34,10 +34,7 @@ const POLL_MS = 2_000;
 
 /** The CPO's sentence for a failed attempt (spec §16 S2). */
 export function agyFailureText(v: Failed): string {
-  if (v.reason !== "duplicate") return AGY_SIGN_IN_COPY[v.reason];
-  return v.name === undefined
-    ? AGY_SIGN_IN_DUPLICATE_UNNAMED
-    : AGY_SIGN_IN_COPY.duplicate.replace("{name}", v.name);
+  return v.reason === "duplicate" ? agyDuplicateCopy(v) : AGY_SIGN_IN_COPY[v.reason];
 }
 
 function sleep(ms: number, signal: AbortSignal) {
