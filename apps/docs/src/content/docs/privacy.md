@@ -17,4 +17,4 @@ Use the Cookie settings link at the bottom of any page to change your choice. It
 
 ## The Brownie app
 
-The app you install sends no telemetry to us. The agent tools it runs, Claude Code and Codex, have their own telemetry settings; see their documentation.
+The app you install sends no telemetry to us. The agent tools it runs, Claude Code, Codex and Antigravity, have their own telemetry settings; see their documentation.
