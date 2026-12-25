@@ -475,6 +475,7 @@ export function createPrepareStart(d: {
           driveRoot: paths.driveRoot,
           bwnPath: paths.bwn,
           home: paths.home,
+          ...(paths.realHome ? { realHome: paths.realHome } : {}),
           handle: self.handle,
           displayName: agent.displayName,
           description: show(agent.description),

@@ -35,6 +35,8 @@ export interface PrepareInput {
   bwnPath: string;
   /** The runner user's home (`RunnerIsolation.paths`): a deny rule's `~/` on this runner (Antigravity spec §7). */
   home: string;
+  /** An SSH Host's real home, beside `home` (`WorkloadPaths.realHome`). */
+  realHome?: string;
   /** The agent's handle at this start (the system prompt names it). */
   handle: string;
   /** The agent as the instructions name it: a mention with its current handle. */
@@ -183,6 +185,7 @@ export class DrivePrepare {
       mcpUrl: i.mcpUrl,
       bwnPath: i.bwnPath,
       home: i.home,
+      ...(i.realHome ? { realHome: i.realHome } : {}),
     });
     const notesFile = `${folder}/AGENTS.md`;
     const notesPath = onRunner(i.driveRoot, notesFile);

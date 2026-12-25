@@ -54,6 +54,7 @@ export async function prepareAgyWorkspace(
     agySettingsJson({
       deny: agyDenyRules(perms.deny, {
         home: ctx.home,
+        ...(ctx.realHome ? { extraHomes: [ctx.realHome] } : {}),
         agyPaths: [...(o.bins ?? [])],
         bwnPath: ctx.bwnPath,
       }),

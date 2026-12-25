@@ -798,6 +798,7 @@ test("a Host's paths home is the host user's home, and the harness runs with tha
   });
   const { home } = host.paths("ada");
   expect(home).toBe("/home/hostuser");
+  expect(host.paths("ada").realHome).toBeUndefined();
   const w = { ownerId: "o1", ownerRef: "ada", cwd: "/c", driveRoot: "/d", home } as Workload;
   host.transport(
     w,

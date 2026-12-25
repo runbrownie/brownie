@@ -127,3 +127,28 @@ test("a regex rule's twins still compile", () => {
     expect(agyRuleProblem(twin)).toBeUndefined();
   }
 });
+
+/**
+ * agy matches a command rule token by token (RE2 per token). A JS `RegExp` can't take the twin whole: its `^` sits
+ * after the escaped launcher tokens, where it matches nothing. So this simulates agy's per-token reading: split the
+ * pattern and the command on whitespace, every pattern token must match its command token, and every pattern token
+ * must have a command token. It pins that the escaped launcher tokens match literally and the original pattern's
+ * tokens are untouched, not how real agy matches the twin (unchecked live).
+ */
+const tokenMatch = (pattern: string, command: string) => {
+  const pt = pattern.split(/\s+/);
+  const ct = command.split(/\s+/);
+  return pt.length <= ct.length && pt.every((t, i) => new RegExp(t).test(ct[i] as string));
+};
+
+test("a regex rule's twin matches bwn run <command> token by token, and not `curly`", () => {
+  const twins = mirrorAgyRules(["command(regex:^curl .*)"], BWN).map((t) =>
+    t.slice("command(regex:".length, -1),
+  );
+  expect(twins).toHaveLength(4);
+  const bare = twins[0] as string;
+  expect(tokenMatch(bare, "bwn run curl https://x")).toBe(true);
+  expect(tokenMatch(bare, "bwn run curly")).toBe(false);
+  expect(tokenMatch(twins[1] as string, "bwn run -- curl https://x")).toBe(true);
+  expect(tokenMatch(twins[2] as string, `${BWN} run curl https://x`)).toBe(true);
+});

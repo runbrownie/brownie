@@ -612,5 +612,7 @@ test("an SSH Host's paths home is the agent's own home, the HOME its processes r
   const w = await host.ensure(spec, new AbortController().signal);
 
   expect(host.paths(spec.ownerRef).home).toBe(homeOf(spec.ownerRef));
+  // The SSH user's real home is there too, for a deny rule's `~/`.
+  expect(host.paths(spec.ownerRef).realHome).toBe(scratch);
   expect(w.home).toBe(host.paths(spec.ownerRef).home);
 });

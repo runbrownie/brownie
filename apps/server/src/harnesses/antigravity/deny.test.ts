@@ -43,6 +43,23 @@ test.each([
   expect(out).not.toContain("read_file(~/.ssh)");
 });
 
+test("a typed ~/.ssh on an ssh host expands to both homes, the process home first", () => {
+  const out = agyDenyRules(["read_file(~/.ssh)"], {
+    ...o,
+    home: "/home/u/.brownie/homes/a",
+    extraHomes: ["/home/u"],
+  });
+  expect(out.slice(0, 2)).toEqual([
+    "read_file(/home/u/.brownie/homes/a/.ssh)",
+    "read_file(/home/u/.ssh)",
+  ]);
+});
+
+test("an extra home equal to the process home adds no second rule", () => {
+  const out = agyDenyRules(["write_file(~/.ssh)"], { ...o, extraHomes: ["/home/agent/"] });
+  expect(out.filter((r) => r.startsWith("write_file("))).toEqual(["write_file(/home/agent/.ssh)"]);
+});
+
 test("the built-ins are always there, with each absolute agy path", () => {
   expect(agyDenyRules([], o).slice(0, 6)).toEqual([
     "command(agy logout)",

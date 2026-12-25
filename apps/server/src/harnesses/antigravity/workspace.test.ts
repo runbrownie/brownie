@@ -107,6 +107,28 @@ describe("prepareAgyWorkspace", () => {
     expect(deny).toContain("command(/Users/or/.local/bin/agy logout)");
   });
 
+  it("an ssh host's ~/ rule expands to the process home and the real home", async () => {
+    const c = {
+      ...ctx({ deny: ["read_file(~/.ssh)"] }),
+      home: "/home/u/.brownie/homes/dev",
+      realHome: "/home/u",
+    };
+    await prepareAgyWorkspace(c, { home: HOME });
+    const deny: string[] = JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")
+      .permissions.deny;
+    expect(deny.slice(0, 2)).toEqual([
+      "read_file(/home/u/.brownie/homes/dev/.ssh)",
+      "read_file(/home/u/.ssh)",
+    ]);
+  });
+
+  it("a Host's ~/ rule is one rule when there is no real home to add", async () => {
+    await prepareAgyWorkspace(ctx({ deny: ["read_file(~/.ssh)"] }), { home: HOME });
+    const deny: string[] = JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")
+      .permissions.deny;
+    expect(deny.filter((r) => r.endsWith("/.ssh)"))).toEqual(["read_file(/home/agent/.ssh)"]);
+  });
+
   it("an API key adds modelProvider gemini; a google credential doesn't", async () => {
     await prepareAgyWorkspace(ctx({ credential: "api_key" }), { home: HOME });
     expect(JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")).toEqual({
