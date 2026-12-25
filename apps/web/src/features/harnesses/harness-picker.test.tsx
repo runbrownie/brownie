@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
   mockWorld,
 } from "@/test/agent-screens-fixtures";
 import { json } from "@/test/mock-api";
+import { stubPageWidth } from "@/test/page-width";
 import { HarnessPicker } from "./harness-picker";
 import { useHarnessOptions } from "./use-harness-options";
 
@@ -172,4 +173,47 @@ describe("preferred harness", () => {
     await waitFor(() => expect(result.current.options).toBeDefined());
     expect(result.current.preferred).toBe(expected);
   });
+});
+
+const threeInstalled = {
+  "GET /api/harnesses": () =>
+    json({
+      harnesses: [
+        ...harnessesBothBody.harnesses,
+        {
+          ...harnessesBothBody.harnesses[1],
+          id: "antigravity",
+          label: "Antigravity",
+          credentialKinds: ["google", "api_key"],
+        },
+      ],
+    }),
+};
+
+test("three harness cards render as one column of radios in a 30rem field", async () => {
+  stubPageWidth(480);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  const group = await screen.findByRole("radiogroup", { name: "Harness" });
+  expect(within(group).getAllByRole("radio")).toHaveLength(3);
+  expect(group).toHaveAttribute("data-layout", "stack");
+});
+
+test("three harness cards go 3-up only when each gets 11rem, never 2 + 1", async () => {
+  stubPageWidth(560);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  expect(await screen.findByRole("radiogroup", { name: "Harness" })).toHaveAttribute(
+    "data-layout",
+    "row",
+  );
+});
+
+test("Antigravity's card shows its name and hint (its mark is decorative), and no Preview or beta badge", async () => {
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  const card = await screen.findByRole("radio", { name: "Antigravity" });
+  expect(card).toHaveAccessibleDescription("Free plan works");
+  expect(card).toHaveAccessibleName("Antigravity");
+  expect(screen.queryByText(/preview|beta|untested/i)).not.toBeInTheDocument();
 });
