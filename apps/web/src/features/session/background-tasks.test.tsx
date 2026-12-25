@@ -82,7 +82,7 @@ test("all ended: the title is Nothing in flight now, the wakes sentence is gone,
   });
   expect(screen.getByRole("heading", { name: "Nothing in flight now" })).toBeInTheDocument();
   expect(
-    screen.queryByText("Each one wakes @dev when it finishes. They stop if the process stops."),
+    screen.queryByText("Each one wakes @dev when it finishes. Servers keep running until stopped."),
   ).not.toBeInTheDocument();
   const regions = container.querySelectorAll("[aria-live]");
   expect(regions).toHaveLength(1);
@@ -94,7 +94,7 @@ test("while rows are live the polite region is empty and the wakes sentence show
   const { container } = await renderPanel({ rows: [row("t1")] });
   expect(container.querySelector("[aria-live]")).toHaveTextContent("");
   expect(
-    screen.getByText("Each one wakes @dev when it finishes. They stop if the process stops."),
+    screen.getByText("Each one wakes @dev when it finishes. Servers keep running until stopped."),
   ).toBeInTheDocument();
 });
 

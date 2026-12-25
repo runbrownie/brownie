@@ -222,7 +222,7 @@ export const RUN_SETTINGS_COPY = {
   /** A model or effort the agent doesn't set: Claude Code picks. */
   claudeDefault: "Claude Code default",
   codexDefault: "Codex default",
-  agyDefault: "Antigravity's default",
+  agyDefault: "Antigravity default",
   /** A saved model the agent's credential doesn't list (spec S11). */
   notOffered: (credential: string) => `Not offered by credential ${credential}.`,
   modelDefault: "Model default",

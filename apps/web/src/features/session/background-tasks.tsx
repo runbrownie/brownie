@@ -65,7 +65,7 @@ export function BackgroundTasksPanel({
       </div>
       <div className="flex flex-col gap-0.5 px-1 pt-2 text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
         {!allEnded && (
-          <p>{`Each one wakes ${handle} when it finishes. They stop if the process stops.`}</p>
+          <p>{`Each one wakes ${handle} when it finishes. Servers keep running until stopped.`}</p>
         )}
         {crons > 0 && <p>{`Also kept awake by ${crons} ${crons === 1 ? "cron" : "crons"}.`}</p>}
       </div>

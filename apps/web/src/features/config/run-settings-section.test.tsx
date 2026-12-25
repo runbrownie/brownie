@@ -817,10 +817,10 @@ test("an Antigravity agent's Model offers only Antigravity's default before the 
   });
   show({ harness: "antigravity", yaml: { runner: "this-machine-docker", credential: "my-key" } });
   const model = await screen.findByRole("combobox", { name: "Model" });
-  expect(model).toHaveTextContent(RUN_SETTINGS_COPY.agyDefault);
+  expect(model).toHaveTextContent("Antigravity default");
   await userEvent.click(model);
   const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
-  expect(names).toEqual([RUN_SETTINGS_COPY.agyDefault, "Custom…"]);
+  expect(names).toEqual(["Antigravity default", "Custom…"]);
   land();
 });
 
@@ -838,7 +838,7 @@ test("an Antigravity agent's Model lists the credential's ACP names, and Effort 
   const effort = screen.getByRole("combobox", { name: "Effort" });
   await userEvent.click(effort);
   const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
-  expect(names).toEqual(["Model default", "Minimal", "Low", "Medium"]);
+  expect(names).toEqual(["Antigravity default", "Minimal", "Low", "Medium"]);
 });
 
 test("a saved Antigravity model the credential doesn't offer warns with its name and stays selected", async () => {
