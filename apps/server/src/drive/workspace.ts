@@ -5,7 +5,6 @@ import type { DriveClient } from "./client.ts";
 import { DriveFs } from "./drive-fs.ts";
 import { agentFolder, claudeConfigFolder, codexHomeFolder } from "./layout.ts";
 import { resolveSkills } from "./prepare.ts";
-import { removeTree } from "./trees.ts";
 
 /** An agent's workspace: its folder on the drive (`/agents/<ref>`), and the lock every change to it takes. */
 export class Workspace {
@@ -42,7 +41,7 @@ export class Workspace {
   ): Promise<boolean> {
     return this.lock.run(ref, async () => {
       if (!(await stillUnpinned())) return false;
-      await removeTree(this.d.drive, agentFolder(ref));
+      await this.d.drive.removeFolder(agentFolder(ref));
       await markDeleted();
       return true;
     });
