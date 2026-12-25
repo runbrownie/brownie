@@ -53,6 +53,9 @@ export const AGY_ACTIONS = [
 
 const RULE = new RegExp(`^(${AGY_ACTIONS.join("|")})\\((.+)\\)$`);
 const NOT_A_RULE = "Not an Antigravity rule: use action(target), like command(rm -rf).";
+const BAD_REGEX = "This regex doesn't compile.";
+/** What agy's RE2 lacks: lookaround and backreferences (`\1`-`\9`, `\k<`); an escaped backslash is skipped. */
+const NOT_RE2 = /(?:^|[^\\])(?:\\\\)*(?:\(\?<?[=!]|\\[1-9]|\\k<)/;
 const FILE_ACTIONS: readonly string[] = ["read_file", "write_file"];
 
 /** The problem with a rule, or undefined when it is valid (spec §16 S5). */
@@ -62,9 +65,11 @@ export function agyRuleProblem(rule: string): string | undefined {
   const [, action, target] = m as unknown as [string, string, string];
   if (action === "command" && target.startsWith("regex:")) {
     try {
-      new RegExp(target.slice("regex:".length));
+      const re = target.slice("regex:".length);
+      new RegExp(re);
+      if (NOT_RE2.test(re)) return BAD_REGEX;
     } catch {
-      return NOT_A_RULE;
+      return BAD_REGEX;
     }
   }
   if (FILE_ACTIONS.includes(action)) {
