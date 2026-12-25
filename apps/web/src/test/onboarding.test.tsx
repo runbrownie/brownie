@@ -895,6 +895,23 @@ test.each([
   },
 );
 
+// Spec §16 M3: step 2 runs on a named Google sign-in only when it is the viewer's own (just connected in step 1).
+test("step 2 naming the viewer's own Google sign-in previews it", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", "u1")] }));
+  renderApp("/onboarding?step=2&credential=gem", pending);
+  expect(await heading("Meet your Chief of Staff")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(api.calls.map((c) => c.url)).toContain("/api/onboarding?credential=gem"),
+  );
+});
+
+test("step 2 naming another person's Google sign-in goes back to step 1", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", "u2")] }));
+  renderApp("/onboarding?step=2&credential=gem", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+  expect(api.calls.map((c) => c.url)).not.toContain("/api/onboarding?credential=gem");
+});
+
 test("beside a team key, a Google sign-in is left out of the team's accounts (M3 own-only)", async () => {
   api.on("GET /api/credentials", () =>
     json({

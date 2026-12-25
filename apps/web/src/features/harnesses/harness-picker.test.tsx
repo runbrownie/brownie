@@ -240,3 +240,38 @@ test("a signed-out Antigravity card reads Not signed in like every card (its mar
   expect(card).toHaveAccessibleName("Antigravity");
   expect(screen.queryByText(/preview|beta|untested/i)).not.toBeInTheDocument();
 });
+
+// T-23 spec §16 M3 (CPO 8): another person's Google sign-in isn't the viewer's to pick, so the card doesn't count it.
+test("the Antigravity card counts only the credentials the viewer may pick", async () => {
+  const gem = (name: string, kind: "google" | "api_key", createdBy: string | null) => ({
+    ...credential(name),
+    harness: "antigravity",
+    kind,
+    createdBy,
+  });
+  mockWorld({
+    credentials: [
+      ...claudeTwo,
+      gem("my-google", "google", "u-me"),
+      gem("their-google", "google", "u-them"),
+      gem("nobodys-google", "google", null),
+      gem("gem-key", "api_key", "u-them"),
+    ] as never,
+    extra: {
+      ...threeInstalled,
+      "GET /api/me": () =>
+        json({
+          id: "u-me",
+          email: "me@example.invalid",
+          name: "Me",
+          handle: "me",
+          ref: "m3m3m3m3",
+          onboarding: "done",
+          chiefOfStaff: null,
+        }),
+    },
+  });
+  render(<Form />, { wrapper });
+  const card = await screen.findByRole("radio", { name: "Antigravity" });
+  await waitFor(() => expect(card).toHaveAccessibleDescription("2 credentials"));
+});
