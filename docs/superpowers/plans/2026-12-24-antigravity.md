@@ -34,7 +34,7 @@
   - "Removed {path} from this agent's home: it would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Antigravity settings come from Configure." (D38, one line per removed file)
   - PR 7 design review (CPO):
     - SSH consent: "They run on Antigravity on {runner} as {user}, with no approval prompts. Their only limits are the profile's deny rules."
-    - Onboarding help while a Google row shows: "Everyone on this team can use an API key. A Google account is only for your agents." (otherwise "Everyone on this team can use it."). The Google row's second line has "(runs Antigravity)".
+    - Onboarding help while a Google row shows: "Everyone on this team can use it, except a Google account, which is only for your agents." (otherwise "Everyone on this team can use it."). The Google row's second line has "(runs Antigravity)".
     - Google Method hint (Settings and onboarding), next to the consent note: "The free plan works." Every signed-out card's status reads "Not signed in".
     - Usage at 375px: "Rate limit not reported" (desktop keeps "—").
     - Code rejected: "Google didn't accept that code. Start sign-in again."
