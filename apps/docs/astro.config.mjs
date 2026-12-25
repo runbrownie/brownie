@@ -86,6 +86,7 @@ export default defineConfig({
             "local-runtime",
             "ssh-runners",
             "codex",
+            "antigravity",
             "rate-limits-crashes-and-restarts",
             "profiles",
             "kits",
