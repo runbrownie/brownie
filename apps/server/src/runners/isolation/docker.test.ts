@@ -1504,3 +1504,7 @@ test("a command as the agent runs with system folders and the image's tool shims
   expect(path).not.toContain("/home");
   expect(env).toContain("BROWNIE_URL=http://brownie:7000");
 });
+
+test("a Docker workload's paths home is /home/agent, the HOME its processes run with", () => {
+  expect(isolation.paths(OWNER.ownerRef).home).toBe("/home/agent");
+});

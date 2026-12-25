@@ -20,7 +20,10 @@ export function agyDenyRules(
     const p = parseAgyRule(rule);
     if (!p) return [];
     const file = p.action === "read_file" || p.action === "write_file";
-    return [file && p.target.startsWith("~/") ? `${p.action}(${home}/${p.target.slice(2)})` : rule];
+    if (!file || !p.target.startsWith("~/")) return [rule];
+    // A bare `~/` is the home itself, with no trailing slash.
+    const rest = p.target.slice(2);
+    return [`${p.action}(${rest ? `${home}/${rest}` : home})`];
   });
   const bins = ["agy", ...[...o.agyPaths, IMAGE_AGY].filter((b) => b.startsWith("/"))];
   const base = [...kept, ...bins.flatMap((b) => [`command(${b} logout)`, `command(${b} login)`])];

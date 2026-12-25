@@ -54,7 +54,8 @@ const REGEX = "regex:";
 const escapeRegex = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /**
- * The `bwn run` twins of Antigravity's `command(<p>)` rules (spec §7, §5.5a), the twins only: for each, `command(bwn
+ * Returns ONLY the `bwn run` twins of Antigravity's `command(<p>)` rules (spec §7, §5.5a), never the rules themselves
+ * (the caller concatenates them with the originals):  for each, `command(bwn
  * run <p>)` and `command(bwn run -- <p>)`, and the same with `bwnPath`. agy matches a plain rule by token prefix, so
  * the tokens go before `<p>`. A `command(regex:<r>)` rule gets the same four with the `bwn run` tokens as literal
  * (escaped) tokens before the pattern, so the twin still compiles and `<r>` stays whole. As with Codex's prefixes,

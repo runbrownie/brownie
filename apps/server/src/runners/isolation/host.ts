@@ -453,8 +453,12 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   /** The harness spawned on the Connection (today's `localTransport`): detached, with exactly the spec's env. */
-  transport(_w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
-    return this.d.connection.spawn([spec.bin, ...args], { env: spec.env, cwd: spec.cwd });
+  transport(w: Workload, spec: AgentRuntimeSpec, args: string[]): Transport {
+    // HOME is the workload's `home` (the host user's), the one `paths().home` and the deny rules' `~/` expand to.
+    return this.d.connection.spawn([spec.bin, ...args], {
+      env: { ...spec.env, HOME: w.home },
+      cwd: spec.cwd,
+    });
   }
 
   /**

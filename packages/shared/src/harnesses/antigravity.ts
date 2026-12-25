@@ -54,8 +54,30 @@ export const AGY_ACTIONS = [
 const RULE = new RegExp(`^(${AGY_ACTIONS.join("|")})\\((.+)\\)$`);
 const NOT_A_RULE = "Not an Antigravity rule: use action(target), like command(rm -rf).";
 const BAD_REGEX = "This regex doesn't compile.";
-/** What agy's RE2 lacks: lookaround and backreferences (`\1`-`\9`, `\k<`); an escaped backslash is skipped. */
-const NOT_RE2 = /(?:^|[^\\])(?:\\\\)*(?:\(\?<?[=!]|\\[1-9]|\\k<)/;
+/**
+ * Whether a pattern uses what agy's RE2 lacks: lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) and backreferences (`\1`-`\9`,
+ * `\k<`). Escaped characters are skipped (an escaped backslash before a digit is no backreference) and a character
+ * class is skipped whole (`[(?=]` is literal characters). Inline flags (`(?i)`) and `a\12`-style references already
+ * fail to compile in JS, so they are refused as "doesn't compile", which is fine.
+ */
+function notRe2(re: string): boolean {
+  for (let i = 0; i < re.length; i++) {
+    const c = re[i];
+    if (c === "\\") {
+      const n = re[i + 1];
+      if ((n !== undefined && n >= "1" && n <= "9") || (n === "k" && re[i + 2] === "<"))
+        return true;
+      i++;
+    } else if (c === "[") {
+      for (i++; i < re.length && re[i] !== "]"; i++) if (re[i] === "\\") i++;
+    } else if (c === "(" && re[i + 1] === "?") {
+      const n = re[i + 2];
+      if (n === "=" || n === "!" || (n === "<" && (re[i + 3] === "=" || re[i + 3] === "!")))
+        return true;
+    }
+  }
+  return false;
+}
 const FILE_ACTIONS: readonly string[] = ["read_file", "write_file"];
 
 /** The problem with a rule, or undefined when it is valid (spec §16 S5). */
@@ -67,7 +89,9 @@ export function agyRuleProblem(rule: string): string | undefined {
     try {
       const re = target.slice("regex:".length);
       new RegExp(re);
-      if (NOT_RE2.test(re)) return BAD_REGEX;
+      // The `u` flag too: RE2 is as strict as it about stray escapes (`\Z`, `\u0041`-style letter escapes).
+      new RegExp(re, "u");
+      if (notRe2(re)) return BAD_REGEX;
     } catch {
       return BAD_REGEX;
     }

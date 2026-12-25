@@ -28,6 +28,11 @@ test("command(regex:^curl .*) gets four twins that compile", () => {
   }
 });
 
+test("a bare ~/ target expands to the home with no trailing slash", () => {
+  const out = agyDenyRules(["read_file(~/)"], { ...o, home: "/home/agent/" });
+  expect(out[0]).toBe("read_file(/home/agent)");
+});
+
 test.each([
   ["docker", "/home/agent", "read_file(/home/agent/.ssh)"],
   ["host", "/Users/or", "read_file(/Users/or/.ssh)"],

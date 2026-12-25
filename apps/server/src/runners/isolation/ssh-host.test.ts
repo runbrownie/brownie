@@ -603,3 +603,14 @@ test.each([
     });
   },
 );
+
+test("an SSH Host's paths home is the agent's own home, the HOME its processes run with", async () => {
+  const { c } = await connected();
+  const host = isolation(c);
+  const { spec } = await agent("a-pathshome", "pathshome");
+
+  const w = await host.ensure(spec, new AbortController().signal);
+
+  expect(host.paths(spec.ownerRef).home).toBe(homeOf(spec.ownerRef));
+  expect(w.home).toBe(host.paths(spec.ownerRef).home);
+});

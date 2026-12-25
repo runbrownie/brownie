@@ -18,7 +18,7 @@ import { AGY_RULE_CATALOGUE, type AgyAction, splitAgyRule } from "./agy-rule-cat
 import type { RowNote } from "./config-list";
 import { EntryMenu } from "./entry-menu";
 import { FIELD_PATHS } from "./fields";
-import { CONFIG_FIELD_MSG, ANTIGRAVITY_PERMISSIONS_COPY as COPY } from "./messages";
+import { CONFIG_COPY, CONFIG_FIELD_MSG, ANTIGRAVITY_PERMISSIONS_COPY as COPY } from "./messages";
 import { useRunnerNamed } from "./sandbox-risk-state";
 import { useConfigScope } from "./scope";
 import { isRec, readAt, readString } from "./tolerant";
@@ -87,7 +87,7 @@ function UnreadableFile() {
           className="justify-self-start"
           onClick={() => onShowRaw({ file: "antigravity.json" })}
         >
-          Show in file
+          {CONFIG_COPY.showInRaw}
         </Button>
       ) : null}
     </div>
@@ -142,8 +142,10 @@ function DenyRules() {
               </Button>
             ) : null}
           </div>
-          {rules.length === 0 && editing.kind !== "add" ? (
-            <p className={GROUP_LABEL}>{COPY.empty}</p>
+          {rules.length === 0 ? (
+            editing.kind !== "add" ? (
+              <p className={GROUP_LABEL}>{COPY.empty}</p>
+            ) : null
           ) : (
             <ul aria-labelledby={groupId} className="grid">
               {rules.map((r) => (

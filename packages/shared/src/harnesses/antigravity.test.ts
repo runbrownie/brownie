@@ -54,6 +54,21 @@ test.each([
   ["a character class", "command(regex:^curl [^|]*\\|)", undefined],
   ["a named group", "command(regex:(?<x>a)b)", undefined],
   ["an escaped backslash before a digit", "command(regex:a\\\\1)", undefined],
+  ["a lookahead inside a character class", "command(regex:[(?=]x)", undefined],
+  [
+    "a backreference after a character class",
+    "command(regex:[a](b)\\1)",
+    "This regex doesn't compile.",
+  ],
+  ["an escaped slash", "command(regex:^rm\\/tmp)", undefined],
+  [
+    "an escaped bracket before a lookahead",
+    "command(regex:\\[(?=a))",
+    "This regex doesn't compile.",
+  ],
+  ["\\Z, which RE2 lacks", "command(regex:a\\Z)", "This regex doesn't compile."],
+  ["a stray letter escape", "command(regex:\\q)", "This regex doesn't compile."],
+  ["an inline flag", "command(regex:(?i)curl)", "This regex doesn't compile."],
 ])("agyRuleProblem on a regex rule with %s", (_n, rule, want) =>
   expect(agyRuleProblem(rule)).toBe(want),
 );
