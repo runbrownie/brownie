@@ -144,6 +144,14 @@ function readLog(dir: string): FakeLogEntry[] {
 }
 
 export {
+  createFakeAcp,
+  type FakeAcp,
+  type FakeAcpLogEntry,
+  type FakeAcpScenario,
+  type FakeAcpSessionAnswer,
+  type FakeAcpStep,
+} from "./acp.ts";
+export {
   createFakeCodex,
   type FakeCodex,
   type FakeCodexLogEntry,

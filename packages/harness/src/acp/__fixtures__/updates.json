@@ -1,0 +1,94 @@
+{
+  "agent_message_chunk": {
+    "sessionId": "sess-1",
+    "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "hi" },
+      "messageId": "step-1"
+    }
+  },
+  "tool_call": {
+    "sessionId": "sess-1",
+    "update": {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_3271272202919360170",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Run the shell command `echo sub-ok` and report the output.",
+        "Role": "echoer",
+        "TypeName": "self"
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Run the shell command `echo sub-ok` and report the output.",
+        "Role": "echoer",
+        "TypeName": "self"
+      }
+    }
+  },
+  "tool_call_update": {
+    "sessionId": "sess-1",
+    "update": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_3271272202919360170",
+      "name": "invoke_subagent",
+      "status": "completed",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Run the shell command `echo sub-ok` and report the output.",
+        "Role": "echoer",
+        "TypeName": "self"
+      }
+    }
+  },
+  "usage_update": {
+    "sessionId": "sess-1",
+    "update": {
+      "sessionUpdate": "usage_update",
+      "used": 11198,
+      "size": 1048576,
+      "_meta": {
+        "antigravity": {
+          "turnUsage": {
+            "inputTokens": 11186,
+            "outputTokens": 12,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 10,
+            "totalTokens": 11198
+          }
+        }
+      }
+    }
+  },
+  "available_commands_update": {
+    "sessionId": "sess-1",
+    "update": {
+      "sessionUpdate": "available_commands_update",
+      "availableCommands": [
+        {
+          "name": "compact",
+          "description": "Compact the conversation now (summarize history to free up the context window)."
+        }
+      ]
+    }
+  },
+  "unknown": {
+    "sessionId": "sess-1",
+    "update": { "sessionUpdate": "plan_progress", "entries": [1, 2] }
+  },
+  "promptResult": {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 11186,
+      "outputTokens": 12,
+      "cachedReadTokens": 0,
+      "cachedWriteTokens": 0,
+      "thoughtTokens": 10,
+      "totalTokens": 11198
+    }
+  }
+}

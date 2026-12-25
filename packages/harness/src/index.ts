@@ -1,3 +1,6 @@
+export * from "./acp/driver.ts";
+export * from "./acp/process.ts";
+export * from "./acp/profile.ts";
 export * from "./async-queue.ts";
 export * from "./claude/args.ts";
 export * from "./claude/driver.ts";
@@ -9,8 +12,8 @@ export * from "./claude/stream.ts";
 export * from "./codex/driver.ts";
 export * from "./codex/fork-cut.ts";
 export * from "./codex/process.ts";
-export * from "./codex/rpc.ts";
 export * from "./envelope.ts";
+export * from "./jsonrpc.ts";
 export * from "./live.ts";
 export * from "./process-support.ts";
 export * from "./transport/local.ts";
