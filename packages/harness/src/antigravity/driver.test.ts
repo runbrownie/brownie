@@ -381,7 +381,11 @@ test("credits-refusal: a ⚠ 402 is agy_out_of_quota", async () => {
   const { p, events } = await run("credits-refusal");
   await p.send([human("m1", "hi")]);
   await until(() => count(events, "turn_end") === 1);
-  expect(ofType(events, "error")[0]).toMatchObject({ source: "api", code: "agy_out_of_quota" });
+  expect(ofType(events, "error")[0]).toMatchObject({
+    source: "api",
+    code: "agy_out_of_quota",
+    fix: "credentials",
+  });
   expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
 });
 
@@ -389,7 +393,11 @@ test("expired-sign-in: a ⚠ Authentication required is agy_sign_in", async () =
   const { p, events } = await run("expired-sign-in");
   await p.send([human("m1", "hi")]);
   await until(() => count(events, "turn_end") === 1);
-  expect(ofType(events, "error")[0]).toMatchObject({ source: "api", code: "agy_sign_in" });
+  expect(ofType(events, "error")[0]).toMatchObject({
+    source: "api",
+    code: "agy_sign_in",
+    fix: "credentials",
+  });
   expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
 });
 
@@ -408,7 +416,11 @@ test("invalid-key: an API key authenticates first; API_KEY_INVALID is agy_key_re
   await p.send([human("m1", "Reply with exactly: hi")]);
   await until(() => count(events, "turn_end") === 1);
   expect(rpcs(fake, "authenticate").map((r) => r.params)).toEqual([{ methodId: "gemini-api-key" }]);
-  expect(ofType(events, "error")[0]).toMatchObject({ source: "api", code: "agy_key_rejected" });
+  expect(ofType(events, "error")[0]).toMatchObject({
+    source: "api",
+    code: "agy_key_rejected",
+    fix: "credentials",
+  });
   expect(JSON.stringify(events)).not.toContain("AIza");
   // The fake logs the key only redacted.
   expect(JSON.stringify(fake.log())).not.toContain(key);
@@ -417,7 +429,11 @@ test("invalid-key: an API key authenticates first; API_KEY_INVALID is agy_key_re
 test("auth-required: -32000 on session/new is agy_sign_in from spawn, then the process exits", async () => {
   const { p, events, drained } = await run("auth-required");
   await until(() => count(events, "error") === 1);
-  expect(ofType(events, "error")[0]).toMatchObject({ source: "spawn", code: "agy_sign_in" });
+  expect(ofType(events, "error")[0]).toMatchObject({
+    source: "spawn",
+    code: "agy_sign_in",
+    fix: "credentials",
+  });
   await p.stop({ graceMs: 1000, termWaitMs: 1000 });
   await drained;
   expect(types(events)).toEqual(["error", "exited"]);

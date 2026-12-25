@@ -48,11 +48,29 @@ export function classifyAgyFinal(text: string, hadUsage: boolean): AcpRefusal | 
   )
     return undefined;
   if (KEY_REJECTED.test(clean))
-    return { type: "error", source: "api", code: "agy_key_rejected", message: clean };
+    return {
+      type: "error",
+      source: "api",
+      code: "agy_key_rejected",
+      fix: "credentials",
+      message: clean,
+    };
   if (SIGN_IN.test(clean))
-    return { type: "error", source: "api", code: "agy_sign_in", message: clean };
+    return {
+      type: "error",
+      source: "api",
+      code: "agy_sign_in",
+      fix: "credentials",
+      message: clean,
+    };
   if (OUT_OF_QUOTA.test(clean))
-    return { type: "error", source: "api", code: "agy_out_of_quota", message: clean };
+    return {
+      type: "error",
+      source: "api",
+      code: "agy_out_of_quota",
+      fix: "credentials",
+      message: clean,
+    };
   if (RATE_LIMIT.test(clean)) {
     const secs = resetSeconds(clean);
     // No reset time → 0, which the server treats as "unknown" and pauses inexactly (30 minutes).
@@ -74,7 +92,8 @@ export function classifyAgyToolFailure(
 export function classifyAgyRpcError(err: RpcError, during: "new" | "resume" | "fork"): ErrorEvent {
   const source = during === "resume" ? "resume" : "spawn";
   const message = scrubAgyText(err.message);
-  if (err.code === -32000) return { type: "error", source, code: "agy_sign_in", message };
+  if (err.code === -32000)
+    return { type: "error", source, code: "agy_sign_in", fix: "credentials", message };
   if (during === "resume" && err.code === -32002)
     return { type: "error", source, code: "resume_missing", message };
   if (during === "resume" && err.code === -32603 && /Failed to read session/i.test(err.message))
