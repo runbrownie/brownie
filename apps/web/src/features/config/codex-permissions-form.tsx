@@ -1,18 +1,13 @@
-import { CircleAlert, MoreHorizontal } from "lucide-react";
-import { type KeyboardEvent, useId, useRef, useState } from "react";
+import { CircleAlert } from "lucide-react";
+import { type KeyboardEvent, useId, useState } from "react";
 import { IssueIcon } from "@/components/code-editor/issue-list";
 import { FieldShell } from "@/components/field-shell";
-import {
-  AdaptiveMenu,
-  AdaptiveMenuContent,
-  AdaptiveMenuItem,
-  AdaptiveMenuTrigger,
-} from "@/components/ui/adaptive-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StaticValue } from "@/features/agents/identity";
 import { unsandboxed } from "@/features/agents/sandbox-risk";
+import { EntryMenu } from "./entry-menu";
 import { FIELD_PATHS } from "./fields";
 import { toArgv, toLine } from "./forbidden-line";
 import { CONFIG_FIELD_MSG, CODEX_PERMISSIONS_COPY as COPY } from "./messages";
@@ -331,43 +326,5 @@ function EntryInput({
         Cancel
       </Button>
     </div>
-  );
-}
-
-function EntryMenu({ line, onEdit, onRemove }: { line: string; onEdit(): void; onRemove(): void }) {
-  // Edit opens an input that takes focus itself; Remove returns focus to the trigger's place (the menu's default).
-  const toInput = useRef(false);
-  return (
-    <AdaptiveMenu title={line}>
-      <AdaptiveMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="mt-0.5"
-          aria-label={`More actions for ${line}`}
-        >
-          <MoreHorizontal aria-hidden="true" />
-        </Button>
-      </AdaptiveMenuTrigger>
-      <AdaptiveMenuContent
-        align="end"
-        onCloseAutoFocus={(e) => {
-          if (!toInput.current) return;
-          toInput.current = false;
-          e.preventDefault();
-        }}
-      >
-        <AdaptiveMenuItem
-          onSelect={() => {
-            toInput.current = true;
-            onEdit();
-          }}
-        >
-          Edit
-        </AdaptiveMenuItem>
-        <AdaptiveMenuItem onSelect={onRemove}>Remove</AdaptiveMenuItem>
-      </AdaptiveMenuContent>
-    </AdaptiveMenu>
   );
 }

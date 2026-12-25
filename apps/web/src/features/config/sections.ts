@@ -55,6 +55,7 @@ const FILE_SECTION: Partial<Record<AgentConfigFile, SectionId>> = {
   "mcp.json": "mcp",
   "settings.json": "permissions",
   "codex.toml": "permissions",
+  "antigravity.json": "permissions",
   "persona.md": "persona",
 };
 

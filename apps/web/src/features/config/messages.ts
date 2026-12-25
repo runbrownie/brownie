@@ -287,6 +287,25 @@ export const CODEX_PERMISSIONS_COPY = {
   badQuote: "Use a valid escape inside the quotes.",
 } as const;
 
+/** Antigravity's Permissions (antigravity spec §16 S5, the CPO's copy); each action's own copy is `AGY_RULE_CATALOGUE`. */
+export const ANTIGRAVITY_PERMISSIONS_COPY = {
+  note: "Antigravity runs without approval prompts. Its limits are its container and the rules below.",
+  localNote:
+    "Antigravity runs without approval prompts. Here its only limit is the deny rules below.",
+  deny: "Deny rules",
+  empty: "No deny rules.",
+  help: "A command rule blocks commands that start with the target; start with regex: for a pattern. A guard against mistakes, not a security boundary.",
+  builtIn: "Built in",
+  unreadable: "Couldn't read antigravity.json. Fix the file to change these.",
+  // The editor's errors are `agyRuleProblem`'s (shared), which says these two; they're here as the copy of record.
+  glob: "Use a folder path, not a glob.",
+  tilde: "Use ~/ or an absolute path.",
+  // TODO(copy): not in the spec. Accessible names only (never shown), after Codex's "Add/Edit forbidden command".
+  addLabel: "Add deny rule",
+  editLabel: "Edit deny rule",
+  actionLabel: "Action",
+} as const;
+
 /** The Browser setting's section (browser spec §8.7, design B10): "sign in", never "login". */
 export const BROWSER_SETTING_COPY = {
   title: "Browser",

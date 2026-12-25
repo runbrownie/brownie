@@ -102,6 +102,7 @@ const FILE_OF_PART: Record<string, AgentConfigFile> = {
   settings: "settings.json",
   mcp: "mcp.json",
   codex: "codex.toml",
+  antigravity: "antigravity.json",
 };
 
 /** Where a "Show in file" lands: the issue's file, else the field path's; its line, else where its path is. */
