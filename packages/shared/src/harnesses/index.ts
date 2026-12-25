@@ -1,11 +1,22 @@
 import type { ConfigDoc } from "../config.ts";
 import type { ProfileIssue } from "../profiles.ts";
+import { ANTIGRAVITY, antigravityPermissions } from "./antigravity.ts";
 import { CLAUDE_HARNESS, claudePermissions } from "./claude.ts";
 import { CODEX, codexPermissions } from "./codex.ts";
 import type { CredentialKind } from "./credential-kind.ts";
 
 import { type HarnessId, harnessIdSchema } from "./id.ts";
 
+export {
+  AGY_ACTIONS,
+  type AgyPerms,
+  ANTIGRAVITY,
+  agyRuleProblem,
+  antigravityEfforts,
+  antigravityJsonSchema,
+  antigravityPermissions,
+  parseAgyRule,
+} from "./antigravity.ts";
 export {
   CODEX,
   CODEX_IGNORED,
@@ -58,7 +69,7 @@ export type HarnessMeta = {
   /** The harness-owned files in `config/`. */
   configFiles: readonly string[];
   /** The one of them a config's `settings` part (its permissions) is read from and written to. */
-  permissionsFile: "settings.json" | "codex.toml";
+  permissionsFile: "settings.json" | "codex.toml" | "antigravity.json";
   /** The agent.yaml / profile.yaml keys only this harness takes, beyond the neutral set. */
   yamlKeys: readonly string[];
   /** The dotted paths of its config file an agent actor may change (spec §6.3 rule 1); `loosens` judges the rest. */
@@ -78,6 +89,7 @@ export type PermissionPolicy<C> = {
 export const HARNESSES: Record<HarnessId, HarnessMeta> = {
   claude: CLAUDE_HARNESS,
   codex: CODEX,
+  antigravity: ANTIGRAVITY,
 };
 
 /**
@@ -105,6 +117,7 @@ export const HARNESS_CONFIG_FILES: readonly string[] = [
 export const HARNESS_POLICIES: Record<HarnessId, PermissionPolicy<unknown>> = {
   claude: claudePermissions,
   codex: codexPermissions,
+  antigravity: antigravityPermissions,
 };
 
 /**

@@ -228,6 +228,7 @@ function openAgent(
       "settings.json": file(null, null),
       "mcp.json": file(null, null),
       "codex.toml": file(null, null),
+      "antigravity.json": file(null, null),
     },
     issues: [],
     identity: {

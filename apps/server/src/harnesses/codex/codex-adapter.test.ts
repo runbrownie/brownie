@@ -42,6 +42,7 @@ const registry = (codexHost: string, label: string | undefined) =>
     bins: {
       claude: { host: fakeBin(), docker: "claude" },
       codex: { host: codexHost, docker: "codex" },
+      antigravity: { host: path.join(tmpdir(), "no-such-dir", "agy"), docker: "agy" },
     },
     image: {
       docker: {
@@ -55,7 +56,7 @@ const registry = (codexHost: string, label: string | undefined) =>
 test("Codex is registered, and installed when its binary answers and the image carries its label", async () => {
   const r = registry(fakeBin(), "0.172.0");
   await r.probe();
-  expect(r.all().map((a) => a.id)).toEqual(["claude", "codex"]);
+  expect(r.all().map((a) => a.id)).toEqual(["claude", "codex", "antigravity"]);
   expect(r.installed("codex")).toBe(true);
 });
 

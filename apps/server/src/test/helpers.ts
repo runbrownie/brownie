@@ -179,6 +179,8 @@ export async function makeTestApp(opts: TestAppOptions = {}) {
       BROWNIE_CLAUDE_BIN: versionOnlyClaude(),
       // Never the host's own `codex`: Codex is not installed unless a test points this at a fake.
       BROWNIE_CODEX_BIN: path.join(home, "no-codex", "codex"),
+      // Nor the host's own `agy`.
+      BROWNIE_AGY_BIN: path.join(home, "no-agy", "agy"),
       ...o.env,
     });
     const { db, sql, close: closeDb } = createDb(tdb.url);

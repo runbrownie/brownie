@@ -30,6 +30,7 @@ export function callerOf(tctx: ToolContext): string {
 const CALL_ID_META: Record<HarnessId, { key: string; valid: RegExp }> = {
   claude: { key: "claudecode/toolUseId", valid: /^toolu_[A-Za-z0-9]{1,120}$/ },
   codex: { key: "callId", valid: /^[A-Za-z0-9_-]{1,120}$/ },
+  antigravity: { key: "callId", valid: /^[A-Za-z0-9_:-]{1,200}$/ },
 };
 
 /** The calling tool row's id, read the caller's harness's way; null for an unknown harness or a malformed id. */

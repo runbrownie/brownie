@@ -1,0 +1,5 @@
+ALTER TABLE "credentials" DROP CONSTRAINT "credentials_harness_kind";--> statement-breakpoint
+ALTER TABLE "credentials" DROP CONSTRAINT "credentials_value_enc";--> statement-breakpoint
+ALTER TABLE "credentials" ADD CONSTRAINT "credentials_google_shape" CHECK ("credentials"."kind" <> 'google' OR ("credentials"."account_key" IS NOT NULL AND "credentials"."value_enc" IS NULL));--> statement-breakpoint
+ALTER TABLE "credentials" ADD CONSTRAINT "credentials_harness_kind" CHECK (("credentials"."harness" = 'claude' AND "credentials"."kind" IN ('oauth_token','api_key')) OR ("credentials"."harness" = 'codex' AND "credentials"."kind" IN ('api_key','chatgpt')) OR ("credentials"."harness" = 'antigravity' AND "credentials"."kind" IN ('api_key','google')));--> statement-breakpoint
+ALTER TABLE "credentials" ADD CONSTRAINT "credentials_value_enc" CHECK ("credentials"."value_enc" IS NOT NULL OR "credentials"."kind" IN ('chatgpt','google'));

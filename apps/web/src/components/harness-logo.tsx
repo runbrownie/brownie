@@ -1,4 +1,5 @@
 import type { HarnessId } from "@brownie/shared";
+import antigravityMark from "./harness-logos/antigravity.svg?url";
 import claudeMark from "./harness-logos/claudecode.svg?url";
 import codexMark from "./harness-logos/codex.svg?url";
 
@@ -8,6 +9,7 @@ import codexMark from "./harness-logos/codex.svg?url";
  * through this component only, so a later swap touches only `harness-logos/` and this file.
  */
 const MARKS: Record<HarnessId, string> = {
+  antigravity: antigravityMark,
   claude: claudeMark,
   codex: codexMark,
 };

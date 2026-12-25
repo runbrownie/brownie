@@ -22,12 +22,19 @@ export type ConfigDoc = {
  * The files a profile's configuration can live in, and the hashes the editor sends back, keyed by the real file name
  * (`null`: absent, or not this profile's harness's file).
  */
-export const CONFIG_FILES = ["profile.yaml", "settings.json", "codex.toml", "mcp.json"] as const;
+export const CONFIG_FILES = [
+  "profile.yaml",
+  "settings.json",
+  "codex.toml",
+  "antigravity.json",
+  "mcp.json",
+] as const;
 export type ConfigFile = (typeof CONFIG_FILES)[number];
 export const configHashesSchema = z.object({
   "profile.yaml": z.string().nullable(),
   "settings.json": z.string().nullable(),
   "codex.toml": z.string().nullable(),
+  "antigravity.json": z.string().nullable(),
   "mcp.json": z.string().nullable(),
 });
 export type ConfigHashes = z.infer<typeof configHashesSchema>;

@@ -468,6 +468,7 @@ export const agentConfigFilesSchema = z.object({
   "settings.json": configFileStateSchema,
   "mcp.json": configFileStateSchema,
   "codex.toml": configFileStateSchema,
+  "antigravity.json": configFileStateSchema,
 });
 
 /**

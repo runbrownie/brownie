@@ -24,6 +24,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { ConfigDocuments, DocOwner } from "../config-docs/documents.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { agentFolder, avatarFile } from "../drive/layout.ts";
+import { parseAntigravityJson } from "../profiles/antigravity-json.ts";
 import { avatarStat, readAvatar } from "../profiles/avatar.ts";
 import { parseCodexToml, parseJson, parseYaml } from "../profiles/parse.ts";
 import { redactOutput } from "../redact.ts";
@@ -291,6 +292,9 @@ export class AgentConfigStore {
     let settings: Record<string, unknown> = {};
     const settingsText = files[own as AgentConfigFile]?.content ?? null;
     if (settingsText !== null && own === "codex.toml") settings = parseCodexToml(settingsText, err);
+    else if (settingsText !== null && own === "antigravity.json")
+      settings =
+        parseAntigravityJson(settingsText, (f, m, path) => err(f, m, path ? { path } : {})) ?? {};
     else if (settingsText !== null) {
       const s = parseJson(settingsText);
       if (s.error)

@@ -25,6 +25,7 @@ import type { TreeView } from "../drive/trees.ts";
 import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
 import { redactOutput } from "../redact.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
+import { parseAntigravityJson } from "./antigravity-json.ts";
 import { parseCodexToml, parseJson, parseYaml } from "./parse.ts";
 
 /** A profile's bypass mode on a runner that isn't sandboxed (runners spec §5.3). */
@@ -318,6 +319,8 @@ export async function validateProfile(
         err(f as ProfileIssue["file"], foreignConfigFile(harness.data, f));
     const text = own ? fileTexts.get(own) : undefined;
     if (text !== undefined && own === "codex.toml") settings = parseCodexToml(text, err);
+    else if (text !== undefined && own === "antigravity.json")
+      settings = parseAntigravityJson(text, (f, m, path) => err(f, m, path ? { path } : {})) ?? {};
     else if (text !== undefined) settings = parseSettingsJson(text, err);
   } else {
     const text = fileTexts.get("settings.json");

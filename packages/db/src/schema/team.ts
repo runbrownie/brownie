@@ -56,10 +56,10 @@ export const credentials = pgTable(
     id: text("id").primaryKey(),
     name: text("name").notNull().unique(),
     harness: text("harness").notNull().$type<HarnessId>(),
-    kind: text("kind").notNull().$type<"oauth_token" | "api_key" | "chatgpt">(),
-    // Null only for a ChatGPT sign-in: its tokens live in the account's auth.json, never in the database.
+    kind: text("kind").notNull().$type<"oauth_token" | "api_key" | "chatgpt" | "google">(),
+    // Null only for a ChatGPT or Google sign-in: its tokens live in the account's auth.json, never in the database.
     valueEnc: bytea("value_enc"),
-    // The ChatGPT account id (the folder name of its auth.json); null for every other kind.
+    // The ChatGPT or Google account id (the folder name of its sign-in files); null for every other kind.
     accountKey: text("account_key"),
     lastVerifiedAt: ts("last_verified_at"),
     // I3: when a Sign in with Claude token stops working, when the expiry notice went out, when Claude last rejected it.
@@ -91,13 +91,21 @@ export const credentials = pgTable(
     // One clause per harness (spec §17.3): the kinds each harness takes.
     check(
       "credentials_harness_kind",
-      sql`(${t.harness} = 'claude' AND ${t.kind} IN ('oauth_token','api_key')) OR (${t.harness} = 'codex' AND ${t.kind} IN ('api_key','chatgpt'))`,
+      sql`(${t.harness} = 'claude' AND ${t.kind} IN ('oauth_token','api_key')) OR (${t.harness} = 'codex' AND ${t.kind} IN ('api_key','chatgpt')) OR (${t.harness} = 'antigravity' AND ${t.kind} IN ('api_key','google'))`,
     ),
-    check("credentials_value_enc", sql`${t.valueEnc} IS NOT NULL OR ${t.kind} = 'chatgpt'`),
+    check(
+      "credentials_value_enc",
+      sql`${t.valueEnc} IS NOT NULL OR ${t.kind} IN ('chatgpt','google')`,
+    ),
     // A ChatGPT sign-in is its account's file: it has an account key and never a stored value.
     check(
       "credentials_chatgpt_shape",
       sql`${t.kind} <> 'chatgpt' OR (${t.accountKey} IS NOT NULL AND ${t.valueEnc} IS NULL)`,
+    ),
+    // A Google sign-in is its account's files: it has an account key and never a stored value.
+    check(
+      "credentials_google_shape",
+      sql`${t.kind} <> 'google' OR (${t.accountKey} IS NOT NULL AND ${t.valueEnc} IS NULL)`,
     ),
     unique("credentials_harness_account_key").on(t.harness, t.accountKey),
   ],

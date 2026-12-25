@@ -145,7 +145,10 @@ async function moveHarnessFile(
   }
 }
 
-/** Claude: `<cfg>/projects/<enc>/<sid>.jsonl` and `<sid>/`; Codex: the rollout. False when there was no file. */
+/**
+ * Claude: `<cfg>/projects/<enc>/<sid>.jsonl` and `<sid>/`; Codex: the rollout; Antigravity: nothing. False when there
+ * was no file.
+ */
 async function moveFiles(
   d: StartOverDeps,
   main: AgentRecord,
@@ -153,6 +156,9 @@ async function moveFiles(
   harness: HarnessId,
   sessionId: string,
 ): Promise<boolean> {
+  // agy's conversation store is its own undocumented files: Start over moves nothing; an ex-main restore starts a
+  // new agy session.
+  if (harness === "antigravity") return false;
   const { fs, configOf, project } = await workspaceFiles(d, main, harness);
   const from = configOf(main.ref, true);
   const to = configOf(ex.ref, false);

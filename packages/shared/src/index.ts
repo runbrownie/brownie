@@ -27,6 +27,7 @@ export * from "./events.ts";
 export * from "./files.ts";
 export * from "./form-requests.ts";
 export * from "./handle.ts";
+export * from "./harness-hooks.ts";
 export * from "./harnesses/claude-settings-keys.ts";
 export * from "./harnesses/index.ts";
 export * from "./host.ts";

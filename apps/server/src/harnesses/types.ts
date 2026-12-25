@@ -110,13 +110,13 @@ export interface HarnessAdapter {
   label: string;
   binary: {
     /** The executable's name: what `/proc/<pid>/comm` must read before terminate signals a pid. */
-    name: "claude" | "codex";
-    /** The path on the host (`BROWNIE_CLAUDE_BIN`, `BROWNIE_CODEX_BIN`). */
+    name: "claude" | "codex" | "agy";
+    /** The path on the host (`BROWNIE_CLAUDE_BIN`, `BROWNIE_CODEX_BIN`, `BROWNIE_AGY_BIN`). */
     host: string;
-    /** The path in the image (`BROWNIE_DOCKER_CLAUDE_BIN`, `BROWNIE_DOCKER_CODEX_BIN`). */
+    /** The path in the image (`BROWNIE_DOCKER_CLAUDE_BIN`, `BROWNIE_DOCKER_CODEX_BIN`, `BROWNIE_DOCKER_AGY_BIN`). */
     docker: string;
     /** The image label that carries the harness's version. */
-    imageLabel: "io.brownie.claude.version" | "io.brownie.codex.version";
+    imageLabel: "io.brownie.claude.version" | "io.brownie.codex.version" | "io.brownie.agy.version";
   };
   harnessCapabilities: HarnessCapabilities;
   credentialKinds: readonly CredentialKind[];

@@ -6599,7 +6599,7 @@ function dockerFallbackOf(
 /** The driver's part of a pending fork: the point, without the context size the server keeps for compaction. */
 function forkPointOf(from: ForkFrom | undefined): ForkPoint | undefined {
   if (!from) return undefined;
-  return "snapshotId" in from
-    ? { snapshotId: from.snapshotId }
-    : { threadId: from.threadId, lastTurnId: from.lastTurnId };
+  if ("snapshotId" in from) return { snapshotId: from.snapshotId };
+  if ("threadId" in from) return { threadId: from.threadId, lastTurnId: from.lastTurnId };
+  return { sessionId: from.sessionId, messageId: from.messageId };
 }

@@ -109,6 +109,26 @@ test("a chatgpt credential needs an account key and no stored value; others may 
   ).rejects.toMatchObject({ code: "23505" });
 });
 
+test.each([
+  ["antigravity takes no chatgpt sign-in", "ag1", "chatgpt", "acct-ag1", null],
+  ["antigravity takes no oauth_token", "ag2", "oauth_token", null, "\\x00"],
+  ["a google sign-in needs an account key", "ag3", "google", null, null],
+  ["a google sign-in stores no value", "ag4", "google", "acct-ag4", "\\x00"],
+])("credentials: %s", async (_label, id, kind, accountKey, value) => {
+  await expect(
+    sql`insert into credentials (id,name,kind,harness,account_key,value_enc) values (${id},${`n-${id}`},${kind},'antigravity',${accountKey},${value}::bytea)`,
+  ).rejects.toMatchObject({ code: "23514" });
+});
+
+test("an antigravity credential is a google sign-in (key, no value) or an api_key with a value", async () => {
+  await sql`insert into credentials (id,name,kind,harness,account_key) values ('ag5','ag-google','google','antigravity','acct-ag5')`;
+  await sql`insert into credentials (id,name,kind,harness,value_enc) values ('ag6','ag-key','api_key','antigravity','\\x00')`;
+  expect(await sql`select id from credentials where harness = 'antigravity' order by id`).toEqual([
+    { id: "ag5" },
+    { id: "ag6" },
+  ]);
+});
+
 test("a runner's connection says which columns it has: ssh needs a host, this_machine has none", async () => {
   await sql`insert into runners (name, connection, isolation) values ('this-machine-docker','this_machine','docker')`;
   await sql`insert into runners (name, connection, isolation, ssh_host, ssh_user) values ('box','ssh','docker','box.example','me')`;

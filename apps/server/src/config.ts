@@ -106,6 +106,7 @@ const envSchema = z.object({
   NODE_ENV: z.string().optional(),
   BROWNIE_CLAUDE_BIN: z.string().min(1).default("claude"),
   BROWNIE_CODEX_BIN: z.string().min(1).default("codex"),
+  BROWNIE_AGY_BIN: z.string().min(1).default("agy"),
   BROWNIE_HOST_CLAUDE_DIR: z.string().min(1).default("~/.claude"),
   BROWNIE_GITHUB_URL: z
     .url({ protocol: /^(https?|file)$/, message: "must be an http(s) or file URL" })
@@ -127,6 +128,7 @@ const envSchema = z.object({
   // The base image's paths (images/base/README.md): programs in a container run by absolute path.
   BROWNIE_DOCKER_CLAUDE_BIN: z.string().min(1).default("/usr/local/bin/claude"),
   BROWNIE_DOCKER_CODEX_BIN: z.string().min(1).default("/usr/local/bin/codex"),
+  BROWNIE_DOCKER_AGY_BIN: z.string().min(1).default("/usr/local/bin/agy"),
   BROWNIE_CLI_BUNDLE: z.string().min(1).default(DEFAULT_CLI_BUNDLE),
   BROWNIE_DRIVE_URL: httpUrl.default("http://127.0.0.1:7070"),
   BROWNIE_DRIVE_SOCKET: z.string().min(1).optional(),
@@ -280,6 +282,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     harnessBins: {
       claude: { host: e.BROWNIE_CLAUDE_BIN, docker: e.BROWNIE_DOCKER_CLAUDE_BIN },
       codex: { host: e.BROWNIE_CODEX_BIN, docker: e.BROWNIE_DOCKER_CODEX_BIN },
+      antigravity: { host: e.BROWNIE_AGY_BIN, docker: e.BROWNIE_DOCKER_AGY_BIN },
     },
     cliBundle: path.resolve(e.BROWNIE_CLI_BUNDLE),
     driveUrl: e.BROWNIE_DRIVE_URL.replace(/\/$/, ""),

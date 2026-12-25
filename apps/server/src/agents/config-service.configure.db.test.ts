@@ -726,6 +726,28 @@ describe.each(chiefActors)("a Chief of Staff's locked config, written by %s", (_
     expect(err).toMatchObject({ status: 409, message: BUILT_IN("codex.toml") });
   });
 
+  test("antigravity.json is refused on an Antigravity Chief of Staff", async () => {
+    const chief = await makeChief();
+    const ref = await refOf(chief.handle);
+    const file = h.docAt(ref, "agent.yaml");
+    await h.setDoc(file, (await h.doc(file)).replace(/^harness: .*$/m, "harness: antigravity"));
+    const err = await refusal(
+      configure(
+        chief.handle,
+        {
+          files: {
+            "antigravity.json": {
+              content: '{ "deny": [] }\n',
+              baseHash: (await h.configs.read(ref))["antigravity.json"].hash,
+            },
+          },
+        },
+        await actorFor(chief),
+      ),
+    );
+    expect(err).toMatchObject({ status: 409, message: BUILT_IN("antigravity.json") });
+  });
+
   test.each([
     "skills: [tdd]",
     "env: { A: b }",

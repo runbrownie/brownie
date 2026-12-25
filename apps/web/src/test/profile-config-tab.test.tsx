@@ -46,7 +46,13 @@ const DOC: ConfigDoc = {
 const tcfg = (over: Partial<ProfileConfigResponse> = {}): ProfileConfigResponse => ({
   host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
   doc: DOC,
-  hashes: { "profile.yaml": "h-y1", "settings.json": "h-s1", "codex.toml": null, "mcp.json": null },
+  hashes: {
+    "profile.yaml": "h-y1",
+    "settings.json": "h-s1",
+    "codex.toml": null,
+    "antigravity.json": null,
+    "mcp.json": null,
+  },
   issues: [],
   bundledSkills: [],
   ...over,
@@ -66,6 +72,7 @@ beforeEach(() => {
         "profile.yaml": "h-y1",
         "settings.json": "h-s2",
         "codex.toml": null,
+        "antigravity.json": null,
         "mcp.json": null,
       },
       issues: [],
@@ -197,6 +204,7 @@ test("after a file-tab save with the form clean, the form reloads silently", asy
       "profile.yaml": "h-y1",
       "settings.json": "h-s2",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -227,6 +235,7 @@ test("a Configuration save sends the doc with the base hashes, then the file tab
       "profile.yaml": "h-y1",
       "settings.json": "h-s1",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -245,6 +254,7 @@ test("a second Configuration save sends the hashes the first one returned", asyn
       "profile.yaml": "h-y1",
       "settings.json": "h-s2",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -259,6 +269,7 @@ test("a second Configuration save sends the hashes the first one returned", asyn
       "profile.yaml": "h-y1",
       "settings.json": "h-s2",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -276,6 +287,7 @@ test("changed on disk: the stale line with Reload, which drops the edits and sho
       "profile.yaml": "h-y2",
       "settings.json": "h-s1",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -285,6 +297,7 @@ test("changed on disk: the stale line with Reload, which drops the edits and sho
         "profile.yaml": "h-y3",
         "settings.json": "h-s1",
         "codex.toml": null,
+        "antigravity.json": null,
         "mcp.json": null,
       },
       issues: [],
@@ -305,6 +318,7 @@ test("changed on disk: the stale line with Reload, which drops the edits and sho
       "profile.yaml": "h-y2",
       "settings.json": "h-s1",
       "codex.toml": null,
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });
@@ -412,6 +426,7 @@ function codexProfile() {
       "profile.yaml": "h-y1",
       "settings.json": null,
       "codex.toml": "h-t1",
+      "antigravity.json": null,
       "mcp.json": null,
     },
   });

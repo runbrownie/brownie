@@ -187,6 +187,15 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     command: z.string().optional(),
     apiErrorStatus: z.number().optional(),
     numTurns: z.number().optional(),
+    /** What a later fork cuts after (ACP: the turn's last messageId). */
+    cutId: z.string().max(200).optional(),
+    /** The context size at the turn's end, for a later fork's §7.7 figure. */
+    context: z
+      .object({
+        tokens: z.number().int().nonnegative(),
+        window: z.number().int().positive().optional(),
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal("error"),

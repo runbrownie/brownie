@@ -27,7 +27,11 @@ export const STEP_ONE_HELP =
 const SHARED_NOTE = "Shared with everyone on this team";
 
 /** The account a harness's credential is, by the name the person signed in with (design §3.1, §3.2). */
-const ACCOUNT_OF: Record<HarnessId, string> = { claude: "Claude", codex: "Codex" };
+const ACCOUNT_OF: Record<HarnessId, string> = {
+  antigravity: "Google",
+  claude: "Claude",
+  codex: "Codex",
+};
 
 /** A credential step 2 can run with (as step 2 reads it): one that wasn't rejected. */
 const usable = (c: CredentialSummary) => !c.rejected;

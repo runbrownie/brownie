@@ -243,6 +243,7 @@ test("detail and orgView return the profile's documents with their hashes", asyn
     ["AGENTS.md", "# det\n"],
     ["settings.json", null],
     ["codex.toml", null],
+    ["antigravity.json", null],
     ["mcp.json", null],
   ]);
   expect(d.config?.description).toBe("Det.");

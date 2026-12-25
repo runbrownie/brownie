@@ -34,6 +34,7 @@ const loaded = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse =>
     "settings.json": { content: null, hash: null },
     "mcp.json": { content: '{ "mcpServers": {} }\n', hash: "m1" },
     "codex.toml": { content: null, hash: null },
+    "antigravity.json": { content: null, hash: null },
   },
   issues: [],
   identity: {
@@ -99,6 +100,7 @@ test("clean: the files are the loaded contents (an absent file is empty), nothin
     "settings.json": "",
     "mcp.json": '{ "mcpServers": {} }\n',
     "codex.toml": "",
+    "antigravity.json": "",
   });
   expect([...result.current.state.dirty]).toEqual([]);
   expect(result.current.state.status).toBe("next_start");

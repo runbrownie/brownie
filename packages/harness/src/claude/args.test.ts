@@ -98,4 +98,11 @@ test("a fork start passes --resume <snapshot> --fork-session", () => {
       fork: { threadId: "t", lastTurnId: "u" },
     }),
   ).toThrow(/Claude Code forks from a snapshot/);
+  // Nor is an ACP one.
+  expect(() =>
+    createClaudeDriver().start(spec(), {
+      transport: factory,
+      fork: { sessionId: "s", messageId: "m" },
+    }),
+  ).toThrow(/Claude Code forks from a snapshot/);
 });

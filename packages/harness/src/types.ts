@@ -1,4 +1,11 @@
-import type { Command, Envelope, HarnessEvent, HarnessId, MessageKind } from "@brownie/shared";
+import type {
+  Command,
+  Envelope,
+  HarnessEvent,
+  HarnessHookPayload,
+  HarnessId,
+  MessageKind,
+} from "@brownie/shared";
 import type { LiveEvent } from "./live.ts";
 import type { TransportFactory } from "./transport/types.ts";
 
@@ -85,6 +92,8 @@ export interface HarnessProcess {
   /** I1 §5.1: writes `text` as one user line, no envelope. The caller classifies and neutralises it. */
   raw?(text: string): Promise<void>;
   stop(opts?: { graceMs?: number; termWaitMs?: number }): Promise<ExitInfo>;
+  /** Spec §5.1: a validated hook payload for this process (`POST /api/harness-hooks`); drivers without hooks leave it out. */
+  hook?(payload: HarnessHookPayload): void;
   /** SIGKILL-equivalent, for a process that outlived stop(). */
   forceKill(): Promise<void>;
   /** Ends after `exited`. */
@@ -98,9 +107,13 @@ export interface HarnessProcess {
 /**
  * Where a session's first harness session forks from (spec §7.5). Claude Code: the cut copy of the source session, written as
  * `<snapshotId>.jsonl` in the session's config dir (`--resume <snapshotId> --fork-session`). Codex: the source thread,
- * cut after the turn `lastTurnId` (`thread/fork`). The process's `session_started` carries the session's own harness session id.
+ * cut after the turn `lastTurnId` (`thread/fork`). ACP: the source session, cut after the message `messageId` (a turn_end's
+ * `cutId`). The process's `session_started` carries the session's own harness session id.
  */
-export type ForkPoint = { snapshotId: string } | { threadId: string; lastTurnId: string };
+export type ForkPoint =
+  | { snapshotId: string }
+  | { threadId: string; lastTurnId: string }
+  | { sessionId: string; messageId: string };
 /**
  * A session's pending fork as the server holds it: the point, the source's context size at the cut (spec §7.7), and for
  * Claude the anchor (the snapshot's last entry), which the §7.5 step 5 check looks after in the session's own harness session,

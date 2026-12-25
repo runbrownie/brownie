@@ -46,6 +46,7 @@ const KIND_LABEL = {
   oauth_token: "OAuth token",
   api_key: "API key",
   chatgpt: "ChatGPT account",
+  google: "Google account",
 } as const;
 /** An option's second line: the kind, then any state that matters (spec §17.1). */
 const credentialLine = (c: {

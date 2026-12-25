@@ -130,6 +130,7 @@ describe.skipIf(!enabled)("a Docker workload with its home volume and the drive"
         imageLabels: () => ({
           claude: "io.brownie.claude.version",
           codex: "io.brownie.codex.version",
+          antigravity: "io.brownie.agy.version",
         }),
         serverId: async () => serverId,
         prefix: PREFIX,

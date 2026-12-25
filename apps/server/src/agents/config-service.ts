@@ -998,7 +998,13 @@ export function setCapabilityInYaml(text: string, c: AccessCapability, on: boole
 
 /** What a Chief of Staff's `agent.yaml` lets change (spec §3.4); every other key, and every other file, is built in. */
 const CHIEF_YAML_KEYS = new Set(["model", "effort", "credential", "kits"]);
-const CHIEF_LOCKED_FILES = ["settings.json", "codex.toml", "mcp.json", "persona.md"] as const;
+const CHIEF_LOCKED_FILES = [
+  "settings.json",
+  "codex.toml",
+  "antigravity.json",
+  "mcp.json",
+  "persona.md",
+] as const;
 
 /**
  * A Chief of Staff's config locks, whoever the actor is. Refuses a changed locked file or `agent.yaml` key with

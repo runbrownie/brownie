@@ -287,6 +287,7 @@ const CHECK_ORDER = [
   "bwn",
   "harness_claude",
   "harness_codex",
+  "harness_antigravity",
   "glibc",
   "fuse",
   "shared_root",

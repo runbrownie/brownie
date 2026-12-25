@@ -1,5 +1,6 @@
 import { createClaudeDriver, type DriverLog, type HarnessDriver } from "@brownie/harness";
 import type { HarnessId } from "@brownie/shared";
+import { createAntigravityStubAdapter } from "./antigravity/stub.ts";
 import { createClaudeAdapter } from "./claude/index.ts";
 import type { ClaudeVerifyPlace } from "./claude/verify.ts";
 import { createCodexAdapter } from "./codex/adapter.ts";
@@ -41,7 +42,9 @@ export function buildHarnessRegistry(o: {
     ...(o.fetch ? { fetch: o.fetch } : {}),
     ...(o.codexModels ? { models: o.codexModels } : {}),
   });
-  return createHarnessRegistry([claude, codex], o.overrides, {
+  // Refused until its adapter lands (PR 4 replaces the stub).
+  const antigravity = createAntigravityStubAdapter(o.bins.antigravity);
+  return createHarnessRegistry([claude, codex, antigravity], o.overrides, {
     docker: o.image.docker,
     image: o.image.ref,
   });

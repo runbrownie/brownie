@@ -297,6 +297,7 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
         imageLabels: () => ({
           claude: "io.brownie.claude.version",
           codex: "io.brownie.codex.version",
+          antigravity: "io.brownie.agy.version",
         }),
         serverId: async () => serverId,
         prefix: PREFIX,
