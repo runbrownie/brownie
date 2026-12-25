@@ -32,6 +32,15 @@
   - "Antigravity needs a command (stdio) or a Streamable HTTP URL."
   - "It uses ${NAME}, which isn't one of this agent's env variables or secrets."
   - "Removed {path} from this agent's home: it would add {hooks | MCP servers | agents | plugins | environment variables} Brownie doesn't control. Antigravity settings come from Configure." (D38, one line per removed file)
+  - PR 7 design review (CPO):
+    - SSH consent: "They run on Antigravity on {runner} as {user}, with no approval prompts. Their only limits are the profile's deny rules."
+    - Onboarding help while a Google row shows: "Everyone on this team can use an API key. A Google account is only for your agents." (otherwise "Everyone on this team can use it."). The Google row's second line has "(runs Antigravity)".
+    - Google Method hint (Settings and onboarding), next to the consent note: "The free plan works." Every signed-out card's status reads "Not signed in".
+    - Usage at 375px: "Rate limit not reported" (desktop keeps "—").
+    - Code rejected: "Google didn't accept that code. Start sign-in again."
+    - Background popover, every harness: "Each one wakes @{handle} when it finishes. Servers keep running until stopped."
+    - Unset model/effort everywhere: "Antigravity default".
+    - Team radio: labelled by kind ("Google account" / "Gemini API key"). Until M3 is answered, only team API keys are offered, never another person's Google sign-in.
   - Consent (§8, depends on M3, pending with Or): own-only "Only your agents can use this account. Google's terms don't allow sharing one person's plan."; shared "Sign in with your own Google account. Google's terms don't allow sharing one person's plan with other people's agents."
   - The rest (S2-S6, S9, S12, M6, the popover action) is quoted in the PR that uses it.
 - No "Preview" label, no backward compatibility, no data migrations (a generated drizzle schema migration is fine).
