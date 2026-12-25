@@ -5193,9 +5193,17 @@ export class AgentRuntime {
         await this.writeJournal();
         this.cronsMayHaveEnded();
         break;
-      case "error":
-        await this.append(this.openTurnId, e);
-        if (await this.credentialFailure(proc, e)) break;
+      case "error": {
+        // A credential's fault names the credential the process ran on, on the row itself (spec §16 S9).
+        const identity =
+          e.fix === "credentials" && this.procHarness !== undefined && this.procCredentialId
+            ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
+            : undefined;
+        await this.append(
+          this.openTurnId,
+          identity ? { ...e, credential: { name: identity.name, kind: identity.kind } } : e,
+        );
+        if (await this.credentialFailure(proc, e, identity)) break;
         if (!this.sessionStarted && (e.source === "resume" || e.source === "spawn")) {
           // Read before `setErrored` clears it: only the restore's own failing attempt ends an ex-main again.
           const restoreFailed = this.attempting && this.attemptReason === "ex_main_restore";
@@ -5213,6 +5221,7 @@ export class AgentRuntime {
             this.endFailedExMain();
         }
         break;
+      }
       case "exited": {
         // A process's end ends its loop with no hint; a recovery or restart starts a fresh loop with the new process.
         const wasCurrent = proc === this.proc;
@@ -5289,12 +5298,11 @@ export class AgentRuntime {
   private async credentialFailure(
     proc: HarnessProcess,
     e: Extract<HarnessEvent, { type: "error" }>,
+    /** The process's credential, as read when the error came; undefined when it couldn't be read. */
+    identity: Awaited<ReturnType<EventStore["credentialIdentity"]>> | undefined,
   ): Promise<boolean> {
     if (this.procHarness === undefined || e.fix !== "credentials") return false;
     const startEtag = this.procAccountEtag;
-    const identity = this.procCredentialId
-      ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
-      : undefined;
     const signIn = this.d.signInLost;
     const credentialKind = identity?.kind;
     const signInKind = isSignInKind(credentialKind) ? credentialKind : undefined;
@@ -6286,12 +6294,6 @@ export class AgentRuntime {
     }
   }
 
-  /**
-   * U3 §6.3 (D1): the interrupt shared by Stop and an urgent send. Writes the control, sets the hold with its fallback,
-   * appends the `control{interrupt}` event and publishes the queue, all in the caller's job, so a `turn_end` can't
-   * slip in between. The callers check the guards (a process, an open turn, no hold, no compaction). A rejected
-   * control write (`ProcessNotRunningError`) sets no hold and is rethrown for the caller to map.
-   */
   /** Open non-ambient background tasks on a harness whose only stop is the whole session's cancel. */
   private stopsBackgroundByCancel(): boolean {
     return (
@@ -6301,6 +6303,12 @@ export class AgentRuntime {
     );
   }
 
+  /**
+   * U3 §6.3 (D1): the interrupt shared by Stop and an urgent send. Writes the control, sets the hold with its fallback,
+   * appends the `control{interrupt}` event and publishes the queue, all in the caller's job, so a `turn_end` can't
+   * slip in between. The callers check the guards (a process, an open turn, no hold, no compaction). A rejected
+   * control write (`ProcessNotRunningError`) sets no hold and is rethrown for the caller to map.
+   */
   private async beginInterruptHold(by: string): Promise<void> {
     if (!this.proc) return;
     await this.proc.control("interrupt");

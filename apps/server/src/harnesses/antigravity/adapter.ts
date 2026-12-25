@@ -39,7 +39,9 @@ export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCre
       : undefined;
   if (e.code === "agy_key_rejected") return { message: GEMINI_KEY_REJECTED, rejected: true };
   if (e.code === "agy_sign_in") {
-    if (c?.kind !== "google") return { message: GEMINI_KEY_REJECTED, rejected: true };
+    // An unknown credential may be a Google sign-in: never mark it rejected (the agent still errors).
+    if (c === undefined) return { message: GEMINI_KEY_REJECTED, rejected: false };
+    if (c.kind !== "google") return { message: GEMINI_KEY_REJECTED, rejected: true };
     return {
       message: agySignInAgain(c.name),
       rejected: false,

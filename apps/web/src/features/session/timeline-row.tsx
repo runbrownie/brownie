@@ -4,7 +4,6 @@ import {
   type SubagentProgress,
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleAlert, CircleX, GitFork, ShieldAlert, TriangleAlert } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -15,7 +14,6 @@ import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { usePrincipal } from "@/features/principals/use-principal";
 import { NoBreakHyphens, OpenRunnerLink } from "@/features/runners/runner-notice";
 import { RESTORED_WAKE, START_OVER } from "@/features/sessions/copy";
-import { credentialsQueryOptions } from "@/features/settings/api";
 import { TaskBadge } from "@/features/tasks/task-badge";
 import { RunnerOffWhy } from "./agent-details";
 import { AgentText } from "./agent-text";
@@ -454,29 +452,24 @@ function agyRefusalSentence(
 
 /**
  * An Antigravity refusal (spec §16 S9): the header is Brownie's sentence, never agy's "⚠" text, which is untrusted and
- * waits behind Show details. Its way out is the agent's credential in Settings › Credentials (`?credential=`).
+ * waits behind Show details. The sentence names the credential the server stamped on the row (the one that failed,
+ * even after the agent moved to another). Its way out is that credential in Settings › Credentials (`?credential=`).
  */
 function AgyRefusalRow({
   row,
-  agentRef,
   rowProps,
-  fallback,
 }: {
   row: Extract<Row, { kind: "error" }>;
-  agentRef: string;
   rowProps: Record<string, unknown>;
-  /** The stored row, while the sentence's credential is unknown (none resolves, or still loading). */
-  fallback: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const name = useAgentSummary(agentRef, { refetchOnMount: false })?.credential ?? undefined;
-  const kind = useQuery({
-    ...credentialsQueryOptions,
-    enabled: row.event.code === "agy_sign_in" && name !== undefined,
-    select: (list) => list.find((c) => c.name === name)?.kind,
-  }).data;
-  const sentence = agyRefusalSentence(row.event.code, name, kind);
-  if (sentence === undefined) return fallback;
+  const credential = row.event.credential;
+  const name = credential?.name;
+  // COPY GAP: no Brownie sentence names no credential; while the credential is unknown the row keeps the stored
+  // wording, never with agy's "⚠" (its raw text stays behind Show details).
+  const sentence =
+    agyRefusalSentence(row.event.code, name, credential?.kind) ??
+    row.event.message.replace(/^\s*⚠\s*/, "");
   return (
     <div {...rowProps} className="space-y-1">
       <p className="flex items-center gap-1.5 text-sm">
@@ -491,14 +484,14 @@ function AgyRefusalRow({
         </span>
       </p>
       <p className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
-        {name !== undefined && (
-          <>
-            <Link to="/settings/credentials" search={{ credential: name }} className={FIX_LINK}>
-              Open Settings → Credentials
-            </Link>
-            {" · "}
-          </>
-        )}
+        <Link
+          to="/settings/credentials"
+          search={name !== undefined ? { credential: name } : {}}
+          className={FIX_LINK}
+        >
+          Open Settings → Credentials
+        </Link>
+        {" · "}
         <button
           type="button"
           aria-expanded={open}
@@ -791,7 +784,8 @@ export function TimelineRow(props: TimelineRowProps) {
     case "compaction":
       return <CompactionMarker event={row.event} rowProps={rp} />;
     case "error": {
-      const stored = (
+      if (isAgyRefusal(row.event)) return <AgyRefusalRow row={row} rowProps={rp} />;
+      return (
         <div {...rp} className="space-y-1">
           <p className="flex items-center gap-1.5 text-sm">
             <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
@@ -827,11 +821,6 @@ export function TimelineRow(props: TimelineRowProps) {
           )}
         </div>
       );
-      if (isAgyRefusal(row.event))
-        return (
-          <AgyRefusalRow row={row} agentRef={props.agentRef} rowProps={rp} fallback={stored} />
-        );
-      return stored;
     }
     case "denied":
       return (

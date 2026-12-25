@@ -112,7 +112,8 @@ type ErrorRow = Extract<Row, { kind: "error" }>;
 const sameFailure = (a: ErrorRow, b: ErrorRow) =>
   a.event.source === b.event.source &&
   a.event.code === b.event.code &&
-  a.event.message === b.event.message;
+  a.event.message === b.event.message &&
+  a.event.credential?.name === b.event.credential?.name;
 
 const groupSeqs = new WeakMap<Row, readonly number[]>();
 

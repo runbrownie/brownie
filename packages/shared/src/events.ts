@@ -207,6 +207,9 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     detail: z.string().optional(),
     code: z.string().optional(),
     fix: z.enum(["credentials", "secrets", "credential", "runner", "config"]).optional(),
+    /** Set by the server on a credential's fault (`fix: "credentials"`): the credential the process ran on, so the row
+     *  names the one that failed even after the agent moves to another. Absent when it couldn't be read. */
+    credential: z.object({ name: z.string(), kind: z.string() }).optional(),
   }),
   z.object({
     type: z.literal("exited"),
