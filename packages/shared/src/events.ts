@@ -82,6 +82,8 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     kind: taskKindSchema,
     description: z.string().optional(),
     subagentType: z.string().optional(),
+    /** Antigravity (D27): the child joined while several calls waited, so which call is its own isn't known. */
+    uncertain: z.literal(true).optional(),
     command: z.string().optional(),
     commandRedacted: z.literal(true).optional(),
     monitor: z
@@ -205,6 +207,9 @@ export const harnessEventSchema = z.discriminatedUnion("type", [
     detail: z.string().optional(),
     code: z.string().optional(),
     fix: z.enum(["credentials", "secrets", "credential", "runner", "config"]).optional(),
+    /** Set by the server on a credential's fault (`fix: "credentials"`): the credential the process ran on, so the row
+     *  names the one that failed even after the agent moves to another. Absent when it couldn't be read. */
+    credential: z.object({ name: z.string(), kind: z.string() }).optional(),
   }),
   z.object({
     type: z.literal("exited"),

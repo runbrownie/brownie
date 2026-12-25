@@ -399,6 +399,14 @@ test("collapsed rail: the tooltip and the accessible name read @handle · Codex 
   expect(link.querySelector("svg[aria-label=Warning]")).toBeNull();
 });
 
+test("an Antigravity agent on a Host runner reads @handle · Antigravity · host", async () => {
+  setup({ list: agents({ a: { harness: "antigravity", runner: hostRunner } }) });
+  const tree = await screen.findByRole("tree");
+  expect(within(tree).getByRole("treeitem", { name: /Alpha/ })).toHaveAccessibleName(
+    /@a · Antigravity · host/,
+  );
+});
+
 test("a row's accessible name carries its harness, and host only when it runs on a Host runner", async () => {
   setup({
     list: agents({

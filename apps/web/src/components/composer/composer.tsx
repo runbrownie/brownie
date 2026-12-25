@@ -197,6 +197,8 @@ export type ComposerProps = {
   /** Stop resets on every change (a turn edge, an unconfirmed stop). */
   stopEpoch?: number;
   onStop?(): Promise<unknown>;
+  /** Stop's tooltip, where it stops more than the turn. */
+  stopTooltip?: string;
   completions?: { slash?: CompletionSource; at?: CompletionSource };
   /** A Write/Preview toggle in the toolbar (task comments). */
   preview?: boolean;
@@ -270,6 +272,7 @@ export const Composer = memo(function Composer({
   stopVisible = false,
   stopEpoch,
   onStop,
+  stopTooltip,
   preview = false,
   attachments,
   attachBlocked,
@@ -1044,6 +1047,7 @@ export const Composer = memo(function Composer({
                       compacting={compacting}
                       onError={onStopError}
                       icon={phone}
+                      tooltip={stopTooltip}
                       className={cn("[grid-area:1/1]", phone && PHONE_ICON)}
                     />
                   )}

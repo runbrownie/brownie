@@ -9,6 +9,14 @@ import { useFieldErrors } from "@/components/forms/use-field-errors";
 import { HarnessLogo } from "@/components/harness-logo";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { notify } from "@/components/ui/toaster";
+import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
+import {
+  GOOGLE_ROW_NOTE,
+  GOOGLE_SIGN_IN_MSG,
+  GoogleSignInPanel,
+} from "@/features/settings/agy-sign-in/google-sign-in";
+import { useAgySignIn } from "@/features/settings/agy-sign-in/use-agy-sign-in";
 import { credentialsQueryOptions } from "@/features/settings/api";
 import { codexSignInQueryOptions } from "@/features/settings/codex-sign-in/api";
 import { CHATGPT_MSG, ChatgptSignInBody } from "@/features/settings/codex-sign-in/chatgpt-sign-in";
@@ -24,6 +32,8 @@ const CHATGPT_ROW = {
   label: "Sign in with ChatGPT",
   note: "Use your ChatGPT account (runs Codex)",
 };
+/** Antigravity's row (spec §8): its second line is the Google method's hint, the consent note in it. */
+const GOOGLE_ROW = { label: GOOGLE_SIGN_IN_MSG.method, note: GOOGLE_ROW_NOTE };
 const KEY_TOGGLE = "Use an API key or token";
 const STARTING = "Starting…";
 /** Elapsed time joins the waiting line after 10 s (DESIGN.md: long operations). */
@@ -170,10 +180,12 @@ export function OnboardingConnect({
   const claudeName = suggestName(handle, "claude", existing);
 
   const { data: codexStatus } = useQuery(codexSignInQueryOptions);
+  const { data: agyStatus } = useQuery(agySignInQueryOptions);
+  const googleOffered = agyStatus?.available === true;
   // With neither sign-in offered here, the API-key form is the only way on: it opens with the step ("default", so it
   // leaves the arrival focus on the heading), and Cancel still folds it to its toggle.
   const [keyOpen, setKeyOpen] = useState<boolean | "default">(() =>
-    !claude.available && codexStatus?.available !== true ? "default" : false,
+    !claude.available && codexStatus?.available !== true && !googleOffered ? "default" : false,
   );
   const chatgptName = suggestName(handle, "chatgpt", existing);
   const codex = useCodexSignIn({
@@ -189,16 +201,40 @@ export function OnboardingConnect({
     },
   });
 
+  const google = useAgySignIn({
+    purpose: "create",
+    fields,
+    outcome: o,
+    enabled: googleOffered,
+    onDone(r) {
+      notify({ text: GOOGLE_SIGN_IN_MSG.signedInAs(r.email) });
+      onConnected(r.credential);
+    },
+  });
+
   const claudeWaiting =
     claude.phase === "ready" || claude.phase === "exchanging" || claude.phase === "verifying";
   const codexAttempt = codex.attempt;
   const codexWaiting = codexAttempt !== null && LIVE_STATES.has(codexAttempt.state);
-  const since = useSince(claudeWaiting ? claude.attempt?.attemptId : codexAttempt?.attemptId);
+  const googleWaiting = google.phase === "ready" || google.phase === "exchanging";
+  const since = useSince(
+    claudeWaiting
+      ? claude.attempt?.attemptId
+      : googleWaiting
+        ? google.attempt?.url
+        : codexAttempt?.attemptId,
+  );
 
   // Each view replaces the block that held focus (the pressed row, Cancel, Connect): when focus has dropped to the
   // page, the new view takes it. Claude's Waiting is left to useSignIn, which focuses Open sign-in page. A view that
   // opens on arrival (a resumed attempt) never moves focus: the heading has it.
-  const view = claudeWaiting ? "claude" : codexWaiting ? "codex" : "idle";
+  const view = claudeWaiting
+    ? "claude"
+    : googleWaiting
+      ? "google"
+      : codexWaiting
+        ? "codex"
+        : "idle";
   const shownView = useRef(view);
   const rowsRef = useRef<HTMLDivElement>(null);
   const codexRef = useRef<HTMLDivElement>(null);
@@ -253,6 +289,42 @@ export function OnboardingConnect({
     );
   }
 
+  if (googleWaiting) {
+    const busy = google.phase !== "ready";
+    return (
+      <form
+        ref={formRef}
+        aria-label={GOOGLE_ROW.label}
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy) void google.submit();
+        }}
+        className="grid gap-4"
+      >
+        <WaitingLine since={since} spinner />
+        <GoogleSignInPanel s={google} frame="inline" codeRef={codeRef} />
+        <FormOutcome outcome={o.outcome} pending={google.pendingLabel} />
+        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+          <Button type="submit" aria-disabled={busy || undefined} className="w-full sm:w-auto">
+            {busy ? <Spinner /> : null}
+            {busy ? google.pendingLabel : "Connect"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full sm:w-auto"
+            data-skip-validate
+            aria-disabled={busy || undefined}
+            onClick={() => !busy && void google.cancel()}
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
   if (codexWaiting)
     return (
       <div
@@ -268,22 +340,25 @@ export function OnboardingConnect({
 
   const claudeStarting = claude.phase === "starting";
   const codexStarting = codex.starting;
-  const starting = claudeStarting || codexStarting;
+  const googleStarting = google.phase === "starting";
+  const starting = claudeStarting || codexStarting || googleStarting;
   const claudeOffered = claude.available;
   const chatgptOffered = codexStatus?.available === true;
   // Design §3.3 Failed: the reason the flow returned, and the rows again.
   const failed =
     claude.line?.tone === "error"
       ? claude.line.text
-      : codex.error
-        ? codex.error
-        : codexAttempt?.state === "expired"
-          ? CHATGPT_MSG.expired
-          : codexAttempt?.state === "failed"
-            ? codexAttempt.failure === "name_taken"
-              ? CHATGPT_MSG.nameTaken
-              : CHATGPT_MSG.failed
-            : undefined;
+      : google.line?.tone === "error"
+        ? google.line.text
+        : codex.error
+          ? codex.error
+          : codexAttempt?.state === "expired"
+            ? CHATGPT_MSG.expired
+            : codexAttempt?.state === "failed"
+              ? codexAttempt.failure === "name_taken"
+                ? CHATGPT_MSG.nameTaken
+                : CHATGPT_MSG.failed
+              : undefined;
 
   return (
     <div ref={rowsRef} className="grid gap-3">
@@ -299,7 +374,7 @@ export function OnboardingConnect({
             harness="claude"
             {...CLAUDE_ROW}
             starting={claudeStarting}
-            blocked={codexStarting}
+            blocked={codexStarting || googleStarting}
             onPress={() => {
               setKeyOpen(false);
               void claude.start();
@@ -311,10 +386,22 @@ export function OnboardingConnect({
             harness="codex"
             {...CHATGPT_ROW}
             starting={codexStarting}
-            blocked={claudeStarting}
+            blocked={claudeStarting || googleStarting}
             onPress={() => {
               setKeyOpen(false);
               void codex.start();
+            }}
+          />
+        ) : null}
+        {googleOffered ? (
+          <MethodRow
+            harness="antigravity"
+            {...GOOGLE_ROW}
+            starting={googleStarting}
+            blocked={claudeStarting || codexStarting}
+            onPress={() => {
+              setKeyOpen(false);
+              void google.start();
             }}
           />
         ) : null}

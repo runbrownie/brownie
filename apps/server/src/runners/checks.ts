@@ -1,4 +1,4 @@
-import { HARNESSES, type HarnessId } from "@brownie/shared";
+import { HARNESSES, type HarnessId, harnessIdSchema } from "@brownie/shared";
 import { NO_SERVER, WRONG_SERVER } from "../agents/start.ts";
 import { fuseAllowOther, MINDMOUNT_VERSION } from "../drive/mount-config.ts";
 import type { DockerClient } from "../runtime/docker/client.ts";
@@ -241,6 +241,16 @@ export async function mindmountCheck(
     title: `mindmount ${MINDMOUNT_VERSION} isn't installed.`,
     link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
   };
+}
+
+/**
+ * The harnesses an SSH Host's install rows probe, each by its adapter's executable name (`agy` for Antigravity, not
+ * its id) as found on the SSH user's PATH.
+ */
+export function harnessInstalls(harnesses: {
+  get(id: HarnessId): { binary: { name: string } };
+}): { id: HarnessId; bin: string }[] {
+  return harnessIdSchema.options.map((id) => ({ id, bin: harnesses.get(id).binary.name }));
 }
 
 /**

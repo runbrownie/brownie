@@ -854,6 +854,25 @@ test("cron and task-notification origins are tagged", () => {
   expect(origin("task-notification")).toMatchObject({ origin: "task" });
 });
 
+test("a launch card that joined its child counts once among the open subagents", () => {
+  const start = ts();
+  const launch = toolCall(
+    "inv1",
+    "invoke_subagent",
+    { Role: "tester" },
+    { op: "subagent", description: "tester" },
+  );
+  const joined = e({
+    type: "background_task_started",
+    taskId: "inv1/c1",
+    callId: "inv1",
+    kind: "agent",
+    description: "tester",
+  });
+  const { open } = buildRows([start, launch, toolResult("inv1"), joined]);
+  expect(open?.openSubagents.map((r) => r.call.callId)).toEqual(["inv1"]);
+});
+
 test("open tracks the newest unresolved call of the open turn", () => {
   const start = ts();
   const a = toolCall("a");

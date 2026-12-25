@@ -65,6 +65,8 @@ test("labels: verbs per tool, subagents, MCP, the PR4 kinds and the fallback", (
     [{ kind: "tool", tool: "WebFetch" }, "WebFetch"],
     [{ kind: "subagent", target: "Draft the request" }, "Subagent: Draft the request"],
     [{ kind: "subagents", target: "Three", more: 2 }, "Subagents: Three and 2 more"],
+    [{ kind: "subagent" }, "Subagent"],
+    [{ kind: "subagents", more: 3 }, "3 subagents"],
     [{ kind: "thinking" }, "Thinking"],
     [{ kind: "text" }, "Writing a reply"],
     [{ kind: "working" }, "Working"],

@@ -1,4 +1,4 @@
-import { type AgentSummary, HARNESSES, type TreeRow } from "@brownie/shared";
+import { type AgentSummary, HARNESSES, type HarnessId, type TreeRow } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, MoreHorizontal } from "lucide-react";
@@ -110,16 +110,19 @@ function useShapeKey(): string | undefined {
   return useQuery({ ...agentsListQueryOptions("exclude"), select: shapeKeyOf }).data;
 }
 
+/** Harnesses whose agents run with no approval prompts, so a Host runner is worth saying: "host" (a Claude agent there is the ordinary case). */
+const SAYS_HOST: Record<HarnessId, boolean> = { claude: false, codex: true, antigravity: true };
+
 /**
  * What a row says of the agent beyond its name (spec §17.1a): "@dev · Codex · host". No mark: it is the tooltip and
- * the accessible name only. The harness is its label, and "host" is said only of a Codex agent on a runner that isn't
+ * the accessible name only. The harness is its label, and "host" is said only of a Codex or Antigravity agent on a runner that isn't
  * sandboxed (a Claude agent there is the ordinary case).
  */
 function rowFacts(a: Pick<AgentSummary, "handle" | "harness" | "runner">): string {
   return [
     `@${a.handle}`,
     a.harness ? HARNESSES[a.harness].label : null,
-    a.harness === "codex" && unsandboxed(a.runner) ? "host" : null,
+    a.harness && SAYS_HOST[a.harness] && unsandboxed(a.runner) ? "host" : null,
   ]
     .filter(Boolean)
     .join(" · ");

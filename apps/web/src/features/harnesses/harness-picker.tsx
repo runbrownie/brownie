@@ -1,10 +1,57 @@
 import { HARNESSES, type HarnessId } from "@brownie/shared";
 import { cn } from "cn";
 import { RadioGroup } from "radix-ui";
-import { createContext, type ReactNode, use, useId } from "react";
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { HarnessLogo } from "@/components/harness-logo";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import type { HarnessOption } from "@/features/harnesses/use-harness-options";
+
+/** With three or more cards, each needs at least this much to sit 3-up; narrower, they stack (DESIGN: Choice cards). */
+const MIN_CARD_REM = 11;
+const CARD_GAP_REM = 0.5;
+
+type PickerLayout = "pair" | "stack" | "row";
+
+/**
+ * Three or more options stack in one column (full width, same anatomy) and go 3-up only when each card gets
+ * 11rem: never 2 + 1. It reads the field's own width, so a narrow column of a wide window still stacks.
+ * `data-layout` carries the answer; the grid classes follow it.
+ */
+function usePickerLayout(count: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<PickerLayout>(count < 3 ? "pair" : "stack");
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (count < 3) {
+      setLayout("pair");
+      return;
+    }
+    if (!el) return;
+    // The root font size once per measure, never per render.
+    const fit = (width: number) => {
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const need = (count * MIN_CARD_REM + (count - 1) * CARD_GAP_REM) * rem;
+      setLayout(count === 3 && width >= need ? "row" : "stack");
+    };
+    // Measured before paint, so a wide field never shows a stack first.
+    fit(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w !== undefined) fit(w);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [count]);
+  return [ref, layout] as const;
+}
 
 type PickerState = {
   /** The radiogroup's id (the field's anchor). */
@@ -30,6 +77,7 @@ function usePicker(): PickerState {
   return state;
 }
 
+/** The card's second line: the same words on every harness (Antigravity's free-plan hint lives in its Method hint). */
 function statusNote(o: HarnessOption): string {
   if (o.status === "not-installed") return "Not installed";
   if (o.status === "signed-out") return "Not signed in";
@@ -85,6 +133,7 @@ function HarnessCards({ children }: { children?: ReactNode }) {
   const { id, value, onChange, options, lockedBy, lockNoteId, disabled, describedBy } = usePicker();
   const legend = useId();
   const locked = Boolean(lockedBy) || Boolean(disabled);
+  const [groupRef, layout] = usePickerLayout(options.length);
   return (
     <div className="grid min-w-0 gap-1.5">
       <p id={legend} className="text-[0.8125rem] leading-none font-medium">
@@ -100,7 +149,9 @@ function HarnessCards({ children }: { children?: ReactNode }) {
           const next = options.find((o) => o.id === v);
           if (next && next.status !== "not-installed") onChange(next.id);
         }}
-        className="grid grid-cols-2 gap-2 max-[22rem]:grid-cols-1"
+        ref={groupRef}
+        data-layout={layout}
+        className="grid gap-2 data-[layout=pair]:grid-cols-2 data-[layout=pair]:max-[22rem]:grid-cols-1 data-[layout=row]:grid-cols-3 data-[layout=stack]:grid-cols-1"
       >
         {options.map((o) => (
           <HarnessCard key={o.id} option={o} locked={locked} />

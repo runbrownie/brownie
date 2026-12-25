@@ -74,7 +74,7 @@ const PROFILE_ROWS = ROWS.filter((k) => k !== "credential");
 const HARNESS_MODELS: Record<HarnessId, { unset: string; unsetEffort: string }> = {
   antigravity: {
     unset: RUN_SETTINGS_COPY.agyDefault,
-    unsetEffort: RUN_SETTINGS_COPY.modelDefault,
+    unsetEffort: RUN_SETTINGS_COPY.agyDefault,
   },
   claude: { unset: RUN_SETTINGS_COPY.claudeDefault, unsetEffort: RUN_SETTINGS_COPY.claudeDefault },
   codex: { unset: RUN_SETTINGS_COPY.codexDefault, unsetEffort: RUN_SETTINGS_COPY.modelDefault },
@@ -107,6 +107,7 @@ export function useModelRows(
   return {
     models,
     pending,
+    credential,
     efforts: chosen?.efforts ?? def?.efforts ?? HARNESSES[harness].efforts,
     unsetModel: def ? `${meta.unset} (${def.id})` : meta.unset,
     unsetEffort: meta.unsetEffort,
@@ -283,6 +284,9 @@ function RunSettings({
             unsetLabel={modelRows.unsetModel}
             models={modelRows.models}
             pending={modelRows.pending}
+            {...(harness === "antigravity" && modelRows.credential
+              ? { credential: modelRows.credential }
+              : {})}
           />
         );
       case "effort":

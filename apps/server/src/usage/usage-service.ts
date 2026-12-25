@@ -21,8 +21,10 @@ import {
   type AgentUsageRow,
   CHIEFS_OF_STAFF_LABEL,
   type CredentialsUsage,
+  credentialKindSchema,
   type DailyUsage,
   type DayUsage,
+  harnessIdSchema,
   type Totals,
   type UsageDays,
 } from "@brownie/shared";
@@ -290,12 +292,12 @@ export class UsageService {
       sql`with w as (select credential_id, agent_id, ${SUMS} from turns
                      where ${this.counted(p, { kind: "calendar", days })} group by credential_id, agent_id),
         cr as (
-          select id, name, kind, rl_status, rl_type, rl_utilization, ${iso("rl_resets_at")} as rl_resets_at,
+          select id, name, harness, kind, rl_status, rl_type, rl_utilization, ${iso("rl_resets_at")} as rl_resets_at,
                  ${iso("rl_observed_at")} as rl_observed_at, ${iso("rate_limited_until")} as rate_limited_until,
                  rate_limit_exact, false as unattributed
           from credentials
           union all
-          select null, null, null, null, null, null, null, null, null, null, true
+          select null, null, null, null, null, null, null, null, null, null, null, true
         )
         select cr.*, tot.*, top.agents, hid."hiddenCostUsd", hid."hiddenTurns"
         from cr
@@ -319,7 +321,8 @@ export class UsageService {
         .filter((c) => c !== unattributed)
         .map((c) => ({
           name: String(c.name),
-          kind: c.kind === "api_key" || c.kind === "chatgpt" ? c.kind : "oauth_token",
+          harness: harnessIdSchema.parse(c.harness),
+          kind: credentialKindSchema.parse(c.kind),
           totals: totals(c),
           agents: arr(c.agents).map((a) => ({
             ref: String(a.ref),

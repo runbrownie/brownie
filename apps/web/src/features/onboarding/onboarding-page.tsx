@@ -4,8 +4,14 @@ import { Link, Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { onboardingQueryOptions } from "@/features/onboarding/api";
 import { OnboardingFrame, type StepState } from "@/features/onboarding/onboarding-frame";
-import { STEP_ONE_HELP, StepConnectBody } from "@/features/onboarding/step-connect";
+import {
+  STEP_ONE_HELP,
+  STEP_ONE_HELP_WITH_GOOGLE,
+  StepConnectBody,
+  teamOffered,
+} from "@/features/onboarding/step-connect";
 import { STEP_MEET_FINISHING, StepMeetBody } from "@/features/onboarding/step-meet";
+import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
 import { credentialsQueryOptions } from "@/features/settings/api";
 import { codexSignInQueryOptions } from "@/features/settings/codex-sign-in/api";
 import { usePickableCredentials } from "@/features/settings/pickable-credentials";
@@ -31,8 +37,9 @@ const retry = (qs: UseQueryResult[]) => {
 /** A credential step 2 can run with: it exists and wasn't rejected. */
 const usable = (c: CredentialSummary) => !c.rejected;
 
-/** Step 2's credential (spec §7.2): the named one when usable, else (none named) the first usable one; undefined
- *  sends the user to step 1. */
+/** Step 2's credential (spec §7.2): the named one when usable, else (none named) the first usable one that isn't a
+ *  Google sign-in (M3 own-only: it is only for its owner's agents, never picked for them); undefined sends the user
+ *  to step 1. The named path keeps the person's own just-connected Google sign-in. */
 export function stepTwoCredential(
   credentials: readonly CredentialSummary[],
   named: string | undefined,
@@ -41,7 +48,7 @@ export function stepTwoCredential(
     const c = credentials.find((x) => x.name === named);
     return c && usable(c) ? c.name : undefined;
   }
-  return credentials.find(usable)?.name;
+  return credentials.find((c) => usable(c) && c.kind !== "google")?.name;
 }
 
 export function OnboardingPage({ search }: { search: OnboardingSearch }) {
@@ -60,11 +67,15 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
   // Decided by the first list this step sees, so connecting the first account doesn't retitle the page under the
   // person (the body keeps its methods too).
   const [choosing, setChoosing] = useState<boolean>();
-  if (choosing === undefined && credentials.data) setChoosing(credentials.data.some(usable));
+  if (choosing === undefined && credentials.data) setChoosing(credentials.data.some(teamOffered));
   // The live attempts decide whether the step opens on its rows or on Waiting, so it never draws Idle first (§7.3).
   // A failed GET reads as no attempt, as in Settings.
   const claude = useQuery(signInQueryOptions);
   const codex = useQuery(codexSignInQueryOptions);
+  // The Google row shows only where agy can sign in: the help names it only then. Its first answer is waited for,
+  // so the help never changes under the person; only the first, as the rows' own mount refetches a failed GET (an
+  // errored query refetches as pending), which would unmount them again.
+  const agy = useQuery(agySignInQueryOptions);
   // The route's guard has loaded the session before this renders.
   const me = useQuery(sessionQueryOptions).data?.user;
   return (
@@ -72,12 +83,17 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
       step={1}
       heading={choosing ? CHOOSE_HEADING : CONNECT_HEADING}
       // The help line belongs to the first account only: choosing among the team's has none (spec §7.3).
-      help={choosing ? undefined : STEP_ONE_HELP}
-      state={stepState([credentials], [claude, codex])}
+      help={choosing ? undefined : agy.data?.available ? STEP_ONE_HELP_WITH_GOOGLE : STEP_ONE_HELP}
+      state={stepState([credentials], [claude, codex, ...(agy.isFetched ? [] : [agy])])}
       onRetry={() => retry([credentials])}
     >
       {credentials.data && me ? (
-        <StepConnectBody credentials={credentials.data} search={search} me={me} />
+        <StepConnectBody
+          credentials={credentials.data}
+          search={search}
+          me={me}
+          googleOffered={agy.data?.available === true}
+        />
       ) : null}
     </OnboardingFrame>
   );

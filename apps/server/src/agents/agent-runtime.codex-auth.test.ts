@@ -166,7 +166,7 @@ test("an auth failure arriving while a stop is in flight neither overrides it no
     stopping: boolean;
     afterExit: { kind: string } | undefined;
     authRestarted: boolean;
-    credentialFailure(proc: unknown, e: unknown): Promise<boolean>;
+    credentialFailure(proc: unknown, e: unknown, identity: unknown): Promise<boolean>;
   };
   const rt = h.rt as unknown as Internals;
   const before = { stopping: rt.stopping, afterExit: rt.afterExit };
@@ -175,7 +175,8 @@ test("an auth failure arriving while a stop is in flight neither overrides it no
   const e = { type: "error", source: "turn", message: "401", code: "auth", fix: "credentials" };
   const startsBefore = starts;
   // The runtime's job queue serializes this in production; calling it directly is enough to see the guard.
-  expect(await rt.credentialFailure(rt.proc, e)).toBe(true);
+  const identity = await h.store.credentialIdentity(`cred-${h.agentId}`);
+  expect(await rt.credentialFailure(rt.proc, e, identity)).toBe(true);
   expect(rt.afterExit).toEqual({ kind: "hibernate" });
   expect(rt.authRestarted).toBe(false);
   expect((await agentRow())?.status).not.toBe("errored");

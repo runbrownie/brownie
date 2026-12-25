@@ -39,6 +39,7 @@ import type { MissingSecret } from "@/features/agents/profile-field";
 import { sandboxRiskCopy, sshIdentityOf, unsandboxed } from "@/features/agents/sandbox-risk";
 import { effortLabel } from "@/features/config/effort-field";
 import { fieldForPath } from "@/features/config/fields";
+import { RUN_SETTINGS_COPY } from "@/features/config/messages";
 import { useModelRows } from "@/features/config/run-settings-section";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
 import { kitsQueryOptions } from "@/features/kits/api";
@@ -115,7 +116,11 @@ export function createFieldErrors(
 export function defaultLabels(
   models: readonly HarnessModel[] | undefined,
   model: string | undefined,
+  harness?: string | null,
 ): { unsetModel: string; unsetEffort: string } {
+  // Antigravity words both unset rows as the Configure tab does, from the one string.
+  if (harness === "antigravity")
+    return { unsetModel: RUN_SETTINGS_COPY.agyDefault, unsetEffort: RUN_SETTINGS_COPY.agyDefault };
   const def = models?.find((m) => m.default);
   const chosen = model === undefined ? def : models?.find((m) => m.id === model);
   // Only the model in use decides: a model with no default effort never borrows another's.
@@ -325,7 +330,7 @@ export function useCreateAgentState({
     d.handleTouched && taken && handleTaken(d.handle) ? deriveHandle(d.handle, taken) : undefined;
   const summary = moreSummary(eff);
   const rows = useModelRows(harnessId ?? null, choice.model, choice.credential);
-  const modelRows = { ...rows, ...defaultLabels(rows.models, choice.model) };
+  const modelRows = { ...rows, ...defaultLabels(rows.models, choice.model, harnessId) };
   // The kits the draft names that no longer exist (a profile's kit that was removed): each says so, with Remove.
   const kitNames = kits.data?.kits.map((k) => k.name);
   const missingKits = kitNames ? d.kits.filter((k) => !kitNames.includes(k)) : [];

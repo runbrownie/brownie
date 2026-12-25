@@ -1449,6 +1449,30 @@ test("picking a harness with no credential opens the inline Add credential", asy
   expect(await screen.findByRole("group", { name: "Add credential" })).toBeInTheDocument();
 });
 
+test("Antigravity Model and Effort both read Antigravity default", async () => {
+  const [claude, codex] = harnessesBothBody.harnesses;
+  const agy = {
+    ...codex,
+    id: "antigravity" as const,
+    label: "Antigravity",
+    credentialKinds: ["api_key" as const],
+  };
+  await open({
+    credentials: [
+      credential("work"),
+      { ...credential("gem", "api_key"), harness: "antigravity" as "claude" },
+    ],
+    extra: {
+      "GET /api/harnesses": () => json({ harnesses: [claude, agy] }),
+      ...createdRoutes(),
+      "GET /api/harnesses/antigravity/models": () => json({ models: [] }),
+    },
+  });
+  await userEvent.click(radio("Antigravity"));
+  expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Antigravity default");
+  expect(screen.getByRole("combobox", { name: "Effort" })).toHaveTextContent("Antigravity default");
+});
+
 test("switching harness says Model, effort and credential now use Codex. until the next edit, and switching back restores Claude's choices", async () => {
   await open(bothWorld({ extra: { ...modelsRoute, ...opusModels } }));
   await pickOption(screen.getByRole("combobox", { name: "Model" }), "Haiku");

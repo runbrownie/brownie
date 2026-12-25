@@ -251,8 +251,9 @@ async function routedRow(
     ),
   });
   const runner = createRoute({ getParentRoute: () => root, path: "/settings/runners/$name" });
+  const credentials = createRoute({ getParentRoute: () => root, path: "/settings/credentials" });
   const router = createRouter({
-    routeTree: root.addChildren([runner]),
+    routeTree: root.addChildren([runner, credentials]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   render(<RouterProvider router={router} />);
@@ -275,6 +276,122 @@ test.each(["unreachable", "ready"] as const)(
       ),
     );
     expect(row).toHaveTextContent("gpu-box is unreachable");
+  },
+);
+
+// Spec §6 and §16 S9 (CPO, final): an Antigravity refusal reads Brownie's sentence; agy's text is behind Show details.
+// The server stamps the credential the process ran on onto the row.
+const agyAgent = (current: string) => (qc: ReturnType<typeof createQueryClient>) => {
+  qc.setQueryData(agentsListQueryOptions("exclude").queryKey, [
+    agentSummary({ ref: refFor("dev"), harness: "antigravity", credential: current }),
+  ]);
+};
+const agyRefusal = (
+  code: string,
+  message: string,
+  credential?: { name: string; kind: "google" | "api_key" },
+): AnyEvent => ({
+  type: "error",
+  source: "api",
+  code,
+  message,
+  fix: "credentials",
+  ...(credential ? { credential } : {}),
+});
+
+test("a refusal shows the sentence without ⚠, agy's text under Show details", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [
+      agyRefusal("agy_out_of_quota", "⚠ Individual quota reached for this account.", {
+        name: "agy-team",
+        kind: "google",
+      }),
+    ],
+    agyAgent("agy-team"),
+  );
+  await waitFor(() =>
+    expect(row).toHaveTextContent("Antigravity credential agy-team is out of quota."),
+  );
+  expect(row).not.toHaveTextContent("⚠");
+  expect(row).not.toHaveTextContent("Individual quota reached");
+  const show = within(row).getByRole("button", { name: "Show details" });
+  expect(show).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(show);
+  expect(within(row).getByRole("button", { name: "Hide details" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(row).toHaveTextContent("⚠ Individual quota reached for this account.");
+});
+
+test("out of quota links to the credential", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [agyRefusal("agy_out_of_quota", "credits depleted", { name: "agy-team", kind: "api_key" })],
+    agyAgent("agy-team"),
+  );
+  await waitFor(() =>
+    expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+      "href",
+      "/settings/credentials?credential=agy-team",
+    ),
+  );
+});
+
+test("an earlier refusal names the credential that failed, not the one the agent uses now", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [agyRefusal("agy_out_of_quota", "credits depleted", { name: "old-key", kind: "api_key" })],
+    agyAgent("new-key"),
+  );
+  await waitFor(() =>
+    expect(row).toHaveTextContent("Antigravity credential old-key is out of quota."),
+  );
+  expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+    "href",
+    "/settings/credentials?credential=old-key",
+  );
+});
+
+test("a refusal whose credential is unknown never shows ⚠ in its header; agy's text stays under Show details", async () => {
+  vi.useRealTimers();
+  const row = await routedRow(
+    [agyRefusal("agy_sign_in", "⚠ Authentication required")],
+    agyAgent("agy-team"),
+  );
+  const show = await within(row).findByRole("button", { name: "Show details" });
+  expect(row).toHaveTextContent("Google refused Antigravity's sign-in. Check its credentials.");
+  // One label everywhere (design review); only the target drops `?credential=`.
+  expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+    "href",
+    "/settings/credentials",
+  );
+  expect(row).not.toHaveTextContent("⚠");
+  // Never the agent's current credential: it may not be the one that failed.
+  expect(row).not.toHaveTextContent("agy-team");
+  await userEvent.click(show);
+  expect(row).toHaveTextContent("⚠ Authentication required");
+});
+
+test.each([
+  ["agy_sign_in", "google", "Antigravity credential agy-team needs you to sign in again."],
+  ["agy_sign_in", "api_key", "Google rejected this key."],
+  ["agy_key_rejected", "api_key", "Google rejected this key."],
+] as const)(
+  "an Antigravity %s refusal on a %s credential reads %s",
+  async (code, kind, sentence) => {
+    vi.useRealTimers();
+    const row = await routedRow(
+      [agyRefusal(code, "Authentication required", { name: "agy-team", kind })],
+      agyAgent("agy-team"),
+    );
+    await waitFor(() => expect(row).toHaveTextContent(sentence));
+    expect(row).not.toHaveTextContent("Authentication required");
+    expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
+      "href",
+      "/settings/credentials?credential=agy-team",
+    );
   },
 );
 

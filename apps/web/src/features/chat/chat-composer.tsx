@@ -37,7 +37,7 @@ import {
 } from "@/features/runners/runner-notice";
 import { postInterrupt } from "@/features/session/api";
 import { commandsQueryOptions, knownCommand } from "@/features/session/commands";
-import { SEND_TIMEOUT_MS } from "@/features/session/composer";
+import { SEND_TIMEOUT_MS, STOP_TOOLTIP } from "@/features/session/composer";
 import { LINK_CLASS } from "@/features/session/message-block";
 import {
   registerComposerFill,
@@ -158,7 +158,9 @@ export const ChatComposer = memo(function ChatComposer({
   const fileCountRef = useRef(fileCount);
   fileCountRef.current = fileCount;
   // Read only for a failed wake: what the layout (or the pane) fetched, never a second GET on mount.
-  const runner = useAgentSummary(agentRef, { refetchOnMount: false })?.runner;
+  const summary = useAgentSummary(agentRef, { refetchOnMount: false });
+  const runner = summary?.runner;
+  const stopTooltip = summary?.harness ? STOP_TOOLTIP[summary.harness] : undefined;
   const runnerOf = useRef(runner);
   runnerOf.current = runner;
   const onEdit = useCallback(() => setRefusal(undefined), []);
@@ -384,6 +386,7 @@ export const ChatComposer = memo(function ChatComposer({
       stopVisible={working}
       stopEpoch={epoch.n}
       onStop={onStop}
+      stopTooltip={stopTooltip}
       hintMode={hintMode}
       completions={completions}
       attachments={store}

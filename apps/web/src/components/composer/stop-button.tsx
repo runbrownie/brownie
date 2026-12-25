@@ -3,6 +3,7 @@ import { CircleStop, Square } from "lucide-react";
 import { type Ref, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /** Lets the composer's Esc go through the same path as a click (U3 §6.2). */
 export type StopHandle = {
@@ -25,6 +26,7 @@ export function StopButton({
   compacting = false,
   onError,
   icon = false,
+  tooltip,
   className,
   ref,
 }: {
@@ -40,6 +42,8 @@ export function StopButton({
   /** The phone's 40px icon button (U4 §11.4): a filled square, its label the accessible name, and an
    *  sr-only status while it stops. */
   icon?: boolean;
+  /** What Stop stops, where a harness stops more than the turn (Antigravity: its subagents and background work). */
+  tooltip?: string;
   className?: string;
   ref?: Ref<StopHandle>;
 }) {
@@ -83,31 +87,42 @@ export function StopButton({
   }, []);
 
   const label = pending ? "Stopping…" : compacting ? "Compacting…" : "Stop";
+  const control = (
+    <Button
+      ref={button}
+      type="button"
+      variant="outline"
+      size={icon ? "icon" : "default"}
+      aria-label={icon ? label : undefined}
+      aria-disabled={!enabled}
+      aria-description={tooltip}
+      className={className}
+      aria-busy={pending || undefined}
+      onClick={stop}
+    >
+      {pending ? (
+        <Spinner />
+      ) : icon ? (
+        // A filled square against Send's arrow: told apart by shape, never only by colour (U4 §11.4).
+        <Square aria-hidden="true" className="fill-current" />
+      ) : (
+        <CircleStop aria-hidden="true" />
+      )}
+      {/* Below ~24rem of composer only the icon shows (U3 §13.1), so the hint keeps readable room;
+            the label stays the name. The phone's icon variant is named by aria-label instead. */}
+      {icon ? null : <span className="@max-[24rem]:sr-only">{label}</span>}
+    </Button>
+  );
   return (
     <>
-      <Button
-        ref={button}
-        type="button"
-        variant="outline"
-        size={icon ? "icon" : "default"}
-        aria-label={icon ? label : undefined}
-        aria-disabled={!enabled}
-        className={className}
-        aria-busy={pending || undefined}
-        onClick={stop}
-      >
-        {pending ? (
-          <Spinner />
-        ) : icon ? (
-          // A filled square against Send's arrow: told apart by shape, never only by colour (U4 §11.4).
-          <Square aria-hidden="true" className="fill-current" />
-        ) : (
-          <CircleStop aria-hidden="true" />
-        )}
-        {/* Below ~24rem of composer only the icon shows (U3 §13.1), so the hint keeps readable room;
-            the label stays the name. The phone's icon variant is named by aria-label instead. */}
-        {icon ? null : <span className="@max-[24rem]:sr-only">{label}</span>}
-      </Button>
+      {tooltip ? (
+        <Tooltip>
+          <TooltipTrigger asChild>{control}</TooltipTrigger>
+          <TooltipContent>{tooltip}</TooltipContent>
+        </Tooltip>
+      ) : (
+        control
+      )}
       {icon ? (
         // Mounted with Stop (empty), so "Stopping…" is announced when it appears.
         <span role="status" className="sr-only">

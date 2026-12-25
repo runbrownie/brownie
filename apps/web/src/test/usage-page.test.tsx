@@ -39,6 +39,7 @@ const usageRow = (o: Partial<AgentUsageRow> & { handle: string }): AgentUsageRow
 });
 const credUsage = (o: Partial<CredentialUsageRow> = {}): CredentialUsageRow => ({
   name: "work",
+  harness: "claude",
   kind: "oauth_token",
   totals: totals(),
   agents: [],
@@ -219,6 +220,35 @@ test("Usage: the By credential table with cost, top agents and the rate-limit li
     `/agents/${refFor("lead")}/usage`,
   );
   expect(cells[4]).toHaveTextContent("82% of the 5-hour limit used");
+});
+
+test("usage shows — Not reported for Antigravity, and a refusal's pause still shows (M8)", async () => {
+  world({
+    daily: daily(30),
+    credentials: [
+      credUsage({ name: "gem", harness: "antigravity", kind: "google" }),
+      credUsage({
+        name: "gem-key",
+        harness: "antigravity",
+        kind: "api_key",
+        pausedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+        pauseExact: true,
+      }),
+    ],
+  });
+  renderApp("/usage", alice);
+  await page();
+  const table = await screen.findByRole("table", { name: "By credential" });
+  const [, google, key] = within(table).getAllByRole("row") as HTMLElement[];
+  const cells = within(google as HTMLElement).getAllByRole("cell");
+  expect(cells[1]).toHaveTextContent("Google account");
+  expect(cells[4]).toHaveTextContent("—");
+  expect(within(cells[4] as HTMLElement).getByText("Not reported")).toBeInTheDocument();
+  // Stacked under the name (below md), where no column header explains a dash: muted words instead.
+  expect(cells[0]).toHaveTextContent("Rate limit not reported");
+  expect(cells[0]).not.toHaveTextContent("—");
+  expect(google).not.toHaveTextContent(/No rate-limit data|Within limits/);
+  expect(within(key as HTMLElement).getAllByRole("cell")[4]).toHaveTextContent(/^Rate-limited/);
 });
 
 test("the rate-limit lines' usage credentials refetch every minute while Usage is open", async () => {

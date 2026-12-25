@@ -70,7 +70,8 @@ const progressSchema = z.object({
   description: z.string(),
   subagentType: z.string(),
   toolUses: z.number(),
-  tokens: z.number(),
+  /** Absent when the harness reports none per subagent (Antigravity): the line drops the unit. */
+  tokens: z.number().optional(),
   durationMs: z.number(),
   lastTool: z.string().optional(),
 });

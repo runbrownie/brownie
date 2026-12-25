@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { credentialKindSchema } from "./harnesses/credential-kind.ts";
+import { harnessIdSchema } from "./harnesses/id.ts";
 
 export const USAGE_DAYS = [7, 30, 90] as const;
 export type UsageDays = (typeof USAGE_DAYS)[number];
@@ -72,7 +74,9 @@ export type RateLimitState = z.infer<typeof rateLimitStateSchema>;
 
 export const credentialUsageRowSchema = z.object({
   name: z.string(),
-  kind: z.enum(["oauth_token", "api_key", "chatgpt"]),
+  /** The harness it is for: one that reports no rate limits shows "Not reported" (T-23 §16 M8). */
+  harness: harnessIdSchema,
+  kind: credentialKindSchema,
   totals: totalsSchema,
   agents: z.array(
     z.object({

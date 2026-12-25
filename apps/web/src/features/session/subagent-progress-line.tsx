@@ -9,7 +9,7 @@ import { useSampled } from "./use-sampled";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** "4 tool calls · 23k tokens · Reading `x`": counters first, tabular, never a ticking timer, updated
+/** "4 tool calls · 23k tokens · Reading `x`" ("4 tool calls · Running `x`" with no tokens): counters first, tabular, never a ticking timer, updated
  *  at most twice a second (U3 §12). Memoized on its progress entry, so another card's frame skips it. */
 export const SubagentProgressLine = memo(function SubagentProgressLine({
   progress,
@@ -19,7 +19,10 @@ export const SubagentProgressLine = memo(function SubagentProgressLine({
   /** The newest nested call, when the transcript has one: its target beats `lastTool`'s bare name. */
   tool?: ToolRow | undefined;
 }) {
-  const counters = `${plural(progress.toolUses, "tool call", "tool calls")} · ${formatTokens(progress.tokens)} tokens`;
+  // No token figure from the harness (Antigravity): the line drops the unit, never "0 tokens".
+  const calls = plural(progress.toolUses, "tool call", "tool calls");
+  const counters =
+    progress.tokens === undefined ? calls : `${calls} · ${formatTokens(progress.tokens)} tokens`;
   const name = tool?.call.name ?? progress.lastTool;
   const phrase =
     name === undefined

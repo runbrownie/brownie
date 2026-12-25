@@ -186,9 +186,11 @@ export class BackgroundTasks {
       if (t.endsBy !== undefined) out.endsBy = t.endsBy;
       if (t.subagentType !== undefined) out.subagentType = t.subagentType;
       if (t.kind === "agent" && t.callId !== undefined) {
-        const p = progressOf(t.callId);
+        // A launched child's progress is under its task key (Antigravity, D37), anything else's under its call.
+        const p = progressOf(taskId) ?? progressOf(t.callId);
         if (p) {
-          out.progress = { toolUses: p.toolUses, tokens: p.tokens };
+          out.progress = { toolUses: p.toolUses };
+          if (p.tokens !== undefined) out.progress.tokens = p.tokens;
           if (p.lastTool !== undefined) out.progress.lastTool = p.lastTool;
         }
       }

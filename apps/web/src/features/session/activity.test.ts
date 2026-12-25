@@ -101,6 +101,34 @@ test("formatTarget: a shell description else the command's first line; files by 
   expect(formatTarget({ op: "edit", files: [] })).toBeUndefined();
 });
 
+const uncertainRow = (description: string): SubagentRow => ({
+  ...agentRow(description),
+  child: { uncertain: true },
+});
+
+test("the line never names a subagent the card holds back", () => {
+  const secret = "SecretRole";
+  expect(deriveActivity({ openSubagents: [uncertainRow(secret)] }, undefined)).toEqual({
+    kind: "subagent",
+  });
+  expect(
+    deriveActivity({ openSubagents: [uncertainRow(secret), uncertainRow("Other")] }, undefined),
+  ).toEqual({ kind: "subagents", more: 2 });
+  expect(
+    deriveActivity({ openSubagents: [agentRow("Named"), uncertainRow(secret)] }, undefined),
+  ).toEqual({ kind: "subagents", target: "Named", more: 1 });
+  expect(
+    deriveActivity(
+      { openSubagents: [agentRow("A"), agentRow("B"), uncertainRow(secret)] },
+      undefined,
+    ),
+  ).toEqual({ kind: "subagents", target: "B", more: 2 });
+  expect(deriveActivity({ openSubagents: [agentRow("Solo")] }, undefined)).toEqual({
+    kind: "subagent",
+    target: "Solo",
+  });
+});
+
 test("activityKey is a primitive per distinct activity", () => {
   expect(activityKey({ kind: "working" })).toBe(activityKey({ kind: "working" }));
   expect(activityKey({ kind: "subagents", target: "a", more: 2 })).not.toBe(

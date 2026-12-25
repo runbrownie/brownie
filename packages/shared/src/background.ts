@@ -24,7 +24,12 @@ export const backgroundTaskSchema = z.object({
   endsBy: z.string().optional(),
   subagentType: z.string().optional(),
   progress: z
-    .object({ toolUses: z.number(), tokens: z.number(), lastTool: z.string().optional() })
+    .object({
+      toolUses: z.number(),
+      /** Absent when the harness reports none per subagent (Antigravity). */
+      tokens: z.number().optional(),
+      lastTool: z.string().optional(),
+    })
     .optional(),
 });
 export type BackgroundTask = z.infer<typeof backgroundTaskSchema>;

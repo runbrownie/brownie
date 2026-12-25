@@ -1514,6 +1514,20 @@ export class AgentRuntime {
         this.publishStatus();
         return;
       }
+      // "Stop all background work": no turn is open but background tasks are, on a harness that can't stop one task on
+      // its own (no `stop_task`). The cancel goes to the session; with no turn there is no hold to wait out.
+      if (this.proc && !this.openTurnId && this.stopsBackgroundByCancel()) {
+        try {
+          await this.proc.control("interrupt");
+        } catch (err) {
+          if (err instanceof ProcessNotRunningError) throw new NoOpenTurnError();
+          throw err;
+        }
+        await this.append(null, { type: "control", cmd: "interrupt", by: c.by });
+        await this.flush();
+        this.publishStatus();
+        return;
+      }
       if (!this.proc || !this.openTurnId) throw new NoOpenTurnError();
       try {
         await this.beginInterruptHold(c.by);
@@ -5179,9 +5193,17 @@ export class AgentRuntime {
         await this.writeJournal();
         this.cronsMayHaveEnded();
         break;
-      case "error":
-        await this.append(this.openTurnId, e);
-        if (await this.credentialFailure(proc, e)) break;
+      case "error": {
+        // A credential's fault names the credential the process ran on, on the row itself (spec §16 S9).
+        const identity =
+          e.fix === "credentials" && this.procHarness !== undefined && this.procCredentialId
+            ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
+            : undefined;
+        await this.append(
+          this.openTurnId,
+          identity ? { ...e, credential: { name: identity.name, kind: identity.kind } } : e,
+        );
+        if (await this.credentialFailure(proc, e, identity)) break;
         if (!this.sessionStarted && (e.source === "resume" || e.source === "spawn")) {
           // Read before `setErrored` clears it: only the restore's own failing attempt ends an ex-main again.
           const restoreFailed = this.attempting && this.attemptReason === "ex_main_restore";
@@ -5199,6 +5221,7 @@ export class AgentRuntime {
             this.endFailedExMain();
         }
         break;
+      }
       case "exited": {
         // A process's end ends its loop with no hint; a recovery or restart starts a fresh loop with the new process.
         const wasCurrent = proc === this.proc;
@@ -5275,12 +5298,11 @@ export class AgentRuntime {
   private async credentialFailure(
     proc: HarnessProcess,
     e: Extract<HarnessEvent, { type: "error" }>,
+    /** The process's credential, as read when the error came; undefined when it couldn't be read. */
+    identity: Awaited<ReturnType<EventStore["credentialIdentity"]>> | undefined,
   ): Promise<boolean> {
     if (this.procHarness === undefined || e.fix !== "credentials") return false;
     const startEtag = this.procAccountEtag;
-    const identity = this.procCredentialId
-      ? await this.d.store.credentialIdentity(this.procCredentialId).catch(() => undefined)
-      : undefined;
     const signIn = this.d.signInLost;
     const credentialKind = identity?.kind;
     const signInKind = isSignInKind(credentialKind) ? credentialKind : undefined;
@@ -6270,6 +6292,15 @@ export class AgentRuntime {
       if (err instanceof ProcessNotRunningError) return;
       throw err;
     }
+  }
+
+  /** Open non-ambient background tasks on a harness whose only stop is the whole session's cancel. */
+  private stopsBackgroundByCancel(): boolean {
+    return (
+      this.procHarness !== undefined &&
+      this.nonAmbient() > 0 &&
+      !this.d.harnesses.get(this.procHarness).harnessCapabilities.stopTask
+    );
   }
 
   /**

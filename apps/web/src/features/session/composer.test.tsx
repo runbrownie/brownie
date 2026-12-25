@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { createRef, type ReactNode, useCallback, useReducer, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { readDraft, sessionDraftKey } from "@/lib/drafts";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { refFor } from "@/test/refs";
@@ -887,4 +888,39 @@ test("waiting for a new session beats waitsNote", () => {
   );
   expect(hint()).toHaveTextContent("Messages wait until you start over.");
   expect(hint()).not.toHaveTextContent(HELD);
+});
+
+test("Antigravity's Stop tooltip is the CPO copy; Stop keeps its name", async () => {
+  render(
+    <TooltipProvider>
+      <Composer
+        agentRef={refFor("dev")}
+        agent={working({
+          harness: "antigravity",
+          harnessCapabilities: HARNESSES.antigravity.capabilities,
+        })}
+        stopEpoch={1}
+      />
+    </TooltipProvider>,
+  );
+  const stop = screen.getByRole("button", { name: "Stop" });
+  // Described before any hover, so a screen reader hears it without the tooltip.
+  expect(stop).toHaveAccessibleDescription(
+    "Stops the turn, its subagents and all background work, including servers it started.",
+  );
+  await userEvent.hover(stop);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "Stops the turn, its subagents and all background work, including servers it started.",
+  );
+  expect(stop).toHaveAccessibleDescription(
+    "Stops the turn, its subagents and all background work, including servers it started.",
+  );
+});
+
+test("Claude's Stop has no tooltip", async () => {
+  setup(working());
+  expect(screen.getByRole("button", { name: "Stop" })).toHaveAccessibleDescription("");
+  await userEvent.hover(screen.getByRole("button", { name: "Stop" }));
+  await tick();
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 });

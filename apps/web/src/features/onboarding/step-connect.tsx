@@ -23,18 +23,32 @@ import { isLiveCreate, signInQueryOptions } from "@/features/settings/sign-in/ap
 /** Design §3.1: who the account serves and that it is shared (Or: credentials stay shared). */
 export const STEP_ONE_HELP =
   "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it.";
+/** Step 1's help while a Google row is shown (CPO, PR 7 round 1): a Google sign-in is only for its adder's agents. */
+export const STEP_ONE_HELP_WITH_GOOGLE =
+  "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it, except a Google account, which is only for your agents.";
 /** Design §3.2: "Add my own" still adds a team-wide credential. */
 const SHARED_NOTE = "Shared with everyone on this team";
+/** Add my own's note while a Google sign-in is offered (M3 own-only): step 1's scoped help sentence (CPO, PR 7). */
+const SHARED_NOTE_WITH_GOOGLE =
+  "Everyone on this team can use it, except a Google account, which is only for your agents.";
 
 /** The account a harness's credential is, by the name the person signed in with (design §3.1, §3.2). */
-const ACCOUNT_OF: Record<HarnessId, string> = {
-  antigravity: "Google",
+const ACCOUNT_OF: Record<Exclude<HarnessId, "antigravity">, string> = {
   claude: "Claude",
   codex: "Codex",
 };
 
-/** A credential step 2 can run with (as step 2 reads it): one that wasn't rejected. */
-const usable = (c: CredentialSummary) => !c.rejected;
+/** What the team radio offers, named by the credential's kind where its harness has two (TL, PR 7 round 1). */
+function accountLabel(c: Pick<CredentialSummary, "harness" | "kind">): string {
+  if (c.harness === "antigravity") return c.kind === "google" ? "Google account" : "Gemini API key";
+  return `${ACCOUNT_OF[c.harness]} account`;
+}
+
+/**
+ * A credential step 1 offers as the team's account: one that wasn't rejected, and never a Google sign-in, which only
+ * its adder's agents may use (M3, built to the own-only reading: team API keys only, spec §8).
+ */
+export const teamOffered = (c: CredentialSummary) => !c.rejected && c.kind !== "google";
 
 /**
  * Step 1's preselection (spec §7.2, §7.4): the credential named in the address, then the newest the viewer added, then
@@ -90,15 +104,18 @@ export function StepConnectBody({
   credentials,
   search,
   me,
+  googleOffered,
 }: {
   credentials: readonly CredentialSummary[];
   search: OnboardingSearch;
   me: { id: string; handle: string };
+  /** A Google row is among Add my own's methods: its note can't call everything it adds shared. */
+  googleOffered: boolean;
 }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const ids = useId();
-  const usableOnes = credentials.filter(usable);
+  const usableOnes = credentials.filter(teamOffered);
   const [connected, setConnected] = useState<string>();
   // Decided by the list the step opened with, as the heading is: a first account connecting refetches the list, and
   // the radios must not flash in before Connected (the sign-in's own fetch is what reports it).
@@ -148,9 +165,9 @@ export function StepConnectBody({
 
   const harnesses = new Set(usableOnes.map((c) => c.harness));
   const mixed = harnesses.size > 1;
-  const teamLabel = mixed
-    ? "Use a team account"
-    : `Use the team's ${ACCOUNT_OF[usableOnes[0]?.harness ?? "claude"]} account`;
+  // One harness: the selected credential names it (Antigravity's two kinds read differently).
+  const teamLabel =
+    mixed || !current ? "Use a team account" : `Use the team's ${accountLabel(current)}`;
   return (
     <div className="grid gap-6">
       <div className="grid gap-3">
@@ -215,7 +232,7 @@ export function StepConnectBody({
           id={`${ids}-shared`}
           className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground"
         >
-          {SHARED_NOTE}
+          {googleOffered ? SHARED_NOTE_WITH_GOOGLE : SHARED_NOTE}
         </p>
       </div>
       {choice === "own" ? (

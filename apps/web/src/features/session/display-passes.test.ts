@@ -55,7 +55,7 @@ test("three adjacent identical failures are one row keyed by the first, with cou
   expect(raw[0]).not.toHaveProperty("count");
 });
 
-test("a different row between two failures, or a different code, source or message, never merges", () => {
+test("a different row between two failures, or a different code, source, message or credential, never merges", () => {
   expect(
     mergeFailures(rows([failed(1), ev(2, { type: "assistant_text", text: "hm" }), failed(3)])).map(
       (r) => r.key,
@@ -70,9 +70,11 @@ test("a different row between two failures, or a different code, source or messa
         other(2, { code: "other" }),
         other(3, { source: "resume" }),
         other(4, { message: "x" }),
+        // The same refusal of another credential: each row names its own.
+        other(5, { message: "x", credential: { name: "other-key", kind: "api_key" } }),
       ]),
     ),
-  ).toHaveLength(4);
+  ).toHaveLength(5);
 });
 
 test("a pass with nothing to merge returns its input", () => {

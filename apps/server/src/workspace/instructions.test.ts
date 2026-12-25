@@ -22,6 +22,7 @@ const caps: HarnessCapabilities = {
   compaction: true,
   slashCommands: true,
   interrupt: true,
+  stopTask: true,
   rateLimitSignals: true,
   permissionDenials: true,
   midTurnInput: "tool-boundary",

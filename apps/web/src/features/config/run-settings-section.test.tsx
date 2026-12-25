@@ -783,3 +783,72 @@ test("the profile editor's block names the runner, its user and the profile's ag
     }),
   ).toBeInTheDocument();
 });
+
+// --- Antigravity: models per credential (spec S11) ---
+
+const agyModels = {
+  models: [
+    {
+      id: "gemini-3-pro",
+      label: "Gemini 3 Pro",
+      default: true,
+      efforts: ["low", "high"],
+    },
+    { id: "gemini-3-flash", label: "Gemini 3 Flash", efforts: ["minimal", "low", "medium"] },
+  ],
+};
+
+const withAgyModels = (route: () => Response | Promise<Response>) =>
+  mockApi({
+    "GET /api/settings/team": () => json(teamSettings),
+    "GET /api/runners": () => json(runnersBody()),
+    "GET /api/credentials": () => json({ credentials: [credential("my-key", "antigravity")] }),
+    "GET /api/harnesses/antigravity/models?credential=my-key": route,
+  });
+
+test("an Antigravity agent's Model offers only Antigravity's default before the list arrives", async () => {
+  let land: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    land = r;
+  });
+  withAgyModels(async () => {
+    await gate;
+    return json(agyModels);
+  });
+  show({ harness: "antigravity", yaml: { runner: "this-machine-docker", credential: "my-key" } });
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(model).toHaveTextContent("Antigravity default");
+  await userEvent.click(model);
+  const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
+  expect(names).toEqual(["Antigravity default", "Custom…"]);
+  land();
+});
+
+test("an Antigravity agent's Model lists the credential's ACP names, and Effort its thought levels", async () => {
+  withAgyModels(() => json(agyModels));
+  show({
+    harness: "antigravity",
+    yaml: { runner: "this-machine-docker", credential: "my-key", model: "gemini-3-flash" },
+  });
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(model).toHaveTextContent("Gemini 3 Flash"));
+  await userEvent.click(model);
+  expect(await screen.findByRole("option", { name: "Gemini 3 Pro" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  const effort = screen.getByRole("combobox", { name: "Effort" });
+  await userEvent.click(effort);
+  const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
+  expect(names).toEqual(["Antigravity default", "Minimal", "Low", "Medium"]);
+});
+
+test("a saved Antigravity model the credential doesn't offer warns with its name and stays selected", async () => {
+  withAgyModels(() => json(agyModels));
+  show({
+    harness: "antigravity",
+    yaml: { runner: "this-machine-docker", credential: "my-key", model: "gemini-2-old" },
+  });
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(await screen.findByText("Not offered by credential my-key.")).toBeInTheDocument();
+  expect(model).toHaveTextContent("gemini-2-old");
+  expect(screen.queryByRole("textbox", { name: "Custom model" })).toBeNull();
+});

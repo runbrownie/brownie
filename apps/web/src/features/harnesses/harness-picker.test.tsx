@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
   mockWorld,
 } from "@/test/agent-screens-fixtures";
 import { json } from "@/test/mock-api";
+import { stubPageWidth } from "@/test/page-width";
 import { HarnessPicker } from "./harness-picker";
 import { useHarnessOptions } from "./use-harness-options";
 
@@ -55,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   localStorage.clear();
 });
 
@@ -172,4 +174,104 @@ describe("preferred harness", () => {
     await waitFor(() => expect(result.current.options).toBeDefined());
     expect(result.current.preferred).toBe(expected);
   });
+});
+
+const threeInstalled = {
+  "GET /api/harnesses": () =>
+    json({
+      harnesses: [
+        ...harnessesBothBody.harnesses,
+        {
+          ...harnessesBothBody.harnesses[1],
+          id: "antigravity",
+          label: "Antigravity",
+          credentialKinds: ["google", "api_key"],
+        },
+      ],
+    }),
+};
+
+test("three harness cards render as one column of radios in a 30rem field", async () => {
+  stubPageWidth(480);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  const group = await screen.findByRole("radiogroup", { name: "Harness" });
+  expect(within(group).getAllByRole("radio")).toHaveLength(3);
+  expect(group).toHaveAttribute("data-layout", "stack");
+});
+
+test("three harness cards go 3-up only when each gets 11rem, never 2 + 1", async () => {
+  stubPageWidth(560);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  expect(await screen.findByRole("radiogroup", { name: "Harness" })).toHaveAttribute(
+    "data-layout",
+    "row",
+  );
+});
+
+test("a wide field shows three cards 3-up from the first paint, before any resize report", async () => {
+  // A ResizeObserver that never reports: only the synchronous measure can place them.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 560,
+  } as DOMRect);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  expect(await screen.findByRole("radiogroup", { name: "Harness" })).toHaveAttribute(
+    "data-layout",
+    "row",
+  );
+});
+
+test("a signed-out Antigravity card reads Not signed in like every card (its mark is decorative), and no Preview or beta badge", async () => {
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  const card = await screen.findByRole("radio", { name: "Antigravity" });
+  expect(card).toHaveAccessibleDescription("Not signed in");
+  expect(screen.queryByText(/free plan/i)).not.toBeInTheDocument();
+  expect(card).toHaveAccessibleName("Antigravity");
+  expect(screen.queryByText(/preview|beta|untested/i)).not.toBeInTheDocument();
+});
+
+// T-23 spec §16 M3 (CPO 8): another person's Google sign-in isn't the viewer's to pick, so the card doesn't count it.
+test("the Antigravity card counts only the credentials the viewer may pick", async () => {
+  const gem = (name: string, kind: "google" | "api_key", createdBy: string | null) => ({
+    ...credential(name),
+    harness: "antigravity",
+    kind,
+    createdBy,
+  });
+  mockWorld({
+    credentials: [
+      ...claudeTwo,
+      gem("my-google", "google", "u-me"),
+      gem("their-google", "google", "u-them"),
+      gem("nobodys-google", "google", null),
+      gem("gem-key", "api_key", "u-them"),
+    ] as never,
+    extra: {
+      ...threeInstalled,
+      "GET /api/me": () =>
+        json({
+          id: "u-me",
+          email: "me@example.invalid",
+          name: "Me",
+          handle: "me",
+          ref: "m3m3m3m3",
+          onboarding: "done",
+          chiefOfStaff: null,
+        }),
+    },
+  });
+  render(<Form />, { wrapper });
+  const card = await screen.findByRole("radio", { name: "Antigravity" });
+  await waitFor(() => expect(card).toHaveAccessibleDescription("2 credentials"));
 });

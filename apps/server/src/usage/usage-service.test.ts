@@ -269,6 +269,9 @@ beforeAll(async () => {
               values ('c-b', 'beta', 'api_key', 'claude', ${Buffer.from("x")}, '2026-11-20T16:00:00Z', false)`;
   // a pause that has already passed is not reported
   await t.sql`update credentials set rate_limited_until = '2026-11-20T14:00:00Z' where id = 'cred-a-w2'`;
+  // a Google sign-in (no value, an account key): reported with its own kind and harness (T-23 §16 M8)
+  await t.sql`insert into credentials (id, name, kind, harness, account_key)
+              values ('c-g', 'gamma', 'google', 'antigravity', '0123456789abcdef')`;
   // an observation without a status (the writer never does this) reads as allowed, as on the credential list
   await t.sql`insert into credentials (id, name, kind, harness, value_enc, rl_observed_at)
               values ('c-z', 'zeta', 'oauth_token', 'claude', ${Buffer.from("x")}, '2026-11-20T14:45:00Z')`;
@@ -442,6 +445,13 @@ test("credentials(30): totals, top 5 agents by cost, rate-limit state and unattr
     observedAt: "2026-11-20T14:30:00.000Z",
   });
   expect(alpha?.pausedUntil).toBeUndefined();
+
+  expect(alpha?.harness).toBe("claude");
+  expect(r.credentials.find((c) => c.name === "gamma")).toMatchObject({
+    harness: "antigravity",
+    kind: "google",
+    rateLimit: null,
+  });
 
   const beta = r.credentials.find((c) => c.name === "beta");
   expect(beta?.kind).toBe("api_key");

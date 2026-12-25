@@ -305,6 +305,31 @@ test("step 2 without a credential previews the first usable one", async () => {
   );
 });
 
+test("step 2 without a credential never previews a Google sign-in (M3 own-only), even the first usable one", async () => {
+  api.on("GET /api/credentials", () =>
+    json({
+      credentials: [
+        { ...credential("gem"), harness: "antigravity", kind: "google" },
+        credential("work"),
+      ],
+    }),
+  );
+  renderApp("/onboarding?step=2", pending);
+  expect(await heading("Meet your Chief of Staff")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(api.calls.map((c) => c.url)).toContain("/api/onboarding?credential=work"),
+  );
+  expect(api.calls.map((c) => c.url)).not.toContain("/api/onboarding?credential=gem");
+});
+
+test("step 2 with only a Google sign-in and none named goes back to step 1", async () => {
+  api.on("GET /api/credentials", () =>
+    json({ credentials: [{ ...credential("gem"), harness: "antigravity", kind: "google" }] }),
+  );
+  renderApp("/onboarding?step=2", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+});
+
 test.each([
   ["/onboarding", WHICH],
   ["/onboarding?step=2&credential=work", "Meet your Chief of Staff"],
@@ -716,6 +741,11 @@ test.each([
     "Use the team's Codex account",
   ],
   [
+    "Gemini API key",
+    [{ ...credential("work"), harness: "antigravity" as const, kind: "api_key" as const }],
+    "Use the team's Gemini API key",
+  ],
+  [
     "mixed",
     [credential("a"), { ...credential("b"), harness: "codex" as const, kind: "api_key" as const }],
     "Use a team account",
@@ -828,6 +858,87 @@ test.each([
   await screen.findByRole("button", { name: shown ? CLAUDE : "Continue" });
   if (shown) expect(screen.getByText(STEP_ONE_HELP_LINE)).toBeInTheDocument();
   else expect(screen.queryByText(STEP_ONE_HELP_LINE)).not.toBeInTheDocument();
+});
+
+test("while a Google row is shown, step 1's help scopes who can use the account", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [] }));
+  api.on("GET /api/agy-sign-in", () => json({ available: true, attempt: { state: "idle" } }));
+  renderApp("/onboarding", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+  expect(await methodRow(/Sign in with Google/)).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it, except a Google account, which is only for your agents.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(STEP_ONE_HELP_LINE)).not.toBeInTheDocument();
+});
+
+const googleCred = (name: string, createdBy: string | null) => ({
+  ...credential(name),
+  harness: "antigravity" as const,
+  kind: "google" as const,
+  createdBy,
+});
+
+test.each([
+  ["someone else's", "u2"],
+  ["the viewer's own", "u1"],
+])(
+  "a Google sign-in (%s) is never offered as the team's account (M3 own-only): step 1 shows the rows",
+  async (_, createdBy) => {
+    api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", createdBy)] }));
+    renderApp("/onboarding", pending);
+    expect(await heading(CONNECT)).toBeInTheDocument();
+    expect(await methodRow(CLAUDE)).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  },
+);
+
+// Spec §16 M3: step 2 runs on a named Google sign-in only when it is the viewer's own (just connected in step 1).
+test("step 2 naming the viewer's own Google sign-in previews it", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", "u1")] }));
+  renderApp("/onboarding?step=2&credential=gem", pending);
+  expect(await heading("Meet your Chief of Staff")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(api.calls.map((c) => c.url)).toContain("/api/onboarding?credential=gem"),
+  );
+});
+
+test("step 2 naming another person's Google sign-in goes back to step 1", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", "u2")] }));
+  renderApp("/onboarding?step=2&credential=gem", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+  expect(api.calls.map((c) => c.url)).not.toContain("/api/onboarding?credential=gem");
+});
+
+test("beside a team key, a Google sign-in is left out of the team's accounts (M3 own-only)", async () => {
+  api.on("GET /api/credentials", () =>
+    json({
+      credentials: [
+        googleCred("gem", "u2"),
+        { ...credential("gem-key"), harness: "antigravity" as const, kind: "api_key" as const },
+      ],
+    }),
+  );
+  const { router } = renderApp("/onboarding", pending);
+  expect(await heading(WHICH)).toBeInTheDocument();
+  expect(await screen.findByRole("radio", { name: "Use the team's Gemini API key" })).toBeChecked();
+  // One team account left: no list to pick from, so the Google sign-in can't be chosen.
+  expect(screen.queryByRole("combobox", { name: "Team account" })).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ step: 2, credential: "gem-key" }),
+  );
+});
+
+test("while a Google row can be added, Add my own isn't described as shared with everyone (M3 own-only)", async () => {
+  api.on("GET /api/agy-sign-in", () => json({ available: true, attempt: { state: "idle" } }));
+  renderApp("/onboarding", pending);
+  expect(await screen.findByRole("radio", { name: "Add my own" })).toHaveAccessibleDescription(
+    "Everyone on this team can use it, except a Google account, which is only for your agents.",
+  );
+  expect(screen.queryByText("Shared with everyone on this team")).not.toBeInTheDocument();
 });
 
 test("'Shared with everyone on this team' describes Add my own", async () => {
@@ -1418,11 +1529,19 @@ test.each([
     "Default (gpt-b)",
     "Default (high)",
   ],
+  // Antigravity words both rows as its own default.
+  ["Antigravity", [{ id: "gemini-a" }], "Antigravity default", "Antigravity default"],
 ] satisfies [string, Onboarding["options"]["models"], string, string][])(
   "%s: Model and Effort start on the New agent form's unset rows",
-  async (_, models, model, effort) => {
+  async (name, models, model, effort) => {
     api.on("GET /api/onboarding?", () =>
-      json(withOptions({ models, efforts: [...HARNESSES.claude.efforts] })),
+      json(
+        withOptions({
+          models,
+          efforts: [...HARNESSES.claude.efforts],
+          ...(name === "Antigravity" ? { harnesses: ["antigravity"] } : {}),
+        }),
+      ),
     );
     renderApp(STEP_TWO, pending);
     await ready();

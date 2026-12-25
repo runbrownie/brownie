@@ -21,6 +21,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { runnersQueryOptions } from "@/features/runners/api";
 import { AgentDetails } from "@/features/session/agent-details";
+import { formatTime } from "@/features/session/format";
 import { type StopCrons, useStopCrons } from "@/features/session/stop-crons";
 import { harnessesQueryOptions } from "@/features/settings/api";
 import { closeSheet, getSheetState } from "@/features/sheets/sheet-store";
@@ -247,6 +248,42 @@ test("Now: background tasks use the shared row, then the crons row follows", asy
   expect(subagent.compareDocumentPosition(crons) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await userEvent.click(now.getAllByRole("button", { name: "Task actions" })[1] as HTMLElement);
   expect(await screen.findByRole("menuitem", { name: "View in session" })).toBeInTheDocument();
+});
+
+test("Now lists a matched and an uncertain subagent together, the bare one with its own count and start", async () => {
+  const startedAt = minutesAgo(3);
+  const uncertainAt = minutesAgo(1);
+  setup({
+    agent: agentSummary({
+      background: {
+        tasks: [
+          {
+            taskId: "s1",
+            kind: "agent",
+            description: "tester",
+            callId: "c1",
+            startedAt,
+            progress: { toolUses: 4 },
+          },
+          {
+            taskId: "s2",
+            kind: "agent",
+            description: "",
+            callId: "c2",
+            startedAt: uncertainAt,
+            progress: { toolUses: 1 },
+          },
+        ],
+        crons: 0,
+      },
+    }),
+  });
+  const now = within(await section("Now"));
+  expect(now.getByText("tester")).toBeInTheDocument();
+  expect(now.getByText("4 tool calls")).toBeInTheDocument();
+  const bare = now.getByText("Subagent").closest("[data-task-row]") as HTMLElement;
+  expect(bare).toHaveTextContent(`Subagentsince ${formatTime(uncertainAt)}1 tool call`);
+  expect(now.getAllByText(/^since /)).toHaveLength(2);
 });
 
 test("Now: a pending restart names what it applies, with the full list below", async () => {

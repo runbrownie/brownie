@@ -722,3 +722,65 @@ test("an SSH Docker runner that isn't connected, or isn't Linux, shows those row
   ]);
   expect(docker.calls).toEqual([]);
 });
+
+const REGISTRY_ARGS = {
+  bins: {
+    claude: { host: "/x/claude", docker: "/x/claude" },
+    codex: { host: "/x/codex", docker: "/x/codex" },
+    antigravity: { host: "/x/agy", docker: "/x/agy" },
+  },
+  image: {
+    docker: { imageId: async () => undefined, imageLabel: async () => undefined },
+    ref: "x",
+  },
+};
+
+test("an SSH Host probes each harness by its binary name: the Antigravity row runs agy --version", async () => {
+  const { buildHarnessRegistry } = await import("../harnesses/index.ts");
+  const { harnessChecks, harnessInstalls } = await import("./checks.ts");
+  const ran: string[][] = [];
+  const connection = {
+    run: async (argv: string[]) => {
+      ran.push(argv);
+      return { code: argv[0] === "claude" ? 0 : 127, stdout: "", stderr: "" };
+    },
+  };
+
+  const rows = await harnessChecks(
+    connection,
+    harnessInstalls(buildHarnessRegistry(REGISTRY_ARGS)),
+    "or",
+  );
+
+  expect(ran).toEqual([
+    ["claude", "--version"],
+    ["codex", "--version"],
+    ["agy", "--version"],
+  ]);
+  expect(rows.find((r) => r.id === "harness_antigravity")).toEqual({
+    id: "harness_antigravity",
+    name: "Antigravity",
+    status: "warning",
+    title: "Antigravity isn't installed for or.",
+    fix: "Agents here can't use Antigravity.",
+  });
+});
+
+test("with no harness installed, every row fails", async () => {
+  const { harnessChecks } = await import("./checks.ts");
+  const connection = {
+    run: async () => ({ code: 127, stdout: "", stderr: "" }),
+  };
+
+  const rows = await harnessChecks(
+    connection,
+    [
+      { id: "claude", bin: "claude" },
+      { id: "codex", bin: "codex" },
+      { id: "antigravity", bin: "agy" },
+    ],
+    "or",
+  );
+
+  expect(rows.map((r) => r.status)).toEqual(["failed", "failed", "failed"]);
+});

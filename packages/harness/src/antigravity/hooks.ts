@@ -229,6 +229,8 @@ export class AgySubagents {
         taskId: c.key,
         callId: entry.invokeCallId,
         kind: "agent",
+        // Said, not guessed from the absent Role and type: a certain `self` call with no Role has neither either.
+        ...(entry.uncertain ? { uncertain: true as const } : {}),
         ...(c.description === undefined ? {} : { description: c.description }),
         ...(c.subagentType === undefined ? {} : { subagentType: c.subagentType }),
       },

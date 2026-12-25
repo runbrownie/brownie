@@ -1,4 +1,4 @@
-import type { AgentSummary, BackgroundTask } from "@brownie/shared";
+import { type AgentSummary, type BackgroundTask, HARNESSES } from "@brownie/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -13,7 +13,7 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { renderInRouter } from "@/test/render-in-router";
 import { agentSummary } from "@/test/session-fixtures";
 import { useAgentDetailsPanel } from "./agent-details";
-import { BackgroundTasksPanel, backgroundTitleId } from "./background-tasks";
+import { BackgroundTasksPanel, backgroundTitleId, useStopAll } from "./background-tasks";
 import { formatTime } from "./format";
 import { useStopCrons } from "./stop-crons";
 import type { BackgroundRow } from "./use-background-rows";
@@ -40,6 +40,12 @@ const twelve = (): BackgroundTask[] =>
     startedAt,
   }));
 
+/** The panel as its container holds it: the stop's state lives above it. */
+function Panel(props: Omit<Parameters<typeof BackgroundTasksPanel>[0], "stopAll">) {
+  const stopAll = useStopAll(props.agent.ref, props.agent.background.tasks.length > 0);
+  return <BackgroundTasksPanel {...props} stopAll={stopAll} />;
+}
+
 const renderPanel = async (props: {
   handle?: string;
   status?: "waiting" | "working";
@@ -53,7 +59,7 @@ const renderPanel = async (props: {
     background: { tasks: props.rows.map((r) => r.task), crons: props.crons ?? 0 },
   });
   const view = renderInRouter(
-    <BackgroundTasksPanel agent={agent} rows={props.rows} allEnded={props.allEnded ?? false} />,
+    <Panel agent={agent} rows={props.rows} allEnded={props.allEnded ?? false} />,
   );
   await waitFor(() => expect(view.container.querySelector("[data-task-row]")).not.toBeNull());
   return view;
@@ -76,7 +82,7 @@ test("all ended: the title is Nothing in flight now, the wakes sentence is gone,
   });
   expect(screen.getByRole("heading", { name: "Nothing in flight now" })).toBeInTheDocument();
   expect(
-    screen.queryByText("Each one wakes @dev when it finishes. They stop if the process stops."),
+    screen.queryByText("Each one wakes @dev when it finishes. Servers keep running until stopped."),
   ).not.toBeInTheDocument();
   const regions = container.querySelectorAll("[aria-live]");
   expect(regions).toHaveLength(1);
@@ -88,7 +94,7 @@ test("while rows are live the polite region is empty and the wakes sentence show
   const { container } = await renderPanel({ rows: [row("t1")] });
   expect(container.querySelector("[aria-live]")).toHaveTextContent("");
   expect(
-    screen.getByText("Each one wakes @dev when it finishes. They stop if the process stops."),
+    screen.getByText("Each one wakes @dev when it finishes. Servers keep running until stopped."),
   ).toBeInTheDocument();
 });
 
@@ -151,6 +157,7 @@ beforeEach(() => {
 afterEach(() => {
   off();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const waiting = (over: Partial<AgentSummary> = {}) =>
@@ -359,4 +366,163 @@ test("View in session closes the popover", async () => {
   });
   fireEvent.click(await screen.findByRole("menuitem", { name: "View in session" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+// Spec §4 and §16 (the popover action): a harness with background tasks but no per-task stop gets one action.
+const agyPanel = async (respond: () => Promise<Response>) => {
+  const fetchMock = vi.fn((_url: string | URL | Request, _init?: RequestInit) => respond());
+  vi.stubGlobal("fetch", fetchMock);
+  const agent = agentSummary({
+    handle: "dev",
+    status: "waiting",
+    harness: "antigravity",
+    harnessCapabilities: HARNESSES.antigravity.capabilities,
+    background: { tasks: [shell("t1")], crons: 0 },
+  });
+  const view = renderInRouter(<Panel agent={agent} rows={[row("t1")]} allEnded={false} />);
+  await waitFor(() => expect(view.container.querySelector("[data-task-row]")).not.toBeNull());
+  return { fetchMock, agent };
+};
+const accepted = () => Promise.resolve(new Response("{}", { status: 202 }));
+
+test("the popover's Stop all background work calls interrupt once and shows Stopping…", async () => {
+  let release: (r: Response) => void = () => {};
+  const { fetchMock, agent } = await agyPanel(() => new Promise<Response>((r) => (release = r)));
+  expect(
+    screen.getByText("Stops its subagents, commands and timers, including servers it started."),
+  ).toBeInTheDocument();
+  const stop = screen.getByRole("button", { name: "Stop all background work" });
+  await userEvent.click(stop);
+  // One click, no confirm: the request goes out at once.
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchMock.mock.calls[0] ?? [];
+  expect(String(url)).toContain(`/api/agents/${encodeURIComponent(agent.ref)}/interrupt`);
+  expect(init?.method).toBe("POST");
+  const pending = screen.getByRole("button", { name: "Stopping…" });
+  expect(pending).toHaveAttribute("aria-disabled", "true");
+  // A second click while it stops sends nothing more.
+  await userEvent.click(pending);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  await act(async () => release(new Response("{}", { status: 202 })));
+  expect(screen.getByRole("button", { name: "Stopping…" })).toBeInTheDocument();
+  expect(screen.queryByText("Couldn't stop background work. Try again.")).not.toBeInTheDocument();
+});
+
+test("a failed stop shows the line in the popover, and the action can be tried again", async () => {
+  const { fetchMock } = await agyPanel(() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: { code: "boom", message: "nope" } }), {
+        status: 500,
+        headers: { "content-type": "application/json" },
+      }),
+    ),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Stop all background work" }));
+  expect(await screen.findByText("Couldn't stop background work. Try again.")).toBeInTheDocument();
+  const again = screen.getByRole("button", { name: "Stop all background work" });
+  expect(again).not.toHaveAttribute("aria-disabled", "true");
+  fetchMock.mockImplementation(accepted);
+  await userEvent.click(again);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await waitFor(() =>
+    expect(screen.queryByText("Couldn't stop background work. Try again.")).not.toBeInTheDocument(),
+  );
+});
+
+test("closing and reopening the popover while it stops keeps Stopping…: no second interrupt", async () => {
+  const interrupts: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string | URL | Request) => {
+      if (String(url).includes("/interrupt")) {
+        interrupts.push(String(url));
+        return new Promise<Response>(() => {});
+      }
+      return accepted();
+    }),
+  );
+  renderInRouter(
+    <Harness
+      initial={waiting({
+        harness: "antigravity",
+        harnessCapabilities: HARNESSES.antigravity.capabilities,
+      })}
+    />,
+  );
+  const button = await trigger();
+  await userEvent.click(button);
+  await userEvent.click(await screen.findByRole("button", { name: "Stop all background work" }));
+  expect(interrupts).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await userEvent.click(button);
+  const again = await screen.findByRole("button", { name: "Stopping…" });
+  expect(again).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(again);
+  expect(interrupts).toHaveLength(1);
+});
+
+test("a harness that stops each task on its own has no Stop all background work", async () => {
+  await renderPanel({ rows: [row("t1")] });
+  expect(
+    screen.queryByRole("button", { name: "Stop all background work" }),
+  ).not.toBeInTheDocument();
+});
+
+test("all ended: no Stop all background work", async () => {
+  vi.stubGlobal("fetch", vi.fn(accepted));
+  const agent = agentSummary({
+    harness: "antigravity",
+    harnessCapabilities: HARNESSES.antigravity.capabilities,
+    background: { tasks: [], crons: 0 },
+  });
+  renderInRouter(
+    <Panel
+      agent={agent}
+      rows={[row("t1", { ended: { outcome: "completed", at: startedAt } })]}
+      allEnded
+    />,
+  );
+  await screen.findByRole("heading", { name: "Nothing in flight now" });
+  expect(
+    screen.queryByRole("button", { name: "Stop all background work" }),
+  ).not.toBeInTheDocument();
+});
+
+// Parallel subagents where Antigravity's report matched one to its call and left the other bare (D27).
+const tester: BackgroundTask = {
+  taskId: "s1",
+  kind: "agent",
+  description: "tester",
+  callId: "c1",
+  startedAt,
+  progress: { toolUses: 4 },
+};
+const uncertain: BackgroundTask = {
+  taskId: "s2",
+  kind: "agent",
+  description: "",
+  callId: "c2",
+  startedAt: "2026-11-30T10:07:00.000Z",
+  progress: { toolUses: 1 },
+};
+
+test("Running in background lists a matched and an uncertain subagent together", async () => {
+  renderInRouter(
+    <Harness
+      initial={agentSummary({
+        status: "working",
+        background: { tasks: [tester, uncertain], crons: 0 },
+      })}
+    />,
+  );
+  await userEvent.click(await trigger());
+  const dialog = await screen.findByRole("dialog", { name: "Running in background" });
+  expect(within(dialog).getByText("tester")).toBeInTheDocument();
+  expect(within(dialog).getByText("4 tool calls")).toBeInTheDocument();
+  // The one we couldn't match is bare: its noun, its own count and start, no role, no prompt.
+  const bare = within(dialog).getByText("Subagent").closest("[data-task-row]") as HTMLElement;
+  expect(bare).toHaveTextContent(`Subagentsince ${formatTime(uncertain.startedAt)}1 tool call`);
+  expect(within(dialog).getAllByText(/^since /)).toHaveLength(2);
 });

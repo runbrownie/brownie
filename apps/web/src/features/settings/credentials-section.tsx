@@ -2,10 +2,14 @@ import {
   ApiError,
   CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
+  credentialUsableBy,
+  GOOGLE_SIGN_IN_LOST,
   googleAddedByNote,
+  googleOthersLostLine,
   HARNESS_NOT_INSTALLED_NOTE,
   HARNESSES,
   type HarnessId,
+  isSignInKind,
 } from "@brownie/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -37,6 +41,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { chiefsOfStaffOf } from "@/features/principals/hidden-carriers";
+import { GOOGLE_SIGN_IN_MSG } from "@/features/settings/agy-sign-in/google-sign-in";
 import {
   credentialsQueryOptions,
   deleteCredential,
@@ -65,21 +70,36 @@ import {
 } from "@/features/settings/shared";
 import { sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
+import { sessionQueryOptions } from "@/lib/session";
 import { type Arrival, arrive, useArrivalTint } from "@/lib/use-arrival";
 import { AddCredentialForm } from "./forms/add-credential-form";
 import {
   enterValueMessage,
+  keyShapeWarning,
   replaceFailedMessage,
   TokenField,
   valueNoun,
   verdictOf,
 } from "./forms/shared";
-import { RATE_LIMIT_REFETCH_MS, RateLimitLine } from "./rate-limit-line";
+import { RATE_LIMIT_REFETCH_MS, RateLimitLine, reportsRateLimit } from "./rate-limit-line";
 import { isLiveCreate, signInQueryOptions } from "./sign-in/api";
 import { type ExpiryState, expiryState } from "./sign-in/expiry";
 import { cancelCreateAttempt } from "./sign-in/use-sign-in";
 
 const FIELDS = ["value"] as const;
+
+/** The sign-in button a deleted token comes back with, by kind (CPO): Google and ChatGPT name their own. */
+const SIGN_IN_AGAIN_WITH: Record<Exclude<CredentialSummary["kind"], "api_key">, string> = {
+  oauth_token: "Sign in with Claude",
+  chatgpt: "Sign in with ChatGPT",
+  google: "Sign in with Google",
+};
+
+/** The delete confirm's body (CPO): what is erased and, for a sign-in, how it comes back. */
+function deleteBody(c: CredentialSummary): ReactNode {
+  if (c.kind === "api_key") return "Its API key is erased and can't be shown again.";
+  return `Its token is erased and can't be shown again. To use it later, add it again with ${SIGN_IN_AGAIN_WITH[c.kind]}.`;
+}
 
 type Outcome = { tone: "success" | "error" | "pending"; content: ReactNode; focusKey?: number };
 
@@ -191,7 +211,10 @@ function ReplaceForm({
           f.change("value");
         }}
         onBlur={(e) => f.blur("value", e)}
-        verdict={{ error: f.errors.value, warning }}
+        verdict={{
+          error: f.errors.value,
+          warning: warning ?? keyShapeWarning(credential.harness, value),
+        }}
         kind={credential.kind}
       />
     </InlineForm>
@@ -200,13 +223,28 @@ function ReplaceForm({
 
 /** `muted`: the credential expired, so its crimson expiry line already says it: a failed check then shows
  *  nothing, a verified or unverified state its muted form (no second crimson line, spec §8.4). */
-function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean }) {
-  // A rejected ChatGPT login: icon and words (never colour alone), instead of "Verified …" or "Last check failed".
-  if (c.kind === "chatgpt" && c.rejected) {
+function VerificationState({
+  c,
+  muted,
+  othersGoogle,
+}: {
+  c: CredentialSummary;
+  muted: boolean;
+  /** Another person's Google sign-in: only its adder can sign in again, so the line names them. */
+  othersGoogle: boolean;
+}) {
+  // A rejected ChatGPT or Google sign-in: icon and words (never colour alone), instead of "Verified …" or "Last check
+  // failed". A lost one (its sign-in expired, T-23 §16 S3) says Expired.
+  if (isSignInKind(c.kind) && c.rejected) {
+    const word = LOST.has(c.lastError ?? "") ? "Expired" : "Rejected";
     return (
       <span className={`flex items-start gap-1.5 ${smallClass} text-destructive`}>
         <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-        <span>{c.lastError === CHATGPT_SIGN_IN_LOST ? "Expired" : "Rejected"} · sign in again</span>
+        <span>
+          {othersGoogle
+            ? googleOthersLostLine(word, c.addedBy?.name ?? null)
+            : `${word} · sign in again`}
+        </span>
       </span>
     );
   }
@@ -243,6 +281,9 @@ function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean 
   );
 }
 
+/** The `lastError` marks of a lost account sign-in, by kind. */
+const LOST: ReadonlySet<string> = new Set([CHATGPT_SIGN_IN_LOST, GOOGLE_SIGN_IN_LOST]);
+
 const EXPIRY_TONE = {
   muted: "text-muted-foreground",
   warning: "text-warning",
@@ -276,6 +317,11 @@ type CredentialRowProps = {
   onReplaceCancel(name: string): void;
   onDelete(c: CredentialSummary): void;
   menuHandsOff: RefObject<string | false>;
+  /**
+   * A Google sign-in the viewer didn't add (spec §16 M3, own-only): only its adder may sign in again, so it offers no
+   * Sign in again, and its row says whose it is.
+   */
+  othersGoogle: boolean;
 };
 
 const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
@@ -287,15 +333,21 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   const expired = ex.tone === "crimson";
   // A rejected (not expired) OAuth credential gets the button after its failure line, an expired or
   // expiring one after its expiry line.
-  const chatgpt = c.kind === "chatgpt";
+  // An account sign-in (ChatGPT, Google): signed in again, never replaced by a pasted value.
+  const account = isSignInKind(c.kind);
   const needsSignIn =
-    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) || (chatgpt && c.rejected);
+    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) ||
+    (account && c.rejected && !p.othersGoogle);
+  // The menu's items above Delete; the separator shows only when there is one (another person's Google row has none).
+  const offersSignIn = oauth || (account && !p.othersGoogle);
+  const offersReplace = !account;
+  const showsOtherItem = offersSignIn || offersReplace;
   const intent = useMemo(
     () => sheetIntent("sign-in-again", { kind: "sign-in-again", name: c.name }),
     [c.name],
   );
   // A rejected API key (no sign-in to redo) names its failure and offers the replace form beside it.
-  const keyRejected = c.rejected && !oauth && !chatgpt;
+  const keyRejected = c.rejected && !oauth && !account;
   const replaceKey = (
     <Button
       type="button"
@@ -313,8 +365,8 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   const signInButton = (
     <Button
       type="button"
-      variant={chatgpt ? "outline" : "ghost"}
-      size={chatgpt ? "sm" : "xs"}
+      variant={account ? "outline" : "ghost"}
+      size={account ? "sm" : "xs"}
       data-sign-in-again=""
       {...intent}
       onClick={signInAgain}
@@ -369,7 +421,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                   if (target) document.getElementById(target)?.focus();
                 }}
               >
-                {(oauth || chatgpt) && (
+                {offersSignIn && (
                   <AdaptiveMenuItem
                     opensOverlay
                     {...intent}
@@ -381,7 +433,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                     Sign in again
                   </AdaptiveMenuItem>
                 )}
-                {!chatgpt && (
+                {offersReplace && (
                   <AdaptiveMenuItem
                     onSelect={() => {
                       p.menuHandsOff.current = `field-credential-replace-${c.name}`;
@@ -391,7 +443,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                     {`Replace ${noun}`}
                   </AdaptiveMenuItem>
                 )}
-                <AdaptiveMenuSeparator />
+                {showsOtherItem && <AdaptiveMenuSeparator />}
                 <AdaptiveMenuItem
                   variant="destructive"
                   opensOverlay
@@ -410,19 +462,22 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
       >
         <RowName>{c.name}</RowName>
         <span className="text-[0.8125rem] md:w-24 md:shrink-0">{KIND_LABEL[c.kind]}</span>
-        <VerificationState c={c} muted={expired} />
+        <VerificationState c={c} muted={expired} othersGoogle={p.othersGoogle} />
         {keyRejected && replaceKey}
         {needsSignIn && buttonAfterFailure && signInButton}
         {ex.tone !== "none" && <ExpiryLine ex={ex} />}
         {needsSignIn && !buttonAfterFailure && signInButton}
-        <RateLimitLine
-          rateLimit={c.rateLimit}
-          pausedUntil={c.pausedUntil}
-          pauseExact={c.pauseExact}
-        />
+        {reportsRateLimit(c.harness, c, p.now) && (
+          <RateLimitLine
+            rateLimit={c.rateLimit}
+            pausedUntil={c.pausedUntil}
+            pauseExact={c.pauseExact}
+          />
+        )}
         <Usage active={c.usedBy} archived={c.archivedUsedBy} verb="Used by" none="Not used" />
-        {c.kind === "google" && c.addedBy && (
-          // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is.
+        {p.othersGoogle && c.addedBy && (
+          // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is. Not on the viewer's own:
+          // "only their agents" about themselves would read as someone else's.
           <span className={`${smallClass} text-muted-foreground`}>
             {googleAddedByNote(c.addedBy.name)}
           </span>
@@ -456,6 +511,7 @@ export function CredentialsSection(p: { arriveAt?: string }) {
     refetchInterval: RATE_LIMIT_REFETCH_MS,
   });
   const { data } = query;
+  const me = useQuery(sessionQueryOptions).data?.user.id ?? null;
   const focusLater = useFocusLater();
   // Unset until the first sign-in answer or the user opens or closes the form (AC2, R6).
   const [adding, setAdding] = useState<boolean>();
@@ -692,6 +748,7 @@ export function CredentialsSection(p: { arriveAt?: string }) {
                       onReplaceCancel={onReplaceCancel}
                       onDelete={onDelete}
                       menuHandsOff={menuHandsOff}
+                      othersGoogle={!credentialUsableBy(c, me)}
                     />
                   ))}
                 </SettingsList>
@@ -716,12 +773,19 @@ export function CredentialsSection(p: { arriveAt?: string }) {
             setAdding(false);
             focusLater("credentials-add");
           }}
-          onDone={(c) => {
+          onDone={(c, signedInAs) => {
             upsert(c);
             setAdding(false);
-            // A ChatGPT sign-in toasts "Added <name>" itself as the form closes: no second line.
+            // A ChatGPT sign-in toasts "Added <name>" itself as the form closes: no second line. A Google sign-in's
+            // line names the account it signed in as, once.
             if (c.kind !== "chatgpt")
-              setOutcome({ tone: "success", content: `Added ${c.name}.`, focusKey: Date.now() });
+              setOutcome({
+                tone: "success",
+                content: signedInAs
+                  ? GOOGLE_SIGN_IN_MSG.added(c.name, signedInAs)
+                  : `Added ${c.name}.`,
+                focusKey: Date.now(),
+              });
             void refresh();
           }}
         />
@@ -745,16 +809,8 @@ export function CredentialsSection(p: { arriveAt?: string }) {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Delete credential ${confirming?.name ?? ""}?`}
-        body={
-          confirming?.kind === "api_key" ? (
-            "Its API key is erased and can't be shown again."
-          ) : (
-            <>
-              Its token is erased and can't be shown again. To use it later, add it again with Sign
-              in with Claude.
-            </>
-          )
-        }
+        // No credential yet, no body: never one kind's copy standing in for another's.
+        body={confirming ? deleteBody(confirming) : null}
         confirmLabel={`Delete ${confirming?.name ?? ""}`}
         pendingLabel="Deleting…"
         onConfirm={() => (confirming ? remove(confirming) : undefined)}

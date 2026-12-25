@@ -11,6 +11,7 @@ export const harnessCapabilitiesSchema = z.object({
   compaction: z.boolean(),
   slashCommands: z.boolean(),
   interrupt: z.boolean(),
+  stopTask: z.boolean(),
   rateLimitSignals: z.boolean(),
   permissionDenials: z.boolean(),
   midTurnInput: z.enum(["tool-boundary", "steer"]),

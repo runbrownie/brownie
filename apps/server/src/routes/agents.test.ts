@@ -4,7 +4,7 @@ import path from "node:path";
 import { schema } from "@brownie/db";
 import { HARNESSES, MAX_FOCUS_CHARS } from "@brownie/shared";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentService, endedAgentsQuery } from "../agents/agent-service.ts";
 import { CompactingError } from "../agents/errors.ts";
 import { AgentEndedError } from "../agents/message-cancel.ts";
@@ -1975,4 +1975,65 @@ test("the newest events no longer parse: the page ends there and paging terminat
   const tail = (await req("GET", `/api/agents/${ref}/events?around=3&limit=2`)).json();
   expect(tail.events).toEqual([]);
   expect(tail.hasMore).toEqual({ before: true, after: false });
+});
+
+describe("interrupt with no open turn, on Antigravity (no stop_task)", () => {
+  // Each test gets its own app and an agent whose first turn has ended, so they run alone and in any order.
+  let a: Awaited<ReturnType<typeof makeTestApp>>;
+  let agyDriver: FakeDriver;
+  let agyCookie: string;
+  beforeEach(async () => {
+    agyDriver = new FakeDriver();
+    a = await makeTestApp({ harnesses: { antigravity: { driver: agyDriver } } });
+    await a.seedAgent({ harness: "antigravity", credentialKind: "api_key" });
+    agyCookie = (await a.signUpUser({ handle: "or" })).cookie;
+    await a.app.inject({
+      method: "POST",
+      url: "/api/messages",
+      headers: { cookie: agyCookie },
+      payload: { to: [a.seededRef("dev")], body: "go", urgent: false },
+    });
+    agyDriver.last.emit(ev.session(), ev.turn(), ev.text("hi"), ev.usage(), ev.end());
+    await (await runtimeOf(a.app, "dev"))?.settled();
+  });
+  afterEach(() => a.close());
+
+  const interrupt = async () =>
+    await a.app.inject({
+      method: "POST",
+      url: `/api/agents/${await a.refOf("dev")}/interrupt`,
+      headers: { cookie: agyCookie },
+    });
+  const controlEvents = async () => {
+    const res = await a.app.inject({
+      method: "GET",
+      url: `/api/agents/${await a.refOf("dev")}/events`,
+      headers: { cookie: agyCookie },
+    });
+    return res
+      .json()
+      .events.map((e: { event: { type: string } }) => e.event)
+      .filter((p: { type: string }) => p.type === "control");
+  };
+
+  test("interrupt with no turn and no tasks → 409 no_open_turn", async () => {
+    const res = await interrupt();
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("no_open_turn");
+    expect(agyDriver.last.controls.filter((c) => c.cmd === "interrupt")).toHaveLength(0);
+    expect(await controlEvents()).toEqual([]);
+  });
+
+  test("interrupt with no turn but open background tasks on antigravity → 202 and control(interrupt)", async () => {
+    agyDriver.last.emit(ev.taskStarted("bg1", { description: "sleep 600" }));
+    await (await runtimeOf(a.app, "dev"))?.settled();
+
+    expect((await interrupt()).statusCode).toBe(202);
+
+    expect(agyDriver.last.controls).toEqual([{ kind: "control", cmd: "interrupt" }]);
+    expect(await controlEvents()).toEqual([
+      { type: "control", cmd: "interrupt", by: `<@${await a.refOf("or")}>` },
+    ]);
+  });
 });

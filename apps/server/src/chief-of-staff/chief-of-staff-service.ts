@@ -4,15 +4,15 @@ import {
   type AgentSummary,
   CHIEF_OF_STAFF_DEFAULT_NAME,
   type CreateChiefOfStaffBody,
-  HARNESSES,
   type HarnessId,
   type Onboarding,
   type RunnerView,
   refOf,
 } from "@brownie/shared";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import { type AgentService, chiefExists } from "../agents/agent-service.ts";
 import { ApiError, FieldError } from "../errors.ts";
+import { defaultHarness } from "../harnesses/default-harness.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -201,8 +201,8 @@ export class ChiefOfStaffService {
   }
 
   /**
-   * The harness when the body names none: the named credential's own. An unknown credential falls to the first installed
-   * harness, and create refuses the credential itself.
+   * The harness when the body names none: the named credential's own. An unknown credential falls to `defaultHarness` (the first of
+   * Claude Code, Codex, Antigravity that is installed with a usable credential), and create refuses the credential itself.
    */
   private async credentialHarness(credential: string): Promise<HarnessId> {
     const [cred] = await this.d.db
@@ -210,7 +210,11 @@ export class ChiefOfStaffService {
       .from(schema.credentials)
       .where(eq(schema.credentials.name, credential));
     if (cred) return cred.harness;
-    const ids = Object.keys(HARNESSES) as HarnessId[];
-    return ids.find((h) => this.d.harnesses.installed(h)) ?? "claude";
+    const usable = await this.d.db
+      .select({ harness: schema.credentials.harness })
+      .from(schema.credentials)
+      .where(isNull(schema.credentials.rejectedAt));
+    const withCredential = new Set(usable.map((r) => r.harness));
+    return defaultHarness(this.d.harnesses, (h) => withCredential.has(h));
   }
 }

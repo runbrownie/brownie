@@ -1,4 +1,4 @@
-import { type AttemptView, MSG } from "@brownie/shared";
+import { MSG } from "@brownie/shared";
 import { cn } from "cn";
 import { CircleAlert, Copy, ExternalLink } from "lucide-react";
 import { type RefObject, useId } from "react";
@@ -7,6 +7,20 @@ import { FieldShell } from "@/components/field-shell";
 import { Button, buttonVariants, IN_FORM } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Line, SignIn } from "./use-sign-in";
+
+/** What the panel reads of a sign-in: Claude's `useSignIn` and Antigravity's `useAgySignIn` both give it. */
+export type PanelSignIn = Pick<
+  SignIn,
+  "phase" | "line" | "code" | "setCode" | "codeError" | "blurCode" | "cancel" | "panelRef"
+> & {
+  attempt: { url?: string | undefined; codeDeadline?: string | undefined } | null;
+};
+
+/** The Code field's label and help; Claude's by default. */
+export type CodeFieldCopy = { label: string; help: string };
+const CLAUDE_CODE: CodeFieldCopy = { label: "Code", help: "Shown after you sign in." };
+/** The reasons a sign-in isn't offered here: a muted note with its icon, never an error. */
+const UNAVAILABLE: ReadonlySet<string> = new Set([MSG.signInUnavailable, MSG.agySignInUnavailable]);
 
 /** One formatter for the deadline's fixed clock time in the browser's locale (D15), never built per render. */
 const TIME = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -21,7 +35,7 @@ function hostOf(url: string | undefined): string | undefined {
 }
 
 /** "Opens claude.com in a new tab · Expires at 14:32": the host of the validated URL, never the URL (R2). */
-function readyNote(a: AttemptView): string {
+function readyNote(a: NonNullable<PanelSignIn["attempt"]>): string {
   const host = hostOf(a.url);
   const opens = host ? `Opens ${host} in a new tab` : "Opens in a new tab";
   const at = a.codeDeadline ? Date.parse(a.codeDeadline) : Number.NaN;
@@ -31,7 +45,7 @@ function readyNote(a: AttemptView): string {
 function PanelLine({ line }: { line: Line }) {
   const error = line.tone === "error";
   // The unavailable reason reads like a note with its icon, muted (spec §8.2); an error is crimson.
-  const icon = error || line.text === MSG.signInUnavailable;
+  const icon = error || UNAVAILABLE.has(line.text);
   return (
     <p
       className={cn(
@@ -53,10 +67,15 @@ export function SignInPanel({
   s,
   frame,
   codeRef,
+  codeField = CLAUDE_CODE,
+  idleHelp,
 }: {
-  s: SignIn;
+  s: PanelSignIn;
   frame: "inline" | "sheet";
   codeRef: RefObject<HTMLInputElement | null>;
+  codeField?: CodeFieldCopy;
+  /** A muted line while idle, above the host's Start sign-in; gone once a line (unavailable, ended) or an attempt shows. */
+  idleHelp?: string;
 }) {
   const copy = useCopy();
   const noteId = useId();
@@ -66,6 +85,9 @@ export function SignInPanel({
   return (
     <div ref={s.panelRef} data-sign-in-panel="" className="field-stack min-w-0">
       <div aria-live="polite">{!ready && s.line ? <PanelLine line={s.line} /> : null}</div>
+      {idleHelp && s.phase === "idle" && !s.line ? (
+        <p className="text-[0.8125rem] leading-[1.125rem] text-muted-foreground">{idleHelp}</p>
+      ) : null}
       {ready ? (
         <>
           <div className="grid min-w-0 gap-1.5">
@@ -115,8 +137,8 @@ export function SignInPanel({
           </div>
           <FieldShell
             name="sign-in-code"
-            label="Code"
-            help="Shown after you sign in."
+            label={codeField.label}
+            help={codeField.help}
             error={s.codeError}
           >
             {({ id, describedBy, invalid }) => (

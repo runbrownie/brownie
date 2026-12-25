@@ -181,7 +181,7 @@ export function StepMeetBody({
     (harness ? HARNESSES[harness].efforts : []);
   const chosenEffort = effort !== undefined && efforts.includes(effort) ? effort : undefined;
   // The unset rows read as the New agent form's do ("Default (gpt-5)", "Model default").
-  const { unsetModel, unsetEffort } = defaultLabels(models, chosenModel);
+  const { unsetModel, unsetEffort } = defaultLabels(models, chosenModel, harness);
   // Design §4: drawn only when a control has a real choice (the unset row is one); the runner is the server's.
   const hasOptions = options.harnesses.length > 1 || models.length > 0 || efforts.length > 0;
   const host = unsandboxed(options.runner);

@@ -99,6 +99,14 @@ describe("joining children to calls", () => {
     });
   });
 
+  test("a certain join of a call with no Role and TypeName self says neither, and isn't uncertain", () => {
+    const t = new AgyTracker(clock().now);
+    t.onTool(invoke("call_1", { Prompt: "plain", TypeName: "self" }), undefined);
+    expect(started(t.onHook(start(A)).events)).toEqual([
+      { type: "background_task_started", taskId: `call_1/${A}`, callId: "call_1", kind: "agent" },
+    ]);
+  });
+
   test("two parallel calls, children starting in reverse order: oldest call first, both cards uncertain", () => {
     const t = new AgyTracker(clock().now);
     t.onTool(invoke("call_1", { Prompt: "one", Role: "first", TypeName: "reviewer" }), undefined);
@@ -106,12 +114,24 @@ describe("joining children to calls", () => {
     // B is really call_2's child, but nothing on the wire says so: it joins the oldest waiting call.
     const b = t.onHook(start(B));
     expect(started(b.events)).toEqual([
-      { type: "background_task_started", taskId: `call_1/${B}`, callId: "call_1", kind: "agent" },
+      {
+        type: "background_task_started",
+        taskId: `call_1/${B}`,
+        callId: "call_1",
+        kind: "agent",
+        uncertain: true,
+      },
     ]);
     // Only one call waits now, but it was already in doubt: still no Role.
     const a = t.onHook(start(A));
     expect(started(a.events)).toEqual([
-      { type: "background_task_started", taskId: `call_2/${A}`, callId: "call_2", kind: "agent" },
+      {
+        type: "background_task_started",
+        taskId: `call_2/${A}`,
+        callId: "call_2",
+        kind: "agent",
+        uncertain: true,
+      },
     ]);
     expect(a.events.at(-1)).toEqual({
       type: "background_tasks",
@@ -131,7 +151,13 @@ describe("joining children to calls", () => {
       undefined,
     );
     expect(started(one)).toEqual([
-      { type: "background_task_started", taskId: `call_1/${A}`, callId: "call_1", kind: "agent" },
+      {
+        type: "background_task_started",
+        taskId: `call_1/${A}`,
+        callId: "call_1",
+        kind: "agent",
+        uncertain: true,
+      },
     ]);
     // B is the only held child for the only waiting call, but it might as well be call_1's: still no Role.
     const two = t.onTool(
@@ -139,7 +165,13 @@ describe("joining children to calls", () => {
       undefined,
     );
     expect(started(two)).toEqual([
-      { type: "background_task_started", taskId: `call_2/${B}`, callId: "call_2", kind: "agent" },
+      {
+        type: "background_task_started",
+        taskId: `call_2/${B}`,
+        callId: "call_2",
+        kind: "agent",
+        uncertain: true,
+      },
     ]);
   });
 

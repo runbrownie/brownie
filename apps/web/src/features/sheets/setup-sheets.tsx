@@ -1,6 +1,8 @@
 import type { QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { notify } from "@/components/ui/toaster";
+import { GOOGLE_SIGN_IN_MSG } from "@/features/settings/agy-sign-in/google-sign-in";
 import { credentialsQueryOptions, secretsQueryOptions } from "@/features/settings/api";
 import { AddCredentialForm } from "@/features/settings/forms/add-credential-form";
 import { AddSecretForm } from "@/features/settings/forms/add-secret-form";
@@ -39,7 +41,11 @@ export function AddCredentialSheet({ sheetId, close }: BodyProps<{ kind: "add-cr
       frame="sheet"
       existing={names(credentials.data)}
       onCancel={close}
-      onDone={(c) => void finish(credentialsQueryOptions.queryKey, withItem(c), c.name)}
+      onDone={(c, signedInAs) => {
+        // The sheet closes on success: a Google sign-in's account shows once, in a toast.
+        if (signedInAs) notify({ text: GOOGLE_SIGN_IN_MSG.signedInAs(signedInAs) });
+        void finish(credentialsQueryOptions.queryKey, withItem(c), c.name);
+      }}
     />
   );
 }

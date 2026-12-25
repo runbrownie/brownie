@@ -15,6 +15,7 @@ export const ANTIGRAVITY: HarnessMeta = {
     compaction: true,
     slashCommands: true,
     interrupt: true,
+    stopTask: false,
     rateLimitSignals: false,
     permissionDenials: true,
     midTurnInput: "steer",
@@ -23,7 +24,7 @@ export const ANTIGRAVITY: HarnessMeta = {
   },
   localRisk: "antigravity-local",
   credentialKinds: ["google", "api_key"],
-  credentialHints: { google: "Free plan works", api_key: "Recommended for large fleets" },
+  credentialHints: { api_key: "Recommended for large fleets" },
   // The model decides (`antigravityEfforts`); this is the superset a config may name before a model is known.
   efforts: [],
   configFiles: ["antigravity.json"],

@@ -92,7 +92,10 @@ export const isCreate = (args: ToolArgs) =>
 /** A shell call the agent described: its description already says what it does ("Run the tests"). */
 const described = (r: ToolRow) => r.call.args.op === "shell" && !!r.call.args.description?.trim();
 
+/** The card's own name for the subagent, or undefined when the card holds it back (an uncertain
+ *  child, D27, names nothing: which call it belongs to isn't known). */
 const subagentName = (r: SubagentRow) => {
+  if (r.child?.uncertain) return undefined;
   const d = r.call.args.op === "subagent" ? r.call.args.description : undefined;
   return d?.trim() ? firstLine(d) : r.call.name;
 };
@@ -118,10 +121,13 @@ export function deriveActivity(
   const subs = open?.openSubagents ?? [];
   const newest = subs.at(-1);
   if (newest) {
-    const target = subagentName(newest);
-    return subs.length === 1
-      ? { kind: "subagent", target }
-      : { kind: "subagents", target, more: subs.length - 1 };
+    // The line follows the card: an uncertain subagent is never named, only counted.
+    const named = subs.findLast((r) => !r.child?.uncertain);
+    const target = named && subagentName(named);
+    if (subs.length === 1) return target ? { kind: "subagent", target } : { kind: "subagent" };
+    return target
+      ? { kind: "subagents", target, more: subs.length - 1 }
+      : { kind: "subagents", more: subs.length };
   }
   const tool = open?.newestOpenTool;
   if (tool) {
