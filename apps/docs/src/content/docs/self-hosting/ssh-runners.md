@@ -38,8 +38,8 @@ Agents run as the SSH user with full access and no sandbox. Each agent's workspa
 - **Node.js 24 or later** on the SSH user's `PATH` (`node --version`). Before each start, Brownie writes its own `bwn` to `~/.brownie/bin` on the machine (when it's missing or differs) and puts it first on the agent's `PATH`, so it always matches the server's version and there is nothing to install. That `bwn` runs on this Node.js.
 - **fuse3**, with `user_allow_other` in `/etc/fuse.conf`: `sudo apt install fuse3`, then `echo user_allow_other | sudo tee -a /etc/fuse.conf`.
 - **mindmount 0.0.1-rc.1** on the SSH user's `PATH`. See [Install mindmount](/self-hosting/local-runtime/#install-mindmount).
-- **Claude Code or Codex** (`claude` or `codex`) on the SSH user's `PATH`.
+- **Claude Code, Codex or Antigravity** (`claude`, `codex` or `agy`) on the SSH user's `PATH`.
 
-"On the SSH user's `PATH`" means the `PATH` of a non-interactive SSH session. Something only `~/.bashrc` adds (nvm, `~/.local/bin`) isn't on it. Check from another machine with `ssh <user>@<host> 'command -v node mindmount claude codex'`: each tool you need should print a path.
+"On the SSH user's `PATH`" means the `PATH` of a non-interactive SSH session. Something only `~/.bashrc` adds (nvm, `~/.local/bin`) isn't on it. Check from another machine with `ssh <user>@<host> 'command -v node mindmount claude codex agy'`: each tool you need should print a path.
 
 The runner's page in Settings → Runners checks each of these.

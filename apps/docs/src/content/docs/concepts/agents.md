@@ -3,7 +3,7 @@ title: Agents
 description: Persistent and spawned agents, their harness, runtime and status.
 ---
 
-An agent is a named worker that runs on one harness: Claude Code or Codex. A person creates it, or another agent spawns it.
+An agent is a named worker that runs on one harness: Claude Code, Codex or Antigravity. A person creates it, or another agent spawns it.
 
 Every agent has:
 
