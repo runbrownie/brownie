@@ -571,3 +571,96 @@ describe("onboarding's props: pasteOnly, initialName, submitLabel, autoFocus", (
     before.remove();
   });
 });
+
+describe("Antigravity", () => {
+  const ANTIGRAVITY = { id: "antigravity", credentialKinds: ["google", "api_key"] } as const;
+  function renderAgy(onDone = vi.fn()) {
+    routes["GET /api/agy-sign-in"] = () => ok({ available: true, attempt: { state: "idle" } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <AddCredentialForm
+          frame="inline"
+          existing={[]}
+          harness={ANTIGRAVITY}
+          onDone={onDone}
+          onCancel={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    return { form: screen.getByRole("form", { name: "Add credential" }), onDone };
+  }
+
+  it("Antigravity's add form preselects Sign in with Google; API key is second with its hint", async () => {
+    const { form } = renderAgy();
+    const google = await within(form).findByRole("radio", { name: /Sign in with Google/ });
+    expect(
+      within(form)
+        .getAllByRole("radio")
+        .map((r) => r.id),
+    ).toEqual(["credential-method-google", "credential-method-api_key"]);
+    expect(google).toBeChecked();
+    // The consent note is the muted hint under the Google method; the key's hint is its own.
+    expect(
+      within(form).getByText(
+        "Only your agents can use this account. Google's terms don't allow sharing one person's plan.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(form).getByRole("radio", { name: /Paste an API key/ })).toBeInTheDocument();
+    expect(within(form).getByText("From Google AI Studio")).toBeInTheDocument();
+    // The account names the credential: no Name to fill in.
+    expect(within(form).queryByLabelText("Name")).toBeNull();
+    expect(primary(form)).toHaveTextContent("Start sign-in");
+  });
+
+  it("no Preview or beta badge on the Google method", async () => {
+    const { form } = renderAgy();
+    await within(form).findByRole("radio", { name: /Sign in with Google/ });
+    expect(within(form).queryByText(/preview|beta|untested/i)).toBeNull();
+  });
+
+  it("a key not starting with AIza warns but saves", async () => {
+    routes[CREATE] = () =>
+      ok(
+        {
+          credential: cred({
+            name: "gem",
+            harness: "antigravity",
+            kind: "api_key",
+            expiresAt: null,
+          }),
+        },
+        201,
+      );
+    const { form, onDone } = renderAgy();
+    await userEvent.click(await within(form).findByRole("radio", { name: /Paste an API key/ }));
+    await userEvent.type(within(form).getByLabelText("Name"), "gem");
+    const key = within(form).getByLabelText("Key");
+    // A start that could still become a Gemini key isn't warned about.
+    await userEvent.type(key, "AIz");
+    expect(within(form).queryByText("This doesn't look like a Gemini API key.")).toBeNull();
+    await userEvent.clear(key);
+    await userEvent.type(key, "sk-SYNTHETIC");
+    expect(key).toHaveAccessibleDescription(/This doesn't look like a Gemini API key\./);
+    expect(key).not.toHaveAttribute("aria-invalid");
+    // Masked, with the reveal eye.
+    expect(key).toHaveAttribute("type", "password");
+    expect(within(form).getByRole("button", { name: /show/i })).toBeInTheDocument();
+    fireEvent.click(primary(form));
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(bodyOf(CREATE)).toEqual({
+      name: "gem",
+      harness: "antigravity",
+      kind: "api_key",
+      value: "sk-SYNTHETIC",
+    });
+  });
+
+  it("a Gemini-shaped key gets no warning", async () => {
+    const { form } = renderAgy();
+    await userEvent.click(await within(form).findByRole("radio", { name: /Paste an API key/ }));
+    const key = within(form).getByLabelText("Key");
+    await userEvent.type(key, "AIzaSYNTHETIC");
+    expect(within(form).queryByText("This doesn't look like a Gemini API key.")).toBeNull();
+  });
+});

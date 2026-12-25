@@ -299,3 +299,62 @@ it("a failed credentials read shows a fixed message and Close, not the skeleton"
   fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+it("a google credential signs in again with Google (replace), with no consent note, and toasts Signed in as", async () => {
+  const google = cred({ harness: "antigravity", kind: "google", expiresAt: null, usedBy: ["ada"] });
+  routes["GET /api/agy-sign-in"] = () => ok({ available: true, attempt: { state: "idle" } });
+  routes["POST /api/agy-sign-in"] = () =>
+    ok({
+      attempt: {
+        state: "waiting_code",
+        url: "https://accounts.example.com/o/oauth2/auth?state=SYNTHETIC",
+        expiresAt: soon(),
+      },
+    });
+  routes["POST /api/agy-sign-in/code"] = () =>
+    ok({
+      attempt: { state: "done", credential: google, email: "p@example.com", outcome: "updated" },
+    });
+  const { dialog, close } = renderSheet({ credential: google });
+  await waitFor(() => expect(primary(dialog)).toHaveTextContent("Start sign-in"));
+  expect(within(dialog).queryByText(/Google's terms/)).toBeNull();
+  fireEvent.click(primary(dialog));
+  const field = await within(dialog).findByLabelText("Code or address");
+  expect(bodyOf("POST /api/agy-sign-in")).toEqual({ replace: "work" });
+  expect(primary(dialog)).toHaveTextContent("Sign in and replace");
+  fireEvent.change(field, { target: { value: "4/SYNTHETIC" } });
+  fireEvent.click(primary(dialog));
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledWith({
+    text: expect.stringMatching(/^Signed in as p@example\.com\. /),
+  });
+});
+
+it("a google sign-in again with another account says so, from the CPO's copy", async () => {
+  const google = cred({ harness: "antigravity", kind: "google", expiresAt: null });
+  routes["GET /api/agy-sign-in"] = () => ok({ available: true, attempt: { state: "idle" } });
+  routes["POST /api/agy-sign-in"] = () =>
+    ok({
+      attempt: {
+        state: "waiting_code",
+        url: "https://accounts.example.com/o/oauth2/auth?state=SYNTHETIC",
+        expiresAt: soon(),
+      },
+    });
+  routes["POST /api/agy-sign-in/code"] = () =>
+    ok({ attempt: { state: "failed", reason: "account_mismatch" } });
+  const { dialog, close } = renderSheet({ credential: google });
+  await waitFor(() => expect(primary(dialog)).toHaveTextContent("Start sign-in"));
+  fireEvent.click(primary(dialog));
+  fireEvent.change(await within(dialog).findByLabelText("Code or address"), {
+    target: { value: "4/SYNTHETIC" },
+  });
+  fireEvent.click(primary(dialog));
+  expect(
+    await within(dialog).findByText(
+      "That was a different Google account. Sign in with the same one to replace this credential.",
+    ),
+  ).toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
+});

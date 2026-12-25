@@ -2,10 +2,12 @@ import {
   ApiError,
   CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
+  GOOGLE_SIGN_IN_LOST,
   googleAddedByNote,
   HARNESS_NOT_INSTALLED_NOTE,
   HARNESSES,
   type HarnessId,
+  isSignInKind,
 } from "@brownie/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -69,12 +71,13 @@ import { type Arrival, arrive, useArrivalTint } from "@/lib/use-arrival";
 import { AddCredentialForm } from "./forms/add-credential-form";
 import {
   enterValueMessage,
+  keyShapeWarning,
   replaceFailedMessage,
   TokenField,
   valueNoun,
   verdictOf,
 } from "./forms/shared";
-import { RATE_LIMIT_REFETCH_MS, RateLimitLine } from "./rate-limit-line";
+import { RATE_LIMIT_REFETCH_MS, RateLimitLine, reportsRateLimit } from "./rate-limit-line";
 import { isLiveCreate, signInQueryOptions } from "./sign-in/api";
 import { type ExpiryState, expiryState } from "./sign-in/expiry";
 import { cancelCreateAttempt } from "./sign-in/use-sign-in";
@@ -191,7 +194,10 @@ function ReplaceForm({
           f.change("value");
         }}
         onBlur={(e) => f.blur("value", e)}
-        verdict={{ error: f.errors.value, warning }}
+        verdict={{
+          error: f.errors.value,
+          warning: warning ?? keyShapeWarning(credential.harness, value),
+        }}
         kind={credential.kind}
       />
     </InlineForm>
@@ -201,12 +207,13 @@ function ReplaceForm({
 /** `muted`: the credential expired, so its crimson expiry line already says it: a failed check then shows
  *  nothing, a verified or unverified state its muted form (no second crimson line, spec §8.4). */
 function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean }) {
-  // A rejected ChatGPT login: icon and words (never colour alone), instead of "Verified …" or "Last check failed".
-  if (c.kind === "chatgpt" && c.rejected) {
+  // A rejected ChatGPT or Google sign-in: icon and words (never colour alone), instead of "Verified …" or "Last check
+  // failed". A lost one (its sign-in expired, T-23 §16 S3) says Expired.
+  if (isSignInKind(c.kind) && c.rejected) {
     return (
       <span className={`flex items-start gap-1.5 ${smallClass} text-destructive`}>
         <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-        <span>{c.lastError === CHATGPT_SIGN_IN_LOST ? "Expired" : "Rejected"} · sign in again</span>
+        <span>{LOST.has(c.lastError ?? "") ? "Expired" : "Rejected"} · sign in again</span>
       </span>
     );
   }
@@ -242,6 +249,9 @@ function VerificationState({ c, muted }: { c: CredentialSummary; muted: boolean 
     </span>
   );
 }
+
+/** The `lastError` marks of a lost account sign-in, by kind. */
+const LOST: ReadonlySet<string> = new Set([CHATGPT_SIGN_IN_LOST, GOOGLE_SIGN_IN_LOST]);
 
 const EXPIRY_TONE = {
   muted: "text-muted-foreground",
@@ -287,15 +297,16 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   const expired = ex.tone === "crimson";
   // A rejected (not expired) OAuth credential gets the button after its failure line, an expired or
   // expiring one after its expiry line.
-  const chatgpt = c.kind === "chatgpt";
+  // An account sign-in (ChatGPT, Google): signed in again, never replaced by a pasted value.
+  const account = isSignInKind(c.kind);
   const needsSignIn =
-    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) || (chatgpt && c.rejected);
+    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) || (account && c.rejected);
   const intent = useMemo(
     () => sheetIntent("sign-in-again", { kind: "sign-in-again", name: c.name }),
     [c.name],
   );
   // A rejected API key (no sign-in to redo) names its failure and offers the replace form beside it.
-  const keyRejected = c.rejected && !oauth && !chatgpt;
+  const keyRejected = c.rejected && !oauth && !account;
   const replaceKey = (
     <Button
       type="button"
@@ -313,8 +324,8 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   const signInButton = (
     <Button
       type="button"
-      variant={chatgpt ? "outline" : "ghost"}
-      size={chatgpt ? "sm" : "xs"}
+      variant={account ? "outline" : "ghost"}
+      size={account ? "sm" : "xs"}
       data-sign-in-again=""
       {...intent}
       onClick={signInAgain}
@@ -369,7 +380,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                   if (target) document.getElementById(target)?.focus();
                 }}
               >
-                {(oauth || chatgpt) && (
+                {(oauth || account) && (
                   <AdaptiveMenuItem
                     opensOverlay
                     {...intent}
@@ -381,7 +392,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                     Sign in again
                   </AdaptiveMenuItem>
                 )}
-                {!chatgpt && (
+                {!account && (
                   <AdaptiveMenuItem
                     onSelect={() => {
                       p.menuHandsOff.current = `field-credential-replace-${c.name}`;
@@ -415,11 +426,13 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
         {needsSignIn && buttonAfterFailure && signInButton}
         {ex.tone !== "none" && <ExpiryLine ex={ex} />}
         {needsSignIn && !buttonAfterFailure && signInButton}
-        <RateLimitLine
-          rateLimit={c.rateLimit}
-          pausedUntil={c.pausedUntil}
-          pauseExact={c.pauseExact}
-        />
+        {reportsRateLimit(c.harness, c, p.now) && (
+          <RateLimitLine
+            rateLimit={c.rateLimit}
+            pausedUntil={c.pausedUntil}
+            pauseExact={c.pauseExact}
+          />
+        )}
         <Usage active={c.usedBy} archived={c.archivedUsedBy} verb="Used by" none="Not used" />
         {c.kind === "google" && c.addedBy && (
           // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is.

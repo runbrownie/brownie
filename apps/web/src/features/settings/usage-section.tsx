@@ -20,7 +20,12 @@ import { formatCostTotal } from "@/features/usage/format";
 import { RangeFilter } from "@/features/usage/range-filter";
 import { UsageChart } from "@/features/usage/usage-chart";
 import { linkClass, td, tdNum, th, thNum } from "@/features/usage/usage-tables";
-import { RATE_LIMIT_REFETCH_MS, RateLimitLine } from "./rate-limit-line";
+import {
+  RATE_LIMIT_REFETCH_MS,
+  RateLimitLine,
+  RateLimitNotReported,
+  reportsRateLimit,
+} from "./rate-limit-line";
 import { KIND_LABEL, smallClass } from "./shared";
 
 /** Below `md` the Agents table keeps only the agent and total columns, Credentials only name and cost. */
@@ -277,12 +282,15 @@ function CredentialsTable({ data }: { data: CredentialsUsage }) {
       }
     >
       {credentials.map((c) => {
-        const rateLimit = (
+        // A harness with no limit signal reads "Not reported", unless a refusal paused it (T-23 §16 M8).
+        const rateLimit = reportsRateLimit(c.harness, c) ? (
           <RateLimitLine
             rateLimit={c.rateLimit}
             pausedUntil={c.pausedUntil}
             pauseExact={c.pauseExact}
           />
+        ) : (
+          <RateLimitNotReported />
         );
         return (
           <tr key={c.name}>

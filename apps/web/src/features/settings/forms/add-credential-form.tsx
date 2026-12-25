@@ -19,6 +19,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { notify } from "@/components/ui/toaster";
 import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
+import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
+import {
+  GOOGLE_CONSENT_NOTE,
+  GOOGLE_SIGN_IN_MSG,
+  GoogleSignInPanel,
+} from "@/features/settings/agy-sign-in/google-sign-in";
+import { type AgyDone, useAgySignIn } from "@/features/settings/agy-sign-in/use-agy-sign-in";
 import { createCredential, credentialsQueryOptions } from "@/features/settings/api";
 import { codexSignInQueryOptions } from "@/features/settings/codex-sign-in/api";
 import { ChatgptSignIn } from "@/features/settings/codex-sign-in/chatgpt-sign-in";
@@ -33,7 +40,7 @@ import {
   useEmbedDirty,
   useEmbedDraft,
 } from "./form-frame";
-import { enterValueMessage, TokenField, valueNoun, verdictOf } from "./shared";
+import { enterValueMessage, keyShapeWarning, TokenField, valueNoun, verdictOf } from "./shared";
 
 const isPaste = (m: Method): m is PasteMethod => m === "paste_token" || m === "api_key";
 const cap = (s: string) => s[0]?.toUpperCase() + s.slice(1);
@@ -41,12 +48,14 @@ type Field = "name" | "value" | "code";
 const FIELDS: readonly Field[] = ["name", "value", "code"];
 
 /** How the credential is added (spec §8.1): UI state only; the first two store an `oauth_token`. */
-type Method = "sign_in" | "paste_token" | "api_key" | "chatgpt";
+type Method = "sign_in" | "paste_token" | "api_key" | "chatgpt" | "google";
 type PasteMethod = "paste_token" | "api_key";
 const METHODS: readonly { value: Method; label: string }[] = [
   // Codex only, offered while the server says device sign-in is available (not a harness credential kind of its own list).
   // First, so Codex lists and preselects it ahead of the API key; Claude never offers it.
   { value: "chatgpt", label: "Sign in with ChatGPT" },
+  // Antigravity's Google sign-in (spec §16 S4): first and preselected, ahead of the Gemini key.
+  { value: "google", label: GOOGLE_SIGN_IN_MSG.method },
   { value: "sign_in", label: "Sign in with Claude" },
   { value: "paste_token", label: "Paste a token" },
   { value: "api_key", label: "Paste an API key" },
@@ -62,13 +71,19 @@ const KIND_OF: Record<PasteMethod, CredentialKind> = {
 const KIND_OF_METHOD: Record<Method, CredentialKind> = {
   sign_in: "oauth_token",
   chatgpt: "chatgpt",
+  google: "google",
   ...KIND_OF,
+};
+/** A Method's own hint where the spec gives one, ahead of the harness's kind hint (spec §8, §16 S4). */
+const METHOD_HINTS: Partial<Record<HarnessId, Partial<Record<Method, string>>>> = {
+  antigravity: { google: GOOGLE_CONSENT_NOTE, api_key: GOOGLE_SIGN_IN_MSG.apiKeyHint },
 };
 const CLAUDE: { id: HarnessId; credentialKinds: readonly CredentialKind[] } = {
   id: "claude",
   credentialKinds: ["oauth_token", "api_key"],
 };
-/** Module-level, so the `select` is stable and its result structurally shared. */
+/** Module-level, so the `select`s are stable and their results structurally shared. */
+const agyAvailable = (d: { available: boolean }) => d.available;
 const formView = (d: { available: boolean; attempt: AttemptView | null }) => ({
   restoring: isLiveCreate(d),
   available: d.available,
@@ -149,6 +164,13 @@ export function AddCredentialForm({
     enabled: harness.id === "codex",
   });
   const chatgptOffered = harness.id === "codex" && codexStatus?.available === true;
+  // Antigravity's Google sign-in: offered while agy is on the server; a failed or pending GET doesn't hide it.
+  const agyEnabled = harness.id === "antigravity" && pasteOnly === undefined;
+  const { data: googleAvailable = true } = useQuery({
+    ...agySignInQueryOptions,
+    enabled: agyEnabled,
+    select: agyAvailable,
+  });
   const methods = METHODS.filter((m) =>
     pasteOnly && !isPaste(m.value)
       ? false
@@ -159,9 +181,17 @@ export function AddCredentialForm({
   // One kind reads "API key" where the harness has no other; the harness's note sits under its kind.
   const labelOf = (m: { value: Method; label: string }) =>
     m.value === "api_key" && methods.length === 1 ? "API key" : m.label;
-  const hintOf = (m: Method) => HARNESSES[harness.id].credentialHints?.[KIND_OF_METHOD[m]];
-  const usable = (m: Method) =>
-    methods.some((x) => x.value === m) && (m !== "sign_in" || available);
+  const hintOf = (m: Method) =>
+    METHOD_HINTS[harness.id]?.[m] ?? HARNESSES[harness.id].credentialHints?.[KIND_OF_METHOD[m]];
+  const offline = (m: Method) =>
+    (m === "sign_in" && !available) || (m === "google" && !googleAvailable);
+  const usable = (m: Method) => methods.some((x) => x.value === m) && !offline(m);
+  // Why a sign-in Method is greyed out: under the Method list, as Claude's python3 line is.
+  const methodHelp = methods.some((m) => m.value === "sign_in" && offline(m.value))
+    ? MSG.signInUnavailable
+    : methods.some((m) => m.value === "google" && offline(m.value))
+      ? MSG.agySignInUnavailable
+      : undefined;
   const method: Method =
     chosen !== undefined && usable(chosen)
       ? chosen
@@ -196,10 +226,25 @@ export function AddCredentialForm({
     } else onCancel();
   }
   const s = useSignIn({ purpose: "create", fields: f, outcome: o, onDone: done });
-  const signingIn = method === "sign_in";
-  const busy = signingIn && (s.phase === "exchanging" || s.phase === "verifying");
+  // The success line names the Google account once ("Signed in as <email>"); the email is kept nowhere.
+  const finishGoogle = (r: AgyDone) => {
+    notify({ text: GOOGLE_SIGN_IN_MSG.signedInAs(r.email) });
+    done(r.credential);
+  };
+  const g = useAgySignIn({
+    purpose: "create",
+    fields: f,
+    outcome: o,
+    enabled: agyEnabled,
+    onDone: finishGoogle,
+  });
+  const google = method === "google";
+  // The sign-in this Method runs: Claude's or Google's. Both drive the same panel and footer.
+  const signingIn = method === "sign_in" || google;
+  const si = google ? g : s;
+  const busy = signingIn && (si.phase === "exchanging" || si.phase === "verifying");
   // Switching Method mid sign-in would show a paste body while its save still lands (onDone).
-  const methodLocked = signingIn && (s.phase === "starting" || busy);
+  const methodLocked = signingIn && (si.phase === "starting" || busy);
 
   async function paste(m: PasteMethod) {
     o.clear();
@@ -236,6 +281,8 @@ export function AddCredentialForm({
     if (isPaste(method)) return void paste(method);
     // ChatGPT has its own Start sign-in inside the panel.
     if (method === "chatgpt") return;
+    // Google names the credential from the account it signs in as: no Name to check.
+    if (google) return void (g.phase === "ready" ? g.submit() : g.start());
     // R8: Start runs no field checks; Name is checked only at the code submit.
     if (s.phase !== "ready") return void s.start();
     if (f.submit(["name"])) void s.submit(name);
@@ -244,12 +291,12 @@ export function AddCredentialForm({
   const chatgpt = method === "chatgpt";
   const submitLabel = !signingIn
     ? (pasteLabel ?? "Verify and add")
-    : s.phase === "ready"
+    : si.phase === "ready"
       ? "Sign in and add"
-      : s.line?.tone === "error"
+      : si.line?.tone === "error"
         ? "Start again"
         : "Start sign-in";
-  const signInPending = signingIn && s.pendingLabel !== undefined;
+  const signInPending = signingIn && si.pendingLabel !== undefined;
   // A closed sheet keeps the name and the method, never the token.
   useEmbedDraft(embed, { name, method: chosen ?? "" });
   useEmbedDirty(
@@ -257,7 +304,7 @@ export function AddCredentialForm({
     name !== "" ||
       values.paste_token !== "" ||
       values.api_key !== "" ||
-      (signingIn && s.phase !== "idle" && s.phase !== "loading"),
+      (signingIn && si.phase !== "idle" && si.phase !== "loading"),
   );
 
   return (
@@ -267,7 +314,7 @@ export function AddCredentialForm({
       onSubmit={submit}
       onCancel={onCancel}
       submitLabel={submitLabel}
-      pendingLabel={signInPending ? (s.pendingLabel ?? "") : "Verifying…"}
+      pendingLabel={signInPending ? (si.pendingLabel ?? "") : "Verifying…"}
       pending={pending || signInPending}
       outcome={o.outcome}
       // A restored attempt moves focus itself (to Open sign-in page), so the frame's mount focus stays off.
@@ -285,25 +332,28 @@ export function AddCredentialForm({
           Locked while a sign-in is in progress
         </p>
       ) : null}
-      <FormField
-        name="credential-name"
-        label="Name"
-        error={f.errors.name}
-        value={name}
-        onChange={(e) => {
-          setName(e.target.value);
-          f.change("name");
-        }}
-        onBlur={(e) => f.blur("name", e)}
-        // readOnly, not disabled, so focus stays while the code is exchanged (spec §8.2).
-        readOnly={busy || chatgptLive}
-        aria-disabled={busy || chatgptLive || undefined}
-        {...(chatgptLive ? { "aria-describedby": lockId } : {})}
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        className="font-mono"
-      />
+      {/* A Google sign-in is named from the account it signs in as (spec §8): no Name to ask for. */}
+      {google ? null : (
+        <FormField
+          name="credential-name"
+          label="Name"
+          error={f.errors.name}
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            f.change("name");
+          }}
+          onBlur={(e) => f.blur("name", e)}
+          // readOnly, not disabled, so focus stays while the code is exchanged (spec §8.2).
+          readOnly={busy || chatgptLive}
+          aria-disabled={busy || chatgptLive || undefined}
+          {...(chatgptLive ? { "aria-describedby": lockId } : {})}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          className="font-mono"
+        />
+      )}
       {pick && options ? (
         <HarnessPicker
           value={harness.id}
@@ -326,12 +376,7 @@ export function AddCredentialForm({
           <Skeleton className="h-10 w-full" />
         </div>
       ) : methods.length > 1 || (pick && methods.length === 1) ? (
-        <FieldShell
-          name="credential-method"
-          label="Method"
-          legend
-          help={available ? undefined : MSG.signInUnavailable}
-        >
+        <FieldShell name="credential-method" label="Method" legend help={methodHelp}>
           {() => (
             <RadioGroup
               name="credential-method"
@@ -354,7 +399,7 @@ export function AddCredentialForm({
                   <RadioGroupItem
                     id={`credential-method-${m.value}`}
                     value={m.value}
-                    disabled={methodLocked || chatgptLive || (m.value === "sign_in" && !available)}
+                    disabled={methodLocked || chatgptLive || offline(m.value)}
                   />
                   <span className="grid">
                     <span className="flex flex-wrap items-center gap-x-2">{labelOf(m)}</span>
@@ -382,6 +427,12 @@ export function AddCredentialForm({
           onLive={setChatgptLive}
           onDone={({ name: n }) => void finishChatgpt(n)}
         />
+      ) : google ? (
+        <GoogleSignInPanel
+          s={g}
+          frame={frame === "inline" ? "inline" : "sheet"}
+          codeRef={codeRef}
+        />
       ) : method === "sign_in" ? (
         <SignInPanel s={s} frame={frame === "inline" ? "inline" : "sheet"} codeRef={codeRef} />
       ) : isPaste(method) ? (
@@ -396,7 +447,12 @@ export function AddCredentialForm({
             f.change("value");
           }}
           onBlur={(e) => f.blur("value", e)}
-          verdict={{ error: f.errors.value, warning }}
+          verdict={{
+            error: f.errors.value,
+            warning:
+              warning ??
+              (method === "api_key" ? keyShapeWarning(harness.id, values[method]) : undefined),
+          }}
           kind={KIND_OF[method]}
         />
       ) : null}

@@ -1,4 +1,4 @@
-import { ApiError, type CredentialKind } from "@brownie/shared";
+import { ApiError, type CredentialKind, type HarnessId } from "@brownie/shared";
 import type { FocusEvent } from "react";
 import { FieldShell } from "@/components/field-shell";
 import { PasswordInput } from "@/components/password-input";
@@ -13,6 +13,15 @@ export const enterValueMessage = (k: CredentialKind) =>
 export const replaceFailedMessage = (k: CredentialKind) =>
   k === "oauth_token" ? FORM_MSG.replaceTokenFailed : FORM_MSG.replaceKeyFailed;
 export type Verdict = { error?: string; warning?: string };
+
+/** A Gemini key starts `AIza` (spec §16 S4): anything else gets this soft warning, and still saves. */
+export const NOT_A_GEMINI_KEY = "This doesn't look like a Gemini API key.";
+/** The warning a pasted key's shape earns, for the harness it is for; never while the value could still become one. */
+export function keyShapeWarning(harness: HarnessId, value: string): string | undefined {
+  if (harness !== "antigravity") return undefined;
+  const v = value.trim();
+  return v === "" || v.startsWith("AIza") || "AIza".startsWith(v) ? undefined : NOT_A_GEMINI_KEY;
+}
 /** 422s from a verification turn: a rejection is the token's fault, the rest is transient. */
 export function verdictOf(err: unknown): Verdict | undefined {
   if (!(err instanceof ApiError)) return undefined;

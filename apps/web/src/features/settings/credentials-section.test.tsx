@@ -2,6 +2,7 @@ import {
   type AttemptView,
   CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
+  GOOGLE_SIGN_IN_LOST,
   HARNESSES,
   MSG,
 } from "@brownie/shared";
@@ -508,4 +509,49 @@ test("a rejected ChatGPT credential offers Sign in again (opening the sheet), no
   await userEvent.click(button);
   expect(openSheet).toHaveBeenCalledWith({ kind: "sign-in-again", name: "gpt" });
   expect(screen.queryByRole("form", { name: /^Replace/ })).toBeNull();
+});
+
+const google = (o: Partial<CredentialSummary> = {}) =>
+  cred({ name: "gem", harness: "antigravity", kind: "google", ...o });
+
+test("a google row: Google account, menu has Sign in again and no Replace", async () => {
+  renderSection([google()]);
+  const row = screen.getByText("gem").closest("[data-credential-row]") as HTMLElement;
+  expect(within(row).getByText("Google account")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Actions for gem" }));
+  const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
+  expect(items).toContain("Sign in again");
+  expect(items.some((t) => t?.startsWith("Replace"))).toBe(false);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Sign in again" }));
+  expect(openSheet).toHaveBeenCalledWith({ kind: "sign-in-again", name: "gem" });
+});
+
+test("a lost google row reads Expired · sign in again, with the button and no Replace key", () => {
+  renderSection([google({ rejected: true, lastError: GOOGLE_SIGN_IN_LOST })]);
+  const failure = screen.getByText("Expired · sign in again");
+  expect(screen.queryByText(/Rejected|Last check failed/)).toBeNull();
+  const button = screen.getByRole("button", { name: "Sign in again" });
+  expect(failure.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Replace/ })).toBeNull();
+});
+
+test("no rate-limit line for Antigravity rows; a refusal's pause still shows (M8)", () => {
+  renderSection([
+    google(),
+    cred({ name: "gem-key", harness: "antigravity", kind: "api_key" }),
+    cred({
+      name: "gem-paused",
+      harness: "antigravity",
+      kind: "api_key",
+      pausedUntil: "2027-11-03T14:30:00Z",
+      pauseExact: true,
+    }),
+    cred({ name: "claude-work" }),
+  ]);
+  const row = (name: string) =>
+    screen.getByText(name).closest("[data-credential-row]") as HTMLElement;
+  for (const name of ["gem", "gem-key"])
+    expect(row(name)).not.toHaveTextContent(/rate-limit|Rate-limited|Within limits/i);
+  expect(row("gem-paused")).toHaveTextContent(/Rate-limited/);
+  expect(row("claude-work")).toHaveTextContent("No rate-limit data yet");
 });
