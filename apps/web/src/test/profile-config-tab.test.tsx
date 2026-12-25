@@ -44,7 +44,7 @@ const DOC: ConfigDoc = {
   mcp: { mcpServers: {} },
 };
 const tcfg = (over: Partial<ProfileConfigResponse> = {}): ProfileConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   doc: DOC,
   hashes: {
     "profile.yaml": "h-y1",

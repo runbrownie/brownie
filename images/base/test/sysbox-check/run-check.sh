@@ -12,7 +12,7 @@
 # shellcheck disable=SC2015
 set -u
 ROOT="${ROOT:-/tmp/docker-inside-check}"
-BASE="${BASE:-ghcr.io/usebrownie/brownie/base:latest}"
+BASE="${BASE:-ghcr.io/runbrownie/brownie/base:latest}"
 IMG=sbxchk-agent:latest
 N="${N:-20}"
 MINUTES="${MINUTES:-20}"

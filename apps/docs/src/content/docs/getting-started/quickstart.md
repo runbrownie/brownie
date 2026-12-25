@@ -12,7 +12,7 @@ description: Run Brownie on your machine and talk to your first agent.
 ## Install and start
 
 ```sh
-git clone https://github.com/usebrownie/brownie.git && cd brownie
+git clone https://github.com/runbrownie/brownie.git && cd brownie
 docker compose -f docker-compose.dev.yml up -d        # Postgres
 cp .env.example .env                                   # set BROWNIE_SECRET_KEY: openssl rand -base64 32
 pnpm install && pnpm build && npm start

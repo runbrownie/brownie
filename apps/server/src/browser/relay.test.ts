@@ -31,7 +31,7 @@ import {
 
 const AGENT = "0123456789abcdef-agent";
 const REF = "agent-ref1";
-const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
+const IMAGE = "ghcr.io/runbrownie/brownie/browser:latest";
 
 let workdir: string;
 let docker: FakeDockerClient;

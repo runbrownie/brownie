@@ -168,7 +168,7 @@ test("with no effective config (a profile) the placeholder is the server's defau
   await screen.findByRole("heading", { level: 2, name: "Run settings" });
   expect(screen.getByRole("textbox", { name: "Image" })).toHaveAttribute(
     "placeholder",
-    "ghcr.io/usebrownie/brownie/base:main",
+    "ghcr.io/runbrownie/brownie/base:main",
   );
 });
 

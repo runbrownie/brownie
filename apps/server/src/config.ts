@@ -276,9 +276,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     githubUrl: e.BROWNIE_GITHUB_URL.replace(/\/$/, ""),
     allowHostRunners: e.BROWNIE_ALLOW_HOST_RUNNERS === "true",
     imageTag,
-    defaultImage: e.BROWNIE_DEFAULT_IMAGE ?? `ghcr.io/usebrownie/brownie/base:${imageTag}`,
-    browserImage: e.BROWNIE_BROWSER_IMAGE ?? `ghcr.io/usebrownie/brownie/browser:${imageTag}`,
-    relayImage: e.BROWNIE_RELAY_IMAGE ?? `ghcr.io/usebrownie/brownie/relay:${imageTag}`,
+    defaultImage: e.BROWNIE_DEFAULT_IMAGE ?? `ghcr.io/runbrownie/brownie/base:${imageTag}`,
+    browserImage: e.BROWNIE_BROWSER_IMAGE ?? `ghcr.io/runbrownie/brownie/browser:${imageTag}`,
+    relayImage: e.BROWNIE_RELAY_IMAGE ?? `ghcr.io/runbrownie/brownie/relay:${imageTag}`,
     harnessBins: {
       claude: { host: e.BROWNIE_CLAUDE_BIN, docker: e.BROWNIE_DOCKER_CLAUDE_BIN },
       codex: { host: e.BROWNIE_CODEX_BIN, docker: e.BROWNIE_DOCKER_CODEX_BIN },

@@ -22,7 +22,7 @@ let config: AgentConfigResponse;
 
 beforeEach(() => {
   config = {
-    host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+    host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
     files: {
       "agent.yaml": file("runner: this-machine-docker\nmodel: sonnet\n", "h-yaml"),
       "persona.md": file("You review.\n", "h-md"),

@@ -64,4 +64,4 @@ jobs:
       target: relay
       tags: |
         main
-      image: ghcr.io/usebrownie/brownie/relay
+      image: ghcr.io/runbrownie/brownie/relay

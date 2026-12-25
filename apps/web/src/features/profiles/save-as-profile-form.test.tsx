@@ -43,7 +43,7 @@ const view = (over: Partial<CapabilityView> = {}): CapabilityView => ({
   ...over,
 });
 const cfg = (over: Partial<AgentConfigResponse> = {}): AgentConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   files: {
     "agent.yaml": file("runner: this-machine-docker\n", "h-yaml"),
     "persona.md": file("You review.\n", "h-md"),

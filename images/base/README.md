@@ -1,6 +1,6 @@
 # Brownie base image
 
-`ghcr.io/usebrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code, Codex and the Antigravity CLI (`agy`), for linux/amd64 and linux/arm64. It holds the `bwn` CLI (a root-owned copy in `/usr/local/bin`; the image tag pins its version, and the factory mounts no copy of its own), and reaches its MCP server over HTTP. Upgrading Claude Code, Codex or agy means rebuilding the image.
+`ghcr.io/runbrownie/brownie/base` — Ubuntu 24.04 with a full developer toolchain, Claude Code, Codex and the Antigravity CLI (`agy`), for linux/amd64 and linux/arm64. It holds the `bwn` CLI (a root-owned copy in `/usr/local/bin`; the image tag pins its version, and the factory mounts no copy of its own), and reaches its MCP server over HTTP. Upgrading Claude Code, Codex or agy means rebuilding the image.
 
 ## Contents
 
@@ -43,15 +43,15 @@ The folders on `PATH` that the agent can write (the shims and bin folders in its
 Interactive use:
 
 ```
-docker run --rm -it ghcr.io/usebrownie/brownie/base:main bash
+docker run --rm -it ghcr.io/runbrownie/brownie/base:main bash
 ```
 
 ## Extending
 
-Build custom images `FROM ghcr.io/usebrownie/brownie/base:<version>` (the version of the factory that runs them) and rebuild them after each factory upgrade. The image's `USER` is `1000:1000`: switch to `USER root` for `apt-get`, and end with `USER 1000:1000`.
+Build custom images `FROM ghcr.io/runbrownie/brownie/base:<version>` (the version of the factory that runs them) and rebuild them after each factory upgrade. The image's `USER` is `1000:1000`: switch to `USER root` for `apt-get`, and end with `USER 1000:1000`.
 
 ```dockerfile
-FROM ghcr.io/usebrownie/brownie/base:<version>
+FROM ghcr.io/runbrownie/brownie/base:<version>
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
  && rm -rf /var/lib/apt/lists/*
@@ -61,7 +61,7 @@ USER 1000:1000
 The image's environment points every tool's installs and caches at the agent's home. Its home volume is created from the image's `/home/agent`, so a root `RUN` step that leaves files there gives every agent root-owned files it can't write. Install system-wide instead, and keep caches out of the image:
 
 ```dockerfile
-FROM ghcr.io/usebrownie/brownie/base:<version>
+FROM ghcr.io/runbrownie/brownie/base:<version>
 USER root
 # A mise tool for every agent: a system install, then select it in the system config.
 RUN export MISE_DATA_DIR=/usr/local/share/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state \
@@ -79,7 +79,7 @@ USER 1000:1000
 mise reads every `/etc/mise/conf.d/*.toml` after `/etc/mise/config.toml`. A Playwright browser goes to a root-owned folder:
 
 ```dockerfile
-FROM ghcr.io/usebrownie/brownie/base:<version>
+FROM ghcr.io/runbrownie/brownie/base:<version>
 USER root
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 RUN npm_config_cache=/tmp/npm-cache npx -y playwright install --with-deps chromium && rm -rf /tmp/npm-cache
@@ -97,7 +97,7 @@ Check with `docker run --rm <image> find /home/agent ! -uid 1000`, which should 
 
 ## agent-browser
 
-Every base image has the `agent-browser` CLI, pinned by `agent-browser-version`. It has no browser of its own: an agent with the Browser setting on drives the factory's browser container (`ghcr.io/usebrownie/brownie/browser`, see [Built-in browser](https://usebrownie.co/self-hosting/browser/)) through `AGENT_BROWSER_CDP`. The old `base:browser` image (the base plus a Playwright Chromium) is gone.
+Every base image has the `agent-browser` CLI, pinned by `agent-browser-version`. It has no browser of its own: an agent with the Browser setting on drives the factory's browser container (`ghcr.io/runbrownie/brownie/browser`, see [Built-in browser](https://usebrownie.co/self-hosting/browser/)) through `AGENT_BROWSER_CDP`. The old `base:browser` image (the base plus a Playwright Chromium) is gone.
 
 ## Tags
 

@@ -26,7 +26,7 @@ on:
 # publishing jobs) are the real limit.
 
 env:
-  IMAGE: ghcr.io/usebrownie/brownie/relay
+  IMAGE: ghcr.io/runbrownie/brownie/relay
 
 jobs:
   build:

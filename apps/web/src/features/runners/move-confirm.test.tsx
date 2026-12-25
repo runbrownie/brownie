@@ -42,7 +42,7 @@ let api: MockApi;
 let savedPendingMove: AgentSummary["pendingMove"];
 
 const config = (): AgentConfigResponse => ({
-  host: { sysbox: "present", defaultImage: "ghcr.io/usebrownie/brownie/base:main" },
+  host: { sysbox: "present", defaultImage: "ghcr.io/runbrownie/brownie/base:main" },
   files: {
     "agent.yaml": file(yaml, "h-yaml"),
     "persona.md": file("You build.\n", "h-md"),

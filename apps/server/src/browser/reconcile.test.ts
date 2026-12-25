@@ -21,7 +21,7 @@ import {
 } from "./testing/storage.ts";
 
 /** Spec §4.6: boot reconcile and the clean shutdown, over the real manager, a fake Docker and fake browsers. */
-const IMAGE = "ghcr.io/usebrownie/brownie/browser:latest";
+const IMAGE = "ghcr.io/runbrownie/brownie/browser:latest";
 
 type Agent = {
   id: string;
