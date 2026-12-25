@@ -23,6 +23,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { CredentialService, googleName } from "./credential-service.ts";
+import { SignInLost } from "./sign-in-lost.ts";
 
 // Spec §8, Review Focus 3. Synthetic emails and token bytes only: no agy runs here (Verify's status check is a fake).
 const EMAIL = "Person.Name@Example.com";
@@ -34,13 +35,17 @@ let t: Awaited<ReturnType<typeof createTestDb>>;
 let home: string;
 const drive = createFakeDrive();
 let status: AgyStatus = "ok";
+/** What the check runs meanwhile (a sign-in again landing while it runs). */
+let during: (() => Promise<void>) | undefined;
 const checked: string[] = [];
 const harnesses = createHarnessRegistry([
   createAgyAdapter({
     bins: { host: "/nonexistent/agy", docker: "/usr/local/bin/agy" },
     statusCheck: async (key) => {
       checked.push(key);
-      return status;
+      const etag = (await drive.stat(agyAccountTokenFile(key)))?.etag;
+      await during?.();
+      return { status, ...(etag !== undefined ? { etag } : {}) };
     },
   }),
 ]);
@@ -73,12 +78,27 @@ beforeAll(async () => {
       publishToUser: () => {},
     }),
     now: () => new Date(),
-    signInLost: { raise: async (kind, accountKey) => void raised.push([kind, accountKey]) },
+    signInLost: {
+      raise: async (kind, accountKey, found) => {
+        raised.push([kind, accountKey]);
+        await lost.raise(kind, accountKey, found);
+      },
+    },
+  });
+  const lost = new SignInLost({
+    db: t.db,
+    drive,
+    inbox: testInbox(t.db, new EventStore(t.db), { publishAll: () => {}, publishToUser: () => {} }),
+    carriers: async () => [],
+    now: () => new Date(),
+    refresh: () => undefined,
+    log: { info: () => {} },
   });
 });
 afterAll(() => t.close());
 beforeEach(() => {
   status = "ok";
+  during = undefined;
   checked.length = 0;
 });
 
@@ -228,6 +248,17 @@ test("Verify runs the status check by account key: ok verifies, lost marks it, f
   status = "failed";
   c = await svc.reverify(NAME, SYSTEM);
   expect(c).toMatchObject({ rejected: false, lastError: "Couldn't reach Google. Try again." });
+});
+
+test("Verify's lost verdict on a file a sign-in again has replaced marks nothing", async () => {
+  status = "lost";
+  during = async () => {
+    await drive.write(agyAccountTokenFile(KEY), token("signed-in-again"));
+  };
+  const c = await svc.reverify(NAME, SYSTEM);
+  expect(c).toMatchObject({ rejected: false });
+  expect(await rowOf(NAME)).toMatchObject({ rejectedAt: null });
+  expect((await rowOf(NAME)).lastError).not.toBe(GOOGLE_SIGN_IN_LOST);
 });
 
 test("deleting an unused Google credential removes its account folder", async () => {

@@ -140,6 +140,8 @@ describe("dockerAgyLoginArgs", () => {
       "--label=io.brownie.throwaway=1",
       `--label=io.brownie.server=${SERVER_ID}`,
       "--env=HOME=/run/throwaway",
+      // The root fs is read-only: agy's temp files go in the tmpfs HOME, as the status throwaway's do.
+      "--env=TMPDIR=/run/throwaway",
       "--env=TERM=xterm-256color",
       "--env=BROWSER=true",
       "--env=AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
@@ -162,6 +164,9 @@ describe("dockerAgyLoginArgs", () => {
     ]);
   });
 });
+
+/** Opaque token bytes that aren't UTF-8: a string read would corrupt them. */
+const TOKEN_BYTES = Buffer.from([0x7b, 0xff, 0xfe, 0x00, 0xc3, 0x28, 0x80, 0x7d]);
 
 describe("startAgyLoginPty", () => {
   it("the bridge runs agy login --no-browser with HOME = a fresh 0700 dir and no server env", async () => {
@@ -244,7 +249,8 @@ describe("startAgyLoginPty", () => {
           },
           execRun: async (id, o) => {
             execs.push({ id, cmd: o.cmd, user: o.user });
-            return { code: 0, stdout: "fake-token-bytes" };
+            // The token's bytes come back base64 on stdout: exact, whatever they are.
+            return { code: 0, stdout: `${TOKEN_BYTES.toString("base64")}\n` };
           },
         },
         parent,
@@ -265,11 +271,11 @@ describe("startAgyLoginPty", () => {
     const name = argv[argv.indexOf("--name") + 1] ?? "";
     expect(name).toMatch(/^brownie-abc123-throwaway-[0-9a-f]{8}$/);
     expect(argv.slice(-2)).toEqual(["-c", AGY_LOGIN_SCRIPT("/usr/local/bin/agy")]);
-    expect((await run.readToken())?.toString()).toBe("fake-token-bytes");
+    expect((await run.readToken())?.equals(TOKEN_BYTES)).toBe(true);
     expect(execs).toEqual([
       {
         id: name,
-        cmd: ["/bin/cat", `/run/throwaway/.gemini/${AGY_TOKEN_FILE}`],
+        cmd: ["/usr/bin/base64", "-w0", `/run/throwaway/.gemini/${AGY_TOKEN_FILE}`],
         user: "1000:1000",
       },
     ]);

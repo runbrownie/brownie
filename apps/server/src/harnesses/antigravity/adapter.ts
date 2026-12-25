@@ -12,7 +12,7 @@ import { agySignInAgain, deliverAgyCredential, noAgyCredentialsMessage } from ".
 import { agyConfigIssues } from "./mcp.ts";
 import { type AgyModelSource, agyModelLister } from "./models.ts";
 import { AGY_HOME_SCRUB } from "./repo-check.ts";
-import type { AgyStatus } from "./sign-in/status.ts";
+import type { AgyStatusResult } from "./sign-in/status.ts";
 import { GEMINI_KEY_REJECTED, GEMINI_UNVERIFIED, verifyGeminiKey } from "./verify.ts";
 import { prepareAgyWorkspace } from "./workspace.ts";
 
@@ -58,17 +58,23 @@ export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e
 
 /**
  * Spec §16 S3: Verify of a Google sign-in is `agy login --status` against its account's token file (`agyStatusCheck`):
- * exit 0 verified, any other exit lost (`lastError` is the lost mark, `GOOGLE_SIGN_IN_LOST`, so `SignInLost` raises its
- * item). A check that never ran to an exit marks nothing.
+ * exit 0 verified, any other exit lost (`GOOGLE_SIGN_IN_LOST`, with the etag of the file found lost: Verify marks it
+ * through `SignInLost.raise`, only while the file is still that one). A check that never ran to an exit marks nothing.
  */
 async function verifyGoogle(
   accountKey: string,
-  check: ((accountKey: string) => Promise<AgyStatus>) | undefined,
+  check: ((accountKey: string) => Promise<AgyStatusResult>) | undefined,
 ): Promise<VerifyResult> {
   if (!check) return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
-  const s = await check(accountKey);
+  const { status: s, etag } = await check(accountKey);
   if (s === "ok") return { ok: true };
-  if (s === "lost") return { ok: false, kind: "rejected", message: GOOGLE_SIGN_IN_LOST };
+  if (s === "lost")
+    return {
+      ok: false,
+      kind: "rejected",
+      message: GOOGLE_SIGN_IN_LOST,
+      ...(etag !== undefined ? { accountEtag: etag } : {}),
+    };
   return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
 }
 
@@ -82,7 +88,7 @@ export function createAgyAdapter(o: {
   /** Where the model list's throwaway runs (a test's fake); unset: the host binary. */
   modelTransport?: TransportFactory;
   /** Verify of a Google sign-in, by account key (`agyStatusCheck`); unset: it can't be checked here. */
-  statusCheck?: (accountKey: string) => Promise<AgyStatus>;
+  statusCheck?: (accountKey: string) => Promise<AgyStatusResult>;
 }): HarnessAdapter {
   const log = o.log ?? silent;
   return {

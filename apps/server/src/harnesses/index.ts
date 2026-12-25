@@ -2,7 +2,7 @@ import { createClaudeDriver, type DriverLog, type HarnessDriver } from "@brownie
 import type { HarnessId } from "@brownie/shared";
 import { createAgyAdapter } from "./antigravity/adapter.ts";
 import type { AgyModelSource } from "./antigravity/models.ts";
-import type { AgyStatus } from "./antigravity/sign-in/status.ts";
+import type { AgyStatusResult } from "./antigravity/sign-in/status.ts";
 import { createClaudeAdapter } from "./claude/index.ts";
 import type { ClaudeVerifyPlace } from "./claude/verify.ts";
 import { createCodexAdapter } from "./codex/adapter.ts";
@@ -30,7 +30,7 @@ export function buildHarnessRegistry(o: {
   /** Where an Antigravity credential's model list comes from (spec §10). */
   agyModels?: AgyModelSource;
   /** Verify of an Antigravity Google sign-in, by account key (`agyStatusCheck`). */
-  agyStatus?: (accountKey: string) => Promise<AgyStatus>;
+  agyStatus?: (accountKey: string) => Promise<AgyStatusResult>;
 }): HarnessRegistry {
   // The drivers take each start's transport from the agent's runner (runners spec §12.1).
   const claudeDriver: HarnessDriver = createClaudeDriver(o.log ? { log: o.log } : {});

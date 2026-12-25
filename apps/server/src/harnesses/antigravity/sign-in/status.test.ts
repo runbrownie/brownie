@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,9 +53,13 @@ const host = () => hostAgyStatusRun({ bin: FAKE, parent });
 describe("agyStatusCheck with the host's fake agy", () => {
   it("exit 0 → ok, exit 1 → lost", async () => {
     const a = await setup(GOOD);
-    expect(await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).toBe("ok");
+    expect((await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).status).toBe(
+      "ok",
+    );
     const b = await setup(REVOKED);
-    expect(await agyStatusCheck({ drive: b.drive, run: host, log: b.cap.log })(KEY)).toBe("lost");
+    expect((await agyStatusCheck({ drive: b.drive, run: host, log: b.cap.log })(KEY)).status).toBe(
+      "lost",
+    );
   });
 
   it("the copied token is removed after the check", async () => {
@@ -68,7 +72,9 @@ describe("agyStatusCheck with the host's fake agy", () => {
 
   it("unchanged bytes → no write", async () => {
     const a = await setup(GOOD);
-    expect(await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).toBe("ok");
+    expect((await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).status).toBe(
+      "ok",
+    );
     expect(a.write).not.toHaveBeenCalled();
     expect((await a.drive.read(FILE))?.body.equals(GOOD)).toBe(true);
   });
@@ -76,12 +82,18 @@ describe("agyStatusCheck with the host's fake agy", () => {
   it("changed bytes → one write-back under the etag the check read", async () => {
     const a = await setup(ROTATE);
     const etag = (await a.drive.stat(FILE))?.etag;
-    expect(await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).toBe("ok");
+    expect((await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).status).toBe(
+      "ok",
+    );
     expect(a.write).toHaveBeenCalledTimes(1);
     expect(a.write.mock.calls[0]?.[0]).toBe(FILE);
     expect(a.write.mock.calls[0]?.[2]).toEqual({ ifMatch: etag });
     expect((await a.drive.read(FILE))?.body.equals(ROTATED)).toBe(true);
     expect(a.cap.lines.map((l) => l.msg)).toEqual(["google.written_back"]);
+    // The etag of the file the verdict is about: the one written back.
+    const again = await setup(ROTATE);
+    const r = await agyStatusCheck({ drive: again.drive, run: host, log: again.cap.log })(KEY);
+    expect(r).toEqual({ status: "ok", etag: (await again.drive.stat(FILE))?.etag });
     expect(a.cap.text()).not.toContain("agy-token");
   });
 
@@ -90,11 +102,67 @@ describe("agyStatusCheck with the host's fake agy", () => {
     const bin = path.join(scripts, "hang");
     writeFileSync(bin, "#!/bin/sh\nexec /bin/sleep 30\n", { mode: 0o755 });
     const slow = () => hostAgyStatusRun({ bin, parent, timeoutMs: 300 });
-    expect(await agyStatusCheck({ drive: a.drive, run: slow, log: a.cap.log })(KEY)).toBe("failed");
+    expect((await agyStatusCheck({ drive: a.drive, run: slow, log: a.cap.log })(KEY)).status).toBe(
+      "failed",
+    );
     expect(a.cap.lines).toEqual([
       { o: { account: KEY, reason: "timeout" }, msg: "google.status_failed" },
     ]);
     expect(readdirSync(parent)).toEqual([]);
+  });
+});
+
+describe("hostAgyStatusRun's binary", () => {
+  it("is spawned by its absolute path, found at run time (#362); not found → failed, no spawn", async () => {
+    const dir = mkdtempSync(path.join(scripts, "path-"));
+    writeFileSync(path.join(dir, "fake-agy-ok"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const spawned: string[] = [];
+    const spawnFn = ((cmd: string, ...rest: never[]) => {
+      spawned.push(cmd);
+      return (spawn as (...a: unknown[]) => unknown)(cmd, ...rest);
+    }) as never;
+    const run = (bin: string) => () =>
+      hostAgyStatusRun({ bin, parent, serverEnv: { PATH: dir }, spawnFn });
+    const a = await setup(GOOD);
+    expect(
+      (await agyStatusCheck({ drive: a.drive, run: run("fake-agy-ok"), log: a.cap.log })(KEY))
+        .status,
+    ).toBe("ok");
+    expect(spawned).toEqual([path.join(dir, "fake-agy-ok")]);
+    const b = await setup(GOOD);
+    expect(
+      (await agyStatusCheck({ drive: b.drive, run: run("fake-agy-missing"), log: b.cap.log })(KEY))
+        .status,
+    ).toBe("failed");
+    expect(spawned).toHaveLength(1);
+    expect(readdirSync(parent)).toEqual([]);
+  });
+});
+
+describe("agyStatusCheck's etag", () => {
+  it("is the etag of the file it checked, so a lost verdict marks only that file", async () => {
+    const a = await setup(REVOKED);
+    const etag = (await a.drive.stat(FILE))?.etag;
+    expect(await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY)).toEqual({
+      status: "lost",
+      etag,
+    });
+    const b = await setup(undefined);
+    expect(await agyStatusCheck({ drive: b.drive, run: host, log: b.cap.log })(KEY)).toEqual({
+      status: "lost",
+    });
+  });
+
+  it("a sign-in again during the check keeps the checked etag (the verdict is about the old file)", async () => {
+    const a = await setup(REVOKED);
+    const etag = (await a.drive.stat(FILE))?.etag;
+    const run: AgyStatusRun = async () => {
+      await a.drive.write(FILE, GOOD);
+      return { code: 1, copy: ROTATED };
+    };
+    const r = await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY);
+    expect(r).toEqual({ status: "lost", etag });
+    expect(r.etag).not.toBe((await a.drive.stat(FILE))?.etag);
   });
 });
 
@@ -108,9 +176,9 @@ describe("agyStatusCheck's write-back guard", () => {
       return { code: 0, copy: ROTATED };
     };
     a.write.mockClear();
-    expect(await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY)).toBe(
-      "ok",
-    );
+    expect(
+      (await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY)).status,
+    ).toBe("ok");
     expect((await a.drive.read(FILE))?.body.equals(signedInAgain)).toBe(true);
     expect(a.cap.lines).toEqual([{ o: { account: KEY }, msg: "google.status_raced" }]);
   });
@@ -118,7 +186,9 @@ describe("agyStatusCheck's write-back guard", () => {
   it("a missing account file is lost, with no run", async () => {
     const a = await setup(undefined);
     const run = vi.fn();
-    expect(await agyStatusCheck({ drive: a.drive, run, log: a.cap.log })(KEY)).toBe("lost");
+    expect((await agyStatusCheck({ drive: a.drive, run, log: a.cap.log })(KEY)).status).toBe(
+      "lost",
+    );
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -127,9 +197,9 @@ describe("agyStatusCheck's write-back guard", () => {
     const run: AgyStatusRun = async () => {
       throw new Error(`/tmp/x/${GOOD.toString()}`);
     };
-    expect(await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY)).toBe(
-      "failed",
-    );
+    expect(
+      (await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY)).status,
+    ).toBe("failed");
     expect(a.cap.text()).not.toContain("agy-token");
     expect(a.write).not.toHaveBeenCalled();
   });
@@ -138,7 +208,9 @@ describe("agyStatusCheck's write-back guard", () => {
     const a = await setup(GOOD);
     const read = vi.spyOn(a.drive, "read");
     const run = vi.fn();
-    expect(await agyStatusCheck({ drive: a.drive, run, log: a.cap.log })("../x")).toBe("lost");
+    expect((await agyStatusCheck({ drive: a.drive, run, log: a.cap.log })("../x")).status).toBe(
+      "lost",
+    );
     expect(read).not.toHaveBeenCalled();
   });
 });

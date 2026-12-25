@@ -48,9 +48,9 @@ export function agyBridgeEnv(serverEnv: NodeJS.ProcessEnv, dir: string): Record<
 }
 
 /**
- * `dockerSetupTokenArgs` for agy: `docker run -it` of the base image, hardened as a throwaway, with a tmpfs `HOME`, the
- * fixed system PATH and the host's agy env, running `AGY_LOGIN_SCRIPT`. No `--rm`: the container is kept past the
- * script's status for the token read, and removed once the PTY has closed.
+ * `dockerSetupTokenArgs` for agy: `docker run -it` of the base image, hardened as a throwaway, with a tmpfs `HOME` (and
+ * `TMPDIR`), the fixed system PATH and the host's agy env, running `AGY_LOGIN_SCRIPT`. No `--rm`: the container is kept
+ * past the script's status for the token read, and removed once the PTY has closed.
  */
 export function dockerAgyLoginArgs(i: {
   image: string;
@@ -76,6 +76,8 @@ export function dockerAgyLoginArgs(i: {
     `--label=${LABEL_SERVER}=${i.serverId}`,
     `--env=${THROWAWAY_PATH}`,
     `--env=HOME=${THROWAWAY_HOME}`,
+    // The root fs is read-only: temp files go in the tmpfs HOME (as `containerAgyStatusRun`'s do).
+    `--env=TMPDIR=${THROWAWAY_HOME}`,
     "--env=TERM=xterm-256color",
     "--env=BROWSER=true",
     ...Object.entries(AGY_LOGIN_ENV).map(([k, v]) => `--env=${k}=${v}`),
@@ -133,7 +135,9 @@ export async function startAgyLoginPty(d: {
     return {
       ...run,
       readToken: () =>
-        readThrowawayFile(i.docker, run.name, `${THROWAWAY_HOME}/.gemini/${AGY_TOKEN_FILE}`),
+        readThrowawayFile(i.docker, run.name, `${THROWAWAY_HOME}/.gemini/${AGY_TOKEN_FILE}`, {
+          bytes: "exact",
+        }),
     };
   }
   const h = await d.host();

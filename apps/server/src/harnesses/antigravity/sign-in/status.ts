@@ -5,6 +5,7 @@ import path from "node:path";
 import type { DriveClient } from "../../../drive/client.ts";
 import { AGY_TOKEN_FILE, agyAccountTokenFile } from "../../../drive/layout.ts";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
+import { findExecutable } from "../../../runtime/find-executable.ts";
 import { ensurePrivateDir, runtimeDir, writeSecretFile } from "../../../runtime-dir.ts";
 import { runThrowaway, THROWAWAY_HOME } from "../../throwaway.ts";
 import { isAgyAccountKey } from "./accounts.ts";
@@ -17,6 +18,12 @@ import { AGY_LOGIN_ENV, agyBridgeEnv } from "./pty.ts";
 
 /** What one check came to: signed in (exit 0), not signed in (any other exit), or no answer (it never ran to an exit). */
 export type AgyStatus = "ok" | "lost" | "failed";
+
+/**
+ * One check's verdict and the etag of the token file it is about (the one read, or the one its write-back left; unset:
+ * no file). A lost verdict marks the sign-in lost only while the file is still that one (`SignInLost.raise`).
+ */
+export type AgyStatusResult = { status: AgyStatus; etag?: string };
 
 /** One `agy login --status` on a copy of a token file: its exit code (or a timeout), and the copy as agy left it. */
 export type AgyStatusRun = (
@@ -47,31 +54,36 @@ export function agyStatusCheck(o: {
   /** Where agy runs now: a throwaway container when This machine (Docker) is ready, else the host binary. */
   run: () => AgyStatusRun;
   log: Log;
-}): (accountKey: string) => Promise<AgyStatus> {
+}): (accountKey: string) => Promise<AgyStatusResult> {
   return async (accountKey) => {
-    if (!isAgyAccountKey(accountKey)) return "lost";
+    if (!isAgyAccountKey(accountKey)) return { status: "lost" };
     const file = agyAccountTokenFile(accountKey);
     const cur = await o.drive.read(file);
-    if (!cur || cur.body.length === 0) {
+    if (!cur) {
       o.log.info({ account: accountKey }, "google.account_file_missing");
-      return "lost";
+      return { status: "lost" };
     }
+    if (cur.body.length === 0) {
+      o.log.info({ account: accountKey }, "google.account_file_missing");
+      return { status: "lost", etag: cur.etag };
+    }
+    let etag = cur.etag;
     let r: Awaited<ReturnType<AgyStatusRun>>;
     try {
       r = await o.run()(cur.body);
     } catch {
       // The error is dropped: it may name the copy's path.
       o.log.warn({ account: accountKey, reason: "run_failed" }, "google.status_failed");
-      return "failed";
+      return { status: "failed", etag };
     }
     if (r === "timeout") {
       o.log.warn({ account: accountKey, reason: "timeout" }, "google.status_failed");
-      return "failed";
+      return { status: "failed", etag };
     }
     const copy = r.copy;
     if (copy && copy.length > 0 && copy.length <= MAX_TOKEN_BYTES && !copy.equals(cur.body)) {
       try {
-        await o.drive.write(file, copy, { ifMatch: cur.etag });
+        etag = (await o.drive.write(file, copy, { ifMatch: cur.etag })).etag;
         o.log.info({ account: accountKey }, "google.written_back");
       } catch (err) {
         if ((err as { code?: string }).code === "stale")
@@ -81,9 +93,9 @@ export function agyStatusCheck(o: {
     }
     if (r.code === null) {
       o.log.warn({ account: accountKey, reason: "no_exit" }, "google.status_failed");
-      return "failed";
+      return { status: "failed", etag };
     }
-    return r.code === 0 ? "ok" : "lost";
+    return { status: r.code === 0 ? "ok" : "lost", etag };
   };
 }
 
@@ -104,7 +116,8 @@ async function readCopy(file: string): Promise<Buffer | undefined> {
 }
 
 /**
- * The host binary, when Docker isn't ready: a fresh 0700 HOME under the server's runtime folder (`parent`), the copy
+ * The host binary (`bin`, resolved to its absolute path at each run; none found is a run that throws), when Docker isn't
+ * ready: a fresh 0700 HOME under the server's runtime folder (`parent`), the copy
  * written into its gemini dir (0600), `<bin> login --status` with agy's allow-listed env (`agyBridgeEnv`, never the
  * server's) and its output dropped unread. The copy is read once agy has exited, then the HOME is deleted whatever
  * happens.
@@ -118,6 +131,10 @@ export function hostAgyStatusRun(o: {
   spawnFn?: typeof spawn;
 }): AgyStatusRun {
   return async (token) => {
+    // By its absolute path, found now (#362): never a bare name the child's PATH resolves.
+    const serverEnv = o.serverEnv ?? process.env;
+    const bin = await findExecutable(o.bin, { pathEnv: serverEnv.PATH });
+    if (!bin) throw new Error("agy isn't installed");
     const root = o.parent ? await ensurePrivateDir(o.parent) : await runtimeDir("agy-status");
     const home = await mkdtemp(path.join(root, "agy-status-"));
     try {
@@ -126,9 +143,9 @@ export function hostAgyStatusRun(o: {
       await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       await writeSecretFile(file, token);
       const code = await runToExit(
-        (o.spawnFn ?? spawn)(o.bin, ["login", "--status"], {
+        (o.spawnFn ?? spawn)(bin, ["login", "--status"], {
           cwd: home,
-          env: agyBridgeEnv(o.serverEnv ?? process.env, home),
+          env: agyBridgeEnv(serverEnv, home),
           stdio: ["ignore", "ignore", "ignore"],
           detached: true,
         }),

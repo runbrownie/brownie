@@ -116,15 +116,17 @@ test("verify of a google sign-in is the status check by account key (S3)", async
     bins: { host: "agy", docker: "/usr/local/bin/agy" },
     statusCheck: async (key) => {
       seen.push(key);
-      return status;
+      return { status, etag: '"e:1"' };
     },
   });
   expect(await a.verifyCredential("google", "0123456789abcdef")).toEqual({ ok: true });
   status = "lost";
+  // The etag of the token file the check found lost: Verify marks only that file lost.
   expect(await a.verifyCredential("google", "0123456789abcdef")).toEqual({
     ok: false,
     kind: "rejected",
     message: "Google sign-in expired",
+    accountEtag: '"e:1"',
   });
   status = "failed";
   expect(await a.verifyCredential("google", "0123456789abcdef")).toMatchObject({

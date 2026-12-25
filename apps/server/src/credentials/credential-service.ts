@@ -647,6 +647,31 @@ export class CredentialService {
         throw err;
       }
     const r = await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value);
+    // A lost Google sign-in (marked by its `lastError`, as ChatGPT's is) is marked by `SignInLost`, under the account's
+    // lock and only while its token file is still the one the check found lost: a Sign in again landing meanwhile is
+    // never marked. It tells people the way a refusal does (its agents' count and the one Inbox item).
+    if (
+      !r.ok &&
+      r.kind === "rejected" &&
+      r.message === GOOGLE_SIGN_IN_LOST &&
+      row.kind === "google" &&
+      row.accountKey &&
+      this.d.signInLost
+    ) {
+      await this.d.signInLost
+        .raise("google", row.accountKey, { etag: r.accountEtag })
+        .catch((err: unknown) =>
+          this.d.log?.warn(
+            { err },
+            "could not mark the Google sign-in lost or raise its Inbox item",
+          ),
+        );
+      const [now] = await this.d.db
+        .select()
+        .from(schema.credentials)
+        .where(eq(schema.credentials.id, row.id));
+      return this.summarize(now ?? row, viewer);
+    }
     const [updated] = await this.d.db
       .update(schema.credentials)
       .set(
@@ -658,20 +683,6 @@ export class CredentialService {
       )
       .where(eq(schema.credentials.id, row.id))
       .returning();
-    // A lost Google sign-in (marked by its `lastError`, as ChatGPT's is) tells people the way a refusal does. Its
-    // agents' count and the one Inbox item are `SignInLost`'s; it raises only while the mark is still there.
-    if (
-      !r.ok &&
-      r.kind === "rejected" &&
-      row.kind === "google" &&
-      row.accountKey &&
-      r.message === GOOGLE_SIGN_IN_LOST
-    )
-      await this.d.signInLost
-        ?.raise("google", row.accountKey)
-        .catch((err: unknown) =>
-          this.d.log?.warn({ err }, "could not raise the lost Google sign-in's Inbox item"),
-        );
     return this.summarize(updated ?? row, viewer);
   }
 

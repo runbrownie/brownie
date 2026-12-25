@@ -194,6 +194,15 @@ describe("prepareAgyWorkspace", () => {
     expect(
       await drive.stat(`${HOME}/antigravity-cli/antigravity-oauth-token-unified`),
     ).toMatchObject({ kind: "link", linkTarget: account });
+    // agy's atomic rewrite left a newer plain file: the next start writes it back, and its etag is the one a later
+    // refusal is weighed by (`SignInLost.raise`), so the refusal still marks the sign-in lost.
+    const at = `${HOME}/antigravity-cli/antigravity-oauth-token-unified`;
+    await drive.unlink(at);
+    await drive.write(at, Buffer.from("FAKE-agy-token-refreshed"));
+    const restored = await prepareAgyWorkspace(c, { home: HOME });
+    expect((await drive.read(account))?.body.toString()).toBe("FAKE-agy-token-refreshed");
+    expect(restored.accountEtag).toBe((await drive.stat(account))?.etag);
+    expect(restored.accountEtag).not.toBe(out.accountEtag);
     // Moved to a key: the link goes.
     await prepareAgyWorkspace(ctx({ credential: "api_key" }), { home: HOME });
     expect(

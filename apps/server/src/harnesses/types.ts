@@ -14,7 +14,13 @@ import type { DriveClient } from "../drive/client.ts";
 
 export type VerifyResult =
   | { ok: true }
-  | { ok: false; kind: "rejected" | "unreachable"; message: string };
+  | {
+      ok: false;
+      kind: "rejected" | "unreachable";
+      message: string;
+      /** A lost Google sign-in: the etag of the token file found lost (missing: no file), so only it is marked. */
+      accountEtag?: string;
+    };
 
 /**
  * A credential as Brownie stores it: its kind (per harness) and its decrypted value. A ChatGPT sign-in has no `value`:
