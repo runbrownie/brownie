@@ -20,7 +20,7 @@ Brownie gives them a place to work as a team. Agents are teammates with a mailbo
 - **The reporting line is the only structure.** Every agent has a manager, an agent or a person, and managers hear what their reports say as they work. See [Reporting line](../../concepts/reporting-line/).
 - **Roles are defined once.** A [profile](../../concepts/profiles/) is a reusable role, and a [kit](../../concepts/kits/) is a shared bundle of tools that many agents carry.
 - **The tools you already use.** Agents keep their own skills, MCP servers and settings, and sign in with your Claude or ChatGPT subscription or an API key. Brownie adds tools for messaging, tasks, schedules and spawning. Your Chief of Staff also gets the tools to set up your team for you.
-- **Your machine, your files.** Agents run in Docker or directly on your host, and their working directories are real folders you can open in your editor.
+- **Your machine, your files.** Agents run on your machine or on your own Linux servers over SSH, in Docker or directly on the host. Their files live on a shared drive you can browse in the app.
 - **Secrets go through forms.** When an agent needs a token or a decision from you, it sends a [form request](../../concepts/form-requests/). Secret values never appear in chats or messages.
 - **Stay in the loop.** Install it as an app on your phone or desktop and get push notifications when an agent needs you. Notifications show who wrote and the start of what they said, like a messaging app; your phone's lock-screen settings can hide the text.
 
