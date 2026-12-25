@@ -1514,6 +1514,20 @@ export class AgentRuntime {
         this.publishStatus();
         return;
       }
+      // "Stop all background work": no turn is open but background tasks are, on a harness that can't stop one task on
+      // its own (no `stop_task`). The cancel goes to the session; with no turn there is no hold to wait out.
+      if (this.proc && !this.openTurnId && this.stopsBackgroundByCancel()) {
+        try {
+          await this.proc.control("interrupt");
+        } catch (err) {
+          if (err instanceof ProcessNotRunningError) throw new NoOpenTurnError();
+          throw err;
+        }
+        await this.append(null, { type: "control", cmd: "interrupt", by: c.by });
+        await this.flush();
+        this.publishStatus();
+        return;
+      }
       if (!this.proc || !this.openTurnId) throw new NoOpenTurnError();
       try {
         await this.beginInterruptHold(c.by);
@@ -6278,6 +6292,15 @@ export class AgentRuntime {
    * slip in between. The callers check the guards (a process, an open turn, no hold, no compaction). A rejected
    * control write (`ProcessNotRunningError`) sets no hold and is rethrown for the caller to map.
    */
+  /** Open non-ambient background tasks on a harness whose only stop is the whole session's cancel. */
+  private stopsBackgroundByCancel(): boolean {
+    return (
+      this.procHarness !== undefined &&
+      this.nonAmbient() > 0 &&
+      !this.d.harnesses.get(this.procHarness).harnessCapabilities.stopTask
+    );
+  }
+
   private async beginInterruptHold(by: string): Promise<void> {
     if (!this.proc) return;
     await this.proc.control("interrupt");

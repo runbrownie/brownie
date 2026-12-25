@@ -15,6 +15,7 @@ export const ANTIGRAVITY: HarnessMeta = {
     compaction: true,
     slashCommands: true,
     interrupt: true,
+    stopTask: false,
     rateLimitSignals: false,
     permissionDenials: true,
     midTurnInput: "steer",

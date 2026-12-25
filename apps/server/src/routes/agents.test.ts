@@ -1976,3 +1976,58 @@ test("the newest events no longer parse: the page ends there and paging terminat
   expect(tail.events).toEqual([]);
   expect(tail.hasMore).toEqual({ before: true, after: false });
 });
+
+describe("interrupt with no open turn, on Antigravity (no stop_task)", () => {
+  let a: Awaited<ReturnType<typeof makeTestApp>>;
+  let agyDriver: FakeDriver;
+  let agyCookie: string;
+  beforeAll(async () => {
+    agyDriver = new FakeDriver();
+    a = await makeTestApp({ harnesses: { antigravity: { driver: agyDriver } } });
+    await a.seedAgent({ harness: "antigravity", credentialKind: "api_key" });
+    agyCookie = (await a.signUpUser({ handle: "or" })).cookie;
+  });
+  afterAll(() => a.close());
+
+  const interrupt = async () =>
+    (
+      await a.app.inject({
+        method: "POST",
+        url: `/api/agents/${await a.refOf("dev")}/interrupt`,
+        headers: { cookie: agyCookie },
+      })
+    ).statusCode;
+  const startIdle = async () => {
+    await a.app.inject({
+      method: "POST",
+      url: "/api/messages",
+      headers: { cookie: agyCookie },
+      payload: { to: [a.seededRef("dev")], body: "go", urgent: false },
+    });
+    agyDriver.last.emit(ev.session(), ev.turn(), ev.text("hi"), ev.usage(), ev.end());
+    await (await runtimeOf(a.app, "dev"))?.settled();
+  };
+
+  test("interrupt with no turn and no tasks → 409 no_open_turn", async () => {
+    await startIdle();
+
+    const res = await a.app.inject({
+      method: "POST",
+      url: `/api/agents/${await a.refOf("dev")}/interrupt`,
+      headers: { cookie: agyCookie },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("no_open_turn");
+    expect(agyDriver.last.controls.filter((c) => c.cmd === "interrupt")).toHaveLength(0);
+  });
+
+  test("interrupt with no turn but open background tasks on antigravity → 202 and control(interrupt)", async () => {
+    agyDriver.last.emit(ev.taskStarted("bg1", { description: "sleep 600" }));
+    await (await runtimeOf(a.app, "dev"))?.settled();
+
+    expect(await interrupt()).toBe(202);
+
+    expect(agyDriver.last.controls).toEqual([{ kind: "control", cmd: "interrupt" }]);
+  });
+});

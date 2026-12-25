@@ -169,6 +169,7 @@ import { teamIconRoutes } from "./routes/team-icon.ts";
 import { uploadsRoutes } from "./routes/uploads.ts";
 import { usageRoutes } from "./routes/usage.ts";
 import { signUpStateRoutes, usersRoutes } from "./routes/users.ts";
+import { harnessInstalls } from "./runners/checks.ts";
 import { ThisMachineConnection } from "./runners/connection/this-machine.ts";
 import { ContainerManager } from "./runners/isolation/docker/agent-container.ts";
 import { dbWorkloadSubnets } from "./runners/isolation/docker/networks.ts";
@@ -675,11 +676,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           machine: runner.name,
           store,
           tokens: driveTokens,
-          // The host's own `mindmount` and harnesses, by name on the SSH user's PATH (each harness's executable is
-          // named for its id); the install rows check them there.
+          // The host's own `mindmount` and harnesses, by name on the SSH user's PATH (each adapter's `binary.name`, so
+          // `agy` for Antigravity); the install rows check them there.
           mindmountBin: "mindmount",
           installs: {
-            harnesses: harnessIdSchema.options.map((id) => ({ id, bin: id })),
+            harnesses: harnessInstalls(harnesses),
             user: runner.user,
           },
           // This server's own bwn, written to the host before each start (D88).

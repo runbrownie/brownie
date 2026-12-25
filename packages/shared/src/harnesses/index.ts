@@ -41,6 +41,8 @@ export type HarnessCapabilities = {
   /** The harness's own command list in the composer. */
   slashCommands: boolean;
   interrupt: boolean;
+  /** One background task can be stopped on its own (`stop_task`); without it only a whole-turn cancel exists. */
+  stopTask: boolean;
   /** Per-credential limit status Brownie can pause on. */
   rateLimitSignals: boolean;
   /** The harness reports denials Brownie can show and forward. */
