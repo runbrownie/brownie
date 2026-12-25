@@ -50,6 +50,8 @@ export const MSG = {
   signInCode: "Paste the code from the sign-in page.",
   signInCodeRejected: "Claude didn't accept that code.",
   signInUnavailable: "Sign-in needs python3 on the server.",
+  googleSignInOnly: "Google accounts are added by signing in.",
+  agySignInUnavailable: "Sign-in needs Antigravity on the server.",
   signInStartFailed: "Couldn't start sign-in. Try again.",
   signInBusy: "Too many sign-ins. Try again shortly.",
   signInExpired: "Sign-in timed out. Start again.",

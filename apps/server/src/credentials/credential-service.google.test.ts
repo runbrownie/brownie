@@ -202,7 +202,7 @@ test("sign in again as another Google account is refused and re-keys nothing", a
       bytes: token("x"),
       replace: NAME,
     }),
-  ).rejects.toMatchObject({ status: 409, code: "credential_account_mismatch" });
+  ).resolves.toEqual({ mismatch: true });
   expect((await rowOf(NAME)).accountKey).toBe(KEY);
   expect(await drive.stat(agyAccountFolder(other))).toBeUndefined();
 });
@@ -230,7 +230,7 @@ test("a Google credential can't be created or replaced with a pasted value (sign
     await expect(call()).rejects.toMatchObject({
       status: 400,
       code: "credential_sign_in_only",
-      message: "Antigravity has no Google accounts.",
+      message: "Google accounts are added by signing in.",
     });
   expect(checked).toEqual([]);
   expect(await svc.nameTaken("g-paste")).toBe(false);

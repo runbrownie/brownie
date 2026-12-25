@@ -110,7 +110,9 @@ export type AgyStore = (r: {
   bytes: Buffer;
   replace?: string;
 }) => Promise<
-  { outcome: "added" | "updated"; credential: CredentialSummary } | { duplicate: string }
+  | { outcome: "added" | "updated"; credential: CredentialSummary }
+  | { duplicate: string }
+  | { mismatch: true }
 >;
 
 type LiveState = "starting" | "waiting_code" | "checking";
@@ -371,6 +373,10 @@ export class AgyLogin {
     } catch {
       // The error is discarded, never logged or stringified: it may echo what it was given.
       this.fail(a, "incomplete", "store_failed");
+      return;
+    }
+    if ("mismatch" in stored) {
+      this.fail(a, "account_mismatch");
       return;
     }
     if ("duplicate" in stored) {

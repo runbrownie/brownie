@@ -75,7 +75,9 @@ describe("agy sign-in routes", () => {
       available: false,
       attempt: { state: "idle" },
     });
-    expect((await call(cookie, "POST", "/api/agy-sign-in", {})).statusCode).toBe(503);
+    const r = await call(cookie, "POST", "/api/agy-sign-in", {});
+    expect(r.statusCode).toBe(503);
+    expect(r.json().error.message).toBe("Sign-in needs Antigravity on the server.");
   });
 
   it("refuses a Google credential with a pasted value (400, sign-in only)", async () => {
@@ -89,7 +91,7 @@ describe("agy sign-in routes", () => {
     expect(r.statusCode).toBe(400);
     expect(r.json().error).toMatchObject({
       code: "credential_sign_in_only",
-      message: "Antigravity has no Google accounts.",
+      message: "Google accounts are added by signing in.",
     });
     expect((await call(cookie, "GET", "/api/credentials")).json().credentials).toEqual([]);
   });

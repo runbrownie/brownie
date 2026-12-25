@@ -10,16 +10,20 @@ export const AGY_SIGN_IN_FAILURES = [
   "code_rejected",
   "incomplete",
   "duplicate",
+  "account_mismatch",
   "start_failed",
 ] as const;
 export type AgySignInFailure = (typeof AGY_SIGN_IN_FAILURES)[number];
 
-/** The failure copy (CPO, verbatim). `start_failed` keeps the shared "Couldn't start sign-in" text. */
+/** The failure copy (CPO, verbatim). */
 export const AGY_SIGN_IN_COPY = {
   expired: "The sign-in expired. Start it again.",
   code_rejected: "Paste the code or the address.",
   incomplete: "Sign-in didn't complete. Try again.",
   duplicate: "This Google account is already added as {name}.",
+  account_mismatch:
+    "That was a different Google account. Sign in with the same one to replace this credential.",
+  start_failed: "Couldn't start sign-in. Try again.",
 } as const satisfies Partial<Record<AgySignInFailure, string>>;
 
 export const agySignInStateSchema = z.discriminatedUnion("state", [

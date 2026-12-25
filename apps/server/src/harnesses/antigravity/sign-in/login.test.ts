@@ -207,6 +207,16 @@ describe("AgyLogin", () => {
     expect(ptys[0]?.killed()).toBe(true);
   });
 
+  it("signing in again with a different account fails with account_mismatch, the PTY killed", async () => {
+    const { login, ptys } = harness({ store: async () => ({ mismatch: true }) });
+    await login.start("u1", { replace: "Old name" });
+    expect(await login.submit("u1", "good-code")).toEqual({
+      state: "failed",
+      reason: "account_mismatch",
+    });
+    expect(ptys[0]?.killed()).toBe(true);
+  });
+
   it.skipIf(!hasPython)(
     "a full callback URL is written as given and never logged",
     async () => {

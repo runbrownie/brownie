@@ -16,7 +16,6 @@ import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
-import { noAgyCredentialsMessage } from "../harnesses/antigravity/credential.ts";
 import type { AgyListCredential } from "../harnesses/antigravity/models.ts";
 import type { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
 import type { CodexListCredential } from "../harnesses/codex/models.ts";
@@ -68,8 +67,7 @@ export function googleName(email: string): string {
 
 /** A sign-in-only kind has no value to paste: a Google account is added by signing in (spec §8). */
 function signInOnly(kind: CredentialKind): void {
-  if (kind === "google")
-    throw new ApiError(400, "credential_sign_in_only", noAgyCredentialsMessage("google"));
+  if (kind === "google") throw new ApiError(400, "credential_sign_in_only", MSG.googleSignInOnly);
 }
 
 export class CredentialService {
@@ -545,7 +543,9 @@ export class CredentialService {
     bytes: Buffer;
     replace?: string;
   }): Promise<
-    { outcome: "added" | "updated"; credential: CredentialSummary } | { duplicate: string }
+    | { outcome: "added" | "updated"; credential: CredentialSummary }
+    | { duplicate: string }
+    | { mismatch: true }
   > {
     const viewer: Viewer = { kind: "human", userId: b.userId };
     const byAccount = async () => {
@@ -564,12 +564,7 @@ export class CredentialService {
       const row = await this.rowByName(b.replace);
       if (row.harness !== "antigravity" || row.kind !== "google")
         throw new ApiError(409, "credential_not_google", `${row.name} isn't a Google sign-in.`);
-      if (row.accountKey !== b.accountKey)
-        throw new ApiError(
-          409,
-          "credential_account_mismatch",
-          "Sign in with the same Google account to replace this credential.",
-        );
+      if (row.accountKey !== b.accountKey) return { mismatch: true };
       const credential = await this.writeFresh(row.id, { expiresAt: null }, viewer, {
         account: {
           key: b.accountKey,

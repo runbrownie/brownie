@@ -38,7 +38,7 @@ export const agySignInRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry
     async (req) => {
       const userId = userOf(req);
       if (!harnesses.installed("antigravity"))
-        throw new ApiError(503, "sign_in_unavailable", MSG.signInUnavailable);
+        throw new ApiError(503, "sign_in_unavailable", MSG.agySignInUnavailable);
       const { replace } = req.body;
       if (replace !== undefined) {
         const row = await app.credentials.byName(replace);
