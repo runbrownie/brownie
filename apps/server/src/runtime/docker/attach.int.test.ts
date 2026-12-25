@@ -13,8 +13,7 @@ import { dockerodeClient } from "./client.ts";
  */
 
 const enabled = process.env.BROWNIE_DOCKER_TESTS === "1";
-const IMAGE =
-  process.env.BROWNIE_TEST_SMALL_IMAGE ?? "public.ecr.aws/docker/library/busybox:latest";
+const IMAGE = process.env.BROWNIE_TEST_SMALL_IMAGE ?? "mirror.gcr.io/library/busybox:latest";
 const PREFIX = process.env.BROWNIE_CONTAINER_PREFIX ?? "bwn-int";
 const BASE_IMAGE = process.env.BROWNIE_TEST_BASE_IMAGE ?? "brownie-base:test";
 const names: string[] = [];
