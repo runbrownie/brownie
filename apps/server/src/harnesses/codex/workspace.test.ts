@@ -45,6 +45,7 @@ function ctx(
     handle: "dev",
     mcpUrl: "http://host/mcp",
     bwnPath: "/usr/local/bin/bwn",
+    home: "/home/agent",
     effective: {
       doc: { settings: o.settings ?? {}, mcp: {} },
       config: { harness: "codex" },

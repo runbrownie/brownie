@@ -4,6 +4,7 @@ import { WorkspaceError } from "../../workspace/errors.ts";
 import { secretNamesOf } from "../codex/mcp.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
 import { checkAgyAccountFile, syncAgyTokenLink } from "./credential.ts";
+import { agyDenyRules } from "./deny.ts";
 import { agyHooksJson } from "./hooks-json.ts";
 import { agyMcpServers } from "./mcp.ts";
 import { agyCustomizationMessage, findAgyCustomization } from "./repo-check.ts";
@@ -21,7 +22,7 @@ import { agySettingsJson } from "./settings-json.ts";
  */
 export async function prepareAgyWorkspace(
   ctx: WorkspaceContext,
-  o: { home: string },
+  o: { home: string; bins?: readonly string[] },
 ): Promise<PreparedWorkspace> {
   const { drive } = ctx;
   const { home } = o;
@@ -50,7 +51,14 @@ export async function prepareAgyWorkspace(
   await drive.write(`${home}/config/mcp_config.json`, Buffer.from("{}"));
   await ctx.writeGenerated(
     `${home}/antigravity-cli/settings.json`,
-    agySettingsJson({ deny: perms.deny, apiKey: ctx.credential.kind === "api_key" }),
+    agySettingsJson({
+      deny: agyDenyRules(perms.deny, {
+        home: ctx.home,
+        agyPaths: [...(o.bins ?? [])],
+        bwnPath: ctx.bwnPath,
+      }),
+      apiKey: ctx.credential.kind === "api_key",
+    }),
   );
   await ctx.writeGenerated(`${home}/config/hooks.json`, agyHooksJson(ctx.bwnPath));
   return {

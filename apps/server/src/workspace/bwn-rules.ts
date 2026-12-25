@@ -48,3 +48,30 @@ export function mirrorCodexPrefixes(prefixes: string[][], bwnPath: string): stri
   }
   return [...out.values()];
 }
+
+const AGY_COMMAND = /^command\((.+)\)$/s;
+const REGEX = "regex:";
+const escapeRegex = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+
+/**
+ * The `bwn run` twins of Antigravity's `command(<p>)` rules (spec §7, §5.5a), the twins only: for each, `command(bwn
+ * run <p>)` and `command(bwn run -- <p>)`, and the same with `bwnPath`. agy matches a plain rule by token prefix, so
+ * the tokens go before `<p>`. A `command(regex:<r>)` rule gets the same four with the `bwn run` tokens as literal
+ * (escaped) tokens before the pattern, so the twin still compiles and `<r>` stays whole. As with Codex's prefixes,
+ * there are no `--env` twins: `bwn run` takes any number of `--env` pairs and agy matches token by token, so
+ * `bwn run --env T=S git push` slips past (the accepted gap). Other rules give nothing; the result is deduplicated.
+ */
+export function mirrorAgyRules(rules: string[], bwnPath: string): string[] {
+  const out: string[] = [];
+  for (const rule of rules) {
+    const p = AGY_COMMAND.exec(rule)?.[1];
+    if (!p) continue;
+    const re = p.startsWith(REGEX);
+    for (const bin of launchers(bwnPath)) {
+      const lead = re ? escapeRegex(bin) : bin;
+      for (const run of [`${lead} run`, `${lead} run --`])
+        out.push(`command(${re ? `${REGEX}${run} ${p.slice(REGEX.length)}` : `${run} ${p}`})`);
+    }
+  }
+  return [...new Set(out)];
+}

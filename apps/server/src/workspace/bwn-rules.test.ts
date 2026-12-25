@@ -1,5 +1,6 @@
+import { agyRuleProblem } from "@brownie/shared";
 import { expect, test } from "vitest";
-import { mirrorClaudeRules, mirrorCodexPrefixes } from "./bwn-rules.ts";
+import { mirrorAgyRules, mirrorClaudeRules, mirrorCodexPrefixes } from "./bwn-rules.ts";
 
 const BWN = "/opt/brownie/bin/bwn";
 
@@ -86,4 +87,43 @@ test("Codex forbidden prefixes gain bwn run twins, deduplicated", () => {
     ["bwn", "run", "sudo"],
     ["bwn", "run", "--", "sudo"],
   ]);
+});
+
+test.each([
+  [
+    "command(git push)",
+    [
+      "command(bwn run git push)",
+      "command(bwn run -- git push)",
+      `command(${BWN} run git push)`,
+      `command(${BWN} run -- git push)`,
+    ],
+  ],
+  [
+    "command(regex:^curl .*)",
+    [
+      "command(regex:bwn run ^curl .*)",
+      "command(regex:bwn run -- ^curl .*)",
+      "command(regex:\\/opt\\/brownie\\/bin\\/bwn run ^curl .*)",
+      "command(regex:\\/opt\\/brownie\\/bin\\/bwn run -- ^curl .*)",
+    ],
+  ],
+  ["mcp(x/*)", []],
+  ["read_file(~/.ssh)", []],
+])("Antigravity %s gets its twins only", (rule, twins) => {
+  expect(mirrorAgyRules([rule], BWN)).toEqual(twins);
+});
+
+test("Antigravity twins are deduplicated and need a path only when it differs", () => {
+  expect(mirrorAgyRules(["command(rm)", "command(rm)"], "")).toEqual([
+    "command(bwn run rm)",
+    "command(bwn run -- rm)",
+  ]);
+});
+
+test("a regex rule's twins still compile", () => {
+  for (const twin of mirrorAgyRules(["command(regex:^curl .*)"], BWN)) {
+    expect(() => new RegExp(twin.slice("command(regex:".length, -1))).not.toThrow();
+    expect(agyRuleProblem(twin)).toBeUndefined();
+  }
 });

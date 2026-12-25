@@ -341,7 +341,7 @@ export class DockerIsolation implements RunnerIsolation {
   /** Every agent works in its home, `/home/agent`, sees the drive at `/home/agent/brownie` (spec §7.3) and runs the
    *  image's `bwn` (spec §12.4). */
   paths(_ownerRef: string): WorkloadPaths {
-    return { cwd: AGENT_HOME, driveRoot: DRIVE_ROOT, bwn: IMAGE_BWN };
+    return { cwd: AGENT_HOME, driveRoot: DRIVE_ROOT, bwn: IMAGE_BWN, home: AGENT_HOME };
   }
 
   /**

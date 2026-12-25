@@ -85,6 +85,7 @@ function input(
     cwd: o.cwd ?? "/home/agent",
     driveRoot: o.driveRoot ?? "/home/agent/brownie",
     bwnPath: "/usr/local/bin/bwn",
+    home: "/home/agent",
     handle: ref,
     self: { ref, handle: ref },
     displayName: "Dev",

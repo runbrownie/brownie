@@ -32,7 +32,8 @@ export type WorkloadSpec = WorkloadRef & {
   env: Record<string, string>;
   driveToken: string;
 };
-export type WorkloadPaths = { cwd: string; driveRoot: string; bwn: string };
+/** `home` is the runner user's home (Docker `/home/agent`, Host the host user's): what a rule's `~/` means there. */
+export type WorkloadPaths = { cwd: string; driveRoot: string; bwn: string; home: string };
 export type Workload = WorkloadRef & {
   cwd: string;
   driveRoot: string;

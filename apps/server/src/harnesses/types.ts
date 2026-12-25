@@ -82,6 +82,8 @@ export type WorkspaceContext = {
   /** The absolute `bwn` path the process sees (Docker: the image's; Host: the server's launcher): a wrapped MCP
    *  server's command (spec §5.5). */
   bwnPath: string;
+  /** The runner user's home: Docker `/home/agent`, Host the host user's; what an Antigravity deny rule's `~/` expands to. */
+  home: string;
 };
 
 /** What a harness's `prepareWorkspace` returns: the env it adds to the process, and where its files are on the runner. */

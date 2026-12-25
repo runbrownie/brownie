@@ -173,8 +173,10 @@ export class HostIsolation implements RunnerIsolation {
 
   /** The owner's mount point (`hostMountPoint`) is the drive root, and its own folder there the cwd. */
   paths(ownerRef: string): WorkloadPaths {
-    const driveRoot = hostMountPoint(ownerRef, this.d.home ?? os.homedir());
+    const home = this.d.home ?? os.homedir();
+    const driveRoot = hostMountPoint(ownerRef, home);
     return {
+      home,
       cwd: path.join(driveRoot, "agents", ownerRef),
       driveRoot,
       bwn: path.join(this.d.bwnDir, "bwn"),

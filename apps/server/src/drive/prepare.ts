@@ -33,6 +33,8 @@ export interface PrepareInput {
   driveRoot: string;
   /** The absolute `bwn` the process sees (a wrapped MCP server's command, spec §5.5). */
   bwnPath: string;
+  /** The runner user's home (`RunnerIsolation.paths`): a deny rule's `~/` on this runner (Antigravity spec §7). */
+  home: string;
   /** The agent's handle at this start (the system prompt names it). */
   handle: string;
   /** The agent as the instructions name it: a mention with its current handle. */
@@ -180,6 +182,7 @@ export class DrivePrepare {
       effective: i.effective,
       mcpUrl: i.mcpUrl,
       bwnPath: i.bwnPath,
+      home: i.home,
     });
     const notesFile = `${folder}/AGENTS.md`;
     const notesPath = onRunner(i.driveRoot, notesFile);

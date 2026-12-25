@@ -124,7 +124,8 @@ export function createAgyAdapter(o: {
     classifyCredentialError: classifyAgyCredentialError,
     driver: createAgyDriver({ log }),
     // The gemini dir is the process's own folder (`.agy-home`), the config folder the start hands over.
-    prepareWorkspace: (ctx) => prepareAgyWorkspace(ctx, { home: ctx.configFolder }),
+    prepareWorkspace: (ctx) =>
+      prepareAgyWorkspace(ctx, { home: ctx.configFolder, bins: [o.bins.host, o.bins.docker] }),
     configIssues: (e) => agyConfigIssues({ mcpServers: e.mcpServers }),
     processDir: agyHomeOf,
     contextFile: (processDir) => `${processDir}/AGENTS.md`,

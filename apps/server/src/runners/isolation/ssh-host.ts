@@ -326,6 +326,7 @@ export class SshHostIsolation implements RunnerIsolation {
       cwd: posix.join(driveRoot, "agents", ownerRef),
       driveRoot,
       bwn: posix.join(this.bwnDir(), "bwn"),
+      home: this.home(),
     };
   }
 

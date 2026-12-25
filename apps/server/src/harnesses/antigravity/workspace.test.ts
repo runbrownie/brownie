@@ -4,6 +4,7 @@ import type { Effective } from "../../agents/config-resolver.ts";
 import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
 import type { WorkspaceContext } from "../types.ts";
+import { agyDenyRules } from "./deny.ts";
 import { prepareAgyWorkspace } from "./workspace.ts";
 
 const HOME = "/agents/dev/.agy-home";
@@ -34,6 +35,7 @@ function ctx(
     handle: "dev",
     mcpUrl: "http://host/mcp",
     bwnPath: BWN,
+    home: "/home/agent",
     effective: {
       doc: { settings: { deny: o.deny ?? [] }, mcp: {} },
       config: { harness: "antigravity" },
@@ -60,8 +62,24 @@ describe("prepareAgyWorkspace", () => {
       `${HOME}/config/hooks.json`,
     ]);
     expect(JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")).toEqual({
-      permissions: { deny: ["command(rm -rf /)"] },
+      permissions: {
+        deny: agyDenyRules(["command(rm -rf /)"], {
+          home: "/home/agent",
+          agyPaths: [],
+          bwnPath: BWN,
+        }),
+      },
     });
+    const deny = JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "").permissions
+      .deny;
+    expect(deny).toEqual(
+      expect.arrayContaining([
+        "command(rm -rf /)",
+        "command(agy logout)",
+        "command(/usr/local/bin/agy login)",
+        `command(${BWN} run -- rm -rf /)`,
+      ]),
+    );
   });
 
   it("hooks.json runs <bwnPath> hook antigravity on all six events", async () => {
@@ -80,10 +98,19 @@ describe("prepareAgyWorkspace", () => {
     });
   });
 
+  it("a Host's ~/ rule expands to its home, and the adapter's agy paths are always denied", async () => {
+    const c = { ...ctx({ deny: ["read_file(~/.ssh)"] }), home: "/Users/or" };
+    await prepareAgyWorkspace(c, { home: HOME, bins: ["/Users/or/.local/bin/agy"] });
+    const deny: string[] = JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")
+      .permissions.deny;
+    expect(deny[0]).toBe("read_file(/Users/or/.ssh)");
+    expect(deny).toContain("command(/Users/or/.local/bin/agy logout)");
+  });
+
   it("an API key adds modelProvider gemini; a google credential doesn't", async () => {
     await prepareAgyWorkspace(ctx({ credential: "api_key" }), { home: HOME });
     expect(JSON.parse((await text(`${HOME}/antigravity-cli/settings.json`)) ?? "")).toEqual({
-      permissions: { deny: [] },
+      permissions: { deny: agyDenyRules([], { home: "/home/agent", agyPaths: [], bwnPath: BWN }) },
       modelProvider: "gemini",
     });
     await prepareAgyWorkspace(ctx({ credential: "google" }), { home: HOME });
