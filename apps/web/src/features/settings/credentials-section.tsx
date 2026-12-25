@@ -2,6 +2,7 @@ import {
   ApiError,
   CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
+  credentialUsableBy,
   GOOGLE_SIGN_IN_LOST,
   googleAddedByNote,
   HARNESS_NOT_INSTALLED_NOTE,
@@ -68,6 +69,7 @@ import {
 } from "@/features/settings/shared";
 import { sheetIntent } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
+import { sessionQueryOptions } from "@/lib/session";
 import { type Arrival, arrive, useArrivalTint } from "@/lib/use-arrival";
 import { AddCredentialForm } from "./forms/add-credential-form";
 import {
@@ -300,6 +302,11 @@ type CredentialRowProps = {
   onReplaceCancel(name: string): void;
   onDelete(c: CredentialSummary): void;
   menuHandsOff: RefObject<string | false>;
+  /**
+   * A Google sign-in the viewer didn't add (spec §16 M3, own-only): only its adder may sign in again, so it offers no
+   * Sign in again, and its row says whose it is.
+   */
+  othersGoogle: boolean;
 };
 
 const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
@@ -314,7 +321,8 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
   // An account sign-in (ChatGPT, Google): signed in again, never replaced by a pasted value.
   const account = isSignInKind(c.kind);
   const needsSignIn =
-    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) || (account && c.rejected);
+    (oauth && (("needsSignIn" in ex && ex.needsSignIn) || c.rejected)) ||
+    (account && c.rejected && !p.othersGoogle);
   const intent = useMemo(
     () => sheetIntent("sign-in-again", { kind: "sign-in-again", name: c.name }),
     [c.name],
@@ -394,7 +402,7 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
                   if (target) document.getElementById(target)?.focus();
                 }}
               >
-                {(oauth || account) && (
+                {(oauth || (account && !p.othersGoogle)) && (
                   <AdaptiveMenuItem
                     opensOverlay
                     {...intent}
@@ -448,8 +456,9 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
           />
         )}
         <Usage active={c.usedBy} archived={c.archivedUsedBy} verb="Used by" none="Not used" />
-        {c.kind === "google" && c.addedBy && (
-          // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is.
+        {p.othersGoogle && c.addedBy && (
+          // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is. Not on the viewer's own:
+          // "only their agents" about themselves would read as someone else's.
           <span className={`${smallClass} text-muted-foreground`}>
             {googleAddedByNote(c.addedBy.name)}
           </span>
@@ -483,6 +492,7 @@ export function CredentialsSection(p: { arriveAt?: string }) {
     refetchInterval: RATE_LIMIT_REFETCH_MS,
   });
   const { data } = query;
+  const me = useQuery(sessionQueryOptions).data?.user.id ?? null;
   const focusLater = useFocusLater();
   // Unset until the first sign-in answer or the user opens or closes the form (AC2, R6).
   const [adding, setAdding] = useState<boolean>();
@@ -719,6 +729,7 @@ export function CredentialsSection(p: { arriveAt?: string }) {
                       onReplaceCancel={onReplaceCancel}
                       onDelete={onDelete}
                       menuHandsOff={menuHandsOff}
+                      othersGoogle={!credentialUsableBy(c, me)}
                     />
                   ))}
                 </SettingsList>

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { notify } from "@/components/ui/toaster";
 import { credentialsQueryOptions, harnessesQueryOptions } from "@/features/settings/api";
 import { bindSheetQueryClient, sheetBodies } from "@/features/sheets/sheet-bodies";
+import { sessionQueryOptions } from "@/lib/session";
 import { json, mockApi } from "@/test/mock-api";
 import { CredentialsSection } from "./credentials-section";
 import { signInQueryOptions } from "./sign-in/api";
@@ -74,9 +75,13 @@ const cred = (o: Partial<CredentialSummary> = {}): CredentialSummary => ({
   ...o,
 });
 
+/** The signed-in viewer's user id. */
+const ME = "u-me";
+
 function renderSection(list: CredentialSummary[], props: { arriveAt?: string } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(credentialsQueryOptions.queryKey, list);
+  qc.setQueryData(sessionQueryOptions.queryKey, { user: { id: ME } } as never);
   const ui = (p: { arriveAt?: string }) => (
     <QueryClientProvider client={qc}>
       <CredentialsSection {...p} />
@@ -348,34 +353,63 @@ test("a form opened for a restored attempt stays open, with the ending line, whe
   expect(await screen.findByText(MSG.signInEnded)).toBeInTheDocument();
 });
 
-// T-23 spec §16 M3 (CPO 8): everyone's Google sign-ins are listed, each with a muted line naming who added it.
-test("a Google sign-in row says who added it and that only their agents can use it", () => {
+// T-23 spec §16 M3 (CPO 8): everyone's Google sign-ins are listed; another person's says whose it is.
+test("another person's Google sign-in says who added it and that only their agents can use it", () => {
   renderSection([
-    cred({
-      name: "or-google",
-      harness: "antigravity",
-      kind: "google",
-      createdBy: "u-or",
-      addedBy: { id: "u-or", name: "Or" },
-    }),
-    cred({
-      name: "orphan-google",
-      harness: "antigravity",
-      kind: "google",
-      createdBy: null,
-      addedBy: null,
-    }),
+    google({ name: "or-google", createdBy: "u-or", addedBy: { id: "u-or", name: "Or" } }),
+    google({ name: "my-google", addedBy: { id: ME, name: "Me" } }),
+    google({ name: "orphan-google", createdBy: null, addedBy: null }),
+    google({ name: "older-google", createdBy: "u-or" }),
     cred({
       name: "gem-key",
       harness: "antigravity",
       kind: "api_key",
+      createdBy: "u-or",
       addedBy: { id: "u-or", name: "Or" },
     }),
   ]);
   const line = screen.getByText("Added by Or · only their agents can use it");
   expect(line.closest("[data-credential-row]")).toHaveAttribute("data-name", "or-google");
-  expect(line).toHaveClass("text-muted-foreground");
+  // Not on the viewer's own (it would read as someone else's), nor without a named adder, nor on an API key.
   expect(screen.getAllByText(/only their agents can use it/)).toHaveLength(1);
+});
+
+test("another person's Google sign-in offers no Sign in again, even lost; the viewer's own does", async () => {
+  renderSection([
+    google({
+      name: "or-google",
+      createdBy: "u-or",
+      addedBy: { id: "u-or", name: "Or" },
+      rejected: true,
+      lastError: GOOGLE_SIGN_IN_LOST,
+    }),
+    google({
+      name: "orphan-google",
+      createdBy: null,
+      rejected: true,
+      lastError: GOOGLE_SIGN_IN_LOST,
+    }),
+    google({ name: "my-google", rejected: true, lastError: GOOGLE_SIGN_IN_LOST }),
+  ]);
+  const row = (name: string) =>
+    screen.getByText(name).closest("[data-credential-row]") as HTMLElement;
+  expect(within(row("or-google")).queryByRole("button", { name: "Sign in again" })).toBeNull();
+  expect(within(row("orphan-google")).queryByRole("button", { name: "Sign in again" })).toBeNull();
+  expect(
+    within(row("my-google")).getByRole("button", { name: "Sign in again" }),
+  ).toBeInTheDocument();
+  for (const [name, has] of [
+    ["or-google", false],
+    ["orphan-google", false],
+    ["my-google", true],
+  ] as const) {
+    await userEvent.click(screen.getByRole("button", { name: `Actions for ${name}` }));
+    const items = screen.getAllByRole("menuitem").map((i) => i.textContent);
+    expect(items.includes("Sign in again")).toBe(has);
+    // A Google sign-in is never replaced by a pasted value (the server refuses it).
+    expect(items.some((t) => t?.startsWith("Replace"))).toBe(false);
+    await userEvent.keyboard("{Escape}");
+  }
 });
 
 test("Credentials are grouped under the harness label with a count", () => {
@@ -513,8 +547,9 @@ test("a rejected ChatGPT credential offers Sign in again (opening the sheet), no
   expect(screen.queryByRole("form", { name: /^Replace/ })).toBeNull();
 });
 
+/** A Google sign-in the viewer added (spec §16 M3: only the adder may sign in again). */
 const google = (o: Partial<CredentialSummary> = {}) =>
-  cred({ name: "gem", harness: "antigravity", kind: "google", ...o });
+  cred({ name: "gem", harness: "antigravity", kind: "google", createdBy: ME, ...o });
 
 test("a google row: Google account, menu has Sign in again and no Replace", async () => {
   renderSection([google()]);
