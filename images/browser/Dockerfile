@@ -1,7 +1,7 @@
 # The factory's built-in browser: Debian's Chromium under Xvfb, with a token-checking
 # CDP forwarder (nginx) and an optional proxy helper (tinyproxy). Spec §3.
 # Not built FROM base. The container runs as the host uid:gid; no user is created.
-FROM public.ecr.aws/docker/library/debian:bookworm-slim
+FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
