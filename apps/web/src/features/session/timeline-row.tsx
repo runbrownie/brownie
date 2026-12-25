@@ -488,7 +488,7 @@ function AgyRefusalRow({
           search={name !== undefined ? { credential: name } : {}}
           className={FIX_LINK}
         >
-          {name !== undefined ? "Open Settings → Credentials" : "Open credentials"}
+          Open Settings → Credentials
         </Link>
         {" · "}
         <button

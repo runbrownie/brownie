@@ -362,7 +362,8 @@ test("a refusal whose credential is unknown never shows ⚠ in its header; agy's
   );
   const show = await within(row).findByRole("button", { name: "Show details" });
   expect(row).toHaveTextContent("Google refused Antigravity's sign-in. Check its credentials.");
-  expect(within(row).getByRole("link", { name: "Open credentials" })).toHaveAttribute(
+  // One label everywhere (design review); only the target drops `?credential=`.
+  expect(within(row).getByRole("link", { name: "Open Settings → Credentials" })).toHaveAttribute(
     "href",
     "/settings/credentials",
   );
