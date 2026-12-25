@@ -12,10 +12,7 @@ import type { Viewer } from "../principals/viewer.ts";
 export const GOOGLE_CREDENTIAL_NOT_YOURS = (name: string) =>
   `${name} is a Google sign-in another person added. Pick one of your own.`;
 
-/**
- * MISSING COPY: no CPO line yet for Sign in again on a Google sign-in another person added (CPO 8 says only the adder
- * may). A placeholder until copy is settled.
- */
+/** CPO copy: Sign in again on a Google sign-in another person added. */
 export const GOOGLE_SIGN_IN_AGAIN_NOT_YOURS = (name: string) =>
   `Only the person who added ${name} can sign in again.`;
 
