@@ -16,7 +16,7 @@ import {
   DriveError,
 } from "../drive/client.ts";
 import { removeEntry } from "../drive/folders.ts";
-import { ACCOUNTS, isGeneratedFile, TEAM } from "../drive/layout.ts";
+import { ACCOUNTS, AGY_TOKEN_FILE, isGeneratedFile, TEAM } from "../drive/layout.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
@@ -49,9 +49,21 @@ export function parseDrivePath(raw: string): string[] {
   return segments;
 }
 
-/** A drive path that holds a credential: a ChatGPT `auth.json` link in a Codex home, or anything under the accounts. */
+/** `<…>/.agy-home[-<session>]/antigravity-cli/antigravity-oauth-token-unified`. */
+const AGY_TOKEN_LINK = new RegExp(
+  `(^|/)\\.agy-home[^/]*/${AGY_TOKEN_FILE.replaceAll(".", "\\.")}$`,
+);
+
+/**
+ * A drive path that holds a credential: a ChatGPT `auth.json` link in a Codex home, Antigravity's token link in an agy
+ * home (T-23 spec §16 M7: `.agy-home*` + `AGY_TOKEN_FILE`, a link or the plain file agy's refresh leaves), or anything
+ * under the accounts.
+ */
 export const isCredentialPath = (p: string): boolean =>
-  p === ACCOUNTS || p.startsWith(`${ACCOUNTS}/`) || /(^|\/)\.codex-home[^/]*\/auth\.json$/.test(p);
+  p === ACCOUNTS ||
+  p.startsWith(`${ACCOUNTS}/`) ||
+  /(^|\/)\.codex-home[^/]*\/auth\.json$/.test(p) ||
+  AGY_TOKEN_LINK.test(p);
 
 /** `p` is `dir` or below it. */
 const within = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);

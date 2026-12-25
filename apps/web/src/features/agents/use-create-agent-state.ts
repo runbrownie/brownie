@@ -53,6 +53,7 @@ import {
   secretsQueryOptions,
   usersQueryOptions,
 } from "@/features/settings/api";
+import { usePickableCredentials } from "@/features/settings/pickable-credentials";
 import { inlineKey, useSheetDraft } from "@/features/sheets/drafts";
 import { useInlineAdd, usePrerequisiteGuards } from "@/features/sheets/inline-add";
 import { FORM_MSG } from "@/lib/form-messages.ts";
@@ -179,6 +180,7 @@ export function useCreateAgentState({
   }, []);
 
   const credentials = useQuery(credentialsQueryOptions).data;
+  const pickable = usePickableCredentials();
   const agents = useQuery(agentsListQueryOptions("exclude"));
   const users = useQuery(usersQueryOptions);
   const me = useQuery(sessionQueryOptions).data?.user.ref;
@@ -253,8 +255,10 @@ export function useCreateAgentState({
     o.clear();
   };
 
-  // The credentials this harness can use: another harness's are never offered.
-  const harnessCredentials = credentials?.filter((c) => !harnessId || c.harness === harnessId);
+  // The credentials this harness can use: another harness's are never offered, nor another person's Google sign-in
+  // (spec §16 M3).
+  const harnessCredentials =
+    credentials && pickable(credentials).filter((c) => !harnessId || c.harness === harnessId);
 
   // References a restored draft holds that no longer point at anything read as empty, with the reason under the field.
   const notes: Partial<Record<"reportsTo" | "credential", string>> = {};

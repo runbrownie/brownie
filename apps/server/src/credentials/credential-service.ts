@@ -5,6 +5,8 @@ import {
   CREDENTIAL_CHANGED,
   type CredentialKind,
   type CredentialSummary,
+  credentialUsableBy,
+  GOOGLE_SIGN_IN_LOST,
   type HarnessId,
   MSG,
 } from "@brownie/shared";
@@ -16,6 +18,7 @@ import { type Vault, VaultError } from "../crypto/vault.ts";
 import { mentions, pgCode } from "../db-errors.ts";
 import { ApiError } from "../errors.ts";
 import type { AgyListCredential } from "../harnesses/antigravity/models.ts";
+import type { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
 import type { CodexListCredential } from "../harnesses/codex/models.ts";
 import type { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import type { HarnessRegistry, VerifyResult } from "../harnesses/types.ts";
@@ -23,8 +26,9 @@ import type { InboxStore } from "../inbox/inbox-store.ts";
 import { hiddenOwnerLabels, labelsOf } from "../principals/hidden-agents.ts";
 import { SYSTEM, type Viewer } from "../principals/viewer.ts";
 import { lockAccount } from "./chatgpt-refresh.ts";
+import { adderNames, assertSignInAgainAllowed, pickerOwner } from "./google-owner.ts";
 import { toRateLimitState } from "./rate-limit-state.ts";
-import { clearSignInLost } from "./sign-in-lost.ts";
+import { clearSignInLost, type SignInLost } from "./sign-in-lost.ts";
 
 const aad = (id: string) => `credentials:${id}`;
 
@@ -44,12 +48,38 @@ export function credentialExists(name: string) {
   return new ApiError(409, "credential_exists", `A credential named ${name} already exists.`);
 }
 
+/** A credential name's longest form (`nameSchema`). */
+const MAX_NAME = 40;
+
+/**
+ * A Google sign-in's default name: the email it signed in as (spec §8), in the form a credential name takes
+ * (`nameSchema`: lowercase letters, digits and hyphens, a letter first, 40 at most), so agents and routes can name it.
+ * `Person.Name@Example.com` → `person-name-example-com`.
+ */
+export function googleName(email: string): string {
+  const slug = email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .slice(0, MAX_NAME - 3)
+    .replace(/-+$/, "");
+  return slug.length >= 2 ? slug : "google";
+}
+
+/** A sign-in-only kind has no value to paste: a Google account is added by signing in (spec §8). */
+function signInOnly(kind: CredentialKind): void {
+  if (kind === "google") throw new ApiError(400, "credential_sign_in_only", MSG.googleSignInOnly);
+}
+
 export class CredentialService {
   constructor(
     private readonly d: {
       db: Db;
       vault: Vault;
       accounts: ChatgptAccounts;
+      /** Each Google sign-in's token file on the drive (Antigravity, spec §8). */
+      agyAccounts: Pick<AgyAccounts, "save" | "remove">;
       harnesses: HarnessRegistry;
       readModel: Pick<ConfigReadModel, "agents" | "credentialUsers">;
       runtimes: AgentRuntimes;
@@ -59,6 +89,8 @@ export class CredentialService {
       log?: { warn: (obj: object, msg: string) => void };
       /** Records a removal once it has committed (spec §6.2): by name, never the value. */
       actions?: OrgActionsPort;
+      /** T-23 spec §16 M6: a Google sign-in Verify found lost raises its per-kind lost-sign-in item. */
+      signInLost?: Pick<SignInLost, "raise">;
     },
   ) {}
 
@@ -87,13 +119,18 @@ export class CredentialService {
     };
   }
 
-  /** `snapshot`: the agents `viewer` may see, read once by a list. */
+  /** `snapshot`: the agents `viewer` may see, and `names` the adders' names, read once by a list. */
   private async summarize(
     row: typeof schema.credentials.$inferSelect,
     viewer: Viewer,
     snapshot?: ConfigAgent[],
+    names?: Map<string, string>,
   ): Promise<CredentialSummary> {
     const u = await this.users(row.name, snapshot ?? (await this.d.readModel.agents(viewer)));
+    const adder =
+      row.createdBy === null
+        ? undefined
+        : (names ?? (await adderNames(this.d.db, [row.createdBy]))).get(row.createdBy);
     return {
       name: row.name,
       harness: row.harness,
@@ -106,6 +143,8 @@ export class CredentialService {
       archivedUsedBy: handles(u.archived),
       profilesUsing: u.profiles.length,
       createdBy: row.createdBy,
+      addedBy:
+        row.createdBy !== null && adder !== undefined ? { id: row.createdBy, name: adder } : null,
       createdAt: row.createdAt.toISOString(),
       ...toRateLimitState(row, this.d.now()),
     };
@@ -212,15 +251,31 @@ export class CredentialService {
     );
   }
 
+  /** Every credential (Settings › Credentials lists everyone's Google sign-ins too: spec §16 M3, CPO 8). */
   async list(viewer: Viewer): Promise<CredentialSummary[]> {
     const rows = await this.d.db.select().from(schema.credentials);
-    // One read of the agents' configs for every credential listed.
-    const snapshot = await this.d.readModel.agents(viewer);
+    // One read of the agents' configs, and of the adders' names, for every credential listed.
+    const [snapshot, names] = await Promise.all([
+      this.d.readModel.agents(viewer),
+      adderNames(
+        this.d.db,
+        rows.map((r) => r.createdBy),
+      ),
+    ]);
     return Promise.all(
       rows
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map((r) => this.summarize(r, viewer, snapshot)),
+        .map((r) => this.summarize(r, viewer, snapshot, names)),
     );
+  }
+
+  /**
+   * What a picker offers `viewer` to give an agent (spec §16 M3): `list` without another person's Google sign-in, nor
+   * one whose adder is gone. An agent's picker is its owner's; the system's is everything.
+   */
+  async listUsable(viewer: Viewer): Promise<CredentialSummary[]> {
+    const [all, owner] = await Promise.all([this.list(viewer), pickerOwner(this.d.db, viewer)]);
+    return owner === undefined ? all : all.filter((c) => credentialUsableBy(c, owner));
   }
 
   async nameTaken(name: string): Promise<boolean> {
@@ -237,6 +292,7 @@ export class CredentialService {
         id: schema.credentials.id,
         name: schema.credentials.name,
         kind: schema.credentials.kind,
+        createdBy: schema.credentials.createdBy,
       })
       .from(schema.credentials)
       .where(eq(schema.credentials.name, name));
@@ -255,6 +311,7 @@ export class CredentialService {
     },
     viewer: Viewer,
   ): Promise<CredentialSummary> {
+    signInOnly(b.kind);
     // Cheap pre-check so a duplicate name doesn't cost a paid verification turn; the unique
     // violation in insertVerified still covers a race.
     if (await this.nameTaken(b.name)) throw credentialExists(b.name);
@@ -314,6 +371,7 @@ export class CredentialService {
       .from(schema.credentials)
       .where(eq(schema.credentials.id, id));
     if (!row) throw this.notFoundById();
+    signInOnly(row.kind);
     this.assertVerified(await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value));
     return this.replaceVerified(id, value, opts, viewer);
   }
@@ -349,8 +407,8 @@ export class CredentialService {
   /**
    * Marks the credential fresh and good, then restarts its users so they pick the change up. `newValue` is a
    * replaced value: its paused agents resume at once. A refreshed sign-in of the same account keeps its pause.
-   * `account`: a ChatGPT sign-in again; its file is saved and the lost mark cleared under the account's lock
-   * (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
+   * `account`: a ChatGPT (or Google) sign-in again; its file is saved and the lost mark cleared under the account's
+   * lock (`lockAccount`), so a refresh or a lost notice weighing the old file can't mark the new one lost.
    */
   private async writeFresh(
     id: string,
@@ -360,12 +418,15 @@ export class CredentialService {
         | ReturnType<typeof sql>;
     },
     viewer: Viewer,
-    opts: { newValue?: boolean; account?: { key: string; save: () => Promise<void> } } = {},
+    opts: {
+      newValue?: boolean;
+      account?: { key: string; kind?: "chatgpt" | "google"; save: () => Promise<void> };
+    } = {},
   ): Promise<CredentialSummary> {
     // Lock the row so the prior expiry_notified_at the Inbox is told about is the one this write cleared.
     const updated = await this.d.db.transaction(async (tx) => {
       if (opts.account) {
-        await lockAccount(tx, opts.account.key);
+        await lockAccount(tx, opts.account.key, opts.account.kind);
         await opts.account.save();
       }
       const [before] = await tx
@@ -386,7 +447,7 @@ export class CredentialService {
         .returning();
       // Its expiry notice is no longer current.
       if (before?.expiryNotifiedAt != null) this.d.inbox.changed(tx, "all");
-      // A lost ChatGPT sign-in signed in again: its Inbox item goes (runners spec §10.3).
+      // A lost ChatGPT (or Google) sign-in signed in again: its Inbox item goes (runners spec §10.3).
       await clearSignInLost(tx, id, this.d.inbox);
       return row;
     });
@@ -491,9 +552,106 @@ export class CredentialService {
     }
   }
 
-  private async freeName(base: string): Promise<string> {
+  /**
+   * A finished Google sign-in for Antigravity (spec §8; it proved itself with `agy login --status`, so nothing is
+   * verified here). The token file is written to the account folder first (in place after the first time: agents link
+   * to it), opaque and never logged, then the row: `{ harness: antigravity, kind: google, accountKey }` named after the
+   * email (`googleName`), which is stored nowhere else.
+   * - The account already has a credential and this isn't `replace` (Add credential, not Sign in again): its name, as
+   *   `duplicate`, and neither the row nor the file is touched (Review Focus 3).
+   * - `replace` (Sign in again): that credential's file is replaced, the row kept and its lost state cleared. It must be
+   *   the same Google account: a sign-in never re-keys a credential. Only the person who added it may (spec §16 M3).
+   * - `duplicate` is someone else's (M3, CPO 9): `addedBy` names that person (null: they can't be named).
+   */
+  async fromGoogleSignIn(b: {
+    userId: string;
+    accountKey: string;
+    email: string;
+    bytes: Buffer;
+    replace?: string;
+  }): Promise<
+    | { outcome: "added" | "updated"; credential: CredentialSummary }
+    | { duplicate: string; addedBy?: string | null }
+    | { mismatch: true }
+  > {
+    const viewer: Viewer = { kind: "human", userId: b.userId };
+    const duplicate = async (r: typeof schema.credentials.$inferSelect) =>
+      r.createdBy !== null && r.createdBy === b.userId
+        ? { duplicate: r.name }
+        : {
+            duplicate: r.name,
+            addedBy:
+              r.createdBy === null
+                ? null
+                : ((await adderNames(this.d.db, [r.createdBy])).get(r.createdBy) ?? null),
+          };
+    const byAccount = async () => {
+      const [r] = await this.d.db
+        .select()
+        .from(schema.credentials)
+        .where(
+          and(
+            eq(schema.credentials.harness, "antigravity"),
+            eq(schema.credentials.accountKey, b.accountKey),
+          ),
+        );
+      return r;
+    };
+    if (b.replace !== undefined) {
+      const row = await this.rowByName(b.replace);
+      if (row.harness !== "antigravity" || row.kind !== "google")
+        throw new ApiError(409, "credential_not_google", `${row.name} isn't a Google sign-in.`);
+      assertSignInAgainAllowed(row, b.userId);
+      if (row.accountKey !== b.accountKey) return { mismatch: true };
+      const credential = await this.writeFresh(row.id, { expiresAt: null }, viewer, {
+        account: {
+          key: b.accountKey,
+          kind: "google",
+          save: () => this.d.agyAccounts.save(b.accountKey, b.bytes),
+        },
+      });
+      return { outcome: "updated", credential };
+    }
+    const own = await byAccount();
+    if (own) return duplicate(own);
+    await this.d.agyAccounts.save(b.accountKey, b.bytes);
+    const base = googleName(b.email);
+    for (let attempt = 0; ; attempt++) {
+      const name = await this.freeName(base, "-");
+      try {
+        const [row] = await this.d.db
+          .insert(schema.credentials)
+          .values({
+            id: randomUUID(),
+            name,
+            harness: "antigravity",
+            kind: "google",
+            valueEnc: null,
+            accountKey: b.accountKey,
+            lastVerifiedAt: this.d.now(),
+            createdBy: b.userId,
+          })
+          .returning();
+        if (!row) throw new Error("credential insert returned no row");
+        return { outcome: "added", credential: await this.summarize(row, viewer) };
+      } catch (err) {
+        if (!pgCode(err, "23505")) {
+          if (!(await byAccount())) await this.d.agyAccounts.remove(b.accountKey);
+          throw err;
+        }
+        // A concurrent sign-in of this same account got there first: it is the credential.
+        const raced = await byAccount();
+        if (raced) return duplicate(raced);
+        if (attempt < 5) continue; // the default name was taken meanwhile
+        await this.d.agyAccounts.remove(b.accountKey);
+        throw credentialExists(name);
+      }
+    }
+  }
+
+  private async freeName(base: string, sep = " "): Promise<string> {
     for (let n = 1; ; n++) {
-      const name = n === 1 ? base : `${base} ${n}`;
+      const name = n === 1 ? base : `${base.slice(0, MAX_NAME - String(n).length - 1)}${sep}${n}`;
       if (!(await this.nameTaken(name))) return name;
     }
   }
@@ -504,21 +662,49 @@ export class CredentialService {
 
   async reverify(name: string, viewer: Viewer): Promise<CredentialSummary> {
     const row = await this.rowByName(name);
-    // A ChatGPT sign-in has no stored value to check; Codex refreshes its own file.
-    if (row.valueEnc === null) return this.summarize(row, viewer);
     let value: string;
-    try {
-      value = this.d.vault.open(row.valueEnc, aad(row.id));
-    } catch (err) {
-      if (err instanceof VaultError)
-        throw new ApiError(
-          409,
-          "credential_undecryptable",
-          `Can't decrypt credential ${row.name}. Was BROWNIE_SECRET_KEY changed?`,
-        );
-      throw err;
-    }
+    // A Google sign-in is checked by its account (spec §16 S3: `agy login --status` on its token file).
+    if (row.kind === "google" && row.accountKey) value = row.accountKey;
+    // A ChatGPT sign-in has no stored value to check; Codex refreshes its own file.
+    else if (row.valueEnc === null) return this.summarize(row, viewer);
+    else
+      try {
+        value = this.d.vault.open(row.valueEnc, aad(row.id));
+      } catch (err) {
+        if (err instanceof VaultError)
+          throw new ApiError(
+            409,
+            "credential_undecryptable",
+            `Can't decrypt credential ${row.name}. Was BROWNIE_SECRET_KEY changed?`,
+          );
+        throw err;
+      }
     const r = await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value);
+    // A lost Google sign-in (marked by its `lastError`, as ChatGPT's is) is marked by `SignInLost`, under the account's
+    // lock and only while its token file is still the one the check found lost: a Sign in again landing meanwhile is
+    // never marked. It tells people the way a refusal does (its agents' count and the one Inbox item).
+    if (
+      !r.ok &&
+      r.kind === "rejected" &&
+      r.message === GOOGLE_SIGN_IN_LOST &&
+      row.kind === "google" &&
+      row.accountKey &&
+      this.d.signInLost
+    ) {
+      await this.d.signInLost
+        .raise("google", row.accountKey, { etag: r.accountEtag })
+        .catch((err: unknown) =>
+          this.d.log?.warn(
+            { err },
+            "could not mark the Google sign-in lost or raise its Inbox item",
+          ),
+        );
+      const [now] = await this.d.db
+        .select()
+        .from(schema.credentials)
+        .where(eq(schema.credentials.id, row.id));
+      return this.summarize(now ?? row, viewer);
+    }
     const [updated] = await this.d.db
       .update(schema.credentials)
       .set(
@@ -553,6 +739,13 @@ export class CredentialService {
         await this.d.accounts.remove(row.accountKey);
       } catch {
         this.d.log?.warn({}, "removing a deleted credential's ChatGPT sign-in files failed");
+      }
+    }
+    if (row.harness === "antigravity" && row.kind === "google" && row.accountKey) {
+      try {
+        await this.d.agyAccounts.remove(row.accountKey);
+      } catch {
+        this.d.log?.warn({}, "removing a deleted credential's Google sign-in files failed");
       }
     }
   }

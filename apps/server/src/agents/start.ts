@@ -11,8 +11,10 @@ import {
   runBin,
 } from "../browser/agent-browser-check.ts";
 import type { Config } from "../config.ts";
+import { googleOwnerIssue, owningUserId } from "../credentials/google-owner.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import type { DrivePrepare, Prepared } from "../drive/prepare.ts";
+import { agySignInAgain } from "../harnesses/antigravity/credential.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { Neighborhood } from "../messaging/neighborhood.ts";
 import {
@@ -301,6 +303,11 @@ export function createPrepareStart(d: {
       // harness's. Refuse before the vault opens it: it must never reach the other provider.
       const mismatch = credentialHarnessIssue(cred, `@${agent.handle}`, config.harness);
       if (mismatch) throw new AgentStartError(mismatch, "credentials");
+      // Spec §16 M3: a Google sign-in is its adder's own; an agent of another user can't start on it.
+      const owningUser = await owningUserId(d.db, agent);
+      // Fails closed: an owner that can't be resolved can't use a Google sign-in.
+      const notYours = googleOwnerIssue(cred, owningUser ?? null);
+      if (notYours) throw new AgentStartError(notYours, "credentials");
       const credentialId = cred.id;
       let credentialValue: string | undefined;
       try {
@@ -497,8 +504,12 @@ export function createPrepareStart(d: {
           mcpUrl: `${listenerUrl}/mcp`,
         });
       } catch (err) {
-        if (err instanceof AccountLostError)
-          throw new SignInLostStartError(err.message, err.diagnosis, cred.name);
+        if (err instanceof AccountLostError) {
+          // T-23 spec §8: a lost Google sign-in at a start names its credential, as a refusal does.
+          const message = err.kind === "google" ? agySignInAgain(cred.name) : err.message;
+          const diagnosis = err.kind === "google" ? message : err.diagnosis;
+          throw new SignInLostStartError(message, diagnosis, cred.name, err.kind);
+        }
         if (err instanceof WorkspaceError)
           throw new AgentStartError(err.message, err.fix, err.diagnosis);
         throw err;

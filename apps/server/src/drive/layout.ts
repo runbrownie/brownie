@@ -98,6 +98,13 @@ export function agyAccountFolder(accountKey: string): string {
  */
 export const AGY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified";
 
+/**
+ * The account key the gemini dir's token link was last made for, relative to the gemini dir (server-written, the key
+ * only, never token bytes): a plain file agy's atomic rewrite left is written back into an account's file only when it
+ * was that account's.
+ */
+export const AGY_TOKEN_ACCOUNT_FILE = ".brownie-token-account";
+
 /** The live Google sign-in of one Antigravity account. */
 export function agyAccountTokenFile(accountKey: string): string {
   return `${agyAccountFolder(accountKey)}/.gemini/${AGY_TOKEN_FILE}`;

@@ -1,5 +1,5 @@
 import { type Db, schema } from "@brownie/db";
-import { CHATGPT_SIGN_IN_LOST } from "@brownie/shared";
+import { CHATGPT_SIGN_IN_LOST, GOOGLE_SIGN_IN_LOST, type SignInKind } from "@brownie/shared";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
@@ -49,21 +49,41 @@ export type RefreshOutcome =
   | "failed"
   | "stale";
 
-/** The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. */
-export async function lockAccount(exec: Exec, accountKey: string): Promise<void> {
-  await exec.execute(sql`select pg_advisory_xact_lock(hashtext(${`chatgpt:${accountKey}`}))`);
+/**
+ * The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. `kind`: whose
+ * account (a Google sign-in's keys are another namespace).
+ */
+export async function lockAccount(
+  exec: Exec,
+  accountKey: string,
+  kind: SignInKind = "chatgpt",
+): Promise<void> {
+  await exec.execute(sql`select pg_advisory_xact_lock(hashtext(${`${kind}:${accountKey}`}))`);
 }
 
-/** Whether the account's sign-in is marked lost, read through `exec` (inside the account's lock, to act on it). */
-export async function markedLost(exec: Exec, accountKey: string): Promise<boolean> {
+/** Each sign-in kind's lost mark: the `lastError` a rejected credential carries when its sign-in is lost. */
+export const LOST_MARK: Record<SignInKind, string> = {
+  chatgpt: CHATGPT_SIGN_IN_LOST,
+  google: GOOGLE_SIGN_IN_LOST,
+};
+
+/**
+ * Whether the account's sign-in of `kind` is marked lost, read through `exec` (inside the account's lock, to act on
+ * it).
+ */
+export async function markedLost(
+  exec: Exec,
+  accountKey: string,
+  kind: SignInKind = "chatgpt",
+): Promise<boolean> {
   const [row] = await exec
     .select({
       rejectedAt: schema.credentials.rejectedAt,
       lastError: schema.credentials.lastError,
     })
     .from(schema.credentials)
-    .where(byAccount(accountKey));
-  return Boolean(row?.rejectedAt) && row?.lastError === CHATGPT_SIGN_IN_LOST;
+    .where(byAccount(accountKey, kind));
+  return Boolean(row?.rejectedAt) && row?.lastError === LOST_MARK[kind];
 }
 
 /**
@@ -308,5 +328,6 @@ export class ChatgptRefresh {
   }
 }
 
-const byAccount = (accountKey: string) =>
-  and(eq(schema.credentials.kind, "chatgpt"), eq(schema.credentials.accountKey, accountKey));
+/** The credential of one account's sign-in of `kind`. */
+export const byAccount = (accountKey: string, kind: SignInKind = "chatgpt") =>
+  and(eq(schema.credentials.kind, kind), eq(schema.credentials.accountKey, accountKey));

@@ -891,7 +891,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
       noArgs,
       async () => {
         const [credentials, secrets] = await Promise.all([
-          d.credentials.list(d.viewer),
+          d.credentials.listUsable(d.viewer),
           d.secrets.list(d.viewer),
         ]);
         return {

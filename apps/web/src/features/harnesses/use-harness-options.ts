@@ -2,6 +2,7 @@ import { type HarnessId, harnessIdSchema } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { credentialsQueryOptions, harnessesQueryOptions } from "@/features/settings/api";
+import { usePickableCredentials } from "@/features/settings/pickable-credentials";
 import { usePref } from "@/lib/prefs";
 
 export type HarnessOption = {
@@ -32,7 +33,9 @@ export function useHarnessOptions(): {
   remember(id: HarnessId): void;
 } {
   const harnesses = useQuery(harnessesQueryOptions);
-  const credentials = useQuery(credentialsQueryOptions);
+  // Only what the person can pick counts: another person's Google sign-in doesn't (spec §16 M3).
+  const pickable = usePickableCredentials();
+  const credentials = useQuery({ ...credentialsQueryOptions, select: pickable });
   const [last, setLast] = usePref<HarnessId | undefined>(LAST_KEY, undefined, parseLast);
 
   const options = useMemo<HarnessOption[] | undefined>(() => {

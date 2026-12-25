@@ -345,6 +345,36 @@ test("a form opened for a restored attempt stays open, with the ending line, whe
   expect(await screen.findByText(MSG.signInEnded)).toBeInTheDocument();
 });
 
+// T-23 spec §16 M3 (CPO 8): everyone's Google sign-ins are listed, each with a muted line naming who added it.
+test("a Google sign-in row says who added it and that only their agents can use it", () => {
+  renderSection([
+    cred({
+      name: "or-google",
+      harness: "antigravity",
+      kind: "google",
+      createdBy: "u-or",
+      addedBy: { id: "u-or", name: "Or" },
+    }),
+    cred({
+      name: "orphan-google",
+      harness: "antigravity",
+      kind: "google",
+      createdBy: null,
+      addedBy: null,
+    }),
+    cred({
+      name: "gem-key",
+      harness: "antigravity",
+      kind: "api_key",
+      addedBy: { id: "u-or", name: "Or" },
+    }),
+  ]);
+  const line = screen.getByText("Added by Or · only their agents can use it");
+  expect(line.closest("[data-credential-row]")).toHaveAttribute("data-name", "or-google");
+  expect(line).toHaveClass("text-muted-foreground");
+  expect(screen.getAllByText(/only their agents can use it/)).toHaveLength(1);
+});
+
 test("Credentials are grouped under the harness label with a count", () => {
   renderSection([cred({ name: "work" }), cred({ name: "home" })]);
   expect(screen.getByText("Claude Code · 2")).toBeInTheDocument();

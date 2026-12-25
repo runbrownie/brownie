@@ -1,4 +1,4 @@
-import { SIGN_IN_LOST_NOTICE } from "@brownie/shared";
+import { signInLostKind } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { UntrustedCode, UntrustedProse } from "@/components/untrusted-text";
@@ -94,8 +94,8 @@ export function NoticeRowView({
         {row.count !== undefined && row.lastAt !== undefined && (
           <span className="tabular-nums">{` · ${row.count} times · last ${lastAt(row.lastAt)}`}</span>
         )}
-        {/* Runners spec §10.3: a lost ChatGPT sign-in's notice links to where it is signed in again. */}
-        {row.event.nativeType === SIGN_IN_LOST_NOTICE && (
+        {/* Runners spec §10.3, T-23 §16 M6: a lost sign-in's notice links to where it is signed in again. */}
+        {signInLostKind(row.event.nativeType) && (
           <>
             {" · "}
             <Link

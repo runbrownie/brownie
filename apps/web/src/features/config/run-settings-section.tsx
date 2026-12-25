@@ -42,6 +42,7 @@ import {
   harnessModelsQueryOptions,
   teamSettingsQueryOptions,
 } from "@/features/settings/api";
+import { usePickableCredentials } from "@/features/settings/pickable-credentials";
 import { useChiefLock } from "./chief-lock";
 import { EffortField } from "./effort-field";
 import { FIELD_PATHS } from "./fields";
@@ -471,8 +472,10 @@ function CredentialField({ harness }: { harness: HarnessId | null }) {
   const { scope, own, set } = useScalar("credential");
   const { effective, doc } = useConfigScope().state;
   const note = useFieldNote("credential");
+  // Another person's Google sign-in is never offered (spec §16 M3).
+  const pickable = usePickableCredentials();
   const names =
-    useQuery(credentialsQueryOptions)
+    useQuery({ ...credentialsQueryOptions, select: pickable })
       .data?.filter((c) => c.harness === harness)
       .map((c) => c.name) ?? [];
   const r = readString(own);

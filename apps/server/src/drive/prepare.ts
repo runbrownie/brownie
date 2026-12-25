@@ -1,4 +1,5 @@
 import type { AcpMcpServer } from "@brownie/harness";
+import type { SignInKind } from "@brownie/shared";
 import { type Effective, KIT_INVALID_START } from "../agents/config-resolver.ts";
 import type {
   HarnessAdapter,
@@ -124,11 +125,15 @@ export class DrivePrepare {
       /** What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`). */
       log?: { info(o: object, msg: string): void };
       /**
-       * A start found its ChatGPT account file missing, unreadable or without a refresh token (runners spec §10.3):
-       * `SignInLost.raise` marks the sign-in lost while the file is still the one read (`etag`, undefined when missing)
-       * and tells people. The start fails either way.
+       * A start found its account file unusable (runners spec §10.3, T-23 spec §8; `AccountLostError`):
+       * `SignInLost.raise` marks the sign-in of `kind` lost while the file is still the one read (`etag`, undefined
+       * when missing) and tells people. The start fails either way.
        */
-      onSignInLost?: (accountKey: string, etag: string | undefined) => Promise<void>;
+      onSignInLost?: (
+        kind: SignInKind,
+        accountKey: string,
+        etag: string | undefined,
+      ) => Promise<void>;
     },
   ) {}
 
@@ -220,14 +225,14 @@ export class DrivePrepare {
     return prepared;
   }
 
-  /** The harness's part of the start; a lost ChatGPT sign-in found there is told before the start fails. */
+  /** The harness's part of the start; a lost sign-in found there is told before the start fails. */
   private async workspace(adapter: HarnessAdapter, ctx: WorkspaceContext) {
     try {
       return await adapter.prepareWorkspace(ctx);
     } catch (err) {
       if (err instanceof AccountLostError)
-        await this.d.onSignInLost?.(err.accountKey, err.etag).catch((e: unknown) => {
-          this.d.log?.info({ err: e, account: err.accountKey }, "chatgpt.lost_notice_failed");
+        await this.d.onSignInLost?.(err.kind, err.accountKey, err.etag).catch((e: unknown) => {
+          this.d.log?.info({ err: e, account: err.accountKey }, `${err.kind}.lost_notice_failed`);
         });
       throw err;
     }

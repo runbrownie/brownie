@@ -1,3 +1,5 @@
+import type { SignInKind } from "@brownie/shared";
+
 /** A start or a write the workspace's files can't take: shown with its advice, `fix` naming where it is fixed. */
 export class WorkspaceError extends Error {
   /** The message without its advice; see `AgentStartError.diagnosis`. */
@@ -14,8 +16,9 @@ export class WorkspaceError extends Error {
 }
 
 /**
- * A start that found its ChatGPT account file missing, unreadable, or without a refresh token (runners spec §10.3): the
- * sign-in is lost. The start fails with the fixed message, and `DrivePrepare` tells `SignInLost` about the account.
+ * A start that found its account file unusable (runners spec §10.3: a ChatGPT `auth.json` missing, unreadable, or
+ * without a refresh token; T-23 spec §8: a Google token file missing): the sign-in of `kind` is lost. The start fails
+ * with the fixed message, and `DrivePrepare` tells `SignInLost` about the account.
  */
 export class AccountLostError extends WorkspaceError {
   constructor(
@@ -23,6 +26,7 @@ export class AccountLostError extends WorkspaceError {
     readonly accountKey: string,
     /** The etag of the unusable file the start read; undefined when there was none. */
     readonly etag?: string,
+    readonly kind: SignInKind = "chatgpt",
   ) {
     super(message, "credentials");
     this.name = "AccountLostError";

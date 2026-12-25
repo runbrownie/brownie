@@ -2,6 +2,7 @@ import {
   ApiError,
   CHATGPT_SIGN_IN_LOST,
   type CredentialSummary,
+  googleAddedByNote,
   HARNESS_NOT_INSTALLED_NOTE,
   HARNESSES,
   type HarnessId,
@@ -420,6 +421,12 @@ const CredentialRow = memo(function CredentialRow(p: CredentialRowProps) {
           pauseExact={c.pauseExact}
         />
         <Usage active={c.usedBy} archived={c.archivedUsedBy} verb="Used by" none="Not used" />
+        {c.kind === "google" && c.addedBy && (
+          // Spec §16 M3 (CPO 8): everyone sees everyone's Google sign-ins, and whose each is.
+          <span className={`${smallClass} text-muted-foreground`}>
+            {googleAddedByNote(c.addedBy.name)}
+          </span>
+        )}
       </RowLine>
       <span role="status" className="sr-only">
         {p.busy ? `Verifying ${c.name}…` : ""}

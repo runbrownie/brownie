@@ -179,23 +179,35 @@ const MAX_FILE_BYTES = 64 * 1024;
 
 /**
  * A file a running throwaway wrote, read as the agent user with `/bin/cat` and the throwaway's system PATH; undefined
- * when it can't be read (missing, too large, the container gone, or no answer within the bound).
+ * when it can't be read (missing, too large, the container gone, or no answer within the bound). `bytes: "exact"`
+ * reads it as base64 (`/usr/bin/base64 -w0`), so opaque bytes that aren't UTF-8 come back as they are.
  */
 export async function readThrowawayFile(
-  docker: DockerClient,
+  docker: Pick<DockerClient, "execRun">,
   id: string,
   file: string,
+  o: { bytes?: "exact" } = {},
 ): Promise<Buffer | undefined> {
   let timer: NodeJS.Timeout | undefined;
+  const exact = o.bytes === "exact";
   try {
     const r = await Promise.race([
-      docker.execRun(id, { cmd: ["/bin/cat", file], user: AGENT_USER, env: [THROWAWAY_PATH] }),
+      docker.execRun(id, {
+        cmd: exact ? ["/usr/bin/base64", "-w0", file] : ["/bin/cat", file],
+        user: AGENT_USER,
+        env: [THROWAWAY_PATH],
+      }),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), READ_FILE_MS);
       }),
     ]);
     if (r?.code !== 0) return undefined;
-    const bytes = Buffer.from(r.stdout, "utf8");
+    let bytes: Buffer;
+    if (exact) {
+      const text = r.stdout.trim();
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return undefined;
+      bytes = Buffer.from(text, "base64");
+    } else bytes = Buffer.from(r.stdout, "utf8");
     return bytes.length <= MAX_FILE_BYTES ? bytes : undefined;
   } catch {
     return undefined;

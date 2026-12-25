@@ -8,6 +8,7 @@ import { STEP_ONE_HELP, StepConnectBody } from "@/features/onboarding/step-conne
 import { STEP_MEET_FINISHING, StepMeetBody } from "@/features/onboarding/step-meet";
 import { credentialsQueryOptions } from "@/features/settings/api";
 import { codexSignInQueryOptions } from "@/features/settings/codex-sign-in/api";
+import { usePickableCredentials } from "@/features/settings/pickable-credentials";
 import { signInQueryOptions } from "@/features/settings/sign-in/api";
 import { sessionQueryOptions } from "@/lib/session";
 
@@ -53,7 +54,9 @@ const CHOOSE_HEADING = "Which AI account should it use?";
 
 /** Step 1: Connect your AI account (spec §7.4). */
 function StepConnect({ search }: { search: OnboardingSearch }) {
-  const credentials = useQuery(credentialsQueryOptions);
+  // The team's accounts on offer: never another person's Google sign-in (spec §16 M3).
+  const pickable = usePickableCredentials();
+  const credentials = useQuery({ ...credentialsQueryOptions, select: pickable });
   // Decided by the first list this step sees, so connecting the first account doesn't retitle the page under the
   // person (the body keeps its methods too).
   const [choosing, setChoosing] = useState<boolean>();
@@ -82,7 +85,8 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
 
 /** Step 2: Meet your Chief of Staff (spec §7.5). */
 function StepMeet({ search }: { search: OnboardingSearch }) {
-  const credentials = useQuery(credentialsQueryOptions);
+  const pickable = usePickableCredentials();
+  const credentials = useQuery({ ...credentialsQueryOptions, select: pickable });
   const live = credentials.data
     ? stepTwoCredential(credentials.data, search.credential)
     : undefined;

@@ -5,14 +5,15 @@ import {
   silent,
   type TransportFactory,
 } from "@brownie/harness";
-import { ANTIGRAVITY } from "@brownie/shared";
+import { ANTIGRAVITY, GOOGLE_SIGN_IN_LOST } from "@brownie/shared";
 import { agyHomeOf } from "../../drive/layout.ts";
-import type { HarnessAdapter } from "../types.ts";
-import { deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
+import type { HarnessAdapter, VerifyResult } from "../types.ts";
+import { agySignInAgain, deliverAgyCredential, noAgyCredentialsMessage } from "./credential.ts";
 import { agyConfigIssues } from "./mcp.ts";
 import { type AgyModelSource, agyModelLister } from "./models.ts";
 import { AGY_HOME_SCRUB } from "./repo-check.ts";
-import { GEMINI_KEY_REJECTED, verifyGeminiKey } from "./verify.ts";
+import type { AgyStatusResult } from "./sign-in/status.ts";
+import { GEMINI_KEY_REJECTED, GEMINI_UNVERIFIED, verifyGeminiKey } from "./verify.ts";
 import { prepareAgyWorkspace } from "./workspace.ts";
 
 /** What an Antigravity agent's instructions add to "Your workspace" (spec §3, verbatim). */
@@ -40,7 +41,7 @@ export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCre
   if (e.code === "agy_sign_in") {
     if (c?.kind !== "google") return { message: GEMINI_KEY_REJECTED, rejected: true };
     return {
-      message: `Antigravity credential ${c.name} needs you to sign in again.`,
+      message: agySignInAgain(c.name),
       rejected: false,
       ...(c.account ? { lostSignIn: c.account.key } : {}),
     };
@@ -55,6 +56,28 @@ export const classifyAgyCredentialError: NonNullable<HarnessAdapter["classifyCre
 export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e) =>
   e.code === "resume_missing" || e.code === "resume_unreadable";
 
+/**
+ * Spec §16 S3: Verify of a Google sign-in is `agy login --status` against its account's token file (`agyStatusCheck`):
+ * exit 0 verified, any other exit lost (`GOOGLE_SIGN_IN_LOST`, with the etag of the file found lost: Verify marks it
+ * through `SignInLost.raise`, only while the file is still that one). A check that never ran to an exit marks nothing.
+ */
+async function verifyGoogle(
+  accountKey: string,
+  check: ((accountKey: string) => Promise<AgyStatusResult>) | undefined,
+): Promise<VerifyResult> {
+  if (!check) return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
+  const { status: s, etag } = await check(accountKey);
+  if (s === "ok") return { ok: true };
+  if (s === "lost")
+    return {
+      ok: false,
+      kind: "rejected",
+      message: GOOGLE_SIGN_IN_LOST,
+      ...(etag !== undefined ? { accountEtag: etag } : {}),
+    };
+  return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
+}
+
 /** Antigravity behind the adapter (spec §2): `agy acp` over the agent's transport, a Gemini API key as env. */
 export function createAgyAdapter(o: {
   bins: { host: string; docker: string };
@@ -64,6 +87,8 @@ export function createAgyAdapter(o: {
   models?: AgyModelSource;
   /** Where the model list's throwaway runs (a test's fake); unset: the host binary. */
   modelTransport?: TransportFactory;
+  /** Verify of a Google sign-in, by account key (`agyStatusCheck`); unset: it can't be checked here. */
+  statusCheck?: (accountKey: string) => Promise<AgyStatusResult>;
 }): HarnessAdapter {
   const log = o.log ?? silent;
   return {
@@ -85,14 +110,17 @@ export function createAgyAdapter(o: {
       ...(o.modelTransport ? { transport: o.modelTransport } : {}),
     }),
     deliverCredential: deliverAgyCredential,
+    // A Google sign-in's `value` is its account key (`CredentialService.reverify`); it has no pasted value.
     verifyCredential: (kind, value) =>
       kind === "api_key"
         ? verifyGeminiKey(value, o.fetch, log)
-        : Promise.resolve({
-            ok: false,
-            kind: "rejected",
-            message: noAgyCredentialsMessage(kind),
-          }),
+        : kind === "google"
+          ? verifyGoogle(value, o.statusCheck)
+          : Promise.resolve({
+              ok: false,
+              kind: "rejected",
+              message: noAgyCredentialsMessage(kind),
+            }),
     classifyCredentialError: classifyAgyCredentialError,
     driver: createAgyDriver({ log }),
     // The gemini dir is the process's own folder (`.agy-home`), the config folder the start hands over.

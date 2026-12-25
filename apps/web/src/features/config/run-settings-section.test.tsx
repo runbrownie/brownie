@@ -202,6 +202,43 @@ test("the credential picker lists only the agent's harness's credentials", async
   ]);
 });
 
+// T-23 spec §16 M3 (CPO 8): a picker hides another person's Google sign-in; Settings › Credentials still lists it.
+test("an Antigravity agent's credential picker leaves out another person's Google sign-in", async () => {
+  mockApi({
+    "GET /api/settings/team": () => json(teamSettings),
+    "GET /api/runners": () => json(runnersBody()),
+    "GET /api/me": () =>
+      json({
+        id: "u-me",
+        email: "me@example.invalid",
+        name: "Me",
+        handle: "me",
+        ref: "m3m3m3m3",
+        onboarding: "done",
+        chiefOfStaff: null,
+      }),
+    "GET /api/harnesses/antigravity/models": () => json({ models: [] }),
+    "GET /api/credentials": () =>
+      json({
+        credentials: [
+          { ...credential("my-google", "antigravity"), kind: "google", createdBy: "u-me" },
+          { ...credential("their-google", "antigravity"), kind: "google", createdBy: "u-them" },
+          { ...credential("nobodys-google", "antigravity"), kind: "google", createdBy: null },
+          { ...credential("gem-key", "antigravity"), kind: "api_key", createdBy: "u-them" },
+        ],
+      }),
+  });
+  show({ harness: "antigravity" });
+  await screen.findByRole("heading", { level: 2, name: "Run settings" });
+  await userEvent.click(screen.getByRole("combobox", { name: "Credential" }));
+  await waitFor(async () =>
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
+      "my-google",
+      "gem-key",
+    ]),
+  );
+});
+
 test("an inherited warm window shows the team's value, 'Team setting' linked to Settings, and Override", async () => {
   show();
   await screen.findByRole("heading", { level: 2, name: "Run settings" });

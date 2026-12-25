@@ -5,6 +5,7 @@ import {
   isFactRow,
   readFromBodySchema,
   readFromResponseSchema,
+  signInLostTitle,
   unreadCountSchema,
 } from "./messaging.ts";
 
@@ -89,4 +90,10 @@ test("a fact row is a system notice with a fact code about someone other than it
   expect(isFactRow({ ...row, subjectAgentId: null })).toBe(false);
   expect(isFactEnvelope({ kind: "system", fact: "denied", about: "<@abcdefgh|dev>" })).toBe(true);
   expect(isFactEnvelope({ kind: "message", fact: "denied", about: "<@abcdefgh|dev>" })).toBe(false);
+});
+
+test("the lost Google sign-in line matches the CPO copy", () => {
+  expect(`${signInLostTitle("google", "work-google")}, sign in again`).toBe(
+    "Google sign-in for work-google expired, sign in again",
+  );
 });

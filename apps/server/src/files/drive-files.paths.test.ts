@@ -41,3 +41,20 @@ describe("isCredentialPath", () => {
     "/team/accounts/x",
   ])("%s is not", (p) => expect(isCredentialPath(p)).toBe(false));
 });
+
+describe("the Antigravity token link (spec §16 M7)", () => {
+  test("Files lists the token link as a credential file", () => {
+    for (const p of [
+      "/agents/abc/.agy-home/antigravity-cli/antigravity-oauth-token-unified",
+      "/agents/abc/.agy-home-s1/antigravity-cli/antigravity-oauth-token-unified",
+      "/accounts/antigravity/0123456789abcdef/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ])
+      expect(isCredentialPath(p), p).toBe(true);
+    for (const p of [
+      "/agents/abc/.agy-home/antigravity-cli/settings.json",
+      "/agents/abc/antigravity-cli/antigravity-oauth-token-unified",
+      "/agents/abc/notes/.agy-home/x/antigravity-cli/antigravity-oauth-token-unified",
+    ])
+      expect(isCredentialPath(p), p).toBe(false);
+  });
+});

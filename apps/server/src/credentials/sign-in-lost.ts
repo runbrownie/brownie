@@ -1,18 +1,26 @@
 import { type Db, schema } from "@brownie/db";
-import { CHATGPT_SIGN_IN_LOST, SIGN_IN_LOST_NOTICE } from "@brownie/shared";
-import { and, eq } from "drizzle-orm";
+import { SIGN_IN_KINDS, type SignInKind, signInLostBody, signInLostNotice } from "@brownie/shared";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
-import { accountFile } from "../drive/layout.ts";
+import { accountFile, agyAccountTokenFile } from "../drive/layout.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
-import { type ChatgptRefresh, lockAccount, markedLost } from "./chatgpt-refresh.ts";
+import {
+  byAccount,
+  type ChatgptRefresh,
+  LOST_MARK,
+  lockAccount,
+  markedLost,
+} from "./chatgpt-refresh.ts";
 
 const { credentials, messages } = schema;
 
-/** The item's body (runners spec §10.3): how many agents are on the account. */
-const body = (n: number) =>
-  `${n} ${n === 1 ? "agent" : "agents"} can't run Codex until you sign in again.`;
+/** Where each kind's account file is on the drive: a start's etag is weighed against it. */
+const FILE_OF: Record<SignInKind, (accountKey: string) => string> = {
+  chatgpt: accountFile,
+  google: agyAccountTokenFile,
+};
 
 /** What the account looks like when one of its agents reports an auth failure. */
 export type SignInState = {
@@ -28,10 +36,12 @@ export type SignInState = {
 export type RefreshVerdict = "stale" | "good" | "lost";
 
 /**
- * A lost ChatGPT sign-in (runners spec §10.3, designer A7, CPO clarification 11): one Inbox item per account, kind
- * `credential`, updated in place and never one per agent. It counts the agents on the account and links to Settings →
- * Credentials; its push names no account (`notification-copy.ts`). Raised by an agent whose Codex lost the sign-in and
- * by the server's refresh when it finds the sign-in dead; signing in again clears it (`clearSignInLost`).
+ * A lost sign-in (runners spec §10.3, designer A7, CPO clarification 11), per credential kind (T-23 spec §16 M6: a
+ * ChatGPT or a Google sign-in, notice `<kind>_sign_in_lost`): one Inbox item per account, kind `credential`, updated in
+ * place and never one per agent. It counts the agents on the account and links to Settings → Credentials; its push
+ * names no account (`notification-copy.ts`). Raised by an agent whose harness lost the sign-in, by a start that found
+ * the account file unusable, by the server's ChatGPT refresh when it finds the sign-in dead, and by Verify of a Google
+ * sign-in; signing in again clears it (`clearSignInLost`).
  */
 export class SignInLost {
   constructor(
@@ -40,8 +50,8 @@ export class SignInLost {
       /** The drive with the admin token: the account file's etag tells a stale report. */
       drive: Pick<DriveClient, "stat">;
       inbox: Pick<InboxStore, "createHumanMessage" | "changed">;
-      /** Who is on each account (`accountCarriers`). */
-      carriers: () => Promise<AccountCarrier[]>;
+      /** Who is on each account of `kind` (`accountCarriers`). */
+      carriers: (kind: SignInKind) => Promise<AccountCarrier[]>;
       now: () => Date;
       /** The server's refresh (built later, so read when asked); its `onLost` raises this item. */
       refresh: () => Pick<ChatgptRefresh, "refresh"> | undefined;
@@ -49,9 +59,9 @@ export class SignInLost {
     },
   ) {}
 
-  /** Whether the account's sign-in is already marked lost. */
-  async stateOf(accountKey: string): Promise<SignInState> {
-    return { marked: await markedLost(this.d.db, accountKey) };
+  /** Whether the account's sign-in of `kind` is already marked lost. */
+  async stateOf(kind: SignInKind, accountKey: string): Promise<SignInState> {
+    return { marked: await markedLost(this.d.db, accountKey, kind) };
   }
 
   /**
@@ -82,55 +92,65 @@ export class SignInLost {
    * mark is never re-marked and gets no item; agents losing the sign-in at once still make one item. No item while no
    * agent is on the account: nobody is blocked.
    *
-   * `found`: a start found the account file unusable (missing: `etag` undefined); the sign-in is marked lost here (as
-   * the server's refresh does, so its sweep leaves it alone) only while the file is still the one the start read.
+   * Only the `kind` credential of the key is touched (a ChatGPT and a Google key are separate namespaces).
+   *
+   * `found`: the sign-in was found unusable while its account file was the one with `etag` (missing: undefined): a
+   * start that read it, or an Antigravity agent refused on the token its start linked. The sign-in is marked lost here
+   * (as the server's refresh does, so its sweep leaves it alone) only while the file is still that one.
    */
-  async raise(accountKey: string, found?: { etag: string | undefined }): Promise<void> {
-    const carriers = await this.d.carriers();
+  async raise(
+    kind: SignInKind,
+    accountKey: string,
+    found?: { etag: string | undefined },
+  ): Promise<void> {
+    const carriers = await this.d.carriers(kind);
     const agents = carriers.find((c) => c.accountKey === accountKey)?.agents.length ?? 0;
     await this.d.db.transaction(async (tx) => {
-      await lockAccount(tx, accountKey);
+      await lockAccount(tx, accountKey, kind);
       if (found) {
-        if ((await this.d.drive.stat(accountFile(accountKey)))?.etag !== found.etag) {
-          this.d.log.info({ account: accountKey }, "chatgpt.refresh_raced");
+        if ((await this.d.drive.stat(FILE_OF[kind](accountKey)))?.etag !== found.etag) {
+          this.d.log.info({ account: accountKey }, `${kind}.refresh_raced`);
           return;
         }
         await tx
           .update(credentials)
-          .set({ rejectedAt: this.d.now(), lastError: CHATGPT_SIGN_IN_LOST })
-          .where(byAccount(accountKey));
-      } else if (!(await markedLost(tx, accountKey))) return;
+          .set({ rejectedAt: this.d.now(), lastError: LOST_MARK[kind] })
+          .where(byAccount(accountKey, kind));
+      } else if (!(await markedLost(tx, accountKey, kind))) return;
       const [cred] = await tx
-        .select({ id: credentials.id })
+        .select({ id: credentials.id, createdBy: credentials.createdBy })
         .from(credentials)
-        .where(byAccount(accountKey));
+        .where(byAccount(accountKey, kind));
       const id = cred?.id;
       if (!id || agents === 0) return;
+      // Spec §16 M3 (CPO 7): a Google sign-in's item goes only to the person who added it (only they can sign in
+      // again); one whose adder is gone tells nobody. A ChatGPT sign-in's goes to everyone.
+      const adder = cred.createdBy;
+      if (kind === "google" && adder === null) return;
+      const to = kind === "google" && adder !== null ? { userId: adder } : ("all" as const);
       const [item] = await tx
         .select({ id: messages.id, body: messages.body })
         .from(messages)
         .where(lostNotice(id));
+      const body = signInLostBody(kind, agents);
       if (!item) {
         await this.d.inbox.createHumanMessage(
           {
             kind: "system",
-            notice: SIGN_IN_LOST_NOTICE,
+            notice: signInLostNotice(kind),
             subjectCredentialId: id,
-            to: "all",
+            to,
             inboxKind: "credential",
-            body: body(agents),
+            body,
             urgent: false,
           },
           tx,
         );
         return;
       }
-      if (item.body === body(agents)) return;
-      await tx
-        .update(messages)
-        .set({ body: body(agents) })
-        .where(eq(messages.id, item.id));
-      this.d.inbox.changed(tx, "all");
+      if (item.body === body) return;
+      await tx.update(messages).set({ body }).where(eq(messages.id, item.id));
+      this.d.inbox.changed(tx, to === "all" ? "all" : [to.userId]);
     });
   }
 }
@@ -148,12 +168,10 @@ export async function clearSignInLost(
   if (gone.length) inbox.changed(exec, "all");
 }
 
+/** The credential's lost-sign-in item, whichever kind it is (a credential has one kind). */
 const lostNotice = (credentialId: string) =>
   and(
     eq(messages.kind, "system"),
-    eq(messages.notice, SIGN_IN_LOST_NOTICE),
+    inArray(messages.notice, SIGN_IN_KINDS.map(signInLostNotice)),
     eq(messages.subjectCredentialId, credentialId),
   );
-
-const byAccount = (accountKey: string) =>
-  and(eq(credentials.kind, "chatgpt"), eq(credentials.accountKey, accountKey));

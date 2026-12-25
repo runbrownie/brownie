@@ -14,6 +14,11 @@ const secretValue = (max: number) => z.string().trim().min(1, "Enter a value.").
  * the Credentials row reads it to say "Expired" rather than the generic "Rejected".
  */
 export const CHATGPT_SIGN_IN_LOST = "The ChatGPT sign-in expired. Sign in again.";
+/**
+ * A lost Google sign-in's `lastError` (T-23 spec §16 M6, S3): the mark that tells lost from rejected, as
+ * `CHATGPT_SIGN_IN_LOST` does for ChatGPT. Set by Verify, a start and an agent's refusal alike.
+ */
+export const GOOGLE_SIGN_IN_LOST = "Google sign-in expired";
 
 export const credentialSummarySchema = z.object({
   name: z.string(),
@@ -32,6 +37,11 @@ export const credentialSummarySchema = z.object({
   pauseExact: z.boolean().optional(),
   /** The id of the human who added it; null for one added before this was recorded, or whose adder was deleted. */
   createdBy: z.string().nullable(),
+  /**
+   * Who added it, by display name (T-23 spec §16 M3: a Google sign-in's row says whose it is); null when nobody is
+   * recorded or the person has no name. Absent from an older server.
+   */
+  addedBy: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
   /** ISO time it was added: onboarding preselects the viewer's newest. */
   createdAt: z.string(),
 });
