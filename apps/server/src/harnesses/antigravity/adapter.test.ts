@@ -51,7 +51,7 @@ test("classify: each code → its CPO copy", () => {
   });
   // Unknown (its lookup failed): it may be a Google sign-in, so nothing is marked rejected.
   expect(c(err("agy_sign_in"), who() as never)).toEqual({
-    message: "Google rejected this key.",
+    message: "Google refused this agent's credential.",
     rejected: false,
   });
   expect(c(err("agy_rpc_-32601"), who(key) as never)).toBeUndefined();

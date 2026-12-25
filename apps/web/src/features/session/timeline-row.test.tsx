@@ -361,6 +361,11 @@ test("a refusal whose credential is unknown never shows ⚠ in its header; agy's
     agyAgent("agy-team"),
   );
   const show = await within(row).findByRole("button", { name: "Show details" });
+  expect(row).toHaveTextContent("Google refused Antigravity's sign-in. Check its credentials.");
+  expect(within(row).getByRole("link", { name: "Open credentials" })).toHaveAttribute(
+    "href",
+    "/settings/credentials",
+  );
   expect(row).not.toHaveTextContent("⚠");
   // Never the agent's current credential: it may not be the one that failed.
   expect(row).not.toHaveTextContent("agy-team");

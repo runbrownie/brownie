@@ -465,11 +465,10 @@ function AgyRefusalRow({
   const [open, setOpen] = useState(false);
   const credential = row.event.credential;
   const name = credential?.name;
-  // COPY GAP: no Brownie sentence names no credential; while the credential is unknown the row keeps the stored
-  // wording, never with agy's "⚠" (its raw text stays behind Show details).
+  // CPO copy: when no credential is named, Brownie's sentence is generic; agy's raw "⚠" text stays behind Show details.
   const sentence =
     agyRefusalSentence(row.event.code, name, credential?.kind) ??
-    row.event.message.replace(/^\s*⚠\s*/, "");
+    "Google refused Antigravity's sign-in. Check its credentials.";
   return (
     <div {...rowProps} className="space-y-1">
       <p className="flex items-center gap-1.5 text-sm">
@@ -489,7 +488,7 @@ function AgyRefusalRow({
           search={name !== undefined ? { credential: name } : {}}
           className={FIX_LINK}
         >
-          Open Settings → Credentials
+          {name !== undefined ? "Open Settings → Credentials" : "Open credentials"}
         </Link>
         {" · "}
         <button

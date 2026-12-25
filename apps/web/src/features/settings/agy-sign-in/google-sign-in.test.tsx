@@ -137,6 +137,7 @@ test.each([
   ["code_rejected", undefined, "Paste the code or the address."],
   ["incomplete", undefined, "Sign-in didn't complete. Try again."],
   ["duplicate", "work-google", "This Google account is already added as work-google."],
+  ["duplicate", undefined, "This Google account is already added."],
 ] as const)("each failure shows its CPO sentence: %s", async (reason, name, text) => {
   routes[CODE] = () =>
     ok({ attempt: { state: "failed", reason, ...(name !== undefined ? { name } : {}) } });
