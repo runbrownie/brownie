@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { GOOGLE_SIGN_IN_LOST } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
+import { configRefs } from "../agents/config-service.ts";
+import { validateConfigWrite } from "../agents/config-validate.ts";
 import { EventStore } from "../agents/event-store.ts";
 import { seedConfigAgent, testConfigStore } from "../agents/testing/config-agents.ts";
 import { Vault } from "../crypto/vault.ts";
@@ -18,11 +21,13 @@ import type { AgyStatus } from "../harnesses/antigravity/sign-in/status.ts";
 import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { testInbox } from "../inbox/testing.ts";
-import { SYSTEM } from "../principals/viewer.ts";
+import { SYSTEM, type Viewer } from "../principals/viewer.ts";
+import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { A_HUMAN, seedTestUser } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { CredentialService, googleName } from "./credential-service.ts";
+import { GOOGLE_CREDENTIAL_NOT_YOURS, googleOwnerIssue } from "./google-owner.ts";
 import { SignInLost } from "./sign-in-lost.ts";
 
 // Spec §8, Review Focus 3. Synthetic emails and token bytes only: no agy runs here (Verify's status check is a fake).
@@ -266,4 +271,69 @@ test("deleting an unused Google credential removes its account folder", async ()
   await svc.remove(`${NAME}-2`, SYSTEM, A_HUMAN);
   expect(await drive.stat(agyAccountFolder(key))).toBeUndefined();
   expect(await drive.stat(agyAccountFolder(KEY))).toBeDefined();
+});
+
+// T-23 spec §16 M3 (Task 5): a Google sign-in is its adder's own; API keys stay shared.
+describe("who can use a google sign-in", () => {
+  const KEYS_NAME = "team-key";
+  const kits = {
+    validNames: async () => new Set<string>(),
+    indexedValidNames: async () => new Set<string>(),
+  };
+  const orViewer = { kind: "human", userId: "u-or" } as const;
+  const samViewer = { kind: "human", userId: "u-sam" } as const;
+  /** What saving agent.yaml naming `credential` for an agent whose owner is `owner` finds wrong. */
+  const saveIssues = async (credential: string, owner: string) =>
+    validateConfigWrite({
+      target: "agent",
+      persistent: true,
+      before: null,
+      after: {
+        yaml: { harness: "antigravity", runner: "this-machine-docker", credential },
+        settings: {},
+        mcp: { mcpServers: {} },
+      },
+      actor: { kind: "human", ref: "k7x2m9qd", handle: "or" },
+      handle: "dev",
+      ownerId: owner,
+      refs: await configRefs(t.db, kits, "write"),
+      localKits: new Set(),
+      runners: thisMachineTestRunners(),
+    }).map((i) => i.message);
+
+  beforeAll(async () => {
+    await seedTestUser(t.db, "sam");
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: KEYS_NAME,
+      harness: "antigravity",
+      kind: "api_key",
+      valueEnc: new Vault("t".repeat(40)).seal("AIza-fake", "x"),
+      createdBy: "u-or",
+    });
+  });
+
+  test("another user's picker list hides my google credential", async () => {
+    const names = async (v: Viewer) => (await svc.list(v)).map((c) => c.name);
+    expect(await names(orViewer)).toContain(NAME);
+    expect(await names(samViewer)).not.toContain(NAME);
+    expect(await names(SYSTEM)).toContain(NAME);
+  });
+
+  test("saving an agent of another user with my google credential is refused", async () => {
+    expect(await saveIssues(NAME, "u-sam")).toEqual([GOOGLE_CREDENTIAL_NOT_YOURS(NAME)]);
+    expect(await saveIssues(NAME, "u-or")).toEqual([]);
+  });
+
+  test("the start check refuses it too", async () => {
+    const row = await rowOf(NAME);
+    expect(googleOwnerIssue(row, "u-sam")).toBe(GOOGLE_CREDENTIAL_NOT_YOURS(NAME));
+    expect(googleOwnerIssue(row, "u-or")).toBeNull();
+  });
+
+  test("api keys stay shared", async () => {
+    expect((await svc.list(samViewer)).map((c) => c.name)).toContain(KEYS_NAME);
+    expect(await saveIssues(KEYS_NAME, "u-sam")).toEqual([]);
+    expect(googleOwnerIssue(await rowOf(KEYS_NAME), "u-sam")).toBeNull();
+  });
 });

@@ -30,6 +30,7 @@ import {
 import { agentMentionOf, unknownRefError } from "@brownie/shared/mentions";
 import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { OrgAction, OrgActionsPort } from "../chief-of-staff/org-actions.ts";
+import { owningUserId } from "../credentials/google-owner.ts";
 import { withDeadlockRetry } from "../db-errors.ts";
 import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
 import type { Workspace } from "../drive/workspace.ts";
@@ -1397,6 +1398,7 @@ export class AgentService {
       ...(persona !== null ? { afterPersona: persona } : {}),
       actor: PROFILE_AUTHOR,
       handle: b.handle,
+      ownerId: manager.kind === "agent" ? await owningUserId(db, manager.row) : manager.id,
       refs: await configRefs(db, this.d.kits, "write"),
       // Read only for an agent actor: an agent's create is judged on its additions below.
       localKits: new Set(),

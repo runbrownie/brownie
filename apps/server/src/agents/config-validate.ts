@@ -27,6 +27,7 @@ import {
   tier1EnvIssues,
   touchesUnsandboxed,
 } from "@brownie/shared";
+import { googleOwnerIssue } from "../credentials/google-owner.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { parseYaml } from "../profiles/parse.ts";
 import { redactOutput } from "../redact.ts";
@@ -49,12 +50,16 @@ export type ConfigWrite = {
   actor: Actor;
   /** The agent's handle, for its refusals (an agent target). */
   handle?: string;
+  /** The user the agent belongs to, when known: a Google sign-in another user added is refused (spec §16 M3). */
+  ownerId?: string;
   /** The profile's folder name, for its refusals (a profile target). */
   name?: string;
   /** What the references must name: credentials, valid profiles, secret keys and valid kits. */
   refs: {
     /** Each credential's name with the harness it is for. */
     credentials: Map<string, HarnessId>;
+    /** Each Google sign-in's name with the user who added it (spec §16 M3): only that user's agents may use it. */
+    googleOwners?: Map<string, string>;
     profiles: Set<string>;
     secrets: Set<string>;
     kits: Set<string>;
@@ -275,6 +280,14 @@ export function validateConfigWrite(i: ConfigWrite): ProfileIssue[] {
         parsed.data.harness,
       );
       if (mismatch) issue(yamlFile, mismatch, "credential");
+      const adder = i.refs.googleOwners?.get(yaml.credential);
+      if (!mismatch && adder !== undefined && i.ownerId !== undefined) {
+        const notYours = googleOwnerIssue(
+          { name: yaml.credential, kind: "google", createdBy: adder },
+          i.ownerId,
+        );
+        if (notYours) issue(yamlFile, notYours, "credential");
+      }
     }
   }
   for (const [n, t] of strs(yaml.may_spawn).entries())

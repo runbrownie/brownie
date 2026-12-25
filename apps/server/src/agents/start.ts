@@ -11,6 +11,7 @@ import {
   runBin,
 } from "../browser/agent-browser-check.ts";
 import type { Config } from "../config.ts";
+import { googleOwnerIssue, owningUserId } from "../credentials/google-owner.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
 import type { DrivePrepare, Prepared } from "../drive/prepare.ts";
 import { agySignInAgain } from "../harnesses/antigravity/credential.ts";
@@ -302,6 +303,10 @@ export function createPrepareStart(d: {
       // harness's. Refuse before the vault opens it: it must never reach the other provider.
       const mismatch = credentialHarnessIssue(cred, `@${agent.handle}`, config.harness);
       if (mismatch) throw new AgentStartError(mismatch, "credentials");
+      // Spec §16 M3: a Google sign-in is its adder's own; an agent of another user can't start on it.
+      const owningUser = await owningUserId(d.db, agent);
+      const notYours = owningUser !== undefined ? googleOwnerIssue(cred, owningUser) : null;
+      if (notYours) throw new AgentStartError(notYours, "credentials");
       const credentialId = cred.id;
       let credentialValue: string | undefined;
       try {

@@ -30,6 +30,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { type Document, isMap, parseDocument } from "yaml";
 import { proxyPasswordProblem } from "../browser/proxy-conf.ts";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
+import { owningUserId } from "../credentials/google-owner.ts";
 import { ApiError } from "../errors.ts";
 import { effortLookupFor } from "../harnesses/efforts.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
@@ -119,7 +120,12 @@ export async function configRefs(
   const names = (rows: { name: string }[]) => new Set(rows.map((r) => r.name));
   const [credentials, profiles, secrets, validKits] = await Promise.all([
     db
-      .select({ name: schema.credentials.name, harness: schema.credentials.harness })
+      .select({
+        name: schema.credentials.name,
+        harness: schema.credentials.harness,
+        kind: schema.credentials.kind,
+        createdBy: schema.credentials.createdBy,
+      })
       .from(schema.credentials),
     db
       .select({ name: schema.profiles.name })
@@ -130,11 +136,19 @@ export async function configRefs(
   ]);
   return {
     credentials: new Map(credentials.map((c) => [c.name, c.harness])),
+    googleOwners: new Map(
+      credentials.flatMap((c) =>
+        c.kind === "google" && c.createdBy ? [[c.name, c.createdBy]] : [],
+      ),
+    ),
     profiles: names(profiles),
     secrets: new Set(secrets.map((s) => s.key)),
     kits: validKits,
   };
 }
+
+/** `ownerId` for a write whose owner is known (spec §16 M3). */
+const ownerFields = (ownerId: string | undefined) => (ownerId !== undefined ? { ownerId } : {});
 
 /** An agent's configuration: read (`GET …/config`) and saved (`PUT …/configure`, the org tools), spec §8.3. */
 export class ConfigService {
@@ -878,6 +892,7 @@ export class ConfigService {
       ...(persona !== undefined ? { afterPersona: persona } : {}),
       actor,
       handle: row.handle,
+      ...ownerFields(await owningUserId(this.d.db, row)),
       refs: await this.refs("write", refsDb),
       localKits,
       runners: this.d.runners,
