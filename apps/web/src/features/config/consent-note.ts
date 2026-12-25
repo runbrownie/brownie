@@ -28,6 +28,13 @@ function permissionSentence(p: ProfileSummary, spawner: HarnessId | undefined): 
       ? `They run on ${label} directly on this machine, with full access and no approval prompts.`
       : `They run on ${label}, with no approval prompts. Its limits are its container and the profile's forbidden commands.`;
   }
+  if (p.harness === "antigravity") {
+    const label = HARNESSES.antigravity.label;
+    // Spec §16 S6. The spec has no SSH variant: any unsandboxed runner gets the Host sentence.
+    return p.runner?.capabilities.sandboxed === false
+      ? `They run on ${label} on the host, with no approval prompts. Their only limits are the profile's deny rules.`
+      : `They run on ${label}, with no approval prompts. Its limits are its container and the profile's deny rules.`;
+  }
   if (p.permissionMode === "bypass")
     return spawner && spawner !== "claude"
       ? `They run on ${HARNESSES.claude.label} without permission checks (bypass mode).`

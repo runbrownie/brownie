@@ -72,6 +72,26 @@ test("a Codex profile on an SSH Host runner names the host and user, not this ma
   ).toBe("They run on Codex on gpu-box as ubuntu, with full access and no approval prompts.");
 });
 
+test.each([
+  [
+    "Docker",
+    dockerRunner,
+    "They run on Antigravity, with no approval prompts. Its limits are its container and the profile's deny rules.",
+  ],
+  [
+    "Host",
+    hostRunner,
+    "They run on Antigravity on the host, with no approval prompts. Their only limits are the profile's deny rules.",
+  ],
+  [
+    "SSH Host (no spec copy: the Host sentence)",
+    sshHostRunner,
+    "They run on Antigravity on the host, with no approval prompts. Their only limits are the profile's deny rules.",
+  ],
+])("an Antigravity profile on %s", (_n, runner, want) => {
+  expect(consentNote(p({ harness: "antigravity", permissionMode: undefined, runner }))).toBe(want);
+});
+
 test("every sentence starts Spawned agents or They (the container sentence's second half is Its limits), one paragraph with no bullets", () => {
   const note = consentNote(
     p({ harness: "codex", permissionMode: undefined, credential: "k", secretEnvNames: ["A_B"] }),
