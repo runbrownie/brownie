@@ -131,6 +131,8 @@ jobs:
             --secret id=github_token,env=GITHUB_TOKEN \
             --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
             --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGY_VERSION="$(cat images/base/agy-version)" \
+            --build-arg AGY_BUILD="$(cat images/base/agy-build)" \
             --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
             --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
             .
@@ -210,6 +212,8 @@ jobs:
             --secret id=github_token,env=GITHUB_TOKEN \
             --build-arg CLAUDE_CODE_VERSION="$(cat images/base/claude-code-version)" \
             --build-arg CODEX_VERSION="$(cat images/base/codex-version)" \
+            --build-arg AGY_VERSION="$(cat images/base/agy-version)" \
+            --build-arg AGY_BUILD="$(cat images/base/agy-build)" \
             --build-arg AGENT_BROWSER_VERSION="$(cat images/base/agent-browser-version)" \
             --build-arg DOCKER_VERSION="$(cat images/base/docker-version)" \
             .

@@ -49,6 +49,8 @@ jobs:
     outputs:
       claude_version: ${{ steps.claude.outputs.version }}
       codex_version: ${{ steps.codex.outputs.version }}
+      agy_version: ${{ steps.agy.outputs.version }}
+      agy_build: ${{ steps.agy.outputs.build }}
       agent_browser_version: ${{ steps.agent_browser.outputs.version }}
       docker_version: ${{ steps.docker.outputs.version }}
     steps:
@@ -73,6 +75,22 @@ jobs:
           fi
           echo "Codex $v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Read the pinned Antigravity CLI version and build
+        id: agy
+        run: |
+          v="$(tr -d '\n' < images/base/agy-version)"
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::images/base/agy-version must be one x.y.z version, got: '$v'"
+            exit 1
+          fi
+          b="$(tr -d '\n' < images/base/agy-build)"
+          if [[ ! "$b" =~ ^[0-9]+$ ]]; then
+            echo "::error::images/base/agy-build must be one numeric build id, got: '$b'"
+            exit 1
+          fi
+          echo "Antigravity CLI $v (build $b)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "build=$b" >> "$GITHUB_OUTPUT"
       - name: Read the pinned agent-browser version
         id: agent_browser
         run: |
@@ -104,6 +122,8 @@ jobs:
       push: false
       claude_version: ${{ needs.resolve.outputs.claude_version }}
       codex_version: ${{ needs.resolve.outputs.codex_version }}
+      agy_version: ${{ needs.resolve.outputs.agy_version }}
+      agy_build: ${{ needs.resolve.outputs.agy_build }}
       agent_browser_version: ${{ needs.resolve.outputs.agent_browser_version }}
       docker_version: ${{ needs.resolve.outputs.docker_version }}
       write_cache: false
@@ -122,6 +142,8 @@ jobs:
       push: true
       claude_version: ${{ needs.resolve.outputs.claude_version }}
       codex_version: ${{ needs.resolve.outputs.codex_version }}
+      agy_version: ${{ needs.resolve.outputs.agy_version }}
+      agy_build: ${{ needs.resolve.outputs.agy_build }}
       agent_browser_version: ${{ needs.resolve.outputs.agent_browser_version }}
       docker_version: ${{ needs.resolve.outputs.docker_version }}
       write_cache: ${{ github.ref == 'refs/heads/main' }}

@@ -242,6 +242,46 @@ cd /
 rm -rf "$tmp" /tmp/codex.sha256 /tmp/codex-code-mode-host.sha256
 EOF
 
+# 10a. Antigravity CLI (agy): Google's pinned release tarball, verified against the committed agy.sha256. Google's
+# folder is <version>-<build>, so the build id is pinned too (agy-build). Root-owned, absolute paths and the system
+# PATH only: nothing from the agent's PATH runs here.
+ARG AGY_VERSION
+ARG AGY_BUILD
+COPY images/base/agy.sha256 /tmp/
+RUN <<'EOF'
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [[ ! "${AGY_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "build-arg AGY_VERSION is required (see images/base/agy-version), got '${AGY_VERSION:-}'" >&2
+  exit 1
+fi
+if [[ ! "${AGY_BUILD:-}" =~ ^[0-9]+$ ]]; then
+  echo "build-arg AGY_BUILD is required (see images/base/agy-build), got '${AGY_BUILD:-}'" >&2
+  exit 1
+fi
+arch="$(/usr/bin/uname -m)"
+case "$arch" in
+  x86_64) platform=linux-x64; url_path=linux-x64/cli_linux_x64.tar.gz ;;
+  aarch64) platform=linux-arm64; url_path=linux-arm/cli_linux_arm64.tar.gz ;;
+  *) echo "unsupported arch $arch" >&2; exit 1 ;;
+esac
+want="$(/usr/bin/awk -v p="$platform" '$2 == p { print $1 }' /tmp/agy.sha256)"
+[[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "no sha256 for $platform in agy.sha256" >&2; exit 1; }
+tmp="$(/usr/bin/mktemp -d)"
+cd "$tmp"
+/usr/bin/curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_VERSION}-${AGY_BUILD}/${url_path}" -o agy.tar.gz
+echo "${want}  agy.tar.gz" | /usr/bin/sha256sum -c -
+/usr/bin/install -d -m 0755 x
+/usr/bin/tar -xzf agy.tar.gz -C x
+# The tarball holds one binary, `antigravity`, at its root.
+/usr/bin/test -x x/antigravity || { echo "agy tarball for $platform has no executable 'antigravity' at its root" >&2; exit 1; }
+/usr/bin/install -m 0755 x/antigravity /usr/local/bin/agy
+cd /
+/usr/bin/rm -rf "$tmp" /tmp/agy.sha256
+EOF
+# agy must never replace its pinned, root-owned binary.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
+
 # 11. agent-browser: exact pinned npm package (npm's registry integrity covers it). Part of the base
 # so that every image has the CLI; it drives the factory's browser container (AGENT_BROWSER_CDP).
 ARG AGENT_BROWSER_VERSION
@@ -290,10 +330,11 @@ COPY --from=cli --chmod=0755 /src/apps/cli/dist/bwn.js /usr/local/bin/bwn
 
 # 13. metadata
 LABEL org.opencontainers.image.source="https://github.com/usebrownie/brownie" \
-      org.opencontainers.image.description="Brownie agent base image: Ubuntu 24.04, developer toolchain with mise, Docker Engine, Claude Code, Codex and agent-browser" \
+      org.opencontainers.image.description="Brownie agent base image: Ubuntu 24.04, developer toolchain with mise, Docker Engine, Claude Code, Codex, Antigravity CLI (agy) and agent-browser" \
       org.opencontainers.image.licenses="Apache-2.0" \
       io.brownie.claude.version="${CLAUDE_CODE_VERSION}" \
       io.brownie.codex.version="${CODEX_VERSION}" \
+      io.brownie.agy.version="${AGY_VERSION}" \
       io.brownie.agent-browser.version="${AGENT_BROWSER_VERSION}" \
       io.brownie.docker-engine="${DOCKER_VERSION}" \
       io.brownie.mise.version="${MISE_VERSION}"

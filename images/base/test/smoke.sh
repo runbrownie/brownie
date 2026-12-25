@@ -18,6 +18,7 @@ cname() {
   echo "${name_prefix}-$1-$$-${name_seq}"
 }
 agent_browser_version="$(tr -d '\n' <"$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/agent-browser-version")"
+agy_version="$(tr -d '\n' <"$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/agy-version")"
 cli_version="$(jq -r .version "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/package.json")"
 
 # Never let a Claude credential reach a container: CI must not talk to a live model.
@@ -161,6 +162,23 @@ check_tools() {
     fail "pnpm native binary pre-warm is broken: pnpm -v failed offline:"$'\n'"$out"
   want "pnpm native binary pre-warm is broken (no version line offline)" '^[0-9]+\.[0-9]+\.[0-9]+' "$out"
   reject "pnpm native binary pre-warm is broken (downloads at runtime)" 'Downloading' "$out"
+
+  step "agy (Antigravity CLI): the pin, root-owned, no self-update, nothing written to the home"
+  # shellcheck disable=SC2016 # the snippet must expand inside the container, not on the host
+  out="$(run_agent '
+    list_home() { find "$HOME" -mindepth 1 -printf "%P\n" | LC_ALL=C sort; }
+    before="$(list_home)"
+    echo "agy=$(agy --version 2>&1 | head -n 1) at $(command -v agy)"
+    after="$(list_home)"
+    echo "agy-file=$(stat -c "%a %U:%G" /usr/local/bin/agy)"
+    echo "auto-update-off=${AGY_CLI_DISABLE_AUTO_UPDATE:-unset}"
+    echo "new-home-files=$(comm -13 <(echo "$before") <(echo "$after") | head -n 5 | tr "\n" " ")"
+  ' 2>&1)" || fail "agy --version failed:"$'\n'"$out"
+  echo "$out"
+  want "agy --version prints the pin, from /usr/local/bin" "^agy=(.*[^0-9.])?${agy_version//./\\.}([^0-9.].*)? at /usr/local/bin/agy\$" "$out"
+  want "/usr/local/bin/agy is 0755 and root's" '^agy-file=755 root:root$' "$out"
+  want "AGY_CLI_DISABLE_AUTO_UPDATE is 1 in the image" '^auto-update-off=1$' "$out"
+  want "agy --version leaves no new files in the home" '^new-home-files=$' "$out"
 }
 
 # The image defaults run offline from a folder with no version file; a repo's pin is installed on first use into the
