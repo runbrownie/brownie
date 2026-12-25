@@ -8,6 +8,7 @@ import {
   STEP_ONE_HELP,
   STEP_ONE_HELP_WITH_GOOGLE,
   StepConnectBody,
+  teamOffered,
 } from "@/features/onboarding/step-connect";
 import { STEP_MEET_FINISHING, StepMeetBody } from "@/features/onboarding/step-meet";
 import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
@@ -65,7 +66,7 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
   // Decided by the first list this step sees, so connecting the first account doesn't retitle the page under the
   // person (the body keeps its methods too).
   const [choosing, setChoosing] = useState<boolean>();
-  if (choosing === undefined && credentials.data) setChoosing(credentials.data.some(usable));
+  if (choosing === undefined && credentials.data) setChoosing(credentials.data.some(teamOffered));
   // The live attempts decide whether the step opens on its rows or on Waiting, so it never draws Idle first (§7.3).
   // A failed GET reads as no attempt, as in Settings.
   const claude = useQuery(signInQueryOptions);
@@ -86,7 +87,12 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
       onRetry={() => retry([credentials])}
     >
       {credentials.data && me ? (
-        <StepConnectBody credentials={credentials.data} search={search} me={me} />
+        <StepConnectBody
+          credentials={credentials.data}
+          search={search}
+          me={me}
+          googleOffered={agy.data?.available === true}
+        />
       ) : null}
     </OnboardingFrame>
   );

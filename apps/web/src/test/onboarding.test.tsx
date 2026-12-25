@@ -721,11 +721,6 @@ test.each([
     "Use the team's Gemini API key",
   ],
   [
-    "Google sign-in",
-    [{ ...credential("work"), harness: "antigravity" as const, kind: "google" as const }],
-    "Use the team's Google account",
-  ],
-  [
     "mixed",
     [credential("a"), { ...credential("b"), harness: "codex" as const, kind: "api_key" as const }],
     "Use a team account",
@@ -852,6 +847,56 @@ test("while a Google row is shown, step 1's help scopes who can use the account"
     ),
   ).toBeInTheDocument();
   expect(screen.queryByText(STEP_ONE_HELP_LINE)).not.toBeInTheDocument();
+});
+
+const googleCred = (name: string, createdBy: string | null) => ({
+  ...credential(name),
+  harness: "antigravity" as const,
+  kind: "google" as const,
+  createdBy,
+});
+
+test.each([
+  ["someone else's", "u2"],
+  ["the viewer's own", "u1"],
+])(
+  "a Google sign-in (%s) is never offered as the team's account (M3 own-only): step 1 shows the rows",
+  async (_, createdBy) => {
+    api.on("GET /api/credentials", () => json({ credentials: [googleCred("gem", createdBy)] }));
+    renderApp("/onboarding", pending);
+    expect(await heading(CONNECT)).toBeInTheDocument();
+    expect(await methodRow(CLAUDE)).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+  },
+);
+
+test("beside a team key, a Google sign-in is left out of the team's accounts (M3 own-only)", async () => {
+  api.on("GET /api/credentials", () =>
+    json({
+      credentials: [
+        googleCred("gem", "u2"),
+        { ...credential("gem-key"), harness: "antigravity" as const, kind: "api_key" as const },
+      ],
+    }),
+  );
+  const { router } = renderApp("/onboarding", pending);
+  expect(await heading(WHICH)).toBeInTheDocument();
+  expect(await screen.findByRole("radio", { name: "Use the team's Gemini API key" })).toBeChecked();
+  // One team account left: no list to pick from, so the Google sign-in can't be chosen.
+  expect(screen.queryByRole("combobox", { name: "Team account" })).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({ step: 2, credential: "gem-key" }),
+  );
+});
+
+test("while a Google row can be added, Add my own isn't described as shared with everyone (M3 own-only)", async () => {
+  api.on("GET /api/agy-sign-in", () => json({ available: true, attempt: { state: "idle" } }));
+  renderApp("/onboarding", pending);
+  expect(await screen.findByRole("radio", { name: "Add my own" })).toHaveAccessibleDescription(
+    "Everyone on this team can use it, except a Google account, which is only for your agents.",
+  );
+  expect(screen.queryByText("Shared with everyone on this team")).not.toBeInTheDocument();
 });
 
 test("'Shared with everyone on this team' describes Add my own", async () => {
