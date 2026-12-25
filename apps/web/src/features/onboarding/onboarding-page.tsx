@@ -37,8 +37,9 @@ const retry = (qs: UseQueryResult[]) => {
 /** A credential step 2 can run with: it exists and wasn't rejected. */
 const usable = (c: CredentialSummary) => !c.rejected;
 
-/** Step 2's credential (spec §7.2): the named one when usable, else (none named) the first usable one; undefined
- *  sends the user to step 1. */
+/** Step 2's credential (spec §7.2): the named one when usable, else (none named) the first usable one that isn't a
+ *  Google sign-in (M3 own-only: it is only for its owner's agents, never picked for them); undefined sends the user
+ *  to step 1. The named path keeps the person's own just-connected Google sign-in. */
 export function stepTwoCredential(
   credentials: readonly CredentialSummary[],
   named: string | undefined,
@@ -47,7 +48,7 @@ export function stepTwoCredential(
     const c = credentials.find((x) => x.name === named);
     return c && usable(c) ? c.name : undefined;
   }
-  return credentials.find(usable)?.name;
+  return credentials.find((c) => usable(c) && c.kind !== "google")?.name;
 }
 
 export function OnboardingPage({ search }: { search: OnboardingSearch }) {

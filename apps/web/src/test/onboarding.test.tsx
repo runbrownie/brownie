@@ -305,6 +305,31 @@ test("step 2 without a credential previews the first usable one", async () => {
   );
 });
 
+test("step 2 without a credential never previews a Google sign-in (M3 own-only), even the first usable one", async () => {
+  api.on("GET /api/credentials", () =>
+    json({
+      credentials: [
+        { ...credential("gem"), harness: "antigravity", kind: "google" },
+        credential("work"),
+      ],
+    }),
+  );
+  renderApp("/onboarding?step=2", pending);
+  expect(await heading("Meet your Chief of Staff")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(api.calls.map((c) => c.url)).toContain("/api/onboarding?credential=work"),
+  );
+  expect(api.calls.map((c) => c.url)).not.toContain("/api/onboarding?credential=gem");
+});
+
+test("step 2 with only a Google sign-in and none named goes back to step 1", async () => {
+  api.on("GET /api/credentials", () =>
+    json({ credentials: [{ ...credential("gem"), harness: "antigravity", kind: "google" }] }),
+  );
+  renderApp("/onboarding?step=2", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+});
+
 test.each([
   ["/onboarding", WHICH],
   ["/onboarding?step=2&credential=work", "Meet your Chief of Staff"],
