@@ -231,11 +231,12 @@ test("a wide field shows three cards 3-up from the first paint, before any resiz
   );
 });
 
-test("Antigravity's card shows its name and hint (its mark is decorative), and no Preview or beta badge", async () => {
+test("a signed-out Antigravity card reads Not signed in like every card (its mark is decorative), and no Preview or beta badge", async () => {
   mockWorld({ credentials: claudeTwo, extra: threeInstalled });
   render(<Form />, { wrapper });
   const card = await screen.findByRole("radio", { name: "Antigravity" });
-  expect(card).toHaveAccessibleDescription("Free plan works");
+  expect(card).toHaveAccessibleDescription("Not signed in");
+  expect(screen.queryByText(/free plan/i)).not.toBeInTheDocument();
   expect(card).toHaveAccessibleName("Antigravity");
   expect(screen.queryByText(/preview|beta|untested/i)).not.toBeInTheDocument();
 });

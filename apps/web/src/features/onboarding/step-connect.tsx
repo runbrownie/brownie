@@ -23,6 +23,9 @@ import { isLiveCreate, signInQueryOptions } from "@/features/settings/sign-in/ap
 /** Design §3.1: who the account serves and that it is shared (Or: credentials stay shared). */
 export const STEP_ONE_HELP =
   "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it.";
+/** Step 1's help while a Google row is shown (CPO, PR 7 round 1): a Google sign-in is only for its adder's agents. */
+export const STEP_ONE_HELP_WITH_GOOGLE =
+  "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it, except a Google account, which is only for your agents.";
 /** Design §3.2: "Add my own" still adds a team-wide credential. */
 const SHARED_NOTE = "Shared with everyone on this team";
 

@@ -108,7 +108,7 @@ test("the registry holds antigravity", () => {
     label: "Antigravity",
     localRisk: "antigravity-local",
     credentialKinds: ["google", "api_key"],
-    credentialHints: { google: "Free plan works", api_key: "Recommended for large fleets" },
+    credentialHints: { api_key: "Recommended for large fleets" },
     efforts: [],
     configFiles: ["antigravity.json"],
     permissionsFile: "antigravity.json",

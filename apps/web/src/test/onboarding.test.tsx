@@ -830,6 +830,20 @@ test.each([
   else expect(screen.queryByText(STEP_ONE_HELP_LINE)).not.toBeInTheDocument();
 });
 
+test("while a Google row is shown, step 1's help scopes who can use the account", async () => {
+  api.on("GET /api/credentials", () => json({ credentials: [] }));
+  api.on("GET /api/agy-sign-in", () => json({ available: true, attempt: { state: "idle" } }));
+  renderApp("/onboarding", pending);
+  expect(await heading(CONNECT)).toBeInTheDocument();
+  expect(await methodRow(/Sign in with Google/)).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Your Chief of Staff and the agents you build run on this account. Everyone on this team can use it, except a Google account, which is only for your agents.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(STEP_ONE_HELP_LINE)).not.toBeInTheDocument();
+});
+
 test("'Shared with everyone on this team' describes Add my own", async () => {
   renderApp("/onboarding", pending);
   expect(await screen.findByRole("radio", { name: "Add my own" })).toHaveAccessibleDescription(

@@ -22,6 +22,15 @@ export const GOOGLE_SIGN_IN_MSG = {
 export const GOOGLE_CONSENT_NOTE =
   "Only your agents can use this account. Google's terms don't allow sharing one person's plan.";
 
+/** The free-plan hint (CPO, PR 7 round 1): it sits next to the consent note, never on the harness card. */
+export const GOOGLE_FREE_PLAN = "The free plan works.";
+
+/**
+ * The Google method's second line, in Add credential and in onboarding's sign-in row (CPO, PR 7 round 1): what it
+ * runs, as ChatGPT's "(runs Codex)", then the consent note and the free plan.
+ */
+export const GOOGLE_METHOD_HINT = `(runs Antigravity) ${GOOGLE_CONSENT_NOTE} ${GOOGLE_FREE_PLAN}`;
+
 /** agy's prompt takes the code or the whole callback URL (spec §16 S2). */
 const GOOGLE_CODE: CodeFieldCopy = {
   label: "Code or address",

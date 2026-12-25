@@ -4,8 +4,13 @@ import { Link, Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { onboardingQueryOptions } from "@/features/onboarding/api";
 import { OnboardingFrame, type StepState } from "@/features/onboarding/onboarding-frame";
-import { STEP_ONE_HELP, StepConnectBody } from "@/features/onboarding/step-connect";
+import {
+  STEP_ONE_HELP,
+  STEP_ONE_HELP_WITH_GOOGLE,
+  StepConnectBody,
+} from "@/features/onboarding/step-connect";
 import { STEP_MEET_FINISHING, StepMeetBody } from "@/features/onboarding/step-meet";
+import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
 import { credentialsQueryOptions } from "@/features/settings/api";
 import { codexSignInQueryOptions } from "@/features/settings/codex-sign-in/api";
 import { usePickableCredentials } from "@/features/settings/pickable-credentials";
@@ -65,6 +70,10 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
   // A failed GET reads as no attempt, as in Settings.
   const claude = useQuery(signInQueryOptions);
   const codex = useQuery(codexSignInQueryOptions);
+  // The Google row shows only where agy can sign in: the help names it only then. Its first answer is waited for,
+  // so the help never changes under the person; only the first, as the rows' own mount refetches a failed GET (an
+  // errored query refetches as pending), which would unmount them again.
+  const agy = useQuery(agySignInQueryOptions);
   // The route's guard has loaded the session before this renders.
   const me = useQuery(sessionQueryOptions).data?.user;
   return (
@@ -72,8 +81,8 @@ function StepConnect({ search }: { search: OnboardingSearch }) {
       step={1}
       heading={choosing ? CHOOSE_HEADING : CONNECT_HEADING}
       // The help line belongs to the first account only: choosing among the team's has none (spec §7.3).
-      help={choosing ? undefined : STEP_ONE_HELP}
-      state={stepState([credentials], [claude, codex])}
+      help={choosing ? undefined : agy.data?.available ? STEP_ONE_HELP_WITH_GOOGLE : STEP_ONE_HELP}
+      state={stepState([credentials], [claude, codex, ...(agy.isFetched ? [] : [agy])])}
       onRetry={() => retry([credentials])}
     >
       {credentials.data && me ? (

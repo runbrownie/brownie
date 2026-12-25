@@ -14,13 +14,6 @@ import { HarnessLogo } from "@/components/harness-logo";
 import { ReadOnlyLine } from "@/components/read-only-line";
 import type { HarnessOption } from "@/features/harnesses/use-harness-options";
 
-const SIGN_IN_HINTS: Partial<Record<HarnessId, string>> = Object.fromEntries(
-  Object.values(HARNESSES).flatMap((h) => {
-    const hint = h.credentialHints?.google;
-    return hint === undefined ? [] : [[h.id, hint]];
-  }),
-);
-
 /** With three or more cards, each needs at least this much to sit 3-up; narrower, they stack (DESIGN: Choice cards). */
 const MIN_CARD_REM = 11;
 const CARD_GAP_REM = 0.5;
@@ -84,10 +77,10 @@ function usePicker(): PickerState {
   return state;
 }
 
-/** The card's second line. A signed-out harness with a sign-in method that has a hint (Antigravity: "Free plan works") says it instead of "Not signed in". */
+/** The card's second line: the same words on every harness (Antigravity's free-plan hint lives in its Method hint). */
 function statusNote(o: HarnessOption): string {
   if (o.status === "not-installed") return "Not installed";
-  if (o.status === "signed-out") return SIGN_IN_HINTS[o.id] ?? "Not signed in";
+  if (o.status === "signed-out") return "Not signed in";
   return `${o.credentialCount} credential${o.credentialCount === 1 ? "" : "s"}`;
 }
 

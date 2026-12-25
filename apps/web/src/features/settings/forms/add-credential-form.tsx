@@ -21,7 +21,7 @@ import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
 import { agySignInQueryOptions } from "@/features/settings/agy-sign-in/api";
 import {
-  GOOGLE_CONSENT_NOTE,
+  GOOGLE_METHOD_HINT,
   GOOGLE_SIGN_IN_MSG,
   GoogleSignInPanel,
 } from "@/features/settings/agy-sign-in/google-sign-in";
@@ -76,7 +76,7 @@ const KIND_OF_METHOD: Record<Method, CredentialKind> = {
 };
 /** A Method's own hint where the spec gives one, ahead of the harness's kind hint (spec §8, §16 S4). */
 const METHOD_HINTS: Partial<Record<HarnessId, Partial<Record<Method, string>>>> = {
-  antigravity: { google: GOOGLE_CONSENT_NOTE, api_key: GOOGLE_SIGN_IN_MSG.apiKeyHint },
+  antigravity: { google: GOOGLE_METHOD_HINT, api_key: GOOGLE_SIGN_IN_MSG.apiKeyHint },
 };
 const CLAUDE: { id: HarnessId; credentialKinds: readonly CredentialKind[] } = {
   id: "claude",

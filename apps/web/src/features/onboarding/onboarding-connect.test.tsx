@@ -39,9 +39,9 @@ test("onboarding offers Sign in with Google for Antigravity first, then a key", 
   const user = userEvent.setup();
   renderConnect();
   const row = await screen.findByRole("button", { name: /Sign in with Google/ });
-  // The consent note is the row's second line.
+  // The row's second line: what it runs, as ChatGPT's "(runs Codex)", the consent note and the free plan.
   expect(row).toHaveTextContent(
-    "Only your agents can use this account. Google's terms don't allow sharing one person's plan.",
+    "Sign in with Google(runs Antigravity) Only your agents can use this account. Google's terms don't allow sharing one person's plan. The free plan works.",
   );
   // The key stays one step behind the sign-in, under its own toggle.
   const toggle = screen.getByRole("button", { name: "Use an API key or token" });
