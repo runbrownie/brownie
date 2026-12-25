@@ -56,6 +56,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   localStorage.clear();
 });
 
@@ -201,6 +202,27 @@ test("three harness cards render as one column of radios in a 30rem field", asyn
 
 test("three harness cards go 3-up only when each gets 11rem, never 2 + 1", async () => {
   stubPageWidth(560);
+  mockWorld({ credentials: claudeTwo, extra: threeInstalled });
+  render(<Form />, { wrapper });
+  expect(await screen.findByRole("radiogroup", { name: "Harness" })).toHaveAttribute(
+    "data-layout",
+    "row",
+  );
+});
+
+test("a wide field shows three cards 3-up from the first paint, before any resize report", async () => {
+  // A ResizeObserver that never reports: only the synchronous measure can place them.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 560,
+  } as DOMRect);
   mockWorld({ credentials: claudeTwo, extra: threeInstalled });
   render(<Form />, { wrapper });
   expect(await screen.findByRole("radiogroup", { name: "Harness" })).toHaveAttribute(

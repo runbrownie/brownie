@@ -13,7 +13,7 @@ import { fakeMatchMedia } from "@/test/fake-match-media";
 import { renderInRouter } from "@/test/render-in-router";
 import { agentSummary } from "@/test/session-fixtures";
 import { useAgentDetailsPanel } from "./agent-details";
-import { BackgroundTasksPanel, backgroundTitleId } from "./background-tasks";
+import { BackgroundTasksPanel, backgroundTitleId, useStopAll } from "./background-tasks";
 import { formatTime } from "./format";
 import { useStopCrons } from "./stop-crons";
 import type { BackgroundRow } from "./use-background-rows";
@@ -40,6 +40,12 @@ const twelve = (): BackgroundTask[] =>
     startedAt,
   }));
 
+/** The panel as its container holds it: the stop's state lives above it. */
+function Panel(props: Omit<Parameters<typeof BackgroundTasksPanel>[0], "stopAll">) {
+  const stopAll = useStopAll(props.agent.ref, props.agent.background.tasks.length > 0);
+  return <BackgroundTasksPanel {...props} stopAll={stopAll} />;
+}
+
 const renderPanel = async (props: {
   handle?: string;
   status?: "waiting" | "working";
@@ -53,7 +59,7 @@ const renderPanel = async (props: {
     background: { tasks: props.rows.map((r) => r.task), crons: props.crons ?? 0 },
   });
   const view = renderInRouter(
-    <BackgroundTasksPanel agent={agent} rows={props.rows} allEnded={props.allEnded ?? false} />,
+    <Panel agent={agent} rows={props.rows} allEnded={props.allEnded ?? false} />,
   );
   await waitFor(() => expect(view.container.querySelector("[data-task-row]")).not.toBeNull());
   return view;
@@ -373,9 +379,7 @@ const agyPanel = async (respond: () => Promise<Response>) => {
     harnessCapabilities: HARNESSES.antigravity.capabilities,
     background: { tasks: [shell("t1")], crons: 0 },
   });
-  const view = renderInRouter(
-    <BackgroundTasksPanel agent={agent} rows={[row("t1")]} allEnded={false} />,
-  );
+  const view = renderInRouter(<Panel agent={agent} rows={[row("t1")]} allEnded={false} />);
   await waitFor(() => expect(view.container.querySelector("[data-task-row]")).not.toBeNull());
   return { fetchMock, agent };
 };
@@ -426,6 +430,39 @@ test("a failed stop shows the line in the popover, and the action can be tried a
   );
 });
 
+test("closing and reopening the popover while it stops keeps Stopping…: no second interrupt", async () => {
+  const interrupts: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string | URL | Request) => {
+      if (String(url).includes("/interrupt")) {
+        interrupts.push(String(url));
+        return new Promise<Response>(() => {});
+      }
+      return accepted();
+    }),
+  );
+  renderInRouter(
+    <Harness
+      initial={waiting({
+        harness: "antigravity",
+        harnessCapabilities: HARNESSES.antigravity.capabilities,
+      })}
+    />,
+  );
+  const button = await trigger();
+  await userEvent.click(button);
+  await userEvent.click(await screen.findByRole("button", { name: "Stop all background work" }));
+  expect(interrupts).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await userEvent.click(button);
+  const again = await screen.findByRole("button", { name: "Stopping…" });
+  expect(again).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(again);
+  expect(interrupts).toHaveLength(1);
+});
+
 test("a harness that stops each task on its own has no Stop all background work", async () => {
   await renderPanel({ rows: [row("t1")] });
   expect(
@@ -441,7 +478,7 @@ test("all ended: no Stop all background work", async () => {
     background: { tasks: [], crons: 0 },
   });
   renderInRouter(
-    <BackgroundTasksPanel
+    <Panel
       agent={agent}
       rows={[row("t1", { ended: { outcome: "completed", at: startedAt } })]}
       allEnded

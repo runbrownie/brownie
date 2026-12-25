@@ -182,7 +182,9 @@ export function useAgySignIn(o: {
   // Closing the panel ends a waiting attempt on the server (its PTY), fire and forget. Past the code the outcome is
   // seconds away and the server refuses a cancel, so it is left to land.
   const cancelOnClose = useRef(false);
-  cancelOnClose.current = ready;
+  useLayoutEffect(() => {
+    cancelOnClose.current = ready;
+  }, [ready]);
   useEffect(
     () => () => {
       if (cancelOnClose.current) void cancelAgySignIn().catch(() => {});

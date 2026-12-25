@@ -34,21 +34,29 @@ type PickerLayout = "pair" | "stack" | "row";
  */
 function usePickerLayout(count: number) {
   const ref = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [layout, setLayout] = useState<PickerLayout>(count < 3 ? "pair" : "stack");
   useLayoutEffect(() => {
     const el = ref.current;
+    if (count < 3) {
+      setLayout("pair");
+      return;
+    }
     if (!el) return;
+    // The root font size once per measure, never per render.
+    const fit = (width: number) => {
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const need = (count * MIN_CARD_REM + (count - 1) * CARD_GAP_REM) * rem;
+      setLayout(count === 3 && width >= need ? "row" : "stack");
+    };
+    // Measured before paint, so a wide field never shows a stack first.
+    fit(el.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width;
-      if (w !== undefined) setWidth(w);
+      if (w !== undefined) fit(w);
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
-  if (count < 3) return [ref, "pair"] as const;
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  const need = (count * MIN_CARD_REM + (count - 1) * CARD_GAP_REM) * rem;
-  const layout: PickerLayout = count === 3 && width >= need ? "row" : "stack";
+  }, [count]);
   return [ref, layout] as const;
 }
 

@@ -85,10 +85,16 @@ import { cancelCreateAttempt } from "./sign-in/use-sign-in";
 const FIELDS = ["value"] as const;
 
 /** The sign-in button a deleted token comes back with, by kind (CPO): Google and ChatGPT name their own. */
-function signInAgainWith(kind: CredentialSummary["kind"] | undefined) {
-  if (kind === "google") return "Sign in with Google";
-  if (kind === "chatgpt") return "Sign in with ChatGPT";
-  return "Sign in with Claude";
+const SIGN_IN_AGAIN_WITH: Record<Exclude<CredentialSummary["kind"], "api_key">, string> = {
+  oauth_token: "Sign in with Claude",
+  chatgpt: "Sign in with ChatGPT",
+  google: "Sign in with Google",
+};
+
+/** The delete confirm's body (CPO): what is erased and, for a sign-in, how it comes back. */
+function deleteBody(c: CredentialSummary): ReactNode {
+  if (c.kind === "api_key") return "Its API key is erased and can't be shown again.";
+  return `Its token is erased and can't be shown again. To use it later, add it again with ${SIGN_IN_AGAIN_WITH[c.kind]}.`;
 }
 
 type Outcome = { tone: "success" | "error" | "pending"; content: ReactNode; focusKey?: number };
@@ -765,16 +771,8 @@ export function CredentialsSection(p: { arriveAt?: string }) {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`Delete credential ${confirming?.name ?? ""}?`}
-        body={
-          confirming?.kind === "api_key" ? (
-            "Its API key is erased and can't be shown again."
-          ) : (
-            <>
-              Its token is erased and can't be shown again. To use it later, add it again with{" "}
-              {signInAgainWith(confirming?.kind)}.
-            </>
-          )
-        }
+        // No credential yet, no body: never one kind's copy standing in for another's.
+        body={confirming ? deleteBody(confirming) : null}
         confirmLabel={`Delete ${confirming?.name ?? ""}`}
         pendingLabel="Deleting…"
         onConfirm={() => (confirming ? remove(confirming) : undefined)}

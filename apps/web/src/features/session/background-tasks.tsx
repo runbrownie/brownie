@@ -22,11 +22,14 @@ export function BackgroundTasksPanel({
   agent,
   rows,
   allEnded,
+  stopAll,
   onNavigate,
 }: {
   agent: AgentSummary;
   rows: BackgroundRow[];
   allEnded: boolean;
+  /** "Stop all background work"'s state, kept by the container: it outlives the panel closing. */
+  stopAll: StopAll;
   /** A row's "View in session" navigated: the popover closes. */
   onNavigate?: () => void;
 }) {
@@ -69,7 +72,7 @@ export function BackgroundTasksPanel({
       {/* No per-task stop (spec §4): one action stops it all, with or without an open turn. */}
       {!allEnded &&
         agent.harnessCapabilities?.backgroundTasks === true &&
-        agent.harnessCapabilities.stopTask === false && <StopAllBackground agentRef={agent.ref} />}
+        agent.harnessCapabilities.stopTask === false && <StopAllBackground {...stopAll} />}
       <p role="status" aria-live="polite" className="sr-only">
         {allEnded ? "Nothing in flight now" : ""}
       </p>
@@ -88,24 +91,37 @@ const STOP_ALL = {
 /** An accepted stop that ended nothing by then can be tried again (Stop's own fallback, U3 §6.1). */
 const STOP_FALLBACK_MS = 10_000;
 
+export type StopAll = { phase: "idle" | "stopping" | "failed"; stop(): void };
+
 /**
- * "Stop all background work" (spec §4, §16): one click, no confirm, like Stop. It sends the interrupt, which for a
- * harness with no `stop_task` cancels the session's work (`session/cancel`). It reads "Stopping…" with a spinner until
- * the tasks end (the panel then drops it); a failure is a crimson line under it.
+ * "Stop all background work"'s state (spec §4, §16): one click, no confirm, like Stop. It sends the interrupt, which
+ * for a harness with no `stop_task` cancels the session's work (`session/cancel`). It is "stopping" until the tasks end
+ * (the panel then drops the action) or the fallback passes, "failed" when the request failed. Kept by the container, so
+ * closing and reopening the popover while it stops can't send a second interrupt.
  */
-function StopAllBackground({ agentRef }: { agentRef: string }) {
-  const [phase, setPhase] = useState<"idle" | "stopping" | "failed">("idle");
+export function useStopAll(agentRef: string, inFlight: boolean): StopAll {
+  const [phase, setPhase] = useState<StopAll["phase"]>("idle");
   const stopping = phase === "stopping";
+  // Everything ended: the next work starts with the action fresh.
+  useEffect(() => {
+    if (!inFlight) setPhase("idle");
+  }, [inFlight]);
   useEffect(() => {
     if (!stopping) return;
     const t = setTimeout(() => setPhase((p) => (p === "stopping" ? "idle" : p)), STOP_FALLBACK_MS);
     return () => clearTimeout(t);
   }, [stopping]);
-  function stop() {
+  const stop = useCallback(() => {
     if (stopping) return;
     setPhase("stopping");
     postInterrupt(agentRef).catch(() => setPhase("failed"));
-  }
+  }, [agentRef, stopping]);
+  return { phase, stop };
+}
+
+/** The action: "Stopping…" with a spinner while it stops; a failure is a crimson line under it. */
+function StopAllBackground({ phase, stop }: StopAll) {
+  const stopping = phase === "stopping";
   return (
     <div className="flex flex-col items-start gap-1 px-1 pt-2 text-[0.8125rem] leading-[1.125rem]">
       <Button
@@ -166,8 +182,15 @@ export function BackgroundTasks({
   const mobile = useIsMobile();
   const { rows, allEnded } = useBackgroundRows(agent.background, agent.ref, open);
   const onNavigate = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const stopAll = useStopAll(agent.ref, agent.background.tasks.length > 0);
   const panel = (
-    <BackgroundTasksPanel agent={agent} rows={rows} allEnded={allEnded} onNavigate={onNavigate} />
+    <BackgroundTasksPanel
+      agent={agent}
+      rows={rows}
+      allEnded={allEnded}
+      stopAll={stopAll}
+      onNavigate={onNavigate}
+    />
   );
   const labelledBy = backgroundTitleId(agent.ref);
   if (mobile)
