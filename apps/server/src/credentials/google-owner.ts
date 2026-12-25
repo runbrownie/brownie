@@ -11,16 +11,18 @@ export const GOOGLE_CREDENTIAL_NOT_YOURS = (name: string) =>
 
 /**
  * Spec §16 M3: a Google sign-in is its adder's own, so only agents that person owns may use it. The refusal for
- * `ownerId` (the user an agent belongs to) using `cred`; null when allowed. API keys, and a sign-in with no recorded
- * adder, are shared.
+ * `ownerId` (the user an agent belongs to; null: it couldn't be resolved) using `cred`; null when allowed. API keys are
+ * shared. It fails closed: a sign-in with no recorded adder (its adder deleted, `created_by` set null) is nobody's, and
+ * an agent with no resolvable owner can use no sign-in.
  */
 export function googleOwnerIssue(
   cred: { name: string; kind: string; createdBy: string | null },
-  ownerId: string,
+  ownerId: string | null,
 ): string | null {
-  return cred.kind === "google" && cred.createdBy !== null && cred.createdBy !== ownerId
-    ? GOOGLE_CREDENTIAL_NOT_YOURS(cred.name)
-    : null;
+  if (cred.kind !== "google") return null;
+  return cred.createdBy !== null && ownerId !== null && cred.createdBy === ownerId
+    ? null
+    : GOOGLE_CREDENTIAL_NOT_YOURS(cred.name);
 }
 
 /** The user an agent belongs to: its `reportsTo` chain walked up to the human at its top (a spawned agent: its spawner's). */

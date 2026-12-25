@@ -283,7 +283,7 @@ describe("who can use a google sign-in", () => {
   const orViewer = { kind: "human", userId: "u-or" } as const;
   const samViewer = { kind: "human", userId: "u-sam" } as const;
   /** What saving agent.yaml naming `credential` for an agent whose owner is `owner` finds wrong. */
-  const saveIssues = async (credential: string, owner: string) =>
+  const saveIssues = async (credential: string, owner: string | null) =>
     validateConfigWrite({
       target: "agent",
       persistent: true,
@@ -329,6 +329,36 @@ describe("who can use a google sign-in", () => {
     const row = await rowOf(NAME);
     expect(googleOwnerIssue(row, "u-sam")).toBe(GOOGLE_CREDENTIAL_NOT_YOURS(NAME));
     expect(googleOwnerIssue(row, "u-or")).toBeNull();
+  });
+
+  // credentials.created_by is ON DELETE SET NULL: a sign-in whose adder is gone is nobody's, never everyone's.
+  const ORPHAN = "orphan-google";
+  test("a google sign-in with no recorded adder is nobody's: hidden, refused at save and at start", async () => {
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: ORPHAN,
+      harness: "antigravity",
+      kind: "google",
+      valueEnc: null,
+      accountKey: agyAccountKey("orphan@example.com"),
+      createdBy: null,
+    });
+    const names = async (v: Viewer) => (await svc.list(v)).map((c) => c.name);
+    expect(await names(orViewer)).not.toContain(ORPHAN);
+    expect(await names(samViewer)).not.toContain(ORPHAN);
+    // An agent acting for no one sees no sign-in with no adder either.
+    expect(await names({ kind: "agent", agentId: "a1", actsFor: null })).not.toContain(ORPHAN);
+    expect(await names(SYSTEM)).toContain(ORPHAN);
+    expect(await saveIssues(ORPHAN, "u-or")).toEqual([GOOGLE_CREDENTIAL_NOT_YOURS(ORPHAN)]);
+    expect(googleOwnerIssue(await rowOf(ORPHAN), "u-or")).toBe(GOOGLE_CREDENTIAL_NOT_YOURS(ORPHAN));
+  });
+
+  test("an agent whose owner can't be resolved can't use a google sign-in", async () => {
+    expect(await saveIssues(NAME, null)).toEqual([GOOGLE_CREDENTIAL_NOT_YOURS(NAME)]);
+    expect(googleOwnerIssue(await rowOf(NAME), null)).toBe(GOOGLE_CREDENTIAL_NOT_YOURS(NAME));
+    // An API key doesn't need an owner.
+    expect(await saveIssues(KEYS_NAME, null)).toEqual([]);
+    expect(googleOwnerIssue(await rowOf(KEYS_NAME), null)).toBeNull();
   });
 
   test("api keys stay shared", async () => {

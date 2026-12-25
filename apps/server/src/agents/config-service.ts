@@ -137,18 +137,13 @@ export async function configRefs(
   return {
     credentials: new Map(credentials.map((c) => [c.name, c.harness])),
     googleOwners: new Map(
-      credentials.flatMap((c) =>
-        c.kind === "google" && c.createdBy ? [[c.name, c.createdBy]] : [],
-      ),
+      credentials.flatMap((c) => (c.kind === "google" ? [[c.name, c.createdBy] as const] : [])),
     ),
     profiles: names(profiles),
     secrets: new Set(secrets.map((s) => s.key)),
     kits: validKits,
   };
 }
-
-/** `ownerId` for a write whose owner is known (spec §16 M3). */
-const ownerFields = (ownerId: string | undefined) => (ownerId !== undefined ? { ownerId } : {});
 
 /** An agent's configuration: read (`GET …/config`) and saved (`PUT …/configure`, the org tools), spec §8.3. */
 export class ConfigService {
@@ -892,7 +887,8 @@ export class ConfigService {
       ...(persona !== undefined ? { afterPersona: persona } : {}),
       actor,
       handle: row.handle,
-      ...ownerFields(await owningUserId(this.d.db, row)),
+      // Fails closed: an owner that can't be resolved can't use a Google sign-in.
+      ownerId: (await owningUserId(this.d.db, row)) ?? null,
       refs: await this.refs("write", refsDb),
       localKits,
       runners: this.d.runners,

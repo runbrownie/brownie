@@ -50,16 +50,22 @@ export type ConfigWrite = {
   actor: Actor;
   /** The agent's handle, for its refusals (an agent target). */
   handle?: string;
-  /** The user the agent belongs to, when known: a Google sign-in another user added is refused (spec §16 M3). */
-  ownerId?: string;
+  /**
+   * The user the agent belongs to: a Google sign-in another user added is refused (spec §16 M3). Null: the write's
+   * owner couldn't be resolved, and every Google sign-in is refused. Unset: not checked (a read's issues).
+   */
+  ownerId?: string | null;
   /** The profile's folder name, for its refusals (a profile target). */
   name?: string;
   /** What the references must name: credentials, valid profiles, secret keys and valid kits. */
   refs: {
     /** Each credential's name with the harness it is for. */
     credentials: Map<string, HarnessId>;
-    /** Each Google sign-in's name with the user who added it (spec §16 M3): only that user's agents may use it. */
-    googleOwners?: Map<string, string>;
+    /**
+     * Each Google sign-in's name with the user who added it (spec §16 M3): only that user's agents may use it. Null: no
+     * recorded adder (deleted since), nobody's.
+     */
+    googleOwners?: Map<string, string | null>;
     profiles: Set<string>;
     secrets: Set<string>;
     kits: Set<string>;

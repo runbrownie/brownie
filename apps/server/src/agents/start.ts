@@ -305,7 +305,8 @@ export function createPrepareStart(d: {
       if (mismatch) throw new AgentStartError(mismatch, "credentials");
       // Spec §16 M3: a Google sign-in is its adder's own; an agent of another user can't start on it.
       const owningUser = await owningUserId(d.db, agent);
-      const notYours = owningUser !== undefined ? googleOwnerIssue(cred, owningUser) : null;
+      // Fails closed: an owner that can't be resolved can't use a Google sign-in.
+      const notYours = googleOwnerIssue(cred, owningUser ?? null);
       if (notYours) throw new AgentStartError(notYours, "credentials");
       const credentialId = cred.id;
       let credentialValue: string | undefined;

@@ -244,13 +244,14 @@ export class CredentialService {
 
   async list(viewer: Viewer): Promise<CredentialSummary[]> {
     const all = await this.d.db.select().from(schema.credentials);
-    // Spec §16 M3: a Google sign-in is its adder's own, so another user's list leaves it out (the system sees all).
+    // Spec §16 M3: a Google sign-in is its adder's own, so another user's list leaves it out (the system sees all). One
+    // with no recorded adder (deleted since) is nobody's.
     const user =
       viewer.kind === "human" ? viewer.userId : viewer.kind === "agent" ? viewer.actsFor : null;
     const rows =
       viewer.kind === "system"
         ? all
-        : all.filter((r) => r.kind !== "google" || r.createdBy === null || r.createdBy === user);
+        : all.filter((r) => r.kind !== "google" || (r.createdBy !== null && r.createdBy === user));
     // One read of the agents' configs for every credential listed.
     const snapshot = await this.d.readModel.agents(viewer);
     return Promise.all(

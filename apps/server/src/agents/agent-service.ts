@@ -1398,7 +1398,9 @@ export class AgentService {
       ...(persona !== null ? { afterPersona: persona } : {}),
       actor: PROFILE_AUTHOR,
       handle: b.handle,
-      ownerId: manager.kind === "agent" ? await owningUserId(db, manager.row) : manager.id,
+      // Fails closed: an owner that can't be resolved can't use a Google sign-in (spec §16 M3).
+      ownerId:
+        manager.kind === "agent" ? ((await owningUserId(db, manager.row)) ?? null) : manager.id,
       refs: await configRefs(db, this.d.kits, "write"),
       // Read only for an agent actor: an agent's create is judged on its additions below.
       localKits: new Set(),
