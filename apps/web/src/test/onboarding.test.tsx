@@ -1487,11 +1487,19 @@ test.each([
     "Default (gpt-b)",
     "Default (high)",
   ],
+  // Antigravity words both rows as its own default.
+  ["Antigravity", [{ id: "gemini-a" }], "Antigravity default", "Antigravity default"],
 ] satisfies [string, Onboarding["options"]["models"], string, string][])(
   "%s: Model and Effort start on the New agent form's unset rows",
-  async (_, models, model, effort) => {
+  async (name, models, model, effort) => {
     api.on("GET /api/onboarding?", () =>
-      json(withOptions({ models, efforts: [...HARNESSES.claude.efforts] })),
+      json(
+        withOptions({
+          models,
+          efforts: [...HARNESSES.claude.efforts],
+          ...(name === "Antigravity" ? { harnesses: ["antigravity"] } : {}),
+        }),
+      ),
     );
     renderApp(STEP_TWO, pending);
     await ready();
