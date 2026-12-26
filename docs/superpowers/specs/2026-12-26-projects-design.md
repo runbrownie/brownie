@@ -76,7 +76,7 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **Ending an agent never waits for the drive** (CPO). Terminate waits for the lists today, before it stops the process (`apps/server/src/spawning/terminate-service.ts:147`). It and archive now queue the writes and go on.
 
-**Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. PR 1 changes that: a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has less access, not more.
+**Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. This is a bug on `main` today, so PR 1 fixes it in its own commit with its own test (CTO): a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has less access, not more.
 
 **Boot.** A failure on `/shared` or Everyone stops the boot, as `/team` does today. A failure on one project is logged and retried, so one bad project can't keep Brownie down.
 
@@ -132,7 +132,7 @@ Today a failed write after an org change is logged and left until the next boot 
 - an agent moved to another runner, with both its old and new token;
 - a Chief of Staff's spawned agent, and a persistent agent the Chief created.
 
-**The boundary test,** from inside a real Docker agent container, on this machine and over an SSH Docker runner, with and without Docker inside: the agent can read no drive token, and can't reach the drive's API. It passes today, except over SSH with Docker inside, which wasn't tested (see the checks). PR 1 ships it. The parts that need Sysbox run by hand, because CI has none. All of the isolation above rests on this.
+**The boundary test,** from inside a real Docker agent container, on this machine and over an SSH Docker runner, with and without Docker inside: the agent can read no drive token, and can't reach the drive's API. It passes today, except over SSH with Docker inside, which wasn't tested (see the checks). PR 1 ships it. The parts that need Sysbox run by hand, because CI has none. SSH with Docker inside is a manual check for Or; until it passes, the docs don't claim isolation there (CTO). All of the isolation above rests on this.
 
 **Tests with the fake drive:** the drive refusing or hanging on a removal; the save failing after the drive write; a sync racing a removal; a timed-out write that lands late; an ended agent's retry; a move whose list write fails; one bad project at boot.
 
@@ -190,6 +190,8 @@ Each PR ships its own part of the DESIGN.md changes.
 - mindmount removes at most 100,000 files or versions per call, so larger projects take several.
 - **What stays:** file names, sizes, times and who changed them, in mindmount's log, which only an admin token can read. Large files leave S3 about an hour later. No text says "history is gone" (CPO).
 
+**Tests for a reused folder name** (CTO), against real mindmount: delete a project, create one with the same folder, and check that its agent finds none of the old files, that no old version is left on the drive, and that an upload started before the delete doesn't appear.
+
 **The request.** A Chief of Staff asks with a reason, for an archived project only; for a live one the tool answers "Archive it first". It uses the existing request service, expiry and Inbox.
 - Approving takes the typed name and runs the delete above. `approving_since` is saved with `delete_started_at`. While it is set, the request can't expire, be declined or be withdrawn.
 - If the delete fails, `approving_since` is cleared and the request is open again. Boot clears any that a crash left.
@@ -204,7 +206,7 @@ Each PR ships its own part of the DESIGN.md changes.
 
 This is a workaround. A code comment links our mindmount request, that a replaced file should keep its history, so it can be removed later (P).
 
-**The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). A test checks that a reused name shows nothing of the old project, its file names included (CPO). *For Or: the alternative is never reusing a folder name.*
+**The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). Tests check that a reused name shows nothing of the old project in Deleted files, in a file's versions or after a late upload, file names included (CPO, CTO). *For Or: the alternative is never reusing a folder name.*
 
 **Deleted files** come from the log's deletes within 30 days and after the cutoff, without replaced files and paths that exist now.
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
