@@ -7,9 +7,10 @@ const { agents, projectAgents } = schema;
 /**
  * Projects spec §2.1: the drive subjects that get a live project's folder, by id. They are the assigned persistent
  * agents (minus `without`), every Chief of Staff, and what those spawned, at any depth (at most 32 levels, as
- * `managerChain`). An archived root gives nothing to anyone below it. The walk stops at a persistent agent, which needs its own assignment.
- * It passes through sessions, which can spawn but use their owner's subject, and through ended agents; neither gets an
- * entry. It doesn't read whether the project is archived: that list is empty, and the caller writes it.
+ * `managerChain`). An archived root gives nothing to anyone below it. The walk stops at a persistent agent, which needs
+ * its own assignment. It passes through sessions, which can spawn but use their owner's subject, and through ended
+ * agents; neither gets an entry. It doesn't read whether the project is archived: that list is empty, and the caller
+ * writes it.
  */
 export async function projectSubjects(
   db: Pick<Db, "execute">,

@@ -404,6 +404,9 @@ export function loggerOptions(config: Config) {
   };
 }
 
+/** The longest any one drive call in the lists' queue may take (projects spec §2.3). */
+const ACL_TIMEOUT_MS = 10_000;
+
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: deps.logger ?? loggerOptions(config),
@@ -429,14 +432,25 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
   let accounts: (() => Promise<AccountCarrier[]>) | undefined;
   let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
+  // Its queue waits for every call, so a drive that hangs must fail one. Everyone else's calls may take long (a file).
   const acl = new AclSync({
     db: deps.db,
-    drive,
+    drive:
+      deps.drive ??
+      httpDriveClient({
+        url: config.driveUrl,
+        token: () => driveTokens.admin(),
+        timeoutMs: ACL_TIMEOUT_MS,
+      }),
+    log: app.log,
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
   });
-  await acl.syncAll();
+  await acl.syncAll().catch((err) => {
+    acl.stop();
+    throw err;
+  });
 
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
@@ -1518,6 +1532,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.addHook("onClose", async () => {
     // A send still waiting for a boot that failed must not hold the agent listener open.
     router.close();
+    acl.stop();
     unwatchRunners?.();
     await push.stop();
     expiryCheck.stop();

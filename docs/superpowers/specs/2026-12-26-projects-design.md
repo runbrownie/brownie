@@ -70,13 +70,13 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **One queue, and one lock order.** The drive write and the save run in one `AclSync` job, so another sync can't put a removed agent back between the two (P). Inside a job, rows are locked in the order project, then request. Nothing waits for the queue while it holds a row lock or an open transaction, because Postgres can't see that deadlock.
 
-**A write that times out.** The drive client has no timeout (`apps/server/src/drive/client.ts:146`). Every drive call made inside the queue gets 10 s. A timed-out write can still land later, over a newer one (tested). So its folder is marked unsettled: the list is written from the database, read back, and read again after a minute, until it matches.
+**A write that times out.** The drive client has no timeout (`apps/server/src/drive/client.ts:146`). Every drive call made inside the queue gets 10 s. A timed-out write can still land later, over a newer one (tested). So its folder is marked unsettled: once a write of it succeeds, the list is written again from the database 60 s later. If a write times out again, this starts over. The folder is settled after that second success.
 
-**Retries.** Every shared list whose write failed is retried from the database with growing waits, up to a minute apart, until it works. This lives in memory, because boot writes every list (`apps/server/src/app.ts:439`). It is its own step, not another call at the end of `syncAfterOrgChange`, where one failure skips the rest.
+**Retries.** Every list whose write failed is retried from the database until it works. One timer serves them all: the wait between passes grows from 1 s to a minute, and is 1 s again once a pass succeeds with anything. A pass ends at the first timeout or lost connection, so a drive that hangs doesn't hold up a removal. This lives in memory, because boot writes every list (`apps/server/src/app.ts:439`). It is its own step, not another call at the end of `syncAfterOrgChange`, where one failure skips the rest.
 
 **Ending an agent never waits for the drive** (CPO). Terminate waits for the lists today, before it stops the process (`apps/server/src/spawning/terminate-service.ts:147`). It and archive now queue the writes and go on.
 
-**Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. This is a bug on `main` today, so PR 1 fixes it in its own commit with its own test (CTO): a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has less access, not more.
+**Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. This is a bug on `main` today, so PR 1 fixes it in its own commit with its own test (CTO): a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has no access under its new token. Its old token still works, which matters only if the old runner can't be reached and its workload is still running.
 
 **Boot.** A failure on `/shared` or Everyone stops the boot, as `/team` does today. A failure on one project is logged and retried, so one bad project can't keep Brownie down.
 
@@ -86,7 +86,7 @@ Today a failed write after an org change is logged and left until the next boot 
 - **Moved:** write the right list where the folder is now, then move it back. If something is in its old place, nothing is overwritten: the list stays right where the folder is, and the move is retried.
 - **Gone:** make it again with the right list and store its new id. People can restore its files from Deleted files.
 - **Files moved out one by one** take the permissions of their new place, as any file an assigned agent copies would. That is allowed.
-- **People can see that it happened** (CPO): a notice on the project's page, and on Everyone's, with the time Brownie noticed. For a folder that was gone, the row on the Projects list says so too. Dismissing it clears it for everyone, the log keeps the event, and a new event brings it back.
+- **The server's log says what happened.** There is no notice in the app (CPO). If the folder was deleted, people can restore its files from Deleted files.
 
 **A deleted project never comes back.** A list job reads the project's row when it runs, and does nothing for a project with no row or with `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts, except one that timed out: a delete waits until the folder is settled. PR 5 tests this race.
 

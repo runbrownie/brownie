@@ -3,7 +3,13 @@ import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import { managerChain } from "../principals/manager-chain.ts";
 import type { AccountCarrier } from "./account-carriers.ts";
-import type { AclEntry, DriveClient } from "./client.ts";
+import {
+  type AclEntry,
+  type DriveClient,
+  type DriveEntry,
+  DriveError,
+  noAnswer,
+} from "./client.ts";
 import {
   ACCOUNTS,
   ADMIN_ONLY_ROOTS,
@@ -11,14 +17,16 @@ import {
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
+  EVERYONE,
   isGeneratedFile,
   KITS,
   LIBRARY,
-  TEAM,
+  projectFolder,
 } from "./layout.ts";
+import { projectSubjects } from "./project-subjects.ts";
 import { subjectOf } from "./tokens.ts";
 
-const { agents, principals } = schema;
+const { agents, principals, projects, teamSettings } = schema;
 
 /** A shared skill's drive folder and the refs of the agents whose effective config has it (`skill-carriers.ts`). */
 export type SkillCarrier = { folder: string; refs: string[] };
@@ -27,6 +35,70 @@ type Subject = { id: string; generation: number };
 type AgentAclRow = Subject & { live: boolean };
 /** An agent whose folder is gone (its workspace deleted, or a deleted session): writing its ACL would bring it back. */
 type Gone = { gone: boolean };
+
+/** What a caller asks to be written. `reports`: every agent below this one. `shared`: Everyone and every project. */
+export type SyncJob =
+  | { kind: "agent"; agentId: string }
+  | { kind: "reports"; agentId: string }
+  | { kind: "shared" }
+  | { kind: "project"; projectId: string }
+  | { kind: "skills" }
+  | { kind: "accounts" };
+
+/**
+ * The jobs that write; the others are made of these. A project's goes by its folder, which never changes and is what
+ * a late write lands on, whichever project has the folder by then.
+ */
+type WriteJob =
+  | Exclude<SyncJob, { kind: "reports" | "shared" | "project" }>
+  | { kind: "everyone" }
+  | { kind: "folder"; folder: string };
+type Job = SyncJob | WriteJob;
+
+const keyOf = (j: Job): string => {
+  if ("agentId" in j) return `${j.kind}:${j.agentId}`;
+  if ("projectId" in j) return `${j.kind}:${j.projectId}`;
+  return "folder" in j ? `${j.kind}:${j.folder}` : j.kind;
+};
+
+/** How a job went. `silent`: the drive didn't answer, so nothing else should be tried now. `wrote`: something worked. */
+type Outcome = { error?: unknown; silent: boolean; wrote: boolean };
+
+/** Where the drive has the folder with this id; no `entry` when it is gone. */
+type Found = { id: string; entry?: DriveEntry };
+
+/** A folder in `/shared` and the list it must have. */
+type SharedFolder = {
+  /** The project's id, or `everyone`, for the log. */
+  project: string;
+  place: string;
+  /** Its id on the drive; null before its first write. */
+  id: string | null;
+  entries: AclEntry[];
+  store(id: string): Promise<unknown>;
+};
+
+const FIRST_RETRY_MS = 1000;
+const LONGEST_RETRY_MS = 60_000;
+/** How long after a write that worked a list is written again, when an earlier write of it got no answer. */
+const SETTLE_MS = 60_000;
+/** The longest a job waits for who carries what: that is read through clients that have no time limit of their own. */
+const CARRIERS_MS = 30_000;
+
+/** What `exclusive` gives its callback. The calls run one at a time, in the order they were made. */
+export interface ProjectLists {
+  /** Makes the folder of a new project, with an empty list and history on. A `taken` DriveError when it's there. */
+  create(folder: string): Promise<{ folderId: string }>;
+  /** Removes a folder that `create` made in this callback. */
+  discard(folder: string): Promise<void>;
+  /**
+   * Writes a project's list from the database, without the agents in `without` (and what they spawned), or `empty`. It
+   * reads what is committed: never call it inside an open transaction.
+   */
+  write(projectId: string, o?: { without?: string[]; empty?: boolean }): Promise<void>;
+}
+
+type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): void };
 
 const entry = (s: Subject, write: boolean): AclEntry => ({
   principal: `user:${subjectOf(s.id, s.generation)}`,
@@ -45,7 +117,7 @@ export function aclFor(row: AgentAclRow, chain: Subject[]): AclEntry[] {
 
 /**
  * An org change's ACL writes, after its commit: the agent's folder, then (`reports`) every folder below it, then
- * (`team`) `/team`. The change is committed, so a drive failure never fails it: it is logged, and the boot's `syncAll`
+ * (`team`) the shared folders. The change is committed, so a drive failure never fails it: it is logged, and the boot's `syncAll`
  * writes the same lists again.
  */
 export async function syncAfterOrgChange(
@@ -72,12 +144,31 @@ export async function syncAfterOrgChange(
 /**
  * The ACL writer (spec §7.3): it owns every entry on the drive and writes each carrier's whole list with the admin
  * token (`PUT /v1/acl` replaces it), with no diffing, so any call converges on the org chart as it is now. Calls run
- * one at a time: each reads the database and then writes, so a later call always writes last.
+ * one at a time: each reads the database and then writes, so a later call always writes last. So nothing may wait for a
+ * call while it holds a row lock or an open transaction, and nothing in the queue may call a method that queues.
+ *
+ * Projects spec §2.3: what fails is tried again until it works (`#failed`). A write that got no answer may still land
+ * over a newer one, so its list is written once more a minute after the next write that works (`#unsettled`).
  *
  * Sessions have no folder of their own: a session works in its owner's folder under the owner's subject.
  */
 export class AclSync {
-  #queue: Promise<unknown> = Promise.resolve();
+  /** Never rejects: a job's failure is its caller's. */
+  #queue: Promise<void> = Promise.resolve();
+  /** The jobs to try again, the longest untried first. One timer serves them all. */
+  readonly #failed = new Map<string, Job>();
+  #retry: NodeJS.Timeout | undefined;
+  #retryMs = FIRST_RETRY_MS;
+  #retrying = false;
+  /**
+   * The lists that a write without an answer may still land on. No `timer`: waiting for a write that works. `last`: the
+   * minute after it is over, so the next one that works settles it.
+   */
+  readonly #unsettled = new Map<string, { timer?: NodeJS.Timeout; last?: boolean }>();
+  #waiters: (() => void)[] = [];
+  /** By place: where its folder is while the place is taken, so that is logged once. */
+  readonly #blocked = new Map<string, string>();
+  #stopped = false;
 
   constructor(
     private readonly d: {
@@ -90,27 +181,98 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      log?: Log;
     },
   ) {}
+
+  /**
+   * Runs each job in the queue on its own, after the jobs before it. Never rejects: a failure is logged and tried again
+   * until it works. Once the drive doesn't answer, the jobs left go straight to the retry. No jobs: it waits for the
+   * queue so far.
+   */
+  async attempt(jobs: SyncJob[]): Promise<void> {
+    let silent = false;
+    await Promise.allSettled([
+      this.#queue,
+      ...jobs.map((job) =>
+        this.#serial(async () => {
+          if (silent) this.#keep(job);
+          else silent = (await this.#run(job)).silent;
+        }),
+      ),
+    ]);
+  }
+
+  /**
+   * One queue job that changes the drive and the database together: no other list is written while `fn` runs. If `fn`
+   * throws, every project it wrote or tried to write is written again from the database, and retried if that fails. So
+   * `fn` undoes its own rows before it throws. `fn` may not call this class: it would wait for itself.
+   */
+  exclusive<T>(fn: (lists: ProjectLists) => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.#serial(async () => {
+        const turn = this.#turn();
+        let answer: () => void;
+        let threw = false;
+        try {
+          const value = await fn(turn.lists);
+          answer = () => resolve(value);
+        } catch (err) {
+          threw = true;
+          answer = () => reject(err);
+        }
+        const { folders, silent } = await turn.end(threw);
+        // The repair would make the caller wait for a drive that doesn't answer once more.
+        if (silent) answer();
+        await this.#each(folders.map((folder) => ({ job: { kind: "folder", folder } })));
+        answer();
+      }).catch(reject);
+    });
+  }
+
+  /**
+   * Waits until no earlier write can still land on the project's folder. Never call it inside `exclusive`. It rejects
+   * when the app stops first.
+   */
+  async whenSettled(projectId: string): Promise<void> {
+    await this.#queue;
+    for (;;) {
+      const [row] = await this.d.db
+        .select({ folder: projects.folder })
+        .from(projects)
+        .where(eq(projects.id, projectId));
+      if (!row || !this.#unsettled.has(keyOf({ kind: "folder", folder: row.folder }))) return;
+      if (this.#stopped)
+        throw new Error("Brownie stopped before the project's folder was settled.");
+      await new Promise<void>((resolve) => this.#waiters.push(resolve));
+    }
+  }
+
+  /** The app's close: nothing is tried again. The next boot writes every list. */
+  stop(): void {
+    this.#stopped = true;
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    for (const u of this.#unsettled.values()) clearTimeout(u.timer);
+    this.#wake();
+  }
 
   /**
    * The agent's folder ACL, its config folders' anchors (history off), and the carrier of every file Brownie generated
    * in them (`generatedAcl`), so a re-parent or an end reaches those files as it does the folder.
    */
   syncAgent(agentId: string): Promise<void> {
-    return this.#serial(() => this.#agent(agentId));
+    return this.#now({ kind: "agent", agentId });
   }
 
   /** Every agent below this one (its chain names it): after a move, an end or a generation bump of this agent. */
   syncReportsOf(agentId: string): Promise<void> {
-    return this.#serial(async () => {
-      for (const id of await this.#below(agentId)) await this.#agent(id);
-    });
+    return this.#now({ kind: "reports", agentId });
   }
 
-  /** `/team`: every live agent's current subject `rw`, listed explicitly, with history on. */
+  /** The `shared` job: rejects when Everyone's list fails. A project that fails is retried on its own. */
   syncTeam(): Promise<void> {
-    return this.#serial(() => this.#team());
+    return this.#now({ kind: "shared" });
   }
 
   /**
@@ -119,7 +281,7 @@ export class AclSync {
    * change.
    */
   syncSkills(): Promise<void> {
-    return this.#serial(() => this.#skills());
+    return this.#now({ kind: "skills" });
   }
 
   /**
@@ -128,7 +290,7 @@ export class AclSync {
    * list. After an effective-config change, an org change and at boot.
    */
   syncAccounts(): Promise<void> {
-    return this.#serial(() => this.#accounts());
+    return this.#now({ kind: "accounts" });
   }
 
   /**
@@ -141,29 +303,326 @@ export class AclSync {
     return (await this.#entries(row)).map((e) => ({ ...e, write: false }));
   }
 
-  /** The boot reconcile: the admin-only roots, `/team`, then every agent's folder. */
+  /**
+   * The boot reconcile: the admin-only roots, Everyone, every project, then every agent's folder. It rejects at the
+   * first failure, except a project's, which is retried.
+   */
   syncAll(): Promise<void> {
     return this.#serial(async () => {
       for (const root of ADMIN_ONLY_ROOTS) await this.d.drive.setAcl(root, []);
       // The live sign-ins keep no history (spec §7.3).
       await this.d.drive.setAnchor(ACCOUNTS, "off");
-      await this.#team();
+      const shared = await this.#run({ kind: "shared" });
+      if (shared.error !== undefined) throw shared.error;
       for (const r of await this.#rows(ne(agents.kind, "session")))
-        if (!r.gone) await this.#write(r);
-      await this.#skills();
-      await this.#accounts();
+        if (!r.gone)
+          await this.#settling({ kind: "agent", agentId: r.id }, () => this.#writeAgent(r));
+      await this.#settling({ kind: "skills" }, () => this.#skills());
+      await this.#settling({ kind: "accounts" }, () => this.#accounts());
     });
   }
 
-  #serial(fn: () => Promise<void>): Promise<void> {
-    const run = this.#queue.catch(() => {}).then(fn);
-    this.#queue = run;
+  #serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(fn);
+    this.#queue = run.then(
+      () => {},
+      () => {},
+    );
     return run;
+  }
+
+  /** One job for a caller that wants its failure; it is retried all the same. */
+  #now(job: SyncJob): Promise<void> {
+    return this.#serial(async () => {
+      const { error } = await this.#run(job);
+      if (error !== undefined) throw error;
+    });
+  }
+
+  // From here on, everything runs inside the queue, and nothing may wait for a method that queues.
+
+  async #run(job: Job): Promise<Outcome> {
+    switch (job.kind) {
+      case "reports":
+      case "shared":
+      case "project": {
+        let parts: { job: WriteJob; found?: Found }[];
+        try {
+          parts = await this.#parts(job);
+        } catch (err) {
+          return this.#fail(job, err);
+        }
+        this.#clear(job);
+        const all = await this.#each(parts);
+        // `shared` fails with Everyone, its first part, and never with a project.
+        return job.kind === "shared" ? { ...all, error: all.errors[0] } : all;
+      }
+      default:
+        return this.#one(job);
+    }
+  }
+
+  async #parts(
+    job: Extract<SyncJob, { kind: "reports" | "shared" | "project" }>,
+  ): Promise<{ job: WriteJob; found?: Found }[]> {
+    const { db, drive } = this.d;
+    if (job.kind === "reports")
+      return (await this.#below(job.agentId)).map((agentId) => ({
+        job: { kind: "agent", agentId },
+      }));
+    const rows = await db
+      .select({ folder: projects.folder, id: projects.folderId })
+      .from(projects)
+      .where(
+        job.kind === "project" ? eq(projects.id, job.projectId) : isNull(projects.deleteStartedAt),
+      )
+      .orderBy(asc(projects.folder));
+    const folders = rows.map((r) => ({
+      job: { kind: "folder", folder: r.folder } as const,
+      id: r.id,
+    }));
+    if (job.kind === "project") return folders.map((f) => ({ job: f.job }));
+    const all = [{ job: { kind: "everyone" } as const, id: await this.#everyoneId() }, ...folders];
+    // One call for every folder.
+    const at = await drive.find(all.flatMap((f) => f.id ?? []));
+    return all.map((f) => ({
+      job: f.job,
+      ...(f.id === null ? {} : { found: { id: f.id, entry: at.get(f.id) } }),
+    }));
+  }
+
+  /**
+   * One job after the other. A failure skips only its own job; once the drive doesn't answer, the rest goes to the
+   * retry untried. `errors` has each job's failure at its index; `error` is the first.
+   */
+  async #each(
+    parts: { job: WriteJob; found?: Found }[],
+  ): Promise<Outcome & { errors: Record<number, unknown> }> {
+    const errors: Record<number, unknown> = {};
+    let error: unknown;
+    let wrote = false;
+    for (const [i, part] of parts.entries()) {
+      const one = await this.#one(part.job, part.found);
+      wrote ||= one.wrote;
+      if (one.error !== undefined) {
+        errors[i] = one.error;
+        error ??= one.error;
+      }
+      if (one.silent) {
+        for (const rest of parts.slice(i + 1)) this.#keep(rest.job);
+        return { error, errors, wrote, silent: true };
+      }
+    }
+    return { error, errors, wrote, silent: false };
+  }
+
+  async #one(job: WriteJob, found?: Found): Promise<Outcome> {
+    try {
+      if (await this.#settling(job, () => this.#write(job, found))) {
+        this.#clear(job);
+        return { silent: false, wrote: true };
+      }
+      // The list is right, but the folder isn't at its place (logged there).
+      this.#keep(job);
+      return { silent: false, wrote: false };
+    } catch (err) {
+      return this.#fail(job, err);
+    }
+  }
+
+  /** False when the list is written and the folder can't be put at its place yet. */
+  async #write(job: WriteJob, found?: Found): Promise<boolean> {
+    switch (job.kind) {
+      case "agent":
+        await this.#agent(job.agentId);
+        return true;
+      case "everyone":
+        return this.#everyone(found);
+      case "folder":
+        return this.#project(job.folder, {}, found);
+      case "skills":
+        await this.#skills();
+        return true;
+      case "accounts":
+        await this.#accounts();
+        return true;
+    }
+  }
+
+  #fail(job: Job, err: unknown): Outcome {
+    this.#log.error({ err, job }, "Writing the drive's lists failed");
+    this.#keep(job);
+    return { error: err, silent: noAnswer(err), wrote: false };
+  }
+
+  get #log(): Log {
+    return this.d.log ?? console;
+  }
+
+  /** Puts the job at the end of the ones to try again, so one that never works can't keep the others from their turn. */
+  #keep(job: Job): void {
+    const key = keyOf(job);
+    this.#failed.delete(key);
+    this.#failed.set(key, job);
+    this.#planRetry();
+  }
+
+  #clear(job: Job): void {
+    if (!this.#failed.delete(keyOf(job)) || this.#failed.size > 0) return;
+    clearTimeout(this.#retry);
+    this.#retry = undefined;
+    this.#retryMs = FIRST_RETRY_MS;
+  }
+
+  #planRetry(): void {
+    if (this.#stopped || this.#retrying || this.#retry || this.#failed.size === 0) return;
+    this.#retry = setTimeout(() => {
+      this.#retry = undefined;
+      this.#background(() => this.#retryPass());
+    }, this.#retryMs);
+    this.#retry.unref();
+  }
+
+  /** Every failed job once, up to the first that the drive doesn't answer. */
+  async #retryPass(): Promise<void> {
+    this.#retrying = true;
+    try {
+      let wrote = false;
+      for (const [key, job] of [...this.#failed]) {
+        if (this.#stopped) return;
+        // A job earlier in this pass did it.
+        if (!this.#failed.has(key)) continue;
+        const r = await this.#run(job);
+        wrote ||= r.wrote;
+        if (r.silent) break;
+      }
+      this.#retryMs =
+        wrote || this.#failed.size === 0
+          ? FIRST_RETRY_MS
+          : Math.min(this.#retryMs * 2, LONGEST_RETRY_MS);
+    } finally {
+      this.#retrying = false;
+      this.#planRetry();
+    }
+  }
+
+  /** A timer's job: nobody waits for it, so nothing it throws may be left unhandled. */
+  #background(fn: () => Promise<unknown>): void {
+    this.#serial(fn).catch((err) => this.#log.error({ err }, "Writing the drive's lists failed"));
+  }
+
+  /** Runs a write of the job's lists, and follows whether an earlier one may still land (`#unsettled`). */
+  async #settling<T>(job: WriteJob, write: () => Promise<T>): Promise<T> {
+    const key = keyOf(job);
+    let out: T;
+    try {
+      out = await write();
+    } catch (err) {
+      if (noAnswer(err)) {
+        clearTimeout(this.#unsettled.get(key)?.timer);
+        this.#unsettled.set(key, {});
+      }
+      throw err;
+    }
+    const u = this.#unsettled.get(key);
+    if (!u || u.timer || this.#stopped) return out;
+    if (u.last) {
+      this.#unsettled.delete(key);
+      this.#wake();
+      return out;
+    }
+    u.timer = setTimeout(() => {
+      u.timer = undefined;
+      u.last = true;
+      this.#background(() => this.#one(job));
+    }, SETTLE_MS);
+    u.timer.unref();
+    return out;
+  }
+
+  #wake(): void {
+    for (const resolve of this.#waiters.splice(0)) resolve();
+  }
+
+  /** One `exclusive` callback's lists, and what it leaves to repair once it is over. */
+  #turn() {
+    const { db, drive } = this.d;
+    /** Every project folder it wrote or tried to write, and those whose last write failed. */
+    const touched = new Set<string>();
+    const broken = new Set<string>();
+    const made = new Set<string>();
+    let silent = false;
+    let open = true;
+    let last: Promise<void> = Promise.resolve();
+    // Not async: the promise the callback gets is the one handled here, so one it drops can't go unhandled.
+    const step = <T>(run: () => Promise<T>): Promise<T> => {
+      if (!open) throw new Error("This exclusive job is over.");
+      const out = last.then(run);
+      last = out.then(
+        () => {},
+        (err) => {
+          silent ||= noAnswer(err);
+        },
+      );
+      return out;
+    };
+    const lists: ProjectLists = {
+      create: (folder) =>
+        step(() =>
+          this.#settling({ kind: "folder", folder }, async () => {
+            const place = projectFolder(folder);
+            if (await drive.stat(place))
+              throw new DriveError(409, "taken", "The drive already has this folder.");
+            const { id } = await drive.setAcl(place, []);
+            try {
+              await drive.setAnchor(place, "on");
+            } catch (err) {
+              // It is empty and nobody can open it: left there, it would only keep its name taken.
+              if (!noAnswer(err)) await drive.removeFolder(place).catch(() => {});
+              throw err;
+            }
+            made.add(folder);
+            return { folderId: id };
+          }),
+        ),
+      discard: (folder) =>
+        step(async () => {
+          if (!made.has(folder)) throw new Error("This exclusive job didn't make that folder.");
+          await this.#settling({ kind: "folder", folder }, () =>
+            drive.removeFolder(projectFolder(folder)),
+          );
+          made.delete(folder);
+        }),
+      write: (projectId, o = {}) =>
+        step(async () => {
+          const [row] = await db
+            .select({ folder: projects.folder })
+            .from(projects)
+            .where(eq(projects.id, projectId));
+          if (!row) throw new Error(`There is no project ${projectId}.`);
+          const { folder } = row;
+          touched.add(folder);
+          broken.add(folder);
+          const job = { kind: "folder", folder } as const;
+          const placed = await this.#settling(job, () => this.#project(folder, o));
+          broken.delete(folder);
+          if (!placed) this.#keep(job);
+        }),
+    };
+    return {
+      lists,
+      /** Waits for what the callback didn't wait for; from then on `lists` refuses. */
+      async end(threw: boolean): Promise<{ folders: string[]; silent: boolean }> {
+        open = false;
+        await last;
+        return { folders: [...(threw ? touched : broken)], silent };
+      },
+    };
   }
 
   async #agent(agentId: string): Promise<void> {
     const [row] = await this.#rows(eq(agents.id, agentId));
-    if (row && row.kind !== "session" && !row.gone) await this.#write(row);
+    if (row && row.kind !== "session" && !row.gone) await this.#writeAgent(row);
   }
 
   /** The agent folder's list: the agent `rw` while live, every live manager up its chain `r`. */
@@ -181,7 +640,7 @@ export class AclSync {
     return aclFor(row, chain);
   }
 
-  async #write(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
+  async #writeAgent(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
     const { db, drive } = this.d;
     const entries = await this.#entries(row);
     await drive.setAcl(agentFolder(row.ref), entries);
@@ -225,16 +684,125 @@ export class AclSync {
     return out;
   }
 
-  // rc.1 allows at most 1000 entries per ACL, and nothing here enforces it: above
-  // 1000 live agents the `/team` write fails. After a change the failure is logged; at boot `syncAll` doesn't catch it,
-  // so boot fails.
-  async #team(): Promise<void> {
+  async #everyoneId(): Promise<string | null> {
+    const [row] = await this.d.db.select({ id: teamSettings.everyoneFolderId }).from(teamSettings);
+    return row?.id ?? null;
+  }
+
+  // rc.1 allows at most 1000 entries per ACL, and nothing here enforces it: above 1000 live agents Everyone's write
+  // fails. After a change the failure is logged and retried; at boot `syncAll` rejects with it, so boot fails.
+  async #everyone(found?: Found): Promise<boolean> {
     const live = await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL);
-    await this.d.drive.setAcl(
-      TEAM,
-      live.map((r) => entry(r, true)),
+    return this.#sharedFolder(
+      {
+        project: "everyone",
+        place: EVERYONE,
+        id: await this.#everyoneId(),
+        entries: live.map((r) => entry(r, true)),
+        store: (id) => this.d.db.update(teamSettings).set({ everyoneFolderId: id }),
+      },
+      found,
     );
-    await this.d.drive.setAnchor(TEAM, "on");
+  }
+
+  /**
+   * The list of the project that has this folder (projects spec §2.1); nobody when it is archived. Nothing without one,
+   * or once its delete has started: a write would bring the folder back.
+   */
+  async #project(
+    folder: string,
+    o: { without?: string[]; empty?: boolean } = {},
+    found?: Found,
+  ): Promise<boolean> {
+    const { db } = this.d;
+    const [row] = await db.select().from(projects).where(eq(projects.folder, folder));
+    if (!row || row.deleteStartedAt) return true;
+    const subjects =
+      o.empty || row.archivedAt ? [] : await projectSubjects(db, row.id, { without: o.without });
+    return this.#sharedFolder(
+      {
+        project: row.id,
+        place: projectFolder(folder),
+        id: row.folderId,
+        entries: subjects.map((s) => entry(s, true)),
+        // Nobody changed the project, so its `updated_at` stays.
+        store: (id) =>
+          db
+            .update(projects)
+            .set({ folderId: id, updatedAt: sql`${projects.updatedAt}` })
+            .where(eq(projects.id, row.id)),
+      },
+      found,
+    );
+  }
+
+  /**
+   * Writes the list where the folder is (projects spec §2.3), then puts the folder at its place. Never overwrites what
+   * is there: then it answers false, and the retry tries again. A folder that is gone is made again.
+   */
+  async #sharedFolder(f: SharedFolder, found?: Found): Promise<boolean> {
+    const { drive } = this.d;
+    if (f.id === null) return this.#makeFolder(f);
+    const at = found?.id === f.id ? found.entry : (await drive.find([f.id])).get(f.id);
+    if (!at) return this.#makeFolder(f);
+    const { id } = await drive.setAcl(at.path, f.entries);
+    // The folder left between the lookup and the write, and another one got its list.
+    if (id !== f.id) throw new Error("The folder wasn't there any more when its list was written.");
+    if (at.path !== f.place) {
+      try {
+        await drive.move(at.path, f.place);
+      } catch (err) {
+        if (!(err instanceof DriveError && err.code === "already_exists")) throw err;
+        return this.#isBlocked(f, at.path);
+      }
+      this.#log.warn(
+        { project: f.project, from: at.path, to: f.place },
+        "A shared folder wasn't at its place: wrote its list and moved it back",
+      );
+    }
+    this.#blocked.delete(f.place);
+    return true;
+  }
+
+  async #makeFolder(f: SharedFolder): Promise<boolean> {
+    const { drive } = this.d;
+    const there = await drive.stat(f.place);
+    // A folder is taken over (an earlier try that got no answer may have made it), but never another project's.
+    if (there && (there.kind !== "dir" || (await this.#isAnothers(f, there.id))))
+      throw new Error("The folder is gone, and something else is in its place.");
+    const { id } = await drive.setAcl(f.place, f.entries);
+    await drive.setAnchor(f.place, "on");
+    await f.store(id);
+    if (f.id !== null)
+      this.#log.warn(
+        { project: f.project, folder: f.place },
+        "A shared folder was gone: made it again with its list",
+      );
+    this.#blocked.delete(f.place);
+    return true;
+  }
+
+  /** The list is right, but something else is at the folder's place. Logged once, not at every retry. */
+  #isBlocked(f: SharedFolder, at: string): false {
+    if (this.#blocked.get(f.place) !== at) {
+      this.#blocked.set(f.place, at);
+      this.#log.warn(
+        { project: f.project, at, place: f.place },
+        "A shared folder isn't at its place, and something else is: wrote its list where it is and left both",
+      );
+    }
+    return false;
+  }
+
+  /** The folder with this id is Everyone's or another project's. */
+  async #isAnothers(f: SharedFolder, id: string | null): Promise<boolean> {
+    if (id === null) return false;
+    if (f.project !== "everyone" && (await this.#everyoneId()) === id) return true;
+    const rows = await this.d.db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.folderId, id));
+    return rows.some((p) => p.id !== f.project);
   }
 
   async #skills(): Promise<void> {
@@ -244,7 +812,7 @@ export class AclSync {
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.ref, r]),
     );
     const byFolder = new Map<string, Set<string>>();
-    for (const c of await skillCarriers()) {
+    for (const c of await this.#limited(skillCarriers())) {
       const set = byFolder.get(c.folder) ?? new Set<string>();
       for (const ref of c.refs) set.add(ref);
       byFolder.set(c.folder, set);
@@ -265,7 +833,8 @@ export class AclSync {
 
   async #accounts(): Promise<void> {
     const { drive, accountCarriers } = this.d;
-    const carriers = await accountCarriers?.();
+    if (!accountCarriers) return;
+    const carriers = await this.#limited(accountCarriers());
     if (!carriers) return;
     const live = new Map(
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
@@ -285,6 +854,18 @@ export class AclSync {
         subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
       );
     }
+  }
+
+  /** A read the queue must not wait for forever. Giving it up is safe: it writes nothing. */
+  #limited<T>(read: Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new DriveError(504, "timeout", "The drive didn't answer in time.")),
+        CARRIERS_MS,
+      );
+    });
+    return Promise.race([read, late]).finally(() => clearTimeout(timer));
   }
 
   /** Every skill folder on the drive: the Library's and the kits'. */

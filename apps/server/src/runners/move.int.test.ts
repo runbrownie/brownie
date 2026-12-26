@@ -6,7 +6,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { AclSync } from "../drive/acl-sync.ts";
 import { httpDriveClient } from "../drive/client.ts";
 import { driveIssuer } from "../drive/issuer.ts";
-import { agentFolder, TEAM } from "../drive/layout.ts";
+import { agentFolder, EVERYONE } from "../drive/layout.ts";
 import { DriveTokens } from "../drive/tokens.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
@@ -65,7 +65,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
     await acl.syncTeam();
     const own = `${agentFolder(testRef(agent))}/notes.md`;
     const reports = `${agentFolder(testRef(report))}/notes.md`;
-    const team = `${TEAM}/mv-${agent.slice(0, 8)}.md`;
+    const team = `${EVERYONE}/mv-${agent.slice(0, 8)}.md`;
     await admin.write(reports, Buffer.from("report"));
     await admin.write(team, Buffer.from("team"));
     const old = as(agent, 0);

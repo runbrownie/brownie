@@ -1,5 +1,7 @@
-import { describe, expect, test } from "vitest";
-import { DRIVE_TOO_LARGE, DriveError, httpDriveClient } from "./client.ts";
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { DRIVE_TOO_LARGE, DriveError, httpDriveClient, noAnswer } from "./client.ts";
 
 const meta = (name: string) => ({
   path: `/d/${name}`,
@@ -35,7 +37,7 @@ describe("httpDriveClient with an injected fetch", () => {
     });
     const err = await drive.write("/d/big", Buffer.from("x")).catch((e) => e);
     expect(err).toBeInstanceOf(DriveError);
-    expect(err).toMatchObject({ status: 502, code: "drive_error" });
+    expect(err).toMatchObject({ status: 502, code: "connection_lost" });
   });
 
   test.each([
@@ -117,4 +119,84 @@ describe("httpDriveClient with an injected fetch", () => {
     await drive.remove("/d/x");
     expect(cancelled).toBe(5);
   });
+});
+
+/** The client over a real connection to a server that does what `handle` says. */
+async function over(handle: RequestListener, timeoutMs?: number) {
+  const server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const close = () =>
+    new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  onTestFinished(close);
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { drive: httpDriveClient({ url, token: async () => "t", timeoutMs }), close };
+}
+
+describe("a drive that doesn't answer", () => {
+  test.each<[string, RequestListener]>([
+    ["never answers", () => {}],
+    [
+      "stops in the middle of its answer",
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write("{");
+      },
+    ],
+  ])("a call to a drive that %s fails with a timeout", async (_, handle) => {
+    const { drive } = await over(handle, 20);
+    for (const call of [drive.setAcl("/d", []), drive.find(["x"]), drive.read("/d/f")]) {
+      const err = await call.catch((e) => e);
+      expect(err).toMatchObject({ status: 504, code: "timeout" });
+      expect(noAnswer(err)).toBe(true);
+    }
+  });
+
+  test.each<[string, RequestListener]>([
+    ["before its answer", (req) => req.socket.destroy()],
+    [
+      "in the middle of its answer",
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json", "content-length": "100" });
+        res.write("{", () => res.destroy());
+      },
+    ],
+  ])("a connection dropped %s is a lost connection", async (_, handle) => {
+    const { drive } = await over(handle);
+    const err = await drive.setAcl("/d", []).catch((e) => e);
+    expect(err).toMatchObject({ status: 502, code: "connection_lost" });
+    expect(noAnswer(err)).toBe(true);
+  });
+
+  test("a refused connection is a lost connection, and a refusal the drive answers isn't", async () => {
+    const { drive, close } = await over((_req, res) => {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: "unavailable", message: "later" }));
+    }, 5000);
+    const refusal = await drive.setAcl("/d", []).catch((e) => e);
+    expect(refusal).toMatchObject({ status: 503, code: "unavailable" });
+    expect(noAnswer(refusal)).toBe(false);
+    await close();
+    expect(await drive.setAcl("/d", []).catch((e) => e)).toMatchObject({ code: "connection_lost" });
+  });
+});
+
+test("find asks for at most 1000 ids at a time, the drive's limit", async () => {
+  const asked: number[] = [];
+  const drive = httpDriveClient({
+    url: "http://drive",
+    token: async () => "t",
+    fetch: async (_input, init) => {
+      const { node_ids } = JSON.parse(String(init?.body)) as { node_ids: string[] };
+      asked.push(node_ids.length);
+      return jsonRes({
+        entries: node_ids.map((id) => ({ ...meta(id), kind: "dir", node_id: id })),
+      });
+    },
+  });
+  const ids = Array.from({ length: 1001 }, (_, i) => `n${i}`);
+  expect((await drive.find(ids)).size).toBe(1001);
+  expect(asked).toEqual([1000, 1]);
 });

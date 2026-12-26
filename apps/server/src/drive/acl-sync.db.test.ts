@@ -22,7 +22,7 @@ import {
   agentFolder,
   claudeConfigFolder,
   codexHomeFolder,
-  TEAM,
+  EVERYONE,
 } from "./layout.ts";
 import { skillCarriers } from "./skill-carriers.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
@@ -139,7 +139,7 @@ test("a terminated agent's folder keeps no entry for it", async () => {
   const e = await agent("e", { reportsTo: a.id, kind: "ephemeral" });
   await acl.syncAll();
   expect(drive.acl(agentFolder(e.ref))).toEqual([rw(e), r(a)]);
-  expect(names(drive.acl(TEAM), e)).toBe(true);
+  expect(names(drive.acl(EVERYONE), e)).toBe(true);
 
   await t.sql`update agents set terminated_at = now() where id = ${e.id}`;
   await acl.syncAgent(e.id);
@@ -147,7 +147,7 @@ test("a terminated agent's folder keeps no entry for it", async () => {
 
   // Its manager still reads what it left.
   expect(drive.acl(agentFolder(e.ref))).toEqual([r(a)]);
-  expect(names(drive.acl(TEAM), e)).toBe(false);
+  expect(names(drive.acl(EVERYONE), e)).toBe(false);
 });
 
 test("a generation bump replaces the subject everywhere it appears", async () => {
@@ -164,11 +164,11 @@ test("a generation bump replaces the subject everywhere it appears", async () =>
 
   expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b, 1), r(a)]);
   expect(drive.acl(agentFolder(c.ref))).toEqual([rw(c), r(b, 1), r(a)]);
-  expect(drive.acl(TEAM)).toContainEqual(rw(b, 1));
-  expect(drive.acl(TEAM)).not.toContainEqual(rw(b, 0));
+  expect(drive.acl(EVERYONE)).toContainEqual(rw(b, 1));
+  expect(drive.acl(EVERYONE)).not.toContainEqual(rw(b, 0));
 });
 
-test("/team lists every live agent's current subject with history on; config folders keep no history; the shared roots are admin only", async () => {
+test("Everyone lists every live agent's current subject with history on; config folders keep no history; the shared roots are admin only", async () => {
   const { drive, acl } = setup();
   const a = await agent("a");
   const session = await agent("s", { reportsTo: a.id, kind: "session" });
@@ -180,13 +180,13 @@ test("/team lists every live agent's current subject with history on; config fol
   await drive.write(`${claudeConfigFolder(a.ref, session.ref)}/settings.json`, Buffer.from("{}"));
   await acl.syncAll();
 
-  const team = drive.acl(TEAM) ?? [];
+  const team = drive.acl(EVERYONE) ?? [];
   expect(team).toContainEqual(rw(a));
   for (const gone of [session, ended, archived]) expect(names(team, gone)).toBe(false);
   // Every entry names one subject: nothing tenant-wide that an old-generation token could still match.
   for (const e of team)
     expect(e).toEqual({ principal: expect.stringMatching(/^user:.+\.g\d+$/), write: true });
-  expect(drive.anchor(TEAM)).toBe("on");
+  expect(drive.anchor(EVERYONE)).toBe("on");
   for (const folder of [claudeConfigFolder(a.ref), claudeConfigFolder(a.ref, session.ref)])
     expect(drive.anchor(folder)).toBe("off");
   // The other harness's folder is not made empty for an agent that never uses it.
@@ -208,7 +208,7 @@ test("syncAll is idempotent", async () => {
     claudeConfigFolder(b.ref),
     codexHomeFolder(b.ref),
     claudeConfigFolder(b.ref, s.ref),
-    TEAM,
+    EVERYONE,
     ...ADMIN_ONLY_ROOTS,
   ];
   const snapshot = () => paths.map((p) => ({ p, acl: drive.acl(p), anchor: drive.anchor(p) }));

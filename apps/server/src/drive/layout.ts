@@ -45,8 +45,15 @@ const GENERATED =
 /** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
 export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
 
-/** Team files: every live agent reads and writes here, and it keeps history. */
+/** Team files. */
 export const TEAM = "/team";
+
+/** Everyone's folder and one folder per project (projects spec §2.2). No agent reads or writes in `/shared` itself. */
+export const SHARED = "/shared";
+/** Every live agent reads and writes here, and it keeps history. */
+export const EVERYONE = `${SHARED}/everyone`;
+/** `folder` is the project's own, never the word `everyone` (`projectFolderOf`). */
+export const projectFolder = (folder: string): string => `${SHARED}/${folder}`;
 
 export const LIBRARY = "/library";
 export const KITS = "/kits";
@@ -55,7 +62,7 @@ export const AVATARS = "/avatars";
 export const ACCOUNTS = "/accounts";
 
 /** The roots only the server reads: each carries an empty ACL, and narrower carriers below it grant per item. */
-export const ADMIN_ONLY_ROOTS = [LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS] as const;
+export const ADMIN_ONLY_ROOTS = [LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS, SHARED] as const;
 
 export function libraryFolder(sourceId: string, skill: string): string {
   return `${LIBRARY}/${sourceId}/${skill}`;

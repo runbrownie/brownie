@@ -123,6 +123,65 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.stat(`${root}/team`))?.kind).toBe("dir");
     });
 
+    test("setAcl answers with the folder's id, for a folder it makes and for one that is there", async () => {
+      const { drive, root } = fresh();
+      const made = await drive.setAcl(`${root}/made`, []);
+      expect((await drive.stat(`${root}/made`))?.id).toBe(made.id);
+      await drive.setAnchor(`${root}/anchored`, "on");
+      const anchored = (await drive.stat(`${root}/anchored`))?.id;
+      expect(anchored).toEqual(expect.any(String));
+      expect(await drive.setAcl(`${root}/anchored`, [])).toEqual({ id: anchored });
+      // A folder that is only there because a file is under it has no id until it gets a list.
+      await drive.write(`${root}/implied/f`, Buffer.from("x"));
+      expect((await drive.stat(`${root}/implied`))?.id).toBeNull();
+      const { id } = await drive.setAcl(`${root}/implied`, []);
+      expect((await drive.stat(`${root}/implied`))?.id).toBe(id);
+    });
+
+    test("find follows a folder to its new place, and a list written on its old path makes another folder", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/a`, []);
+      await drive.write(`${root}/a/f`, Buffer.from("x"));
+      await drive.move(`${root}/a`, `${root}/b`);
+      const found = await drive.find([id]);
+      expect(found.get(id)).toMatchObject({ id, path: `${root}/b`, kind: "dir" });
+      expect((await drive.setAcl(`${root}/a`, [])).id).not.toBe(id);
+      expect((await drive.find([id])).get(id)?.path).toBe(`${root}/b`);
+    });
+
+    test("find answers several ids at once and leaves out a deleted folder's and an unknown one", async () => {
+      const { drive, root } = fresh();
+      const a = await drive.setAcl(`${root}/a`, []);
+      const b = await drive.setAcl(`${root}/b`, []);
+      const gone = await drive.setAcl(`${root}/gone`, []);
+      await drive.removeFolder(`${root}/gone`);
+      const found = await drive.find([a.id, gone.id, b.id, randomUUID()]);
+      expect([...found].map(([id, e]) => [id, e.path]).sort()).toEqual(
+        [
+          [a.id, `${root}/a`],
+          [b.id, `${root}/b`],
+        ].sort(),
+      );
+      expect((await drive.setAcl(`${root}/gone`, [])).id).not.toBe(gone.id);
+      expect(await drive.find([])).toEqual(new Map());
+    });
+
+    test("move to a taken place is refused and leaves both, whether a list, an anchor or a file made it", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/a`, []);
+      await drive.setAcl(`${root}/listed`, []);
+      await drive.setAnchor(`${root}/anchored`, "on");
+      await drive.write(`${root}/implied/f`, Buffer.from("x"));
+      await drive.write(`${root}/file`, Buffer.from("x"));
+      for (const taken of ["listed", "anchored", "implied", "file"])
+        await expect(drive.move(`${root}/a`, `${root}/${taken}`), taken).rejects.toMatchObject({
+          status: 409,
+          code: "already_exists",
+        });
+      expect((await drive.find([id])).get(id)?.path).toBe(`${root}/a`);
+      expect((await drive.read(`${root}/implied/f`))?.body.toString()).toBe("x");
+    });
+
     test("setAnchor on a missing folder creates it", async () => {
       const { drive, root } = fresh();
       await drive.setAnchor(`${root}/hist`, "on");

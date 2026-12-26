@@ -1,6 +1,6 @@
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { deriveKey } from "../crypto/keys.ts";
-import { type DriveClient, DriveError } from "./client.ts";
+import { type DriveClient, DriveError, noAnswer } from "./client.ts";
 
 export type DriveClaims = {
   sub: string;
@@ -64,7 +64,7 @@ export async function checkDriveIssuer(client: DriveClient, driveUrl: string): P
     await client.stat("/");
   } catch (e) {
     if (e instanceof DriveError && e.status === 401) throw new Error(DRIVE_ISSUER_MISMATCH);
-    if (e instanceof DriveError) throw e;
+    if (e instanceof DriveError && !noAnswer(e)) throw e;
     const reason = e instanceof Error ? e.message : String(e);
     throw new Error(`Can't reach the drive at ${driveUrl}: ${reason}`, { cause: e });
   }

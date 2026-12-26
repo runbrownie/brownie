@@ -2,6 +2,8 @@ import { Readable } from "node:stream";
 import type { components } from "./api-types.ts";
 
 export type DriveEntry = {
+  /** The drive's own id: it survives a move and ends with a delete. Null for a folder nobody made as such. */
+  id: string | null;
   path: string;
   name: string;
   kind: "file" | "dir" | "link";
@@ -23,15 +25,25 @@ export class DriveError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "DriveError";
   }
 }
 
+/**
+ * The drive didn't answer: the call timed out, or the connection was refused or dropped. It may still carry the call
+ * out, now or later.
+ */
+export const noAnswer = (e: unknown): boolean =>
+  e instanceof DriveError && (e.code === "timeout" || e.code === "connection_lost");
+
 export interface DriveClient {
   stat(path: string): Promise<DriveEntry | undefined>;
   list(path: string): Promise<DriveEntry[]>;
+  /** What has these ids now, wherever it is, by id. An id the drive no longer has is left out. */
+  find(ids: string[]): Promise<Map<string, DriveEntry>>;
   read(path: string): Promise<{ body: Buffer; etag: string } | undefined>;
   readStream(
     path: string,
@@ -43,6 +55,7 @@ export interface DriveClient {
   ): Promise<{ etag: string }>;
   /** `ifNoneMatch: "*"`: a file already at `to` fails the copy (the drive's `stale`) and is never replaced. */
   copy(from: string, to: string, o?: { ifNoneMatch?: "*" }): Promise<void>;
+  /** Never replaces anything: a taken `to` fails with 409 `already_exists`. */
   move(from: string, to: string): Promise<void>;
   /** A missing path is success. */
   remove(path: string): Promise<void>;
@@ -50,8 +63,8 @@ export interface DriveClient {
   removeFolder(path: string): Promise<void>;
   link(path: string, target: string): Promise<void>;
   unlink(path: string): Promise<void>;
-  /** Creates the folder when it's missing. */
-  setAcl(path: string, entries: AclEntry[]): Promise<void>;
+  /** Creates the folder when it's missing. Answers with the id of what the list was written on. */
+  setAcl(path: string, entries: AclEntry[]): Promise<{ id: string }>;
   /** Creates the folder when it's missing. */
   setAnchor(path: string, history: "on" | "off"): Promise<void>;
   restore(path: string, at: Date): Promise<void>;
@@ -60,6 +73,7 @@ export interface DriveClient {
 type EntryMeta = components["schemas"]["EntryMeta"];
 
 const toEntry = (m: EntryMeta): DriveEntry => ({
+  id: m.node_id ?? null,
   path: m.path,
   name: m.name,
   kind: m.kind,
@@ -102,20 +116,33 @@ async function failure(res: Response): Promise<DriveError> {
 }
 
 /**
- * A write whose request failed before an answer: the body's own error (a stream that refused to go on, e.g. over a
- * cap) is the failure; anything else (the drive closed the connection mid-stream) is a drive error, never a 500.
+ * A call that failed before its answer was complete. A body's own error (a stream that refused to go on, e.g. over a
+ * cap) is the failure; a timeout and a refused or dropped connection are drive errors (`noAnswer`), never a bare one.
  */
-function sendFailure(e: unknown): unknown {
+function callFailure(e: unknown): unknown {
   for (let c: unknown = e; c instanceof Error; c = c.cause) if (c instanceof DriveError) return c;
+  if (e instanceof Error && e.name === "TimeoutError")
+    return new DriveError(504, "timeout", "The drive didn't answer in time.", { cause: e });
+  // `fetch` reports every network failure as a TypeError, in the request ("fetch failed") and in the body ("terminated").
   if (e instanceof TypeError)
-    return new DriveError(502, "drive_error", "The drive closed the connection during the write.");
+    return new DriveError(502, "connection_lost", "The connection to the drive failed.", {
+      cause: e,
+    });
   return e;
 }
+const failed = (e: unknown): never => {
+  throw callFailure(e);
+};
+
+/** The most ids the drive looks up in one call. */
+const LOOKUP_MAX = 1000;
 
 export function httpDriveClient(o: {
   url: string;
   token: () => Promise<string>;
   fetch?: typeof fetch;
+  /** Ends every call that takes longer, its answer's body included, with a `timeout` error. None when absent. */
+  timeoutMs?: number;
 }): DriveClient {
   const base = o.url.replace(/\/$/, "");
   const doFetch = o.fetch ?? fetch;
@@ -148,7 +175,8 @@ export function httpDriveClient(o: {
       headers,
       body,
       duplex: "half",
-    } as RequestInit);
+      ...(o.timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(o.timeoutMs) }),
+    } as RequestInit).catch(failed);
   };
   const query = (p: string, extra: Record<string, string> = {}) =>
     `?${new URLSearchParams({ path: p, ...extra }).toString()}`;
@@ -160,7 +188,7 @@ export function httpDriveClient(o: {
   const missing = (res: Response) => {
     void res.body?.cancel().catch(() => {});
   };
-  const json = async <T>(res: Response) => (await ok(res)).json() as Promise<T>;
+  const json = async <T>(res: Response) => (await ok(res)).json().catch(failed) as Promise<T>;
   const file = (p: string) => `/v1/files${encodePath(p)}`;
 
   return {
@@ -187,6 +215,16 @@ export function httpDriveClient(o: {
       } while (cursor);
       return out;
     },
+    async find(ids) {
+      const out = new Map<string, DriveEntry>();
+      for (let i = 0; i < ids.length; i += LOOKUP_MAX) {
+        const node_ids = ids.slice(i, i + LOOKUP_MAX);
+        const res = await call("POST", "/v1/lookup", { json: { node_ids } });
+        for (const m of (await json<components["schemas"]["LookupResponse"]>(res)).entries)
+          if (m.node_id) out.set(m.node_id, toEntry(m));
+      }
+      return out;
+    },
     async read(p) {
       const res = await call("GET", file(p));
       if (res.status === 404) {
@@ -194,7 +232,8 @@ export function httpDriveClient(o: {
         return undefined;
       }
       await ok(res);
-      return { body: Buffer.from(await res.arrayBuffer()), etag: res.headers.get("etag") ?? "" };
+      const body = Buffer.from(await res.arrayBuffer().catch(failed));
+      return { body, etag: res.headers.get("etag") ?? "" };
     },
     async readStream(p) {
       const res = await call("GET", file(p));
@@ -214,9 +253,7 @@ export function httpDriveClient(o: {
       const headers: Record<string, string> = {};
       if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
-      const res = await call("PUT", file(p), { body, headers }).catch((e: unknown) => {
-        throw sendFailure(e);
-      });
+      const res = await call("PUT", file(p), { body, headers });
       const meta = await json<EntryMeta>(res);
       return { etag: meta.etag ?? "" };
     },
@@ -255,7 +292,8 @@ export function httpDriveClient(o: {
           can_write: e.write,
         };
       });
-      await ok(await call("PUT", "/v1/acl", { json: { path: p, entries: mapped } }));
+      const res = await call("PUT", "/v1/acl", { json: { path: p, entries: mapped } });
+      return { id: (await json<components["schemas"]["AclResponse"]>(res)).carrier_id };
     },
     async setAnchor(p, history) {
       await ok(await call("PUT", "/v1/anchors", { json: { path: p, history } }));

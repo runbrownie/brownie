@@ -63,15 +63,16 @@ test("the issuer check passes a drive that accepts the token and rethrows other 
 });
 
 test("an unreachable drive fails the issuer check naming its URL and keeping the cause", async () => {
-  const cause = new TypeError("fetch failed");
+  const lost = new DriveError(502, "connection_lost", "The connection to the drive failed.");
   const unreachable = {
     ...createFakeDrive(),
     stat: async () => {
-      throw cause;
+      throw lost;
     },
   };
   const err = await checkDriveIssuer(unreachable, "http://drive.test:9").catch((e) => e);
-  expect(err.message).toBe("Can't reach the drive at http://drive.test:9: fetch failed");
-  expect(err.message).not.toBe(DRIVE_ISSUER_MISMATCH);
-  expect(err.cause).toBe(cause);
+  expect(err.message).toBe(
+    "Can't reach the drive at http://drive.test:9: The connection to the drive failed.",
+  );
+  expect(err.cause).toBe(lost);
 });

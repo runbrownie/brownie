@@ -206,6 +206,7 @@ describe("the cap", () => {
 
 describe("the walk's cost bounds", () => {
   const entry = (name: string, kind: DriveEntry["kind"]): DriveEntry => ({
+    id: null,
     path: `${root}/${name}`,
     name,
     kind,

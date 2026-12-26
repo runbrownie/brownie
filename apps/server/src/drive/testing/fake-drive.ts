@@ -15,6 +15,7 @@ type File = { id: string; version: number; body: Buffer; modifiedAt: string };
 type Version = { at: number; body: Buffer | null };
 
 const notFound = () => new DriveError(404, "not_found", "not found");
+const alreadyExists = () => new DriveError(409, "already_exists", "already exists");
 const parent = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
 const under = (p: string, dir: string) => p.startsWith(dir === "/" ? "/" : `${dir}/`);
 
@@ -43,11 +44,18 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
   return Buffer.concat(chunks);
 };
 
-/** An in-memory drive that holds the same contract as the real one (see drive-contract.ts). */
-export function createFakeDrive(): DriveClient & {
+/**
+ * An in-memory drive that holds the same contract as the real one (see drive-contract.ts). With `timeoutMs`, a call
+ * that takes longer fails as the real client's does, and the drive still carries it out later.
+ */
+export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   acl(path: string): AclEntry[] | undefined;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
+  /** Makes the next call of `method` that isn't held yet wait; the answer lets it go on. */
+  hold(method: keyof DriveClient): () => void;
+  /** How many calls of `method` wait in a `hold` now, those that timed out included. */
+  waiting(method: keyof DriveClient): number;
 } {
   const files = new Map<string, File>();
   const links = new Map<string, string>();
@@ -55,6 +63,13 @@ export function createFakeDrive(): DriveClient & {
   const acls = new Map<string, AclEntry[]>();
   const anchors = new Map<string, "on" | "off">();
   const versions = new Map<string, Version[]>();
+  // The ids of the folders made as such (a list or an anchor) and of the links. A file's is its own.
+  const ids = new Map<string, string>();
+  const identify = (p: string): string => {
+    const id = files.get(p)?.id ?? ids.get(p) ?? randomUUID();
+    if (!files.has(p)) ids.set(p, id);
+    return id;
+  };
 
   const etagOf = (f: File) => `"${f.id}:${f.version}"`;
   const mkdirs = (p: string) => {
@@ -81,6 +96,7 @@ export function createFakeDrive(): DriveClient & {
     const f = files.get(p);
     if (f)
       return {
+        id: f.id,
         path: p,
         name: p.slice(p.lastIndexOf("/") + 1),
         kind: "file",
@@ -93,6 +109,7 @@ export function createFakeDrive(): DriveClient & {
     const l = links.get(p);
     if (l !== undefined)
       return {
+        id: ids.get(p) ?? null,
         path: p,
         name: p.slice(p.lastIndexOf("/") + 1),
         kind: "link",
@@ -104,6 +121,7 @@ export function createFakeDrive(): DriveClient & {
       };
     if (p !== "/" && dirExists(p))
       return {
+        id: ids.get(p) ?? null,
         path: p,
         name: p.slice(p.lastIndexOf("/") + 1),
         kind: "dir",
@@ -131,7 +149,7 @@ export function createFakeDrive(): DriveClient & {
     return etagOf(f);
   };
 
-  return {
+  const client: DriveClient = {
     async stat(p) {
       return entry(p);
     },
@@ -141,6 +159,14 @@ export function createFakeDrive(): DriveClient & {
         if (k !== p && under(k, p))
           names.add(`${p === "/" ? "" : p}/${k.slice(p === "/" ? 1 : p.length + 1).split("/")[0]}`);
       return [...names].sort().flatMap((n) => entry(n) ?? []);
+    },
+    async find(wanted) {
+      const out = new Map<string, DriveEntry>();
+      for (const p of [...files.keys(), ...ids.keys()]) {
+        const e = entry(p);
+        if (e?.id && wanted.includes(e.id)) out.set(e.id, e);
+      }
+      return out;
     },
     async read(p) {
       const f = files.get(p);
@@ -166,6 +192,8 @@ export function createFakeDrive(): DriveClient & {
     },
     async move(from, to) {
       checkName(to);
+      if (!entry(from)) throw notFound();
+      if (entry(to)) throw alreadyExists();
       const f = files.get(from);
       if (f) {
         files.delete(from);
@@ -175,8 +203,7 @@ export function createFakeDrive(): DriveClient & {
         record(to, f.body);
         return;
       }
-      const e = entry(from);
-      if (!e) throw notFound();
+      const isDir = !links.has(from);
       // A link or a folder: the folder with everything under it, its anchors and ACLs included.
       const moved = (k: string) => `${to}${k.slice(from.length)}`;
       const inside = (k: string) => k === from || under(k, from);
@@ -187,7 +214,7 @@ export function createFakeDrive(): DriveClient & {
         files.set(moved(k), v);
         record(moved(k), v.body);
       }
-      for (const m of [links, acls, anchors] as Map<string, unknown>[])
+      for (const m of [links, acls, anchors, ids] as Map<string, unknown>[])
         for (const [k, v] of [...m])
           if (inside(k)) {
             m.delete(k);
@@ -198,7 +225,7 @@ export function createFakeDrive(): DriveClient & {
           dirs.delete(k);
           dirs.add(moved(k));
         }
-      if (e.kind === "dir") dirs.add(to);
+      if (isDir) dirs.add(to);
       mkdirs(to);
     },
     async remove(p) {
@@ -215,6 +242,7 @@ export function createFakeDrive(): DriveClient & {
         }
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
+      for (const k of [...ids.keys()]) if (k === p || under(k, p)) ids.delete(k);
       for (const k of [...dirs]) if (k === p || under(k, p)) dirs.delete(k);
       // The folder's own anchors and ACLs go with it.
       for (const m of [acls, anchors] as Map<string, unknown>[])
@@ -224,10 +252,12 @@ export function createFakeDrive(): DriveClient & {
       checkName(p);
       if (!entry(target)) throw notFound();
       links.set(p, target);
+      identify(p);
       mkdirs(p);
     },
     async unlink(p) {
       if (!links.delete(p)) throw notFound();
+      ids.delete(p);
     },
     async setAcl(p, entries) {
       checkName(p);
@@ -235,12 +265,14 @@ export function createFakeDrive(): DriveClient & {
       if (!files.has(p)) dirs.add(p);
       mkdirs(p);
       acls.set(p, entries);
+      return { id: identify(p) };
     },
     async setAnchor(p, h) {
       checkName(p);
       dirs.add(p);
       mkdirs(p);
       anchors.set(p, h);
+      identify(p);
     },
     // A file comes back as it was at `at`; a folder with every file under it that existed then. A link has no history.
     async restore(p, at) {
@@ -254,6 +286,47 @@ export function createFakeDrive(): DriveClient & {
       if (back.length === 0) throw notFound();
       for (const [k, body] of back) put(k, Buffer.from(body));
     },
+  };
+
+  const holds = new Map<string, Promise<void>[]>();
+  const waiting = new Map<string, number>();
+  const timed = <T>(call: Promise<T>, ms: number): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new DriveError(504, "timeout", "The drive didn't answer in time.")),
+        ms,
+      );
+      call.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+  const held = Object.fromEntries(
+    Object.entries(client).map(([method, fn]) => [
+      method,
+      (...args: unknown[]) => {
+        const run = async () => {
+          const released = holds.get(method)?.shift();
+          if (released) {
+            waiting.set(method, (waiting.get(method) ?? 0) + 1);
+            await released;
+            waiting.set(method, (waiting.get(method) ?? 0) - 1);
+          }
+          return (fn as (...a: unknown[]) => Promise<unknown>)(...args);
+        };
+        return o.timeoutMs === undefined ? run() : timed(run(), o.timeoutMs);
+      },
+    ]),
+  ) as unknown as DriveClient;
+
+  return {
+    ...held,
+    hold(method) {
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      holds.set(method, [...(holds.get(method) ?? []), released]);
+      return release;
+    },
+    waiting: (method) => waiting.get(method) ?? 0,
     acl: (p) => acls.get(p),
     anchor: (p) => anchors.get(p),
     files: () => new Map([...files].map(([k, v]) => [k, v.body])),

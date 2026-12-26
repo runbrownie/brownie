@@ -12,7 +12,7 @@ import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
 import { AclSync } from "../drive/acl-sync.ts";
-import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
+import { agentFolder, claudeConfigFolder, EVERYONE } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { startAgentListener } from "../mcp/listener.ts";
@@ -198,9 +198,9 @@ test("after a move the old drive token matches no ACL entry", async () => {
   const a = await agent({ on: host });
   const report = await agent({ reportsTo: a.id });
   await acl.syncAll();
-  /** Every ACL entry on the agent's own folder, its report's folder (a manager's view) and `/team`. */
+  /** Every ACL entry on the agent's own folder, its report's folder (a manager's view) and Everyone's. */
   const principals = () =>
-    [agentFolder(a.ref), agentFolder(report.ref), TEAM].flatMap((p) =>
+    [agentFolder(a.ref), agentFolder(report.ref), EVERYONE].flatMap((p) =>
       (drive.acl(p) ?? []).map((e) => e.principal),
     );
   const before = principals();

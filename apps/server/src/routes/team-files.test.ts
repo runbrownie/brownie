@@ -12,6 +12,8 @@ const MiB = 1024 * 1024;
 
 beforeAll(async () => {
   t = await makeTestApp();
+  // Boot writes Everyone's folder, not this one, so its history is the test's own.
+  await t.drive.setAnchor("/team", "on");
   cookie = (await t.signUpUser({ handle: "or" })).cookie;
   kim = (await t.signUpUser({ handle: "kim", email: "kim@example.com" })).cookie;
 });

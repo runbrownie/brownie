@@ -4,7 +4,7 @@
 
 **Goal:** The drive enforces who can open each project's folder, and every live agent uses `shared/everyone/` in place of `/team`.
 
-**Architecture:** `AclSync` (`apps/server/src/drive/acl-sync.ts`) stays the only writer of lists, with its one serial queue. It gains lists for projects, a retry for every failed job, a check after a timed-out write, and a lookup that finds a moved folder by its id. No project can be created yet: tests insert the rows.
+**Architecture:** `AclSync` (`apps/server/src/drive/acl-sync.ts`) stays the only writer of lists, with its one serial queue. It gains lists for projects, a retry for every failed job, a second write a minute after a timed-out one, and a lookup that finds a moved folder by its id. No project can be created yet: tests insert the rows.
 
 **Tech Stack:** TypeScript, drizzle, Fastify, vitest with `createTestDb`, `makeTestApp` and `createFakeDrive`.
 
@@ -113,42 +113,51 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 
 **Consumes:** `projectSubjects` (Task 3).
 
-**Produces:** `SHARED`, `EVERYONE`, `projectFolder`, `DriveEntry.id`, `find`, `getAcl`, `AclSync.attempt`, `exclusive`, `whenSettled`, `stop`, `ProjectLists` (all in the index). `SHARED` joins `ADMIN_ONLY_ROOTS`. `syncTeam` and `syncAfterOrgChange` stay for now, so every commit compiles: `syncTeam` runs the `shared` job. Task 5 deletes the second, Task 6 the first.
+**Produces:** `SHARED`, `EVERYONE`, `projectFolder`, `DriveEntry.id`, `find`, `AclSync.attempt`, `exclusive`, `whenSettled`, `stop`, `ProjectLists` (all in the index). `SHARED` joins `ADMIN_ONLY_ROOTS`. `syncTeam` and `syncAfterOrgChange` stay for now, so every commit compiles: `syncTeam` runs the `shared` job. Task 5 deletes the second, Task 6 the first.
 
 **Client**
 - `httpDriveClient` takes `timeoutMs?: number`. With it, every call ends with `AbortSignal.timeout`, as `DriveError(504, "timeout", "The drive didn't answer in time.")`. `app.ts` gives `AclSync` its own client with `timeoutMs: 10_000`; every other caller keeps the one without.
-- `find(id)` is `POST /v1/lookup { node_ids: [id] }`, first entry or undefined. `getAcl(path)` is `GET /v1/acl`, undefined unless `explicit`.
+- A refused or dropped connection is `DriveError(502, "connection_lost", …)`, for every caller. `noAnswer(err)` is true for it and for a timeout.
+- `find(ids)` is one `POST /v1/lookup { node_ids: ids }` (at most 1,000 ids per call, mindmount's limit), by id; an id that is gone is left out.
+- `setAcl` answers with the id of the folder it wrote on, so a write that reached another folder is noticed.
 
-**`attempt(jobs)`** runs each job in the queue on its own. A failure is logged with `Writing the drive's lists failed` and retried under the job's own key, so a second failure of the same job doesn't start a second timer. A success clears the key. `stop()` clears every timer, and the app's close calls it.
+**`attempt(jobs)`** runs each job in the queue on its own. A failure is logged with `Writing the drive's lists failed` and goes into one set of failed jobs. A success takes its job out. Once the drive doesn't answer, the jobs left go into the set untried.
 
-**The `shared` job** writes Everyone, then each project with its own catch: a project that fails goes to its own `project` retry, and the rest go on. Everyone's failure fails the job.
+**Retries:** one timer for the whole set. The wait between passes is 1, 2, 4… up to 60 s, and goes back to 1 s once a pass succeeds with anything. A pass ends at the first timeout or lost connection; any other error skips only that job. A job that failed goes to the end, so it can't keep the others from their turn. `stop()` clears every timer, and the app's close calls it.
 
-**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today. Projects don't stop it.
+**The `shared` job** looks up every folder in one call, then writes Everyone and each project. A project that fails goes to its own retry, and the rest go on, unless the drive didn't answer: then the rest go to the retry too. Only Everyone's failure fails the job.
+
+**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today. Projects don't stop it, also when one hangs.
 
 **The `project` job:**
 1. Read the row. No row, or `delete_started_at` set: do nothing.
-2. Find the folder: `find(folder_id)`.
-   - At its place: go on.
-   - Somewhere else: write the list where it is. If nothing is at its own place, move it back. Otherwise leave both, log it, and throw, so the retry tries again. Store the event `moved` once per move, not at every retry.
-   - Nowhere: make it at its place, history on, and store the new id and the event `deleted`.
-3. Write the list: empty for an archived project, else `projectSubjects`.
+2. Find the folder: `find([folder_id])`.
+   - At its place: write the list.
+   - Somewhere else: write the list where it is, then move it back if its place is free. If it is taken, leave both, and let the retry try again.
+   - Nowhere: make it at its place with the list, history on, and store the new id. A folder that is there already is used, but never another project's or Everyone's.
+3. The list is empty for an archived project, else `projectSubjects`.
 
-Everyone follows the same steps, with its columns in `team_settings`. A null id there means first use: make it, and store no event.
+Each case is logged with `log.warn`, with the project's id and what was done; a blocked move once, not at every retry. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
 
-**After a timeout** of a list write, the folder is unsettled. Its job is retried like any failure. After the first success it is read back with `getAcl` at once and again after 60 s. A list that differs is written again and the check starts over. `whenSettled(projectId)` resolves when the folder isn't unsettled.
+**After a timeout or a lost connection** of any list write in the queue (Everyone, project, agent, skill or account), the list is unsettled. Its job is retried like any failure. 60 s after the first write that works, it is written again from the database, whatever was written in between and whether `exclusive` succeeded or failed. If that write times out too, it starts over. The second success settles it. A project's goes by its folder, so a late write of a project that is gone can't win over a new one with the same folder. `whenSettled(projectId)` resolves when the folder isn't unsettled.
 
-**Fake drive:** ids that survive a move and end with a delete; a moved folder keeps its own list; `hold(method: string): () => void`, which makes the next call of that method wait until released. The contract test covers ids, moves and `getAcl`, so the real drive must agree.
+**`exclusive(fn)`** is one queue job. If `fn` throws, every project it wrote or tried to write is written again from the database straight away, and goes into the retry set if that fails. A project with no row is skipped. When the drive didn't answer, the caller gets its error before that repair, so it waits for one timeout and not two.
 
-- [ ] **Step 1: Write the failing client, layout and fake-drive tests.** Include: a call that never answers rejects with code `timeout` (`timeoutMs: 20`); `find` follows a move and returns undefined after a delete.
+**Fake drive:** ids that survive a move and end with a delete; a moved folder keeps its own list; a move to a taken place is refused; `timeoutMs`; `hold(method): () => void`, which makes the next call of that method wait until released. The contract test covers ids, `find` and moves, so the real drive must agree.
+
+- [ ] **Step 1: Write the failing client, layout and fake-drive tests.** Include: a call that never answers rejects with code `timeout` (`timeoutMs: 20`); `find` follows a move and leaves out a deleted folder; a refused and a dropped connection are lost connections.
 - [ ] **Step 2: Write the failing list tests:**
   - `/shared` has an empty list; Everyone has every live agent, with history on; a project has exactly `projectSubjects`; an archived one has nobody;
   - boot with one project whose write fails resolves, and the other projects have their lists; boot with Everyone failing rejects;
   - a failed project is written again after 1 s, then 2 s (`vi.useFakeTimers`), and never after `stop()`;
   - an archived agent whose project write failed is off the list after the retry;
-  - a write held past its timeout, released after a newer list was written: the folder ends with the newer list within the 60 s check, and `whenSettled` resolves only then;
+  - a write held past its timeout, released after a newer list was written: the folder ends with the newer list after the second write 60 s later, and `whenSettled` resolves only then;
+  - `exclusive` adds an agent and its write times out; the row is undone and the repair write succeeds; then the first write lands: after the 60 s write, the agent is off the list;
+  - with a hung drive and 20 projects to retry, a removal through `exclusive` fails within about two timeouts;
+  - an `exclusive` callback writes a shorter list and then throws: the agent is back on the list with nothing else called;
   - a sync queued while `exclusive` takes an agent off and saves it can't put the agent back;
-  - moved folder: back at its place, right list, event `moved`; with its place taken: both untouched there, right list where the folder is, one event after three retries;
-  - missing folder: made again, new id, event `deleted`; Everyone the same; first use of Everyone has no event;
+  - moved folder: back at its place, right list, one log line; with its place taken: both untouched there, right list where the folder is, one log line after three retries;
+  - missing folder: made again, new id, one log line; Everyone the same; first use of Everyone logs nothing;
   - a project with `delete_started_at` whose folder is missing isn't made again.
 - [ ] **Step 3: Run** the five files. Expected: FAIL.
 - [ ] **Step 4: Implement** the client and the fake drive, then `AclSync`.
