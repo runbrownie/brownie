@@ -118,7 +118,7 @@ test("a held checkbox ignores click and Space, stays focusable, and is described
   );
   expect(screen.getByRole("link", { name: /^How to install Sysbox/ })).toHaveAttribute(
     "href",
-    "https://usebrownie.co/self-hosting/docker-inside/",
+    "https://runbrownie.com/self-hosting/docker-inside/",
   );
   await userEvent.click(box);
   expect(box).toHaveAttribute("aria-checked", "false");

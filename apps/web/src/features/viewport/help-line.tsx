@@ -1,7 +1,7 @@
 import { agentName, useViewport } from "./viewport-context";
 
 /** Where Learn more goes: the Built-in browser page of the docs site (`browser.md`), at its limits (§8.8). */
-export const BROWSER_DOCS_URL = "https://usebrownie.co/self-hosting/browser/#limits";
+export const BROWSER_DOCS_URL = "https://runbrownie.com/self-hosting/browser/#limits";
 
 /** The help line (browser spec §8.8, P1): the agent reads everything in this browser and stays signed in, so only
  *  sign in for agents you trust. */
