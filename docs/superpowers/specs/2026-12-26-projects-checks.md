@@ -106,7 +106,7 @@ The test project had small files, 6 MB files, several versions, files deleted ea
 | Marked text in a full `pg_dump` | present | only in the file moved out to Everyone, which now belongs there |
 
 - Afterwards, reading or restoring any of the deleted files at an earlier moment gave 404.
-- **Large files** (over 256 KiB) are objects in S3. mindmount queues them and deletes them after a fixed grace of one hour. With the grace ended early in the test database, the worker removed all 12 of one project's object files. The other project's were left for the real hour; that result is pending.
+- **Large files** (over 256 KiB) are objects in S3. mindmount queues them and deletes them after a fixed grace of one hour. With the grace ended early in the test database, the worker removed all 12 of one project's object files. The other project's were left for the real hour. After it, none of the 24 object files that were there before the hour was left, and their queue rows were gone.
 
 **What stays or limits it:**
 - **The audit log.** `changes` keeps one row per change with the path, size, content hash, time and who, and never the content. The pinned version has no way to remove these rows. Only an admin token can read them once the folder is gone.
