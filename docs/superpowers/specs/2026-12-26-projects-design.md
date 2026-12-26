@@ -165,7 +165,7 @@ Today a failed write after an org change is logged and left until the next boot 
   3. write the list of every project added.
 - If any of these fails, the assignments go back, every list is written from the database, and the whole save fails with nothing stored (CPO).
 - If files or identity fail afterwards, Configure answers as it does today, and the Projects field shows what was saved.
-- New agent creates the agent, then adds its projects. If that fails, the agent exists without them, and the page says so with the "Couldn't add" error.
+- New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. A Chief of Staff's tool returns the same: created, with the projects that failed (CPO).
 
 Each PR ships its own part of the DESIGN.md changes.
 
@@ -210,7 +210,10 @@ This is a workaround. A code comment links our mindmount request, that a replace
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
 - **Restoring a folder** restores each of its files as it was just before its own delete, since they may have gone at different times.
 - **A taken name** is restored beside it as "plan (restored).md".
-- **Long logs.** Every save-by-replace adds a delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows per view, and the view says when it stopped there.
+- **Long logs.** Every save-by-replace adds a delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows at a time, newest first, and returns mindmount's cursor when there is more.
+  - Until the list covers all 30 days, it ends with "Showing files deleted since 14 Dec." and a ghost button **Look further back**, in place of "Deleted files are kept for 30 days." The date is how far back the view really got. A search with no match says "No matches since 14 Dec." (CPO).
+  - A batch never ends inside an operation, or a replaced file would look deleted.
+  - A folder whose deletes span two batches stays one row.
 - Restoring a folder reads that folder's own log to its end, so it never brings back only part of it.
 
 People only: agents' tokens can't read history. An archived project's versions can be viewed, not restored.
