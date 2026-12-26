@@ -160,6 +160,16 @@ Each run had controls: the search found a token planted in the agent's home, the
 
 **With Docker inside,** where an agent can become root in its container, the same test passed on this machine with the probes run as root. That mode wasn't tested over SSH, because the stand-in can't run Sysbox inside itself.
 
+## Folder names in any script
+
+Ten names went from the server's own drive client, through a mount, to the agent in a Docker container: Russian, Japanese, Arabic, Hindi, Persian with a joiner, Korean, accented Latin, Turkish "İ", 30 characters outside the basic plane, and a name that grows when it is normalised. The spec's folder rule (§3.1) made the folder names.
+
+- **All ten worked:** the agent listed them, read each path from a file on the drive, read the README there and wrote a file, which the server read back. Taking the agent off one folder closed it.
+- **The drive compares bytes.** The same visible name in the other Unicode form (NFD) answered "No such file or directory". So Brownie must always write one form.
+- **255 bytes is the limit** for one part of a path. A longer one answered "File name too long".
+- **A stray `mkdir` stays local.** The agent could "make" the NFD folder in a parent it can't write to. It existed only in that agent's own mount: the server didn't have it, and a file written in it was discarded.
+- **Not tested:** a Host runner on macOS.
+
 ## The two facts in the brief
 
 - **Permissions belong on folders.** A file readable only by `a1` became readable by `a2` after `a1` saved it with `mv`: the new file takes the folder's ACL.
