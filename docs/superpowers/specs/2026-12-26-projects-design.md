@@ -106,8 +106,7 @@ Today a failed write after an org change is logged and left until the next boot 
 | `name` | as typed, trimmed and in NFC, 1-40 characters. The rules are in §3.1 |
 | `name_key` | unique; the name in its comparison form (§3.1) |
 | `folder` | unique; made from the name once, never changed |
-| `folder_id` | the folder's id on the drive (§2.3) |
-| `folder_event`, `folder_event_at` | `moved` or `deleted`, for the notice of §2.3; null once dismissed. Everyone's, and its folder id, are kept in the team settings |
+| `folder_id` | the folder's id on the drive (§2.3). Everyone's is kept in the team settings |
 | `description` | up to 300 characters |
 | `created_by`, `created_at`, `updated_at` | |
 | `archived_at`, `archived_by` | null while live |

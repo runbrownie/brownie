@@ -72,10 +72,10 @@ The rules (§3.1), which the signatures don't determine:
 **Files:** create `packages/db/src/schema/projects.ts` and `projects.check.test.ts`; modify `packages/db/src/schema/index.ts` and `packages/db/src/schema/team.ts`; generate `packages/db/migrations/0015_*.sql` with `pnpm --filter @brownie/db generate`.
 
 **Produces:**
-- `projects`: `id` uuid primary key, default random; `name` text; `name_key` text, unique; `folder` text, unique; `folder_id` uuid null; `folder_event` text null, `folder_event_at` null; `description` text, default `''`; `created_by` text null, references `principals`; `created_at`, `updated_at`; `archived_at` null, `archived_by` text null, references `principals`; `delete_started_at` null.
-- Checks: `char_length(name)` 1 to 40; `char_length(description)` at most 300; `folder_event` in `('moved','deleted')`; `folder_event` and `folder_event_at` null together; `folder <> 'everyone'`; `delete_started_at` only with `archived_at`.
+- `projects`: `id` uuid primary key, default random; `name` text; `name_key` text, unique; `folder` text, unique; `folder_id` uuid null; `description` text, default `''`; `created_by` text null, references `principals`; `created_at`, `updated_at`; `archived_at` null, `archived_by` text null, references `principals`; `delete_started_at` null.
+- Checks: `char_length(name)` 1 to 40; `char_length(description)` at most 300; `folder <> 'everyone'`; `delete_started_at` only with `archived_at`.
 - `project_agents`: `project_id` (on delete cascade), `agent_id` (references `agents`), `added_by` text null, `added_at`; primary key on the first two; an index on `agent_id`.
-- `team_settings`: `everyone_folder_id` uuid null, `everyone_event` text null, `everyone_event_at` null, with the same two checks.
+- `team_settings`: `everyone_folder_id` uuid null.
 
 Nullable `*_by` means Brownie. `form_requests` waits for PR 5.
 
