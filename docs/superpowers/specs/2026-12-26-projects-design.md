@@ -214,6 +214,7 @@ This is a workaround. A code comment links our mindmount request, that a replace
 - **A taken name** is restored beside it as "plan (restored).md".
 - **Long logs.** Every save-by-replace adds a delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows at a time, newest first, and returns mindmount's cursor when there is more.
   - Until the list covers all 30 days, it ends with "Showing files deleted since 14 Dec." and a ghost button **Look further back**, in place of "Deleted files are kept for 30 days." The date is how far back the view really got. A search with no match says "No matches since 14 Dec." (CPO).
+  - While it looks: "Looking…" with a spinner, and the list stays usable. The first load keeps the skeleton. A batch with nothing in it still moves the date back. If it fails: "Couldn't look further back. Try again.", with the list and date unchanged (CPO).
   - A batch never ends inside an operation, or a replaced file would look deleted.
   - A folder whose deletes span two batches stays one row.
 - Restoring a folder reads that folder's own log to its end, so it never brings back only part of it.
