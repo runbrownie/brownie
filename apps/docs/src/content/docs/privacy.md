@@ -3,7 +3,7 @@ title: Privacy
 description: What the Brownie docs site collects, and what the app does not.
 ---
 
-This page covers the documentation site at usebrownie.co. The Brownie app is covered at the end.
+This page covers the documentation site at runbrownie.com. The Brownie app is covered at the end.
 
 ## What the docs site collects
 

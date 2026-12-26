@@ -34,12 +34,12 @@ describe("social cards", () => {
   });
 
   it("builds absolute card URLs from the site root", () => {
-    expect(SITE_URL).toBe("https://usebrownie.co");
+    expect(SITE_URL).toBe("https://runbrownie.com");
     expect(cardUrl(SITE_URL, "/", "concepts/agents")).toBe(
-      "https://usebrownie.co/og/concepts/agents.png",
+      "https://runbrownie.com/og/concepts/agents.png",
     );
-    expect(cardUrl(new URL("https://usebrownie.co/"), "/", "default")).toBe(
-      "https://usebrownie.co/og/default.png",
+    expect(cardUrl(new URL("https://runbrownie.com/"), "/", "default")).toBe(
+      "https://runbrownie.com/og/default.png",
     );
   });
 

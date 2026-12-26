@@ -4,7 +4,7 @@
 export const MEASUREMENT_ID = "G-2DJCC0KS93";
 
 // The only host that reports. Local previews of a production build stay silent.
-export const ANALYTICS_HOST = "usebrownie.co";
+export const ANALYTICS_HOST = "runbrownie.com";
 
 // true: show the consent banner and keep analytics denied until the visitor accepts.
 // false: no banner; analytics loads straight away with analytics_storage granted and the ad signals denied.
