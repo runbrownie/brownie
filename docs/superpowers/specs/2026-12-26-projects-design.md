@@ -240,7 +240,7 @@ The Projects field in Configure and New agent, and the section in Agent details.
 
 **Proof on the drive** (CTO): on a running mount, archiving cuts an assigned agent, its spawned agent and a Chief of Staff, and restoring brings all three back.
 
-**PR 5 also ships** the notes for archived and restored, the Chief of Staff's tools to archive, restore and ask for deletion, with their action lines, and its instructions for them.
+**PR 5 also ships** the notes for archived and restored (on a Host runner: "The project Brownie was archived by @or. Don't open <path>/ while it's archived.", CPO), the Chief of Staff's tools to archive, restore and ask for deletion, with their action lines, and its instructions for them.
 
 **Changes in flight.** An upload that started before a delete can land after it, and the next project with that folder would show the file (tested). So the server counts its own writes to each project. An archived project refuses new ones, and a delete waits for the ones already running. A stalled upload ends by itself after 30 s without data (`apps/server/src/uploads/body-stream.ts:2`).
 

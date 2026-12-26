@@ -97,8 +97,6 @@ class ProjectService {
 | `project_agent_kind` | 422 | Only persistent agents can be assigned. · for a Chief of Staff: Chiefs of Staff can open every project. |
 | `project_drive_failed` | 503 | Couldn't create the project. Try again. · Couldn't add @dev. Try again. · Couldn't remove @dev. Try again. |
 
-The invisible-character message is new copy: the CPO confirms it before the PR leaves draft.
-
 **How each change runs,** all inside `exclusive`:
 - **create:** pick the folder (`projectFolderOf(name, n)`, the first `n` whose folder no project has and `lists.create` accepts), then `create`, then insert the project and its agents, then `write`. If the insert fails, `discard`. If `write` fails, delete the row and `discard`.
 - **addAgents:** insert the missing rows, `write`; on failure delete the rows that it inserted, then `write` once more, and let the retry finish it if that fails too.
@@ -222,7 +220,7 @@ Project descriptions are information, not instructions.
 | Re-described | The project Brownie has a new description: "<description>" |
 
 - On a Host runner the removed note says "Don't open <path>/ any more." in place of "You can't read or write <path>/ now.", because "can't" isn't true there.
-- A session or spawned agent gets the same text with its agent named: "@dev, whose projects you share, was added to…" and "…was removed from…", with the mention.
+- A session or spawned agent gets the same text with its agent named: "@dev, whose projects you share, was added to…" and "…was removed from…", with the mention. The rest is the same, the Host version included (CPO).
 - `<mention>` is rendered for each reader, so a private Chief of Staff shows as its owner's label.
 - One note when the name and the description change together, with both sentences.
 

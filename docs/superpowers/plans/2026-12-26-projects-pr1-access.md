@@ -60,7 +60,8 @@ The rules (§3.1), which the signatures don't determine:
   And:
   - `projectNameKey` is the same for `"Café"`, `"Cafe\u0301"`, `"CAFÉ"` and `"Ｃafé"`;
   - `projectFolderOf("ﷺ".repeat(40), 2)` ends in `-2` and is at most 202 bytes;
-  - `typedNameMatches("Cafe\u0301", "Café")` and `typedNameMatches("❤ Launch", "❤️ Launch")` are true, `typedNameMatches("brownie", "Brownie")` is false.
+  - `projectNameKey` is the same with and without the joiner in `"می\u200cخواهم"`;
+  - `typedNameMatches` ignores that joiner too; `typedNameMatches("Cafe\u0301", "Café")` and `typedNameMatches("❤ Launch", "❤️ Launch")` are true, `typedNameMatches("brownie", "Brownie")` is false.
 - [ ] **Step 2: Run** `pnpm vitest run packages/shared/src/project-names.test.ts`. Expected: FAIL, the module isn't there.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the test again, and `pnpm --filter @brownie/shared exec tsc --noEmit`. Expected: PASS.
