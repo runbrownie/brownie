@@ -18,7 +18,7 @@ Run by the T-24 tech lead on 2026-12-26, before any design depended on them.
 | Permissions on a single file | **Confirmed:** lost when a program saves by replacing the file |
 | Two agents saving one file | **Confirmed:** the later save fails with `ESTALE` |
 
-**The finding that shapes the build:** a save-by-replace gives the file a new id, and mindmount's version list for that file then starts over. History must be read by path (see check 2).
+**The finding that shapes the build:** a save-by-replace gives the file a new id, and mindmount's version list for that file then starts over. History has to follow the replaced files too (see check 2).
 
 ## Setup
 
@@ -27,6 +27,10 @@ Run by the T-24 tech lead on 2026-12-26, before any design depended on them.
 - Three FUSE mounts, `a1`, `a2` and `a3`, with the product's mount config. `a1` and `a2` were assigned to the projects, `a3` was not.
 - `/shared` had an empty ACL, `/shared/everyone` listed all three, and each project folder listed its own agents. History was on for Everyone and the projects.
 - Not covered: a real agent, SSH runners, and macOS's NFS mount.
+
+**The project folder itself is safe on a mount.** An assigned agent's `mv`, rename, `rm -rf` and `chmod` of the folder were refused with "Permission denied". It can delete the files inside.
+
+**Host runners** don't keep agents apart, because agents there run as the same user (`apps/docs/src/content/docs/self-hosting/ssh-runners.md`). Projects can't change that.
 
 **The layout works.** `a3` lists only `everyone` in `shared/`. No agent can write in `shared/` itself. For a hidden project and for a name that doesn't exist, `a3`'s token got the same status and the same message from `stat`, `list`, `tree`, reads, writes, deletes and moves.
 
@@ -65,9 +69,24 @@ So we use the fallback in ruling 8: group by the missing folder.
 - the log has a `delete` of `plan.md` and a `move` onto it, in the same operation;
 - the file has a new id, and `GET /v1/versions` for it no longer shows the earlier versions.
 
-Nothing is lost. The change log of the path still names every save and who made it, `GET /v1/files/{path}?at=<change>` returned each earlier version, and restoring one worked. So:
-- **History** reads the path's change log, not only the file's version list;
-- **Deleted files** leaves out a path that exists now.
+Nothing is lost: every earlier version could still be opened and restored.
+
+**How to read a file's whole history** (tested):
+1. Take the version list of the file now at the path. mindmount follows renames there, leaves out expired versions and merges saves.
+2. In the path's change log, find the operation that moved this file onto the path. If the same operation deleted another file there, that file was replaced: add its version list, and repeat from it.
+
+The raw change log alone isn't enough: it stops at a rename, and it lists merged saves as separate rows that open the same content.
+
+**Deleted files** must leave out deletes that were replaces, and paths that exist now.
+
+**Speed,** with 50,000 changes in one project:
+
+| Read | Time (3 runs) |
+|---|---|
+| One page of 1,000 deletes | 79-108 ms |
+| All 25,149 deletes, in 26 pages | 1.3-1.4 s |
+| Deletes of a quiet project beside it | 5-8 ms |
+| The whole history of a file replaced 150 times | 0.3-0.8 s |
 
 ## Check 3: deleting for good
 
@@ -91,7 +110,7 @@ The test project had small files, 6 MB files, several versions, files deleted ea
 
 **What stays or limits it:**
 - **The audit log.** `changes` keeps one row per change with the path, size, content hash, time and who, and never the content. The pinned version has no way to remove these rows. Only an admin token can read them once the folder is gone.
-- **A reused folder name.** The log still lists the old project's deletes under that path. Deleted files must ignore what is older than the project, or a folder name must never be used twice.
+- **A reused folder name.** The log still lists the old project's changes under that path. A purge leaves a `purge` row on the folder's own path, so History and Deleted files can ignore everything up to the newest one. A folder used for the first time has no such row.
 - **100,000 is the limit** for one delete and one purge (from the source, not tested). A larger project needs several calls.
 
 ## Check 4: how fast access stops
@@ -121,6 +140,19 @@ Files opened before the cut, used several seconds later:
 Access given back arrived in 92, 130 and 941 ms.
 
 mindmount's guide says a mount that lost its change feed falls back to checking every second. That case wasn't tested.
+
+## The boundary: a Docker agent has only its mount
+
+Everything above assumes an agent can't get a drive token or call the drive's API itself. Tested from inside a real agent container (the published base image, made by the product's own `DockerIsolation`), on this machine and on an SSH Docker runner. The SSH runner was the Sysbox stand-in on this host, not a remote machine.
+
+| From inside the agent, as the agent | This machine | SSH Docker |
+|---|---|---|
+| A drive token in any file it can read under `/home`, `/tmp`, `/run`, `/etc`, `/var`, `/mnt`, `/opt`, `/srv` or `/root`, or in the environment or command line of a process it can see | none | none |
+| The drive's API at the address of the runner, the relay, the mount's container or their gateways, or by name | no answer | no answer |
+
+Each run had controls: the search found a token planted in the agent's home, the mount's container held a token, and the mount could reach the drive at that moment.
+
+**With Docker inside,** where an agent can become root in its container, the same test passed on this machine with the probes run as root. That mode wasn't tested over SSH, because the stand-in can't run Sysbox inside itself.
 
 ## The two facts in the brief
 
