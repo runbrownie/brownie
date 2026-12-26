@@ -38,6 +38,13 @@ describe("project names", () => {
     ["a\tb", "invisible"],
     ["EVERYONE", "everyone"],
     ["Ｅveryone", "everyone"],
+    // Another key, but the folder would be Everyone's.
+    ["Everyone!", "everyone"],
+    ["(everyone)", "everyone"],
+    [".everyone.", "everyone"],
+    ["Everyone 🚀", "everyone"],
+    // The second word is one character too big for the folder, so the cut leaves the first.
+    [`Everyone a${"\u0f77".repeat(30)}`, "everyone"],
   ])("%j is refused as %s", (name, problem) => {
     expect(projectNameProblem(name)).toBe(problem);
   });
@@ -72,6 +79,18 @@ describe("project names", () => {
     const cluster = "ת\u05b0\u05bc";
     expect(projectFolderOf(cluster.repeat(40))).toBe(cluster.repeat(33));
   });
+
+  test.each(["\u0f77", "\u0f79"])(
+    "one character that grows past 200 bytes with %j is cut inside, never to nothing",
+    (mark) => {
+      const name = `a${mark.repeat(39)}`;
+      expect(projectNameProblem(name)).toBeUndefined();
+      const folder = projectFolderOf(name);
+      expect(folder.startsWith("a")).toBe(true);
+      expect(bytes(folder)).toBeLessThanOrEqual(200);
+      expect(projectFolderOf(name, 2)).toBe(`${folder}-2`);
+    },
+  );
 
   test("a cut that lands after a hyphen doesn't leave it at the end", () => {
     expect(projectFolderOf(`${"a".repeat(199)} b`)).toBe("a".repeat(199));

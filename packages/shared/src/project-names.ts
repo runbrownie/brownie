@@ -37,21 +37,39 @@ export function projectNameProblem(raw: string): ProjectNameProblem | undefined 
   if (INVISIBLE.test(name.replace(ALLOWED_INVISIBLE, ""))) return "invisible";
   const key = projectNameKey(name);
   if (!/[\p{L}\p{N}]/u.test(key)) return "no_letters";
-  if (key === "everyone") return "everyone";
+  // "Everyone!" is another name, but it would get Everyone's folder.
+  if (key === "everyone" || projectFolderOf(name) === "everyone") return "everyone";
   return undefined;
 }
 
 const hyphenEnds = /^-|-$/g;
 
-/** The longest run of whole graphemes that fits in `max` bytes of UTF-8. */
+/**
+ * The longest run of whole graphemes that fits in `max` bytes of UTF-8. A first grapheme that is too big on
+ * its own is cut between code points instead, so that the result is never empty.
+ */
 function cutToBytes(text: string, max: number): string {
   const encoder = new TextEncoder();
   let kept = "";
   let size = 0;
   for (const { segment } of new Intl.Segmenter().segment(text)) {
-    size += encoder.encode(segment).length;
-    if (size > max) break;
+    const length = encoder.encode(segment).length;
+    if (size + length > max) {
+      // No code point is over 4 bytes, so this second cut always keeps one.
+      return kept || cutCodePoints(segment, max);
+    }
     kept += segment;
+    size += length;
+  }
+  return kept;
+}
+
+function cutCodePoints(text: string, max: number): string {
+  const encoder = new TextEncoder();
+  let kept = "";
+  for (const point of text) {
+    if (encoder.encode(kept + point).length > max) break;
+    kept += point;
   }
   return kept;
 }
