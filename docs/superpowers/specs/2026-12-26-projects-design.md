@@ -63,23 +63,32 @@ Lists name agents, rather than putting project groups in tokens, because a token
 
 Today a failed write after an org change is logged and left until the next boot (`acl-sync.ts:47-73`). That isn't enough here.
 
-- **Taking access away** (remove an agent, archive a project): write the shorter list first, then save.
-  - If the drive refuses, the action fails and nothing changes.
-  - If the save fails, the list is written again from the database, with retries.
-- **Giving access** (add, restore, create): save first, then write the list. If the drive refuses, the action reports the failure and the save is undone. If the undo fails too, a retry finishes from the database.
-- **One queue.** The drive write and the save run in one `AclSync` job (P). The queue runs one job at a time (`acl-sync.ts:158`), so another sync can't put a removed agent back between the two.
-- **A timeout.** The drive client has none (`apps/server/src/drive/client.ts:146`). ACL calls get 10 s, so a hung drive can't block the queue. After a timeout the result is unknown, so the list is written again from the database.
-- **Ending or moving an agent never waits for this** (CPO). Every shared list whose write failed is retried with growing waits, up to a minute apart, until it works. The retry is its own step, not another call at the end of `syncAfterOrgChange`, where one failure skips the rest. It lives in memory, because boot already writes every list (`apps/server/src/app.ts:439`).
+**Order**
+- **Taking access away** (remove an agent, archive): write the shorter list, then save. If the drive refuses, the action fails and nothing changes. If the save fails, the list is written again from the database.
+- **Giving access** (add, restore): save, then write the list. If the drive refuses, the action reports the failure and the save is undone.
+- **Creating:** make the folder with an empty list and history on, save the project with the folder's id, then write its list. If the save fails, the empty folder is removed. A folder name already on the drive counts as taken, even with no project in the table.
 
-**When a project's folder isn't where it should be.** On a Docker runner an agent can't move or delete the folder itself (tested on a mount). A Host runner doesn't guarantee that, and a moved folder keeps the list it had, so later removals wouldn't reach it. So each project stores its folder's drive id, and every list write and every boot looks it up first:
-- **Moved:** write the right list where the folder is now, move it back, and log it.
-- **Gone:** make it again with the right list, and log it. People can restore its files from Deleted files.
+**One queue, and one lock order.** The drive write and the save run in one `AclSync` job, so another sync can't put a removed agent back between the two (P). Inside a job, rows are locked in the order project, then request. Nothing waits for the queue while it holds a row lock or an open transaction, because Postgres can't see that deadlock.
+
+**A write that times out.** The drive client has no timeout (`apps/server/src/drive/client.ts:146`). Every drive call made inside the queue gets 10 s. A timed-out write can still land later, over a newer one (tested). So its folder is marked unsettled: the list is written from the database, read back, and read again after a minute, until it matches.
+
+**Retries.** Every shared list whose write failed is retried from the database with growing waits, up to a minute apart, until it works. This lives in memory, because boot writes every list (`apps/server/src/app.ts:439`). It is its own step, not another call at the end of `syncAfterOrgChange`, where one failure skips the rest.
+
+**Ending an agent never waits for the drive** (CPO). Terminate waits for the lists today, before it stops the process (`apps/server/src/spawning/terminate-service.ts:147`). It and archive now queue the writes and go on.
+
+**Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. PR 1 changes that: a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has less access, not more.
+
+**Boot.** A failure on `/shared` or Everyone stops the boot, as `/team` does today. A failure on one project is logged and retried, so one bad project can't keep Brownie down.
+
+`syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
+
+**When a folder isn't where it should be.** On a Docker runner an agent can't move or delete the project's folder itself (tested on a mount). A Host runner doesn't guarantee that, and a moved folder keeps the list it had, so later removals wouldn't reach it. So Brownie stores the drive id of each project's folder and of Everyone, and looks it up before each list write and at boot:
+- **Moved:** write the right list where the folder is now, then move it back. If something is in its old place, nothing is overwritten: the list stays right where the folder is, and the move is retried.
+- **Gone:** make it again with the right list and store its new id. People can restore its files from Deleted files.
 - **Files moved out one by one** take the permissions of their new place, as any file an assigned agent copies would. That is allowed.
 - **People can see that it happened** (CPO): a notice on the project's page, and on Everyone's, with the time Brownie noticed. For a folder that was gone, the row on the Projects list says so too. Dismissing it clears it for everyone, the log keeps the event, and a new event brings it back.
 
-**A deleted project never comes back.** List writes read the project's row inside the queue job, and skip a project that has no row or has `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts. PR 5 tests this race.
-
-`syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
+**A deleted project never comes back.** A list job reads the project's row when it runs, and does nothing for a project with no row or with `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts, except one that timed out: a delete waits until the folder is settled. PR 5 tests this race.
 
 ### 2.4 Not learning that a project exists
 
@@ -97,15 +106,15 @@ Today a failed write after an org change is logged and left until the next boot 
 | `name` | unique ignoring case, live and archived; "Everyone" is refused |
 | `folder` | unique; made from the name once, never changed |
 | `folder_id` | the folder's id on the drive (§2.3) |
-| `folder_event`, `folder_event_at` | `moved` or `deleted`, for the notice of §2.3; null once dismissed. Everyone's is kept in the team settings |
+| `folder_event`, `folder_event_at` | `moved` or `deleted`, for the notice of §2.3; null once dismissed. Everyone's, and its folder id, are kept in the team settings |
 | `description` | up to 300 characters |
 | `created_by`, `created_at`, `updated_at` | |
 | `archived_at`, `archived_by` | null while live |
-| `delete_started_at` | set before the first destructive step of a delete (§6) |
+| `delete_started_at` | set before the first destructive step of a delete (§7) |
 
 **`project_agents`:** `project_id`, `agent_id`, `added_by`, `added_at`; primary key on the first two, and rows go with their project.
 
-**`form_requests`** gains the kind `delete_project`, `project_id` (null once the project is gone) and `project_name` (for the entry that stays in chat). Today's checks allow only `form` and `access` (`agents.ts:455`).
+**`form_requests`** gains the kind `delete_project`, `project_id` (null once the project is gone) and `project_name` (for the entry that stays in chat). It also gains `approving_since` (§7). Today's checks allow only `form` and `access` (`packages/db/src/schema/agents.ts:455`).
 
 ## 4. PR 1: access on the drive
 
@@ -123,17 +132,18 @@ Today a failed write after an org change is logged and left until the next boot 
 - an agent moved to another runner, with both its old and new token;
 - a Chief of Staff's spawned agent, and a persistent agent the Chief created.
 
-**The boundary test,** from inside a real Docker agent container, on this machine and over an SSH Docker runner, with and without Docker inside: the agent can read no drive token, and can't reach the drive's API. It passed without Docker inside (see the checks); PR 1 ships it, with the SSH half run by hand because CI has no Sysbox. All of the isolation above rests on this.
+**The boundary test,** from inside a real Docker agent container, on this machine and over an SSH Docker runner, with and without Docker inside: the agent can read no drive token, and can't reach the drive's API. It passes today, except over SSH with Docker inside, which wasn't tested (see the checks). PR 1 ships it. The parts that need Sysbox run by hand, because CI has none. All of the isolation above rests on this.
 
-**Tests with the fake drive:** the drive refusing or hanging on a removal; the save failing after the drive write; a sync racing a removal; an ended agent's retry.
+**Tests with the fake drive:** the drive refusing or hanging on a removal; the save failing after the drive write; a sync racing a removal; a timed-out write that lands late; an ended agent's retry; a move whose list write fails; one bad project at boot.
 
 ## 5. PR 2: projects for people and agents
 
 **Ships:** REST, the tools, instructions, notes and the starter README.
 
 - **REST:** list, read, create, rename and describe, add and remove agents. Any signed-in person may use all of it.
+- **The Host limit shows from the start:** the API and the Chief of Staff's tools say when an agent with access runs on a Host runner, so assigning before PR 3's screens isn't silent.
 - **Tools for every agent:** `list_projects`, with name, description and full path.
-- **Tools for a Chief of Staff:** create, update, add and remove agents. Its actions show as action lines through `TOOL_ACTIONS` (`apps/server/src/chief-of-staff/org-actions.ts:134`). A failure is returned as a failure (CPO).
+- **Tools for a Chief of Staff:** create, update, add and remove agents. Its actions show as action lines through `TOOL_ACTIONS` (`apps/server/src/chief-of-staff/org-actions.ts:134`). A failure is returned as a failure (CPO). Its instructions say what these tools do, without the sentence about sizes (CPO).
 - **Folder names:** the name in lowercase, with every run of other characters turned into `-`. A clash adds `-2`. `everyone` is reserved.
 - **Instructions:** a "Shared files" block in `buildInstructions` (`apps/server/src/workspace/instructions.ts:326`), after the org section. Paths are the agent's real ones, through `onRunner` (`apps/server/src/drive/folders.ts:4`). The list is capped at 25, like the org lists (`instructions.ts:31`). The text says "Don't open the folders of projects you aren't assigned to", because "can't" isn't true on a Host runner (CPO). Descriptions are quoted with `quoteDescription`, whose 200-character cut becomes an argument, 300 here.
 - **Notes:** added, removed, renamed and re-described. They name who made the change by mention, as other notices do, which already hides a private Chief of Staff from agents that can't see it.
@@ -149,7 +159,13 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **PR 4, projects on an agent:** the Projects field in Configure and New agent, and the section in Agent details.
 - The field sends only live projects. The server changes only live assignments, so archived ones are never dropped (CPO).
-- If a removal fails on the drive, the whole save fails and nothing is stored (CPO).
+- **Projects are saved first, as one step.** Configure writes files, then identity, and can end half saved (`apps/server/src/agents/config-service.ts:704-784`). So after all checks, and before any file is written:
+  1. shorten the list of every project removed;
+  2. save the assignments;
+  3. write the list of every project added.
+- If any of these fails, the assignments go back, every list is written from the database, and the whole save fails with nothing stored (CPO).
+- If files or identity fail afterwards, Configure answers as it does today, and the Projects field shows what was saved.
+- New agent creates the agent, then adds its projects. If that fails, the agent exists without them, and the page says so with the "Couldn't add" error.
 
 Each PR ships its own part of the DESIGN.md changes.
 
@@ -159,22 +175,26 @@ Each PR ships its own part of the DESIGN.md changes.
 
 **Proof on the drive** (CTO): on a running mount, archiving cuts an assigned agent, its spawned agent and a Chief of Staff, and restoring brings all three back.
 
-**Delete for good.** Archived projects only. The server compares the typed name exactly. In one request:
-1. Lock the project's row. Check that it is archived and the name matches.
-2. Count its files. This also proves the drive answers, before anything is marked.
-3. Set `delete_started_at`.
-4. Purge the folder's history, delete the folder, purge again (check 3).
-5. Remove the project's row.
+**PR 5 also ships** the notes for archived and restored, the Chief of Staff's tools to archive, restore and ask for deletion, with their action lines, and its instructions for them.
+
+**Changes in flight.** An upload that started before a delete can land after it, and the next project with that folder would show the file (tested). So the server counts its own writes to each project. An archived project refuses new ones, and a delete waits for the ones already running. A stalled upload ends by itself after 30 s without data (`apps/server/src/uploads/body-stream.ts:2`).
+
+**Delete for good.** Archived projects only. One delete per project runs at a time.
+1. **In a queue job:** find the folder by its id and put it back if it was moved. Count its files, which also proves the drive answers. Then, with the row locked, check that the project is archived and that the typed name matches exactly, and save `delete_started_at`.
+2. **Wait** for writes in flight and for an unsettled list.
+3. **With no lock and no transaction open:** purge the folder's history, delete the folder, purge again (check 3). Check that nothing is left at the path or under the folder's id.
+4. **In one short transaction:** settle the requests and remove the project's row.
 
 - Every step can be repeated. If one fails, the project stays in Archived and can be deleted again (CPO).
-- **Once `delete_started_at` is set, restore is refused** (P): files or versions may already be gone. It is never cleared. The project then offers only **Delete project…**, and its page shows no files (CPO).
-- Two deletes of one project can't run at once.
+- **Once `delete_started_at` is set, restore is refused** (P): files or versions may already be gone. It is never cleared. The project then offers only **Delete project…**, and its page shows no files (CPO). If step 1 fails, nothing was marked and restore still works.
 - mindmount removes at most 100,000 files or versions per call, so larger projects take several.
 - **What stays:** file names, sizes, times and who changed them, in mindmount's log, which only an admin token can read. Large files leave S3 about an hour later. No text says "history is gone" (CPO).
 
 **The request.** A Chief of Staff asks with a reason, for an archived project only; for a live one the tool answers "Archive it first". It uses the existing request service, expiry and Inbox.
-- Approving takes the typed name and runs the delete above. If the delete fails, the request stays open.
-- Restoring or deleting the project withdraws its open requests in the same transaction. The project's row is always locked before the request's.
+- Approving takes the typed name and runs the delete above. `approving_since` is saved with `delete_started_at`. While it is set, the request can't expire, be declined or be withdrawn.
+- If the delete fails, `approving_since` is cleared and the request is open again. Boot clears any that a crash left.
+- In step 4 the request being approved becomes approved, and the project's other open requests are withdrawn.
+- Restoring a project withdraws its open requests in the same transaction.
 
 ## 8. PR 6: earlier versions and deleted files
 
@@ -190,7 +210,8 @@ This is a workaround. A code comment links our mindmount request, that a replace
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
 - **Restoring a folder** restores each of its files as it was just before its own delete, since they may have gone at different times.
 - **A taken name** is restored beside it as "plan (restored).md".
-- The server reads the log in pages, up to 20,000 deletes per view.
+- **Long logs.** Every save-by-replace adds a delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows per view, and the view says when it stopped there.
+- Restoring a folder reads that folder's own log to its end, so it never brings back only part of it.
 
 People only: agents' tokens can't read history. An archived project's versions can be viewed, not restored.
 
@@ -200,6 +221,7 @@ People only: agents' tokens can't read history. An archived project's versions c
 |---|---|---|
 | Who is in a project, on the drive | each agent listed on the folder | groups in tokens: a removed agent keeps access for up to an hour |
 | The drive is down on a removal | the action fails | save now and retry: the app would say "removed" while the agent still reads |
+| A stopped delete's request | open again, one approval at a time | hold the request's row lock during the purge: it can take minutes |
 | Failed list writes | retry in memory | a table of pending writes: the database already says what the lists should be |
 | A delete that stops halfway | stays archived, restore refused, delete again | allow restore: it returns a project with files missing |
 | Reused folder names | allowed, with a cutoff | never reuse: keeps every dead name, and people get `brownie-2` for no visible reason |
@@ -213,10 +235,9 @@ People only: agents' tokens can't read history. An archived project's versions c
 
 ## 11. Requests for mindmount
 
-None blocks this work.
+Neither blocks this work. The CTO passes them to Or.
 1. A file replaced by a rename keeps its history and its own permissions.
 2. A way to remove a deleted folder's rows from the change log.
-3. Moving or deleting a folder that has its own permissions needs write access to its parent.
 
 ## 12. Open questions
 

@@ -14,7 +14,7 @@ Run by the T-24 tech lead on 2026-12-26, before any design depended on them.
 | 1. Who saved a version | **Pass.** An `act` claim names the person; agents show as their own subject |
 | 2. Listing deleted files, a folder as one row | **Pass, with work on our side:** group by missing folder, and leave out files that were only replaced |
 | 3. Deleting a project for good | **Pass** for content and versions. File names stay in mindmount's audit log, which only an admin token can read |
-| 4. How fast access stops on a running mount | **Pass.** At once on the drive, within 0.2 s on the mount, open files included |
+| 4. How fast access stops on a running mount | **Pass.** At once on the drive, within 0.2 s on the mount. Only parts of an open file already read stay readable, from memory |
 | Permissions on a single file | **Confirmed:** lost when a program saves by replacing the file |
 | Two agents saving one file | **Confirmed:** the later save fails with `ESTALE` |
 
@@ -112,6 +112,7 @@ The test project had small files, 6 MB files, several versions, files deleted ea
 - **The audit log.** `changes` keeps one row per change with the path, size, content hash, time and who, and never the content. The pinned version has no way to remove these rows. Only an admin token can read them once the folder is gone.
 - **A reused folder name.** The log still lists the old project's changes under that path. A purge leaves a `purge` row on the folder's own path, so History and Deleted files can ignore everything up to the newest one. A folder used for the first time has no such row.
 - **100,000 is the limit** for one delete and one purge (from the source, not tested). A larger project needs several calls.
+- **A late upload.** An upload that started before the delete and ended after it was accepted. It made the folder again, with nobody listed. When a new project was given the same folder, its agent could read that file. Brownie must wait for its own writes before it deletes.
 
 ## Check 4: how fast access stops
 
@@ -138,6 +139,10 @@ Files opened before the cut, used several seconds later:
 | Written to | the write is accepted, `close` fails, and the drive's copy is unchanged |
 
 Access given back arrived in 92, 130 and 941 ms.
+
+**The last write to finish wins.** A permission write that was sent first but finished last replaced the newer list. So after a timeout, Brownie has to check the list again later.
+
+**A folder's id is stable.** Every folder with its own list has an id. It stayed the same after the folder was moved away and back, `POST /v1/lookup` found the folder at its new place, and it returned nothing once the folder was deleted. The moved folder kept its own list, and a new list written at its old path didn't reach it.
 
 mindmount's guide says a mount that lost its change feed falls back to checking every second. That case wasn't tested.
 
