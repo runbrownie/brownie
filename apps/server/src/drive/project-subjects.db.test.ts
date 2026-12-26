@@ -75,6 +75,13 @@ test("an agent assigned to another project doesn't get this one", async () => {
   expect(await ids(await project(a))).toEqual([a]);
 });
 
+test("an assignment of a spawned agent gives it, and what it spawned, nothing", async () => {
+  const spawned = await agent("ephemeral", await agent());
+  await agent("ephemeral", spawned);
+
+  expect(await ids(await project(spawned))).toEqual([]);
+});
+
 test("a project with nobody assigned and no Chief of Staff has no subjects", async () => {
   await agent();
 

@@ -5,9 +5,9 @@ import { liveAgent } from "../messaging/neighborhood.ts";
 const { agents, projectAgents } = schema;
 
 /**
- * Projects spec §2.1: the drive subjects that get a live project's folder, by id. They are the assigned agents (minus
- * `without`), every Chief of Staff, and what those spawned, at any depth (at most 32 levels, as `managerChain`). An
- * archived root gives nothing to anyone below it. The walk stops at a persistent agent, which needs its own assignment.
+ * Projects spec §2.1: the drive subjects that get a live project's folder, by id. They are the assigned persistent
+ * agents (minus `without`), every Chief of Staff, and what those spawned, at any depth (at most 32 levels, as
+ * `managerChain`). An archived root gives nothing to anyone below it. The walk stops at a persistent agent, which needs its own assignment.
  * It passes through sessions, which can spawn but use their owner's subject, and through ended agents; neither gets an
  * entry. It doesn't read whether the project is archived: that list is empty, and the caller writes it.
  */
@@ -19,7 +19,7 @@ export async function projectSubjects(
   const r = await db.execute(sql`
     with recursive down(id, depth) as (
       select ${agents.id}, 0 from ${agents}
-        where ${liveAgent} and (${agents.chiefOfStaff} or ${agents.id} in (
+        where ${liveAgent} and ${agents.kind} = 'persistent' and (${agents.chiefOfStaff} or ${agents.id} in (
           select ${projectAgents.agentId} from ${projectAgents}
             where ${projectAgents.projectId} = ${projectId}
               and ${notInArray(projectAgents.agentId, o.without ?? [])}))
