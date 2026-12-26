@@ -7,11 +7,11 @@ tags: [design, projects, drive, acl, files, requests, T-24]
 
 # Projects (T-24)
 
-Status: draft, waiting for the designer's review and Or's decision.
+Status: draft. The designer's review is folded in (D). Waiting for Or's decision, and for the CPO where marked **(CPO to confirm)**.
 
 Evidence for everything about mindmount is in [the checks](2026-12-26-projects-checks.md). Screens, layout and copy follow the approved UI design and the CPO's rulings; this spec doesn't repeat them. Code references are to `origin/main` at 7a26572b.
 
-**Markers:** (Or), (CPO) and (P, the owner-proxy) decided it. (TL) is the tech lead's call.
+**Markers:** (Or), (CPO) and (P, the owner-proxy) decided it. (D) comes from the design review. (TL) is the tech lead's call.
 
 ## 1. Intent
 
@@ -103,7 +103,7 @@ Today a failed write after an org change is logged and left until the next boot 
 | Column | Notes |
 |---|---|
 | `id` | uuid |
-| `name` | unique ignoring case, live and archived; "Everyone" is refused |
+| `name` | 1-40 characters after trimming, stored in NFC; control, bidi and invisible characters are refused, or the typed confirm couldn't be typed (D). Unique ignoring case, live and archived; "Everyone" is refused |
 | `folder` | unique; made from the name once, never changed |
 | `folder_id` | the folder's id on the drive (§2.3) |
 | `folder_event`, `folder_event_at` | `moved` or `deleted`, for the notice of §2.3; null once dismissed. Everyone's, and its folder id, are kept in the team settings |
@@ -141,10 +141,13 @@ Today a failed write after an org change is logged and left until the next boot 
 **Ships:** REST, the tools, instructions, notes and the starter README.
 
 - **REST:** list, read, create, rename and describe, add and remove agents. Any signed-in person may use all of it.
-- **The Host limit shows from the start:** the API and the Chief of Staff's tools say when an agent with access runs on a Host runner, so assigning before PR 3's screens isn't silent.
+- **The Host limit shows from the start:** the API and the Chief of Staff's tools say when an agent with access runs on a Host runner, so assigning before PR 3's screens isn't silent. Until PR 3, a Chief of Staff can create a project that people can't see in the app; PR 3 follows directly.
 - **Tools for every agent:** `list_projects`, with name, description and full path.
 - **Tools for a Chief of Staff:** create, update, add and remove agents. Its actions show as action lines through `TOOL_ACTIONS` (`apps/server/src/chief-of-staff/org-actions.ts:134`). A failure is returned as a failure (CPO). Its instructions say what these tools do, without the sentence about sizes (CPO).
-- **Folder names:** the name in lowercase, with every run of other characters turned into `-`. A clash adds `-2`. `everyone` is reserved.
+- **Folder names:** the name in lowercase, keeping letters and numbers of any script, with every run of other characters turned into `-` and none at the ends. So "Use letters or numbers in the name." is true for every language (TL). A clash adds `-2`. `everyone` is reserved.
+- **A folder preview:** the server answers which folder a name would get, because only it knows which folders exist on the drive (D). Creating may still give another one if someone else was faster; the answer to the create is what counts.
+- **The name rules** hold for REST and the tools, on create and on rename.
+- **A live event,** `projects_changed`, goes to every signed-in person on every change to a project, as `tasks_changed` does (`packages/shared/src/ws.ts:124`). It carries project ids only.
 - **Instructions:** a "Shared files" block in `buildInstructions` (`apps/server/src/workspace/instructions.ts:326`), after the org section. Paths are the agent's real ones, through `onRunner` (`apps/server/src/drive/folders.ts:4`). The list is capped at 25, like the org lists (`instructions.ts:31`). The text says "Don't open the folders of projects you aren't assigned to", because "can't" isn't true on a Host runner (CPO). Descriptions are quoted with `quoteDescription`, whose 200-character cut becomes an argument, 300 here.
 - **Notes:** added, removed, renamed and re-described. They name who made the change by mention, as other notices do, which already hides a private Chief of Staff from agents that can't see it.
 - **Notes never wake a sleeping agent** (CPO). They use the runtime's passive rule (`apps/server/src/agents/agent-runtime.ts:435`), so a sleeping agent reads the note with its next message.
@@ -152,26 +155,71 @@ Today a failed write after an org change is logged and left until the next boot 
 
 ## 6. PR 3 and PR 4: the screens
 
-**PR 3, the Projects pages:** `/projects`, a project's page and Everyone, replacing `/files`, Team files and `/api/team-files`. They follow sections 2, 3, 4 and 8 of the UI design, without archive, delete, History and Deleted files, which arrive with their own PRs.
+Each PR ships its own part of the DESIGN.md changes. PR 3 also puts the approved design in `docs/designs/projects.md`, with every later ruling applied, so its copy table no longer holds replaced text.
+
+### 6.1 PR 3: the Projects pages
+
+`/projects`, a project's page and Everyone, replacing `/files`, Team files and `/api/team-files`. They follow sections 2, 3, 4 and 8 of the UI design, without archive, delete, History and Deleted files, which arrive with their own PRs.
+
+**Routes and files**
+- A project's page is `/projects/<folder>`: readable, and stable through renames. After a delete, an old link can open a new project that reused the folder (TL).
 - The file browser's server side stays `DriveFiles` (`apps/server/src/files/drive-files.ts`), rooted at the project's folder. Its Team files cases (`drive-files.ts:164`, `:181`) become "a shared root".
-- **The Host line** (CPO): a muted line under the Agents list when any agent that can open the project is on a Host runner, Chiefs of Staff and spawned agents included: "Some agents with access run on a Host runner. Other agents on that machine can open these files too." It names nobody, because a Chief of Staff is private to its owner.
 - An agent's folder may still link into Everyone to read, and never into a project.
 
-**PR 4, projects on an agent:** the Projects field in Configure and New agent, and the section in Agent details.
-- The field sends only live projects. The server changes only live assignments, so archived ones are never dropped (CPO).
+**The list never waits for the drive** (D). Rows come from the database. The last change of every project comes from one separate call and fills a reserved place, so nothing moves. The server reads each project's newest file change, a few at a time. An unknown time shows nothing.
+
+**Adding and removing agents waits for the server** (D, CTO; **CPO to confirm**, because the approved design draws them as instant). The drive can take up to 10 s and can refuse, and the screen mustn't say that access is gone before it is.
+- **Remove:** a spinner in place of the ✕, and the row stays. Then the row leaves, with the toast and its Undo. On failure the row stays, with "Couldn't remove @dev. Try again." in it.
+- **Add:** the picked option shows that it is being added. On failure, "Couldn't add @dev. Try again." in the field's note.
+- After 10 s, a pending control shows the time that has passed.
+- After a removal, focus goes to the next row's ✕, else the previous one, else Add.
+
+**Column or overlay** (D; **CPO to confirm**, it replaces ruling 14's 1320px). `useDrill` measures the browser without its padding (`apps/web/src/features/files/use-drill.ts`), so at 1320px with the sidebar open the files would still drop to the drill layout.
+- The details panel is a column only while the files keep at least 46rem beside it. Otherwise it is an overlay.
+- The measurement is of the area that holds both, so opening the panel can't change the answer.
+- A panel that opened as an overlay stays one until it closes, as Agent details does (`useAgentDetailsPanel`, `apps/web/src/features/session/agent-details.tsx:1036`).
+- Tests: 1320 and 1360px with the sidebar open, 1180px with it collapsed, and 1440px with a 20px root size.
+- Below `md` it is a bottom drawer. Above, it follows the width on touch too (**CPO to confirm**).
+- Only the column remembers that it was open. Focus goes to the panel's heading on open, and back to the control that opened it on close. "6 agents" and the toggle carry `aria-expanded` and `aria-controls`.
+
+**The Host line** (CPO's words; placement **CPO to confirm**). Shown when any agent that can open the project is on a Host runner, Chiefs of Staff and spawned agents included: "Some agents with access run on a Host runner. Other agents on that machine can open these files too." It names nobody, because a Chief of Staff is private to its owner.
+- It sits directly under Add, above the rows, with the warning icon and ink text.
+- An assigned agent on a Host runner carries the existing badge (`FullAccessBadge`, `apps/web/src/features/agents/sandbox-risk.tsx:143`), in its row and in the picker.
+- The New project sheet shows the line once a picked agent is on Host.
+- Never on Everyone, which every agent can open anyway.
+
+**The folder notice** (§2.3, CPO's words): a line above the lead row with the warning icon, ink text and a ghost **Dismiss**, on a project's page and on Everyone's. The lead row and the archived notice keep their place. On the Projects list, "Its folder was deleted." starts the row's second line.
+
+**Changes by someone else** (D): the list, the page and the panel refresh on `projects_changed`.
+
+**Smaller points** (D)
+- **Agents picker:** the existing `PickAddMany` (`apps/web/src/features/config/pick-add.tsx`), with a ghost **Add** in the label row, not a new Select-shaped field. So DESIGN.md needs no new pattern.
+- **One lead row** under the header: "← Projects", the description, "6 agents". The description is what shortens. Upload and New folder move into ⋯ when the header is under 36rem.
+- **"By" lines** follow the attributed-sender rule: to anyone but its owner, a Chief of Staff is "Or's Chief of Staff".
+- **Names and descriptions** go through the untrusted-text rendering everywhere, tab titles and toasts included.
+- **Archived rows** use muted ink, never opacity. Search counts archived projects towards its 8.
+- **Shortcuts sheet:** "Go to Projects" and "Project details".
+
+### 6.2 PR 4: projects on an agent
+
+The Projects field in Configure and New agent, and the section in Agent details.
+- The field sends only live projects. The server changes only live assignments, so archived ones are never dropped (CPO). Agent details lists live projects only, 10 at most, then "and N more" linking to Configure (D).
 - **Projects are saved first, as one step.** Configure writes files, then identity, and can end half saved (`apps/server/src/agents/config-service.ts:704-784`). So after all checks, and before any file is written:
   1. shorten the list of every project removed;
   2. save the assignments;
   3. write the list of every project added.
 - If any of these fails, the assignments go back, every list is written from the database, and the whole save fails with nothing stored (CPO).
-- If files or identity fail afterwards, Configure answers as it does today, and the Projects field shows what was saved.
-- New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. A Chief of Staff's tool returns the same: created, with the projects that failed (CPO).
-
-Each PR ships its own part of the DESIGN.md changes.
+- If files or identity fail afterwards, the save bar says that the projects are saved and the rest isn't (D; copy with the CPO). The Projects field is no longer marked as changed; the rest is.
+- New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. A Chief of Staff's tool returns the same: created, with the projects that failed (CPO). The message is a toast without a timeout, which DESIGN.md gains (D).
+- **On a Host runner,** with a project picked, the field's note says that other agents on that machine can open these projects' files too. In New agent it follows the chosen runner (D; copy and placement **CPO to confirm**).
+- **New project… in New agent** would stack two sheets, which DESIGN.md rules out. It is offered in Configure only (**CPO to confirm**).
 
 ## 7. PR 5: archive, restore, delete
 
 **Archive and restore** follow §2.3. Archiving empties the folder's list, Chiefs of Staff included, and the server refuses every change to the project's files, whoever asks. Restoring gives the same agents access again.
+- **On screen, both wait for the server,** like removing an agent (§6.1; **CPO to confirm**). The row or the page shows the pending word. Success brings the toast with its Undo. Failure brings a toast, because the menu is gone: "Couldn't archive Brownie. Try again."
+- **A project archived while someone edits a file** (D): the save is refused with the code `project_archived`. The save bar says so and the text stays, so it can be copied out. The page becomes the archived one. An upload or a drop there is refused the same way.
+- After archiving from a row, focus goes to the row in its new group.
 
 **Proof on the drive** (CTO): on a running mount, archiving cuts an assigned agent, its spawned agent and a Chief of Staff, and restoring brings all three back.
 
@@ -188,13 +236,30 @@ Each PR ships its own part of the DESIGN.md changes.
 - Every step can be repeated. If one fails, the project stays in Archived and can be deleted again (CPO).
 - **Once `delete_started_at` is set, restore is refused** (P): files or versions may already be gone. It is never cleared. The project then offers only **Delete project…**, and its page shows no files (CPO). If step 1 fails, nothing was marked and restore still works.
 - mindmount removes at most 100,000 files or versions per call, so larger projects take several.
+- **It runs on the server, not in the request** (TL). Step 1 answers whether the delete started. Steps 2-4 can take minutes, and go on when the dialog or the tab closes. The outcome arrives with `projects_changed`.
+- **Every read of a project says where its delete is:** not started, running, or stopped. A restart turns running into stopped.
 - **What stays:** file names, sizes, times and who changed them, in mindmount's log, which only an admin token can read. Large files leave S3 about an hour later. No text says "history is gone" (CPO).
+
+**The file count** in the dialog and the card (D): a read of its own, so a slow drive doesn't hold the page. It is one `glob` call, exact up to 1,000 and "more than 1,000 files" above (tested: about 15 ms). mindmount returns no more than that per call, so the design's 10,000 isn't cheap. While it loads, or if it fails, the sentence leaves the number out, and Delete project still works.
+
+**What a delete looks like** (D; copy with the CPO)
+
+| Where | Running | Stopped halfway |
+|---|---|---|
+| Projects row | "Deleting…", no Restore, no ⋯ | says it was partly deleted; ⋯ has only **Delete project…** |
+| Project page | the notice says "Deleting…"; no tree and no files | "Brownie was partly deleted, so it can't be restored. Delete it again to finish." and **Delete project…**; no tree and no files |
+| Dialog | "Deleting…", with the time after 10 s; closing it leaves the delete running | the error above the buttons |
+| A second person | their dialog shows the same running state | can delete it again |
+| Afterwards | an open page says that the project was deleted, with a way back to Projects, through the browser's `gone` (`apps/web/src/features/files/file-browser.tsx:50`) | |
+
+**The typed name** (D): no autocapitalize, autocorrect, spellcheck or autocomplete, or iOS changes the first letter. It is compared in NFC with the project's current name, by the server too. Focus goes to the field in the dialog; Enter submits only when it matches.
 
 **Tests for a reused folder name** (CTO), against real mindmount: delete a project, create one with the same folder, and check that its agent finds none of the old files, that no old version is left on the drive, and that an upload started before the delete doesn't appear.
 
 **The request.** A Chief of Staff asks with a reason, for an archived project only; for a live one the tool answers "Archive it first". It uses the existing request service, expiry and Inbox.
 - Approving takes the typed name and runs the delete above. `approving_since` is saved with `delete_started_at`. While it is set, the request can't expire, be declined or be withdrawn.
 - If the delete fails, `approving_since` is cleared and the request is open again. Boot clears any that a crash left.
+- **The card while the delete runs** (D): the field and both buttons give way to "Deleting…", who approved and when, on every device, after a reload and in the Inbox. If the delete stops, the card is open again with "Couldn't delete Brownie. Try again." above its buttons.
 - In step 4 the request being approved becomes approved, and the project's other open requests are withdrawn.
 - Restoring a project withdraws its open requests in the same transaction.
 
@@ -219,6 +284,13 @@ This is a workaround. A code comment links our mindmount request, that a replace
   - A folder whose deletes span two batches stays one row.
 - Restoring a folder reads that folder's own log to its end, so it never brings back only part of it.
 
+**On screen** (D)
+- Versions and Deleted files are in the URL (`?view=versions`, `?view=deleted`), so Back, reload and links work.
+- The version list sits beside the text only when the pane has 40rem; below that it is the narrow layout, whatever the window's size.
+- Opening Versions puts focus on the selected version. The list works with the arrow keys. After a restore, focus goes to the file's name; leaving returns it to History.
+- Restoring a folder can take long: its row shows "Restoring…", with the time after 10 s, and stays until it is done.
+- If "plan (restored).md" is taken too, the next is "plan (restored 2).md".
+
 People only: agents' tokens can't read history. An archived project's versions can be viewed, not restored.
 
 ## 9. Approaches considered
@@ -227,6 +299,7 @@ People only: agents' tokens can't read history. An archived project's versions c
 |---|---|---|
 | Who is in a project, on the drive | each agent listed on the folder | groups in tokens: a removed agent keeps access for up to an hour |
 | The drive is down on a removal | the action fails | save now and retry: the app would say "removed" while the agent still reads |
+| Deleting a large project | in the background, with its state on every screen | inside the request: it can take minutes, and a closed tab would lose the outcome |
 | A stopped delete's request | open again, one approval at a time | hold the request's row lock during the purge: it can take minutes |
 | Failed list writes | retry in memory | a table of pending writes: the database already says what the lists should be |
 | A delete that stops halfway | stays archived, restore refused, delete again | allow restore: it returns a project with files missing |

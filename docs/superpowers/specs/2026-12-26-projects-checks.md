@@ -111,6 +111,7 @@ The test project had small files, 6 MB files, several versions, files deleted ea
 **What stays or limits it:**
 - **The audit log.** `changes` keeps one row per change with the path, size, content hash, time and who, and never the content. The pinned version has no way to remove these rows. Only an admin token can read them once the folder is gone.
 - **A reused folder name.** The log still lists the old project's changes under that path. A purge leaves a `purge` row on the folder's own path, so History and Deleted files can ignore everything up to the newest one. A folder used for the first time has no such row.
+- **Counting files:** one `POST /v1/glob` with `**` took 13-15 ms on a folder of 1,500 files. It returns at most 1,000 paths and says when there are more.
 - **100,000 is the limit** for one delete and one purge (from the source, not tested). A larger project needs several calls.
 - **A late upload.** An upload that started before the delete and ended after it was accepted. It made the folder again, with nobody listed. When a new project was given the same folder, its agent could read that file. Brownie must wait for its own writes before it deletes.
 
