@@ -36,16 +36,16 @@ export class ChatgptAccounts {
   /**
    * A sign-in's file: over an existing one, a `PUT` with its `If-Match` (in place, so the links stay); a first one only
    * where none exists. A sign-in is the newest file there is, so a write that lands in between (the server's refresh,
-   * an agent's) is written over, a few times at most. Before a first one, the folder's guard is closed, as `AclSync`
+   * an agent's) is written over, a few times at most. Before every one, the folder's guard is closed, as `AclSync`
    * does before a list with agents on it: if that fails, nothing is saved.
    */
   async save(accountId: string, bytes: Buffer): Promise<void> {
     this.check(accountId);
     const file = accountFile(accountId);
     try {
+      await this.closeGuard(accountFolder(accountId));
       for (let attempt = 1; ; attempt++) {
         const cur = await this.d.drive.stat(file);
-        if (!cur) await this.closeGuard(accountFolder(accountId));
         try {
           await this.d.drive.write(
             file,

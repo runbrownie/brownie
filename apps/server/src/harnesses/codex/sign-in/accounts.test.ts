@@ -107,7 +107,7 @@ describe("the closed folder in an account's folder", () => {
   const GUARD = `${FOLDER}/.brownie`;
   const agent = { principal: "user:a.g0", write: true } as const;
 
-  test("is written before the first sign-in, and not for a later one", async () => {
+  test("is written before every saved sign-in", async () => {
     const calls: string[] = [];
     const watched = new ChatgptAccounts({
       drive: {
@@ -128,7 +128,30 @@ describe("the closed folder in an account's folder", () => {
     expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
     calls.length = 0;
     await watched.save("acct-1", Buffer.from('{"v":2}'));
-    expect(calls).toEqual([`write ${FILE}`]);
+    expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
+  });
+
+  test("is written before a save over a file already in a folder without it", async () => {
+    await drive.write(FILE, Buffer.from('{"v":1}'));
+    const calls: string[] = [];
+    const watched = new ChatgptAccounts({
+      drive: {
+        ...drive,
+        write: async (p, body, o) => {
+          calls.push(`write ${p}`);
+          return drive.write(p, body, o);
+        },
+      } as DriveClient,
+      aclDrive: {
+        setAcl: async (p, entries) => {
+          calls.push(`list ${p} ${JSON.stringify(entries)}`);
+          return drive.setAcl(p, entries);
+        },
+      },
+    });
+    await watched.save("acct-1", Buffer.from('{"v":2}'));
+    expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
+    expect(drive.acl(GUARD)).toEqual([]);
   });
 
   test("is written too when a list made the folder again after a sign-out, and that list stays", async () => {
