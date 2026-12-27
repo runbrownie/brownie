@@ -6,13 +6,15 @@ import { schema } from "@brownie/db";
 import { claudeProjectDirName } from "@brownie/harness";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import type { ConfigResolver } from "../agents/config-resolver.ts";
 import { TURN_CUT_OFF } from "../agents/notices.ts";
+import { checkSpawner, SPAWNER_MOVED } from "../agents/start.ts";
 import { agentDoc, docAt, setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
 import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
-import { AclSync } from "../drive/acl-sync.ts";
+import { AclSync, type SkillCarrier } from "../drive/acl-sync.ts";
 import { DriveError } from "../drive/client.ts";
 import { accountFolder, agentFolder, claudeConfigFolder, EVERYONE } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
@@ -110,6 +112,7 @@ function setup(
       deleteProfile(agentId: string, o?: { runner?: RunnerBrowser }): Promise<void>;
     };
     accountCarriers?: () => Promise<AccountCarrier[]>;
+    skillCarriers?: () => Promise<SkillCarrier[]>;
   } = {},
 ) {
   const drive = createFakeDrive();
@@ -117,7 +120,9 @@ function setup(
     db: t.db,
     drive,
     ...(o.accountCarriers ? { accountCarriers: o.accountCarriers } : {}),
+    ...(o.skillCarriers ? { skillCarriers: o.skillCarriers } : {}),
   });
+  const errors: { o: object; msg: string }[] = [];
   const tokens = new AgentTokens();
   const lock = new KeyedMutex();
   const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
@@ -129,11 +134,12 @@ function setup(
     acl,
     tokens,
     setRunner: runnerWriter(configs, lock),
+    log: { ...log, error: (o: object, msg: string) => void errors.push({ o, msg }) },
     ...(o.browsers ? { browsers: o.browsers } : {}),
   };
   const move = async (a: { id: string }, sessions: { id: string; ref: string }[] = []) =>
     moveWorkload(deps, await record(a.id), sessions);
-  return { drive, acl, tokens, lock, configs, move };
+  return { drive, acl, tokens, lock, configs, deps, errors, move };
 }
 
 const transcript = (ref: string, cwd: string, session?: string) =>
@@ -327,6 +333,150 @@ test("a drive error during a move still revokes the tokens and moves the spawned
     .toBe(true);
   for (const p of [agentFolder(a.ref), agentFolder(child.ref), EVERYONE])
     for (const x of [a, child]) expect(principals(p)).not.toContain(`user:${subjectOf(x.id, 0)}`);
+}, 20_000);
+
+/** Three spawned agents of `a` on `on`, in the order a move takes them, each with a transcript there. */
+async function threeSpawned(
+  a: { id: string },
+  on: FakeRunner,
+  drive: ReturnType<typeof createFakeDrive>,
+) {
+  const made = [];
+  for (let i = 0; i < 3; i++) made.push(await agent({ on, kind: "ephemeral", reportsTo: a.id }));
+  for (const c of made) {
+    await setAgentDocs(t.db, c.ref, { "agent.yaml": `harness: claude\nrunner: ${on.name}\n` });
+    await drive.write(transcript(c.ref, on.isolation.paths(c.ref).cwd), Buffer.from(c.ref));
+  }
+  return made.sort((x, y) => (x.id < y.id ? -1 : 1)) as [Agent, Agent, Agent];
+}
+type Agent = Awaited<ReturnType<typeof agent>>;
+
+test("a spawned agent that can't be moved stays whole on its old runner, and the others move", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { drive, configs, deps, errors, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  await setAgentDocs(t.db, a.ref, { "agent.yaml": `harness: claude\nrunner: ${host.name}\n` });
+  const [first, second, third] = await threeSpawned(a, docker, drive);
+  const broken = new DriveError(500, "internal", "the drive is broken");
+  const rename = drive.move;
+  drive.move = async (from, to) => {
+    if (from.includes(second.ref)) throw broken;
+    return rename(from, to);
+  };
+  const text = async (c: Agent, cwd: string) =>
+    (await drive.read(transcript(c.ref, cwd)))?.body.toString();
+
+  await move(a);
+
+  for (const c of [first, third]) {
+    expect(await record(c.id)).toMatchObject({ workloadRunnerId: host.id, driveGeneration: 1 });
+    expect(await configs.runnerOf(c.ref)).toBe(host.name);
+    expect(await text(c, HOST_CWD(c.ref))).toBe(c.ref);
+  }
+  expect(await record(second.id)).toMatchObject({
+    workloadRunnerId: docker.id,
+    driveGeneration: 0,
+  });
+  expect(await configs.runnerOf(second.ref)).toBe(docker.name);
+  expect(await text(second, DOCKER_CWD)).toBe(second.ref);
+  expect(docker.isolation.workloads.has(second.id)).toBe(true);
+  const { handle } = await record(second.id);
+  expect(errors).toEqual([
+    {
+      o: { err: broken, agent: second.id, handle, runner: docker.name, spawnerRunner: host.name },
+      msg: `@${handle} couldn't move with its spawner: it stays on ${docker.name}, and its spawner is on ${host.name}`,
+    },
+  ]);
+
+  // A spawned agent starts only on its spawner's runner: this one is refused until its spawner is back there.
+  const start = async () => {
+    const resolver = {
+      effective: async (x: { ref: string }) => ({
+        config: { runner: await configs.runnerOf(x.ref) },
+      }),
+    } as unknown as ConfigResolver;
+    const child = await record(second.id);
+    return checkSpawner({ db: t.db, resolver }, child, await resolver.effective(child));
+  };
+  await expect(start()).rejects.toThrow(SPAWNER_MOVED);
+  drive.move = rename;
+  await setAgentDocs(t.db, a.ref, { "agent.yaml": `harness: claude\nrunner: ${docker.name}\n` });
+  await moveWorkload({ ...deps, from: host, to: docker }, await record(a.id), []);
+  await expect(start()).resolves.toMatchObject({ spawner: { id: a.id } });
+  expect(await text(second, DOCKER_CWD)).toBe(second.ref);
+});
+
+test("a spawned agent that moved but whose agent.yaml can't be written is logged as such, and the others move", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { drive, configs, deps, errors } = setup(docker, host);
+  const a = await agent({ on: docker });
+  const [first, second, third] = await threeSpawned(a, docker, drive);
+  const broken = new Error("the config can't be written");
+  const setRunner: typeof deps.setRunner = async (child, name) => {
+    if (child.id === second.id) throw broken;
+    await deps.setRunner(child, name);
+  };
+
+  await moveWorkload({ ...deps, setRunner }, await record(a.id), []);
+
+  for (const c of [first, second, third])
+    expect((await record(c.id)).workloadRunnerId).toBe(host.id);
+  expect(await configs.runnerOf(third.ref)).toBe(host.name);
+  const { handle } = await record(second.id);
+  expect(errors).toEqual([
+    {
+      o: { err: broken, agent: second.id, handle, runner: host.name, spawnerRunner: host.name },
+      msg: `@${handle} moved to ${host.name} with its spawner, but its agent.yaml couldn't be changed to name it`,
+    },
+  ]);
+});
+
+test("a drive that fails from the first list write on stops no job of the move, the skills' included", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const a = await agent({ on: docker });
+  const skill = "/library/src/a-skill";
+  let skillJobs = 0;
+  const { drive, acl, tokens, move } = setup(docker, host, {
+    skillCarriers: async () => {
+      skillJobs++;
+      return [{ folder: skill, refs: [a.ref] }];
+    },
+  });
+  closers.push(async () => acl.stop());
+  await acl.syncAll();
+  const before = [{ principal: `user:${subjectOf(a.id, 0)}`, write: false }];
+  expect(drive.acl(skill)).toEqual(before);
+  const spawned = await threeSpawned(a, docker, drive);
+  const token = tokens.mint(a.id).token;
+  const real = { ...drive };
+  const fail = async () => {
+    throw new DriveError(500, "internal", "the drive is broken");
+  };
+  drive.setAcl = async () => {
+    for (const k of Object.keys(real) as (keyof typeof real)[])
+      if (!["acl", "acls", "anchor", "files", "hold", "holdAll", "waiting"].includes(k))
+        Object.assign(drive, { [k]: fail });
+    return fail();
+  };
+  skillJobs = 0;
+
+  await move(a);
+
+  expect(await record(a.id)).toMatchObject({ workloadRunnerId: host.id, driveGeneration: 1 });
+  expect(tokens.verify(token)).toBeUndefined();
+  expect(skillJobs).toBe(1);
+  expect(drive.acl(skill)).toEqual(before);
+  for (const c of spawned)
+    expect(await record(c.id)).toMatchObject({ workloadRunnerId: docker.id, driveGeneration: 0 });
+
+  // The drive works again: the skill's list gets the new generation.
+  Object.assign(drive, real);
+  await expect
+    .poll(() => drive.acl(skill), { timeout: 10_000 })
+    .toEqual([{ principal: `user:${subjectOf(a.id, 1)}`, write: false }]);
 }, 20_000);
 
 test("a move takes the agent's live spawned agents along", async () => {
@@ -631,12 +781,12 @@ async function moveOnStartOf(
   });
   const acl = new AclSync({ db: s.h.t.db, drive });
   if (o.fail) {
-    // The move sets the spawned agent's runner after it stopped it.
-    const read = configs.read.bind(configs);
-    const { ref } = await record(s.child, s.h.t.db);
-    configs.read = async (r) => {
-      if (r === ref) throw new Error("the config can't be read");
-      return read(r);
+    // The move renames the spawner's transcript folder after it stopped the spawned agent.
+    const stat = drive.stat;
+    const own = claudeConfigFolder(s.spawnerRow.ref);
+    drive.stat = async (p) => {
+      if (p.startsWith(own)) throw new Error("the drive can't be read");
+      return stat(p);
     };
   }
   return createMoveOnStart({
@@ -676,7 +826,7 @@ test("spawned agents running before a move that fails are woken after it", async
   const s = await spawnedMidTurn();
 
   await expect((await moveOnStartOf(s, { fail: true }))(s.spawnerRow)).rejects.toThrow(
-    "the config can't be read",
+    "the drive can't be read",
   );
   await s.rt.settled();
 

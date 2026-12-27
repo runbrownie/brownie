@@ -20,7 +20,11 @@ import type { Runner } from "./types.ts";
 
 const { agents, principals } = schema;
 
-type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+type Log = {
+  info(o: object, msg: string): void;
+  warn(o: object, msg: string): void;
+  error(o: object, msg: string): void;
+};
 
 export type MoveDeps = {
   /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
@@ -63,7 +67,8 @@ export type MoveDeps = {
  *    reports' folders, Everyone's and its projects' folders, the skills, its ChatGPT account), so a drive token of the
  *    old workload matches no entry. A list the drive refuses is retried (`AclSync`) and stops nothing here: the next
  *    start wouldn't repeat the move, since `to` is already recorded;
- * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation.
+ * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation, and only then
+ *    its agent.yaml names `to`. One that fails is logged and stops no other: it stays on `from`, by its config too.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
  */
@@ -105,7 +110,7 @@ export async function moveWorkload(
   } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
   const browserIds = [agent.id, ...sessions.map((s) => s.id)];
-  // On the runner left (the agent's config already names `to`): its browsers carry its runner label, and only its
+  // On the runner left (the agent's config may already name `to`): its browsers carry its runner label, and only its
   // own are removed. A `from` not live here is left to its reconcile.
   const on = d.from?.isolation.browser ? { runner: d.from.isolation.browser } : {};
   for (const id of browserIds)
@@ -132,8 +137,19 @@ export async function moveWorkload(
     "moved a workload",
   );
   for (const child of spawned) {
-    await d.setRunner?.(child, d.to.name);
-    await moveWorkload(d, child, await sessionsOf(d.db, child.id));
+    let on = d.from?.name;
+    try {
+      await moveWorkload(d, child, await sessionsOf(d.db, child.id));
+      on = d.to.name;
+      await d.setRunner?.(child, d.to.name);
+    } catch (err) {
+      d.log?.error(
+        { err, agent: child.id, handle: child.handle, runner: on, spawnerRunner: d.to.name },
+        on === d.to.name
+          ? `@${child.handle} moved to ${on} with its spawner, but its agent.yaml couldn't be changed to name it`
+          : `@${child.handle} couldn't move with its spawner: it stays on ${on ?? "its old runner"}, and its spawner is on ${d.to.name}`,
+      );
+    }
   }
 }
 
