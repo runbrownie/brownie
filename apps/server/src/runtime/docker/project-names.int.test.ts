@@ -1,15 +1,27 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { projectFolderOf as folderOf } from "@brownie/shared";
+import { schema } from "@brownie/db";
+import { type Actor, projectFolderOf as folderOf } from "@brownie/shared";
 import Docker from "dockerode";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { type AclEntry, httpDriveClient } from "../../drive/client.ts";
+import { FakeDriver } from "../../agents/testing/fake-driver.ts";
+import { insertAgent } from "../../agents/testing/rows.ts";
+import { AclSync } from "../../drive/acl-sync.ts";
+import { httpDriveClient } from "../../drive/client.ts";
+import { onRunner } from "../../drive/folders.ts";
 import { driveIssuer } from "../../drive/issuer.ts";
+import { agentFolder, claudeConfigFolder, projectFolder, SHARED } from "../../drive/layout.ts";
 import { MOUNT_IMAGE } from "../../drive/mount-config.ts";
+import { DrivePrepare } from "../../drive/prepare.ts";
 import { type DriveSocket, startDriveSocket } from "../../drive/socket-pipe.ts";
-import { DriveTokens, subjectOf } from "../../drive/tokens.ts";
+import { input } from "../../drive/testing/prepare-input.ts";
+import { DriveTokens } from "../../drive/tokens.ts";
+import { createClaudeAdapter } from "../../harnesses/claude/index.ts";
+import { createHarnessRegistry } from "../../harnesses/registry.ts";
+import { ProjectNotes } from "../../projects/project-notes.ts";
+import { ProjectService } from "../../projects/project-service.ts";
 import { ThisMachineConnection } from "../../runners/connection/this-machine.ts";
 import { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import {
@@ -21,12 +33,14 @@ import { DockerIsolation } from "../../runners/isolation/docker.ts";
 import { memoryWorkloadSubnets } from "../../runners/testing/memory-subnets.ts";
 import type { Workload, WorkloadSpec } from "../../runners/types.ts";
 import { sid6 } from "../../settings/team-settings.ts";
+import { createTestDb } from "../../test/helpers.ts";
+import { seedTestUser, testRef } from "../../test/principals.ts";
 import { WorkspaceHosts } from "../workspace-host.ts";
 import { dockerodeClient } from "./client.ts";
 
 /**
- * Project folders in any script (projects spec §3.1): the server names them, a Docker agent lists, reads and writes
- * them. Against a real daemon and a real mindmount, with the gates, images and cleanup of `docker.int.test.ts`.
+ * Project folders in any script (projects spec §3.1, §5): `ProjectService` makes the projects, and a Docker agent
+ * opens each folder by the path its instructions and its note give it. Against a real daemon and a real mindmount, with the gates, images and cleanup of `docker.int.test.ts`.
  */
 
 const url = process.env.BROWNIE_DRIVE_URL;
@@ -44,7 +58,10 @@ const SHARE_ROOT = "/var/lib/docker/brownie-share";
 
 const serverId = randomUUID();
 const ownerId = randomUUID();
-const ref = `it${randomBytes(4).toString("hex")}`;
+/** An agent that is assigned to no project. */
+const otherId = randomUUID();
+const ref = testRef(ownerId);
+const otherRef = testRef(otherId);
 const dk = new Docker();
 const docker = dockerodeClient(dk);
 const hosts = new WorkspaceHosts();
@@ -55,27 +72,67 @@ let socketDir = "";
 let isolation: DockerIsolation;
 let tokens: DriveTokens;
 let drive: ReturnType<typeof httpDriveClient>;
-let workload: Workload;
+let t: Awaited<ReturnType<typeof createTestDb>>;
+let acl: AclSync;
 /** A test failed: `afterAll` prints every container's logs before it removes them (CI keeps nothing else). */
 let failed = false;
 
-const owner = { ownerId, ownerRef: ref };
-const spec: WorkloadSpec = {
-  ...owner,
-  agentId: ownerId,
+const owners = [
+  { ownerId, ownerRef: ref },
+  { ownerId: otherId, ownerRef: otherRef },
+];
+const spec = (id: string): WorkloadSpec => ({
+  ownerId: id,
+  ownerRef: testRef(id),
+  agentId: id,
   image: BASE_IMAGE,
   dockerInside: "off",
   env: {},
   driveToken: "",
-};
+});
 
-/** A command in the agent container as the agent, collected. */
-const asAgent = (cmd: string) =>
+/** A command in an agent's container as the agent, collected. */
+const asAgent = (workload: Workload, cmd: string) =>
   docker.execRun(workload.containerId as string, {
     cmd: ["/bin/sh", "-c", cmd],
     user: AGENT_USER,
     env: ROOT_EXEC_ENV,
   });
+const lines = (out: string) => out.split("\n").filter(Boolean).sort();
+
+/** The start's part that writes the agent's instructions, with the projects the start would name. */
+async function writeInstructions(service: ProjectService, id: string, driveRoot: string) {
+  const projects = await service.ofAgent(id);
+  await new DrivePrepare({
+    drive,
+    aclDrive: drive,
+    library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+    harnesses: createHarnessRegistry([
+      createClaudeAdapter({
+        bins: { host: "claude", docker: "claude" },
+        driver: new FakeDriver(),
+        verifyDriver: new FakeDriver(),
+      }),
+    ]),
+    generatedAcl: (of) => acl.generatedAcl(of),
+    rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+    onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
+    hasSharedFolder: (at) => acl.hasSharedFolder(at),
+    listReachedShared: (agentId, at) => acl.listReachedShared(agentId, at),
+  }).prepare({
+    ...input(testRef(id), { ownerId: id, driveRoot }),
+    shared: {
+      everyone: onRunner(driveRoot, `${SHARED}/everyone`),
+      projects: projects.map((p) => ({
+        name: p.name,
+        path: onRunner(driveRoot, projectFolder(p.folder)),
+        description: p.description,
+      })),
+      all: false,
+    },
+  });
+  return onRunner(driveRoot, `${claudeConfigFolder(testRef(id))}/CLAUDE.md`);
+}
 
 const placeholder = (file: string) => {
   writeFileSync(file, "");
@@ -87,11 +144,16 @@ describe.skipIf(!enabled)(
   () => {
     beforeAll(async () => {
       tokens = new DriveTokens(driveIssuer(secret as string));
-      drive = httpDriveClient({ url: url as string, token: () => tokens.admin() });
-      // The agent's own folder, readable and writable by its workload token (generation 0).
-      await drive.setAcl(`/agents/${ref}`, [
-        { principal: `user:${subjectOf(ownerId, 0)}`, write: true },
-      ]);
+      drive = httpDriveClient({ url: url as string, token: (act) => tokens.admin(act) });
+      t = await createTestDb();
+      await insertAgent(t.sql, { id: ownerId, handle: "assigned" });
+      await insertAgent(t.sql, { id: otherId, handle: "unassigned" });
+      acl = new AclSync({ db: t.db, drive, log });
+      await drive.setAcl(SHARED, []);
+      // Each agent's own folder, as at its creation, and Everyone.
+      await acl.syncAgent(ownerId);
+      await acl.syncAgent(otherId);
+      await acl.attempt([{ kind: "shared" }]);
       socketDir = mkdtempSync(path.join(tmpdir(), "bwn-int-drive-"));
       socket = await startDriveSocket({
         socketPath: path.join(socketDir, "drive.sock"),
@@ -116,7 +178,7 @@ describe.skipIf(!enabled)(
           shareRoot: SHARE_ROOT,
         }),
         hosts,
-        refOf: async (id) => (id === ownerId ? ref : undefined),
+        refOf: async (id) => owners.find((o) => o.ownerId === id)?.ownerRef,
         subnets: memoryWorkloadSubnets(),
         transport: { commOf: () => "claude", binOf: () => "claude" },
         log,
@@ -153,7 +215,7 @@ describe.skipIf(!enabled)(
           console.error(`--- ${c.Names.join(",")} (${c.State}: ${c.Status})\n${logs}`);
         }
       // First, while its containers and volumes still name it: this unmounts and deletes the share folder.
-      await isolation?.remove(owner).catch(() => {});
+      for (const owner of owners) await isolation?.remove(owner).catch(() => {});
       for (const c of await dk.listContainers({ all: true, filters: byServer }))
         await dk
           .getContainer(c.Id)
@@ -183,7 +245,10 @@ describe.skipIf(!enabled)(
           30_000,
         )
         .catch(() => {});
-      await drive?.removeFolder(`/agents/${ref}`).catch(() => {});
+      acl?.stop();
+      for (const owner of owners)
+        await drive?.removeFolder(agentFolder(owner.ownerRef)).catch(() => {});
+      await t?.close();
       await socket?.close();
       if (socketDir) rmSync(socketDir, { recursive: true, force: true });
     }, 180_000);
@@ -200,62 +265,94 @@ describe.skipIf(!enabled)(
       "ﷺ".repeat(40),
       "می\u200cخواهم",
     ];
-    test("folder names in any script work from the server to the agent", async () => {
-      hosts.acquire(ownerId, ownerId);
-      const me: AclEntry[] = [{ principal: `user:${subjectOf(ownerId, 0)}`, write: true }];
-      const base = `/shared/t-${ref}`;
+    test("an agent opens each project by the paths its instructions and notes give, until it is removed", async () => {
+      const notes: string[] = [];
+      const projectNotes = new ProjectNotes({
+        db: t.db,
+        acl,
+        store: {
+          createNotice: async (m) => {
+            notes.push(m.body as string);
+            return { id: randomUUID() } as never;
+          },
+        },
+        adopt: async () => {},
+        place: async () => ({ driveRoot: isolation.paths(ref).driveRoot, host: false }),
+        log,
+      });
+      const service = new ProjectService({ db: t.db, acl, drive, notes: projectNotes, log });
+      const creator = await seedTestUser(t.db, "or");
+      const by: Actor = { kind: "human", ref: creator.ref, handle: "or" };
+      const made: { id: string; folder: string }[] = [];
       try {
-        await drive.setAcl(base, []);
-        for (const n of NAMES) {
-          await drive.setAcl(`${base}/${folderOf(n)}`, me);
-          await drive.write(`${base}/${folderOf(n)}/README.md`, Buffer.from(`# ${n}\n`));
+        for (const name of NAMES) {
+          const { project, notAdded } = await service.create(by, { name, agentIds: [ownerId] });
+          expect(notAdded).toEqual([]);
+          made.push(project);
         }
-        await drive.setAcl(`${base}/скрытый`, []);
-        workload = await isolation.ensure(spec, new AbortController().signal);
-        const found = (
-          await asAgent(`find / -maxdepth 6 -type d -name 't-${ref}' 2>/dev/null | head -1`)
-        ).stdout.trim();
-        expect(found).not.toBe("");
-        // The instructions file, written through the drive and read by the agent, which then opens each path it reads.
-        await drive.write(
-          `/agents/${ref}/paths.txt`,
-          Buffer.from(`${NAMES.map((n) => `${found}/${folderOf(n)}`).join("\n")}\n`),
-        );
-        const agents = found.replace(`/shared/t-${ref}`, `/agents/${ref}`);
-        const listed = (await asAgent(`ls -1 --show-control-chars ${found}`)).stdout
-          .trim()
-          .split("\n")
-          .sort();
-        expect(listed).toEqual(NAMES.map((n) => folderOf(n)).sort());
-        const opened = await asAgent(
-          `while IFS= read -r p; do cat "$p/README.md" && echo hi > "$p/проба.txt" && cat "$p/проба.txt"; done < ${agents}/paths.txt`,
-        );
-        expect(opened.stdout).toBe(NAMES.map((n) => `# ${n}\nhi\n`).join(""));
-        for (const n of NAMES)
-          await expect
-            .poll(
-              async () => (await drive.read(`${base}/${folderOf(n)}/проба.txt`))?.body.toString(),
-              { timeout: 5000 },
-            )
-            .toBe("hi\n");
+        await projectNotes.idle();
+        expect(made.map((p) => p.folder)).toEqual(NAMES.map((n) => folderOf(n)));
+        const { driveRoot } = isolation.paths(ref);
+        const instructions = await writeInstructions(service, ownerId, driveRoot);
+        const others = await writeInstructions(service, otherId, driveRoot);
+        await drive.write(`${agentFolder(ref)}/notes.txt`, Buffer.from(`${notes.join("\n")}\n`));
+        const noted = onRunner(driveRoot, `${agentFolder(ref)}/notes.txt`);
+
+        for (const o of owners) hosts.acquire(o.ownerId, o.ownerId);
+        const mine = await isolation.ensure(spec(ownerId), new AbortController().signal);
+        const shared = onRunner(driveRoot, SHARED);
+        const paths = made.map((p) => onRunner(driveRoot, projectFolder(p.folder))).sort();
+        const sources = {
+          instructions: `sed -n 's|^- \\(.*\\)/: the project .*|\\1|p' ${instructions}`,
+          note: `grep -o 'Its folder is [^ ]*/\\.' ${noted} | sed 's|^Its folder is ||; s|/\\.$||'`,
+        };
+        for (const [source, read] of Object.entries(sources)) {
+          expect(lines((await asAgent(mine, read)).stdout), source).toEqual(paths);
+          const opened = await asAgent(
+            mine,
+            `${read} | while IFS= read -r p; do head -n 1 "$p/README.md" && echo ${source} > "$p/проба.txt" && cat "$p/проба.txt"; done`,
+          );
+          expect(lines(opened.stdout), source).toEqual(
+            lines(NAMES.map((n) => `# ${n}\n${source}`).join("\n")),
+          );
+          for (const p of made)
+            await expect
+              .poll(
+                async () =>
+                  (await drive.read(`${projectFolder(p.folder)}/проба.txt`))?.body.toString(),
+                { timeout: 5000 },
+              )
+              .toBe(`${source}\n`);
+        }
         // The other encoding is another name to the drive: it doesn't open this folder.
-        const nfd = `${found}/${folderOf("Café Zoë").normalize("NFD")}`;
-        const other = await asAgent(`cat "${nfd}/README.md" 2>&1; true`);
+        const nfd = `${shared}/${folderOf("Café Zoë").normalize("NFD")}`;
+        const other = await asAgent(mine, `cat "${nfd}/README.md" 2>&1; true`);
         expect(other.stdout).toContain("No such file or directory");
-        const long = await asAgent(`cat "${found}/${"я".repeat(128)}" 2>&1; true`);
+        const long = await asAgent(mine, `cat "${shared}/${"я".repeat(128)}" 2>&1; true`);
         expect(long.stdout).toContain("File name too long");
-        // Taking one off its list closes it, for a non-Latin folder too.
-        await drive.setAcl(`${base}/${folderOf(NAMES[0] as string)}`, []);
-        await expect
-          .poll(
-            async () =>
-              (await asAgent(`cat "${found}/${folderOf(NAMES[0] as string)}/README.md" 2>&1; true`))
-                .stdout,
-            { timeout: 5000 },
-          )
-          .toContain("No such file or directory");
+
+        const tryEach = async (agent: Workload, file: string) =>
+          (
+            await asAgent(
+              agent,
+              `for p in ${paths.map((p) => `'${p}'`).join(" ")}; do cat "$p/README.md"; echo x > "$p/${file}" && echo wrote; done 2>/dev/null; true`,
+            )
+          ).stdout;
+        const theirs = await isolation.ensure(spec(otherId), new AbortController().signal);
+        // Control: it reads its own instructions, and they name Everyone and no project.
+        const read = (await asAgent(theirs, `cat ${others}`)).stdout;
+        expect(read).toContain(`- ${shared}/everyone/: for what the whole team needs.`);
+        expect(read).not.toContain("the project ");
+        expect(lines((await asAgent(theirs, `ls -A ${shared}`)).stdout)).toEqual(["everyone"]);
+        expect(await tryEach(theirs, "theirs.txt")).toBe("");
+
+        for (const p of made) await service.removeAgent(by, p.id, ownerId);
+        await expect.poll(() => tryEach(mine, "after.txt"), { timeout: 5000 }).toBe("");
+        expect(lines((await asAgent(mine, `ls -A ${shared}`)).stdout)).toEqual(["everyone"]);
       } finally {
-        await drive.removeFolder(base);
+        await projectNotes.idle();
+        const saved = await t.db.select({ folder: schema.projects.folder }).from(schema.projects);
+        for (const p of saved) await drive.removeFolder(projectFolder(p.folder));
       }
     }, 240_000);
   },

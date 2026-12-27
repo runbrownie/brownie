@@ -11,6 +11,7 @@ import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { ProjectService } from "../projects/project-service.ts";
 import { moveWorkload } from "../runners/move.ts";
 import { upsertThisMachineRunners } from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
@@ -64,21 +65,30 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       (e) => e.status as number,
     );
 
-  /** A project with one assigned agent, its folder made and holding `plan.md`. */
+  /** A project made by `ProjectService` with one assigned agent, its folder holding its README and `plan.md`. */
   async function setup(o: { reportsTo?: string } = {}) {
-    const folder = `int-${randomUUID().slice(0, 8)}`;
     const agent = randomUUID();
     await insertAgent(t.sql, { id: agent, handle: `pr-${agent.slice(0, 8)}`, ...o });
-    const [row] = await t.sql`insert into projects (name, name_key, folder)
-      values ('P', ${folder}, ${folder}) returning id`;
-    const projectId = row?.id as string;
-    await t.sql`insert into project_agents (project_id, agent_id) values (${projectId}, ${agent})`;
     const log = { warn: () => {}, error: () => {} };
     const acl = new AclSync({ db: t.db, drive: admin, log });
     await admin.setAcl(SHARED, []);
     await acl.syncAgent(agent);
-    await acl.attempt([{ kind: "project", projectId }]);
-    const path = projectFolder(folder);
+    const service = new ProjectService({
+      db: t.db,
+      acl,
+      drive: admin,
+      // The notes are the agent runtime's, which isn't here.
+      notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+      log,
+    });
+    const creator = await seedTestUser(t.db, "or");
+    const { project, notAdded } = await service.create(
+      { kind: "human", ref: creator.ref, handle: "or" },
+      { name: `int-${randomUUID().slice(0, 8)}`, agentIds: [agent] },
+    );
+    expect(notAdded).toEqual([]);
+    const projectId = project.id;
+    const path = projectFolder(project.folder);
     await admin.write(`${path}/plan.md`, Buffer.from("plan"));
     const stored = async () =>
       (await t.sql`select folder_id as id from projects where id = ${projectId}`)[0]?.id as string;
@@ -152,7 +162,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
       expect((await admin.find([id])).get(id)?.path).toBe(path);
       expect((await admin.list(path)).map((e) => e.path)).toContain(guardOf(path));
-      expect((await mine.list(path)).map((e) => e.name).sort()).toEqual(["plan.md", "work.md"]);
+      expect((await mine.list(path)).map((e) => e.name).sort()).toEqual([
+        "README.md",
+        "plan.md",
+        "work.md",
+      ]);
       expect(await admin.stat(free)).toBeUndefined();
       expect(await admin.stat(`${free}.md`)).toBeUndefined();
       expect((await admin.read(`${own}/a.md`))?.body.toString()).toBe("a");
