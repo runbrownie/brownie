@@ -7,7 +7,16 @@ import { AclSync } from "./acl-sync.ts";
 import type { components } from "./api-types.ts";
 import { type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
-import { agentFolder, claudeConfigFolder, codexHomeFolder, TEAM } from "./layout.ts";
+import {
+  AGY_TOKEN_FILE,
+  agentFolder,
+  agyAccountFolder,
+  agyAccountTokenFile,
+  agyHomeFolder,
+  claudeConfigFolder,
+  codexHomeFolder,
+  TEAM,
+} from "./layout.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
@@ -62,6 +71,44 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       return found;
     };
   };
+
+  test("an agent on a Google account reads its token through its link and can't write it; another agent doesn't find it", async () => {
+    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const as = (id: string) =>
+      httpDriveClient({ url: url as string, token: async () => tokens.workload(id, 0) });
+    const [on, off] = [randomUUID(), randomUUID()];
+    await insertAgent(t.sql, { id: on, handle: `on-${on.slice(0, 8)}` });
+    await insertAgent(t.sql, { id: off, handle: `off-${off.slice(0, 8)}` });
+    const key = randomUUID().replaceAll("-", "").slice(0, 16);
+    const file = agyAccountTokenFile(key);
+    const folder = agentFolder(testRef(on));
+    const link = `${agyHomeFolder(testRef(on))}/${AGY_TOKEN_FILE}`;
+    const acl = new AclSync({
+      db: t.db,
+      drive: admin,
+      googleCarriers: async () => [
+        { accountKey: key, credential: "g", agents: [{ id: on, ref: testRef(on), handle: "on" }] },
+      ],
+    });
+    try {
+      await admin.write(file, Buffer.from("synthetic-token"));
+      await acl.syncAgent(on);
+      await admin.link(link, file);
+      await acl.syncAccounts();
+
+      expect((await as(on).read(link))?.body.toString()).toBe("synthetic-token");
+      for (const p of [link, file])
+        await expect(as(on).write(p, Buffer.from("changed"))).rejects.toMatchObject({
+          status: 403,
+        });
+      expect((await admin.read(file))?.body.toString()).toBe("synthetic-token");
+      expect(await as(off).read(file)).toBeUndefined();
+      expect(await as(off).stat(file)).toBeUndefined();
+    } finally {
+      await admin.removeFolder(folder);
+      await admin.removeFolder(agyAccountFolder(key));
+    }
+  });
 
   test("an agent's folder that doesn't exist yet gets its first list", async () => {
     const drive = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });

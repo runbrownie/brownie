@@ -9,6 +9,7 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  agyAccountFolder,
   claudeConfigFolder,
   codexHomeFolder,
   isGeneratedFile,
@@ -92,6 +93,8 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      /** The same for each Google account (Antigravity). */
+      googleCarriers?: () => Promise<AccountCarrier[] | null>;
       /**
        * Called after every `syncAccounts` has settled, also a failed one, outside the queue. It must not be awaited work,
        * since a caller of `syncAccounts` may hold a workspace lock.
@@ -131,9 +134,10 @@ export class AclSync {
   }
 
   /**
-   * Every ChatGPT account's folder (`/accounts/chatgpt/<account>`): `user:<a>=rw` for each live agent whose effective
-   * credential is the account, and no manager (spec §7.3, CPO). An account folder no credential names gets an empty
-   * list. After an effective-config change, an org change and at boot.
+   * Every sign-in account's folder, for each live agent whose effective credential is the account, and no manager (spec
+   * §7.3, CPO): `rw` on a ChatGPT account's (`/accounts/chatgpt/<account>`), `r` on a Google account's
+   * (`/accounts/antigravity/<account>`). An account folder no credential names gets an empty list. After an
+   * effective-config change, an org change, a Google sign-in and at boot.
    */
   syncAccounts(): Promise<void> {
     return this.#serial(() => this.#accounts()).finally(() => this.d.onAccountsSynced?.());
@@ -313,21 +317,32 @@ export class AclSync {
   }
 
   async #accounts(): Promise<void> {
-    const { drive, accountCarriers } = this.d;
-    const carriers = await accountCarriers?.();
+    const { accountCarriers, googleCarriers } = this.d;
+    await this.#accountLists("chatgpt", accountCarriers, accountFolder, true);
+    await this.#accountLists("antigravity", googleCarriers, agyAccountFolder, false);
+  }
+
+  async #accountLists(
+    root: "chatgpt" | "antigravity",
+    carriersOf: (() => Promise<AccountCarrier[] | null>) | undefined,
+    folderOf: (accountKey: string) => string,
+    write: boolean,
+  ): Promise<void> {
+    const { drive } = this.d;
+    const carriers = await carriersOf?.();
     if (!carriers) return;
     const live = new Map(
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
     );
     const byFolder = new Map<string, Set<string>>();
     for (const c of carriers)
-      byFolder.set(accountFolder(c.accountKey), new Set(c.agents.map((a) => a.id)));
-    for (const e of await drive.list(`${ACCOUNTS}/chatgpt`))
+      byFolder.set(folderOf(c.accountKey), new Set(c.agents.map((a) => a.id)));
+    for (const e of await drive.list(`${ACCOUNTS}/${root}`))
       if (e.kind === "dir" && !byFolder.has(e.path)) byFolder.set(e.path, new Set());
     for (const [folder, ids] of byFolder) {
       const subjects = [...ids].flatMap((id) => {
         const r = live.get(id);
-        return r ? [entry(r, true)] : [];
+        return r ? [entry(r, write)] : [];
       });
       await drive.setAcl(
         folder,

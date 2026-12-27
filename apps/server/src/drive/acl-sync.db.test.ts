@@ -20,6 +20,7 @@ import {
   accountFile,
   accountFolder,
   agentFolder,
+  agyAccountFolder,
   claudeConfigFolder,
   codexHomeFolder,
   TEAM,
@@ -322,7 +323,7 @@ async function chatgptSetup() {
     drive,
     accountCarriers: accountCarriers({ db: t.db, readModel }),
   });
-  return { drive, acl, credential, onCredential };
+  return { drive, acl, credential, onCredential, configs };
 }
 
 test("only the agents on an account can read its file; managers can't", async () => {
@@ -363,6 +364,80 @@ test("changing an agent's credential moves its account ACL", async () => {
   await acl.syncAccounts();
   expect(drive.acl(one.folder)).toEqual([]);
   expect(drive.acl(two.folder)).toEqual([rw(a)]);
+});
+
+/** Google credentials, and an AclSync whose carriers of both kinds read the agents' agent.yaml. */
+async function googleSetup() {
+  const chatgpt = await chatgptSetup();
+  const { configs } = chatgpt;
+  const readModel = new ConfigReadModel({ db: t.db, configs });
+  const suffix = randomUUID().slice(0, 8);
+  const google = async (name: string) => {
+    const account = randomUUID().replaceAll("-", "").slice(0, 16);
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: `${name}-${suffix}`,
+      harness: "antigravity",
+      kind: "google",
+      valueEnc: null,
+      accountKey: account,
+    });
+    return { name: `${name}-${suffix}`, folder: agyAccountFolder(account) };
+  };
+  const onGoogle = (a: Agent, name: string) =>
+    setAgentDocs(t.db, a.ref, {
+      "agent.yaml": `harness: antigravity\nrunner: this-machine-host\ncredential: ${name}\n`,
+    });
+  const carriers = {
+    accountCarriers: accountCarriers({ db: t.db, readModel }),
+    googleCarriers: accountCarriers({ db: t.db, readModel, kind: "google" }),
+  };
+  return { ...chatgpt, google, onGoogle, carriers };
+}
+
+test("the agents on a Google account can read its folder and not write it; managers, others and archived agents get nothing", async () => {
+  const { drive, google, onGoogle, carriers } = await googleSetup();
+  const acl = new AclSync({ db: t.db, drive, ...carriers });
+  const [work, unused] = [await google("work"), await google("unused")];
+  const mgr = await agent("mgr");
+  const a = await agent("on-acct", { reportsTo: mgr.id });
+  const b = await agent("also-on", { reportsTo: mgr.id });
+  const archived = await agent("archived", { archived: true });
+  for (const x of [a, b, archived]) await onGoogle(x, work.name);
+  // A folder left behind, which no credential names.
+  const left = "/accounts/antigravity/0123456789abcdef";
+  await drive.setAcl(left, [{ principal: `user:${subjectOf(a.id, 0)}`, write: false }]);
+
+  await acl.syncAll();
+
+  const sorted = (list: AclEntry[] | undefined) =>
+    [...(list ?? [])].sort((x, y) => x.principal.localeCompare(y.principal));
+  expect(sorted(drive.acl(work.folder))).toEqual(sorted([r(a), r(b)]));
+  expect(drive.acl(unused.folder)).toEqual([]);
+  expect(drive.acl(left)).toEqual([]);
+
+  // Taken off: moved to another credential.
+  await onGoogle(b, unused.name);
+  await acl.syncAccounts();
+  expect(drive.acl(work.folder)).toEqual([r(a)]);
+  expect(drive.acl(unused.folder)).toEqual([r(b)]);
+});
+
+test("while the Google carriers aren't known no Google list is written, and ChatGPT's still are", async () => {
+  const { drive, google, onGoogle, credential, onCredential, carriers } = await googleSetup();
+  const acl = new AclSync({ db: t.db, drive, ...carriers, googleCarriers: async () => null });
+  const [g, c] = [await google("g"), await credential("c")];
+  const [a, b] = [await agent("a"), await agent("b")];
+  await onGoogle(a, g.name);
+  await onCredential(b, c.name);
+  const left = "/accounts/antigravity/fedcba9876543210";
+  await drive.setAcl(left, [{ principal: "user:kept", write: false }]);
+
+  await acl.syncAccounts();
+
+  expect(drive.acl(g.folder)).toBeUndefined();
+  expect(drive.acl(left)).toEqual([{ principal: "user:kept", write: false }]);
+  expect(drive.acl(c.folder)).toEqual([rw(b)]);
 });
 
 const refusal = (a: Agent, path: string) => ({

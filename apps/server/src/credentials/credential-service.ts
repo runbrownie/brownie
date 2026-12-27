@@ -82,6 +82,8 @@ export class CredentialService {
       onChatgptSignedInAgain?: () => void;
       /** Each Google sign-in's token file on the drive (Antigravity, spec §8). */
       agyAccounts: Pick<AgyAccounts, "save" | "remove">;
+      /** Writes the accounts' lists once a Google sign-in is saved (`AclSync.syncAccounts`). */
+      onGoogleSignedIn?: () => Promise<void>;
       harnesses: HarnessRegistry;
       readModel: Pick<ConfigReadModel, "agents" | "credentialUsers">;
       runtimes: AgentRuntimes;
@@ -454,6 +456,8 @@ export class CredentialService {
       return row;
     });
     if (!updated) throw this.notFoundById();
+    // After the transaction and its account lock, and before the restarts.
+    if (opts.account?.kind === "google") await this.googleSignedIn();
     // One failed restart is logged by handle and never aborts the rest or the write.
     const active = (await this.users(updated.name)).active;
     const results = await Promise.allSettled(
@@ -636,6 +640,7 @@ export class CredentialService {
           })
           .returning();
         if (!row) throw new Error("credential insert returned no row");
+        await this.googleSignedIn();
         return { outcome: "added", credential: await this.summarize(row, viewer) };
       } catch (err) {
         if (!pgCode(err, "23505")) {
@@ -649,6 +654,15 @@ export class CredentialService {
         await this.d.agyAccounts.remove(b.accountKey);
         throw credentialExists(name);
       }
+    }
+  }
+
+  /** A failure is logged, never the sign-in's: the next change and the next start of the server write the lists. */
+  private async googleSignedIn(): Promise<void> {
+    try {
+      await this.d.onGoogleSignedIn?.();
+    } catch (err) {
+      this.d.log?.warn({ err }, "writing the accounts' lists after a Google sign-in failed");
     }
   }
 

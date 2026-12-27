@@ -312,6 +312,7 @@ An agent's own folder is `$BROWNIE_DRIVE/agents/<ref>`. Every path the server sh
 | generated files: `settings.json`, the instruction file, `mcp.json`, Codex `config.toml` and `rules/` | written by the server (§7.6) | file carrier `user:<owner>=r` plus the managers' `r`. Checked: an agent's `rm`, `mv` over or rename of one is refused by the server (403), and so is deleting a link through a file path (400) | off |
 | `…/.codex-home*/auth.json` | a **server link** to the account file | the link is visible; access is checked on the target | — |
 | `/accounts/chatgpt/<account>/auth.json` | the live ChatGPT sign-in (§10) | `user:<a>=rw` for each agent whose effective credential is that account; **no managers** (CPO) | **off** |
+| `/accounts/antigravity/<account>/` | the live Google sign-in of Antigravity | `user:<a>=r` for each agent whose effective credential is that account; **no managers** | **off** |
 | `/library/<source id>/<skill>/`, `/kits/<kit>/skills/<skill>/` | shared skills (the Library synced in, kit skills) | per skill: `user:<a>=r` for each agent that has it (filtered by ACL, **Or**) | off |
 | `/team/` | team files | `user:<subject>=rw` for every live agent, listed explicitly and rewritten on create, terminate and move (the server uses its admin token). No carrier uses `tenant:*`, so an old token after a move matches nothing (proxy, 3) | **on** (CPO clarification 4) |
 | `/profiles/<name>/` | profile seed `files/`, `skills/`, `avatar.svg` | no entries (admin only) | off |
