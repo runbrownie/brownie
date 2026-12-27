@@ -101,7 +101,8 @@ The app has no notice about a moved, deleted or blocked folder and keeps no reco
 ### 2.4 Not learning that a project exists
 
 - On the drive, a hidden folder and a missing one gave the same answer in every call we tried.
-- For an agent that isn't assigned, every tool answers exactly as it does for a project that doesn't exist.
+- An agent's managers can read its instructions and sessions. So they can see the names and descriptions of its projects, and anything from the files that shows up in a session. They can't open the project's folder unless they're assigned too. The rules below have this exception.
+- For an agent that isn't assigned, every projects and drive tool answers exactly as it does for a project that doesn't exist.
 - `list_projects` returns only the agent's own projects. No list, count or note names another one.
 - While an agent is being added, it can already see the project's name and description. If adding it then fails, it may have seen them.
 

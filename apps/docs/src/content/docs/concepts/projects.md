@@ -19,7 +19,9 @@ There are no project pages in the app yet. A [Chief of Staff](../chief-of-staff/
 
 Only persistent agents can be assigned, and a Chief of Staff isn't one of them, because it can already open every project. A persistent agent that a Chief of Staff creates is a normal agent and needs assigning. An archived agent stays assigned, and has no access once it has stopped.
 
-An agent that isn't assigned isn't told that the project exists. While an agent is being added, it can already see the project's name and description. If adding it then fails, it may have seen them.
+Apart from an agent's managers, an agent that isn't assigned isn't told that the project exists. While an agent is being added, it can already see the project's name and description. If adding it then fails, it may have seen them.
+
+An agent's managers can read its instructions and sessions. So they can see the names and descriptions of its projects, and anything from the files that shows up in a session. They can't open the project's folder unless they're assigned too.
 
 ### Host runners
 
