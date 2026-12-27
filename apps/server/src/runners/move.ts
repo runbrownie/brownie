@@ -7,7 +7,7 @@ import { parseDocument } from "yaml";
 import { MovePendingError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
 import type { BrowserManager } from "../browser/manager.ts";
-import type { AclSync } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { claudeConfigFolder } from "../drive/layout.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
@@ -28,7 +28,7 @@ export type MoveDeps = {
   to: Runner;
   drive: DriveClient;
   db: Db;
-  acl: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam" | "syncSkills">;
+  acl: Pick<AclSync, "attempt">;
   tokens: Pick<AgentTokens, "revokeAgent">;
   /** Whether a runner is ready now (the registry's status); its Connection's state when absent. */
   ready?: (r: Runner) => boolean;
@@ -58,9 +58,11 @@ export type MoveDeps = {
  * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
  *    deleted (a Host agent's sign-ins included); a ready `from` removes the workload; a `"user"` home (This machine
  *    (Host)) is the host user's own, and nothing of it is deleted;
- * 4. the drive generation is bumped and `to` recorded as the runner of record, then every ACL naming the agent is
- *    rewritten under the new subject (its folder, its reports' folders, `/team`, the skills), so a token of the old
- *    workload matches no entry; the listener tokens of the agent and its sessions are revoked;
+ * 4. the drive generation is bumped and `to` recorded as the runner of record, and the listener tokens of the agent and
+ *    its sessions are revoked; then every ACL naming the agent is rewritten under the new subject (its folder, its
+ *    reports' folders, Everyone's and its projects' folders, the skills, its ChatGPT account), so a drive token of the
+ *    old workload matches no entry. A list the drive refuses is retried (`AclSync`) and stops nothing here: the next
+ *    start wouldn't repeat the move, since `to` is already recorded;
  * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
@@ -121,12 +123,10 @@ export async function moveWorkload(
     .update(agents)
     .set({ driveGeneration: sql`${agents.driveGeneration} + 1`, workloadRunnerId: d.to.id })
     .where(eq(agents.id, agent.id));
-  await d.acl.syncAgent(agent.id);
-  await d.acl.syncReportsOf(agent.id);
-  await d.acl.syncTeam();
-  await d.acl.syncSkills();
+  // Before any list: nothing here waits for the drive.
   d.tokens.revokeAgent(agent.id);
   for (const s of sessions) d.tokens.revokeAgent(s.id);
+  await d.acl.attempt(orgChangeJobs(agent.id, { reports: true, shared: true }));
   d.log?.info(
     { agent: agent.id, from: d.from?.name, to: d.to.name, ready: Boolean(ready) },
     "moved a workload",

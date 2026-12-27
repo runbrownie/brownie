@@ -20,7 +20,7 @@ import { createFakeRunner } from "./testing/fake-runner.ts";
 /**
  * Review focus 6 against a real mindmount that trusts BROWNIE_SECRET_KEY's issuer key (as `client.int.test.ts`): a
  * workload still holding a token of the generation before a move can't write or read the agent's own folder, its report's folder
- * (a manager's view) or `/team`, while the new generation's token works. Run with BROWNIE_DRIVE_TESTS=1
+ * (a manager's view) or Everyone's, while the new generation's token works. Run with BROWNIE_DRIVE_TESTS=1
  * BROWNIE_DRIVE_URL=http://127.0.0.1:<port> BROWNIE_SECRET_KEY=<test secret> and a pinned DATABASE_URL.
  */
 const url = process.env.BROWNIE_DRIVE_URL;
@@ -62,7 +62,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
     const acl = new AclSync({ db: t.db, drive: admin });
     await acl.syncAgent(agent);
     await acl.syncAgent(report);
-    await acl.syncTeam();
+    await acl.attempt([{ kind: "shared" }]);
     const own = `${agentFolder(testRef(agent))}/notes.md`;
     const reports = `${agentFolder(testRef(report))}/notes.md`;
     const team = `${EVERYONE}/mv-${agent.slice(0, 8)}.md`;

@@ -11,8 +11,10 @@ import { agentDoc, docAt, setAgentDocs, testConfigStore } from "../agents/testin
 import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
+import type { AccountCarrier } from "../drive/account-carriers.ts";
 import { AclSync } from "../drive/acl-sync.ts";
-import { agentFolder, claudeConfigFolder, EVERYONE } from "../drive/layout.ts";
+import { DriveError } from "../drive/client.ts";
+import { accountFolder, agentFolder, claudeConfigFolder, EVERYONE } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { startAgentListener } from "../mcp/listener.ts";
@@ -107,10 +109,15 @@ function setup(
       remove(agentId: string, why: "ended", o?: { runner?: RunnerBrowser }): Promise<void>;
       deleteProfile(agentId: string, o?: { runner?: RunnerBrowser }): Promise<void>;
     };
+    accountCarriers?: () => Promise<AccountCarrier[]>;
   } = {},
 ) {
   const drive = createFakeDrive();
-  const acl = new AclSync({ db: t.db, drive });
+  const acl = new AclSync({
+    db: t.db,
+    drive,
+    ...(o.accountCarriers ? { accountCarriers: o.accountCarriers } : {}),
+  });
   const tokens = new AgentTokens();
   const lock = new KeyedMutex();
   const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
@@ -254,6 +261,73 @@ test("after a move the old agent token is refused by the listener", async () => 
   // Only the moved agent's tokens go.
   expect(await call(other)).toBe(200);
 });
+
+test("a move puts the new generation on the agent's ChatGPT account folder", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const a = await agent({ on: host });
+  const { drive, acl, move } = setup(host, docker, {
+    accountCarriers: async () => [
+      { accountKey: "acct", credential: "work", agents: [{ ...a, handle: "a" }] },
+    ],
+  });
+  await acl.syncAll();
+  const list = () => drive.acl(accountFolder("acct"));
+  expect(list()).toEqual([{ principal: `user:${subjectOf(a.id, 0)}`, write: true }]);
+
+  await move(a);
+
+  expect(list()).toEqual([{ principal: `user:${subjectOf(a.id, 1)}`, write: true }]);
+});
+
+test("a drive error during a move still revokes the tokens and moves the spawned agents", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, acl, tokens, move } = setup(docker, host);
+  closers.push(async () => acl.stop());
+  const a = await agent({ on: docker });
+  const s = await agent({ kind: "session", reportsTo: a.id });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  await setAgentDocs(t.db, child.ref, {
+    "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+  });
+  await acl.syncAll();
+  const minted = [a, s, child].map((x) => tokens.mint(x.id).token);
+  const setAcl = drive.setAcl;
+  /** Which of the tokens still worked at each list write. */
+  const valid: boolean[] = [];
+  drive.setAcl = async () => {
+    valid.push(tokens.verify(minted[0] as string) !== undefined);
+    throw new DriveError(500, "internal", "the drive is broken");
+  };
+
+  await move(a, [s]);
+
+  expect(minted.map((x) => tokens.verify(x))).toEqual([undefined, undefined, undefined]);
+  // They are revoked before the first list is written.
+  expect(valid.length).toBeGreaterThan(0);
+  expect(valid).not.toContain(true);
+  for (const x of [a, child])
+    expect(await record(x.id)).toMatchObject({ workloadRunnerId: host.id, driveGeneration: 1 });
+  expect(await agentDoc(docAt(t.db, child.ref, "agent.yaml"))).toContain(
+    "runner: this-machine-host",
+  );
+
+  // The drive works again: the retry writes the new generation, with nothing else asking for it.
+  drive.setAcl = setAcl;
+  const principals = (p: string) => (drive.acl(p) ?? []).map((e) => e.principal);
+  await expect
+    .poll(
+      () =>
+        [agentFolder(a.ref), agentFolder(child.ref), EVERYONE].every((p) =>
+          principals(p).includes(`user:${subjectOf(a.id, 1)}`),
+        ),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  for (const p of [agentFolder(a.ref), agentFolder(child.ref), EVERYONE])
+    for (const x of [a, child]) expect(principals(p)).not.toContain(`user:${subjectOf(x.id, 0)}`);
+}, 20_000);
 
 test("a move takes the agent's live spawned agents along", async () => {
   const host = runner("host");
@@ -556,10 +630,15 @@ async function moveOnStartOf(
     "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
   });
   const acl = new AclSync({ db: s.h.t.db, drive });
-  if (o.fail)
-    acl.syncTeam = async () => {
-      throw new Error("the drive is down");
+  if (o.fail) {
+    // The move sets the spawned agent's runner after it stopped it.
+    const read = configs.read.bind(configs);
+    const { ref } = await record(s.child, s.h.t.db);
+    configs.read = async (r) => {
+      if (r === ref) throw new Error("the config can't be read");
+      return read(r);
     };
+  }
   return createMoveOnStart({
     db: s.h.t.db,
     runners: RunnerRegistry.fixed([{ runner: s.host }, { runner: s.docker }]),
@@ -597,7 +676,7 @@ test("spawned agents running before a move that fails are woken after it", async
   const s = await spawnedMidTurn();
 
   await expect((await moveOnStartOf(s, { fail: true }))(s.spawnerRow)).rejects.toThrow(
-    "the drive is down",
+    "the config can't be read",
   );
   await s.rt.settled();
 

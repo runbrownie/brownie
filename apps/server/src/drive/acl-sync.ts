@@ -321,11 +321,6 @@ export class AclSync {
     return this.#now({ kind: "reports", agentId });
   }
 
-  /** The `shared` job: rejects when Everyone's list fails. A project that fails is retried on its own. */
-  syncTeam(): Promise<void> {
-    return this.#now({ kind: "shared" });
-  }
-
   /**
    * Every shared skill's folder (`/library/<source id>/<skill>`, `/kits/<kit>/skills/<skill>`): `user:<a>=r` for each
    * live agent whose effective config has it, and an empty list for the rest. After an effective-config, Library or kit

@@ -143,7 +143,7 @@ test("a terminated agent's folder keeps no entry for it", async () => {
 
   await t.sql`update agents set terminated_at = now() where id = ${e.id}`;
   await acl.syncAgent(e.id);
-  await acl.syncTeam();
+  await acl.attempt([{ kind: "shared" }]);
 
   // Its manager still reads what it left.
   expect(drive.acl(agentFolder(e.ref))).toEqual([r(a)]);
@@ -160,7 +160,7 @@ test("a generation bump replaces the subject everywhere it appears", async () =>
   await t.sql`update agents set drive_generation = 1 where id = ${b.id}`;
   await acl.syncAgent(b.id);
   await acl.syncReportsOf(b.id);
-  await acl.syncTeam();
+  await acl.attempt([{ kind: "shared" }]);
 
   expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b, 1), r(a)]);
   expect(drive.acl(agentFolder(c.ref))).toEqual([rw(c), r(b, 1), r(a)]);

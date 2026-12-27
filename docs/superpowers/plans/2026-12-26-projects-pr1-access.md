@@ -208,13 +208,15 @@ A folder that was put back or made again is logged with `log.warn`, with the pro
 
 A bug on `main` today, so it has its own commit and its own test (CTO). `apps/server/src/runners/move.ts:124-129`: when a list write throws, the listener tokens aren't revoked and the spawned agents don't move, and the next start doesn't repeat it, because the runner is already saved.
 
+A second bug on `main`, in the same commit: a move never writes the ChatGPT accounts' lists, so a moved agent loses its account's folder and its old drive token can still open it.
+
 **Files:** `apps/server/src/runners/move.ts:31`, `:124-129`, `apps/server/src/runners/move.test.ts:542-600`.
 
-**Produces:** `MoveDeps.acl` is `Pick<AclSync, "attempt">`. The tokens are revoked right after the generation is saved, before any list is written. `AclSync.syncTeam` is deleted.
+**Produces:** `MoveDeps.acl` is `Pick<AclSync, "attempt">`. The tokens are revoked right after the generation is saved, before any list is written. The move's jobs are `orgChangeJobs(id, { reports: true, shared: true })`: agent, reports, shared, skills and accounts. `AclSync.syncTeam` is deleted.
 
-- [ ] **Step 1: Write the failing test** `"a drive error during a move still revokes the tokens and moves the spawned agents"`: the drive refuses every `setAcl`; `moveWorkload` resolves, the agent's and its session's tokens are revoked, the spawned agent has the new runner, and the lists name the new generation after the drive works again.
-- [ ] **Step 2: Run** `DATABASE_URL=… pnpm vitest run apps/server/src/runners/move.test.ts`. Expected: FAIL with the drive's error.
-- [ ] **Step 3: Implement.** The test "spawned agents running before a move that fails are woken after it" fails its move through `syncTeam`: make another step of the move fail there (`setRunner`), so it still tests what its name says.
+- [ ] **Step 1: Write the failing test** `"a drive error during a move still revokes the tokens and moves the spawned agents"`: the drive refuses every `setAcl`; `moveWorkload` resolves, the agent's and its session's tokens are revoked, the spawned agent has the new runner, and the lists name the new generation after the drive works again. And `"a move puts the new generation on the agent's ChatGPT account folder"`: after the move that folder's list has the new generation and no longer the old one.
+- [ ] **Step 2: Run** `DATABASE_URL=… pnpm vitest run apps/server/src/runners/move.test.ts`. Expected: FAIL with the drive's error, and with the old generation on the account's folder.
+- [ ] **Step 3: Implement.** The test "spawned agents running before a move that fails are woken after it" fails its move through `syncTeam`: make another step of the move fail there (`setRunner`, through the config's read), so it still tests what its name says.
 - [ ] **Step 4: Run** it. Expected: PASS.
 - [ ] **Step 5: Commit** `fix(server): a drive error no longer cuts a runner move short`.
 
