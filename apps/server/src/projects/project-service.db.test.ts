@@ -555,6 +555,43 @@ describe("adding and removing agents", () => {
     expect(changes).toHaveLength(1);
   });
 
+  test("a change asked for with the id in capitals is announced by the stored id", async () => {
+    const { service, changes } = setup();
+    const a = await agent();
+    const { project } = await service.create(by, { name: "Brownie" });
+    changes.splice(0);
+    await service.addAgents(by, project.id.toUpperCase(), [a]);
+    await service.removeAgent(by, project.id.toUpperCase(), a);
+    expect(changes).toEqual([[project.id], [project.id]]);
+  });
+
+  test("adding fails and can't be undone: the agent stays, the change is announced, and the error is the undo's", async () => {
+    const { drive, service, changes } = setup();
+    const a = await agent();
+    const { project } = await service.create(by, { name: "Brownie" });
+    changes.splice(0);
+    before(
+      drive,
+      ["setAcl"],
+      () => true,
+      () => {
+        throw refused();
+      },
+    );
+    await t.sql`create function no_delete() returns trigger language plpgsql as
+      $$ begin raise exception 'no delete'; end $$`;
+    await t.sql`create trigger no_delete before delete on project_agents
+      for each row execute function no_delete()`;
+    onTestFinished(async () => {
+      await t.sql`drop function no_delete cascade`;
+    });
+
+    const error = await service.addAgents(by, project.id.toUpperCase(), [a]).catch((err) => err);
+    expect(String(error.cause)).toContain("no delete");
+    expect(await assigned(project.id)).toEqual([a]);
+    expect(changes).toEqual([[project.id]]);
+  });
+
   const repair =
     "The folder shared/brownie needs repair on the drive. The server log says what's wrong.";
   test.each([

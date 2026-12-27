@@ -175,6 +175,7 @@ export class ProjectService {
       }
     }
     this.#changed(id);
+    // The project is saved, even if this read fails.
     return { project: await this.get(id), notAdded: added ? [] : picked.map((a) => a.ref) };
   }
 
@@ -210,7 +211,14 @@ export class ProjectService {
 
   /** All of them or none. One that is assigned already stays as it is. */
   async addAgents(by: Actor, id: string, agentIds: string[]): Promise<Project> {
-    if (await this.#add(by, id, agentIds)) this.#changed(id);
+    let stayed: string | undefined;
+    const added = await this.#add(by, id, agentIds, (project) => {
+      stayed = project;
+    }).catch((err) => {
+      if (stayed) this.#changed(stayed);
+      throw err;
+    });
+    if (added) this.#changed(added);
     return this.get(id);
   }
 
@@ -227,7 +235,7 @@ export class ProjectService {
         .from(projectAgents)
         .innerJoin(principals, eq(principals.id, projectAgents.agentId))
         .where(assignment);
-      if (!agent) return false;
+      if (!agent) return;
       try {
         await lists.write(project.id, { without: [agentId] });
       } catch (err) {
@@ -235,29 +243,34 @@ export class ProjectService {
       }
       // If this fails, `exclusive` puts the agent back on the list.
       await db.delete(projectAgents).where(assignment);
-      return true;
+      return project.id;
     });
-    if (removed) this.#changed(id);
+    if (removed) this.#changed(removed);
     return this.get(id);
   }
 
-  /** Whether anybody was added. */
-  #add(by: Actor, id: string, agentIds: string[]): Promise<boolean> {
+  /** The project's stored id if anybody was added. `stayed` gets it if the add failed and couldn't be undone. */
+  #add(
+    by: Actor,
+    id: string,
+    agentIds: string[],
+    stayed?: (project: string) => void,
+  ): Promise<string | undefined> {
     const { db, acl, log } = this.d;
     return acl.exclusive(async (lists) => {
       const project = await this.#live(id);
       const wanted = await this.#assignable(agentIds);
-      if (wanted.length === 0) return false;
+      if (wanted.length === 0) return;
       const rows = await db
         .insert(projectAgents)
         .values(wanted.map((a) => ({ projectId: project.id, agentId: a.id, addedBy: idOf(by) })))
         .onConflictDoNothing()
         .returning({ id: projectAgents.agentId });
-      if (rows.length === 0) return false;
+      if (rows.length === 0) return;
       const added = new Set(rows.map((r) => r.id));
       try {
         await lists.write(project.id);
-        return true;
+        return project.id;
       } catch (err) {
         // Before `exclusive` writes the list again from the database.
         await db
@@ -270,6 +283,7 @@ export class ProjectService {
           )
           .catch((undo) => {
             log.error({ err, project: project.id }, "Agents stay assigned, though adding failed");
+            stayed?.(project.id);
             throw undo;
           });
         const handles = wanted.filter((a) => added.has(a.id)).map((a) => a.handle);
