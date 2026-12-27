@@ -1860,8 +1860,8 @@ describe("a folder that isn't at its place", () => {
   const AWAY = "/else/where";
 
   /** A project and Everyone, each with its folder made, holding `plan.md`, and an agent that must get a new entry. */
-  async function placed(which: Which) {
-    const s = setup();
+  async function placed(which: Which, o: Parameters<typeof setup>[0] = {}) {
+    const s = setup(o);
     const a = await agent();
     const p = await project(a);
     await s.acl.attempt([{ kind: "shared" }]);
@@ -2424,6 +2424,172 @@ describe("a folder that isn't at its place", () => {
         { project: everyone, expectedPath: EVERYONE, folder: { id, path: p.path } },
         { project: { id: p.id }, there: { id, owner: everyone } },
       ]);
+    });
+  });
+
+  describe("whether a folder is blocked", () => {
+    /** `placed`, with every call of `blockedChanged`: the id, and what `blocked` answers for it by then. */
+    async function watched(which: Which) {
+      const changes: [string, boolean][] = [];
+      let current: AclSync | undefined;
+      const s = await placed(which, {
+        blockedChanged: (id) => changes.push([id, (current as AclSync).blocked(id)]),
+      });
+      current = s.acl;
+      const { id } = s.who;
+      return {
+        ...s,
+        id,
+        changes,
+        /** Something else is at its place. */
+        block: async () => {
+          await s.drive.move(s.path, AWAY);
+          await s.drive.write(`${s.path}/other.md`, Buffer.from("other"));
+        },
+        unblock: () => s.drive.removeFolder(s.path),
+        restart: () => {
+          current = s.restart();
+          return current;
+        },
+      };
+    }
+
+    test.each(both)(
+      "%s: it is from the first failure until its list is written, and each change is told once",
+      async (which) => {
+        const { acl, id, p, changes, block, unblock, run, pass, whole, stored } =
+          await watched(which);
+        const folderId = await stored();
+        expect(acl.blocked(id)).toBe(false);
+        await block();
+        await run();
+        for (let i = 0; i < 10; i++) await pass(MINUTE);
+        expect(acl.blocked(id)).toBe(true);
+        expect(acl.blocked(which === "Everyone" ? p.id : "everyone")).toBe(false);
+        expect(changes).toEqual([[id, true]]);
+
+        await unblock();
+        await pass(MINUTE);
+        await whole(folderId);
+        expect(acl.blocked(id)).toBe(false);
+        for (let i = 0; i < 3; i++) await pass(MINUTE);
+        expect(changes).toEqual([
+          [id, true],
+          [id, false],
+        ]);
+      },
+    );
+
+    test.each(both)("%s: boot finds it again", async (which) => {
+      const { id, changes, block, run, restart } = await watched(which);
+      await block();
+      await run();
+      const next = restart();
+      expect(next.blocked(id)).toBe(false);
+      await next.syncAll();
+      expect(next.blocked(id)).toBe(true);
+      expect(changes).toEqual([
+        [id, true],
+        [id, true],
+      ]);
+    });
+
+    test("a write inside `exclusive` finds it, and one that works there ends it", async () => {
+      const { acl, a, id, changes, block, unblock } = await watched("a project");
+      const removal = () => acl.exclusive((lists) => lists.write(id, { without: [a] }));
+      await block();
+      await expect(removal()).rejects.toBeInstanceOf(FolderBlockedError);
+      expect(acl.blocked(id)).toBe(true);
+      await unblock();
+      await removal();
+      expect(acl.blocked(id)).toBe(false);
+      expect(changes).toEqual([
+        [id, true],
+        [id, false],
+      ]);
+    });
+
+    test.each([
+      ["is refused", refused],
+      ["times out", () => new DriveError(504, "timeout", "x")],
+      ["loses the connection", () => new DriveError(502, "connection_lost", "x")],
+    ])("a list that %s doesn't change it, either way", async (_, error) => {
+      const { drive, acl, id, path, changes, block, unblock, run, pass } =
+        await watched("a project");
+      let down = true;
+      failing(drive, path, () => (down ? error() : undefined));
+      await run();
+      expect(acl.blocked(id)).toBe(false);
+      // Also while something else is at its place, as long as the job can't tell that it closed it.
+      await block();
+      await pass(MINUTE);
+      expect(acl.blocked(id)).toBe(false);
+      down = false;
+      await pass(MINUTE);
+      expect(acl.blocked(id)).toBe(true);
+
+      await unblock();
+      down = true;
+      await pass(MINUTE);
+      expect(acl.blocked(id)).toBe(true);
+      down = false;
+      await pass(MINUTE);
+      expect(acl.blocked(id)).toBe(false);
+      expect(changes).toHaveLength(2);
+    });
+
+    test("a project that a failed `exclusive` takes away again isn't", async () => {
+      const { drive, acl, id, changes, block } = await watched("a project");
+      await block();
+      await expect(
+        acl.exclusive(async (lists) => {
+          await lists.write(id).catch(async (err) => {
+            await t.sql`delete from projects where id = ${id}`;
+            throw err;
+          });
+        }),
+      ).rejects.toBeInstanceOf(FolderBlockedError);
+      expect(acl.blocked(id)).toBe(false);
+      expect(changes).toEqual([
+        [id, true],
+        [id, false],
+      ]);
+      expect(await drive.stat(AWAY)).toBeDefined();
+    });
+
+    test("a project that is gone isn't, though the drive doesn't answer for a new one with its folder", async () => {
+      const { drive, acl, id, p, changes, block, run } = await watched("a project");
+      await block();
+      await run();
+      await t.sql`delete from projects where id = ${id}`;
+      const next = randomUUID();
+      await t.sql`insert into projects (id, name, name_key, folder) values (${next}, 'N', ${next}, ${p.folder})`;
+      drive.stat = async () => {
+        throw new DriveError(504, "timeout", "x");
+      };
+      await acl.attempt([{ kind: "project", projectId: next }]);
+      expect(acl.blocked(id)).toBe(false);
+      expect(acl.blocked(next)).toBe(false);
+      expect(changes).toEqual([
+        [id, true],
+        [id, false],
+      ]);
+    });
+
+    test("a listener that throws changes neither the error nor the list", async () => {
+      const s = await placed("a project", {
+        blockedChanged: () => {
+          throw new Error("listener");
+        },
+      });
+      const id = await s.stored();
+      await s.drive.move(s.path, AWAY);
+      await s.drive.write(`${s.path}/other.md`, Buffer.from("other"));
+      const write = () => s.acl.exclusive((lists) => lists.write(s.p.id));
+      await expect(write()).rejects.toBeInstanceOf(FolderBlockedError);
+      await s.drive.removeFolder(s.path);
+      await write();
+      await s.whole(id);
     });
   });
 

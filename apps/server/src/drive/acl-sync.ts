@@ -228,6 +228,8 @@ export class AclSync {
   readonly #due = new Set<WriteJob>();
   /** What was logged about a folder that isn't at its place, so each is logged once. */
   readonly #awayLogged = new Set<string>();
+  /** The blocked folders: by the key of each one's job, the id of its project or `everyone`. Boot finds them again. */
+  readonly #blockedIds = new Map<string, string>();
   /** The `shared` job is in the queue because a shared folder isn't where it should be. */
   #sharedQueued = false;
   /** The ids of the shared folders whose history this run turned on, since each was last put back. */
@@ -259,9 +261,19 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      /** `blocked` changed for this id. Called inside the queue: it may not wait for this class. */
+      blockedChanged?: (id: string) => void;
       log?: Log;
     },
   ) {}
+
+  /**
+   * Something else is at the place of this project's folder (its id), or of Everyone's (`everyone`): from the
+   * `FolderBlockedError` of a job until one writes the folder's list. No other failure changes it.
+   */
+  blocked(id: string): boolean {
+    return [...this.#blockedIds.values()].includes(id);
+  }
 
   /**
    * Runs each job in the queue on its own, after the jobs before it. Never rejects: a failure is logged and tried again
@@ -992,9 +1004,12 @@ export class AclSync {
     const { db, drive } = this.d;
     const place = projectFolder(folder);
     const [row] = await db.select().from(projects).where(eq(projects.folder, folder));
+    // The project that was blocked is gone or being deleted: its list is never written again.
+    const key = keyOf({ kind: "folder", folder });
+    if (this.#blockedIds.get(key) !== row?.id || row?.deleteStartedAt) this.#setBlocked(key);
     if (!row || row.deleteStartedAt) {
       // Once it is settled, the delete may be removing the folder: a write would bring it back.
-      if (row && !this.#unsettled.has(keyOf({ kind: "folder", folder }))) return;
+      if (row && !this.#unsettled.has(key)) return;
       const there = await drive.stat(place);
       if (there) await this.#close(place, there, await this.#ownerOf(there.id));
       return;
@@ -1024,12 +1039,15 @@ export class AclSync {
   async #sharedFolder(f: SharedFolder): Promise<void> {
     for (let tries = 1; ; tries++) {
       try {
-        return await this.#atPlace(f);
+        await this.#atPlace(f);
+        this.#setBlocked(keyOf(f.job));
+        return;
       } catch (err) {
         if (noAnswer(err)) throw err;
         if (tries < TRIES && !(err instanceof NotAtPlaceError && !err.again)) continue;
         // A blocked folder's is emptied already, and has its own line in the log.
-        if (!(err instanceof FolderBlockedError)) {
+        if (err instanceof FolderBlockedError) this.#setBlocked(keyOf(f.job), f.project.id);
+        else {
           const { path, open } = await this.#closeAway(f);
           if (path && !open)
             this.#logAway(
@@ -1039,6 +1057,26 @@ export class AclSync {
             );
         }
         throw err;
+      }
+    }
+  }
+
+  /** The job's folder is blocked, and whose it is; without an id it isn't. */
+  #setBlocked(key: string, id?: string): void {
+    const before = this.#blockedIds.get(key);
+    if (before === id) return;
+    if (id === undefined) this.#blockedIds.delete(key);
+    else this.#blockedIds.set(key, id);
+    for (const changed of [before, id]) {
+      if (changed === undefined) continue;
+      // The job's outcome is the drive's, whatever the listener does.
+      try {
+        this.d.blockedChanged?.(changed);
+      } catch (err) {
+        this.#log.error(
+          { err, id: changed },
+          "Telling that a shared folder's state changed failed",
+        );
       }
     }
   }
