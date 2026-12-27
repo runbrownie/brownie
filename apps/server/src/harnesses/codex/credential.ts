@@ -27,12 +27,17 @@ export function deliverCodexAccount(): CredentialDelivery {
 }
 
 /**
- * A start's check of the account file (runners spec §10.3), read with the admin token: one that is missing, won't parse
- * or has no `tokens.refresh_token` is a lost sign-in, and the start fails with the fixed, id-free message
- * (`AccountLostError`). Returns the file's etag, which the process is weighed by when it later reports a failed refresh.
+ * A start's check of the account file (runners spec §10.3), read with a token for the account's folder: one that is
+ * missing, won't parse or has no `tokens.refresh_token` is a lost sign-in, and the start fails with the fixed, id-free
+ * message (`AccountLostError`). Returns the file's etag, which the process is weighed by when it later reports a failed
+ * refresh.
  */
-export async function checkAccountFile(drive: DriveClient, accountKey: string): Promise<string> {
-  const file = await drive.read(accountFile(accountKey));
+export async function checkAccountFile(
+  accountDrive: DriveClient | undefined,
+  accountKey: string,
+): Promise<string> {
+  if (!accountDrive) throw new Error("A sign-in's start has no drive client for its account.");
+  const file = await accountDrive.read(accountFile(accountKey));
   if (!file || !parseAuth(file.body))
     throw new AccountLostError(ACCOUNT_FILE_MISSING, accountKey, file?.etag);
   return file.etag;
@@ -46,11 +51,11 @@ export async function checkAccountFile(drive: DriveClient, accountKey: string): 
 export type AccountLink = "none" | "kept" | "linked" | "restored";
 
 /**
- * Makes `<codexHome>/auth.json` match the agent's credential (runners spec §10.3), with the admin token. A ChatGPT
- * sign-in gets a server link to `/accounts/chatgpt/<account>/auth.json`, replacing whatever else is there (a file Codex
- * or the agent wrote, a link elsewhere). Any other credential leaves no `auth.json` at all, so an agent that moved off
- * a sign-in keeps no way to it. `started`: an earlier start already ran in this folder. A missing account file fails
- * with the fixed, id-free message.
+ * Makes `<codexHome>/auth.json` match the agent's credential (runners spec §10.3), with a token for the agent's
+ * folder. A ChatGPT sign-in gets a server link to `/accounts/chatgpt/<account>/auth.json`, replacing whatever else is
+ * there (a file Codex or the agent wrote, a link elsewhere). Any other credential leaves no `auth.json` at all, so an
+ * agent that moved off a sign-in keeps no way to it. `started`: an earlier start already ran in this folder. A missing
+ * account file fails with the fixed, id-free message.
  */
 export async function syncAccountLink(
   drive: DriveClient,

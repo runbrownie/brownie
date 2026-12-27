@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { buildAgentEnv } from "../../agents/runtime-spec.ts";
-import { AGY_TOKEN_ACCOUNT_FILE, AGY_TOKEN_FILE, agyAccountTokenFile } from "../../drive/layout.ts";
+import {
+  AGY_TOKEN_ACCOUNT_FILE,
+  AGY_TOKEN_FILE,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "../../drive/layout.ts";
 import { createFakeDrive } from "../../drive/testing/fake-drive.ts";
 import { AccountLostError, WorkspaceError } from "../../workspace/errors.ts";
 import {
@@ -78,11 +83,21 @@ describe("the token link", () => {
     logged = [];
   });
 
+  /** As a start does: with the agent's folder's client and, on a sign-in, its account's. */
+  const sync = (key: string | undefined) =>
+    syncAgyTokenLink(
+      drive.within(["/agents/dev"]),
+      key === undefined ? undefined : drive.within([agyAccountFolder(key)]),
+      GEMINI,
+      key,
+      log,
+    );
+
   test("a google start links the gemini dir's token file to the account's", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("one"));
     const etag = await checkAgyAccountFile(drive, ACCOUNT_KEY);
     expect(etag).toBe((await drive.stat(agyAccountTokenFile(ACCOUNT_KEY)))?.etag);
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("linked");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("linked");
     expect(await drive.stat(LINK)).toMatchObject({
       kind: "link",
       linkTarget: agyAccountTokenFile(ACCOUNT_KEY),
@@ -90,18 +105,18 @@ describe("the token link", () => {
     // agy's refresh through the link reaches the account's file.
     await drive.write(LINK, tokenBytes("two"));
     expect((await drive.read(agyAccountTokenFile(ACCOUNT_KEY)))?.body).toEqual(tokenBytes("two"));
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("kept");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("kept");
     expect(logged).toEqual([]);
   });
 
   test("a replaced link (plain file) is restored, newer bytes kept, logged google.link_restored", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("old"));
-    await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    await sync(ACCOUNT_KEY);
     // agy's atomic rewrite while running: a new file renamed over the link.
     await drive.unlink(LINK);
     await drive.write(LINK, tokenBytes("newer"));
 
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("restored");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("restored");
 
     expect(await drive.stat(LINK)).toMatchObject({
       kind: "link",
@@ -115,13 +130,13 @@ describe("the token link", () => {
 
   test("a replaced link older than the account's file (signed in again since) keeps the account's bytes", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("old"));
-    await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    await sync(ACCOUNT_KEY);
     await drive.unlink(LINK);
     await drive.write(LINK, tokenBytes("refreshed"));
     await new Promise((r) => setTimeout(r, 5));
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("signed-in-again"));
 
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("restored");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("restored");
 
     expect((await drive.read(agyAccountTokenFile(ACCOUNT_KEY)))?.body).toEqual(
       tokenBytes("signed-in-again"),
@@ -132,7 +147,7 @@ describe("the token link", () => {
   test("a plain file left from another account is dropped, never copied into this one's", async () => {
     const OTHER = "fedcba9876543210";
     await drive.write(agyAccountTokenFile(OTHER), tokenBytes("a-old"));
-    await syncAgyTokenLink(drive, GEMINI, OTHER, log);
+    await sync(OTHER);
     // agy refreshed A's token by renaming a file over the link, then the agent was moved to B.
     await drive.unlink(LINK);
     await new Promise((r) => setTimeout(r, 5));
@@ -140,7 +155,7 @@ describe("the token link", () => {
     await new Promise((r) => setTimeout(r, 5));
     await drive.write(LINK, tokenBytes("a-newer"));
 
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("restored");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("restored");
 
     expect((await drive.read(agyAccountTokenFile(ACCOUNT_KEY)))?.body).toEqual(tokenBytes("b"));
     expect((await drive.read(agyAccountTokenFile(OTHER)))?.body).toEqual(tokenBytes("a-old"));
@@ -155,7 +170,7 @@ describe("the token link", () => {
     await new Promise((r) => setTimeout(r, 5));
     await drive.write(LINK, tokenBytes("unknown"));
 
-    expect((await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).link).toBe("restored");
+    expect((await sync(ACCOUNT_KEY)).link).toBe("restored");
 
     expect((await drive.read(agyAccountTokenFile(ACCOUNT_KEY)))?.body).toEqual(tokenBytes("b"));
     // The record names the account only, never token bytes.
@@ -169,7 +184,7 @@ describe("the token link", () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("b"));
     await drive.link(`${GEMINI}/${AGY_TOKEN_ACCOUNT_FILE}`, elsewhere);
 
-    await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    await sync(ACCOUNT_KEY);
 
     expect((await drive.read(elsewhere))?.body).toEqual(tokenBytes("other"));
     expect(await drive.stat(`${GEMINI}/${AGY_TOKEN_ACCOUNT_FILE}`)).toMatchObject({ kind: "file" });
@@ -177,13 +192,13 @@ describe("the token link", () => {
 
   test("the result carries the account file's etag after any write-back", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("old"));
-    const r1 = await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    const r1 = await sync(ACCOUNT_KEY);
     expect(r1.etag).toBe((await drive.stat(agyAccountTokenFile(ACCOUNT_KEY)))?.etag);
     await drive.unlink(LINK);
     await drive.write(LINK, tokenBytes("newer"));
     const before = await checkAgyAccountFile(drive, ACCOUNT_KEY);
 
-    const r2 = await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    const r2 = await sync(ACCOUNT_KEY);
 
     const after = (await drive.stat(agyAccountTokenFile(ACCOUNT_KEY)))?.etag;
     expect(after).not.toBe(before);
@@ -195,17 +210,15 @@ describe("the token link", () => {
     expect(err).toBeInstanceOf(AccountLostError);
     expect(err).toMatchObject({ kind: "google", accountKey: ACCOUNT_KEY, etag: undefined });
     expect((err as Error).message).not.toContain(ACCOUNT_KEY);
-    await expect(syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log)).rejects.toBeInstanceOf(
-      WorkspaceError,
-    );
+    await expect(sync(ACCOUNT_KEY)).rejects.toBeInstanceOf(WorkspaceError);
     expect(await drive.stat(LINK)).toBeUndefined();
   });
 
   test("an api_key start removes a stale token link", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("one"));
-    await syncAgyTokenLink(drive, GEMINI, ACCOUNT_KEY, log);
+    await sync(ACCOUNT_KEY);
 
-    expect((await syncAgyTokenLink(drive, GEMINI, undefined, log)).link).toBe("none");
+    expect((await sync(undefined)).link).toBe("none");
 
     expect(await drive.stat(LINK)).toBeUndefined();
     expect(await drive.stat(`${GEMINI}/${AGY_TOKEN_ACCOUNT_FILE}`)).toBeUndefined();

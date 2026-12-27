@@ -14,8 +14,9 @@ export type DriveEntry = {
 export type AclEntry = { principal: `user:${string}` | `group:${string}`; write: boolean };
 
 export const DRIVE_NAME_REFUSED = "The drive doesn't allow this name.";
-export const DRIVE_OUTSIDE_FOLDER =
-  "A link in this path leads out of the agent's folder. Delete the link and try again.";
+/** `DRIVE_OUTSIDE_FOLDER` without its advice. */
+export const DRIVE_LINK_LEADS_OUT = "A link in this path leads out of the agent's folder.";
+export const DRIVE_OUTSIDE_FOLDER = `${DRIVE_LINK_LEADS_OUT} Delete the link and try again.`;
 export const DRIVE_TOO_LARGE = "Too large. The limit is 72 MB.";
 /** The largest file the drive takes: the mindmount API's request body limit. */
 export const DRIVE_MAX_BYTES = 72 * 1024 * 1024;
@@ -25,6 +26,8 @@ export class DriveError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** `outside_folder`: the folders the client was made for. For the server only, never in a message or an answer. */
+    readonly folders?: readonly string[],
   ) {
     super(message);
     this.name = "DriveError";
@@ -85,7 +88,7 @@ const encodePath = (p: string) =>
     .map((s) => encodeURIComponent(s))
     .join("/");
 
-async function failure(res: Response, limited: boolean): Promise<DriveError> {
+async function failure(res: Response, folders?: readonly string[]): Promise<DriveError> {
   let code = "";
   let message = "";
   try {
@@ -97,8 +100,8 @@ async function failure(res: Response, limited: boolean): Promise<DriveError> {
   }
   if (code === "invalid_path")
     return new DriveError(res.status, "name_refused", DRIVE_NAME_REFUSED);
-  if (res.status === 403 && limited)
-    return new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER);
+  if (res.status === 403 && folders)
+    return new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER, folders);
   if (res.status === 403) return new DriveError(403, "forbidden", message || "Forbidden");
   if (res.status === 412) return new DriveError(412, "stale", message || "The file changed.");
   if (res.status === 413 || code === "too_large")
@@ -177,7 +180,7 @@ function driveClient(
   const query = (p: string, extra: Record<string, string> = {}) =>
     `?${new URLSearchParams({ path: p, ...extra }).toString()}`;
   const ok = async (res: Response) => {
-    if (!res.ok) throw await failure(res, !!limited);
+    if (!res.ok) throw await failure(res, limited?.folders);
     return res;
   };
   /** A 404 is an answer, not a failure: free the connection by cancelling the unread body. */

@@ -2,10 +2,17 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
+import { syncAgyTokenLink } from "../harnesses/antigravity/credential.ts";
 import { prepareCodexWorkspace } from "../harnesses/codex/workspace.ts";
 import type { components } from "./api-types.ts";
 import { DRIVE_OUTSIDE_FOLDER, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
+import {
+  AGY_TOKEN_ACCOUNT_FILE,
+  AGY_TOKEN_FILE,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "./layout.ts";
 import { driveContract } from "./testing/drive-contract.ts";
 import { DriveTokens } from "./tokens.ts";
 
@@ -72,6 +79,7 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
             status: 403,
             code: "outside_folder",
             message: DRIVE_OUTSIDE_FOLDER,
+            folders: [`${root}/a`],
           });
         expect((await drive.list(elsewhere)).map((e) => e.name)).toEqual(["f"]);
         expect((await drive.read(`${elsewhere}/f`))?.body.toString()).toBe("before");
@@ -92,14 +100,15 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
       await drive.write(`${skill}/SKILL.md`, Buffer.from("review"));
       for (const name of ["skills", "rules"]) await drive.link(`${home}/${name}`, theirs);
 
+      const limited = drive.within([`${root}/dev`]);
       await prepareCodexWorkspace({
-        drive,
+        drive: limited,
         agentFolder: `${root}/dev`,
         configFolder: home,
         driveRoot: "/home/agent/brownie",
         cwd: "/home/agent",
         writeGenerated: async (path, text) => {
-          await drive.write(path, Buffer.from(text));
+          await limited.write(path, Buffer.from(text));
         },
         skills: [{ name: "review", dir: skill, own: false }],
         credential: { kind: "api_key" },
@@ -126,6 +135,35 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
       });
     } finally {
       await drive.removeFolder(root);
+    }
+  });
+
+  test("a start's sign-in uses a token for the agent's folder and one for the account's", async () => {
+    const drive = make();
+    const key = `int-${randomUUID().slice(0, 8)}`;
+    const [folder, account] = [`/int-sign-in-${key}`, agyAccountTokenFile(key)];
+    try {
+      await drive.write(account, Buffer.from("old"));
+      await drive.write(`${folder}/${AGY_TOKEN_ACCOUNT_FILE}`, Buffer.from(key));
+      await drive.write(`${folder}/${AGY_TOKEN_FILE}`, Buffer.from("new"));
+
+      const synced = await syncAgyTokenLink(
+        drive.within([folder]),
+        drive.within([agyAccountFolder(key)]),
+        folder,
+        key,
+        { info() {} },
+      );
+
+      expect(synced.link).toBe("restored");
+      expect((await drive.read(account))?.body.toString()).toBe("new");
+      expect(await drive.stat(`${folder}/${AGY_TOKEN_FILE}`)).toMatchObject({
+        kind: "link",
+        linkTarget: account,
+      });
+    } finally {
+      await drive.removeFolder(folder);
+      await drive.removeFolder(agyAccountFolder(key));
     }
   });
 });

@@ -12,8 +12,16 @@ import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
-import type { AclEntry } from "./client.ts";
+import { type AclEntry, DRIVE_OUTSIDE_FOLDER, type DriveClient, DriveError } from "./client.ts";
 import { removeEntry } from "./folders.ts";
+import {
+  AGY_TOKEN_ACCOUNT_FILE,
+  AGY_TOKEN_FILE,
+  accountFile,
+  accountFolder,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "./layout.ts";
 import { DrivePrepare, type PrepareInput } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { subjectOf } from "./tokens.ts";
@@ -46,9 +54,13 @@ const harnesses = createHarnessRegistry([
 ]);
 
 /** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
-const prepareOf = (generatedAcl?: (id: string) => Promise<AclEntry[]>) =>
+const prepareOf = (
+  generatedAcl?: (id: string) => Promise<AclEntry[]>,
+  on: DriveClient = drive,
+  log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void },
+) =>
   new DrivePrepare({
-    drive,
+    drive: on,
     library: {
       resolveSkill: async (name) =>
         name === "review"
@@ -57,6 +69,7 @@ const prepareOf = (generatedAcl?: (id: string) => Promise<AclEntry[]>) =>
     },
     harnesses,
     generatedAcl: generatedAcl ?? (async () => []),
+    ...(log ? { log } : {}),
   });
 
 const own = { kind: "own" } as const;
@@ -296,6 +309,111 @@ test("a link in the place of Codex's config folder before its sign-in link is sy
   await prepareOf().prepare(input("dev", { harness: "codex" }));
   expect(await text("/elsewhere/theirs/auth.json")).toBe("theirs");
   expect((await drive.stat(home))?.kind).toBe("dir");
+});
+
+/** The fake drive, with the calls made on it itself and the folders its limited clients were made for. */
+function watched() {
+  const calls = new Set<string>();
+  const folders: (readonly string[])[] = [];
+  const on = { ...drive } as Record<string, unknown>;
+  for (const [name, method] of Object.entries(drive))
+    on[name] = (...args: unknown[]) => {
+      calls.add(name);
+      return (method as (...a: unknown[]) => unknown)(...args);
+    };
+  on.within = (f: readonly string[]) => {
+    folders.push(f);
+    return drive.within(f);
+  };
+  return { on: on as unknown as DriveClient, calls, folders };
+}
+
+test.each([
+  ["claude", "api_key", ".claude-config", undefined],
+  ["codex", "api_key", ".codex-home", undefined],
+  ["codex", "chatgpt", ".codex-home", accountFolder("k1")],
+  ["antigravity", "api_key", ".agy-home", undefined],
+  ["antigravity", "google", ".agy-home", agyAccountFolder("k1")],
+] as const)(
+  "a start does everything in the agent's folder with its token, for %s on %s",
+  async (harness, kind, dir, account) => {
+    const home = `/agents/dev/${dir}`;
+    await drive.write(
+      accountFile("k1"),
+      Buffer.from(JSON.stringify({ tokens: { account_id: "k1", refresh_token: "rt" } })),
+    );
+    await drive.write(agyAccountTokenFile("k1"), Buffer.from("old"));
+    // What each part of a start finds to put right: its folders, its files and its sign-in.
+    for (const f of ["skills/placed/SKILL.md", "agents/a.md", "rules/a.md", "config/rules/a.md"])
+      await drive.write(`${home}/${f}`, Buffer.from("x"));
+    for (const f of ["auth.json", "hooks.json", AGY_TOKEN_FILE])
+      await drive.write(`${home}/${f}`, Buffer.from("new"));
+    await drive.write(`${home}/${AGY_TOKEN_ACCOUNT_FILE}`, Buffer.from("k1"));
+    await drive.write("/agents/dev/skills/mine/SKILL.md", Buffer.from("---\nname: mine\n---\n"));
+    const i = input("dev", {
+      skills: [
+        skill("review", { kind: "library" }),
+        skill("lint", { kind: "bundled", dir: KIT }, { kind: "kit", name: "tools" }),
+        skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" }),
+      ],
+    });
+    i.effective.config.harness = harness;
+    i.credential = account ? { kind, accountKey: "k1" } : { kind };
+    const { on, calls, folders } = watched();
+
+    await prepareOf(undefined, on).prepare(i);
+
+    expect([...calls].filter((c) => c !== "stat" && c !== "list")).toEqual([]);
+    expect(folders).toEqual([["/agents/dev"], ...(account ? [[account]] : [])]);
+    // The agent's newer token is the account's now.
+    expect(await text(agyAccountTokenFile("k1"))).toBe(kind === "google" ? "new" : "old");
+  },
+);
+
+test.each([
+  ["folder", "rules", ""],
+  ["file", "rules/brownie.rules", "/brownie.rules"],
+])("a start writes with the agent's folder's token, for a %s", async (_, at, file) => {
+  const rules = "/agents/dev/.codex-home/rules/brownie.rules";
+  await drive.write("/elsewhere/x/brownie.rules", Buffer.from("x"));
+  const { stat } = drive;
+  drive.stat = async (p) => {
+    const found = await stat(p);
+    // The file has its list.
+    if (p === rules && drive.acl(rules)) {
+      drive.stat = stat;
+      const placed = await stat(`/agents/dev/.codex-home/${at}`);
+      if (placed) await removeEntry(drive, placed);
+      await drive.link(`/agents/dev/.codex-home/${at}`, `/elsewhere/x${file}`);
+    }
+    return found;
+  };
+  const warned: [object, string][] = [];
+  const log = { info() {}, warn: (o: object, msg: string) => void warned.push([o, msg]) };
+  const err = await prepareOf(undefined, drive, log)
+    .prepare(input("dev", { harness: "codex" }))
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(WorkspaceError);
+  expect(err).toMatchObject({
+    message: `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}`,
+    diagnosis: "A link in this path leads out of the agent's folder.",
+    fix: undefined,
+  });
+  expect(warned).toEqual([[{ err: expect.any(DriveError), agent: "dev" }, "start.outside_folder"]]);
+  expect((await drive.list("/elsewhere/x")).map((e) => e.name)).toEqual(["brownie.rules"]);
+  expect(await text("/elsewhere/x/brownie.rules")).toBe("x");
+});
+
+test("a refusal in the account's folder stays the drive's own error", async () => {
+  await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
+  await drive.link(accountFolder("k1"), "/elsewhere/x");
+  const i = input("dev", { harness: "codex" });
+  i.credential = { kind: "chatgpt", accountKey: "k1" };
+  const err = await prepareOf()
+    .prepare(i)
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(DriveError);
+  expect(err).toMatchObject({ code: "outside_folder", folders: [accountFolder("k1")] });
 });
 
 test("a folder in a generated file's place fails the start and is left alone", async () => {

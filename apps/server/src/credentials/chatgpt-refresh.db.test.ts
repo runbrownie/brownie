@@ -68,10 +68,15 @@ let codex: {
   during?: () => Promise<void>;
 };
 const writes: { path: string; ifMatch?: string }[] = [];
+/** The links, by path, made on the drive itself, and the folders its limited clients were made for. */
+const direct: string[] = [];
+const folders: (readonly string[])[] = [];
 
 beforeEach(() => {
   drive = createFakeDrive();
   writes.length = 0;
+  direct.length = 0;
+  folders.length = 0;
   logs = [];
   codex = { mode: "refresh", runs: 0, live: 0, maxLive: 0, delayMs: 0 };
   docker = new FakeDockerClient();
@@ -120,12 +125,28 @@ beforeEach(() => {
   };
 });
 
-/** The drive, its writes recorded with their `If-Match`. */
+/** The drive, its writes recorded with their `If-Match`, and which client the links are made with. */
 const recorded = (): DriveClient => ({
   ...drive,
   write: async (p, body, o) => {
     writes.push({ path: p, ...(o?.ifMatch ? { ifMatch: o.ifMatch } : {}) });
     return drive.write(p, body, o);
+  },
+  link: async (p, target) => {
+    direct.push(p);
+    return drive.link(p, target);
+  },
+  unlink: async (p) => {
+    direct.push(p);
+    return drive.unlink(p);
+  },
+  remove: async (p) => {
+    direct.push(p);
+    return drive.remove(p);
+  },
+  within: (f) => {
+    folders.push(f);
+    return drive.within(f);
   },
 });
 
@@ -280,7 +301,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
       createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
     ]),
     generatedAcl: async () => [],
-    log: { info: log("info") },
+    log: { info: log("info"), warn: log("warn") },
   });
   const link = `${codexHomeFolder("dev")}/auth.json`;
   const start = () => prepare.prepare(codexStart("dev", a));
@@ -314,6 +335,36 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
   ]);
   // A fresh account isn't run through Codex.
   expect(codex.runs).toBe(0);
+});
+
+test("the sweep puts a link back with the token for that agent's folder", async () => {
+  const a = account();
+  await drive.write(
+    accountFile(a),
+    authFile(a, { expires: new Date(NOW.getTime() + DAY), lastRefresh: NOW }),
+  );
+  const agents = ["ag1", "ag2", "ag3"].map((ref) => ({ id: randomUUID(), ref, handle: ref }));
+  for (const { ref } of agents)
+    await drive.write(`${codexHomeFolder(ref)}/config.toml`, Buffer.from(""));
+  // Anything else in the link's place goes.
+  await drive.write(`${codexHomeFolder("ag1")}/auth.json`, Buffer.from("own"));
+  // One agent's folder that is refused leaves the others' links to be put back.
+  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.link(codexHomeFolder("ag2"), "/elsewhere/x");
+
+  await refresher([{ accountKey: a, credential: "ChatGPT", agents }]).run();
+
+  for (const ref of ["ag1", "ag3"])
+    expect(await drive.stat(`${codexHomeFolder(ref)}/auth.json`)).toMatchObject({
+      kind: "link",
+      linkTarget: accountFile(a),
+    });
+  expect(await drive.stat(`${codexHomeFolder("ag2")}/auth.json`)).toBeUndefined();
+  expect(folders).toEqual([["/agents/ag1"], ["/agents/ag2"], ["/agents/ag3"]]);
+  expect(direct).toEqual([]);
+  expect(logs.filter((l) => l.msg === "chatgpt.link_refused").map((l) => l.o)).toEqual([
+    { agent: "ag2", account: a },
+  ]);
 });
 
 test("a permanent refresh failure marks the account lost and shows nothing else", async () => {

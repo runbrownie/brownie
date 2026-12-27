@@ -25,7 +25,8 @@ const isFolderPath = (p: string) =>
       .some((s) => ["", ".", ".."].includes(s)));
 
 const notFound = () => new DriveError(404, "not_found", "not found");
-const outside = () => new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER);
+const outside = (folders: readonly string[]) =>
+  new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER, folders);
 const badFolder = () => new DriveError(401, "unauthenticated", "token has an invalid paths claim");
 const exists = () => new DriveError(409, "already_exists", "already exists");
 const invalid = (message: string) => new DriveError(400, "invalid_request", message);
@@ -149,17 +150,6 @@ export function createFakeDrive(): DriveClient & {
     let to = p;
     for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
     return to;
-  };
-  /** `p` after every link on the way, and after the one at `p` itself unless `atLink`. */
-  const resolved = (p: string, atLink = false, hops = 0): string => {
-    if (p === "/") return p;
-    const dir = resolved(parent(p), false, hops);
-    const at = `${dir === "/" ? "" : dir}/${p.slice(p.lastIndexOf("/") + 1)}`;
-    // A link made through another link is kept under the path it was made with.
-    const target = atLink ? undefined : (links.get(p) ?? links.get(at));
-    if (target === undefined) return at;
-    if (hops === 16) throw outside();
-    return resolved(target, false, hops + 1);
   };
 
   return {
@@ -287,9 +277,20 @@ export function createFakeDrive(): DriveClient & {
     within(folders) {
       if (folders.length === 0) throw new Error("no folders");
       const own = [...folders];
+      /** `p` after every link on the way, and after the one at `p` itself unless `atLink`. */
+      const resolved = (p: string, atLink = false, hops = 0): string => {
+        if (p === "/") return p;
+        const dir = resolved(parent(p), false, hops);
+        const at = `${dir === "/" ? "" : dir}/${p.slice(p.lastIndexOf("/") + 1)}`;
+        // A link made through another link is kept under the path it was made with.
+        const target = atLink ? undefined : (links.get(p) ?? links.get(at));
+        if (target === undefined) return at;
+        if (hops === 16) throw outside(own);
+        return resolved(target, false, hops + 1);
+      };
       const covered = (p: string, paths: string[]) => {
         if (!paths.every(isFolderPath)) throw badFolder();
-        if (!paths.some((f) => p === f || p.startsWith(`${f}/`))) throw outside();
+        if (!paths.some((f) => p === f || p.startsWith(`${f}/`))) throw outside(own);
       };
       const check = (p: string, paths = own) => {
         checkName(p);

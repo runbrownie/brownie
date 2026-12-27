@@ -1,4 +1,5 @@
 import { isStrictEnvDisplayName, type SignInKind, type TaskKind } from "@brownie/shared";
+import { DRIVE_LINK_LEADS_OUT } from "../drive/client.ts";
 import { ApiError } from "../errors.ts";
 
 export type StartFix = "credentials" | "secrets" | "credential" | "runner" | "config";
@@ -68,11 +69,12 @@ export function secretStartError(kind: "missing" | "undecryptable", env: string)
 
 /**
  * S7 §8: a spawned agent can't be edited or configured, so a start error whose fix is one of those drops
- * the fix and its advice: the diagnosis ends with "Terminate it and spawn a new one." instead. Other errors are
- * returned unchanged.
+ * the fix and its advice: the diagnosis ends with "Terminate it and spawn a new one." instead. So does a start refused
+ * for a link in the agent's folder, which has no fix. Other errors are returned unchanged.
  */
 export function forSpawnedAgent(err: AgentStartError): AgentStartError {
-  if (err.fix !== "credential" && err.fix !== "config") return err;
+  const linkLeadsOut = err.diagnosis === DRIVE_LINK_LEADS_OUT;
+  if (err.fix !== "credential" && err.fix !== "config" && !linkLeadsOut) return err;
   return new AgentStartError(`${err.diagnosis} Terminate it and spawn a new one.`);
 }
 

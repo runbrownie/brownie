@@ -56,8 +56,9 @@ export async function checkAgyAccountFile(drive: DriveClient, accountKey: string
 export type AgyTokenLink = "none" | "kept" | "linked" | "restored";
 
 /**
- * Makes `<geminiDir>/<AGY_TOKEN_FILE>` match the agent's credential (spec §8, Review Focus 4), with the admin token:
- * Codex's `syncAccountLink` for agy. A Google sign-in gets a read-write server link to its account's token file, so
+ * Makes `<geminiDir>/<AGY_TOKEN_FILE>` match the agent's credential (spec §8, Review Focus 4): Codex's
+ * `syncAccountLink` for agy. `drive` has a token for the agent's folder, and `accountDrive` one for the account's, which
+ * writes the account's file. A Google sign-in gets a read-write server link to its account's token file, so
  * agy's refreshes reach every agent on the account. agy saves a refresh by renaming a new file over the path, which
  * leaves a plain file where the link was. When that file is newer than the account's and was that same account's (the
  * gemini dir's `AGY_TOKEN_ACCOUNT_FILE` names the account its link was made for), its bytes are written into the
@@ -69,6 +70,7 @@ export type AgyTokenLink = "none" | "kept" | "linked" | "restored";
  */
 export async function syncAgyTokenLink(
   drive: DriveClient,
+  accountDrive: DriveClient | undefined,
   geminiDir: string,
   accountKey: string | undefined,
   log: { info(o: object, msg: string): void },
@@ -89,6 +91,7 @@ export async function syncAgyTokenLink(
     if (record) await removeEntry(drive, record);
     return { link: "none" };
   }
+  if (!accountDrive) throw new Error("A sign-in's start has no drive client for its account.");
   const target = agyAccountTokenFile(accountKey);
   if (cur?.kind === "link" && cur.linkTarget === target) {
     // A link made before the record existed: what agy writes through it is this account's.
@@ -100,7 +103,7 @@ export async function syncAgyTokenLink(
   // A tie goes to the agent's file: it was renamed in after its process started on the account's.
   const same = recorded === accountKey;
   if (same && cur?.kind === "file" && Date.parse(cur.modifiedAt) >= Date.parse(account.modifiedAt))
-    await keepNewer(drive, at, target, account.etag);
+    await keepNewer(drive, at, accountDrive, target, account.etag);
   if (cur) await removeEntry(drive, cur);
   // Recorded before the link, so a token file is never there under another account's record.
   if (!same) await writeRecord(accountKey);
@@ -125,13 +128,14 @@ async function accountEtag(drive: DriveClient, target: string): Promise<string> 
 async function keepNewer(
   drive: DriveClient,
   from: string,
+  accountDrive: DriveClient,
   to: string,
   etag: string,
 ): Promise<void> {
   const newer = await drive.read(from);
   if (!newer) return;
   try {
-    await drive.write(to, newer.body, { ifMatch: etag });
+    await accountDrive.write(to, newer.body, { ifMatch: etag });
   } catch (err) {
     if ((err as { code?: string }).code !== "stale") throw err;
   }

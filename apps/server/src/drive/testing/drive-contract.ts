@@ -369,6 +369,13 @@ function withinContract<D extends DriveClient>(
     expect(await text(drive, `${root}/b/f`)).toBe("x");
   });
 
+  test("a refusal carries the client's own folders, without a link's target", async () => {
+    const { root, a } = await setup();
+    const refused = { ...REFUSED, folders: [`${root}/a`] };
+    await expect(a.write(`${root}/a/out/f`, Buffer.from("x"))).rejects.toMatchObject(refused);
+    await expect(a.link(`${root}/a/out/new`, `${root}/ab/f`)).rejects.toMatchObject(refused);
+  });
+
   test("a long stream outside its folder is refused and leaves no file", async () => {
     const { drive, root, a } = await setup();
     const before = await everything(drive, root);

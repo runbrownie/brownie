@@ -58,8 +58,10 @@ export type LinkedSkill = { name: string; dir: string; own: boolean };
  * except `driveRoot` and `cwd`, which are where the runner shows them: a drive path `p` is `<driveRoot><p>` there.
  */
 export type WorkspaceContext = {
-  /** The drive, with the admin token: every write goes through it. */
+  /** The drive, with a token for the agent's folder: every write goes through it, but for the account's file. */
   drive: DriveClient;
+  /** The drive, with a token for the folder of the sign-in's account; absent for any other credential. */
+  accountDrive?: DriveClient;
   /** The workspace owner's folder, `/agents/<owner ref>`. */
   agentFolder: string;
   /** This process's config folder (Claude: its `CLAUDE_CONFIG_DIR`; Codex: its `CODEX_HOME`), under `agentFolder`. */

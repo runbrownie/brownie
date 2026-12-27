@@ -180,11 +180,13 @@ describe("a client for given folders", () => {
       status: 403,
       code: "outside_folder",
       message: DRIVE_OUTSIDE_FOLDER,
+      folders: ["/a"],
     });
     await expect(drive.write("/a/f", body)).rejects.toMatchObject({
       status: 403,
       code: "forbidden",
       message: "no",
+      folders: undefined,
     });
   });
 
@@ -194,7 +196,12 @@ describe("a client for given folders", () => {
       code: "drive_error",
       message: "The drive closed the connection during the write.",
     };
-    const OUTSIDE = { status: 403, code: "outside_folder", message: DRIVE_OUTSIDE_FOLDER };
+    const OUTSIDE = {
+      status: 403,
+      code: "outside_folder",
+      message: DRIVE_OUTSIDE_FOLDER,
+      folders: ["/a"],
+    };
     /** Fails every write with `failure`, answers every other call with `read`, and keeps what was sent. */
     const closing = (read: () => Response, failure: Error = new TypeError("fetch failed")) => {
       const sent: string[] = [];

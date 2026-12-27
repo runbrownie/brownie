@@ -4,7 +4,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import type { DriveClient } from "../drive/client.ts";
-import { accountFile, codexHomeFolder } from "../drive/layout.ts";
+import { accountFile, agentFolder, codexHomeFolder } from "../drive/layout.ts";
 import { AUTH_FILE, syncAccountLink } from "../harnesses/codex/credential.ts";
 import {
   type AuthTokens,
@@ -295,7 +295,8 @@ export class ChatgptRefresh {
 
   /**
    * Re-creates the `auth.json` link in every Codex home of the account's agents that a start already prepared (it has
-   * its `config.toml`), each under its workspace's lock. A link missing there means an agent refreshed on its own.
+   * its `config.toml`), each under its workspace's lock and with a token for that agent's folder. A link missing there
+   * means an agent refreshed on its own. A folder the drive refuses is left as it is, and the others are still done.
    */
   private async restoreLinks(c: AccountCarrier): Promise<void> {
     const { drive, db, log } = this.d;
@@ -320,7 +321,14 @@ export class ChatgptRefresh {
           if (!(await drive.stat(`${home}/config.toml`))) return;
           const link = await drive.stat(`${home}/${AUTH_FILE}`);
           if (link?.kind === "link" && link.linkTarget === target) return;
-          await syncAccountLink(drive, home, c.accountKey, { started: true });
+          const inFolder = drive.within([agentFolder(agent.ref)]);
+          try {
+            await syncAccountLink(inFolder, home, c.accountKey, { started: true });
+          } catch (err) {
+            if ((err as { code?: string }).code !== "outside_folder") throw err;
+            log.warn({ agent: agent.handle, account: c.accountKey }, "chatgpt.link_refused");
+            return;
+          }
           log.info({ agent: agent.handle, account: c.accountKey }, "chatgpt.link_restored");
         });
       }

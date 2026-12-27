@@ -807,7 +807,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
   const workspace = new Workspace({ drive, library, lock });
-  // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
+  // Runners spec §7.6: a start's files are written to the drive with a token for the agent's folder, read-only for it.
   const drivePrepare = new DrivePrepare({
     drive,
     library,
