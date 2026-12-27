@@ -40,6 +40,8 @@ export const noAnswer = (e: unknown): boolean =>
   e instanceof DriveError && (e.code === "timeout" || e.code === "connection_lost");
 
 export interface DriveClient {
+  /** The same drive for one principal's action: what it changes there is recorded as theirs. */
+  as(principalId: string): DriveClient;
   stat(path: string): Promise<DriveEntry | undefined>;
   list(path: string): Promise<DriveEntry[]>;
   /** What has these ids now, wherever it is, by id. An id the drive no longer has is left out. */
@@ -141,7 +143,8 @@ const LOOKUP_MAX = 1000;
 
 export function httpDriveClient(o: {
   url: string;
-  token: () => Promise<string>;
+  /** `act`: the principal the call is made for (`as`). */
+  token: (act?: string) => Promise<string>;
   fetch?: typeof fetch;
   /** Ends every call that takes longer, its answer's body included, with a `timeout` error. None when absent. */
   timeoutMs?: number;
@@ -194,6 +197,7 @@ export function httpDriveClient(o: {
   const file = (p: string) => `/v1/files${encodePath(p)}`;
 
   return {
+    as: (principalId) => httpDriveClient({ ...o, token: () => o.token(principalId) }),
     async stat(p) {
       const res = await call("GET", `/v1/stat${query(p)}`);
       if (res.status === 404) {

@@ -224,3 +224,25 @@ test("find asks for at most 1000 ids at a time, the drive's limit", async () => 
   expect((await drive.find(ids)).size).toBe(1001);
   expect(asked).toEqual([1000, 1]);
 });
+
+describe("a client acting for a person", () => {
+  test("asks for that person's token, and leaves the server's client as it was", async () => {
+    const sent: (string | null)[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async (act) => act ?? "server",
+      fetch: async (_input, init) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return jsonRes(meta("a"));
+      },
+    });
+    await drive.as("person-1").write("/d/a", Buffer.from("x"));
+    await drive.stat("/d/a");
+    expect(sent).toEqual(["Bearer person-1", "Bearer server"]);
+  });
+
+  test("keeps the call timeout", async () => {
+    const { drive } = await over(() => {}, 50);
+    await expect(drive.as("person-1").stat("/d")).rejects.toMatchObject({ code: "timeout" });
+  });
+});

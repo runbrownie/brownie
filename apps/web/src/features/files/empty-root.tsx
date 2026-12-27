@@ -13,7 +13,7 @@ export function EmptyRoot() {
       <h2 className={heading}>No team files yet</h2>
       <p className="max-w-sm text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
         {coarse ? "Upload files to share" : "Drop files here to share"} them with every agent.
-        Agents find this folder at <code>team</code> in their drive.
+        Agents find this folder at <code>shared/everyone</code> in their drive.
       </p>
       {changes && (
         <Button variant="outline" size="sm" onClick={changes.actions.pick}>

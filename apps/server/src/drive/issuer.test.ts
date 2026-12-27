@@ -65,3 +65,10 @@ test("a token whose claims were changed after signing doesn't verify", () => {
   ).toString("base64url");
   expect(verifies(`${head}.${forged}.${sig}`, issuer.publicPem)).toBe(false);
 });
+
+test("a token for someone's action names them as its actor", () => {
+  const issuer = driveIssuer(SECRET);
+  const token = issuer.sign({ ...claims, act: "person-1" });
+  expect(verifies(token, issuer.publicPem)).toBe(true);
+  expect(parts(token).claims.act).toEqual({ sub: "person-1" });
+});

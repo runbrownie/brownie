@@ -35,6 +35,31 @@ test("the admin token is reused until 60 s before it expires, then a fresh one i
   expect(await tokens.admin()).toBe(next);
 });
 
+test("a token for a person's action is still the server's admin token, and names them", async () => {
+  const c = claimsOf(await new DriveTokens(driveIssuer(SECRET)).admin("person-1"));
+  expect(c).toMatchObject({ sub: "brownie", scope: "fs:admin", act: { sub: "person-1" } });
+});
+
+test("each person has their own cached token, apart from the server's, renewed like it", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  const server = await tokens.admin();
+  const a = await tokens.admin("a");
+  const b = await tokens.admin("b");
+  expect(claimsOf(a).act).toEqual({ sub: "a" });
+  expect(claimsOf(b).act).toEqual({ sub: "b" });
+  expect(claimsOf(server).act).toBeUndefined();
+  vi.advanceTimersByTime(60_000);
+  expect([await tokens.admin(), await tokens.admin("a"), await tokens.admin("b")]).toEqual([
+    server,
+    a,
+    b,
+  ]);
+  vi.advanceTimersByTime(8 * 60_000);
+  const next = await tokens.admin("a");
+  expect(next).not.toBe(a);
+  expect(claimsOf(next).act).toEqual({ sub: "a" });
+});
+
 test("a workload token names the principal's generation, can read and write, and lasts an hour", () => {
   const c = claimsOf(new DriveTokens(driveIssuer(SECRET)).workload("p-123", 4));
   expect(c).toMatchObject({ sub: "p-123.g4", scope: "fs:read fs:write" });

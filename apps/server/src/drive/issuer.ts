@@ -6,6 +6,8 @@ export type DriveClaims = {
   sub: string;
   scope: "fs:read fs:write" | "fs:admin";
   ttlSeconds: number;
+  /** The principal whose action this is (projects spec §4): the drive records it on what the call changes. */
+  act?: string;
 };
 
 export interface DriveIssuer {
@@ -37,7 +39,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
   const publicPem = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
   return {
     publicPem,
-    sign({ sub, scope, ttlSeconds }) {
+    sign({ sub, scope, ttlSeconds, act }) {
       const iat = Math.floor(Date.now() / 1000);
       const body = b64url({
         iss: "brownie",
@@ -46,6 +48,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
         groups: [],
         scope,
         sub,
+        ...(act === undefined ? {} : { act: { sub: act } }),
         iat,
         exp: iat + ttlSeconds,
       });

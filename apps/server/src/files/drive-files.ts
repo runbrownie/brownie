@@ -16,7 +16,13 @@ import {
   DriveError,
 } from "../drive/client.ts";
 import { removeEntry } from "../drive/folders.ts";
-import { ACCOUNTS, AGY_TOKEN_FILE, isGeneratedFile, isGuardPath, TEAM } from "../drive/layout.ts";
+import {
+  ACCOUNTS,
+  AGY_TOKEN_FILE,
+  EVERYONE,
+  isGeneratedFile,
+  isGuardPath,
+} from "../drive/layout.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
@@ -145,28 +151,30 @@ type Resolved = {
 };
 
 /**
- * A folder of the drive as the file browser sees it: an agent's own folder, or Team files (`/team`). Every path is
+ * A folder of the drive as the file browser sees it: an agent's own folder, or Team files (Everyone's folder). Every path is
  * read and written through the drive's API with the admin token, so the folder itself is the boundary. Unlike every
  * other reader it follows links (the browser is for signed-in humans only), but only where the browsed folder may
- * lead: anywhere inside it, and from an agent's folder into Team files to read. A link to anywhere else (another
- * agent's folder, the server's own roots) is refused, and a write or a delete never goes through a link that leaves
+ * lead: anywhere inside it, and from an agent's folder into Everyone's to read. A link to anywhere else (another
+ * agent's folder, a project's, the server's own roots) is refused, and a write or a delete never goes through a link that leaves
  * the folder. A ChatGPT sign-in is never shown, however it is reached. A home volume has no drive path, so it can't
  * be browsed.
  */
 export class DriveFiles {
   constructor(
     private readonly drive: DriveClient,
-    /** An agent's folder (`/agents/<ref>`) or `/team`. */
+    /** An agent's folder (`/agents/<ref>`) or `EVERYONE`. */
     readonly root: string,
+    /** What changes go through: `drive.as(<person>)` where the drive should name who made them. */
+    private readonly writer: DriveClient = drive,
   ) {}
 
-  private get isTeam(): boolean {
-    return this.root === TEAM;
+  private get isEveryone(): boolean {
+    return this.root === EVERYONE;
   }
 
-  /** Throws 404 workspace_deleted when an agent's folder isn't there. Team files exist from the start. */
+  /** Throws 404 workspace_deleted when an agent's folder isn't there. Everyone's exists from boot. */
   private async checkRoot(): Promise<void> {
-    if (this.isTeam) return;
+    if (this.isEveryone) return;
     if ((await this.drive.stat(this.root))?.kind !== "dir")
       throw new ApiError(404, "workspace_deleted", "This agent's workspace no longer exists.");
   }
@@ -175,11 +183,11 @@ export class DriveFiles {
     if (isCredentialPath(p)) throw new ApiError(403, "credential_protected", CREDENTIAL_MESSAGE);
   }
 
-  /** Where a link may lead: inside the browsed folder, and from an agent's folder into Team files to read. */
+  /** Where a link may lead: inside the browsed folder, and from an agent's folder into Everyone's to read. */
   private reachable(p: string, access: Access): boolean {
     if (isGuardPath(p)) return false;
     if (within(p, this.root)) return true;
-    return access === "read" && !this.isTeam && within(p, TEAM);
+    return access === "read" && !this.isEveryone && within(p, EVERYONE);
   }
 
   /**
@@ -188,7 +196,7 @@ export class DriveFiles {
    */
   private isGenerated(abs: string): boolean {
     return (
-      !this.isTeam && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
+      !this.isEveryone && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
     );
   }
 
@@ -401,7 +409,7 @@ export class DriveFiles {
       const current = cur ? fileHash(cur.body) : null;
       if (current !== baseHash) throw this.changed(current);
       try {
-        await this.drive.write(r.abs, content, cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" });
+        await this.writer.write(r.abs, content, cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" });
       } catch (e) {
         if (e instanceof DriveError && e.status === 412)
           throw this.changed(await this.currentHash(r.abs));
@@ -451,7 +459,7 @@ export class DriveFiles {
       if (r.entry && !o.replace) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       checkDriveName(r.abs);
       if (!r.entry) await this.requireFolder(r.abs);
-      await this.drive
+      await this.writer
         .write(
           r.abs,
           Buffer.isBuffer(body) ? body : Readable.from(capped(body, MAX_UPLOAD_BYTES)),
@@ -486,7 +494,7 @@ export class DriveFiles {
       checkDriveName(r.abs);
       if (r.entry || r.brokenLink) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       await this.requireFolder(r.abs);
-      await this.drive.setAnchor(r.abs, this.isTeam ? "on" : "off");
+      await this.writer.setAnchor(r.abs, this.isEveryone ? "on" : "off");
       return { path: segments.join("/") };
     } catch (e) {
       throw driveFailure(e);
@@ -507,7 +515,7 @@ export class DriveFiles {
       this.refuseGenerated(segments, r.abs);
       if (!r.entry) throw notFound();
       const now = Date.now();
-      await removeEntry(this.drive, r.entry);
+      await removeEntry(this.writer, r.entry);
       if (r.entry.kind === "link") return { undo: null };
       return { undo: { at: new Date(now - 1), undoUntil: new Date(now + UNDO_WINDOW_MS) } };
     } catch (e) {
@@ -525,7 +533,7 @@ export class DriveFiles {
         throw new ApiError(410, "undo_expired", "It can't be undone any more.");
       const r = await this.resolve(segments, "write", { followLast: false });
       if (r.entry) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
-      await this.drive.restore(r.abs, at);
+      await this.writer.restore(r.abs, at);
     } catch (e) {
       throw driveFailure(e);
     }

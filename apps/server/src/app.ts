@@ -426,7 +426,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §7.2: the drive must accept this server's tokens before anything else boots.
   const driveTokens = new DriveTokens(driveIssuer(config.secretKey));
   const drive =
-    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: () => driveTokens.admin() });
+    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: (act) => driveTokens.admin(act) });
   await checkDriveIssuer(drive, config.driveUrl);
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
   // The skills' carriers read the config store, the kits and the Library, which exist further down.

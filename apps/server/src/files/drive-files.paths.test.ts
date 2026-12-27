@@ -40,7 +40,7 @@ describe("isCredentialPath", () => {
     "/agents/abc/auth.json",
     "/agents/abc/.codex-home/config.toml",
     "/agents/abc/notes/.codex-home/other/auth.json",
-    "/team/accounts/x",
+    "/shared/everyone/accounts/x",
   ])("%s is not", (p) => expect(isCredentialPath(p)).toBe(false));
 });
 

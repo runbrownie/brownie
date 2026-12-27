@@ -11,20 +11,27 @@ export function subjectOf(principalId: string, generation: number): string {
 }
 
 export class DriveTokens {
-  #admin: { token: string; renewAt: number } | undefined;
+  #admin = new Map<string | undefined, { token: string; renewAt: number }>();
 
   constructor(private readonly issuer: DriveIssuer) {}
 
-  /** The server's own token (ACLs, anchors, links, copies, the file browser), cached. */
-  async admin(): Promise<string> {
+  /**
+   * The server's own token (ACLs, anchors, links, copies, the file browser), cached. With `act`, the same rights for
+   * that principal's action, cached for each.
+   */
+  async admin(act?: string): Promise<string> {
     const now = Date.now();
-    if (this.#admin && now < this.#admin.renewAt) return this.#admin.token;
+    const cached = this.#admin.get(act);
+    if (cached && now < cached.renewAt) return cached.token;
+    for (const [who, { renewAt }] of this.#admin) if (now >= renewAt) this.#admin.delete(who);
     const token = this.issuer.sign({
       sub: "brownie",
       scope: "fs:admin",
       ttlSeconds: ADMIN_TTL_SECONDS,
+      ...(act === undefined ? {} : { act }),
     });
-    this.#admin = { token, renewAt: now + ADMIN_TTL_SECONDS * 1000 - ADMIN_RENEW_BEFORE_MS };
+    const renewAt = now + ADMIN_TTL_SECONDS * 1000 - ADMIN_RENEW_BEFORE_MS;
+    this.#admin.set(act, { token, renewAt });
     return token;
   }
 

@@ -72,7 +72,7 @@ test("the empty Team files root offers Upload files with the agent path line", a
   expect(
     screen.getByText(
       textOf(
-        "Drop files here to share them with every agent. Agents find this folder at team in their drive.",
+        "Drop files here to share them with every agent. Agents find this folder at shared/everyone in their drive.",
       ),
     ),
   ).toBeInTheDocument();
@@ -94,7 +94,7 @@ test("on a coarse pointer the empty state says Upload files to share", async () 
   expect(
     await screen.findByText(
       textOf(
-        "Upload files to share them with every agent. Agents find this folder at team in their drive.",
+        "Upload files to share them with every agent. Agents find this folder at shared/everyone in their drive.",
       ),
     ),
   ).toBeInTheDocument();
@@ -125,7 +125,7 @@ test("deleting a folder keeps the same toast with Undo", async () => {
 
 test("deleting a link shows exactly Deleted link <name>, with no Undo", async () => {
   const c = changes({ remove: vi.fn(async () => ({ undo: null })) });
-  mount([entry("shared", "file", { isLink: true, linkTarget: "/team/x" })], c);
+  mount([entry("shared", "file", { isLink: true, linkTarget: "/shared/everyone/x" })], c);
   await userEvent.click(await screen.findByRole("button", { name: "Actions for shared" }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
   await waitFor(() => expect(notify).toHaveBeenCalled());

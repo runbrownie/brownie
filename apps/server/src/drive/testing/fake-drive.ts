@@ -54,6 +54,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   acls(): Map<string, AclEntry[]>;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
+  /** Who the last change at `path` was made as (`as`); undefined for the server's own. */
+  changedBy(path: string): string | undefined;
   /** Makes the next call of `method` (on `path`, if given) that isn't held yet wait; the answer lets it go on. */
   hold(method: keyof DriveClient, path?: string): () => void;
   /** Makes every call from now on wait, as with a drive that doesn't answer; the answer lets them all go on. */
@@ -172,7 +174,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     return etagOf(f);
   };
 
-  const client: DriveClient = {
+  const actors = new Map<string, string>();
+  // `as` is added below, over the finished drive.
+  const client: Omit<DriveClient, "as"> = {
     // As the real drive: the entry has the path that was asked for.
     async stat(p) {
       const e = entry(at(p));
@@ -359,11 +363,41 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         return o.timeoutMs === undefined ? run() : timed(run(), o.timeoutMs);
       },
     ]),
-  ) as unknown as DriveClient;
+  ) as unknown as Omit<DriveClient, "as">;
 
-  return {
+  /** Which argument of a call that changes something is the path it changes. */
+  const changes = {
+    write: 0,
+    copy: 1,
+    move: 1,
+    remove: 0,
+    removeFolder: 0,
+    link: 0,
+    unlink: 0,
+    setAcl: 0,
+    setAnchor: 0,
+    restore: 0,
+  } as const;
+  /** The drive's calls made as `actor`, each through `self` as it is now, so a test's spy on it still sees them. */
+  const calls = (actor: string | undefined): DriveClient => {
+    const client = { ...self, as: calls } as DriveClient;
+    const wrapped = client as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    for (const [method, i] of Object.entries(changes))
+      wrapped[method] = async (...args) => {
+        const fn = (self as unknown as typeof wrapped)[method] as (typeof wrapped)[string];
+        const out = await fn(...args);
+        if (actor === undefined) actors.delete(args[i] as string);
+        else actors.set(args[i] as string, actor);
+        return out;
+      };
+    return client;
+  };
+
+  const self = {
     ...held,
-    hold(method, path) {
+    as: (principalId: string) => calls(principalId),
+    changedBy: (p: string) => actors.get(p),
+    hold(method: keyof DriveClient, path?: string) {
       let release = () => {};
       const released = new Promise<void>((resolve) => {
         release = resolve;
@@ -386,5 +420,6 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     acls: () => new Map(acls),
     anchor: (p) => anchors.get(p),
     files: () => new Map([...files].map(([k, v]) => [k, v.body])),
-  };
+  } as ReturnType<typeof createFakeDrive>;
+  return self;
 }

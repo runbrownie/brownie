@@ -45,9 +45,6 @@ const GENERATED =
 /** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
 export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
 
-/** Team files. */
-export const TEAM = "/team";
-
 /** Everyone's folder and one folder per project (projects spec §2.2). No agent reads or writes in `/shared` itself. */
 export const SHARED = "/shared";
 /** Every live agent reads and writes here, and it keeps history. */

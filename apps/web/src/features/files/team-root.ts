@@ -33,8 +33,8 @@ const changes: RootChanges = {
   },
 };
 
-/** Team files: the drive's `/team`, which every agent reads and writes. A root of its own, editable, with the changes
- *  a person makes there (upload, new folder, delete with undo). */
+/** Team files: Everyone's folder on the drive, which every live agent reads and writes. A root of its own, editable,
+ *  with the changes a person makes there (upload, new folder, delete with undo). */
 export const teamRoot: EditableRoot = {
   key: ["team-files"],
   label: "Team files",

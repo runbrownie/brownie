@@ -63,8 +63,8 @@ test("move moves a file or a whole folder atomically, and is false when there is
 
 test("a link is never moved", async () => {
   const { drive, fs } = setup();
-  await drive.write("/team/t", Buffer.from("t"));
-  await drive.link(`${ROOT}/a/l`, "/team/t");
+  await drive.write("/shared/t", Buffer.from("t"));
+  await drive.link(`${ROOT}/a/l`, "/shared/t");
   await expect(fs.move("a/l", "b/l")).rejects.toThrow("is a link; not moved.");
 });
 
@@ -72,8 +72,8 @@ test("copyTree copies each file server-side and skips links", async () => {
   const { drive, fs } = setup();
   await fs.writeText("from/a.jsonl", "a");
   await fs.writeText("from/sub/b.jsonl", "b");
-  await drive.write("/team/t", Buffer.from("t"));
-  await drive.link(`${ROOT}/from/l`, "/team/t");
+  await drive.write("/shared/t", Buffer.from("t"));
+  await drive.link(`${ROOT}/from/l`, "/shared/t");
   await fs.copyTree("from", "to");
   expect(await fs.readText("to/a.jsonl")).toBe("a");
   expect(await fs.readText("to/sub/b.jsonl")).toBe("b");
