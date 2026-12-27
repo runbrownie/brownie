@@ -125,7 +125,8 @@ export function SkillsHeader() {
         <div
           role="status"
           aria-live="polite"
-          className="min-w-0 flex-1 text-right text-[0.8125rem] text-muted-foreground @max-[40rem]:order-last @max-[40rem]:basis-full @max-[40rem]:text-left"
+          // Out of the flow while empty: an empty second line would still take the row gap on a phone.
+          className="empty:sr-only min-w-0 flex-1 text-right text-[0.8125rem] text-muted-foreground @max-[40rem]:order-last @max-[40rem]:basis-full @max-[40rem]:text-left"
         >
           {line}
         </div>
