@@ -151,7 +151,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   });
 
   test.each([false, true])(
-    "something else is at a project's place (its folder is gone: %s): that is closed and stays, and a removal fails",
+    "something else is at a project's place (its folder is gone: %s): both are closed and stay, a removal fails, and the agent has its folder again once the place is free",
     async (gone) => {
       const { acl, agent, path, projectId, stored, clean } = await setup();
       const away = elsewhere();
@@ -166,13 +166,20 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
         await expect(
           acl.exclusive((lists) => lists.write(projectId, { without: [agent] })),
-        ).rejects.toMatchObject({ name: "FolderBlockedError", place: path, stillHasAccess: !gone });
+        ).rejects.toMatchObject({ name: "FolderBlockedError", place: path, stillHasAccess: false });
 
         await soon(reads(agent, `${path}/other.md`)).toBeUndefined();
         expect((await admin.stat(path))?.id).toBe(other);
         expect((await admin.read(`${path}/other.md`))?.body.toString()).toBe("other");
         expect(await stored()).toBe(id);
-        if (!gone) expect((await admin.find([id])).get(id)?.path).toBe(`${away}/x`);
+        if (gone) return;
+        expect((await admin.find([id])).get(id)?.path).toBe(`${away}/x`);
+        await soon(reads(agent, `${away}/x/plan.md`)).toBeUndefined();
+
+        await admin.removeFolder(path);
+        await acl.attempt([{ kind: "project", projectId }]);
+        expect((await admin.stat(path))?.id).toBe(id);
+        await soon(reads(agent, `${path}/plan.md`)).toBe("plan");
       } finally {
         await admin.removeFolder(away);
         await clean();

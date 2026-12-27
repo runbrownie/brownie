@@ -82,10 +82,10 @@ Today a failed write after an org change is logged and left until the next boot 
 
 `syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
 
-**When a folder isn't where it should be.** Brownie stores the drive id of each project's folder and of Everyone. It writes a list only at the folder's place, directly in `/shared`, and the list counts only if the drive answers with the stored id.
+**When a folder isn't where it should be.** Brownie stores the drive id of each project's folder and of Everyone. It writes a list with agents on it only at the folder's place, directly in `/shared`, and the list counts only if the drive answers with the stored id.
 - **Moved:** Brownie puts the folder back, then writes the list.
 - **Gone:** Brownie makes it again, with history on. People can restore the files from Deleted files. An empty folder that belongs to no project is used.
-- **Something else is at its place:** the repair is blocked. That folder's list is emptied, so nobody has access through it. If it belongs to another project or Everyone, Brownie puts it back at its own place, if that is free, and writes its list. Everything else stays where it is, and the log says what is where. Until a person with admin access to the drive sorts it out, removing an agent fails and says so.
+- **Something else is at its place:** the repair is blocked. That folder's list is emptied, so nobody has access through it. If it belongs to another project or Everyone, Brownie puts it back at its own place, if that is free, and writes its list. Everything else stays where it is. The project's own folder is closed too, wherever it is, until Brownie can put it back. The log says what is where. Until a person with admin access to the drive sorts it out, removing an agent fails and says so.
 
 **A deleted project never comes back.** A list job reads the project's row when it runs, and does nothing for a project with no row or with `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts, except one that timed out: a delete waits until the folder is settled. PR 5 tests this race.
 

@@ -76,7 +76,7 @@ type SharedFolder = {
   /** The job that writes its list. */
   job: WriteJob;
   project: Named;
-  /** Directly in `/shared`: the only path its list is ever written at. */
+  /** Directly in `/shared`: the only path where a list with agents on it is ever written. */
   place: string;
   /** Its id on the drive; null before its first write. */
   id: string | null;
@@ -125,6 +125,10 @@ class NotAtPlaceError extends Error {
   }
 }
 
+/** For the log: `#closeAway` emptied the folder's list. */
+const CLOSED =
+  "Brownie emptied the folder's list on purpose. Its agents get access again by themselves once the folder is at its place.";
+
 /** Something else is at a shared folder's place, and stays there until a person sorts it out. */
 export class FolderBlockedError extends NotAtPlaceError {
   override name = "FolderBlockedError";
@@ -132,8 +136,8 @@ export class FolderBlockedError extends NotAtPlaceError {
     /** The path where the folder should be. */
     readonly place: string,
     /**
-     * The folder was found, and not at another shared folder's place. Otherwise it is gone or its list may be empty, so
-     * nobody may say that its agents still have access.
+     * The folder was found, and this job couldn't confirm that nobody is on its list. Otherwise it is gone or closed, so
+     * its agents have no access.
      */
     readonly stillHasAccess: boolean,
   ) {
@@ -211,8 +215,8 @@ export class AclSync {
   #waiters: (() => void)[] = [];
   /** The jobs whose minute is over and whose second write is in the queue. */
   readonly #due = new Set<WriteJob>();
-  /** What blocks which folder, so each is logged once. */
-  readonly #blockedLogged = new Set<string>();
+  /** What was logged about a folder that isn't at its place, so each is logged once. */
+  readonly #awayLogged = new Set<string>();
   /** The `shared` job is in the queue because a list reached another folder. */
   #sharedQueued = false;
   #stopped = false;
@@ -794,15 +798,27 @@ export class AclSync {
 
   /**
    * Writes the folder's list at its place, and nowhere else (projects spec §2.3), after putting the folder there if it
-   * isn't. Up to `TRIES` times; without an answer, or when trying again can't help, it ends at once.
+   * isn't. Up to `TRIES` times; without an answer, or when trying again can't help, it ends at once. A job that couldn't
+   * put it there empties its list where it is.
    */
   async #sharedFolder(f: SharedFolder): Promise<void> {
     for (let tries = 1; ; tries++) {
       try {
         return await this.#atPlace(f);
       } catch (err) {
-        if (tries === TRIES || noAnswer(err) || (err instanceof NotAtPlaceError && !err.again))
-          throw err;
+        if (noAnswer(err)) throw err;
+        if (tries < TRIES && !(err instanceof NotAtPlaceError && !err.again)) continue;
+        // A blocked folder's is emptied already, and has its own line in the log.
+        if (!(err instanceof FolderBlockedError)) {
+          const { path, open } = await this.#closeAway(f);
+          if (path && !open)
+            this.#logAway(
+              [f.place, path].join("\n"),
+              { project: f.project, expectedPath: f.place, folder: { id: f.id, path } },
+              `A shared folder isn't at its place, and Brownie couldn't put it there. ${CLOSED}`,
+            );
+        }
+        throw err;
       }
     }
   }
@@ -882,7 +898,10 @@ export class AclSync {
     return !owned && !holds && isFolder(await drive.stat(place), id) ? id : undefined;
   }
 
-  /** Something else is at the folder's place, where it stays. The log says once what is where. */
+  /**
+   * Something else is at the folder's place, where it stays. Both lists are emptied, and the log says once what is
+   * where.
+   */
   async #blocked(
     f: SharedFolder,
     there: DriveEntry,
@@ -892,29 +911,74 @@ export class AclSync {
     if (unsettled && there.kind === "link") unsettled.link = true;
     const owner = await this.#ownerOf(there.id);
     const id = await this.#close(f.place, there, owner);
-    const path = real?.path ?? (f.id === null ? "not made yet" : "gone");
-    const key = [f.place, there.kind, id, path].join("\n");
-    if (!this.#blockedLogged.has(key)) {
-      this.#blockedLogged.add(key);
-      const whose = f.project === EVERYONE_NAMED ? "Everyone" : "this project";
-      this.#log.error(
-        {
-          project: f.project,
-          expectedPath: f.place,
-          there: { kind: there.kind, id, ...(owner && { owner: owner.project }) },
-          folder: { id: f.id, path },
-        },
-        `Something else is at the place of a shared folder. Agents can't be removed from ${whose} until this is sorted out.`,
-      );
-    }
-    return new FolderBlockedError(f.place, !!real && !(await this.#isPlace(real.path)));
+    const away = await this.#closeAway(f, real);
+    const path = away.path ?? (f.id === null ? "not made yet" : "gone");
+    const closed = away.path !== undefined && !away.open;
+    const whose = f.project === EVERYONE_NAMED ? "Everyone" : "this project";
+    this.#logAway(
+      [f.place, there.kind, id, path, closed].join("\n"),
+      {
+        project: f.project,
+        expectedPath: f.place,
+        there: { kind: there.kind, id, ...(owner && { owner: owner.project }) },
+        folder: { id: f.id, path },
+      },
+      `Something else is at the place of a shared folder. Agents can't be removed from ${whose} until this is sorted out.${closed ? ` ${CLOSED}` : ""}`,
+    );
+    return new FolderBlockedError(f.place, away.open);
   }
 
-  /** Whether a project's folder or Everyone's belongs at this path. */
-  async #isPlace(path: string): Promise<boolean> {
-    if (path === EVERYONE) return true;
+  #logAway(key: string, o: object, msg: string): void {
+    if (this.#awayLogged.has(key)) return;
+    this.#awayLogged.add(key);
+    this.#log.error(o, msg);
+  }
+
+  /**
+   * The folder can't be put at its place: nobody stays on its list, wherever it is. An empty list gives nobody access,
+   * whatever it reaches, so this one may be written outside the place. It throws only when the drive doesn't answer.
+   * Answers where the folder is, if it is anywhere, and whether somebody may still be on its list. `seen`: where it was
+   * found before.
+   */
+  async #closeAway(f: SharedFolder, seen?: DriveEntry): Promise<{ path?: string; open: boolean }> {
+    const { drive } = this.d;
+    if (f.id === null) return { open: false };
+    let path = seen?.path;
+    try {
+      path = (await drive.find([f.id])).get(f.id)?.path;
+      if (path === undefined) return { open: false };
+      // A list written on a link would go to what it links to.
+      if (path === f.place || !isFolder(await drive.stat(path), f.id)) return { path, open: true };
+      const { id } = await this.#emptyAway(path);
+      if (id === f.id) return { path, open: false };
+      this.#reachedAnother(path, id);
+    } catch (err) {
+      if (noAnswer(err)) throw err;
+      this.#log.error({ err, project: f.project, path }, "Emptying a shared folder's list failed");
+    }
+    return { path, open: path !== undefined };
+  }
+
+  /** Without an answer it may still land. At another shared folder's place, that one's list is then written again. */
+  async #emptyAway(path: string): Promise<{ id: string }> {
+    try {
+      return await this.d.drive.setAcl(path, []);
+    } catch (err) {
+      const job = noAnswer(err) && (await this.#jobAt(path));
+      if (job) {
+        this.#unsettle(job);
+        this.#keep(job);
+      }
+      throw err;
+    }
+  }
+
+  /** The job of the project or Everyone whose folder belongs at this path. */
+  async #jobAt(path: string): Promise<WriteJob | undefined> {
+    if (path === EVERYONE) return { kind: "everyone" };
     const rows = await this.d.db.select({ folder: projects.folder }).from(projects);
-    return rows.some(({ folder }) => projectFolder(folder) === path);
+    const row = rows.find(({ folder }) => projectFolder(folder) === path);
+    return row && { kind: "folder", folder: row.folder };
   }
 
   /**
