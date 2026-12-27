@@ -11,16 +11,16 @@ title: Host runners
 
 ## Install mindmount
 
-A Host agent's drive is mounted on this machine by `mindmount` 0.0.1-rc.1, the same version as the drive server. Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
+A Host agent's drive is mounted on this machine by `mindmount` 0.0.2-rc.1, the same version as the drive server. Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
 
 ```sh
-v=0.0.1-rc.1
+v=0.0.2-rc.1
 arch=$(uname -m)   # x86_64 or aarch64
 curl -fsSLO "https://github.com/mindmount-ai/mindmount/releases/download/v$v/mindmount-$arch-unknown-linux-gnu.tar.gz"
 curl -fsSLO "https://github.com/mindmount-ai/mindmount/releases/download/v$v/SHA256SUMS"
 sha256sum --ignore-missing -c SHA256SUMS
 tar -xzf "mindmount-$arch-unknown-linux-gnu.tar.gz"
-"./mindmount-$arch-unknown-linux-gnu/mindmount" --version   # mindmount 0.0.1-rc.1 (commit …)
+"./mindmount-$arch-unknown-linux-gnu/mindmount" --version   # mindmount 0.0.2-rc.1 (commit …)
 ```
 
 Then either put the binary on your `PATH` (for example `sudo install -m 0755 "mindmount-$arch-unknown-linux-gnu/mindmount" /usr/local/bin/mindmount`) or point `BROWNIE_MINDMOUNT_BIN` at it, and restart the server. The mount also needs FUSE: `fusermount3` (`sudo apt install fuse3`) and `user_allow_other` in `/etc/fuse.conf` (`echo user_allow_other | sudo tee -a /etc/fuse.conf`). Settings → Runners → This machine (Host) checks all three.

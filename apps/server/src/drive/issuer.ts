@@ -29,7 +29,7 @@ const HEADER = b64url({ typ: "JWT", alg: "EdDSA" });
  * Brownie signs the drive's tokens with an Ed25519 key derived from BROWNIE_SECRET_KEY (HKDF, purpose
  * `drive-issuer`), so there is no key to store and the public key is stable for one secret.
  */
-export function driveIssuer(secretKey: string): DriveIssuer {
+export function driveIssuer(secretKey: string, tenant = "brownie"): DriveIssuer {
   const seed = deriveKey(secretKey, "drive-issuer");
   const privateKey = createPrivateKey({
     key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]),
@@ -44,7 +44,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
       const body = b64url({
         iss: "brownie",
         aud: "mindmount",
-        tenant: "brownie",
+        tenant,
         groups: [],
         scope,
         sub,

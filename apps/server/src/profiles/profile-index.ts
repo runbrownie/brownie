@@ -1211,8 +1211,11 @@ export class ProfileIndex {
       // Only what this copy wrote is removed on a failure: the folder may hold other content by then.
       const written: string[] = [];
       try {
-        for (const rel of files) {
-          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
+        for (const { rel, executable } of files) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, {
+            ifNoneMatch: "*",
+            executable,
+          });
           written.push(rel);
         }
         if (!actsAsHuman(actor)) await this.refuseCopied(src.doc, texts, b.name, actor, ctx);
@@ -1380,7 +1383,7 @@ export class ProfileIndex {
         // Validated as the copy would be (the skills' files and the avatar), before anything is written.
         const v = await validateProfile(
           texts,
-          plannedTree([...files, ...(avatar ? ["avatar.svg"] : [])]),
+          plannedTree([...files.map((f) => f.rel), ...(avatar ? ["avatar.svg"] : [])]),
           b.name,
           { ...ctx, mode: "write" },
         );
@@ -1392,8 +1395,8 @@ export class ProfileIndex {
         ]);
         if (issues.length) throw invalidConfig(issues);
         const both = this.drive.within([srcDir, dir]);
-        for (const rel of files) {
-          await both.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
+        for (const { rel, executable } of files) {
+          await both.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*", executable });
           written.push(rel);
         }
         if (avatar) {

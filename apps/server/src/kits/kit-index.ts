@@ -45,6 +45,7 @@ import {
   plannedTree,
   planSkillFiles,
   removeWritten,
+  type TreeFile,
   type TreeView,
   writeNewTree,
 } from "../drive/trees.ts";
@@ -698,7 +699,7 @@ export class KitIndex {
       description = d.data || undefined;
     }
     const dir = this.folder(b.name);
-    let srcFiles: string[] = [];
+    let srcFiles: TreeFile[] = [];
     let srcTexts: KitTexts = {};
     const srcDir = b.from !== undefined ? this.folder(b.from) : "";
     if (b.from !== undefined) {
@@ -737,15 +738,18 @@ export class KitIndex {
         // Validated as the copy would be (the files of the source's tree), before anything is written.
         const v = await validateKit({
           before: null,
-          after: await readKit(texts, plannedTree(srcFiles)),
+          after: await readKit(texts, plannedTree(srcFiles.map((f) => f.rel))),
           actor,
           refs,
           mode: "write",
         });
         const errors = v.issues.filter((i) => i.severity === "error");
         if (errors.length) throw invalidConfig(dedupe(errors));
-        for (const rel of srcFiles) {
-          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
+        for (const { rel, executable } of srcFiles) {
+          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, {
+            ifNoneMatch: "*",
+            executable,
+          });
           written.push(rel);
         }
         try {

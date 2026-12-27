@@ -110,6 +110,50 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
     }
   });
 
+  test("only the server can create or change what is directly in / and /agents", async () => {
+    // A tenant of its own: the int files run at the same time, and this changes the lists of `/` and `/agents`.
+    const own = new DriveTokens(
+      driveIssuer(secret as string, `int-roots-${randomUUID().slice(0, 8)}`),
+    );
+    const admin = httpDriveClient({ url: url as string, token: (paths) => own.admin(paths) });
+    const id = randomUUID();
+    await insertAgent(t.sql, { id, handle: `roots-${id.slice(0, 8)}` });
+    const agent = httpDriveClient({
+      url: url as string,
+      token: async () => own.workload(id, 0),
+    });
+    const folder = agentFolder(testRef(id));
+    const name = `int-roots-${id.slice(0, 8)}`;
+    const x = Buffer.from("x");
+    try {
+      // Other lists first, so the boot sync has to write them.
+      const before = [{ principal: "tenant:*" as `group:${string}`, write: true }];
+      for (const p of ["/", "/agents"]) await admin.setAcl(p, before);
+      await admin.write(`/agents/${name}`, x);
+      await new AclSync({ db: t.db, drive: admin }).syncAll();
+
+      // A path the agent may not see reads as missing, so the state is what counts.
+      const refused = { status: expect.toBeOneOf([403, 404]) };
+      for (const p of [`/${name}-new`, `/agents/${name}-new`]) {
+        await expect(agent.write(p, x)).rejects.toMatchObject(refused);
+        expect(await admin.stat(p), p).toBeUndefined();
+      }
+      await expect(agent.write(`/agents/${name}`, Buffer.from("y"))).rejects.toMatchObject(refused);
+      await agent.remove(`/agents/${name}`).catch(() => {});
+      expect((await admin.read(`/agents/${name}`))?.body.toString()).toBe("x");
+      // Its own folder stays in its place.
+      await expect(agent.move(folder, `${TEAM}/${name}`)).rejects.toMatchObject({ status: 403 });
+      await expect(agent.removeFolder(folder)).rejects.toMatchObject({ status: 403 });
+      expect((await admin.stat(folder))?.kind).toBe("dir");
+
+      await agent.write(`${folder}/notes.md`, x);
+      expect((await agent.read(`${folder}/notes.md`))?.body.toString()).toBe("x");
+    } finally {
+      await admin.remove(`/agents/${name}`);
+      await admin.removeFolder(folder);
+    }
+  });
+
   test("an agent's folder that doesn't exist yet gets its first list", async () => {
     const drive = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
     const id = randomUUID();

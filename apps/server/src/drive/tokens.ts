@@ -41,7 +41,7 @@ export class DriveTokens {
   }
 
   /**
-   * A workload's token. mindmount rc.1 can't revoke a JWT, so the drive generation in the subject is the stand-in: a
+   * A workload's token. mindmount can't revoke a JWT, so the drive generation in the subject is the stand-in: a
    * move bumps it and rewrites the ACLs, and an older token then matches no entry. Revocation is a mindmount ask; when
    * it ships, the generation goes.
    */

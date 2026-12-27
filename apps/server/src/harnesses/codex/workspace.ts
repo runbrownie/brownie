@@ -67,7 +67,7 @@ export async function prepareCodexWorkspace(
   await removeLinkedFolder(drive, configFolder, configFolder);
   const hooks = await drive.stat(`${configFolder}/hooks.json`);
   if (hooks) await removeEntry(drive, hooks);
-  // An earlier start wrote config.toml here: a link missing now was deleted by an agent's own refresh (check 4).
+  // An earlier start wrote config.toml here: a link missing now is one to restore, not the first.
   const started = (await drive.stat(`${configFolder}/config.toml`)) !== undefined;
   const account = ctx.credential.kind === "chatgpt" ? ctx.credential.accountKey : undefined;
   const accountEtag =

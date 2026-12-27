@@ -141,7 +141,7 @@ export class DrivePrepare {
       /** A generated file's ACL: the owner and every manager up its chain, all read-only (`AclSync.generatedAcl`). */
       generatedAcl: (ownerId: string) => Promise<AclEntry[]>;
       /**
-       * What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`), and the drive's
+       * What a start repaired (a ChatGPT link that went missing, `chatgpt.link_restored`), and the drive's
        * error of a start refused in the agent's folder (`start.outside_folder`).
        */
       log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void };

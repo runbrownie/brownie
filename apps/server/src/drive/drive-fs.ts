@@ -104,7 +104,7 @@ export class DriveFs {
       if (e.kind === "dir") await this.copyTree(src, dest);
       else if (e.kind === "file") {
         await this.walk(this.abs(dest));
-        await this.drive.copy(e.path, this.abs(dest));
+        await this.drive.copy(e.path, this.abs(dest), { executable: e.executable });
       }
     }
   }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -51,6 +51,19 @@ test.each([
     expect(drive.files().size).toBe(0);
   },
 );
+
+test("an executable script is written executable, and stops being once the source's is", async () => {
+  const drive = createFakeDrive();
+  const dir = skill("tdd", { "run.sh": "#!/bin/sh\n" });
+  chmodSync(path.join(dir, "run.sh"), 0o755);
+  const bit = async () => (await drive.stat("/library/s/tdd/run.sh"))?.executable;
+  await mirrorFolder(drive, dir, "/library/s/tdd");
+  expect(await bit()).toBe(true);
+  expect((await drive.stat("/library/s/tdd/SKILL.md"))?.executable).toBe(false);
+  chmodSync(path.join(dir, "run.sh"), 0o644);
+  await mirrorFolder(drive, dir, "/library/s/tdd");
+  expect(await bit()).toBe(false);
+});
 
 test("a file of exactly the drive's limit is written", async () => {
   const dir = skill("tdd", { "edge.bin": OVER - 1 });

@@ -278,7 +278,7 @@ export class AclSync {
     return out;
   }
 
-  // rc.1 allows at most 1000 entries per ACL, and nothing here enforces it: above
+  // mindmount allows at most 1000 entries per ACL, and nothing here enforces it: above
   // 1000 live agents the `/team` write fails. After a change the failure is logged; at boot `syncAll` doesn't catch it,
   // so boot fails.
   async #team(): Promise<void> {

@@ -155,7 +155,7 @@ test("list at the root answers 200 with a FolderListing", async () => {
   expect(l.entries).toContainEqual(expect.objectContaining({ name: "SKILL.md", kind: "file" }));
 });
 
-test("list at the root never marks executables: the drive's API carries no mode", async () => {
+test("list at the root never marks executables: the skill browser doesn't show them", async () => {
   const l = (await call("GET", skillUrl("list", ""))).json();
   expect(l.entries).toContainEqual(expect.objectContaining({ name: "run.sh", executable: false }));
   expect(l.entries).toContainEqual(

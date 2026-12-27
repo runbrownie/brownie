@@ -11,7 +11,7 @@ const pkgRoot = join(here, "..");
 const spec = join(pkgRoot, "src/drive/openapi.json");
 const target = join(pkgRoot, "src/drive/api-types.ts");
 const header = `/**
- * Generated from src/drive/openapi.json (mindmount 0.0.1-rc.1) by openapi-typescript.
+ * Generated from src/drive/openapi.json (mindmount 0.0.2-rc.1) by openapi-typescript.
  * Do not edit by hand. Regenerate with: pnpm --filter @brownie/server drive:types
  */
 

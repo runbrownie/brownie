@@ -106,7 +106,7 @@ export async function listSkillFolder(
       isLink: false,
       size: d.size ?? 0,
       modifiedAt: d.modifiedAt || new Date(0).toISOString(),
-      // The drive's API carries no mode: executable shows only on a mount.
+      // The skill browser doesn't show which files are executable.
       executable: false,
     });
   }

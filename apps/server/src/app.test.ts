@@ -32,6 +32,17 @@ test("boot writes the drive's ACLs: /team keeps history and the shared roots are
   }
 });
 
+test("boot gives / and /agents empty lists, so only the server writes directly in them", async () => {
+  const drive = createFakeDrive();
+  const t = await makeTestApp({ drive });
+  try {
+    expect(drive.acl("/")).toEqual([]);
+    expect(drive.acl("/agents")).toEqual([]);
+  } finally {
+    await t.close();
+  }
+});
+
 test("boot goes on when the drive refuses an agent's folder, and logs it", async () => {
   const lines: string[] = [];
   const drive = createFakeDrive();

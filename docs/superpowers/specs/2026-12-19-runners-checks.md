@@ -12,7 +12,7 @@ Spec: `docs/superpowers/specs/2026-12-19-runners-design.md` §15. Run by the T-2
 | Check | Result |
 |---|---|
 | 1. Claude Code and Codex with config and transcripts on the drive | **Pass**, with two spec changes for Codex (the API key's provider, the cwd marked untrusted) and one finding for Claude (the cwd's CLAUDE.md) |
-| 2. Skills on the drive with +x | **Pass (as expected for rc.1)** |
+| 2. Skills on the drive with +x | **Pass (as expected for rc.1)**; rerun on rc.2: scripts run directly |
 | 3. Mounting without root, and the sidecar | **Pass**, with three design findings (now in the spec) |
 | 4. Several agents refreshing one ChatGPT sign-in | **Pending:** waits for the credentials |
 | 5. A Docker-inside agent can't leave privileged files reachable from the host | **Pass**, on stock storage permissions (now a runner check row) |
@@ -96,6 +96,15 @@ On a mount, a skill reached through its server link and a script the agent wrote
 | `python3 run.py` on the drive, in the base image | runs (check 6's container) |
 
 **Result: pass as expected for rc.1.** Skills run scripts through their interpreter until mindmount ships exec bits; this check runs again then.
+
+**Rerun on 0.0.2-rc.1 (2026-12-27, arm64), Host runner with the server in a container:**
+
+| Action | Result |
+|---|---|
+| `./run.sh` in a library skill, through its server link | runs (`hello-from-skill`), mode `-r-xr-xr-x` |
+| an own script: `chmod +x`, then run it directly | runs |
+
+**Result: pass.** mindmount keeps the executable bit, so scripts no longer need their interpreter.
 
 ## Check 3: mounting without root, and the sidecar
 
