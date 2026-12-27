@@ -12,7 +12,7 @@ import {
 
 const MAX_SEGMENT_BYTES = 255;
 
-type File = { id: string; version: number; body: Buffer; modifiedAt: string };
+type File = { id: string; version: number; body: Buffer; modifiedAt: string; executable: boolean };
 type Version = { at: number; body: Buffer | null };
 
 /** A folder a token can name: from the root, without an empty or dot segment or a slash at the end. */
@@ -104,6 +104,7 @@ export function createFakeDrive(): DriveClient & {
         modifiedAt: f.modifiedAt,
         canWrite: true,
         linkTarget: null,
+        executable: f.executable,
       };
     const l = links.get(p);
     if (l !== undefined)
@@ -116,6 +117,7 @@ export function createFakeDrive(): DriveClient & {
         modifiedAt: "",
         canWrite: true,
         linkTarget: l,
+        executable: false,
       };
     if (p !== "/" && dirExists(p))
       return {
@@ -127,19 +129,27 @@ export function createFakeDrive(): DriveClient & {
         modifiedAt: "",
         canWrite: true,
         linkTarget: null,
+        executable: false,
       };
     return undefined;
   };
-  const put = (p: string, body: Buffer, o?: { ifMatch?: string; ifNoneMatch?: "*" }) => {
+  const put = (
+    p: string,
+    body: Buffer,
+    o?: { ifMatch?: string; ifNoneMatch?: "*"; executable?: boolean },
+  ) => {
     checkName(p);
     if (body.length > DRIVE_MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
     const cur = files.get(p);
     if (o?.ifNoneMatch === "*" && cur) throw new DriveError(412, "stale", "file already exists");
     if (o?.ifMatch && (!cur || etagOf(cur) !== o.ifMatch))
       throw new DriveError(412, "stale", "version conflict");
-    const f: File = cur
-      ? { ...cur, version: cur.version + 1, body, modifiedAt: new Date().toISOString() }
-      : { id: randomUUID(), version: 1, body, modifiedAt: new Date().toISOString() };
+    const f: File = {
+      ...(cur ? { id: cur.id, version: cur.version + 1 } : { id: randomUUID(), version: 1 }),
+      body,
+      modifiedAt: new Date().toISOString(),
+      executable: o?.executable ?? cur?.executable ?? false,
+    };
     files.set(p, f);
     mkdirs(p);
     record(p, body);
@@ -249,7 +259,8 @@ export function createFakeDrive(): DriveClient & {
       if (!links.delete(p)) throw notFound();
     },
     async setAcl(p, entries) {
-      checkName(p);
+      // The root takes a list too; it has no name to check.
+      if (p !== "/") checkName(p);
       // A file carries its own list; any other missing path becomes a folder.
       if (!files.has(p)) dirs.add(p);
       mkdirs(p);

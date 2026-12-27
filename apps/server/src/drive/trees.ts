@@ -7,18 +7,27 @@ import { checkDriveName } from "./names.ts";
  * between the server and the drive as lists of files. Paths below a folder are relative, with forward slashes.
  */
 
-/** Every file under `folder`, relative to it and sorted. Links are not followed and are not listed. */
-export async function listFiles(drive: DriveClient, folder: string): Promise<string[]> {
-  const out: string[] = [];
+/** A file of a tree, as a copy takes it: its path below the folder and its executable flag. */
+export type TreeFile = { rel: string; executable: boolean };
+
+const byRel = (a: TreeFile, b: TreeFile) => (a.rel < b.rel ? -1 : 1);
+
+async function treeFiles(drive: DriveClient, folder: string): Promise<TreeFile[]> {
+  const out: TreeFile[] = [];
   const walk = async (dir: string, rel: string) => {
     for (const e of await drive.list(dir)) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.kind === "file") out.push(r);
+      if (e.kind === "file") out.push({ rel: r, executable: e.executable });
       else if (e.kind === "dir") await walk(e.path, r);
     }
   };
   await walk(folder, "");
-  return out.sort();
+  return out.sort(byRel);
+}
+
+/** Every file under `folder`, relative to it and sorted. Links are not followed and are not listed. */
+export async function listFiles(drive: DriveClient, folder: string): Promise<string[]> {
+  return (await treeFiles(drive, folder)).map((f) => f.rel);
 }
 
 /** True when anything under `folder` is a link: a tree the server copies never holds one. */
@@ -99,9 +108,9 @@ export async function copyTree(
   keep: (rel: string) => boolean = () => true,
 ): Promise<string[]> {
   const copied: string[] = [];
-  for (const rel of await listFiles(drive, from)) {
+  for (const { rel, executable } of await treeFiles(drive, from)) {
     if (!keep(rel)) continue;
-    await drive.copy(`${from}/${rel}`, `${to}/${rel}`);
+    await drive.copy(`${from}/${rel}`, `${to}/${rel}`, { executable });
     copied.push(rel);
   }
   return copied;
@@ -164,13 +173,13 @@ export async function planSkillFiles(
   drive: DriveClient,
   folder: string,
   notLink: (rel: string, what: "file" | "folder") => Error,
-): Promise<string[]> {
-  const out: string[] = [];
+): Promise<TreeFile[]> {
+  const out: TreeFile[] = [];
   const walk = async (rel: string) => {
     for (const e of await drive.list(`${folder}/${rel}`)) {
       const r = `${rel}/${e.name}`;
       if (e.kind === "dir") await walk(r);
-      else if (e.kind === "file") out.push(r);
+      else if (e.kind === "file") out.push({ rel: r, executable: e.executable });
       else throw notLink(r, "file");
     }
   };
@@ -182,5 +191,5 @@ export async function planSkillFiles(
     if (e.kind !== "dir") throw notLink(`skills/${e.name}`, "folder");
     await walk(`skills/${e.name}`);
   }
-  return out.sort();
+  return out.sort(byRel);
 }

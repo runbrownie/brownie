@@ -10,6 +10,8 @@ export type DriveEntry = {
   modifiedAt: string;
   canWrite: boolean;
   linkTarget: string | null;
+  /** A file only: what a mount shows as `+x`. */
+  executable: boolean;
 };
 export type AclEntry = { principal: `user:${string}` | `group:${string}`; write: boolean };
 
@@ -50,10 +52,14 @@ export interface DriveClient {
   write(
     path: string,
     body: Buffer | NodeJS.ReadableStream,
-    o?: { ifMatch?: string; ifNoneMatch?: "*" },
+    /** `executable`: without it a new file is not executable and a replaced one keeps its flag. */
+    o?: { ifMatch?: string; ifNoneMatch?: "*"; executable?: boolean },
   ): Promise<{ etag: string }>;
-  /** `ifNoneMatch: "*"`: a file already at `to` fails the copy (the drive's `stale`) and is never replaced. */
-  copy(from: string, to: string, o?: { ifNoneMatch?: "*" }): Promise<void>;
+  /**
+   * `ifNoneMatch: "*"`: a file already at `to` fails the copy (the drive's `stale`) and is never replaced. The copy
+   * doesn't take the source's executable flag: a caller that keeps it passes `executable`.
+   */
+  copy(from: string, to: string, o?: { ifNoneMatch?: "*"; executable?: boolean }): Promise<void>;
   move(from: string, to: string): Promise<void>;
   /** A missing path is success. */
   remove(path: string): Promise<void>;
@@ -85,6 +91,7 @@ const toEntry = (m: EntryMeta): DriveEntry => ({
   modifiedAt: m.modified_at ? new Date(m.modified_at).toISOString() : "",
   canWrite: m.can_write,
   linkTarget: m.link_target ?? null,
+  executable: m.executable === true,
 });
 
 /** `/a b/c` → `/a%20b/c`: each segment encoded, the slashes kept. */
@@ -262,6 +269,8 @@ function driveClient(
       const headers: Record<string, string> = {};
       if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
+      if (opts.executable !== undefined)
+        headers["x-mindmount-executable"] = String(opts.executable);
       const res = await call("PUT", file(p), { body, headers }).catch(async (e: unknown) => {
         const err = sendFailure(e);
         if (limited && err instanceof DriveError && err.message === DRIVE_CLOSED)
@@ -274,6 +283,8 @@ function driveClient(
     async copy(from, to, opts = {}) {
       const headers: Record<string, string> = { "x-mindmount-copy-source": encodePath(from) };
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
+      if (opts.executable !== undefined)
+        headers["x-mindmount-executable"] = String(opts.executable);
       await ok(await call("PUT", file(to), { headers }));
     },
     async move(from, to) {

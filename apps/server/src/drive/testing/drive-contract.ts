@@ -111,6 +111,21 @@ export function driveContract<D extends DriveClient>(make: () => D, options: Con
       expect((await drive.read(`${root}/copy ö.txt`))?.body.toString()).toBe("u");
     });
 
+    test("a file is executable when a write or a copy says so, and a rewrite keeps it", async () => {
+      const { drive, root } = fresh();
+      const bit = async (name: string) => (await drive.stat(`${root}/${name}`))?.executable;
+      await drive.write(`${root}/run.sh`, Buffer.from("one"), { executable: true });
+      await drive.write(`${root}/run.sh`, Buffer.from("two"));
+      expect(await bit("run.sh")).toBe(true);
+      await drive.copy(`${root}/run.sh`, `${root}/copy.sh`, { executable: true });
+      expect(await bit("copy.sh")).toBe(true);
+      await drive.copy(`${root}/run.sh`, `${root}/plain.sh`);
+      expect(await bit("plain.sh")).toBe(false);
+      await drive.write(`${root}/run.sh`, Buffer.from("two"), { executable: false });
+      expect(await bit("run.sh")).toBe(false);
+      expect((await drive.list(root)).find((e) => e.name === "copy.sh")?.executable).toBe(true);
+    });
+
     test("list returns a folder's entries across pages and kinds", async () => {
       const { drive, root } = fresh();
       for (let i = 0; i < 5; i++) await drive.write(`${root}/d/f${i}`, Buffer.from("x"));

@@ -95,6 +95,26 @@ test("a copy without a display name drops the source's: the new one defaults to 
   expect((await idx.scanOne("copy-nd"))?.config?.displayName).toBe("copy-nd");
 });
 
+test("a copy keeps a bundled skill's script executable", async () => {
+  await source("src-x", { "skills/a/SKILL.md": "---\nname: a\ndescription: d\n---\nbody\n" });
+  await h.drive.write(fileOf("src-x", "skills/a/run.sh"), Buffer.from("#!/bin/sh"), {
+    executable: true,
+  });
+  await idx.scan();
+  await idx.copyFrom(b("src-x", "copy-x"), human);
+  expect((await h.drive.stat(fileOf("copy-x", "skills/a/run.sh")))?.executable).toBe(true);
+});
+
+test("a profile saved from an agent keeps the agent's scripts executable", async () => {
+  const a = await sourceAgent("exec-src");
+  const script = "skills/mine/run.sh";
+  await h.drive.write(`${agentFolder(a.ref)}/${script}`, Buffer.from("#!/bin/sh"), {
+    executable: true,
+  });
+  await idx.fromAgent({ name: "exec-saved", agentRef: a.ref, description: "Saved." }, human);
+  expect((await h.drive.stat(fileOf("exec-saved", script)))?.executable).toBe(true);
+});
+
 test("settings.json, mcp.json and AGENTS.md are copied byte for byte; files/ and avatar.svg are not", async () => {
   await source("src2", {
     "settings.json": '{ "hooks":   {"Stop": []} }\n',

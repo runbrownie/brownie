@@ -83,6 +83,13 @@ test("copyTree copies each file server-side and skips links", async () => {
   expect(await drive.stat(`${ROOT}/to2`)).toBeUndefined();
 });
 
+test("copyTree keeps a script executable", async () => {
+  const { fs, drive } = setup();
+  await drive.write(`${ROOT}/from/run.sh`, Buffer.from("#!/bin/sh"), { executable: true });
+  await fs.copyTree("from", "to");
+  expect((await drive.stat(`${ROOT}/to/run.sh`))?.executable).toBe(true);
+});
+
 test("link points at an existing drive path; the same link is kept, another replaced, a file there refused", async () => {
   const { drive, fs } = setup();
   await fs.mkdirOff("cfg/memory");

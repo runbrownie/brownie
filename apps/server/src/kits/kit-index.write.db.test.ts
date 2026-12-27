@@ -309,6 +309,18 @@ test("a kit copy that fails halfway removes only the files it wrote and leaves w
   expect(left).toEqual(["other"]);
 });
 
+test("a kit copy keeps a bundled skill's script executable", async () => {
+  await h.bundle("src-x", "one");
+  const script = "skills/one/run.sh";
+  await h.drive.write(`${kitFolder("src-x")}/${script}`, Buffer.from("#!/bin/sh"), {
+    executable: true,
+  });
+  await h.write("src-x");
+  await h.idx.scan();
+  await h.idx.create({ name: "dst-x", from: "src-x" }, human);
+  expect((await h.drive.stat(`${kitFolder("dst-x")}/${script}`))?.executable).toBe(true);
+});
+
 test("a kit copy that fails removes the folder it created", async () => {
   await h.bundle("src2", "one");
   await h.bundle("src2", "two");

@@ -27,6 +27,21 @@ test("creating from a profile copies its files and skills into the agent's drive
   expect(await text(drive, "/profiles/dev/files/notes.txt")).toBe("notes");
 });
 
+test("a profile's executable scripts are executable in the agent's folder", async () => {
+  const drive = createFakeDrive();
+  const run = Buffer.from("#!/bin/sh");
+  await drive.write("/profiles/dev/files/tool.sh", run, { executable: true });
+  await drive.write("/profiles/dev/skills/review/scripts/run.sh", run, { executable: true });
+  await drive.write("/profiles/dev/files/notes.txt", Buffer.from("notes"));
+
+  await copyProfileTrees(drive, "dev", "agent09");
+
+  const bit = async (p: string) => (await drive.stat(`/agents/agent09/${p}`))?.executable;
+  expect(await bit("tool.sh")).toBe(true);
+  expect(await bit("skills/review/scripts/run.sh")).toBe(true);
+  expect(await bit("notes.txt")).toBe(false);
+});
+
 test("copying a profile's trees uses a token for the profile's folder and the agent's", async () => {
   const drive = createFakeDrive();
   await drive.write("/profiles/dev/files/a.txt", Buffer.from("a"));

@@ -136,7 +136,7 @@ export async function writeLocalFolder(
   for (const f of await filesToWrite(dir, skill, strict)) {
     const body = await readFile(f.abs);
     try {
-      await drive.write(`${folder}/${f.rel}`, body);
+      await drive.write(`${folder}/${f.rel}`, body, { executable: f.executable });
     } catch (e) {
       if (tooLarge(e)) throw fileTooLarge(skill, f.rel);
       if (nameRefused(e)) continue;
@@ -155,12 +155,12 @@ export async function mirrorFolder(drive: DriveClient, dir: string, folder: stri
     if (!written.has(rel)) await drive.remove(`${folder}/${rel}`);
 }
 
-/** A cheap fingerprint of a local folder (names, sizes, mtimes), so an unchanged one isn't written again. */
+/** A cheap fingerprint of a local folder (names, sizes, mtimes, modes), so an unchanged one isn't written again. */
 export async function folderSignature(dir: string): Promise<string> {
   const parts: string[] = [];
   for (const f of await localFiles(dir).catch(() => [])) {
     const st = await lstat(f.abs).catch(() => undefined);
-    if (st) parts.push(`${f.rel}\0${st.size}\0${Math.trunc(st.mtimeMs)}`);
+    if (st) parts.push(`${f.rel}\0${st.size}\0${Math.trunc(st.mtimeMs)}\0${st.mode}`);
   }
   return createHash("sha256").update(parts.join("\n")).digest("hex");
 }
