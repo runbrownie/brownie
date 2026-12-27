@@ -12,6 +12,7 @@ import { ev } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { RuntimeHarness } from "../agents/testing/runtime-harness.ts";
 import { AclSync } from "../drive/acl-sync.ts";
+import { DriveError } from "../drive/client.ts";
 import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { subjectOf } from "../drive/tokens.ts";
@@ -124,9 +125,14 @@ function setup(
     setRunner: runnerWriter(configs, lock),
     ...(o.browsers ? { browsers: o.browsers } : {}),
   };
+  const warnings: { fields: object; msg: string }[] = [];
+  const moveLog = {
+    info() {},
+    warn: (fields: object, msg: string) => void warnings.push({ fields, msg }),
+  };
   const move = async (a: { id: string }, sessions: { id: string; ref: string }[] = []) =>
-    moveWorkload(deps, await record(a.id), sessions);
-  return { drive, acl, tokens, lock, configs, move };
+    moveWorkload({ ...deps, log: moveLog }, await record(a.id), sessions);
+  return { drive, acl, tokens, lock, configs, move, warnings };
 }
 
 const transcript = (ref: string, cwd: string, session?: string) =>
@@ -148,6 +154,56 @@ test("a move renames the Claude transcript folders to the new cwd", async () => 
   expect(await drive.stat(transcript(a.ref, HOST_CWD(a.ref)))).toBeUndefined();
   expect(await drive.stat(transcript(a.ref, HOST_CWD(a.ref), s.ref))).toBeUndefined();
   expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
+
+test.each(["missing", "there"])(
+  "a conversation folder that leads out of the agent's folder stays, and the move finishes (new folder %s)",
+  async (target) => {
+    const host = runner("host");
+    const docker = runner("docker");
+    const { drive, move, warnings } = setup(host, docker);
+    const a = await agent({ on: host });
+    const s = await agent({ kind: "session", reportsTo: a.id });
+    const from = transcript(a.ref, HOST_CWD(a.ref));
+    await drive.write(from, Buffer.from("main"));
+    if (target === "there")
+      await drive.write(
+        transcript(a.ref, DOCKER_CWD).replace("s1.jsonl", "s2.jsonl"),
+        Buffer.from("new"),
+      );
+    await drive.write(transcript(a.ref, HOST_CWD(a.ref), s.ref), Buffer.from("session"));
+    await drive.write("/elsewhere/f", Buffer.from("f"));
+    await drive.link(`${claudeConfigFolder(a.ref)}/projects`, "/elsewhere");
+
+    await move(a, [s]);
+
+    expect((await drive.read(from))?.body.toString()).toBe("main");
+    expect((await drive.read("/elsewhere/f"))?.body.toString()).toBe("f");
+    expect((await drive.read(transcript(a.ref, DOCKER_CWD, s.ref)))?.body.toString()).toBe(
+      "session",
+    );
+    expect(warnings).toEqual([
+      {
+        fields: expect.objectContaining({ agent: a.id }),
+        msg: "a conversation folder wasn't moved",
+      },
+    ]);
+    expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+  },
+);
+
+test("another failure to move a conversation folder fails the move", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, move } = setup(host, docker);
+  const a = await agent({ on: host });
+  await drive.write(transcript(a.ref, HOST_CWD(a.ref)), Buffer.from("main"));
+  drive.move = async () => {
+    throw new DriveError(502, "drive_error", "The drive is down.");
+  };
+
+  await expect(move(a)).rejects.toThrow("The drive is down.");
+  expect((await record(a.id)).workloadRunnerId).toBe(host.id);
 });
 
 test("moving off This machine (Host) deletes nothing", async () => {

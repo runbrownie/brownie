@@ -438,7 +438,7 @@ async function signedIn() {
     (await t.db.select().from(schema.credentials).where(eq(schema.credentials.id, id)))[0];
   return { a, file, row, before: await row() };
 }
-/** From now on the account's folder leads elsewhere. */
+/** Makes the account's folder lead elsewhere. */
 const leadElsewhere = async (a: string) => {
   await drive.write("/elsewhere/x/f", Buffer.from("x"));
   await drive.link(accountFolder(a), "/elsewhere/x");

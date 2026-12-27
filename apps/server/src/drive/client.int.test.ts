@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
@@ -10,9 +10,11 @@ import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import { prepareCodexWorkspace } from "../harnesses/codex/workspace.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { UploadStore, uploadPath, uploadsFolder } from "../uploads/store.ts";
 import { AccountLostError } from "../workspace/errors.ts";
 import type { components } from "./api-types.ts";
 import { DRIVE_OUTSIDE_FOLDER, DriveError, httpDriveClient } from "./client.ts";
+import { DriveFs } from "./drive-fs.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
   AGY_TOKEN_ACCOUNT_FILE,
@@ -300,6 +302,63 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
       for (const p of [`${account}/.gemini`, account])
         if ((await drive.stat(p))?.kind === "link") await drive.unlink(p);
       for (const p of [account, folder, elsewhere]) await drive.removeFolder(p);
+    }
+  });
+
+  test("sessions and uploads use a token for the agent's folder", async () => {
+    const drive = make();
+    const ref = randomUUID().slice(0, 8);
+    const folder = agentFolder(ref);
+    const elsewhere = `/int-folder-${ref}`;
+    const data = Buffer.from("x");
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    const name = "20261120-00000000-0000-4000-8000-000000000001-a.txt";
+    const store = new UploadStore(drive);
+    const fs = new DriveFs(drive, folder);
+    const refused = { code: "outside_folder" };
+    const names = async () => (await drive.list(elsewhere)).map((e) => e.name).sort();
+    try {
+      await drive.write(`${elsewhere}/${name}`, data);
+      await drive.write(`${elsewhere}/d/x`, data);
+      await drive.link(uploadsFolder(ref), elsewhere);
+      async function* one() {
+        yield data;
+      }
+      await expect(store.write(ref, one(), { storedName: "b.txt" })).rejects.toMatchObject(refused);
+      const path = uploadPath(ref, name);
+      expect(await store.read(path, { bytes: 1, sha256 })).toBeUndefined();
+      await expect(store.remove(path)).rejects.toMatchObject(refused);
+      await expect(
+        store.sweepFiles(ref, { known: new Set(), orphanBefore: new Date(Date.now() + 3_600_000) }),
+      ).rejects.toMatchObject(refused);
+      expect(await names()).toEqual([name, "d"].sort());
+
+      const stat = drive.stat;
+      for (const [path, act] of [
+        ["cfg/d/x", () => fs.writeText("cfg/d/x", "new")],
+        ["cfg", () => fs.move("a/x", "cfg/x")],
+        ["cfg/d", () => fs.removeTree("cfg/d")],
+      ] as const) {
+        await fs.writeText("a/x", "a");
+        await fs.writeText("cfg/d/x", "old");
+        drive.stat = async (p) => {
+          const found = await stat(p);
+          if (p === `${folder}/${path}`) {
+            drive.stat = stat;
+            await drive.removeFolder(`${folder}/cfg`);
+            await drive.link(`${folder}/cfg`, elsewhere);
+          }
+          return found;
+        };
+        await expect(act()).rejects.toMatchObject(refused);
+        await drive.unlink(`${folder}/cfg`);
+      }
+      expect(await names()).toEqual([name, "d"].sort());
+      expect((await drive.read(`${elsewhere}/d/x`))?.body).toEqual(data);
+    } finally {
+      for (const p of [uploadsFolder(ref), `${folder}/cfg`])
+        if ((await drive.stat(p))?.kind === "link") await drive.unlink(p);
+      for (const p of [folder, elsewhere]) await drive.removeFolder(p);
     }
   });
 

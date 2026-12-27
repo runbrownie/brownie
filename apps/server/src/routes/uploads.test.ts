@@ -4,7 +4,12 @@ import { THIS_MACHINE_DOCKER, THIS_MACHINE_HOST } from "@brownie/shared";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
-import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE, DriveError } from "../drive/client.ts";
+import {
+  DRIVE_NAME_REFUSED,
+  DRIVE_OUTSIDE_FOLDER,
+  DRIVE_TOO_LARGE,
+  DriveError,
+} from "../drive/client.ts";
 import { agentRecords, principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { makeTestApp } from "../test/helpers.ts";
@@ -16,9 +21,15 @@ let t: Awaited<ReturnType<typeof makeTestApp>>;
 let or: string;
 let kim: string;
 const MiB = 1024 * 1024;
+/** The server's log, at warn and above. */
+const logged: string[] = [];
 
 beforeAll(async () => {
-  t = await makeTestApp({ harnesses: { claude: { driver: new FakeDriver() } } });
+  t = await makeTestApp({
+    harnesses: { claude: { driver: new FakeDriver() } },
+    logStream: { write: (l) => void logged.push(l) },
+    logLevel: "warn",
+  });
   await t.seedAgent({ handle: "dev" });
   await t.seedAgent({ handle: "ops" });
   await t.seedAgent({ handle: "gone" });
@@ -564,5 +575,68 @@ test("a running agent's attached line names the path on the runner it runs on, n
     ]);
   } finally {
     startedOf.mockRestore();
+  }
+});
+
+test("an uploads folder that leads out of the agent's folder: a message, nothing written, and Remove still works", async () => {
+  await t.seedAgent({ handle: "linked" });
+  await t.seedAgent({ handle: "beside" });
+  const sent = (await upload("linked", Buffer.from("x\n"), "a.txt")).json();
+  const [row] = await t.db
+    .select()
+    .from(schema.uploads)
+    .where(eq(schema.uploads.id, sent.uploadId));
+  const dir = `/agents/${ref("linked")}/uploads`;
+  const stray = `${dir}/20261101-00000000-0000-4000-8000-000000000009-x.txt`;
+  const other = `/agents/${ref("beside")}/uploads/20261101-00000000-0000-4000-8000-000000000008-y.txt`;
+  await t.drive.write(stray, Buffer.from("x"));
+  await t.drive.write(other, Buffer.from("y"));
+  await t.drive.write("/elsewhere/f", Buffer.from("f"));
+  await t.drive.link(dir, "/elsewhere");
+  const before = [...t.drive.files().keys()];
+
+  const refused = await upload("linked", Buffer.from("x\n"), "b.txt");
+  expect(refused.statusCode).toBe(422);
+  expect(refused.json().error).toEqual({ code: "outside_folder", message: DRIVE_OUTSIDE_FOLDER });
+  expect([...t.drive.files().keys()]).toEqual(before);
+  const download = await get("linked", sent.uploadId);
+  expect(download.statusCode).toBe(409);
+  expect(download.json().error.code).toBe("upload_changed");
+  // The sweep leaves the linked folder alone and goes on with the other agents.
+  await t.app.uploads.sweepUnsent(new Date(Date.now() + 36 * 3_600_000));
+  expect(await t.drive.stat(stray)).toBeDefined();
+  expect(await t.drive.stat(onDrive(row))).toBeDefined();
+  expect(await t.drive.stat(other)).toBeUndefined();
+});
+
+test("removing an upload whose folder leads out of the agent's folder deletes its row", async () => {
+  await t.seedAgent({ handle: "linked2" });
+  const sent = (await upload("linked2", Buffer.from("x\n"), "a.txt")).json();
+  await t.drive.write("/elsewhere/f", Buffer.from("f"));
+  await t.drive.link(`/agents/${ref("linked2")}/uploads`, "/elsewhere");
+  const before = [...t.drive.files().keys()];
+
+  expect((await del("linked2", sent.uploadId)).statusCode).toBe(204);
+  expect((await get("linked2", sent.uploadId)).statusCode).toBe(404);
+  expect([...t.drive.files().keys()]).toEqual(before);
+});
+
+test("another failure of the drive during an upload reaches the person as its message", async () => {
+  const message = "The drive closed the connection during the write.";
+  const write = vi
+    .spyOn(t.drive, "write")
+    .mockRejectedValue(new DriveError(502, "drive_error", message));
+  try {
+    const res = await upload("dev", Buffer.from("x\n"), "a.txt");
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toEqual({ code: "drive_error", message });
+    expect(logged.map((l) => JSON.parse(l))).toContainEqual(
+      expect.objectContaining({
+        msg: "upload.drive_error",
+        err: expect.objectContaining({ message, code: "drive_error", status: 502 }),
+      }),
+    );
+  } finally {
+    write.mockRestore();
   }
 });

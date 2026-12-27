@@ -13,7 +13,7 @@ import {
 type ContractOptions<D> = {
   /** The list and history set on a path itself. */
   settingsOf: (drive: D, path: string) => Promise<Settings>;
-  /** Whether a call without given folders goes through a link to a folder. The fake keeps such a path as it is. */
+  /** Whether the drive resolves a path below a link to a folder. The fake keeps such a path as it is. */
   followsFolderLinks: boolean;
 };
 type Settings = { list?: AclEntry[]; history?: "on" | "off" };

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "vitest";
-import { DRIVE_TOO_LARGE } from "../drive/client.ts";
+import { DRIVE_TOO_LARGE, DriveError } from "../drive/client.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { png } from "./fixtures.ts";
 import {
@@ -129,5 +129,36 @@ test("sweepFiles deletes unreferenced old upload files and leaves referenced, fr
       uploadPath("own1", "notes.txt"),
       uploadPath("other", `20261120-${id(3)}-c.txt`),
     ].sort(),
+  );
+});
+
+test("an uploads folder that leads out of the agent's folder is not written, read or deleted from", async () => {
+  const { drive, store } = setup();
+  const data = Buffer.from("x");
+  const name = "20261120-00000000-0000-4000-8000-000000000001-a.txt";
+  const path = uploadPath("own1", name);
+  await drive.write(path, data);
+  await drive.write("/elsewhere/f", data);
+  await drive.link("/agents/own1/uploads", "/elsewhere");
+  const refused = { code: "outside_folder" };
+
+  await expect(store.write("own1", chunks(data), { storedName: "b.txt" })).rejects.toMatchObject(
+    refused,
+  );
+  expect(await store.read(path, { bytes: data.length, sha256: sha(data) })).toBeUndefined();
+  await expect(store.remove(path)).rejects.toMatchObject(refused);
+  await expect(
+    store.sweepFiles("own1", { known: new Set(), orphanBefore: new Date(Date.now() + 3_600_000) }),
+  ).rejects.toMatchObject(refused);
+  expect([...drive.files().keys()].sort()).toEqual([path, "/elsewhere/f"].sort());
+});
+
+test("another failure to read an upload is not an unchanged or missing file", async () => {
+  const { drive, store } = setup();
+  drive.read = async () => {
+    throw new DriveError(502, "drive_error", "The drive is down.");
+  };
+  await expect(store.read(uploadPath("own1", "a.txt"), { bytes: 1, sha256: "0" })).rejects.toThrow(
+    "The drive is down.",
   );
 });

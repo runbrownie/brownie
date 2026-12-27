@@ -379,7 +379,6 @@ test.each([
   const { stat } = drive;
   drive.stat = async (p) => {
     const found = await stat(p);
-    // The file has its list.
     if (p === rules && drive.acl(rules)) {
       drive.stat = stat;
       const placed = await stat(`/agents/dev/.codex-home/${at}`);
@@ -407,7 +406,7 @@ test.each([
 test("a start whose skills folder leads elsewhere says so when the agent has a skill of its own", async () => {
   await drive.write("/elsewhere/x/mine/SKILL.md", Buffer.from("x"));
   await drive.link("/agents/dev/skills", "/elsewhere/x");
-  // As the real drive, a look follows the link.
+  // As the real drive, which resolves a path below a link to a folder.
   const { stat } = drive;
   drive.stat = (p) => stat(p.replace("/agents/dev/skills/", "/elsewhere/x/"));
   const skills = [skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" })];

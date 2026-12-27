@@ -217,7 +217,7 @@ describe("agyStatusCheck's write-back guard", () => {
 });
 
 describe("agyStatusCheck's token", () => {
-  /** From now on the account's folder leads elsewhere. */
+  /** Makes the account's folder lead elsewhere. */
   const leadElsewhere = async (drive: ReturnType<typeof createFakeDrive>) => {
     await drive.write("/elsewhere/x/f", Buffer.from("x"));
     await drive.link(agyAccountFolder(KEY), "/elsewhere/x");
