@@ -1,9 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { chiefOfStaffId } from "../chief-of-staff/chief-of-staff-service.ts";
+import { AclSync } from "../drive/acl-sync.ts";
+import { agentFolder, EVERYONE } from "../drive/layout.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { RunnerRegistry } from "../runners/registry.ts";
 import { createFakeRunner, type FakeRunner } from "../runners/testing/fake-runner.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import type { SysboxPort } from "../runtime/docker/sysbox.ts";
-import { testRef } from "../test/principals.ts";
+import { seedTestUser, testRef } from "../test/principals.ts";
 import type { Effective } from "./config-resolver.ts";
 import { AgentStartError } from "./errors.ts";
 import { EventBus } from "./event-bus.ts";
@@ -71,6 +76,8 @@ function world(
     sysbox?: SysboxPort;
     /** This machine's Docker runner has no `ensureImage` (it can't pull). */
     noPull?: true;
+    /** The drive's lists, as the app wires them. */
+    acl?: AclSync;
   } = {},
 ) {
   const driver = new FakeDriver();
@@ -125,6 +132,7 @@ function world(
       }),
     },
     ...(o.sysbox ? { sysbox: o.sysbox } : {}),
+    ...(o.acl ? { acl: o.acl } : {}),
     images: {
       resolver: {
         effective: async (a) => {
@@ -374,4 +382,88 @@ test("a stale owner-disabled hook never overrides the owner's real state (enable
   await w.send(id, "again");
   expect(w.driver.starts).toHaveLength(1);
   await h.t.sql`update users set disabled_at = null where id = ${ownerId}`;
+});
+
+/** A person with a Chief of Staff on a drive whose lists are written, and the runtimes over both. */
+async function ownerWithDrive() {
+  const { id: owner } = await seedTestUser(h.t.db, `own-${randomUUID().slice(0, 8)}`);
+  const chief = chiefOfStaffId(owner);
+  await insertAgent(h.t.sql, { id: chief, handle: `c-${chief.slice(0, 8)}`, reportsTo: owner });
+  await h.t.sql`update agents set chief_of_staff = true where id = ${chief}`;
+  await h.t.sql`update team_settings set everyone_folder_id = null`;
+  const drive = createFakeDrive();
+  const acl = new AclSync({ db: h.t.db, drive, log: { warn: () => {}, error: () => {} } });
+  closers.push(async () => acl.stop());
+  await acl.syncAll();
+  const { runtimes } = world({ acl });
+  const setDisabled = async (disabled: boolean) => {
+    await h.t
+      .sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${owner}`;
+    await runtimes.ownerDisabledChanged(owner, disabled);
+  };
+  /** Whether the Chief of Staff is on Everyone's list and on its own folder's. */
+  const access = () =>
+    [EVERYONE, agentFolder(testRef(chief))].map((at) =>
+      (drive.acl(at) ?? []).some((e) => e.principal.startsWith(`user:${chief}.`)),
+    );
+  expect(access()).toEqual([true, true]);
+  return { chief, drive, acl, runtimes, setDisabled, access };
+}
+
+test("disabling answers while the drive hangs, and the lists are written once it answers", async () => {
+  const { drive, acl, setDisabled, access } = await ownerWithDrive();
+  const release = drive.holdAll();
+
+  await setDisabled(true);
+
+  await vi.waitFor(() => expect(drive.waiting("stat") + drive.waiting("setAcl")).toBe(1));
+  expect(access()).toEqual([true, true]);
+  release();
+  await acl.attempt([]);
+  expect(access()).toEqual([false, false]);
+});
+
+test("the lists are written while the Chief of Staff still stops", async () => {
+  const { chief, runtimes, setDisabled, access } = await ownerWithDrive();
+  const rt = await runtimes.load(chief);
+  let stopped = () => {};
+  const stop = vi.spyOn(rt as NonNullable<typeof rt>, "stop").mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve;
+    }),
+  );
+
+  const disabling = setDisabled(true);
+
+  try {
+    await vi.waitFor(() => expect(access()).toEqual([false, false]));
+  } finally {
+    stopped();
+    await disabling;
+    stop.mockRestore();
+  }
+});
+
+test("an enable right after a disable ends with access", async () => {
+  const { drive, acl, setDisabled, access } = await ownerWithDrive();
+  // The disable's first list is on its way, without the agent, when the owner is enabled.
+  const release = drive.hold("setAcl");
+  await setDisabled(true);
+  await vi.waitFor(() => expect(drive.waiting("setAcl")).toBe(1));
+
+  await setDisabled(false);
+  release();
+  await acl.attempt([]);
+
+  expect(access()).toEqual([true, true]);
+});
+
+test("a disable takes the access away though its Chief of Staff can't be looked up", async () => {
+  const { acl, setDisabled, access } = await ownerWithDrive();
+  const lookup = vi.spyOn(h.store, "chiefIdsOf").mockRejectedValueOnce(new Error("no database"));
+
+  await setDisabled(true).finally(() => lookup.mockRestore());
+  await acl.attempt([]);
+
+  expect(access()).toEqual([false, false]);
 });

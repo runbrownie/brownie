@@ -976,6 +976,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     handoffs,
     browser: browsers,
     configs: configStore,
+    acl,
     sysbox: sysboxPort({ docker }),
     bus,
     prepareStart,

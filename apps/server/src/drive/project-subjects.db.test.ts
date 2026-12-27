@@ -25,10 +25,9 @@ async function agent(kind: Kind = "persistent", reportsTo?: string): Promise<str
   return id;
 }
 
-/** A Chief of Staff of its own new human (one per owner). */
-async function chief(): Promise<string> {
-  const owner = await seedTestUser(t.db, `h-${randomUUID()}`);
-  const id = await agent("persistent", owner.id);
+/** A Chief of Staff of `owner`, its own new human when omitted (one per owner). */
+async function chief(owner?: string): Promise<string> {
+  const id = await agent("persistent", owner ?? (await seedTestUser(t.db, `h-${randomUUID()}`)).id);
   await t.sql`update agents set chief_of_staff = true where id = ${id}`;
   return id;
 }
@@ -116,6 +115,18 @@ test("an archived Chief of Staff and what it spawned don't get the folder", asyn
   await archive(c);
 
   expect(await ids(await project())).toEqual([]);
+});
+
+test("a disabled person's Chief of Staff and what it spawned get no project, though it is assigned; another's does", async () => {
+  const owner = await seedTestUser(t.db, `h-${randomUUID()}`);
+  const c = await chief(owner.id);
+  await agent("ephemeral", c);
+  await agent("ephemeral", await agent("session", c));
+  const other = await chief();
+  const p = await project(c);
+  await t.sql`update users set disabled_at = now() where id = ${owner.id}`;
+
+  expect(await ids(p)).toEqual([other]);
 });
 
 test("an ended spawned agent gets no entry", async () => {

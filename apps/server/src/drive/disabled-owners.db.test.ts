@@ -1,0 +1,178 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { insertAgent } from "../agents/testing/rows.ts";
+import { createTestDb } from "../test/helpers.ts";
+import { seedTestUser, testRef } from "../test/principals.ts";
+import { AclSync, orgChangeJobs } from "./acl-sync.ts";
+import type { AclEntry } from "./client.ts";
+import {
+  accountFolder,
+  agentFolder,
+  claudeConfigFolder,
+  EVERYONE,
+  projectFolder,
+} from "./layout.ts";
+import { createFakeDrive } from "./testing/fake-drive.ts";
+import { subjectOf } from "./tokens.ts";
+
+let t: Awaited<ReturnType<typeof createTestDb>>;
+const syncs: AclSync[] = [];
+
+beforeAll(async () => {
+  t = await createTestDb();
+});
+beforeEach(async () => {
+  // Each test has its own drive, so no other test's projects, agents or folder ids.
+  await t.sql`delete from projects`;
+  await t.sql`update team_settings set everyone_folder_id = null`;
+  await t.sql`update agents set archived_at = now(), workspace_deleted_at = now(), chief_of_staff = false`;
+});
+afterEach(() => {
+  for (const s of syncs.splice(0)) s.stop();
+});
+afterAll(() => t.close());
+
+type Kind = "persistent" | "ephemeral" | "session";
+
+async function agent(kind: Kind, reportsTo?: string): Promise<string> {
+  const id = randomUUID();
+  await insertAgent(t.sql, { id, handle: `a-${id}`, kind, ...(reportsTo ? { reportsTo } : {}) });
+  return id;
+}
+
+/** A person's Chief of Staff with everything it can have below it. */
+async function chiefOfStaff() {
+  const owner = (await seedTestUser(t.db, `h-${randomUUID()}`)).id;
+  const chief = await agent("persistent", owner);
+  await t.sql`update agents set chief_of_staff = true where id = ${chief}`;
+  const spawned = await agent("ephemeral", chief);
+  const deeper = await agent("ephemeral", spawned);
+  const bySession = await agent("ephemeral", await agent("session", chief));
+  const ended = await agent("ephemeral", chief);
+  const belowEnded = await agent("ephemeral", ended);
+  await t.sql`update agents set terminated_at = now() where id = ${ended}`;
+  const report = await agent("persistent", chief);
+  const reportSpawned = await agent("ephemeral", report);
+  return {
+    owner,
+    chief,
+    /** The Chief of Staff and what it spawned: they lose the drive with their owner. */
+    its: [chief, spawned, deeper, bySession, belowEnded],
+    /** A persistent agent that it created, and what that one spawned. */
+    report,
+    reportSpawned,
+  };
+}
+
+const SKILL = "/library/source/skill";
+const ACCOUNT = accountFolder("account");
+const PROJECT = projectFolder("p");
+
+/** Two people's Chiefs of Staff on one drive, with a project, a skill and an account that every agent has. */
+async function world() {
+  const mine = await chiefOfStaff();
+  const other = await chiefOfStaff();
+  const everyone = [mine, other].flatMap((c) => [...c.its, c.report, c.reportSpawned]);
+  const [project] = await t.sql`insert into projects (name, name_key, folder)
+    values ('P', 'p', 'p') returning id`;
+  // A Chief of Staff has every project anyway; an assignment of its own must not bring it back.
+  for (const a of [mine.report, other.report, mine.chief])
+    await t.sql`insert into project_agents (project_id, agent_id) values (${project?.id}, ${a})`;
+  const drive = createFakeDrive();
+  const generated = `${claudeConfigFolder(testRef(mine.chief))}/CLAUDE.md`;
+  await drive.write(generated, Buffer.from("x"));
+  const start = async () => {
+    const acl = new AclSync({
+      db: t.db,
+      drive,
+      log: { warn: () => {}, error: () => {} },
+      skillCarriers: async () => [{ folder: SKILL, refs: everyone.map(testRef) }],
+      accountCarriers: async () => [
+        {
+          accountKey: "account",
+          credential: "work",
+          agents: everyone.map((id) => ({ id, ref: testRef(id), handle: id })),
+        },
+      ],
+    });
+    syncs.push(acl);
+    await acl.syncAll();
+    return acl;
+  };
+  const acl = await start();
+  /** Every list that names the agent, by its path. */
+  const listsOf = (id: string) =>
+    [...drive.acls()]
+      .filter(([, list]) => list.some((e) => e.principal.startsWith(`user:${id}.`)))
+      .map(([at]) => at)
+      .sort();
+  const own = (id: string) => agentFolder(testRef(id));
+  /** What an agent that has everything is on: its own folder, and the four that all have. */
+  const all = (id: string, ...more: string[]) =>
+    [own(id), EVERYONE, PROJECT, SKILL, ACCOUNT, ...more].sort();
+  /** The owner's state changes and its lists are written, as `ownerDisabledChanged` queues them. */
+  const setDisabled = async (disabled: boolean) => {
+    await t.sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${mine.owner}`;
+    await acl.attempt(orgChangeJobs(mine.chief, { reports: true, shared: true }));
+  };
+  return { mine, other, drive, generated, start, listsOf, own, all, setDisabled };
+}
+
+const rw = (id: string): AclEntry => ({ principal: `user:${subjectOf(id, 0)}`, write: true });
+
+test("a disabled person's Chief of Staff and what it spawned are on no list", async () => {
+  const { mine, generated, listsOf, own, all, setDisabled, drive } = await world();
+  // Before: each has everything, and the Chief of Staff reads the folders below it.
+  for (const id of mine.its) expect(listsOf(id)).toEqual(expect.arrayContaining(all(id)));
+  expect(listsOf(mine.chief)).toEqual(
+    expect.arrayContaining([generated, own(mine.report), own(mine.reportSpawned)]),
+  );
+
+  await setDisabled(true);
+
+  for (const id of mine.its) expect(listsOf(id)).toEqual([]);
+  for (const id of mine.its) expect(drive.acl(own(id))).toEqual([]);
+});
+
+test("a persistent agent that it created keeps its lists", async () => {
+  const { mine, listsOf, own, all, setDisabled, drive } = await world();
+
+  await setDisabled(true);
+
+  // What it spawned is in a folder it reads.
+  expect(listsOf(mine.report)).toEqual(all(mine.report, own(mine.reportSpawned)));
+  expect(listsOf(mine.reportSpawned)).toEqual(all(mine.reportSpawned));
+  expect(drive.acl(own(mine.report))).toEqual([rw(mine.report)]);
+});
+
+test("another person's Chief of Staff keeps its lists", async () => {
+  const { other, listsOf, setDisabled } = await world();
+  const ids = [...other.its, other.report, other.reportSpawned];
+  const before = ids.map(listsOf);
+
+  await setDisabled(true);
+
+  expect(ids.map(listsOf)).toEqual(before);
+});
+
+test("enabling puts them back", async () => {
+  const { mine, drive, setDisabled, listsOf } = await world();
+  const before = drive.acls();
+  await setDisabled(true);
+  expect(listsOf(mine.chief)).toEqual([]);
+
+  await setDisabled(false);
+
+  expect(drive.acls()).toEqual(before);
+});
+
+test("a start after a disable whose lists were never written gives no access", async () => {
+  const { mine, start, listsOf, all } = await world();
+  await t.sql`update users set disabled_at = now() where id = ${mine.owner}`;
+  expect(listsOf(mine.chief)).toEqual(expect.arrayContaining(all(mine.chief)));
+
+  await start();
+
+  for (const id of mine.its) expect(listsOf(id)).toEqual([]);
+  expect(listsOf(mine.report)).toEqual(expect.arrayContaining(all(mine.report)));
+});

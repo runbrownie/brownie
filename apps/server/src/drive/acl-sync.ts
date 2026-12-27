@@ -10,6 +10,7 @@ import {
   DriveError,
   noAnswer,
 } from "./client.ts";
+import { agentsOfDisabledOwners } from "./disabled-owners.ts";
 import {
   ACCOUNTS,
   ADMIN_ONLY_ROOTS,
@@ -33,6 +34,10 @@ const { agents, principals, projects, teamSettings } = schema;
 export type SkillCarrier = { folder: string; refs: string[] };
 
 type Subject = { id: string; generation: number };
+/**
+ * `live`: it gets access. Not an archived or a terminated agent, nor, while a person is disabled, their Chief of Staff
+ * and what it spawned (projects spec §2.1).
+ */
 type AgentAclRow = Subject & { live: boolean };
 /** An agent whose folder is gone (its workspace deleted, or a deleted session): writing its ACL would bring it back. */
 type Gone = { gone: boolean };
@@ -168,9 +173,9 @@ export function aclFor(row: AgentAclRow, chain: Subject[]): AclEntry[] {
 }
 
 /**
- * An org change's ACL writes, to `attempt` after its commit: the agent's folder, then (`reports`) every folder below it,
- * then (`shared`) Everyone and every project, the skills and the accounts. Each is a job of its own, so one that fails
- * skips no other.
+ * The ACL writes of an org change, or of a Chief of Staff whose owner was disabled or enabled, to `attempt` after its
+ * commit: the agent's folder, then (`reports`) every folder below it, then (`shared`) Everyone and every project, the
+ * skills and the accounts. Each is a job of its own, so one that fails skips no other.
  */
 export function orgChangeJobs(
   agentId: string,
@@ -837,7 +842,7 @@ export class AclSync {
   // rc.1 allows at most 1000 entries per ACL, and nothing here enforces it: above 1000 live agents Everyone's write
   // fails. After a change the failure is logged and retried; at boot `syncAll` rejects with it, so boot fails.
   async #everyone(): Promise<void> {
-    const live = await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL);
+    const live = await this.#liveRows();
     return this.#sharedFolder({
       job: { kind: "everyone" },
       project: EVERYONE_NAMED,
@@ -1159,9 +1164,7 @@ export class AclSync {
   async #skills(): Promise<void> {
     const { drive, skillCarriers } = this.d;
     if (!skillCarriers) return;
-    const live = new Map(
-      (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.ref, r]),
-    );
+    const live = new Map((await this.#liveRows()).map((r) => [r.ref, r]));
     const byFolder = new Map<string, Set<string>>();
     for (const c of await skillCarriers()) {
       const set = byFolder.get(c.folder) ?? new Set<string>();
@@ -1187,9 +1190,7 @@ export class AclSync {
     if (!accountCarriers) return;
     const carriers = await accountCarriers();
     if (!carriers) return;
-    const live = new Map(
-      (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
-    );
+    const live = new Map((await this.#liveRows()).map((r) => [r.id, r]));
     const byFolder = new Map<string, Set<string>>();
     for (const c of carriers)
       byFolder.set(accountFolder(c.accountKey), new Set(c.agents.map((a) => a.id)));
@@ -1233,6 +1234,11 @@ export class AclSync {
     return (r as unknown as { id: string }[]).map((x) => x.id);
   }
 
+  /** Every agent that gets access; sessions have none of their own. */
+  async #liveRows() {
+    return (await this.#rows(and(liveAgent, ne(agents.kind, "session")))).filter((r) => r.live);
+  }
+
   async #rows(where: SQL | undefined) {
     const rows = await this.d.db
       .select({
@@ -1249,12 +1255,13 @@ export class AclSync {
       .innerJoin(principals, eq(principals.id, agents.id))
       .where(where)
       .orderBy(asc(agents.id));
+    const disabled = await agentsOfDisabledOwners(this.d.db);
     return rows.map((r) => ({
       id: r.id,
       ref: r.ref,
       kind: r.kind,
       generation: r.generation,
-      live: r.archivedAt === null && r.terminatedAt === null,
+      live: r.archivedAt === null && r.terminatedAt === null && !disabled.has(r.id),
       gone: r.workspaceDeletedAt !== null || r.deletedAt !== null,
     }));
   }

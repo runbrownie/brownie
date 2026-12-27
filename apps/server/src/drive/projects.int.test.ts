@@ -16,7 +16,7 @@ import { upsertThisMachineRunners } from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
-import { AclSync } from "./acl-sync.ts";
+import { AclSync, orgChangeJobs } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
@@ -435,7 +435,8 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     const a = await agent("persistent", manager);
     const spawned = await agent("ephemeral", a);
     const bySession = await agent("ephemeral", await agent("session", a));
-    const chief = await agent("persistent", (await seedTestUser(t.db, "chief-owner")).id);
+    const chiefOwner = (await seedTestUser(t.db, "chief-owner")).id;
+    const chief = await agent("persistent", chiefOwner);
     await t.sql`update agents set chief_of_staff = true where id = ${chief}`;
     const chiefSpawned = await agent("ephemeral", chief);
     const chiefCreated = await agent("persistent", chief);
@@ -473,6 +474,12 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       )
         .map((e) => e.name)
         .sort();
+    /** Reads files with one token of the agent, signed now, as a running mount does. */
+    const reader = (id: string) => {
+      const token = tokens.workload(id, 0);
+      const client = httpDriveClient({ url: url as string, token: async () => token });
+      return async (file: string) => (await client.read(`${root}${file}`))?.body.toString();
+    };
     /** What the agent gets for a project's folder and a file in it, by their exact paths. */
     const tries = async (id: string, folder: string, generation = 0): Promise<Answers> => {
       const token = tokens.workload(id, generation);
@@ -500,8 +507,10 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       drive,
       acl,
       p,
+      chiefOwner,
       agents: { manager, a, spawned, bySession, chief, chiefSpawned, chiefCreated, unassigned },
       names,
+      reader,
       tries,
       async close() {
         acl.stop();
@@ -564,6 +573,33 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     // Every list written again from the database changes nothing.
     await w.acl.attempt([{ kind: "shared" }]);
     for (const id of [a, spawned, bySession]) await opens(w, id, []);
+  });
+
+  test("a disabled person's Chief of Staff and its spawned agent read no project and not their own folder with the tokens they have, and do again once the person is enabled", async () => {
+    const { chief, chiefSpawned, chiefCreated, a } = w.agents;
+    const own = (id: string) => `${agentFolder(testRef(id))}/notes.md`;
+    const files = (id: string) => [`${projectFolder("p")}/plan.md`, `${EVERYONE}/plan.md`, own(id)];
+    const ids = [chief, chiefSpawned];
+    for (const id of [...ids, chiefCreated]) await w.drive.write(own(id), Buffer.from("notes"));
+    // One token each, signed before: it is never replaced.
+    const readers = new Map<string, ReturnType<World["reader"]>>(
+      [...ids, chiefCreated].map((id) => [id, w.reader(id)]),
+    );
+    const read = (id: string) => Promise.all(files(id).map((f) => readers.get(id)?.(f)));
+    const setDisabled = async (disabled: boolean) => {
+      await w.t
+        .sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${w.chiefOwner}`;
+      await w.acl.attempt(orgChangeJobs(chief, { reports: true, shared: true }));
+    };
+    for (const id of ids) await soon(() => read(id)).toEqual(["plan", "plan", "notes"]);
+
+    await setDisabled(true);
+    for (const id of ids) await soon(() => read(id)).toEqual([undefined, undefined, undefined]);
+    expect(await read(chiefCreated)).toEqual([undefined, "plan", "notes"]);
+    await opens(w, a, ["p"]);
+
+    await setDisabled(false);
+    for (const id of ids) await soon(() => read(id)).toEqual(["plan", "plan", "notes"]);
   });
 
   test("after a move to another runner, the new generation's token opens the project and the old one opens nothing", async () => {
