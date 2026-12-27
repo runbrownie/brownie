@@ -66,6 +66,22 @@ test.each([
   expect(agent.statusCode).toBe(401);
 });
 
+test("a new project's agent reads a note with the folder as its runner shows it, and finds the README", async () => {
+  const solo = await t.seedAgent({ handle: "solo" });
+
+  await make("Notes", [solo.ref]);
+
+  const rows = await t.sql`select body from messages
+    where to_id = ${solo.id} and notice = 'project_changed'`;
+  expect(rows.map((r) => r.body)).toEqual([
+    expect.stringMatching(
+      / Its folder is \/\S+\/shared\/notes\/\. Put that project's files there\.$/,
+    ),
+  ]);
+  const readme = await t.drive.read(`${projectFolder("notes")}/README.md`);
+  expect(readme?.body.toString()).toMatch(/^# Notes\n/);
+});
+
 test("creating answers 201 with the project, and one event with its id", async () => {
   const res = await call("POST", "", {
     name: "Brownie",

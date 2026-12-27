@@ -17,7 +17,7 @@ import { storedRunner } from "../agents/config-store.ts";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { pgCode } from "../db-errors.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
-import { DriveError } from "../drive/client.ts";
+import { type DriveClient, DriveError } from "../drive/client.ts";
 import { broughtAlong, projectsOfAgent, subjectsByProject } from "../drive/project-subjects.ts";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import {
@@ -32,6 +32,8 @@ import {
   nameTaken,
   projectNotFound,
 } from "./project-errors.ts";
+import type { ProjectNotes, ProjectTold } from "./project-notes.ts";
+import { writeReadme } from "./project-readme.ts";
 
 const { agents, configDocuments, principals, projectAgents, projects, runners } = schema;
 
@@ -70,6 +72,10 @@ export class ProjectService {
     private readonly d: {
       db: Db;
       acl: Pick<AclSync, "attempt" | "blocked" | "exclusive" | "isTaken">;
+      /** Writes a new project's README, as its creator. */
+      drive: Pick<DriveClient, "as">;
+      /** Tells the agents concerned, after the job. Never throws. */
+      notes: Pick<ProjectNotes, "added" | "removed" | "changed">;
       log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
       /** These projects changed. After the job, and never for a change that did nothing. */
       changed?: (ids: string[]) => void;
@@ -136,7 +142,7 @@ export class ProjectService {
     // Again in the queue; here it answers without waiting for the drive.
     await this.#checkNameFree(name);
 
-    const { id, failed } = await acl.exclusive(async (lists) => {
+    const { id, folder, failed } = await acl.exclusive(async (lists) => {
       // Before a folder is made for it.
       await this.#checkNameFree(name);
       const { folder, folderId } = await this.#makeFolder(name, lists.create);
@@ -157,9 +163,9 @@ export class ProjectService {
       // Saved, so from here on nothing may throw.
       try {
         await lists.write(row.id);
-        return { id: row.id, failed: undefined };
+        return { id: row.id, folder, failed: undefined };
       } catch (err) {
-        return { id: row.id, failed: { err } };
+        return { id: row.id, folder, failed: { err } };
       }
     });
 
@@ -167,16 +173,21 @@ export class ProjectService {
     if (failed) {
       this.d.log.warn({ err: failed.err, project: id }, "Writing a new project's list failed");
       void acl.attempt([{ kind: "project", projectId: id }]);
-    } else if (picked.length > 0) {
-      try {
-        await this.#add(
-          by,
-          id,
-          picked.map((a) => a.id),
-        );
-      } catch (err) {
-        added = false;
-        this.d.log.warn({ err, project: id }, "Adding a new project's agents failed");
+    } else {
+      // Not after a failed list: the folder may not be at its place, and a write there would make another.
+      await this.#writeReadme(by, { id, name, folder, description });
+      if (picked.length > 0) {
+        try {
+          const done = await this.#add(
+            by,
+            id,
+            picked.map((a) => a.id),
+          );
+          if (done) await this.d.notes.added(by, done.project, done.ids);
+        } catch (err) {
+          added = false;
+          this.d.log.warn({ err, project: id }, "Adding a new project's agents failed");
+        }
       }
     }
     this.#changed(id);
@@ -208,12 +219,14 @@ export class ProjectService {
           .update(projects)
           .set({ ...next, nameKey: projectNameKey(next.name) })
           .where(eq(projects.id, known));
-        return next.name;
+        const before = { name: row.name, description: row.description };
+        return { before, after: { id: known, folder: row.folder, ...next } };
       });
     const saved = name === undefined ? await save() : await this.#savingName(name, save);
     if (saved !== undefined) {
       this.#changed(known);
-      await this.#acted(by, "project_updated", saved);
+      await this.d.notes.changed(saved.after, saved.before);
+      await this.#acted(by, "project_updated", saved.after.name);
     }
     return this.get(known);
   }
@@ -228,8 +241,9 @@ export class ProjectService {
       throw err;
     });
     if (added) {
-      this.#changed(added.id);
-      await this.#acted(by, "project_agents_added", added.name, added.handles);
+      this.#changed(added.project.id);
+      await this.d.notes.added(by, added.project, added.ids);
+      await this.#acted(by, "project_agents_added", added.project.name, added.handles);
     }
     return this.get(id);
   }
@@ -255,17 +269,18 @@ export class ProjectService {
       }
       // If this fails, `exclusive` puts the agent back on the list.
       await db.delete(projectAgents).where(assignment);
-      return { id: project.id, name: project.name, handles: [agent.handle] };
+      return { project, handles: [agent.handle] };
     });
     if (removed) {
-      this.#changed(removed.id);
-      await this.#acted(by, "project_agents_removed", removed.name, removed.handles);
+      this.#changed(removed.project.id);
+      await this.d.notes.removed(by, removed.project, [agentId]);
+      await this.#acted(by, "project_agents_removed", removed.project.name, removed.handles);
     }
     return this.get(id);
   }
 
   /**
-   * The project's stored id and name, and who was added, if anybody was. `stayed` gets the id if the add failed and
+   * The project as stored, and who was added, if anybody was. `stayed` gets the id if the add failed and
    * couldn't be undone.
    */
   #add(
@@ -273,7 +288,7 @@ export class ProjectService {
     id: string,
     agentIds: string[],
     stayed?: (project: string) => void,
-  ): Promise<{ id: string; name: string; handles: string[] } | undefined> {
+  ): Promise<{ project: ProjectTold; ids: string[]; handles: string[] } | undefined> {
     const { db, acl, log } = this.d;
     return acl.exclusive(async (lists) => {
       const project = await this.#live(id);
@@ -289,7 +304,7 @@ export class ProjectService {
       const handles = wanted.filter((a) => added.has(a.id)).map((a) => a.handle);
       try {
         await lists.write(project.id);
-        return { id: project.id, name: project.name, handles };
+        return { project, ids: [...added], handles };
       } catch (err) {
         // Before `exclusive` writes the list again from the database.
         await db
@@ -308,6 +323,20 @@ export class ProjectService {
         throw this.#told(err, accessFailed("add", handles, project.folder, err));
       }
     });
+  }
+
+  /** A project without its README is still a project. */
+  async #writeReadme(by: Actor, project: ProjectTold): Promise<void> {
+    try {
+      const [who] = await this.d.db
+        .select({ id: principals.id })
+        .from(principals)
+        .where(eq(principals.ref, by.ref));
+      if (!who) throw new Error("The project's creator wasn't found.");
+      await writeReadme(this.d.drive.as(who.id), project);
+    } catch (err) {
+      this.d.log.warn({ err, project: project.id }, "Writing a new project's README failed");
+    }
   }
 
   /** The first folder for the name that no project has and that the drive has free. */

@@ -52,6 +52,9 @@ afterEach(() => {
 });
 afterAll(() => t.close());
 
+/** Notes and the README have their own tests. */
+const notes = { added: async () => {}, removed: async () => {}, changed: async () => {} };
+
 function setup() {
   const drive = createFakeDrive({ timeoutMs: TIMEOUT });
   const log = { warn: vi.fn(), error: vi.fn() };
@@ -62,6 +65,8 @@ function setup() {
   const service = new ProjectService({
     db: t.db,
     acl,
+    drive,
+    notes,
     log,
     changed: (ids) => changes.push(ids),
   });
@@ -796,7 +801,8 @@ describe("reading projects", () => {
     const { drive, acl, service } = setup();
     let queries = 0;
     const db = drizzle(t.sql, { schema, logger: { logQuery: () => queries++ } });
-    const counted = new ProjectService({ db, acl, log: { warn: vi.fn(), error: vi.fn() } });
+    const log = { warn: vi.fn(), error: vi.fn() };
+    const counted = new ProjectService({ db, acl, drive, notes, log });
     const agentIds = [await agent(), await agent()];
     await chief();
     const count = async () => {

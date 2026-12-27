@@ -130,6 +130,7 @@ import { type PublishPrincipal, publishPrincipal } from "./principals/principal-
 import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
+import { ProjectNotes } from "./projects/project-notes.ts";
 import { ProjectService } from "./projects/project-service.ts";
 import { Presence } from "./push/presence.ts";
 import { PushService } from "./push/push-service.ts";
@@ -494,16 +495,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     ...(deps.clock ? { now: deps.clock } : {}),
   });
-  app.decorate(
-    "projects",
-    new ProjectService({
-      db: deps.db,
-      acl,
-      log: app.log,
-      changed: projectsChanged,
-      actions: orgActions,
-    }),
-  );
   app.decorate("orgActions", orgActions);
   // C1: every Inbox write tells its people once it has committed.
   const inbox = new InboxStore({ db: deps.db, store, bus, log: app.log });
@@ -1083,6 +1074,28 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     loopGuard,
     attachedPaths: (agentId, rows) => app.uploads.attachedPaths(agentId, rows),
   });
+  app.decorate(
+    "projects",
+    new ProjectService({
+      db: deps.db,
+      acl,
+      drive,
+      notes: new ProjectNotes({
+        db: deps.db,
+        store,
+        adopt: (agentId, rowId) => runtimes.adoptNotice(agentId, rowId),
+        place: async (agentId) => {
+          const agent = await store.agentByIdSystem(agentId);
+          if (!agent) throw new Error(`There is no agent ${agentId}.`);
+          return placeOf({ db: deps.db, resolver, runtimes, runners }, agent);
+        },
+        log: app.log,
+      }),
+      log: app.log,
+      changed: projectsChanged,
+      actions: orgActions,
+    }),
+  );
   const configChanges = new ConfigChanges({
     agents: dbConfigChangeAgents(deps.db, resolver, configStore),
     store,
@@ -1819,6 +1832,25 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   return app;
 }
 
+/** Where an agent sees the drive, on the runner its workspace runs on (a session's is its parent's). */
+async function placeOf(
+  d: {
+    db: Db;
+    resolver: ConfigResolver;
+    runtimes: Pick<AgentRuntimes, "startedOf">;
+    runners: Pick<RunnerRegistry, "get">;
+  },
+  a: AgentRecord,
+): Promise<{ driveRoot: string; host: boolean }> {
+  const name = await d.resolver.runnerOf(a, d.runtimes.startedOf(workspaceOwner(a)));
+  const runner = name === undefined ? undefined : d.runners.get(name);
+  if (!runner) throw new Error("the agent's runner isn't known");
+  return {
+    driveRoot: runner.isolation.paths(await ownerRef(d.db, a)).driveRoot,
+    host: !runner.isolation.capabilities.sandboxed,
+  };
+}
+
 /**
  * Binds the agent listener (spec §5.1, §5.3) with the Brownie MCP behind it. With `BROWNIE_AGENT_PORT=0` the port
  * the OS chose becomes `config.agentPort` before any agent can start. It also answers on `BROWNIE_AGENT_SOCKET`.
@@ -1884,12 +1916,8 @@ async function listenForAgents(
         d.harnesses.get(started.harness).harnessCapabilities.sessions;
       const agentByRef = (ref: string) => d.store.agentByRef(ref, viewer);
       // The drive's mount on the runner this agent's workspace runs on: a session's is its parent's.
-      const driveRootOf = async (a: AgentRecord) => {
-        const name = await d.resolver.runnerOf(a, d.runtimes.startedOf(workspaceOwner(a)));
-        const runner = name === undefined ? undefined : d.org.runners.get(name);
-        if (!runner) throw new Error("the agent's runner isn't known");
-        return runner.isolation.paths(await ownerRef(d.db, a)).driveRoot;
-      };
+      const driveRootOf = async (a: AgentRecord) =>
+        (await placeOf({ ...d, runners: d.org.runners }, a)).driveRoot;
       return [
         sendMessageTool(d.router, started?.harness),
         replyTool(d.router, started?.harness),

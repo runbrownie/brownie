@@ -3,7 +3,7 @@ import { inArray, notInArray, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import { ownerDisabled } from "./disabled-owners.ts";
 
-const { agents, projectAgents, projects } = schema;
+const { agents, principals, projectAgents, projects } = schema;
 
 type Subject = { id: string; generation: number };
 
@@ -111,4 +111,26 @@ export async function broughtAlong(
       ({ root, sessions, spawned }) => [root, { sessions, spawned }],
     ),
   );
+}
+
+/**
+ * These agents and the live sessions and spawned agents they bring along (the walk of `subjectsByProject`, with the
+ * sessions), each once. `ref` is the given agent's; `own` marks that agent itself.
+ */
+export async function withThoseAlong(
+  db: Pick<Db, "execute">,
+  agentIds: string[],
+): Promise<{ id: string; ref: string; own: boolean }[]> {
+  if (agentIds.length === 0) return [];
+  const r = await db.execute(sql`
+    with recursive down(root, id, depth) as (
+      select ${agents.id}, ${agents.id}, 0 from ${agents} where ${inArray(agents.id, agentIds)}
+      union
+      select down.root, ${agents.id}, down.depth + 1 from down join ${agents} on ${agents.reportsTo} = down.id
+        where ${agents.kind} <> 'persistent' and down.depth < 32)
+    select down.id as id, ${principals.ref} as ref, down.depth = 0 as own
+      from down join ${agents} on ${agents.id} = down.id join ${principals} on ${principals.id} = down.root
+      where ${liveAgent}
+      order by down.depth, down.id`);
+  return r as unknown as { id: string; ref: string; own: boolean }[];
 }
