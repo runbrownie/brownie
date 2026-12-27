@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { agentYamlSchema } from "@brownie/shared";
 import {
   afterAll,
@@ -15,7 +18,7 @@ import {
 } from "vitest";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
-import { inspectDrive } from "../library/library-index.ts";
+import { inspectDrive, LibraryIndex } from "../library/library-index.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import {
@@ -603,6 +606,81 @@ describe("retries", () => {
       expect(drive.acl(skillDir)).toEqual([{ ...rw(a), write: false }]);
     },
   );
+
+  /** An agent with a host skill that holds a 3 MB file the drive doesn't have yet: its upload may take 13 s. */
+  async function bigSkill() {
+    const claude = mkdtempSync(path.join(tmpdir(), "bwn-upload-"));
+    onTestFinished(() => rmSync(claude, { recursive: true, force: true }));
+    const local = path.join(claude, "skills", "big");
+    mkdirSync(local, { recursive: true });
+    writeFileSync(path.join(local, "SKILL.md"), "---\nname: big\n---\n");
+    writeFileSync(path.join(local, "model.bin"), Buffer.alloc(3 * 1024 * 1024));
+    const drive = createFakeDrive({ timeoutMs: TIMEOUT });
+    const reads = answeredReads(drive);
+    const a = await agent();
+    const carriers = skillCarriers({
+      configs: {
+        all: async () => [{ ref: testRef(a), yaml: { ...agentYaml, skills: ["big"] } }],
+        bundledSkills: async () => [],
+      },
+      kits: { peekLayer: async () => ({ skills: [] }) as never },
+      library: new LibraryIndex({
+        db: t.db,
+        readModel: { agents: async () => [] },
+        store: { sources: async () => [], agents: async () => [] },
+        hostClaudeDir: claude,
+        drive: reads.drive,
+        profiles: () => {
+          throw new Error("not read here");
+        },
+      }),
+    });
+    const { acl, log, pass } = setup({ drive, skillCarriers: () => reads.read(carriers) });
+    const folder = libraryFolder("host", "big");
+    const file = `${folder}/model.bin`;
+    const release = drive.hold("write", file);
+    let over = false;
+    const synced = acl.attempt([{ kind: "skills" }]).finally(() => {
+      over = true;
+    });
+    await vi.waitFor(() => expect(drive.waiting("write")).toBe(1), { timeout: 10_000 });
+    /** Whether the job is over once `ms` more have passed. */
+    const overAfter = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((r) => setImmediate(r));
+      return over;
+    };
+    const list = [{ ...rw(a), write: false }];
+    return { drive, log, pass, folder, file, release, synced, overAfter, list };
+  }
+
+  test("a skill's file may take longer than 10 s to upload, by its size", async () => {
+    const s = await bigSkill();
+    expect(await s.overAfter(12_500)).toBe(false);
+    s.release();
+    await s.synced;
+    expect(s.log.error).not.toHaveBeenCalled();
+    expect(s.drive.files().has(s.file)).toBe(true);
+    expect(s.drive.acl(s.folder)).toEqual(s.list);
+  });
+
+  test("an upload that hangs fails at its limit, is named in the log, and is tried again", async () => {
+    const s = await bigSkill();
+    expect(await s.overAfter(12_800)).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await s.synced;
+    expect(s.drive.acl(s.folder)).toBeUndefined();
+    expect(s.log.error).toHaveBeenCalledTimes(1);
+    expect(s.log.error.mock.calls[0]?.[0]).toMatchObject({
+      err: {
+        code: "timeout",
+        message: `Uploading the skill file ${s.file} (3.0 MB) failed: The drive didn't answer in time.`,
+      },
+    });
+    await s.pass(1000);
+    expect(s.drive.files().has(s.file)).toBe(true);
+    expect(s.drive.acl(s.folder)).toEqual(s.list);
+  });
 });
 
 describe("the lists of an archived agent", () => {

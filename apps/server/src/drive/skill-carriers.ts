@@ -3,22 +3,46 @@ import { DEFAULT_KIT } from "../kits/carries.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
 import type { SkillCarrier } from "./acl-sync.ts";
-import { callFailure, type DriveClient, noAnswer } from "./client.ts";
+import { callFailure, type DriveClient, DriveError, noAnswer } from "./client.ts";
+
+const MB = 1024 * 1024;
+
+/** An upload's limit: 10 s, and 1 s more for each MB. */
+const uploadLimitMs = (bytes: number) => 10_000 + Math.ceil((bytes / MB) * 1000);
+
+/** The upload's error, with the file (its path has the skill's name) and its size: the log and a failed start show it. */
+const uploadFailure = (err: unknown, path: string, bytes: number) =>
+  err instanceof DriveError
+    ? new DriveError(
+        err.status,
+        err.code,
+        `Uploading the skill file ${path} (${(bytes / MB).toFixed(1)} MB) failed: ${err.message}`,
+        { cause: err },
+      )
+    : err;
 
 /**
  * `base`, whose calls each have a time limit, for one `read` at a time. Once a call gets no answer, that read's later
  * calls fail at once and the read fails with it: the stores take a failed call for "nothing there", so it would go on,
  * one limit per call, and answer something wrong. A `readStream` answers at the headers, so an error of its body later
- * counts as well.
+ * counts as well. The read's only writes are the uploads of changed skill files (`LibraryIndex`), each with a limit by its
+ * file's size.
  */
 export function answeredReads(base: DriveClient): {
   drive: DriveClient;
   read<T>(fn: () => Promise<T>): Promise<T>;
 } {
   let lost: { err: unknown } | undefined;
+  const upload: DriveClient["write"] = async (path, body, o) => {
+    if (!Buffer.isBuffer(body)) return base.write(path, body, o);
+    const timeoutMs = uploadLimitMs(body.length);
+    return base.write(path, body, { ...o, timeoutMs }).catch((err) => {
+      throw uploadFailure(err, path, body.length);
+    });
+  };
   const drive = new Proxy(base, {
     get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver);
+      const value = prop === "write" ? upload : Reflect.get(target, prop, receiver);
       if (typeof value !== "function" || prop === "as") return value;
       return async (...args: unknown[]) => {
         if (lost) throw lost.err;

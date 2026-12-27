@@ -45,8 +45,8 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
 };
 
 /**
- * An in-memory drive that holds the same contract as the real one (see drive-contract.ts). With `timeoutMs`, a call
- * that takes longer fails as the real client's does, and the drive still carries it out later.
+ * An in-memory drive that holds the same contract as the real one (see drive-contract.ts). With `timeoutMs` (or a
+ * write's own), a call that takes longer fails as the real client's does, and the drive still carries it out later.
  */
 export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   acl(path: string): AclEntry[] | undefined;
@@ -360,7 +360,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
           }
           return (fn as (...a: unknown[]) => Promise<unknown>)(...args);
         };
-        return o.timeoutMs === undefined ? run() : timed(run(), o.timeoutMs);
+        const own = method === "write" ? (args[2] as { timeoutMs?: number })?.timeoutMs : undefined;
+        const timeoutMs = own ?? o.timeoutMs;
+        return timeoutMs === undefined ? run() : timed(run(), timeoutMs);
       },
     ]),
   ) as unknown as Omit<DriveClient, "as">;

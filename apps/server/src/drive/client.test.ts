@@ -154,6 +154,19 @@ describe("a drive that doesn't answer", () => {
     }
   });
 
+  test("a write's own limit takes the place of the client's", async () => {
+    const { drive } = await over((req, res) => {
+      req.resume();
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      }, 200);
+    }, 50);
+    const body = Buffer.from("x");
+    await expect(drive.write("/d/f", body)).rejects.toMatchObject({ code: "timeout" });
+    await expect(drive.write("/d/f", body, { timeoutMs: 5000 })).resolves.toBeDefined();
+  });
+
   test.each<[string, RequestListener]>([
     ["before its answer", (req) => req.socket.destroy()],
     [

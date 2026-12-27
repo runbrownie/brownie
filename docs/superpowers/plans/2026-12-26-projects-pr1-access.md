@@ -14,7 +14,7 @@
 
 The index's Global Constraints apply in full. Branch `spec/projects`.
 - **Safe to merge alone:** after boot every live agent can use Everyone, no text points at a folder that isn't there, and `/team` is neither read nor written.
-- Every drive call made inside the queue is limited to 10 s. A retry waits 1, 2, 4… up to 60 s.
+- Every drive call made inside the queue is limited to 10 s, the upload of a changed skill file to 10 s plus 1 s per MB. A retry waits 1, 2, 4… up to 60 s.
 - Nothing waits for the queue while it holds a row lock or an open transaction. A job never calls another `AclSync` method: it would wait for itself.
 - mindmount allows 1,000 entries per list. Don't work around it; keep the comment that says so.
 
@@ -150,7 +150,7 @@ A refused call is tried up to three times in one job. A blocked folder, a list t
 
 **`create`** uses an empty folder of nobody's, in the same order as a gone one. A folder that holds something, somebody's folder, a file or a link is `taken`, and its list isn't touched: it looks inside before it writes the empty list, and again after. A create or a save that fails leaves the empty folder.
 
-**Who has which skill or account** is read with a limit of 10 s in all, as for one drive call.
+**Who has which skill or account** is read with a limit of 10 s for each drive call, and none for the whole read. The upload of a changed skill file in it gets 10 s plus 1 s per MB, and its error names the file and its size.
 
 A folder that was put back or made again is logged with `log.warn`, with the project and what was done. Any other job that fails is logged at each run. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
 

@@ -50,10 +50,11 @@ export interface DriveClient {
   readStream(
     path: string,
   ): Promise<{ body: NodeJS.ReadableStream; size: number; etag: string } | undefined>;
+  /** `timeoutMs`: this call's own limit, in place of the client's. */
   write(
     path: string,
     body: Buffer | NodeJS.ReadableStream,
-    o?: { ifMatch?: string; ifNoneMatch?: "*" },
+    o?: { ifMatch?: string; ifNoneMatch?: "*"; timeoutMs?: number },
   ): Promise<{ etag: string }>;
   /** `ifNoneMatch: "*"`: a file already at `to` fails the copy (the drive's `stale`) and is never replaced. */
   copy(from: string, to: string, o?: { ifNoneMatch?: "*" }): Promise<void>;
@@ -159,6 +160,7 @@ export function httpDriveClient(o: {
       json?: unknown;
       body?: Buffer | NodeJS.ReadableStream;
       headers?: Record<string, string>;
+      timeoutMs?: number;
     } = {},
   ): Promise<Response> => {
     const headers: Record<string, string> = {
@@ -175,12 +177,13 @@ export function httpDriveClient(o: {
         ? new Uint8Array(init.body)
         : (Readable.from(init.body) as unknown as RequestInit["body"]);
     }
+    const timeoutMs = init.timeoutMs ?? o.timeoutMs;
     return doFetch(`${base}${pathAndQuery}`, {
       method,
       headers,
       body,
       duplex: "half",
-      ...(o.timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(o.timeoutMs) }),
+      ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
     } as RequestInit).catch(failed);
   };
   const query = (p: string, extra: Record<string, string> = {}) =>
@@ -259,7 +262,7 @@ export function httpDriveClient(o: {
       const headers: Record<string, string> = {};
       if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
-      const res = await call("PUT", file(p), { body, headers });
+      const res = await call("PUT", file(p), { body, headers, timeoutMs: opts.timeoutMs });
       const meta = await json<EntryMeta>(res);
       return { etag: meta.etag ?? "" };
     },
