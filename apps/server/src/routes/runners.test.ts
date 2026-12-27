@@ -1317,3 +1317,18 @@ test.each(["host-key", "trust", "repin"])(
     expect(res.json().error.code).toBe("this_machine_runner");
   },
 );
+
+test.each(["host", "docker"])("Brownie restarts with a saved SSH %s runner", async (isolation) => {
+  const own = await makeTestApp();
+  try {
+    await own.sql`insert into runners (name, connection, isolation, ssh_host, ssh_user)
+      values ('saved-box', 'ssh', ${isolation}, 'saved-box.lan', 'ubuntu')`;
+    await own.app.close();
+
+    const restarted = await own.reopen();
+
+    expect(restarted.app.runners.get("saved-box")?.isolation.kind).toBe(isolation);
+  } finally {
+    await own.close();
+  }
+});

@@ -141,7 +141,7 @@ export class ContainerManager {
   constructor(d: {
     docker: DockerClient;
     log: RuntimeLog;
-    /** Every adapter's `binary.imageLabel` by harness id, read per `ensure` (the registry is built after this). */
+    /** Every adapter's `binary.imageLabel` by harness id, read per `ensure`. */
     imageLabels: () => Record<HarnessId, string>;
     /** The server id (`team_settings.server_id`): its first 6 hex characters name everything, and it labels it all. */
     serverId: () => Promise<string>;
