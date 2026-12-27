@@ -1062,9 +1062,14 @@ test("deleting a session removes its config folder and nothing else", async () =
   const { session } = await startSession("pricing");
   const other = await startSession("launch");
   const folder = `/agents/${cpo.ref}`;
-  // The session's own folders: Claude's with its snapshot and memory link, and a Codex home with a file in it.
+  // The session's own folders: Claude's with its snapshot and memory link, a Codex and an Antigravity home with a file in each.
   await putDriveFile(t.drive, path.join(folder, `.codex-home-${session.ref}`, "x.json"), "{}");
-  const mine = [`.claude-config-${session.ref}`, `.codex-home-${session.ref}`];
+  await putDriveFile(t.drive, path.join(folder, `.agy-home-${session.ref}`, "x.json"), "{}");
+  const mine = [
+    `.agy-home-${session.ref}`,
+    `.claude-config-${session.ref}`,
+    `.codex-home-${session.ref}`,
+  ];
   const before = await driveTree(t.drive, folder);
   expect(Object.keys(before).filter((k) => mine.includes(k))).toEqual(mine);
   await t.app.agents.archive(session.ref, human());
