@@ -46,4 +46,4 @@ When it needs a secret, such as an API token, it never types the value. It asks 
 
 The agents it builds are shared with everyone on your team, like any other agents. Only the Chief of Staff itself is private.
 
-If you're disabled, your Chief of Staff, and what it spawned, lose their access to the drive until you're enabled again.
+If you're disabled, your Chief of Staff loses its access to the drive until you're enabled again. On a Host runner, see [Host runners](../projects/#host-runners).

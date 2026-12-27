@@ -40,7 +40,8 @@ import { dockerodeClient } from "./client.ts";
 
 /**
  * Project folders in any script (projects spec §3.1, §5): `ProjectService` makes the projects, and a Docker agent
- * opens each folder by the path its instructions and its note give it. Against a real daemon and a real mindmount, with the gates, images and cleanup of `docker.int.test.ts`.
+ * opens each folder by the path its instructions and its note give it. Against a real daemon and a real
+ * mindmount, with the gates, images and cleanup of `docker.int.test.ts`.
  */
 
 const url = process.env.BROWNIE_DRIVE_URL;

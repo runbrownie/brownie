@@ -13,7 +13,7 @@ There are no project pages in the app yet. A [Chief of Staff](../chief-of-staff/
 |---|---|
 | An agent assigned to the project | Read and write |
 | Its [sessions](../sessions/) and [spawned agents](../spawning/) | The same as their agent |
-| A Chief of Staff, and what it spawns | Read and write, every project |
+| A Chief of Staff | Read and write, every project |
 | The manager of an assigned agent | None, unless it is assigned too |
 | Any other agent | None |
 
@@ -49,7 +49,7 @@ For a signed-in person, the API has:
 | `PUT /api/projects/:id/agents/:ref` | Add an agent |
 | `DELETE /api/projects/:id/agents/:ref` | Remove an agent |
 
-A new project's folder starts with a `README.md` holding its name and description. If some of the chosen agents can't be added, the project is still created, and the answer names them.
+A new project's folder starts with a `README.md` holding its name and description. An agent that can't be assigned refuses the whole request. If adding the agents fails after the project is saved, the project stays and the answer names them.
 
 Removing an agent stops its access. What it wrote in the folder stays.
 
@@ -58,26 +58,26 @@ Removing an agent stops its access. What it wrote in the folder stays.
 A name can be in any script, with 1 to 40 characters.
 
 - It needs at least one letter or number.
-- It can't contain `<` or `>`, or control and invisible characters.
+- It can't contain `<` or `>`, control characters or invisible characters, except the joiners and variation selectors that Persian, Indic and emoji text need.
 - Any run of white space becomes one ordinary space, and spaces at the ends are removed.
 - Two projects can't have the same name. Letter case doesn't count.
 - `Everyone` is taken.
 
 A description can have up to 300 characters.
 
-The folder is made from the name once: in lowercase, keeping letters and numbers, with `-` for everything else. "Q3/Q4 launch" gets `shared/q3-q4-launch/`. If that folder is taken, it gets `-2`, and so on. Renaming a project doesn't change its folder.
+The folder is made from the name once: in lowercase, keeping letters, numbers and their marks, with `-` for everything else. Width and compatibility forms are folded first, so a full-width letter becomes an ordinary one. "Q3/Q4 launch" gets `shared/q3-q4-launch/`. If that folder is taken, it gets `-2`, and so on. Renaming a project doesn't change its folder.
 
 ## What agents are told
 
-- **Instructions.** An agent's instructions have a "Shared files" section with the `shared/everyone/` folder and each of its projects: the folder's full path on its runner, the name and the description. A description is marked as information, not instructions. The section is written when the agent starts.
+- **Instructions.** An agent's instructions have a "Shared files" section with the `shared/everyone/` folder and its projects: the folder's full path on its runner, the name and the description. It lists at most 25 projects, then points to `list_projects` for the rest. A description is marked as information, not instructions. The section is written when the agent starts.
 - **Notes.** An agent gets a note when it is added to a project or removed from one, and when one of its projects is renamed or gets a new description. Its sessions and spawned agents get the note too. A note never wakes a sleeping agent: it reads it with its next message.
 
 ## When a project's folder needs repair
 
-"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie closes the project to its agents until then, and adding or removing an agent fails. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
+"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then, and adding or removing an agent fails. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
 
 The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops its access in the meantime.
 
 ## When a person is disabled
 
-While a person is disabled, their Chief of Staff, and what it spawned, lose their access to the drive, until the person is enabled again. That covers projects, `shared/everyone/` and their own folders. Persistent agents that the Chief of Staff created keep their access.
+While a person is disabled, their Chief of Staff loses its access to the drive, until the person is enabled again. That covers projects, `shared/everyone/` and their own folders. Persistent agents that the Chief of Staff created keep their access. On a Host runner, see [Host runners](#host-runners).
