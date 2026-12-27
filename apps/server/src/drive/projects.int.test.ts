@@ -166,7 +166,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
         await expect(
           acl.exclusive((lists) => lists.write(projectId, { without: [agent] })),
-        ).rejects.toMatchObject({ name: "FolderBlockedError", place: path, gone });
+        ).rejects.toMatchObject({ name: "FolderBlockedError", place: path, stillHasAccess: !gone });
 
         await soon(reads(agent, `${path}/other.md`)).toBeUndefined();
         expect((await admin.stat(path))?.id).toBe(other);
@@ -219,7 +219,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     }
   });
 
-  test("two projects at each other's place: nobody reads either, and both get their own lists once one is away", async () => {
+  test("two projects at each other's place: nobody reads either, and both get their own lists once a person puts them back", async () => {
     const [p, q] = [await setup(), await setup()];
     const away = elsewhere();
     const jobs = [p, q].map(({ projectId }) => ({ kind: "project", projectId }) as const);
@@ -236,9 +236,13 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       await p.acl.attempt(jobs);
       expect([(await admin.stat(q.path))?.id, (await admin.stat(p.path))?.id]).toEqual(ids);
       await soon(all).toEqual([undefined, undefined, undefined, undefined]);
+      await expect(
+        p.acl.exclusive((lists) => lists.write(p.projectId, { without: [p.agent] })),
+      ).rejects.toMatchObject({ place: p.path, stillHasAccess: false });
 
       await admin.move(p.path, `${away}/x`);
-      await p.acl.attempt(jobs);
+      await admin.move(q.path, p.path);
+      await admin.move(`${away}/x`, q.path);
       await p.acl.attempt(jobs);
       expect([(await admin.stat(p.path))?.id, (await admin.stat(q.path))?.id]).toEqual(ids);
       await soon(all).toEqual(["plan", undefined, undefined, "plan"]);

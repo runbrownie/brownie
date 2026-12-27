@@ -73,6 +73,8 @@ type Owner = { job: WriteJob; project: Named; deleting: boolean };
 
 /** A folder in `/shared` and the list it must have. */
 type SharedFolder = {
+  /** The job that writes its list. */
+  job: WriteJob;
   project: Named;
   /** Directly in `/shared`: the only path its list is ever written at. */
   place: string;
@@ -129,8 +131,11 @@ export class FolderBlockedError extends NotAtPlaceError {
   constructor(
     /** The path where the folder should be. */
     readonly place: string,
-    /** The drive answered that the folder no longer exists; false when it is somewhere else. */
-    readonly gone: boolean,
+    /**
+     * The folder was found, and not at another shared folder's place. Otherwise it is gone or its list may be empty, so
+     * nobody may say that its agents still have access.
+     */
+    readonly stillHasAccess: boolean,
   ) {
     super(`Something else is at ${place}.`, false);
   }
@@ -196,9 +201,13 @@ export class AclSync {
   #retrying = false;
   /**
    * The lists that a write without an answer may still land on. No `timer`: waiting for a write that works. `last`: the
-   * minute after it is over, so the next one that works settles it.
+   * minute after it is over, so the next one that works settles it. `link`: one was at the folder's place since, so the
+   * late write may land on what it links to, and no answer would say so (`#retryPass`).
    */
-  readonly #unsettled = new Map<string, { timer?: NodeJS.Timeout; last?: boolean }>();
+  readonly #unsettled = new Map<
+    string,
+    { timer?: NodeJS.Timeout; last?: boolean; link?: boolean }
+  >();
   #waiters: (() => void)[] = [];
   /** The jobs whose minute is over and whose second write is in the queue. */
   readonly #due = new Set<WriteJob>();
@@ -206,8 +215,6 @@ export class AclSync {
   readonly #blockedLogged = new Set<string>();
   /** The `shared` job is in the queue because a list reached another folder. */
   #sharedQueued = false;
-  /** Runs the `shared` job a minute after a link was seen at a shared folder's place. */
-  #linkSeen: NodeJS.Timeout | undefined;
   #stopped = false;
 
   constructor(
@@ -293,7 +300,6 @@ export class AclSync {
     this.#stopped = true;
     clearTimeout(this.#retry);
     this.#retry = undefined;
-    clearTimeout(this.#linkSeen);
     for (const u of this.#unsettled.values()) clearTimeout(u.timer);
     this.#wake();
   }
@@ -517,11 +523,16 @@ export class AclSync {
     this.#retry.unref();
   }
 
-  /** Every failed job once, up to the first that the drive doesn't answer. */
+  /**
+   * Every failed job once, up to the first that the drive doesn't answer. After one whose late write may land through a
+   * link, every project and Everyone gets its own list again, once in a pass. That doesn't count as something that
+   * worked: the next pass would come after a second each time.
+   */
   async #retryPass(): Promise<void> {
     this.#retrying = true;
     try {
       let wrote = false;
+      let shared = false;
       for (const [key, job] of [...this.#failed]) {
         if (this.#stopped) return;
         // A job earlier in this pass did it.
@@ -529,6 +540,10 @@ export class AclSync {
         const r = await this.#run(job);
         wrote ||= r.wrote;
         if (r.silent) break;
+        if (shared || !this.#failed.has(key) || !this.#unsettled.get(key)?.link) continue;
+        if (this.#stopped) return;
+        shared = true;
+        if ((await this.#run({ kind: "shared" })).silent) break;
       }
       this.#retryMs =
         wrote || this.#failed.size === 0
@@ -577,8 +592,9 @@ export class AclSync {
   /** An earlier write of the job's lists may still land: the minute starts with the next one that works. */
   #unsettle(job: WriteJob): void {
     const key = keyOf(job);
-    clearTimeout(this.#unsettled.get(key)?.timer);
-    this.#unsettled.set(key, {});
+    const before = this.#unsettled.get(key);
+    clearTimeout(before?.timer);
+    this.#unsettled.set(key, { link: before?.link });
   }
 
   /** The second write. Once the drive doesn't answer, the others that are due go to the retry, so they hold up nothing. */
@@ -734,6 +750,7 @@ export class AclSync {
   async #everyone(): Promise<void> {
     const live = await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL);
     return this.#sharedFolder({
+      job: { kind: "everyone" },
       project: EVERYONE_NAMED,
       place: EVERYONE,
       id: await this.#everyoneId(),
@@ -761,6 +778,7 @@ export class AclSync {
     const subjects =
       o.empty || row.archivedAt ? [] : await projectSubjects(db, row.id, { without: o.without });
     return this.#sharedFolder({
+      job: { kind: "folder", folder },
       project: { id: row.id, name: row.name },
       place,
       id: row.folderId,
@@ -870,6 +888,8 @@ export class AclSync {
     there: DriveEntry,
     real?: DriveEntry,
   ): Promise<FolderBlockedError> {
+    const unsettled = this.#unsettled.get(keyOf(f.job));
+    if (unsettled && there.kind === "link") unsettled.link = true;
     const owner = await this.#ownerOf(there.id);
     const id = await this.#close(f.place, there, owner);
     const path = real?.path ?? (f.id === null ? "not made yet" : "gone");
@@ -887,7 +907,14 @@ export class AclSync {
         `Something else is at the place of a shared folder. Agents can't be removed from ${whose} until this is sorted out.`,
       );
     }
-    return new FolderBlockedError(f.place, !real);
+    return new FolderBlockedError(f.place, !!real && !(await this.#isPlace(real.path)));
+  }
+
+  /** Whether a project's folder or Everyone's belongs at this path. */
+  async #isPlace(path: string): Promise<boolean> {
+    if (path === EVERYONE) return true;
+    const rows = await this.d.db.select({ folder: projects.folder }).from(projects);
+    return rows.some(({ folder }) => projectFolder(folder) === path);
   }
 
   /**
@@ -899,10 +926,7 @@ export class AclSync {
     // Before the call: one without an answer may empty the list all the same.
     if (owner && !owner.deleting) this.#keep(owner.job);
     // A list written on a link would go to what it links to.
-    if (there.kind === "link") {
-      this.#sharedLater();
-      return there.id;
-    }
+    if (there.kind === "link") return there.id;
     const { id } = await this.d.drive.setAcl(place, []);
     if (id !== there.id && (await this.#ownerOf(id))) this.#reachedAnother(place, id);
     return id;
@@ -917,21 +941,6 @@ export class AclSync {
       this.#sharedQueued = false;
       if (!this.#stopped) await this.#run({ kind: "shared" });
     });
-  }
-
-  /**
-   * While a link is at a shared folder's place, a write without an answer may land on what it links to, and no answer
-   * would say so. So every project and Everyone gets its own list again each minute.
-   */
-  #sharedLater(): void {
-    if (this.#stopped || this.#linkSeen) return;
-    this.#linkSeen = setTimeout(() => {
-      this.#linkSeen = undefined;
-      this.#background(async () => {
-        if (!this.#stopped) await this.#run({ kind: "shared" });
-      });
-    }, SETTLE_MS);
-    this.#linkSeen.unref();
   }
 
   /** Whose folder has this id. */

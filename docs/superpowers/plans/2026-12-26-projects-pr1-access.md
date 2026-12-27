@@ -136,12 +136,12 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 3. If it isn't there, look the id up with `find([folder_id])`, then look at the place again.
    - **Somewhere else, and nothing at its place:** move it back, check the id at its place, write the list.
    - **Gone, and nothing or an empty folder of nobody's at its place:** write an empty list there, then look inside, hidden and nested entries included. Check that the id is nobody else's and at the place, turn history on, store the id, write the list. Only a lookup that answered counts as gone.
-   - **Anything else at its place:** blocked. No list is written on a link, and while one is there the `shared` job runs each minute: a late write goes to what it links to. Anything else has its list emptied, every time, another project's folder and Everyone's too. The job of such a folder goes into the retry set, so it gets its own list again once it is at its own place. All of it stays where it is, and the job is retried.
+   - **Anything else at its place:** blocked. No list is written on a link. If the project's own list is unsettled while one is there, a late write may go to what it links to: until the list is settled, the `shared` job runs at each retry of this one, and what it writes doesn't shorten the wait for the next retry. Anything else has its list emptied, every time, another project's folder and Everyone's too. The job of such a folder goes into the retry set, so it gets its own list again once it is at its own place. All of it stays where it is, and the job is retried.
 4. The list is empty for an archived project, else `projectSubjects`.
 
 A refused call is tried up to three times in one job. A blocked folder, a list that reached another folder, a timeout and a lost connection end the job at once. No list of a project or Everyone is ever written outside `/shared`.
 
-**Blocked** has its own error type, `FolderBlockedError`, with `place` (the expected path) and `gone` (the lookup answered that the folder no longer exists; false when it is somewhere else). The log gets one error for each situation in each run of the server: the project's name and id (or Everyone), the expected path, what is there with its id and its owner's name and id, where the folder is with its id, and that agents can't be removed until this is sorted out.
+**Blocked** has its own error type, `FolderBlockedError`, with `place` (the expected path) and `stillHasAccess` (true only if the project's folder was found and isn't at another project's or Everyone's place; otherwise its list may be empty). The log gets one error for each situation in each run of the server: the project's name and id (or Everyone), the expected path, what is there with its id and its owner's name and id, where the folder is with its id, and that agents can't be removed until this is sorted out.
 
 **`create`** uses an empty folder of nobody's, in the same order as a gone one. A folder that holds something, somebody's folder, a file or a link is `taken`, and its list isn't touched: it looks inside before it writes the empty list, and again after. A create or a save that fails leaves the empty folder.
 
@@ -170,8 +170,8 @@ A folder that was put back or made again is logged with `log.warn`, with the pro
   - a sync queued while `exclusive` takes an agent off and saves it can't put the agent back;
   - a folder that is elsewhere: back at its place, right list, one log line;
   - something else at its place (a folder with contents, hidden or nested ones too, a file, a link, another project's folder, Everyone's), with the folder elsewhere and with it gone: everything stays, nobody is on the list of what is there, before anyone looks inside, and nothing is written on a link; once that is away, the retry works;
-  - a removal then fails with `FolderBlockedError`, with the right `place` and `gone`; the log names both sides once, and again after a restart;
-  - another project's folder or Everyone's at its place has its list emptied, goes home by its own job when its place is free, and has its right list there; two at each other's place both stay with nobody on their lists, also after a late write, until one is away;
+  - a removal then fails with `FolderBlockedError`, with the right `place` and `stillHasAccess` (the folder elsewhere, gone, at another project's place, at Everyone's); the log names both sides once, and again after a restart;
+  - another project's folder or Everyone's at its place has its list emptied, goes home by its own job when its place is free, and has its right list there; two at each other's place both stay with nobody on their lists, also after a late write or a restart, until one is away or a person puts both back;
   - something else arrives when the folder is moved back: nobody stays on its list, and it stays;
   - the move back is refused: three tries, nothing written, and a removal through `exclusive` fails; once the drive works, the retry puts the folder back and the agent still has its row and its access;
   - in every test: no list of a project or Everyone is written outside `/shared`;

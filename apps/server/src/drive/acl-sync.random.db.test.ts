@@ -64,8 +64,12 @@ type Project = { id: string; place: string };
 const CALLS = ["stat", "list", "find", "setAcl", "setAnchor", "move", "removeFolder"] as const;
 const CHANGING: readonly string[] = ["setAcl", "setAnchor", "move", "removeFolder"];
 
-/** `harsh`: changes come far more often. */
-async function run(seed: number, harsh: boolean) {
+/**
+ * `harsh`: changes come far more often. `settled`: after every step the late writes land and time passes, and then no
+ * project's folder has another project's agents. Without it, writes are still on their way from one step to the next.
+ */
+async function run(seed: number, o: { harsh?: boolean; settled?: boolean } = {}) {
+  const { harsh = false, settled = false } = o;
   const r = random(seed);
   ids.next = seed * 1_000_000;
   // Earlier seeds leave no project and no agent that any list is about.
@@ -252,14 +256,14 @@ async function run(seed: number, harsh: boolean) {
     for (const x of rows) had.get(p.id)?.add(x.id);
   };
   /** No agent is on the folder of a project that it never had, wherever that folder is. */
-  const separate = async () => {
+  const separate = async (when: string) => {
     for (const p of projects) {
       const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
       const at = (await raw.find([row?.id])).get(row?.id)?.path;
       const others = (at ? (drive.acl(at) ?? []) : []).filter(
         (e) => !had.get(p.id)?.has(e.principal.slice("user:".length).split(".")[0] as string),
       );
-      expect(others, `seed ${seed}: on the folder of ${p.place}`).toEqual([]);
+      expect(others, `seed ${seed}: on the folder of ${p.place} ${when}`).toEqual([]);
     }
   };
 
@@ -306,6 +310,12 @@ async function run(seed: number, harsh: boolean) {
         await disturb();
         await acl.attempt([{ kind: "shared" }]);
     }
+    if (!settled) continue;
+    troubled = false;
+    if (!booted) await restart();
+    for (let i = 0; i < 4; i++) await pass(MINUTE);
+    await separate(`after step ${step}`);
+    troubled = true;
   }
 
   troubled = false;
@@ -327,7 +337,7 @@ async function run(seed: number, harsh: boolean) {
   if (r.chance(0.5)) await swap();
   // From here on only time passes.
   for (let i = 0; i < 8; i++) await pass(MINUTE);
-  await separate();
+  await separate("at the end");
   // What the last job queued runs first, so nothing is written while a person is at it.
   for (let i = 0; i < 3; i++) await acl.attempt([]);
   // Then a person takes away what is at the place of each folder that is still blocked.
@@ -390,14 +400,16 @@ async function run(seed: number, harsh: boolean) {
   ).toEqual([]);
 }
 
-test.each(SEEDS)("after random changes, seed %i: the lists are right and no file is lost", (seed) =>
-  run(seed, false),
-);
-
-test.each(SEEDS)(
-  "after far more random changes, seed %i: the lists are right and no file is lost",
-  (seed) => run(100 + seed, true),
-);
+const KINDS = [
+  ["random changes", 0, {}],
+  ["far more random changes", 100, { harsh: true }],
+  ["random changes, settled after each", 200, { settled: true }],
+  ["far more random changes, settled after each", 300, { harsh: true, settled: true }],
+] as const;
+for (const [what, from, o] of KINDS)
+  test.each(SEEDS)(`after ${what}, seed %i: the lists are right and no file is lost`, (seed) =>
+    run(from + seed, o),
+  );
 
 test("the sequences have removals that worked and that failed, and folders that were blocked", () => {
   expect(removals).toBeGreaterThan(0);
