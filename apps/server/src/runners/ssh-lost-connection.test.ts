@@ -80,7 +80,7 @@ async function world() {
     // Not ed25519: ssh2 now and then generates one it cannot parse back.
     hostKey: makeHostKey("ecdsa"),
     user: "ubuntu",
-    authorizedKey: ssh2.utils.generateKeyPairSync("ed25519").public,
+    authorizedKey: ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 }).public,
     home: dir,
   });
   const bundle = path.join(bin, "bwn.js");
