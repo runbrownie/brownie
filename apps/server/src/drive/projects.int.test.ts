@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { schema } from "@brownie/db";
+import { eq, inArray } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { AgentTokens } from "../mcp/tokens.ts";
+import { agentRecords } from "../principals/principal-store.ts";
+import { SYSTEM } from "../principals/viewer.ts";
+import { moveWorkload } from "../runners/move.ts";
+import { upsertThisMachineRunners } from "../runners/runners-service.ts";
+import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { createTestDb } from "../test/helpers.ts";
-import { testRef } from "../test/principals.ts";
+import { seedTestUser, testRef } from "../test/principals.ts";
 import { AclSync } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
@@ -16,11 +24,13 @@ import {
   agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
+  EVERYONE,
   guardOf,
   projectFolder,
   SHARED,
 } from "./layout.ts";
 import { DrivePrepare } from "./prepare.ts";
+import { driveInFolder } from "./testing/drive-in-folder.ts";
 import { input } from "./testing/prepare-input.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
 
@@ -398,4 +408,238 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       await clean();
     }
   });
+});
+
+/**
+ * Who can open a project, as each agent's own token finds it (projects spec §2.1, §2.4). Brownie starts on a drive of
+ * its own (`driveInFolder`), so `/shared` holds these tests' folders only.
+ */
+describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  /** The drive's answer to a call: its status, and for a refusal all it says, without the project's name and the request's id. */
+  type Answers = Record<string, string>;
+
+  /** Two projects: `a` is assigned to `p`, and nobody to `q`. */
+  async function world() {
+    const t = await createTestDb();
+    const tokens = new DriveTokens(driveIssuer(secret as string));
+    const root = `/int-${randomUUID().slice(0, 8)}`;
+    const real = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const drive = driveInFolder(real, root);
+    const agent = async (kind: "persistent" | "ephemeral" | "session", reportsTo?: string) => {
+      const id = randomUUID();
+      await insertAgent(t.sql, { id, handle: `a-${id.slice(0, 8)}`, kind, reportsTo });
+      return id;
+    };
+    const manager = await agent("persistent");
+    const a = await agent("persistent", manager);
+    const spawned = await agent("ephemeral", a);
+    const bySession = await agent("ephemeral", await agent("session", a));
+    const chief = await agent("persistent", (await seedTestUser(t.db, "chief-owner")).id);
+    await t.sql`update agents set chief_of_staff = true where id = ${chief}`;
+    const chiefSpawned = await agent("ephemeral", chief);
+    const chiefCreated = await agent("persistent", chief);
+    const unassigned = await agent("persistent");
+    const project = async (folder: string) => {
+      const [row] = await t.sql`insert into projects (name, name_key, folder)
+        values (${folder}, ${folder}, ${folder}) returning id`;
+      return row?.id as string;
+    };
+    const p = await project("p");
+    await project("q");
+    await t.sql`insert into project_agents (project_id, agent_id) values (${p}, ${a})`;
+    const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+    await acl.syncAll();
+    for (const at of [projectFolder("p"), projectFolder("q"), EVERYONE])
+      await drive.write(`${at}/plan.md`, Buffer.from("plan"));
+
+    const call = async (token: string, method: string, path: string, body?: string) => {
+      const res = await fetch(`${url}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(body === undefined ? {} : { "content-type": "application/octet-stream" }),
+        },
+        body,
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    const names = async (id: string, generation = 0) =>
+      (
+        await httpDriveClient({
+          url: url as string,
+          token: async () => tokens.workload(id, generation),
+        }).list(`${root}${SHARED}`)
+      )
+        .map((e) => e.name)
+        .sort();
+    /** What the agent gets for a project's folder and a file in it, by their exact paths. */
+    const tries = async (id: string, folder: string, generation = 0): Promise<Answers> => {
+      const token = tokens.workload(id, generation);
+      const at = `${root}${projectFolder(folder)}`;
+      const file = `${at}/plan.md`;
+      const out: Answers = {};
+      for (const [what, method, path, body] of [
+        ["list", "GET", `/v1/list?path=${at}`],
+        ["stat the folder", "GET", `/v1/stat?path=${at}`],
+        ["stat a file", "GET", `/v1/stat?path=${file}`],
+        ["read", "GET", `/v1/files${file}`],
+        ["write", "PUT", `/v1/files${file}`, "plan"],
+        ["write a new file", "PUT", `/v1/files${at}/${id}.md`, "new"],
+      ] as const) {
+        const { status, text } = await call(token, method, path, body);
+        out[what] =
+          status < 300
+            ? "ok"
+            : `${status} ${text.replaceAll(at, "<folder>").replace(/"request_id":"[^"]*"/, "")}`;
+      }
+      return out;
+    };
+    return {
+      t,
+      drive,
+      acl,
+      p,
+      agents: { manager, a, spawned, bySession, chief, chiefSpawned, chiefCreated, unassigned },
+      names,
+      tries,
+      async close() {
+        acl.stop();
+        await real.removeFolder(root);
+        await t.close();
+      },
+    };
+  }
+
+  const OPEN: Answers = {
+    list: "ok",
+    "stat the folder": "ok",
+    "stat a file": "ok",
+    read: "ok",
+    write: "ok",
+    "write a new file": "ok",
+  };
+  /** A list that was written again is applied within about a second. */
+  const soon = <T>(get: () => Promise<T>) => expect.poll(get, { timeout: 5000 });
+
+  /** The agent opens these projects, `/shared` lists it nothing else, and any other is as one that doesn't exist. */
+  async function opens(w: World, id: string, folders: string[], generation = 0) {
+    await soon(() => w.names(id, generation)).toEqual(["everyone", ...folders]);
+    const none = await w.tries(id, "no-such-project", generation);
+    for (const answer of Object.values(none)) expect(answer).toMatch(/^404 /);
+    for (const folder of ["p", "q"])
+      expect(await w.tries(id, folder, generation), folder).toEqual(
+        folders.includes(folder) ? OPEN : none,
+      );
+  }
+
+  let w: World;
+  beforeEach(async () => {
+    w = await world();
+  });
+  afterEach(() => w?.close());
+
+  test("an assigned agent, its spawned agent and one its session spawned open their project; a Chief of Staff and its spawned agent open every one", async () => {
+    const { a, spawned, bySession, chief, chiefSpawned } = w.agents;
+    for (const id of [a, spawned, bySession]) await opens(w, id, ["p"]);
+    for (const id of [chief, chiefSpawned]) await opens(w, id, ["p", "q"]);
+  });
+
+  test("an unassigned agent, an assigned agent's manager and a persistent agent that a Chief of Staff created open none, and can't tell that one exists", async () => {
+    const { unassigned, manager, chiefCreated } = w.agents;
+    for (const id of [unassigned, manager, chiefCreated]) await opens(w, id, []);
+  });
+
+  test("an agent taken off its project, its spawned agent and one its session spawned open it no more", async () => {
+    const { a, spawned, bySession, chiefSpawned } = w.agents;
+    for (const id of [a, spawned, bySession]) await opens(w, id, ["p"]);
+    await w.acl.exclusive(async (lists) => {
+      await lists.write(w.p, { without: [a] });
+      // Before the row goes: the drive has already closed it.
+      await soon(() => w.names(a)).toEqual(["everyone"]);
+      await w.t.sql`delete from project_agents where project_id = ${w.p} and agent_id = ${a}`;
+    });
+    for (const id of [a, spawned, bySession]) await opens(w, id, []);
+    await opens(w, chiefSpawned, ["p", "q"]);
+    // Every list written again from the database changes nothing.
+    await w.acl.attempt([{ kind: "shared" }]);
+    for (const id of [a, spawned, bySession]) await opens(w, id, []);
+  });
+
+  test("after a move to another runner, the new generation's token opens the project and the old one opens nothing", async () => {
+    const { a, spawned } = w.agents;
+    const { db } = w.t;
+    await upsertThisMachineRunners(db);
+    const rows = await db.select().from(schema.runners);
+    const runner = (isolation: "host" | "docker") =>
+      createFakeRunner({
+        isolation,
+        id: rows.find((r) => r.name === `this-machine-${isolation}`)?.id as string,
+      });
+    const [from, to] = [runner("host"), runner("docker")];
+    await db
+      .update(schema.agents)
+      .set({ workloadRunnerId: from.id })
+      .where(inArray(schema.agents.id, [a, spawned]));
+    for (const id of [a, spawned]) await opens(w, id, ["p"]);
+    const [record] = await agentRecords(db, SYSTEM, eq(schema.agents.id, a));
+    if (!record) throw new Error("no agent");
+    await moveWorkload(
+      { from, to, drive: w.drive, db, acl: w.acl, tokens: new AgentTokens() },
+      record,
+      [],
+    );
+    for (const id of [a, spawned]) {
+      await opens(w, id, ["p"], 1);
+      await soon(() => w.names(id, 0)).toEqual([]);
+      const none = await w.tries(id, "no-such-project", 0);
+      for (const folder of ["p", "everyone"]) expect(await w.tries(id, folder, 0)).toEqual(none);
+    }
+  });
+
+  test("Brownie starts though Everyone's folder isn't at its place and the drive refuses to move it there, and a retry puts it back", async () => {
+    const { a } = w.agents;
+    const id = (await w.drive.stat(EVERYONE))?.id;
+    expect(id).toBeTruthy();
+    w.acl.stop();
+    // Everyone's folder is where `/shared` was: the drive never moves a folder into itself.
+    await w.drive.move(EVERYONE, "/elsewhere");
+    await w.drive.move(SHARED, "/shared-before");
+    await w.drive.move("/elsewhere", SHARED);
+    expect(await w.drive.stat(EVERYONE)).toBeUndefined();
+    await expect(w.drive.move(SHARED, EVERYONE)).rejects.toMatchObject({
+      status: 400,
+      message: "cannot move a path into itself",
+    });
+
+    const errors: { err?: unknown }[] = [];
+    const acl = new AclSync({
+      db: w.t.db,
+      drive: w.drive,
+      log: { warn: () => {}, error: (o) => errors.push(o) },
+    });
+    try {
+      await acl.syncAll();
+      expect(errors).toContainEqual(
+        expect.objectContaining({
+          job: { kind: "everyone" },
+          err: expect.objectContaining({
+            name: "NotAtPlaceError",
+            cause: expect.objectContaining({ status: 400 }),
+          }),
+        }),
+      );
+      expect((await w.drive.find([id as string])).get(id as string)?.path).toBe(SHARED);
+
+      // Nothing is asked of Brownie from here on: only its own retry runs.
+      await w.drive.move(SHARED, "/elsewhere");
+      await expect
+        .poll(async () => (await w.drive.stat(EVERYONE))?.id, { timeout: 30_000 })
+        .toBe(id);
+      expect((await w.drive.read(`${EVERYONE}/plan.md`))?.body.toString()).toBe("plan");
+      await soon(async () => (await w.tries(a, "everyone")).write).toBe("ok");
+    } finally {
+      acl.stop();
+    }
+  }, 60_000);
 });
