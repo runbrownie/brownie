@@ -728,7 +728,7 @@ test("Save reads 'Saving…' while the PUT is pending", async () => {
   expect(await screen.findByText("Saved.")).toBeInTheDocument();
 });
 
-test("list header: the Profiles h1, then New profile, named and with a tooltip", async () => {
+test("list header: the Library h1, then New profile, named and with a tooltip", async () => {
   mockApi({ "GET /api/profiles": () => json({ dir: "/d", profiles: [summary({})] }) });
   renderApp("/profiles", alice);
   await screen.findByRole("heading", { level: 1, name: "Library" });

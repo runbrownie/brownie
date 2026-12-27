@@ -1,9 +1,8 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "@/lib/utils";
-import { LIBRARY_TABS, type LibraryTab } from "./last-tab";
+import { LIBRARY_TABS } from "./last-tab";
 
 /** The strip under the Library header: the Tabs look, but each tab is a place, so each is a link. */
-export function LibraryTabs({ current }: { current: LibraryTab }) {
+export function LibraryTabs() {
   return (
     <nav
       aria-label="Library"
@@ -13,15 +12,10 @@ export function LibraryTabs({ current }: { current: LibraryTab }) {
         <Link
           key={tab.id}
           to={tab.to}
-          aria-current={tab === current ? "page" : undefined}
-          // The router's own marking follows the address, which moves before the page does.
-          activeProps={{ "aria-current": tab === current ? "page" : undefined }}
-          className={cn(
-            "relative flex shrink-0 items-center px-2 text-sm font-medium transition-colors duration-150 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 focus-visible:-outline-offset-2",
-            tab === current
-              ? "text-foreground after:bg-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
+          className="relative flex shrink-0 items-center px-2 text-sm font-medium transition-colors duration-150 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 focus-visible:-outline-offset-2"
+          // The router sets aria-current on the same link: as in the sidebar, it follows the address at once.
+          activeProps={{ className: "text-foreground after:bg-foreground" }}
+          inactiveProps={{ className: "text-muted-foreground hover:text-foreground" }}
         >
           {tab.label}
         </Link>

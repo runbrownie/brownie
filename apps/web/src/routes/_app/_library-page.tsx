@@ -13,7 +13,7 @@ export const Route = createFileRoute("/_app/_library-page")({ component: Library
 const HEADERS = { profiles: ProfilesHeader, kits: KitsHeader, skills: SkillsHeader } as const;
 
 function LibraryPage() {
-  // The list on screen, not the address: the address moves as soon as a tab is clicked, before its list has loaded.
+  // The list on screen, whose actions these are: the address moves as soon as a tab is clicked.
   const id = useChildMatches({
     select: (matches) => LIBRARY_TABS.find((t) => matches[0]?.fullPath === `${t.to}/`)?.id,
   });
@@ -26,8 +26,11 @@ function LibraryPage() {
   return (
     <>
       <Header />
-      <LibraryTabs current={tab} />
-      <Outlet />
+      <LibraryTabs />
+      {/* The loading screen fills its nearest positioned box: this one, so a slow list never covers the tabs. */}
+      <div className="relative flex-1">
+        <Outlet />
+      </div>
     </>
   );
 }

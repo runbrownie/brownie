@@ -3,6 +3,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { isMac } from "@/components/ui/kbd";
 import { chiefOfStaffOf, goToChief } from "@/features/chief-of-staff/chief";
+import { isLibraryList } from "@/features/library/last-tab";
 import { newTask } from "@/features/tasks/actions";
 import { useEmbedded, useEmbeddedSend } from "@/lib/embedded";
 import { useShortcut } from "@/lib/shortcuts";
@@ -49,7 +50,14 @@ export function GlobalShortcuts() {
   useShortcut("g i", () => void navigate({ to: "/inbox" }));
   useShortcut("g t", () => void navigate({ to: "/tasks" }));
   useShortcut("g f", () => void navigate({ to: "/files" }));
-  useShortcut("g l", () => void navigate({ to: "/library" }));
+  useShortcut(
+    "g l",
+    () =>
+      void navigate({
+        to: "/library",
+        replace: isLibraryList(router.state.location.pathname),
+      }),
+  );
   useShortcut("g p", () => void navigate({ to: "/profiles" }));
   useShortcut("g x", () => void navigate({ to: "/kits" }));
   useShortcut("g k", () => void navigate({ to: "/skills" }));

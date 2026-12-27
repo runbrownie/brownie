@@ -1,6 +1,7 @@
 import { ApiError } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound } from "@tanstack/react-router";
+import { BackLink } from "@/components/back-link";
 import { PageBody, PageHeader } from "@/components/page-header";
 import { ResourceNotFound } from "@/components/route-states";
 import { profileConfigQueryOptions } from "@/features/config/api";
@@ -42,10 +43,11 @@ function ProfilePage() {
   if (!data) {
     return (
       <>
-        <PageHeader title={name} />
+        <PageHeader title={name} documentTitle={`${name} · Library`} />
         <PageBody>
+          <BackLink to="/profiles" label="Profiles" />
           {isError && (
-            <p role="alert" className="text-sm text-muted-foreground">
+            <p role="alert" className="mt-5 text-sm text-muted-foreground">
               Couldn't load this profile.
             </p>
           )}

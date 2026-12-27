@@ -59,7 +59,7 @@ import { useIsLiveAgent } from "@/features/agents/use-agent-index";
 import { useChiefOfStaff } from "@/features/chief-of-staff/chief";
 import { useUnreadCount } from "@/features/inbox/api";
 import { openAddToHome, promptInstall, useInstall } from "@/features/install/install-state";
-import { LIBRARY_TABS } from "@/features/library/last-tab";
+import { isLibraryList, LIBRARY_TABS } from "@/features/library/last-tab";
 import { type PushState, usePushState, useSyncSettled } from "@/features/notifications/push-state";
 import { openPalette, prefetchPaletteData } from "@/features/palette/command-palette";
 import { signOut as endSession } from "@/features/session/sign-out";
@@ -243,6 +243,7 @@ export function AppSidebar() {
         >
           <Link
             to={item.to}
+            replace={item.to === "/library" && isLibraryList(pathname)}
             onClick={closeMobile}
             aria-current={active ? "page" : undefined}
             {...(count ? { "aria-label": `${item.label}, ${count} unread` } : {})}
