@@ -111,6 +111,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: (id) => acl.generatedAcl(id),
+      rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
     }).prepare(input(testRef(agent), { ownerId: agent, harness }));
 

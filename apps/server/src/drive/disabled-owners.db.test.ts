@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
+import { createClaudeAdapter } from "../harnesses/claude/index.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { AclSync, orgChangeJobs } from "./acl-sync.ts";
@@ -13,7 +18,9 @@ import {
   EVERYONE,
   projectFolder,
 } from "./layout.ts";
+import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
+import { input } from "./testing/prepare-input.ts";
 import { subjectOf } from "./tokens.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
@@ -116,7 +123,7 @@ async function world() {
     await t.sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${mine.owner}`;
     await acl.attempt(orgChangeJobs(mine.chief, { reports: true, shared: true }));
   };
-  return { mine, other, drive, generated, start, listsOf, own, all, setDisabled };
+  return { mine, other, drive, acl, generated, start, listsOf, own, all, setDisabled };
 }
 
 const rw = (id: string): AclEntry => ({ principal: `user:${subjectOf(id, 0)}`, write: true });
@@ -214,4 +221,67 @@ test("the generated files of its Antigravity homes go too, its own and a session
   expect([...walked].sort()).toEqual(
     homes.flatMap((home) => [home, `${home}/antigravity-cli`, `${home}/config`]).sort(),
   );
+});
+
+describe("a start that is writing its files while the person is disabled", () => {
+  const harnesses = createHarnessRegistry([
+    createClaudeAdapter({
+      bins: { host: "claude", docker: "claude" },
+      driver: new FakeDriver(),
+      verifyDriver: new FakeDriver(),
+    }),
+    createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+    createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
+  ]);
+  /** The first file that a start writes; the instruction file is the last. */
+  const first = {
+    claude: "settings.json",
+    codex: "config.toml",
+    antigravity: "antigravity-cli/settings.json",
+  };
+
+  test.each(
+    (["claude", "codex", "antigravity"] as const).flatMap((harness) =>
+      ["its own", "a session's"].flatMap((whose) =>
+        ["works", "fails"].map((end) => [harness, whose, end] as const),
+      ),
+    ),
+  )("%s, %s, and then %s: no file keeps the old list", async (harness, whose, end) => {
+    const { mine, drive, acl, listsOf, setDisabled } = await world();
+    const ref = testRef(mine.chief);
+    const session = whose === "its own" ? undefined : testRef(await agent("session", mine.chief));
+    const adapter = harnesses.get(harness);
+    const home = adapter.processDir(agentFolder(ref), session ?? ref, !session);
+    const last = adapter.contextFile(home);
+    if (end === "fails") {
+      // A folder in the last file's place.
+      await drive.remove(last);
+      await drive.write(`${last}/x`, Buffer.from("x"));
+    }
+    const prepare = new DrivePrepare({
+      drive,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses,
+      generatedAcl: (id) => acl.generatedAcl(id),
+      rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+      hasSharedFolder: (at) => acl.hasSharedFolder(at),
+    });
+    const release = drive.hold("setAcl", `${home}/${first[harness]}`);
+    const start = prepare
+      .prepare(input(ref, { ownerId: mine.chief, harness, ...(session ? { session } : {}) }))
+      .then(
+        () => "works",
+        () => "fails",
+      );
+    await vi.waitFor(() => expect(drive.waiting("setAcl")).toBe(1));
+
+    await setDisabled(true);
+    expect(listsOf(mine.chief)).toEqual([]);
+    release();
+
+    expect(await start).toBe(end);
+    await acl.attempt([]);
+    expect(drive.acl(`${home}/${first[harness]}`)).toEqual([]);
+    expect(listsOf(mine.chief)).toEqual([]);
+  });
 });

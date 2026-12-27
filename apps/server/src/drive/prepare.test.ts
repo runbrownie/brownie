@@ -45,6 +45,7 @@ const harnesses = createHarnessRegistry([
 const prepareOf = (
   generatedAcl?: (id: string) => Promise<AclEntry[]>,
   hasSharedFolder?: (path: string) => Promise<boolean>,
+  rewriteAcl?: (id: string) => void,
 ) =>
   new DrivePrepare({
     drive,
@@ -56,6 +57,7 @@ const prepareOf = (
     },
     harnesses,
     generatedAcl: generatedAcl ?? (async () => []),
+    rewriteAcl: rewriteAcl ?? (() => {}),
     hasSharedFolder: hasSharedFolder ?? (async () => false),
   });
 
@@ -85,6 +87,29 @@ test("generated files are read-only for the agent and readable by its managers",
   expect(drive.anchor(codex)).toBe("off");
   // The agent's own notes are its own: no carrier, so its folder's `rw` applies.
   expect(drive.acl(`/agents/${ref}/AGENTS.md`)).toBeUndefined();
+});
+
+test("a start whose files' list changed while it wrote them has them written again", async () => {
+  const a: AclEntry = { principal: "user:a.g0", write: false };
+  const b: AclEntry = { principal: "user:b.g0", write: false };
+  const rewritten = async (after: () => Promise<AclEntry[]>) => {
+    const asked: string[] = [];
+    let reads = 0;
+    const start = prepareOf(
+      async () => (reads++ === 0 ? [a, b] : after()),
+      undefined,
+      (id) => void asked.push(id),
+    ).prepare(input("chg1"));
+    await expect(start).resolves.toBeDefined();
+    return asked;
+  };
+  expect(await rewritten(async () => [b])).toEqual(["id-chg1"]);
+  expect(await rewritten(async () => [a, { ...b, principal: "user:b.g1" }])).toEqual(["id-chg1"]);
+  // The list can't be read, so it may have changed; the start itself goes on.
+  expect(await rewritten(() => Promise.reject(new Error("no database")))).toEqual(["id-chg1"]);
+  expect(await rewritten(async () => [a, b])).toEqual([]);
+  // The order of a list says nothing.
+  expect(await rewritten(async () => [b, a])).toEqual([]);
 });
 
 test("a link in a generated file's place is replaced by the file, and its target is untouched", async () => {
