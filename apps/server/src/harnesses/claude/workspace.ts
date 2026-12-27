@@ -20,10 +20,11 @@ export async function prepareClaudeWorkspace(ctx: WorkspaceContext): Promise<Pre
   await checkOwnSkillHooks(drive, ctx.skills);
   await syncLinks(
     drive,
+    configFolder,
     `${configFolder}/skills`,
     ctx.skills.map((s) => ({ name: s.name, target: s.dir })),
   );
-  for (const sub of USER_LEVEL) await emptyFolder(drive, `${configFolder}/${sub}`);
+  for (const sub of USER_LEVEL) await emptyFolder(drive, configFolder, `${configFolder}/${sub}`);
   const { config, doc } = ctx.effective;
   const settings = buildSettings({
     own: doc.settings,

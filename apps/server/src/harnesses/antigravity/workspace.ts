@@ -1,5 +1,5 @@
 import { antigravityPermissions } from "@brownie/shared";
-import { emptyFolder, onRunner, syncLinks } from "../../drive/folders.ts";
+import { emptyFolder, onRunner, removeLinkedFolder, syncLinks } from "../../drive/folders.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
 import { secretNamesOf } from "../codex/mcp.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
@@ -40,15 +40,22 @@ export async function prepareAgyWorkspace(
   // Skills are relinked every start, so an agent can't plant one Brownie never sees.
   await syncLinks(
     drive,
+    home,
     `${home}/config/skills`,
     ctx.skills.map((s) => ({ name: s.name, target: s.dir })),
   );
-  for (const d of ["agents", "plugins", "rules"]) await emptyFolder(drive, `${home}/config/${d}`);
+  for (const d of ["agents", "plugins", "rules"])
+    await emptyFolder(drive, home, `${home}/config/${d}`);
   const account = ctx.credential.kind === "google" ? ctx.credential.accountKey : undefined;
   if (account !== undefined) await checkAgyAccountFile(drive, account);
   // The etag after the link's sync: a token it wrote back is the one the process starts on (`SignInLost.raise`).
+  await removeLinkedFolder(drive, home, `${home}/antigravity-cli`);
   const { etag: accountEtag } = await syncAgyTokenLink(drive, home, account, ctx.log);
-  await drive.write(`${home}/config/mcp_config.json`, Buffer.from("{}"));
+  const mcpConfig = `${home}/config/mcp_config.json`;
+  await removeLinkedFolder(drive, home, `${home}/config`);
+  // A write to a link would go to what it links to.
+  if ((await drive.stat(mcpConfig))?.kind === "link") await drive.unlink(mcpConfig);
+  await drive.write(mcpConfig, Buffer.from("{}"));
   await ctx.writeGenerated(
     `${home}/antigravity-cli/settings.json`,
     agySettingsJson({

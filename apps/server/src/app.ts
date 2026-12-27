@@ -524,7 +524,50 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     (reading) => app.log.info({ sysbox: reading }, "Docker inside: Sysbox read at start"),
     (err: unknown) => app.log.warn({ err }, "Docker inside: reading Sysbox at start failed"),
   );
-  // The registry below needs the Docker transport, which needs this manager: the adapters are read when used.
+  // Built before the runners: an SSH Host runner's isolation reads its binary names as it is built. What the adapters
+  // call (`dockerReady`, `codexOnThisMachine`, the credentials) is declared further down and read only when used.
+  const harnesses = buildHarnessRegistry({
+    bins: config.harnessBins,
+    image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
+    log: app.log,
+    ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
+    ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    claudeVerifyWhere: () =>
+      dockerReady()
+        ? {
+            kind: "docker",
+            docker,
+            image: config.defaultImage,
+            serverId: () => settings.serverId(),
+            bin: config.harnessBins.claude.docker,
+          }
+        : config.allowHostRunners
+          ? { kind: "host" }
+          : { kind: "none" },
+    codexModels: {
+      ...(deps.fetch ? { fetch: deps.fetch } : {}),
+      credential: (name) => credentials.codexListCredential(name),
+      chatgpt: (accountKey) =>
+        chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
+    },
+    agyModels: { credential: (name) => credentials.agyListCredential(name) },
+    // Spec §16 S3: Verify of a Google sign-in runs `agy login --status` on a copy of its token file, on this machine.
+    agyStatus: agyStatusCheck({
+      drive,
+      run: () =>
+        dockerReady()
+          ? containerAgyStatusRun({
+              docker,
+              image: config.defaultImage,
+              serverId: () => settings.serverId(),
+              bin: config.harnessBins.antigravity.docker,
+              log: app.log,
+            })
+          : hostAgyStatusRun({ bin: config.harnessBins.antigravity.host }),
+      log: app.log,
+    }),
+  });
+  // The runner registry below needs the Docker transport, which needs this manager.
   // Each runner's Docker has its own manager (an SSH runner's on its Docker over the connection), named the same way.
   const containerManager = (on: DockerClient) =>
     new ContainerManager({
@@ -752,47 +795,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
           log: app.log,
         })
       : hostCodexCaller({ bin: config.harnessBins.codex.host });
-  const harnesses = buildHarnessRegistry({
-    bins: config.harnessBins,
-    image: { docker: deps.imageProbe ?? docker, ref: config.defaultImage },
-    log: app.log,
-    ...(deps.harnesses ? { overrides: deps.harnesses } : {}),
-    ...(deps.fetch ? { fetch: deps.fetch } : {}),
-    claudeVerifyWhere: () =>
-      dockerReady()
-        ? {
-            kind: "docker",
-            docker,
-            image: config.defaultImage,
-            serverId: () => settings.serverId(),
-            bin: config.harnessBins.claude.docker,
-          }
-        : config.allowHostRunners
-          ? { kind: "host" }
-          : { kind: "none" },
-    codexModels: {
-      ...(deps.fetch ? { fetch: deps.fetch } : {}),
-      credential: (name) => credentials.codexListCredential(name),
-      chatgpt: (accountKey) =>
-        chatgptModels({ refresh: chatgptRefresh, caller: codexOnThisMachine }, accountKey),
-    },
-    agyModels: { credential: (name) => credentials.agyListCredential(name) },
-    // Spec §16 S3: Verify of a Google sign-in runs `agy login --status` on a copy of its token file, on this machine.
-    agyStatus: agyStatusCheck({
-      drive,
-      run: () =>
-        dockerReady()
-          ? containerAgyStatusRun({
-              docker,
-              image: config.defaultImage,
-              serverId: () => settings.serverId(),
-              bin: config.harnessBins.antigravity.docker,
-              log: app.log,
-            })
-          : hostAgyStatusRun({ bin: config.harnessBins.antigravity.host }),
-      log: app.log,
-    }),
-  });
   // Once, at boot: a harness whose binary doesn't run is reported not installed, and the server still starts.
   await harnesses.probe();
   const profiles: ProfileIndex = new ProfileIndex({

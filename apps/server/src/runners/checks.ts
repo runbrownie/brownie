@@ -12,14 +12,14 @@ import type { Runner, RunnerCheck, RunnerConnection } from "./types.ts";
 /** The check row's fix, from the runner page's copy (docs/designs/runners.md C4). */
 const SERVER_ADDRESS_FIX = "Check the server address below.";
 /** Where the firewall rules are (Self-hosting → Hardening) and how to install Sysbox. */
-export const HARDENING_DOCS_URL = "https://usebrownie.co/self-hosting/hardening/";
-export const SYSBOX_DOCS_URL = "https://usebrownie.co/self-hosting/docker-inside/";
+export const HARDENING_DOCS_URL = "https://runbrownie.com/self-hosting/hardening/";
+export const SYSBOX_DOCS_URL = "https://runbrownie.com/self-hosting/docker-inside/";
 /** How to install mindmount: its section on the Host runners page of the Self-hosting docs. */
 export const MINDMOUNT_DOCS_URL =
-  "https://usebrownie.co/self-hosting/local-runtime/#install-mindmount";
+  "https://runbrownie.com/self-hosting/local-runtime/#install-mindmount";
 /** What an SSH Host needs: its section on the SSH runners page of the Self-hosting docs. */
 export const SSH_HOST_DOCS_URL =
-  "https://usebrownie.co/self-hosting/ssh-runners/#ssh-host-requirements";
+  "https://runbrownie.com/self-hosting/ssh-runners/#ssh-host-requirements";
 const SUPPORTED_SYSTEMS = { text: "Supported systems", url: SSH_HOST_DOCS_URL };
 
 export const LAN_NOT_BLOCKED = "LAN not blocked";
