@@ -105,6 +105,7 @@ import { startAgentListener } from "./mcp/listener.ts";
 import { createBrownieMcp } from "./mcp/server.ts";
 import { AgentTokens } from "./mcp/tokens.ts";
 import { listPeersTool } from "./mcp/tools/list-peers.ts";
+import { listProjectsTool } from "./mcp/tools/list-projects.ts";
 import { archiveTools, type OrgToolDeps, orgTools } from "./mcp/tools/org-tools.ts";
 import { readSessionTool } from "./mcp/tools/read-session.ts";
 import { replyTool } from "./mcp/tools/reply.ts";
@@ -461,10 +462,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     acl.stop();
     throw err;
   });
-  app.decorate(
-    "projects",
-    new ProjectService({ db: deps.db, acl, log: app.log, changed: projectsChanged }),
-  );
 
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
@@ -497,6 +494,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     ...(deps.clock ? { now: deps.clock } : {}),
   });
+  app.decorate(
+    "projects",
+    new ProjectService({
+      db: deps.db,
+      acl,
+      log: app.log,
+      changed: projectsChanged,
+      actions: orgActions,
+    }),
+  );
   app.decorate("orgActions", orgActions);
   // C1: every Inbox write tells its people once it has committed.
   const inbox = new InboxStore({ db: deps.db, store, bus, log: app.log });
@@ -1695,6 +1702,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         settings,
         runners,
         bus,
+        projects: app.projects,
         actions: orgActions,
       },
       browsers,
@@ -1837,7 +1845,10 @@ async function listenForAgents(
     tasks: TaskService;
     schedules: ScheduleService;
     /** The services the org tools call; the caller's own row is `store.agentByIdSystem`. */
-    org: Omit<OrgToolDeps, "viewer" | "loadAgent" | "agentActor" | "facing">;
+    org: Omit<
+      OrgToolDeps,
+      "viewer" | "loadAgent" | "agentActor" | "facing" | "agentByRef" | "driveRootOf"
+    >;
     /** The `/browser` relay's manager and the agent's Browser setting (browser spec §6.4). */
     browsers: BrowserManager;
     browserOn(agentId: string): Promise<boolean>;
@@ -1869,6 +1880,14 @@ async function listenForAgents(
         !caller.terminatedAt &&
         !!started &&
         d.harnesses.get(started.harness).harnessCapabilities.sessions;
+      const agentByRef = (ref: string) => d.store.agentByRef(ref, viewer);
+      // The drive's mount on the runner this agent's workspace runs on: a session's is its parent's.
+      const driveRootOf = async (a: AgentRecord) => {
+        const name = await d.resolver.runnerOf(a, d.runtimes.startedOf(workspaceOwner(a)));
+        const runner = name === undefined ? undefined : d.org.runners.get(name);
+        if (!runner) throw new Error("the agent's runner isn't known");
+        return runner.isolation.paths(await ownerRef(d.db, a)).driveRoot;
+      };
       return [
         sendMessageTool(d.router, started?.harness),
         replyTool(d.router, started?.harness),
@@ -1921,6 +1940,12 @@ async function listenForAgents(
           statusOf: (a) => d.runtimes.statusOf(a),
           backgroundOf: (a) => d.runtimes.backgroundOf(a),
         }),
+        listProjectsTool({
+          projects: d.org.projects,
+          loadAgent: (id) => d.store.agentByIdSystem(id),
+          agentByRef,
+          driveRootOf,
+        }),
         readSessionTool({
           caller,
           resolve: async (want) => {
@@ -1938,6 +1963,8 @@ async function listenForAgents(
               loadAgent: (id) => d.store.agentByIdSystem(id),
               agentActor: (id) => agentActor(d.db, id),
               facing: (want) => d.store.facing(want, viewer),
+              agentByRef,
+              driveRootOf,
             })
           : []),
         ...(spawns

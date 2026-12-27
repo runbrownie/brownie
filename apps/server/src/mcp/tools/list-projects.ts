@@ -1,0 +1,84 @@
+import type { Project } from "@brownie/shared";
+import { agentMentionOf } from "@brownie/shared/mentions";
+import { z } from "zod";
+import { onRunner } from "../../drive/folders.ts";
+import { projectFolder } from "../../drive/layout.ts";
+import { inline } from "../../messaging/inline.ts";
+import type { AgentRecord } from "../../principals/principal-store.ts";
+import type { ProjectService } from "../../projects/project-service.ts";
+import { quoteDescription } from "../../workspace/instructions.ts";
+import {
+  callerOf,
+  type McpServer,
+  type ToolContext,
+  type ToolRegistration,
+  textResult,
+} from "../server.ts";
+
+/** Projects spec §5: said of a project that someone on a Host runner can open. It never says who. */
+export const HOST_WARNING =
+  "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
+
+/** A project as an agent reads it: its name and description are anyone's text, its path is on the reader's runner. */
+export const projectView = (
+  p: { name: string; description: string; folder: string },
+  driveRoot: string,
+) => ({
+  name: inline(p.name),
+  description: p.description ? quoteDescription(p.description, 300) : "",
+  path: onRunner(driveRoot, projectFolder(p.folder)),
+});
+
+/** The assigned agents' mentions. */
+export async function mentionsOf(
+  p: Pick<Project, "agents">,
+  agentByRef: (ref: string) => Promise<AgentRecord | undefined>,
+): Promise<string[]> {
+  const rows = await Promise.all(p.agents.map((a) => agentByRef(a.ref)));
+  return rows.flatMap((a) => (a ? [agentMentionOf(a)] : []));
+}
+
+/**
+ * `list_projects`, for every agent and session. It answers from the caller's own projects alone (`ofAgent`), so it
+ * never tells of another one (projects spec §2.4).
+ */
+export function listProjectsTool(d: {
+  projects: Pick<ProjectService, "list" | "ofAgent">;
+  loadAgent(id: string): Promise<AgentRecord | undefined>;
+  agentByRef(ref: string): Promise<AgentRecord | undefined>;
+  driveRootOf(agent: AgentRecord): Promise<string>;
+}): ToolRegistration {
+  const answer = async (agentId: string) => {
+    const caller = await d.loadAgent(agentId);
+    const mine = caller ? await d.projects.ofAgent(caller.id) : [];
+    if (!caller || mine.length === 0) return { projects: [] };
+    const driveRoot = await d.driveRootOf(caller);
+    if (!caller.chiefOfStaff) return { projects: mine.map((p) => projectView(p, driveRoot)) };
+    const all = new Map((await d.projects.list()).projects.map((p) => [p.id, p]));
+    const projects = [];
+    for (const { id } of mine) {
+      const p = all.get(id);
+      // Archived or deleted since `ofAgent`.
+      if (!p) continue;
+      projects.push({
+        ...projectView(p, driveRoot),
+        agents: await mentionsOf(p, d.agentByRef),
+        ...(p.hostAccess ? { warnings: [HOST_WARNING] } : {}),
+      });
+    }
+    return { projects };
+  };
+  return {
+    register(server: McpServer) {
+      server.registerTool(
+        "list_projects",
+        {
+          description:
+            "List the projects you're assigned to, with each one's folder. A Chief of Staff gets every live project.",
+          inputSchema: z.object({}),
+        },
+        async (_args: object, tctx: ToolContext) => textResult(await answer(callerOf(tctx))),
+      );
+    },
+  };
+}

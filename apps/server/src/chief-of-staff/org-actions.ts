@@ -9,12 +9,15 @@ import {
   type Actor,
   type ChatAction,
   type ChatActionActor,
+  cleanProjectName,
   formatKey,
   HANDLE_PATTERN,
   NAME_PATTERN,
   normalizeRepo,
   parseKey,
   parseTaskKey,
+  projectNameKey,
+  projectNameProblem,
   stripUnsafeText,
   TASK_STATUSES,
   taskKey,
@@ -111,6 +114,7 @@ type SubjectForm =
   | "taskKey"
   | "scheduleKey"
   | "team"
+  | "project"
   | "none";
 
 type ToolAction = {
@@ -169,6 +173,10 @@ export const TOOL_ACTIONS: Readonly<Record<string, ToolAction>> = {
     "taskKey",
     "id",
   ),
+  create_project: act("project_created", "project", "project", "name"),
+  update_project: act("project_updated", "project", "project", "project"),
+  add_to_project: act("project_agents_added", "project", "project", "project"),
+  remove_from_project: act("project_agents_removed", "project", "project", "project"),
   schedule_message: act("schedule_created", "schedule", "none"),
   cancel_schedule: act("schedule_cancelled", "schedule", "scheduleKey", "id"),
 };
@@ -393,6 +401,20 @@ export class OrgActions {
         return isHandle(raw) ? raw : "";
       case "name":
         return NAME_PATTERN.test(raw) ? raw : "";
+      case "project": {
+        // The live project's own name; for a create, the tried one if it is a name a project may have.
+        const [row] = await db
+          .select({ name: schema.projects.name })
+          .from(schema.projects)
+          .where(
+            and(
+              eq(schema.projects.nameKey, projectNameKey(raw)),
+              isNull(schema.projects.archivedAt),
+            ),
+          );
+        if (row) return row.name;
+        return arg === "name" && !projectNameProblem(raw) ? cleanProjectName(raw) : "";
+      }
       case "taskKey": {
         const n = parseTaskKey(raw);
         return n === null ? "" : taskKey(n);

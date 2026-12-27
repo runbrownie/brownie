@@ -78,6 +78,14 @@ export const ACTION_COPY: Readonly<Record<ActionVerb, ActionCopy>> = {
   session_restored: copy(ArchiveRestore, "Restored session", "restore session"),
   // Rendered by `StartedOverRow`, which reads `START_OVER`; the icon is the row's glyph.
   session_reset: copy(RotateCw, "Started over", "start over"),
+  project_created: copy(Plus, "Created project", "create project"),
+  project_updated: copy(Pencil, "Updated project", "update project"),
+  project_agents_added: copy(Plus, "Added agents to project", "add agents to project"),
+  project_agents_removed: copy(
+    Trash2,
+    "Removed an agent from project",
+    "remove an agent from project",
+  ),
 };
 
 /** The glyph of a row that names a secret or a credential (a kit's grant keeps `kit_updated` but is a key). */
@@ -145,6 +153,9 @@ export function listPath(kind: ActionSubjectKind): string {
       return "/schedules";
     case "task":
       return "/tasks";
+    // Projects have no page of their own yet: their folders are under Files.
+    case "project":
+      return "/files";
   }
 }
 

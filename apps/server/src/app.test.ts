@@ -92,6 +92,7 @@ const BASE_TOOLS = [
   "create_task",
   "get_task",
   "list_peers",
+  "list_projects",
   "list_tasks",
   "read_session",
   "reply",

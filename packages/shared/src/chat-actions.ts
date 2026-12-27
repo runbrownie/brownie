@@ -45,6 +45,10 @@ export const ACTION_VERBS = [
   "session_ended",
   "session_restored",
   "session_reset",
+  "project_created",
+  "project_updated",
+  "project_agents_added",
+  "project_agents_removed",
 ] as const;
 export type ActionVerb = (typeof ACTION_VERBS)[number];
 
@@ -59,6 +63,7 @@ export const ACTION_SUBJECT_KINDS = [
   "settings",
   "schedule",
   "task",
+  "project",
 ] as const;
 export type ActionSubjectKind = (typeof ACTION_SUBJECT_KINDS)[number];
 

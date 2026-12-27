@@ -1,5 +1,6 @@
 import { type Db, schema } from "@brownie/db";
 import {
+  type ActionVerb,
   type Actor,
   type CreatedProject,
   cleanProjectName,
@@ -13,6 +14,7 @@ import {
 import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
+import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { pgCode } from "../db-errors.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
 import { DriveError } from "../drive/client.ts";
@@ -70,6 +72,8 @@ export class ProjectService {
       log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
       /** These projects changed. After the job, and never for a change that did nothing. */
       changed?: (ids: string[]) => void;
+      /** A Chief of Staff's changes are recorded here, each once it is made. */
+      actions?: OrgActionsPort;
     },
   ) {}
 
@@ -175,13 +179,14 @@ export class ProjectService {
       }
     }
     this.#changed(id);
+    await this.#acted(by, "project_created", name);
     // The project is saved, even if this read fails.
     return { project: await this.get(id), notAdded: added ? [] : picked.map((a) => a.ref) };
   }
 
   /** The folder never changes, so this needs neither the queue nor the drive. */
   async update(
-    _by: Actor,
+    by: Actor,
     id: string,
     i: { name?: string; description?: string },
   ): Promise<Project> {
@@ -197,15 +202,18 @@ export class ProjectService {
           .for("update");
         if (!row) throw projectNotFound();
         const next = { name: name ?? row.name, description: description ?? row.description };
-        if (next.name === row.name && next.description === row.description) return false;
+        if (next.name === row.name && next.description === row.description) return undefined;
         await tx
           .update(projects)
           .set({ ...next, nameKey: projectNameKey(next.name) })
           .where(eq(projects.id, known));
-        return true;
+        return next.name;
       });
-    if (name === undefined ? await save() : await this.#savingName(name, save))
+    const saved = name === undefined ? await save() : await this.#savingName(name, save);
+    if (saved !== undefined) {
       this.#changed(known);
+      await this.#acted(by, "project_updated", saved);
+    }
     return this.get(known);
   }
 
@@ -218,11 +226,14 @@ export class ProjectService {
       if (stayed) this.#changed(stayed);
       throw err;
     });
-    if (added) this.#changed(added);
+    if (added) {
+      this.#changed(added.id);
+      await this.#acted(by, "project_agents_added", added.name);
+    }
     return this.get(id);
   }
 
-  async removeAgent(_by: Actor, id: string, agentId: string): Promise<Project> {
+  async removeAgent(by: Actor, id: string, agentId: string): Promise<Project> {
     const { db, acl } = this.d;
     const removed = await acl.exclusive(async (lists) => {
       const project = await this.#live(id);
@@ -243,19 +254,22 @@ export class ProjectService {
       }
       // If this fails, `exclusive` puts the agent back on the list.
       await db.delete(projectAgents).where(assignment);
-      return project.id;
+      return project;
     });
-    if (removed) this.#changed(removed);
+    if (removed) {
+      this.#changed(removed.id);
+      await this.#acted(by, "project_agents_removed", removed.name);
+    }
     return this.get(id);
   }
 
-  /** The project's stored id if anybody was added. `stayed` gets it if the add failed and couldn't be undone. */
+  /** The project's stored id and name if anybody was added. `stayed` gets it if the add failed and couldn't be undone. */
   #add(
     by: Actor,
     id: string,
     agentIds: string[],
     stayed?: (project: string) => void,
-  ): Promise<string | undefined> {
+  ): Promise<{ id: string; name: string } | undefined> {
     const { db, acl, log } = this.d;
     return acl.exclusive(async (lists) => {
       const project = await this.#live(id);
@@ -270,7 +284,7 @@ export class ProjectService {
       const added = new Set(rows.map((r) => r.id));
       try {
         await lists.write(project.id);
-        return project.id;
+        return project;
       } catch (err) {
         // Before `exclusive` writes the list again from the database.
         await db
@@ -450,6 +464,11 @@ export class ProjectService {
   #told(err: unknown, told: unknown): unknown {
     if (told !== err) this.d.log.warn({ err }, "A change of a project failed on the drive");
     return told;
+  }
+
+  /** Never throws (`OrgActions.emit`). */
+  async #acted(by: Actor, verb: ActionVerb, name: string): Promise<void> {
+    await this.d.actions?.emit(by, { verb, subjectKind: "project", subject: name });
   }
 
   #changed(id: string): void {
