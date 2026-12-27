@@ -1,7 +1,7 @@
 import { type ServerMessage, TASK_STATUSES, type TaskStatus } from "@brownie/shared";
 import type { notify } from "@/components/ui/toaster";
 import { visibleControls } from "@/components/untrusted-text";
-import { ACTION_COPY, lowerFirst, subjectPath } from "@/features/chat/action-copy";
+import { ACTION_COPY, didOf, lowerFirst, subjectPath } from "@/features/chat/action-copy";
 import { STATUS } from "@/features/tasks/status-label";
 
 export type OrgActionFrame = Extract<ServerMessage, { type: "org_action" }>;
@@ -152,7 +152,7 @@ export function createOrgToasts(d: {
    */
   function oneChange(f: OrgActionFrame): string {
     const c = ACTION_COPY[f.action];
-    const did = f.action === "agent_created" ? "created" : lowerFirst(c.did);
+    const did = f.action === "agent_created" ? "created" : lowerFirst(didOf(f.action, f.detail));
     // A name can be text an agent set (a secret's display name, a folder's name): its controls show as tokens.
     const subject =
       c.noun ??

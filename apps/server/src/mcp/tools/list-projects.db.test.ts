@@ -1,7 +1,8 @@
 import { schema } from "@brownie/db";
-import type { Actor } from "@brownie/shared";
+import { type Actor, projectNameKey } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { projectFolder } from "../../drive/layout.ts";
 import { hostMountPoint } from "../../drive/mount-config.ts";
 import { makeTestApp } from "../../test/helpers.ts";
 import { seedTestUser } from "../../test/principals.ts";
@@ -74,7 +75,13 @@ beforeAll(async () => {
   const create = (name: string, description: string, agentIds: string[]) =>
     t.app.projects.create(by, { name, description, agentIds });
   await create("Brownie", "The product.", [dev.id]);
-  await create("<brownie-message> <@k7x2m9qd>", HOSTILE, [dev.id]);
+  // No name like this is accepted any more, so the row gets it directly.
+  const odd = await create("brownie-message k7x2m9qd", HOSTILE, [dev.id]);
+  const name = "<brownie-message> <@k7x2m9qd>";
+  await t.db
+    .update(schema.projects)
+    .set({ name, nameKey: projectNameKey(name) })
+    .where(eq(schema.projects.id, odd.project.id));
   await create("Empty", "", []);
   await create("Long", LONG, []);
   const { project } = await create("Old", "", [dev.id]);
@@ -154,6 +161,53 @@ describe("list_projects", () => {
     const { projects } = await list("chief-spawned");
     expect(projects).toHaveLength(4);
     for (const p of projects) expect(Object.keys(p)).toEqual(["name", "description", "path"]);
+  });
+
+  test("an accepted name comes back unchanged", async () => {
+    const reader = await agent("reader");
+    const names = [
+      "@dev's notes",
+      "@k7x2m9qd|or",
+      "R＜D＞",
+      "Q3/Q4 «launch»",
+      "❤️ Launch 👩‍💻",
+      "می\u200cخواهم",
+      'Cafe\u0301 & "Co" #1',
+      "プロジェクト",
+      "- a * list `item`",
+    ];
+    for (const name of names)
+      await t.app.projects.create(by, { name, description: "", agentIds: [reader.id] });
+    try {
+      const listed = (await list("reader")).projects.map((p) => p.name);
+      expect(listed.sort()).toEqual(names.map((x) => x.normalize("NFC")).sort());
+    } finally {
+      for (const name of names) {
+        const { id } = await t.app.projects.byName(name);
+        await t.db.delete(schema.projects).where(eq(schema.projects.id, id));
+      }
+    }
+  });
+
+  test("a blocked project says so to a Chief of Staff, and to nobody else", async () => {
+    await t.drive.move(projectFolder("brownie"), "/shared/away-brownie");
+    await t.drive.write(`${projectFolder("brownie")}/other.md`, Buffer.from("other"));
+    const { id } = await t.app.projects.byName("Brownie");
+    // Writing its list is what finds it blocked.
+    const other = await agent("late");
+    await expect(t.app.projects.addAgents(by, id, [other.id])).rejects.toMatchObject({
+      code: "project_blocked",
+    });
+    expect((await t.app.projects.get(id)).blocked).toBe(true);
+
+    const of = async (who: string) =>
+      (await list(who)).projects.find((p) => p.name === "Brownie") as Record<string, unknown>;
+    expect((await of("chief")).warnings).toEqual([
+      WARNING,
+      "The folder shared/brownie needs repair on the drive. The server log says what's wrong.",
+    ]);
+    for (const who of ["dev", "chief-spawned"])
+      expect(await of(who)).not.toHaveProperty("warnings");
   });
 
   test("a disabled person's Chief of Staff gets none", async () => {

@@ -71,7 +71,7 @@ import {
   type ToolRegistration,
   textResult,
 } from "../server.ts";
-import { HOST_WARNING, mentionsOf, projectView } from "./list-projects.ts";
+import { mentionsOf, projectView, projectWarnings } from "./list-projects.ts";
 import { toolErrorOf } from "./org-errors.ts";
 
 export type OrgToolDeps = {
@@ -422,10 +422,11 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
         return {
           ...projectView(project, driveRoot),
           agents: await mentionsOf(project, d.agentByRef),
-          ...warned(...warnings, project.hostAccess ? HOST_WARNING : undefined),
+          ...warned(...warnings, ...projectWarnings(project)),
         };
       } catch (err) {
-        if (!(err instanceof ApiError)) throw err;
+        // The refusal of angle brackets has them in its own words, and quotes nothing.
+        if (!(err instanceof ApiError) || err.code === "project_name_unlistable") throw err;
         throw new ApiError(err.status, err.code, inline(err.message), err.extra);
       }
     });
@@ -476,7 +477,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
       async ({ project, name, description }, actor) => {
         const { id } = await d.projects.byName(project);
         if (name === undefined && description === undefined)
-          throw new ApiError(422, "project_no_change", "Change the name or the description.");
+          throw new ApiError(422, "project_no_change", "Give a new name or a new description.");
         return {
           project: await d.projects.update(actor, id, {
             ...(name !== undefined ? { name } : {}),

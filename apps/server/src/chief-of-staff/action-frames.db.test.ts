@@ -220,8 +220,10 @@ test("a plain agent's frames are today's: the four kinds to everyone, nothing el
   expect(orgActions(theirs)).toEqual([frame]);
 });
 
-test("only task and schedule verbs may carry detail on a frame", () => {
+test("only the verbs of tasks, schedules and a project's agents may carry detail on a frame", () => {
   expect([...FRAME_DETAIL_VERBS].sort()).toEqual([
+    "project_agents_added",
+    "project_agents_removed",
     "schedule_created",
     "task_assigned",
     "task_status",

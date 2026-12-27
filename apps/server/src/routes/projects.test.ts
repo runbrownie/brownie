@@ -131,7 +131,7 @@ test("renaming and describing answer the project, with an event only when someth
 
   const empty = await call("PATCH", `/${id}`, {});
   expect(empty.statusCode).toBe(400);
-  expect(empty.json().error.message).toBe("Change the name or the description.");
+  expect(empty.json().error.message).toBe("Give a new name or a new description.");
 });
 
 test("adding and removing an agent answer the project, with an event only when something changed", async () => {

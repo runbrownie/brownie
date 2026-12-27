@@ -1,4 +1,4 @@
-import type { Project } from "@brownie/shared";
+import { needsRepair, type Project } from "@brownie/shared";
 import { agentMentionOf } from "@brownie/shared/mentions";
 import { z } from "zod";
 import { onRunner } from "../../drive/folders.ts";
@@ -16,8 +16,16 @@ import {
 } from "../server.ts";
 
 /** Projects spec §5: said of a project that someone on a Host runner can open. It never says who. */
-export const HOST_WARNING =
+const HOST_WARNING =
   "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
+
+/** What a Chief of Staff is told about a project's state with every answer that has the project. */
+export const projectWarnings = (
+  p: Pick<Project, "hostAccess" | "blocked" | "folder">,
+): string[] => [
+  ...(p.hostAccess ? [HOST_WARNING] : []),
+  ...(p.blocked ? [needsRepair(p.folder)] : []),
+];
 
 /** A project as an agent reads it: its name and description are anyone's text, its path is on the reader's runner. */
 export const projectView = (
@@ -60,10 +68,11 @@ export function listProjectsTool(d: {
       const p = all.get(id);
       // Archived or deleted since `ofAgent`.
       if (!p) continue;
+      const warnings = projectWarnings(p);
       projects.push({
         ...projectView(p, driveRoot),
         agents: await mentionsOf(p, d.agentByRef),
-        ...(p.hostAccess ? { warnings: [HOST_WARNING] } : {}),
+        ...(warnings.length ? { warnings } : {}),
       });
     }
     return { projects };

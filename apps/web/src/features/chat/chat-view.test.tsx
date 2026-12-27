@@ -779,6 +779,26 @@ test.each([
   ["task_created", "task", "T-12", null, "Created task T-12", "T-12", "/tasks/T-12"],
   ["task_assigned", "task", "T-12", QA_REF, "Assigned T-12 to @qa", "T-12", "/tasks/T-12"],
   ["task_status", "task", "T-12", "done", "Moved T-12 to Done", "T-12", "/tasks/T-12"],
+  ["project_created", "project", "Brownie", null, "Created project Brownie", "Brownie", "/files"],
+  ["project_updated", "project", "Brownie", null, "Updated project Brownie", "Brownie", "/files"],
+  [
+    "project_agents_added",
+    "project",
+    "Brownie",
+    "@dev, @penny and 3 more",
+    "Added @dev, @penny and 3 more to Brownie",
+    "Brownie",
+    "/files",
+  ],
+  [
+    "project_agents_removed",
+    "project",
+    "Brownie",
+    "@dev",
+    "Removed @dev from Brownie",
+    "Brownie",
+    "/files",
+  ],
 ] as const)(
   "%s reads its sentence and links its subject",
   async (verb, subjectKind, subject, detail, line, name, href) => {
@@ -1070,6 +1090,17 @@ test("Review's dot is bound to the end of the sentence, so a wrap starts the nex
 });
 
 test.each([
+  [
+    "add to project",
+    action("a", {
+      verb: "project_agents_added",
+      subjectKind: "project",
+      subject: "Brownie",
+      failed: true,
+      reason: "Couldn't add @dev. Try again.",
+    }),
+    "Couldn't add agents to project Brownie · Couldn't add @dev. Try again.",
+  ],
   [
     "assign",
     action("a", {

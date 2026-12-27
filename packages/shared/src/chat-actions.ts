@@ -125,7 +125,8 @@ export type ChatActionActor = z.infer<typeof chatActionActorSchema>;
  * profile's, kit's or credential's name, a source's repo (or name), a secret's display name, a schedule's
  * or task's key. `effect` is a sensitive change's sentence. `detail` is the second name a sentence needs, never a
  * value: the assignee's ref for `task_assigned` (null when unassigned), the new status (`done`) for `task_status`, the
- * target's ref for `schedule_created`, the Config section a loosening or granting row's Review opens (`secrets`; a
+ * target's ref for `schedule_created`, the handles of the agents added to or removed from a project when the row was
+ * written ("@dev, @penny and 3 more"), the Config section a loosening or granting row's Review opens (`secrets`; a
  * narrowing one, Browser turned off or a secret revoked, has none); null for every
  * other verb. `carrierRef` is a kit row's one carrier (the agent whose Config Review opens), absent or null when the
  * change reached several or the row isn't a kit's. `failed` with `reason` (the refusal sentence) is a refused

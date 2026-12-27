@@ -81,12 +81,15 @@ export const ACTION_COPY: Readonly<Record<ActionVerb, ActionCopy>> = {
   project_created: copy(Plus, "Created project", "create project"),
   project_updated: copy(Pencil, "Updated project", "update project"),
   project_agents_added: copy(Plus, "Added agents to project", "add agents to project"),
-  project_agents_removed: copy(
-    Trash2,
-    "Removed an agent from project",
-    "remove an agent from project",
-  ),
+  project_agents_removed: copy(Trash2, "Removed agents from project", "remove agents from project"),
 };
+
+/** What a successful action did, before its subject. A project's added or removed agents are named: "Added @dev to". */
+export function didOf(verb: ActionVerb, detail: string | null | undefined): string {
+  if (detail && verb === "project_agents_added") return `Added ${detail} to`;
+  if (detail && verb === "project_agents_removed") return `Removed ${detail} from`;
+  return ACTION_COPY[verb].did;
+}
 
 /** The glyph of a row that names a secret or a credential (a kit's grant keeps `kit_updated` but is a key). */
 export const KEY_ICON = KeyRound;

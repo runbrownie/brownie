@@ -54,7 +54,7 @@ export const createProjectSchema = z.object({
 export const updateProjectSchema = z
   .object({ name: z.string().optional(), description: z.string().optional() })
   .refine((b) => b.name !== undefined || b.description !== undefined, {
-    message: "Change the name or the description.",
+    message: "Give a new name or a new description.",
   });
 
 export const projectFolderPreviewSchema = z.object({ folder: z.string() });

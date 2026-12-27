@@ -18,6 +18,8 @@ describe("project names", () => {
     ["می\u200cخواهم", "میخواهم"],
     ["../../agents", "agents"],
     [".hidden", "hidden"],
+    ["R＜D", "r-d"],
+    ["@dev's notes", "dev-s-notes"],
   ])("%j is accepted and gets the folder %j", (name, folder) => {
     expect(projectNameProblem(name)).toBeUndefined();
     expect(projectFolderOf(name)).toBe(folder);
@@ -40,6 +42,13 @@ describe("project names", () => {
     ["Brow\u2800nie", "invisible"],
     ["a\u00adb", "invisible"],
     ["a\tb", "invisible"],
+    // Cleaning a name for agents takes these out, so it would read as another name.
+    ["R<D", "unlistable"],
+    ["Brownie >", "unlistable"],
+    ["<@k7x2m9qd> notes", "unlistable"],
+    ["Brownie  launch", "unlistable"],
+    ["Brownie\u00a0launch", "unlistable"],
+    ["Brownie\u3000launch", "unlistable"],
     ["EVERYONE", "everyone"],
     ["Ｅveryone", "everyone"],
     // Another key, but the folder would be Everyone's.

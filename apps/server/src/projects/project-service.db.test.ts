@@ -324,6 +324,7 @@ describe("what is refused", () => {
       "project_name_invisible",
       "The name has a character that can't be seen. Remove it.",
     ],
+    ["R<D", "project_name_unlistable", "The name can't contain < or >."],
     ["EVERYONE", "project_name_everyone", "Everyone is the folder every agent already shares."],
   ])("the name %j, on create, preview and rename", async (name, code, message) => {
     const { drive, service } = setup();
@@ -443,7 +444,7 @@ describe("what is refused", () => {
     }
     await expect(service.byName("Brownie")).rejects.toMatchObject({
       ...error,
-      message: "No project called Brownie.",
+      message: "No project named Brownie.",
     });
     expect((await service.list()).projects).toEqual([]);
     expect(await assigned(project.id)).toEqual([a]);

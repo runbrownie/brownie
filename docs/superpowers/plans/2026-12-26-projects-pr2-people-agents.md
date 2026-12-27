@@ -147,7 +147,7 @@ blockedChanged?: (id: string) => void;
 class ProjectService {
   list(): Promise<Projects>;                                           // a fixed number of queries, however many projects
   get(id: string): Promise<Project>;                                   // 404 project_not_found
-  byName(name: string): Promise<Project>;                              // by projectNameKey; 404, "No project called …"
+  byName(name: string): Promise<Project>;                              // by projectNameKey; 404, "No project named …"
   ofAgent(agentId: string): Promise<{ id: string; name: string; folder: string; description: string; blocked: boolean }[]>;
   previewFolder(name: string): Promise<string>;
   create(by: Actor, i: { name: string; description?: string; agentIds?: string[] }): Promise<CreatedProject>;
@@ -258,7 +258,7 @@ Every change publishes `projects_changed` with `bus.publishAll`, after the job. 
   - a create whose agents couldn't be added; a removal from a blocked project, with the text from Task 4;
   - with the owner disabled, each of the four tools is refused;
   - the Host warning is there, and names nobody;
-  - an unknown project: "No project called …".
+  - an unknown project: "No project named …".
 - [ ] **Step 2: Run** them. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** them, with `chief-of-staff/org-actions.db.test.ts` (it checks that every write tool has an entry), `action-copy`'s test and the web typecheck. Expected: PASS.

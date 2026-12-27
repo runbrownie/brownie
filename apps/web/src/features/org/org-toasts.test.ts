@@ -395,6 +395,11 @@ test.each([
     "Chief of Staff scheduled a message to @dev",
     "/schedules",
   ],
+  [
+    { ...frame("project_agents_added", "Brownie", "project"), detail: "@dev and @penny" },
+    "Chief of Staff added @dev and @penny to Brownie",
+    "/files",
+  ],
   // A secret grant names whom it reached, never the secret.
   [
     frame("secret_granted", refFor("dev")),

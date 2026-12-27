@@ -9,6 +9,7 @@ const NAME_PROBLEMS: Record<ProjectNameProblem, [code: string, message: string]>
   no_letters: ["project_name_letters", "Use letters or numbers in the name."],
   long: ["project_name_long", "Use 40 characters or fewer."],
   invisible: ["project_name_invisible", "The name has a character that can't be seen. Remove it."],
+  unlistable: ["project_name_unlistable", "The name can't contain < or >."],
   everyone: ["project_name_everyone", "Everyone is the folder every agent already shares."],
 };
 
@@ -43,6 +44,9 @@ export const agentKind = (chiefOfStaff: boolean): ApiError =>
 export const agentArchived = (handle: string): ApiError =>
   new ApiError(409, "agent_archived", new AgentArchivedError(handle).message);
 
+/** "@dev, @penny and 3 more". */
+export const handleList = (handles: string[]): string => shortList(handles.map((h) => `@${h}`));
+
 /** What the caller gets when making a project's folder failed with `err`: an error that isn't the drive's stays as it is. */
 export const createFailed = (err: unknown): unknown =>
   fromDrive(err)
@@ -57,7 +61,7 @@ export function accessFailed(
   err: unknown,
 ): unknown {
   if (!fromDrive(err)) return err;
-  const failed = `Couldn't ${verb} ${shortList(handles.map((h) => `@${h}`))}`;
+  const failed = `Couldn't ${verb} ${handleList(handles)}`;
   if (!(err instanceof FolderBlockedError))
     return new ApiError(503, "project_drive_failed", `${failed}. Try again.`);
   const { stillHasAccess } = err;

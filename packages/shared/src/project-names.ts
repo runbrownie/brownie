@@ -7,7 +7,13 @@ export const PROJECT_NAME_MAX = 40;
 /** A part of a path holds 255 bytes on the drive and on Linux; this leaves room for a suffix. */
 export const PROJECT_FOLDER_MAX_BYTES = 200;
 
-export type ProjectNameProblem = "empty" | "long" | "invisible" | "no_letters" | "everyone";
+export type ProjectNameProblem =
+  | "empty"
+  | "long"
+  | "invisible"
+  | "unlistable"
+  | "no_letters"
+  | "everyone";
 
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 /** Persian, Indic and emoji text need the joiners, and emoji the variation selectors. */
@@ -36,6 +42,9 @@ export function projectNameProblem(raw: string): ProjectNameProblem | undefined 
   if (name === "") return "empty";
   if ([...name].length > PROJECT_NAME_MAX) return "long";
   if (INVISIBLE.test(name.replace(ALLOWED_INVISIBLE, ""))) return "invisible";
+  // Agents pass back the name they were given, so it must survive the server's cleaning (`inline`): no angle bracket,
+  // and no white space but single spaces.
+  if (/[<>]/.test(name) || name.replace(/\s+/g, " ") !== name) return "unlistable";
   const key = projectNameKey(name);
   if (!/[\p{L}\p{N}]/u.test(key)) return "no_letters";
   // "Everyone!" is another name, but it would get Everyone's folder.

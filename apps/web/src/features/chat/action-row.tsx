@@ -11,6 +11,7 @@ import { START_OVER } from "@/features/sessions/copy";
 import { STATUS } from "@/features/tasks/status-label";
 import {
   ACTION_COPY,
+  didOf,
   isReviewKey,
   KEY_ICON,
   listPath,
@@ -446,7 +447,7 @@ export const ActionRow = memo(function ActionRow({
   }
   // A kit's grant keeps its verb (`kit_updated`) but is about a secret: the key.
   const Icon = (entry.change || entry.effect) && entry.subjectKind === "kit" ? KEY_ICON : c.Icon;
-  const { lead, idle } = leadOf(entry, c.did);
+  const { lead, idle } = leadOf(entry, didOf(entry.verb, entry.detail));
   return (
     <p {...marks} className={`${LINE} ${gap}`}>
       <Glyph Icon={Icon} />
