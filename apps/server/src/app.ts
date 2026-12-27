@@ -1071,10 +1071,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     secretNames: dbSecretNames(deps.db),
     hiddenCarriers: dbHiddenCarriers(deps.db),
-    carriersChanged: async () => {
-      await acl.syncSkills();
-      await acl.syncAccounts();
-    },
+    // Each on its own: one that fails is tried again and doesn't keep back the other.
+    carriersChanged: () => acl.attempt([{ kind: "skills" }, { kind: "accounts" }]),
     // Docker inside spec §5.4: a capability turned on resolves the agent's open request for it.
     onCapabilityOn: (agentId, capability, actor) =>
       forms.resolveAlreadyOn(agentId, capability, actor),
