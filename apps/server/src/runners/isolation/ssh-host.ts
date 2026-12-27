@@ -142,6 +142,10 @@ const BWN_WRITE = [
   '/bin/chmod 755 "$t" && /bin/mv -f "$t" "$d/bwn" || { /bin/rm -f "$t"; exit 1; }',
 ].join("\n");
 
+/** Prints the file `$1`; exits `NO_FILE` only when there is none, so a read that failed is never taken for that. */
+const READ_IF_THERE = 'if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 3; fi; /bin/cat -- "$1"';
+const NO_FILE = 3;
+
 /** A mount's journal entry as `journalMount` writes it: its pid, start time and name. */
 type MountJournalEntry = { pid: number; start: string; comm: string };
 
@@ -205,6 +209,8 @@ export class SshHostIsolation implements RunnerIsolation {
   private readonly mounts = new Map<string, SshMount>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly ending = new Map<string, Promise<void>>();
+  /** The owners whose journaled mount couldn't be checked or stopped: it may still run on the host. */
+  private readonly uncheckedMounts = new Set<string>();
   /** The processes spawned here by their ref (the harness's, the mount's), while they run: a snapshot waits on them. */
   private readonly spawned = new Map<string, { t: SshTransport; ended: boolean }>();
   private bundle?: Bundle;
@@ -446,8 +452,12 @@ export class SshHostIsolation implements RunnerIsolation {
     }
     const runDir = posix.dirname(tokenFile);
     const journalFile = this.mountJournalFile(ref);
-    // A mount a crashed server left (its journal entry is still on the host) is reaped before the next one starts.
-    await this.reapOrphanMount(ref);
+    // A mount a crashed server left (its journal entry is still on the host) is reaped before the next one starts, and
+    // nothing is started beside one that may still run: the new mount's entry would replace its own.
+    await this.reapOrphanMount(ref).catch((err: unknown) => {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new AgentStartError(MOUNT_FAILED, undefined, undefined, why);
+    });
     const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
     const prepared = await this.step(MOUNT_POINT_PREPARE, [mountPoint, fusermount]);
     if (prepared.code !== 0)
@@ -547,19 +557,32 @@ export class SshHostIsolation implements RunnerIsolation {
   /**
    * A mount no live mount here holds (a crashed or restarted server's, or one a drop left): its journal entry, when
    * there and well formed, is reaped (pid, start time and name must match), its mount point is unmounted, and only then
-   * the entry goes. A malformed entry is never reaped, and goes too. Never throws: an unmount that failed keeps the
-   * entry, for the next start or stop to try again.
+   * the entry goes. A malformed entry is never reaped, and goes too. An unmount that failed keeps the entry, for the
+   * next start or stop to try again. Throws, keeping the entry, when it can't tell whether the mount still runs: the
+   * entry couldn't be read, or its process couldn't be checked or stopped.
    */
   private async reapOrphanMount(ownerRef: string): Promise<void> {
+    try {
+      await this.reapJournaledMount(ownerRef);
+      this.uncheckedMounts.delete(ownerRef);
+    } catch (err) {
+      this.uncheckedMounts.add(ownerRef);
+      throw err;
+    }
+  }
+
+  private async reapJournaledMount(ownerRef: string): Promise<void> {
     const c = this.d.connection;
     const journalFile = this.mountJournalFile(ownerRef);
-    const read = await c
-      .run(["/bin/cat", "--", journalFile], { timeoutMs: STEP_MS })
-      .catch(() => undefined);
-    if (read?.code !== 0) return;
+    const read = await this.step(READ_IF_THERE, [journalFile]);
+    if (read.code === NO_FILE) return;
+    if (read.code !== 0)
+      throw new Error(
+        `The mount's journal on ${this.d.machine} couldn't be read: ${read.stderr.trim() || "no answer"}`,
+      );
     const entry = mountJournalEntry(read.stdout);
     if (entry) {
-      await this.journal.reap({ proc: entry, descendants: [] }).catch(() => 0);
+      await this.journal.reap({ proc: entry, descendants: [] });
       const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
       const { driveRoot } = this.paths(ownerRef);
       const unmounted = await this.step(MOUNT_POINT_UNMOUNT, [driveRoot, fusermount]).catch(
@@ -649,10 +672,16 @@ export class SshHostIsolation implements RunnerIsolation {
    * time and name match. `agentId` is the process that left; the mount ends with the last process of the workspace.
    */
   async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
-    if (!othersLiveIn(this.d.hosts, owner, agentId)) await this.stopMount(owner.ownerRef);
+    // A mount that can't be checked fails the stop, once the agent's processes are reaped all the same.
+    let unchecked: { err: unknown } | undefined;
+    if (!othersLiveIn(this.d.hosts, owner, agentId))
+      await this.stopMount(owner.ownerRef).catch((err: unknown) => {
+        unchecked = { err };
+      });
     const j = await journalOf(this.d.store, agentId ?? owner.ownerId);
-    if (!j || !hasProcess(j) || j.runnerId !== this.d.runnerId) return undefined;
-    const killedProcesses = await this.journal.reap(j);
+    const killedProcesses =
+      j && hasProcess(j) && j.runnerId === this.d.runnerId ? await this.journal.reap(j) : 0;
+    if (unchecked) throw unchecked.err;
     return killedProcesses ? { killedProcesses } : undefined;
   }
 
