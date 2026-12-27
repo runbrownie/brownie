@@ -110,15 +110,19 @@ export interface ProjectLists {
 
 /**
  * What a job has left to finish. `ids`: folders that aren't its own and that a list of it reached, or that left its
- * place before their list was emptied. `asides`: by the path it was taken to, what was set aside, for which project, and
- * where it goes back to if it holds something (without `back` it stays). Those are looked at until the job settles,
- * because the move may land late. `brought`: a move of its folder to its place may have brought something else there, so
- * what is there isn't used as its folder (`#makeFolder`).
+ * place before their list was emptied. `unsure`: those of them that weren't looked at yet, so it isn't known whether a
+ * link led there (`#reached`). `asides`: by the path it was taken to, what was set aside. Those are looked at until the
+ * job settles, because the move may land late.
  */
-type Astray = {
-  ids: Set<string>;
-  brought: boolean;
-  asides: Map<string, { project: string; back?: string }>;
+type Astray = { ids: Set<string>; unsure: Set<string>; asides: Map<string, Aside> };
+
+type Aside = {
+  /** For which project, for the log. */
+  project: string;
+  /** Where it goes back to if it holds something; without it, it stays. */
+  back?: string;
+  /** Set for what was taken from outside `/shared`: the folder it must be, and where it was (`#returnWrong`). */
+  outside?: { id: string; from: string };
 };
 
 /**
@@ -130,6 +134,9 @@ class NotAtPlaceError extends Error {
 }
 
 type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): void };
+
+const directlyInShared = (path: string): boolean =>
+  path.startsWith(`${SHARED}/`) && path.lastIndexOf("/") === SHARED.length;
 
 const entry = (s: Subject, write: boolean): AclEntry => ({
   principal: `user:${subjectOf(s.id, s.generation)}`,
@@ -794,6 +801,7 @@ export class AclSync {
       // A late write may have made a folder there, or reached one.
       const there = this.#unsettled.has(keyOf(job)) && (await drive.stat(projectFolder(folder)));
       if (there && there.kind !== "link" && there.id !== null) this.#left(job).ids.add(there.id);
+      await this.#sortReached(job, folder, projectFolder(folder));
       return this.#finish(job, folder);
     }
     const subjects =
@@ -838,6 +846,8 @@ export class AclSync {
 
   async #atPlace(f: SharedFolder, found?: Found): Promise<void> {
     const { drive } = this.d;
+    // Before anything is moved: a link has to be where it was.
+    await this.#sortReached(f.job, f.project, f.place);
     // An earlier lookup only counts if it says the folder is at its place: anything may be at another path by now.
     let at =
       found?.id === f.id && found?.entry?.path === f.place ? found.entry : await this.#where(f.id);
@@ -845,21 +855,12 @@ export class AclSync {
     if (at && at.path !== f.place && (await this.#clearPlace(f))) at = await this.#where(f.id);
     if (!at) return this.#makeFolder(f);
     if (at.path !== f.place) {
-      const left = this.#left(f.job);
-      const before = left.brought;
-      left.brought = true;
-      try {
-        await this.#placing(drive.move(at.path, f.place));
-      } catch (err) {
-        if (!noAnswer(err)) left.brought = before;
-        throw err;
-      }
+      await this.#placing(drive.move(at.path, f.place));
       // The move went by path, so only the id says what is there now.
       if ((await drive.stat(f.place))?.id !== f.id) {
         await this.#clearPlace(f);
         throw new NotAtPlaceError("Something else was moved to the folder's place.");
       }
-      left.brought = before;
       this.#log.warn(
         { project: f.project, from: at.path, to: f.place },
         "A shared folder wasn't at its place: moved it back",
@@ -875,12 +876,7 @@ export class AclSync {
   /** Writes the list at the folder's place, where the folder was just seen. Fails when another folder got it. */
   async #writeList(f: SharedFolder): Promise<void> {
     const { id } = await this.d.drive.setAcl(f.place, f.entries);
-    if (id === f.id) {
-      // The folder is at its place, so nothing else is. An earlier move without an answer may still land.
-      const left = this.#astray.get(keyOf(f.job));
-      if (left && !this.#unsettled.has(keyOf(f.job))) left.brought = false;
-      return;
-    }
+    if (id === f.id) return;
     await this.#reached(f, id);
     throw new NotAtPlaceError("The folder wasn't there any more when its list was written.");
   }
@@ -897,14 +893,24 @@ export class AclSync {
     }
   }
 
-  /** Another folder got the list. What a link at the place links to isn't moved: it was never in `/shared`. */
-  async #reached(f: SharedFolder, id: string): Promise<void> {
-    if ((await this.d.drive.stat(f.place))?.kind !== "link") this.#left(f.job).ids.add(id);
-    else
-      this.#log.error(
-        { project: f.project, place: f.place, id },
-        "There is a link at a shared folder's place, and what it links to got the folder's list",
-      );
+  /** Another folder got the list. Its id is on record before anything else can fail. */
+  #reached(f: SharedFolder, id: string): Promise<void> {
+    this.#left(f.job).unsure.add(id);
+    return this.#sortReached(f.job, f.project, f.place);
+  }
+
+  /** What a link at the place links to isn't moved: it was never in `/shared`. Anything else that got the list is. */
+  async #sortReached(job: WriteJob, project: string, place: string): Promise<void> {
+    const left = this.#left(job);
+    for (const id of left.unsure) {
+      if ((await this.d.drive.stat(place))?.kind !== "link") left.ids.add(id);
+      else
+        this.#log.error(
+          { project, place, id },
+          "There is a link at a shared folder's place, and what it links to got the folder's list",
+        );
+      left.unsure.delete(id);
+    }
   }
 
   /**
@@ -931,34 +937,31 @@ export class AclSync {
   }
 
   /**
-   * Makes the folder of a project that has none on the drive. One that is at its place already is used with all it holds:
-   * no agent can put anything there, so the server wrote its files for this project. Not so when it is somebody else's, or
-   * when a move of this job may have brought it (`brought`): then it is set aside.
+   * Makes the folder of a project that has none on the drive. A folder of nobody's that is at its place already is only
+   * used if it holds nothing: whose files those are isn't known. Anything else there is set aside, with what it holds.
    */
   async #makeFolder(f: SharedFolder): Promise<void> {
     const { drive } = this.d;
-    const { brought } = this.#left(f.job);
     let there = await drive.stat(f.place);
     // A folder without an id has never had a list, so it is nobody else's.
-    if (
-      there &&
-      (brought || there.kind !== "dir" || (there.id !== null && (await this.#ownerOf(there.id))))
-    ) {
+    if (there && (there.kind !== "dir" || (there.id !== null && (await this.#ownerOf(there.id))))) {
       await this.#clearPlace(f);
       there = undefined;
     }
-    // Nobody gets in before it is known to be at the place and nobody else's, and stored.
+    // Nobody gets in before it is known to be at the place, nobody else's and empty, and stored.
     const { id } = await drive.setAcl(f.place, []);
-    if (
-      (await this.#ownerOf(id)) ||
-      (await drive.stat(f.place))?.id !== id ||
-      // A new folder holds nothing.
-      (brought && (await drive.list(f.place)).length > 0)
-    ) {
+    const holds = (await drive.list(f.place)).length > 0;
+    // Looked up after the list, so it was this folder that was looked into.
+    if ((await this.#ownerOf(id)) || (await drive.stat(f.place))?.id !== id) {
       await this.#reached(f, id);
       throw new NotAtPlaceError(
         "Something else came to the folder's place while it was being made.",
       );
+    }
+    if (holds) {
+      await this.#clearPlace(f);
+      // The next try makes it (`TRIES`).
+      throw new NotAtPlaceError("There were files at the folder's place: they were set aside.");
     }
     await drive.setAnchor(f.place, "on");
     await f.store(id);
@@ -966,7 +969,7 @@ export class AclSync {
       this.#log.warn(
         { project: f.project, folder: f.place },
         there
-          ? "A shared folder was gone: the one at its place is used from now on, with its files"
+          ? "A shared folder was gone: the empty one at its place is used from now on"
           : "A shared folder was gone: made it again",
       );
     f.id = id;
@@ -985,7 +988,7 @@ export class AclSync {
 
   #left(job: WriteJob): Astray {
     const key = keyOf(job);
-    const left = this.#astray.get(key) ?? { ids: new Set(), brought: false, asides: new Map() };
+    const left = this.#astray.get(key) ?? { ids: new Set(), unsure: new Set(), asides: new Map() };
     this.#astray.set(key, left);
     return left;
   }
@@ -1006,19 +1009,27 @@ export class AclSync {
   /**
    * Nobody keeps access to a folder that no project has. What it holds is left alone; with `remove`, one that holds
    * nothing is set aside, to be removed there. No list is written outside `/shared`, so from there it is set aside first,
-   * and closed there. Fails unless its list is known to be empty, so that its id stays and the retry looks for it again.
+   * and closed there; if something else was taken instead, it is looked up again (`TRIES`). Fails unless its list is
+   * known to be empty, so that its id stays and the retry looks for it again.
    */
   async #close(job: WriteJob, project: string, id: string, remove = true): Promise<void> {
     const { drive } = this.d;
-    const at = await this.#where(id);
-    if (!at || at.kind === "link") return;
-    if (!at.path.startsWith(`${SHARED}/`) || at.path.lastIndexOf("/") !== SHARED.length) {
-      const aside = await this.#setAside(job, at.path, { project });
+    let at = await this.#where(id);
+    for (let tries = 1; at && at.kind !== "link" && !directlyInShared(at.path); tries++) {
+      const o = { project, outside: { id, from: at.path } };
+      const aside = await this.#setAside(job, at.path, o);
       // The move went by path, so only the id says what was moved.
-      if ((await drive.stat(aside))?.id !== id)
-        throw new Error("Something else was set aside instead of the folder.");
-      return this.#empty(job, aside, id);
+      const moved = await drive.stat(aside);
+      if (moved?.id === id) return this.#empty(job, aside, id);
+      await this.#finishAside(job, aside, o);
+      const owner = moved?.id ? await this.#ownerOf(moved.id) : undefined;
+      // Only this job puts it back, so it has to run again.
+      if (owner && !owner.deleting && keyOf(owner.job) === keyOf(job))
+        throw new NotAtPlaceError("The folder itself was set aside instead of another one.");
+      if (tries === TRIES) throw new Error("Something else was set aside instead of the folder.");
+      at = await this.#where(id);
     }
+    if (!at || at.kind === "link") return;
     await this.#empty(job, at.path, id);
     if (remove && at.kind === "dir" && (await drive.list(at.path)).length === 0) {
       try {
@@ -1054,11 +1065,7 @@ export class AclSync {
    * Moves what is at `from` to a path in `/shared` that nothing else ever has. The drive removes a folder by its path,
    * with all it holds, and may do so late, so only there is anything removed (`#finishAside`). Answers the path.
    */
-  async #setAside(
-    job: WriteJob,
-    from: string,
-    o: { project: string; back?: string },
-  ): Promise<string> {
+  async #setAside(job: WriteJob, from: string, o: Aside): Promise<string> {
     const { asides } = this.#left(job);
     const aside = `${SHARED}/.${randomUUID()}`;
     asides.set(aside, o);
@@ -1077,20 +1084,23 @@ export class AclSync {
   }
 
   /**
-   * Looks at what was set aside. Another project's folder, or Everyone's, is its own job's. Anything else has an empty
-   * list; it is removed if it holds nothing, and else goes back or stays, with a line in the log.
+   * Looks at what was set aside. Another project's folder, or Everyone's, is its own job's. What was taken from outside
+   * `/shared` by mistake goes back. Anything else has an empty list; it is removed if it holds nothing, and else goes back
+   * or stays, with a line in the log.
    */
-  async #finishAside(
-    job: WriteJob,
-    aside: string,
-    { project, back }: { project: string; back?: string },
-  ): Promise<void> {
+  async #finishAside(job: WriteJob, aside: string, o: Aside): Promise<void> {
+    const { project, back, outside } = o;
     const { drive } = this.d;
     const there = await drive.stat(aside);
     if (there) {
       const owner = there.id === null ? undefined : await this.#ownerOf(there.id);
       if (owner && !owner.deleting) {
         if (keyOf(owner.job) !== keyOf(job)) this.#keep(owner.job);
+      } else if (outside && there.id !== outside.id) {
+        await this.#returnWrong(aside, there, project, outside.from);
+        // The move there has landed, so nothing else can.
+        this.#left(job).asides.delete(aside);
+        return;
       } else {
         const link = there.kind === "link";
         const id = link ? there.id : (await drive.setAcl(aside, [])).id;
@@ -1116,6 +1126,30 @@ export class AclSync {
     }
     // Until the job settles, the move there may still land.
     if (!this.#unsettled.has(keyOf(job))) this.#left(job).asides.delete(aside);
+  }
+
+  /**
+   * Takes back what was set aside from outside `/shared` instead of another folder. It may be anybody's, so its list
+   * stays as it is. If the drive refuses that, it stays at the hidden path with all it holds, and nobody on its list.
+   */
+  async #returnWrong(
+    aside: string,
+    there: DriveEntry,
+    project: string,
+    from: string,
+  ): Promise<void> {
+    const { drive } = this.d;
+    try {
+      await drive.move(aside, from);
+    } catch (err) {
+      if (noAnswer(err) || !(err instanceof DriveError)) throw err;
+      // A list written on a link would go to what it links to.
+      const id = there.kind === "link" ? there.id : (await drive.setAcl(aside, [])).id;
+      this.#log.warn(
+        { err, project, from, folder: aside, id },
+        "Something else was set aside instead of a folder and couldn't go back: kept it, with nobody on its list",
+      );
+    }
   }
 
   /** Nobody has access to what was set aside, unless it is a project's or Everyone's: their own jobs put those back. */

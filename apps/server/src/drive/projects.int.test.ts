@@ -71,7 +71,6 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     };
   }
 
-  // The repair keeps what it finds at a project's place, because only the server can put anything there.
   test("an assigned agent can put nothing directly in /shared", async () => {
     const { agent, path, stored, clean } = await setup();
     const mine = as(agent);
@@ -248,26 +247,34 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     },
   );
 
-  test("a gone project's folder: the one a file was uploaded in is used, and its id is the one the drive answers", async () => {
+  test("a gone project's folder: the one a file was uploaded in is set aside with it, and the folder is made again", async () => {
     const { acl, agent, path, projectId, stored, clean } = await setup();
     const mine = as(agent);
+    const asides = async () =>
+      (await admin.list(SHARED)).map((e) => e.path).filter((at) => at.startsWith(`${SHARED}/.`));
+    const before = new Set(await asides());
+    let aside = "";
     try {
       const old = await stored();
       expect((await admin.stat(path))?.id).toBe(old);
       await admin.removeFolder(path);
       await admin.write(`${path}/notes.md`, Buffer.from("notes"));
       expect((await admin.stat(path))?.id).toBeNull();
-      expect(await mine.read(`${path}/notes.md`)).toBeUndefined();
 
       await acl.attempt([{ kind: "project", projectId }]);
 
+      const added = (await asides()).filter((x) => !before.has(x));
+      expect(added).toHaveLength(1);
+      aside = added[0] as string;
+      expect((await admin.read(`${aside}/notes.md`))?.body.toString()).toBe("notes");
       expect(await stored()).not.toBe(old);
       expect((await admin.stat(path))?.id).toBe(await stored());
+      expect(await admin.list(path)).toEqual([]);
       // rc.1 applies a rewritten list within about a second.
       await expect
-        .poll(async () => (await mine.read(`${path}/notes.md`))?.body.toString(), { timeout: 5000 })
-        .toBe("notes");
-      await mine.write(`${path}/more.md`, Buffer.from("more"));
+        .poll(() => status(mine.write(`${path}/more.md`, Buffer.from("more"))), { timeout: 5000 })
+        .toBe(200);
+      expect(await mine.read(`${aside}/notes.md`)).toBeUndefined();
       // History is on: what is deleted from now on can be restored.
       const at = new Date();
       await new Promise((r) => setTimeout(r, 50));
@@ -275,6 +282,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       await admin.restore(`${path}/more.md`, at);
       expect((await mine.read(`${path}/more.md`))?.body.toString()).toBe("more");
     } finally {
+      if (aside) await admin.removeFolder(aside);
       await clean();
     }
   });

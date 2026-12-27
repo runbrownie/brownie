@@ -1491,38 +1491,104 @@ describe("a folder that belongs to no project", () => {
     expect(await text(drive, `${path}/plan.md`)).toBe("plan");
   });
 
-  test("a folder of no project that got the list is only forgotten once it is closed", async () => {
-    const { drive, acl, a, b, p, path, listing } = await shared("a project");
-    const { setAcl, find } = drive;
+  /**
+   * The project's list reached a folder of nobody's, which is at /else/again by then. Just before Brownie sets that one
+   * aside, for the first `times` times, `other` puts something else at its path.
+   */
+  async function swappedStray(
+    other: (s: Awaited<ReturnType<typeof shared>>, at: string) => Promise<unknown>,
+    times = 1,
+  ) {
+    const s = await shared("a project");
+    const { drive, path } = s;
+    const { setAcl, move } = drive;
     let stray = "";
+    let n = 0;
     drive.setAcl = async (at, entries) => {
       const out = await setAcl(at, entries);
       if (at === path && entries.length > 0) {
         drive.setAcl = setAcl;
         stray = out.id;
-        await drive.move(path, "/else/again");
+        await drive.write(`${path}/stray.md`, Buffer.from("stray"));
+        await move(path, "/else/again");
       }
       return out;
     };
-    let first = true;
-    drive.find = async (ids) => {
-      const out = await find(ids);
-      if (first) {
-        first = false;
-        await drive.move(path, "/else/where");
-      } else if (stray && ids.includes(stray)) {
-        drive.find = find;
-        await drive.move("/else/again", "/else/third");
-        await drive.write("/else/again/new.md", Buffer.from("new"));
+    drive.move = async (from, to) => {
+      if (n < times && stray && aside(to) && (await drive.stat(from))?.id === stray) {
+        await move(from, `/else/next${++n}`);
+        await other(s, from);
       }
-      return out;
+      return move(from, to);
     };
-    const listOfStray = async () => {
-      const at = (await find([stray])).get(stray)?.path;
-      return at === undefined ? [] : drive.acl(at);
+    after(drive, "find", () => move(path, "/else/where"));
+    return {
+      ...s,
+      swaps: () => n,
+      listOfStray: async () => {
+        const at = (await drive.find([stray])).get(stray)?.path as string;
+        expect(await text(drive, `${at}/stray.md`)).toBe("stray");
+        return drive.acl(at);
+      },
     };
+  }
+  /** Somebody else's folder, with a list and a file. */
+  const theirs = async (drive: Fake, at: string, who: string) => {
+    const { id } = await drive.setAcl(at, [rw(who)]);
+    listed.splice(listed.lastIndexOf(at), 1);
+    await drive.write(`${at}/theirs.md`, Buffer.from("theirs"));
+    return id;
+  };
+
+  test("something else is set aside instead of a folder of no project: it goes back with its list unchanged, and the right one is closed", async () => {
+    const stranger = await agent();
+    let id = "";
+    const { drive, acl, a, p, path, swaps, listOfStray, log } = await swappedStray(
+      async (s, at) => {
+        id = await theirs(s.drive, at, stranger);
+      },
+    );
+    await acl.attempt([job(p)]);
+
+    expect(swaps()).toBe(1);
+    expect((await drive.stat("/else/again"))?.id).toBe(id);
+    expect(drive.acl("/else/again")).toEqual([rw(stranger)]);
+    expect(await text(drive, "/else/again/theirs.md")).toBe("theirs");
+    expect(await listOfStray()).toEqual([]);
+    expect(drive.acl(path)).toContainEqual(rw(a));
+    expect(await text(drive, `${path}/plan.md`)).toBe("plan");
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  test.each(["a folder without a list", "a file", "a link", "an empty folder"])(
+    "%s is set aside instead of a folder of no project: it goes back as it was",
+    async (what) => {
+      let before: unknown;
+      const { drive, acl, p, listOfStray } = await swappedStray(async ({ drive }, at) => {
+        if (what === "a folder without a list") await drive.write(`${at}/x`, Buffer.from("x"));
+        else if (what === "a file") await drive.write(at, Buffer.from("x"));
+        else if (what === "a link") await drive.link(at, "/else");
+        else await drive.setAnchor(at, "off");
+        before = await drive.stat(at);
+      });
+      await acl.attempt([job(p)]);
+      expect(await drive.stat("/else/again")).toEqual(before);
+      expect(drive.acl("/else/again")).toBeUndefined();
+      expect(drive.acl("/else")).toBeUndefined();
+      expect(await listOfStray()).toEqual([]);
+    },
+  );
+
+  test("something else is set aside instead at every try: each goes back, the job fails, and a removal closes the right one", async () => {
+    const stranger = await agent();
+    const { drive, acl, a, b, p, path, listing, listOfStray, log } = await swappedStray(
+      ({ drive }, at) => theirs(drive, at, stranger),
+      3,
+    );
     await acl.attempt([job(p)]);
     expect(await listOfStray()).toContainEqual(rw(a));
+    expect(log.error).toHaveBeenCalledTimes(1);
+    expect(await hidden(drive)).toEqual([]);
 
     await acl.exclusive(async (lists) => {
       await lists.write(p.id, { without: [a] });
@@ -1531,14 +1597,116 @@ describe("a folder that belongs to no project", () => {
     expect(await listOfStray()).toEqual([]);
     expect(listing(a)).toEqual([]);
     expect(drive.acl(path)).toEqual([rw(b)]);
-    // What was moved instead of it is kept.
-    expect([...drive.files().values()].map(String)).toContain("new");
+    for (const at of ["/else/again", "/else/next1", "/else/next2"])
+      expect(drive.acl(at), at).toEqual([rw(stranger)]);
   });
 
-  test.each(["is answered", "gets no answer", "gets no answer and lands later"])(
-    "a gone project never uses what Brownie itself moved to its place (the move %s)",
-    async (how) => {
-      const { drive, acl, a, b, p, path, pass } = await shared("a project");
+  test.each(["holds something", "holds nothing"])(
+    "what was set aside instead can't go back and %s: its list is emptied, it is kept and logged, and the right one is closed",
+    async (what) => {
+      const stranger = await agent();
+      let id = "";
+      const { drive, acl, p, listOfStray, warnings, pass } = await swappedStray(async (s, at) => {
+        id = await theirs(s.drive, at, stranger);
+        if (what === "holds nothing") await s.drive.remove(`${at}/theirs.md`);
+      });
+      const move = drive.move;
+      drive.move = async (from, to) => {
+        if (to === "/else/again") throw refused();
+        return move(from, to);
+      };
+      await acl.attempt([job(p)]);
+
+      const at = (await drive.find([id])).get(id)?.path as string;
+      expect(aside(at)).toBe(true);
+      expect(drive.acl(at)).toEqual([]);
+      expect(warnings()).toContainEqual(
+        expect.objectContaining({ project: p.id, from: "/else/again", folder: at, id }),
+      );
+      expect(await listOfStray()).toEqual([]);
+      await pass(MINUTE);
+      expect((await drive.stat(at))?.id).toBe(id);
+      if (what === "holds something") expect(await text(drive, `${at}/theirs.md`)).toBe("theirs");
+    },
+  );
+
+  test.each([
+    ["the move aside", true],
+    ["the move aside", false],
+    ["the look at what was moved", false],
+    ["the move back", true],
+    ["the move back", false],
+  ])(
+    "something else is set aside instead, and %s gets no answer (carried out: %s): it goes back with its list unchanged",
+    async (what, lands) => {
+      const stranger = await agent();
+      let id = "";
+      const { drive, acl, p, pass, listOfStray } = await swappedStray(async (s, at) => {
+        id = await theirs(s.drive, at, stranger);
+      });
+      const swapped = () => id !== "";
+      const happened =
+        what === "the look at what was moved"
+          ? unanswered(drive, "stat", (at) => swapped() && aside(at as string), lands)
+          : what === "the move back"
+            ? unanswered(drive, "move", (from) => aside(from as string), lands)
+            : (() => {
+                // The one that swaps is the move itself.
+                const move = drive.move;
+                let done = false;
+                drive.move = async (from, to) => {
+                  if (done || from !== "/else/again" || !aside(to)) return move(from, to);
+                  done = true;
+                  await move(from, to);
+                  if (!lands) await move(to, from);
+                  throw new DriveError(504, "timeout", "x");
+                };
+                return () => done;
+              })();
+      await acl.attempt([job(p)]);
+      expect(happened()).toBe(true);
+      for (const s of [1, 2, 4]) await pass(s * 1000);
+      await pass(MINUTE);
+
+      expect((await drive.stat("/else/again"))?.id).toBe(id);
+      expect(drive.acl("/else/again")).toEqual([rw(stranger)]);
+      expect(await listOfStray()).toEqual([]);
+    },
+  );
+
+  test.each(["another project's folder", "Everyone's folder", "the project's own folder"])(
+    "%s is set aside instead of a folder of no project: its own job puts it back with its list",
+    async (what) => {
+      const c = await agent();
+      const q = await project(c);
+      const at = () =>
+        what === "Everyone's folder" ? EVERYONE : what === "another project's folder" ? q.path : "";
+      const s = await swappedStray((s, to) => s.drive.move(at() || s.path, to));
+      const where = at() || s.path;
+      const [id, list] = [
+        at() ? (await s.drive.stat(where))?.id : await folderId(s.p.id),
+        at() ? s.drive.acl(where) : [s.a, s.b].sort().map((x) => rw(x)),
+      ];
+      await s.acl.attempt([job(s.p)]);
+      expect(s.swaps()).toBe(1);
+      for (const x of [1, 2, 4]) await s.pass(x * 1000);
+      expect((await s.drive.stat(where))?.id).toBe(id);
+      expect(s.drive.acl(where)).toEqual(list);
+      expect(await s.listOfStray()).toEqual([]);
+    },
+  );
+
+  test.each(
+    ["is answered", "gets no answer", "gets no answer and lands later"].flatMap((how) =>
+      [false, true].map((restarts) => [how, restarts] as const),
+    ),
+  )(
+    "a gone project never uses something that holds files (the move to its place %s, a restart: %s)",
+    async (how, restarts) => {
+      const s = await shared("a project");
+      const { drive, a, b, p, path } = s;
+      let { acl } = s;
+      const old = await folderId(p.id);
       await drive.move(path, "/else/where");
       const { move } = drive;
       let land = async () => {};
@@ -1555,13 +1723,23 @@ describe("a folder that belongs to no project", () => {
       };
       await acl.attempt([job(p)]);
       expect(first).toBe(false);
-      drive.move = move;
+      if (restarts) acl = s.restart();
       await drive.removeFolder("/else/again");
       after(drive, "stat", () => land());
 
+      // It can't be set aside yet, so nothing is used.
       await acl.attempt([job(p)]);
-      for (const s of [1, 2, 4]) await pass(s * 1000);
-      await pass(MINUTE);
+      if (how !== "gets no answer and lands later") {
+        expect(await folderId(p.id)).toBe(old);
+        expect(drive.acl(path)).toEqual([]);
+      }
+      drive.move = move;
+      for (const s of [1, 2, 4]) {
+        await vi.advanceTimersByTimeAsync(s * 1000);
+        await acl.attempt([]);
+      }
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await acl.attempt([]);
 
       expect(await drive.stat(`${path}/theirs.md`)).toBeUndefined();
       expect(drive.acl(path)).toEqual([a, b].sort().map((x) => rw(x)));
@@ -1571,6 +1749,54 @@ describe("a folder that belongs to no project", () => {
       expect(drive.acl(at)).toEqual([]);
     },
   );
+
+  test.each(["gets no answer", "is refused"])(
+    "a list reached another folder, and the look at what got it %s: a removal still closes that folder",
+    async (how) => {
+      const { drive, acl, a, b, p, path, listing } = await shared("a project");
+      after(drive, "find", () => drive.move(path, "/else/where"));
+      const { setAcl, stat } = drive;
+      let stray = "";
+      drive.setAcl = async (at, entries) => {
+        const out = await setAcl(at, entries);
+        if (at === path && entries.length > 0) {
+          drive.setAcl = setAcl;
+          stray = out.id;
+          await drive.move(path, "/else/again");
+          drive.stat = async () => {
+            drive.stat = stat;
+            throw how === "is refused" ? refused() : new DriveError(504, "timeout", "x");
+          };
+        }
+        return out;
+      };
+      await acl.attempt([job(p)]);
+      expect(stray).not.toBe("");
+
+      await acl.exclusive(async (lists) => {
+        await lists.write(p.id, { without: [a] });
+        await unassign(p.id, a);
+      });
+      expect(listing(a)).toEqual([]);
+      expect(drive.acl(path)).toEqual([rw(b)]);
+    },
+  );
+
+  test("a list reached what a link links to, and the look at the link gets no answer: that is never moved", async () => {
+    const { drive, acl, a, p, path, pass } = await shared("a project");
+    await drive.setAcl("/agents/x", [rw(a)]);
+    after(drive, "find", async () => {
+      await drive.move(path, "/else/where");
+      await drive.link(path, "/agents/x");
+    });
+    const happened = unanswered(drive, "stat", (at) => at === path, false);
+    await acl.attempt([job(p)]);
+    expect(happened()).toBe(true);
+    for (const s of [1, 2, 4]) await pass(s * 1000);
+    expect(await drive.stat("/agents/x")).toBeDefined();
+    expect(await text(drive, `${path}/plan.md`)).toBe("plan");
+    expect(drive.acl(path)).toContainEqual(rw(a));
+  });
 
   test("a write without an answer of a project that is gone leaves no list", async () => {
     const { drive, acl, a, p, pass } = await shared("a project");
@@ -1819,9 +2045,9 @@ describe("a folder that belongs to no project", () => {
   });
 
   test.each(both)(
-    "%s: gone, and a file is uploaded at its path before the repair: that folder is used, with the right list",
+    "%s: gone, and a file is uploaded at its path before the repair: that is set aside with the file, and the folder is made again",
     async (which) => {
-      const { drive, acl, a, b, path, write, archive, listing, pass, stored, warnings, log } =
+      const { drive, acl, a, b, p, path, write, archive, listing, pass, stored, warnings, log } =
         await shared(which);
       const old = await stored();
       await drive.removeFolder(path);
@@ -1832,44 +2058,69 @@ describe("a folder that belongs to no project", () => {
 
       await acl.attempt([write]);
 
-      expect(await text(drive, `${path}/notes.md`)).toBe("notes");
+      const [at] = (await hidden(drive)) as [string];
+      expect(await text(drive, `${at}/notes.md`)).toBe("notes");
+      expect(drive.acl(at)).toEqual([]);
+      expect(await drive.list(path)).toEqual([]);
       expect(drive.anchor(path)).toBe("on");
       expect(await stored()).not.toBe(old);
       expect(await stored()).toBe((await drive.stat(path))?.id);
       expect(listing(a)).toEqual([]);
       expect(drive.acl(path)).toContainEqual(rw(b));
-      expect(warnings()).toHaveLength(1);
+      const project = which === "Everyone" ? "everyone" : p.id;
+      const logged = [
+        { project, folder: path },
+        { project, folder: at, id: (await drive.stat(at))?.id },
+      ];
+      expect(warnings()).toEqual(logged);
       expect(log.error).not.toHaveBeenCalled();
       // It is the folder from now on.
       await acl.attempt([write]);
       for (const s of [1, 2, 4]) await pass(s * 1000);
       expect(drive.acl(path)).toContainEqual(rw(b));
-      expect(warnings()).toHaveLength(1);
+      expect(warnings()).toEqual(logged);
     },
   );
 
-  test("a gone project's place with a folder that has files and a list: the whole list is replaced", async () => {
-    const { drive, acl, a, b, p, path } = await shared("a project");
-    const stranger = await agent();
-    await drive.removeFolder(path);
-    const { id } = await drive.setAcl(path, [rw(stranger)]);
-    await drive.write(`${path}/notes.md`, Buffer.from("notes"));
-    const lists: AclEntry[][] = [];
-    const setAcl = drive.setAcl;
-    drive.setAcl = async (at, entries) => {
-      if (at === path) lists.push(entries);
-      return setAcl(at, entries);
-    };
+  test.each(["a file", "a hidden file", "a file in a folder", "nothing"])(
+    "a gone project's place has a folder with a list that holds %s: its list goes before anyone looks inside",
+    async (what) => {
+      const { drive, acl, a, b, p, path } = await shared("a project");
+      const stranger = await agent();
+      await drive.removeFolder(path);
+      const { id } = await drive.setAcl(path, [rw(stranger)]);
+      const file = { "a file": "/x", "a hidden file": "/.x", "a file in a folder": "/sub/x" }[what];
+      if (file) await drive.write(`${path}${file}`, Buffer.from("x"));
+      const right = [a, b].sort().map((x) => rw(x));
+      const lists: AclEntry[][] = [];
+      const seen: unknown[] = [];
+      const { setAcl, list } = drive;
+      drive.setAcl = async (at, entries) => {
+        if (at === path) lists.push(entries);
+        // Nobody gets in before its id is known to be nobody else's, and stored.
+        if (entries.length > 0) expect(await folderId(p.id)).toBe((await drive.stat(path))?.id);
+        return setAcl(at, entries);
+      };
+      drive.list = async (at) => {
+        if (at === path) seen.push([drive.acl(at), (await folderId(p.id)) === id]);
+        return list(at);
+      };
 
-    await acl.attempt([job(p)]);
+      await acl.attempt([job(p)]);
 
-    const right = [a, b].sort().map((x) => rw(x));
-    // Nobody gets in before its id is known to be nobody else's, and stored.
-    expect(lists).toEqual([[], right]);
-    expect(drive.acl(path)).toEqual(right);
-    expect(await folderId(p.id)).toBe(id);
-    expect(await text(drive, `${path}/notes.md`)).toBe("notes");
-  });
+      expect(seen[0]).toEqual([[], false]);
+      expect(lists.slice(0, -1).every((l) => l.length === 0)).toBe(true);
+      expect(drive.acl(path)).toEqual(right);
+      expect((await folderId(p.id)) === id).toBe(!file);
+      const kept = await hidden(drive);
+      expect(kept).toHaveLength(file ? 1 : 0);
+      if (file) {
+        expect((await drive.stat(kept[0] as string))?.id).toBe(id);
+        expect(await text(drive, `${kept[0]}${file}`)).toBe("x");
+        expect(drive.acl(kept[0] as string)).toEqual([]);
+      }
+    },
+  );
 
   test.each(["Everyone's folder", "another project's folder", "a file", "a link"])(
     "a gone project never uses %s that is at its place: it is set aside, and the folder is made again",
