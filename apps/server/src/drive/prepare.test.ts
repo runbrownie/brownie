@@ -708,7 +708,7 @@ describe("a shared folder in the config folder", () => {
     expect(drive.acl(theirs)).toBeUndefined();
   });
 
-  test("a start writes its files' lists with a token for the agent's folder, so none is written in one at its place", async () => {
+  test("a start writes its files' lists with a token for the agent's folder", async () => {
     const { a, acl, theirs, start, limits } = await elsewhere(false);
     await expect(start()).rejects.toThrow(DRIVE_OUTSIDE_FOLDER);
     acl.stop();

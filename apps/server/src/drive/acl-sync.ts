@@ -889,11 +889,13 @@ export class AclSync {
         await this.#configAllowed(row.id, folder, async () => {
           // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
           // `setAnchor` would create the other harnesses' folders as empty ones. The token decides about a link: one
-          // that stays in the agent's folder is set as a folder is, unless it leads to a shared folder.
+          // that stays in the agent's folder is set as a folder is, unless it leads to a shared folder. One without a
+          // known target is skipped.
           const there = await drive.stat(folder);
           if (there?.kind !== "dir" && there?.kind !== "link") return;
           if (this.#isShared(there, shared)) return;
-          if (there.linkTarget !== null) {
+          if (there.kind === "link") {
+            if (there.linkTarget === null) return;
             const target = posix.resolve(posix.dirname(folder), there.linkTarget);
             if (within(target, own) && (await this.hasSharedFolder(target))) return;
           }
