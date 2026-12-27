@@ -112,6 +112,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       ]),
       generatedAcl: (id) => acl.generatedAcl(id),
       rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+      onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
     }).prepare(input(testRef(agent), { ownerId: agent, harness }));
 

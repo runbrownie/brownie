@@ -43,6 +43,7 @@ const prepare = () =>
     harnesses,
     generatedAcl: async () => [],
     rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
     log: { info: (o, msg) => void logged.push({ o, msg }) },
     onSignInLost: async (_kind, accountKey, etag) => void lost.push([accountKey, etag]),

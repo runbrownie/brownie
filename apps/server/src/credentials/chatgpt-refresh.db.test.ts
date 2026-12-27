@@ -281,6 +281,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
     ]),
     generatedAcl: async () => [],
     rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
     log: { info: log("info") },
   });

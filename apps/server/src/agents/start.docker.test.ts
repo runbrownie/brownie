@@ -180,6 +180,7 @@ async function setup(
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
     rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
   });
   // What a create leaves behind: the agent's config files and an empty workspace.

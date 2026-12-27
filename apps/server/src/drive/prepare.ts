@@ -17,7 +17,7 @@ import {
   type OrgHuman,
   type Writer,
 } from "../workspace/instructions.ts";
-import type { AclEntry, DriveClient } from "./client.ts";
+import { type AclEntry, type DriveClient, noAnswer } from "./client.ts";
 import { onRunner } from "./folders.ts";
 import { agentFolder, kitSkillFolder } from "./layout.ts";
 
@@ -135,6 +135,11 @@ export class DrivePrepare {
       /** Queues the agent's lists, every generated file's included, to be written again (`AclSync.attempt`). */
       rewriteAcl: (ownerId: string) => void;
       /**
+       * A list write of the start got no answer, so it may still land: the agent's lists are written now and again a
+       * minute later (`AclSync.rewriteUnanswered`).
+       */
+      onUnansweredAcl: (ownerId: string) => void;
+      /**
        * A project's or Everyone's folder is at this path, above it or below it (`AclSync.hasSharedFolder`): a start writes
        * nothing there.
        */
@@ -192,7 +197,11 @@ export class DrivePrepare {
         await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });
-      await drive.setAcl(path, acl);
+      await drive.setAcl(path, acl).catch((err) => {
+        // Also when the list is still right at the end of the start: access may change before the late write lands.
+        if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
+        throw err;
+      });
       // Something put in its place meanwhile is never written through.
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));

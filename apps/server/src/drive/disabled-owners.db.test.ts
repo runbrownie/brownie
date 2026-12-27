@@ -37,8 +37,17 @@ beforeEach(async () => {
 });
 afterEach(() => {
   for (const s of syncs.splice(0)) s.stop();
+  vi.useRealTimers();
 });
 afterAll(() => t.close());
+
+const TIMEOUT = 10_000;
+const MINUTE = 60_000;
+/** The timers' next `ms`, then everything they put in the queue. */
+const pass = async (acl: AclSync, ms: number) => {
+  await vi.advanceTimersByTimeAsync(ms);
+  await acl.attempt([]);
+};
 
 type Kind = "persistent" | "ephemeral" | "session";
 
@@ -76,8 +85,11 @@ const SKILL = "/library/source/skill";
 const ACCOUNT = accountFolder("account");
 const PROJECT = projectFolder("p");
 
-/** Two people's Chiefs of Staff on one drive, with a project, a skill and an account that every agent has. */
-async function world() {
+/**
+ * Two people's Chiefs of Staff on one drive, with a project, a skill and an account that every agent has. `timeoutMs`:
+ * the drive's limit for a call.
+ */
+async function world(o: { timeoutMs?: number } = {}) {
   const mine = await chiefOfStaff();
   const other = await chiefOfStaff();
   const everyone = [mine, other].flatMap((c) => [...c.its, c.report, c.reportSpawned]);
@@ -86,7 +98,7 @@ async function world() {
   // A Chief of Staff has every project anyway; an assignment of its own must not bring it back.
   for (const a of [mine.report, other.report, mine.chief])
     await t.sql`insert into project_agents (project_id, agent_id) values (${project?.id}, ${a})`;
-  const drive = createFakeDrive();
+  const drive = createFakeDrive(o);
   const generated = `${claudeConfigFolder(testRef(mine.chief))}/CLAUDE.md`;
   await drive.write(generated, Buffer.from("x"));
   const start = async () => {
@@ -240,6 +252,17 @@ describe("a start that is writing its files while the person is disabled", () =>
     antigravity: "antigravity-cli/settings.json",
   };
 
+  const preparing = (drive: ReturnType<typeof createFakeDrive>, acl: AclSync) =>
+    new DrivePrepare({
+      drive,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses,
+      generatedAcl: (id) => acl.generatedAcl(id),
+      rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+      onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
+      hasSharedFolder: (at) => acl.hasSharedFolder(at),
+    });
+
   test.each(
     (["claude", "codex", "antigravity"] as const).flatMap((harness) =>
       ["its own", "a session's"].flatMap((whose) =>
@@ -258,14 +281,7 @@ describe("a start that is writing its files while the person is disabled", () =>
       await drive.remove(last);
       await drive.write(`${last}/x`, Buffer.from("x"));
     }
-    const prepare = new DrivePrepare({
-      drive,
-      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
-      harnesses,
-      generatedAcl: (id) => acl.generatedAcl(id),
-      rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
-      hasSharedFolder: (at) => acl.hasSharedFolder(at),
-    });
+    const prepare = preparing(drive, acl);
     const release = drive.hold("setAcl", `${home}/${first[harness]}`);
     const start = prepare
       .prepare(input(ref, { ownerId: mine.chief, harness, ...(session ? { session } : {}) }))
@@ -284,4 +300,43 @@ describe("a start that is writing its files while the person is disabled", () =>
     expect(drive.acl(`${home}/${first[harness]}`)).toEqual([]);
     expect(listsOf(mine.chief)).toEqual([]);
   });
+
+  test.each(
+    ["its own", "a session's"].flatMap((whose) =>
+      ["during the start", "after the start failed"].map((when) => [whose, when] as const),
+    ),
+  )(
+    "%s, disabled %s, and a list write of the start lands late: the new list is back after a minute",
+    async (whose, when) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { mine, drive, acl, listsOf, setDisabled } = await world({ timeoutMs: TIMEOUT });
+      // The minute that boot gives every list is over: only the start's write is left to settle.
+      for (let i = 0; i < 3; i++) await pass(acl, MINUTE);
+      const ref = testRef(mine.chief);
+      const session = whose === "its own" ? undefined : testRef(await agent("session", mine.chief));
+      const home = claudeConfigFolder(ref, session);
+      const file = `${home}/${first.claude}`;
+      const land = drive.hold("setAcl", file);
+      const start = preparing(drive, acl)
+        .prepare(
+          input(ref, { ownerId: mine.chief, harness: "claude", ...(session ? { session } : {}) }),
+        )
+        .catch((err: unknown) => err);
+      await vi.waitFor(() => expect(drive.waiting("setAcl")).toBe(1));
+
+      if (when === "during the start") await setDisabled(true);
+      await vi.advanceTimersByTimeAsync(TIMEOUT);
+      expect(await start).toMatchObject({ code: "timeout" });
+      await acl.attempt([]);
+      if (when === "after the start failed") await setDisabled(true);
+      expect(drive.acl(file)).toEqual([]);
+
+      land();
+      await vi.waitFor(() => expect(listsOf(mine.chief)).toEqual([file]));
+      await pass(acl, MINUTE);
+
+      expect(drive.acl(file)).toEqual([]);
+      expect(listsOf(mine.chief)).toEqual([]);
+    },
+  );
 });

@@ -275,6 +275,16 @@ export class AclSync {
   }
 
   /**
+   * A write of the agent's lists outside this queue got no answer (a start's, `DrivePrepare`), so it may still land over
+   * a newer list: they are written now, and once more a minute after that worked (`#unsettled`). Never rejects.
+   */
+  rewriteUnanswered(agentId: string): Promise<void> {
+    const job = { kind: "agent", agentId } as const;
+    this.#unsettle(job);
+    return this.attempt([job]);
+  }
+
+  /**
    * An archive's jobs, to `attempt` once the agent's process and drive mount have stopped (`stopped` answers true), so
    * what they save until then still arrives; after `STOP_WAIT_MS` at the latest. A later archive of the agent takes the
    * place of one that still waits. If the server stops first, the next boot writes the lists.

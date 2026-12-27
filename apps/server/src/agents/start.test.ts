@@ -139,6 +139,7 @@ beforeEach(async () => {
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
     rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
   });
   configs = testConfigStore(t.db, home, lock);

@@ -9,7 +9,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
-import type { AclEntry } from "./client.ts";
+import { type AclEntry, DriveError } from "./client.ts";
 import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { input, skill } from "./testing/prepare-input.ts";
@@ -46,6 +46,7 @@ const prepareOf = (
   generatedAcl?: (id: string) => Promise<AclEntry[]>,
   hasSharedFolder?: (path: string) => Promise<boolean>,
   rewriteAcl?: (id: string) => void,
+  onUnansweredAcl?: (id: string) => void,
 ) =>
   new DrivePrepare({
     drive,
@@ -58,6 +59,7 @@ const prepareOf = (
     harnesses,
     generatedAcl: generatedAcl ?? (async () => []),
     rewriteAcl: rewriteAcl ?? (() => {}),
+    onUnansweredAcl: onUnansweredAcl ?? (() => {}),
     hasSharedFolder: hasSharedFolder ?? (async () => false),
   });
 
@@ -110,6 +112,20 @@ test("a start whose files' list changed while it wrote them has them written aga
   expect(await rewritten(async () => [a, b])).toEqual([]);
   // The order of a list says nothing.
   expect(await rewritten(async () => [b, a])).toEqual([]);
+});
+
+test.each([
+  ["a list write without an answer is told, by its owner", "connection_lost", ["id-una1"]],
+  ["a refused list write isn't", "internal", []],
+])("%s, and the start fails", async (_, code, told) => {
+  const failure = new DriveError(502, code, "no");
+  drive.setAcl = () => Promise.reject(failure);
+  const asked: string[] = [];
+  const start = prepareOf(undefined, undefined, undefined, (id) => void asked.push(id)).prepare(
+    input("una1", { session: "ses1" }),
+  );
+  await expect(start).rejects.toBe(failure);
+  expect(asked).toEqual(told);
 });
 
 test("a link in a generated file's place is replaced by the file, and its target is untouched", async () => {

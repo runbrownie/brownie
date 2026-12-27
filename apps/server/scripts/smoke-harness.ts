@@ -127,6 +127,7 @@ const prepare = new DrivePrepare({
   harnesses,
   generatedAcl: async () => [],
   rewriteAcl: () => {},
+  onUnansweredAcl: () => {},
   hasSharedFolder: async () => false,
 });
 const prepareStart = createPrepareStart({
