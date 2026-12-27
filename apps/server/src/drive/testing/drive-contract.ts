@@ -138,6 +138,28 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.stat(`${root}/implied`))?.id).toBe(id);
     });
 
+    test("setAcl on a link writes on its target, and answers with the target's id", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/target`, []);
+      await drive.link(`${root}/l`, `${root}/target`);
+      expect((await drive.stat(`${root}/l`))?.id).not.toBe(id);
+      expect(await drive.setAcl(`${root}/l`, [])).toEqual({ id });
+      expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+    });
+
+    test("list shows an empty subfolder and a hidden file, so a folder without entries holds nothing", async () => {
+      const { drive, root } = fresh();
+      await drive.setAcl(`${root}/a/sub`, []);
+      await drive.write(`${root}/b/.hidden`, Buffer.from("x"));
+      await drive.setAcl(`${root}/c`, []);
+      const names = async (p: string) => (await drive.list(`${root}/${p}`)).map((e) => e.name);
+      expect([await names("a"), await names("b"), await names("c")]).toEqual([
+        ["sub"],
+        [".hidden"],
+        [],
+      ]);
+    });
+
     test("find follows a folder to its new place, and a list written on its old path makes another folder", async () => {
       const { drive, root } = fresh();
       const { id } = await drive.setAcl(`${root}/a`, []);

@@ -72,14 +72,14 @@ The rules (§3.1), which the signatures don't determine:
 **Files:** create `packages/db/src/schema/projects.ts` and `projects.check.test.ts`; modify `packages/db/src/schema/index.ts` and `packages/db/src/schema/team.ts`; generate `packages/db/migrations/0015_*.sql` with `pnpm --filter @brownie/db generate`.
 
 **Produces:**
-- `projects`: `id` uuid primary key, default random; `name` text; `name_key` text, unique; `folder` text, unique; `folder_id` uuid null; `description` text, default `''`; `created_by` text null, references `principals`; `created_at`, `updated_at`; `archived_at` null, `archived_by` text null, references `principals`; `delete_started_at` null.
+- `projects`: `id` uuid primary key, default random; `name` text; `name_key` text, unique; `folder` text, unique; `folder_id` uuid null, unique; `description` text, default `''`; `created_by` text null, references `principals`; `created_at`, `updated_at`; `archived_at` null, `archived_by` text null, references `principals`; `delete_started_at` null.
 - Checks: `char_length(name)` 1 to 40; `char_length(description)` at most 300; `folder <> 'everyone'`; `delete_started_at` only with `archived_at`.
 - `project_agents`: `project_id` (on delete cascade), `agent_id` (references `agents`), `added_by` text null, `added_at`; primary key on the first two; an index on `agent_id`.
 - `team_settings`: `everyone_folder_id` uuid null.
 
 Nullable `*_by` means Brownie. `form_requests` waits for PR 5.
 
-- [ ] **Step 1: Write the failing tests:** a second project with the same `name_key` is refused; so are a folder `everyone`, a 301-character description, and a `delete_started_at` on a live project; deleting a project deletes its `project_agents` rows.
+- [ ] **Step 1: Write the failing tests:** a second project with the same `name_key` or `folder_id` is refused; so are a folder `everyone`, a 301-character description, and a `delete_started_at` on a live project; deleting a project deletes its `project_agents` rows.
 - [ ] **Step 2: Run** `DATABASE_URL=… pnpm vitest run packages/db/src/schema/projects.check.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Write the schema and generate the migration.** Read the SQL: it only adds.
 - [ ] **Step 4: Run** the test, and `pnpm --filter @brownie/db exec tsc --noEmit`. Expected: PASS.
@@ -117,7 +117,7 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 
 **Client**
 - `httpDriveClient` takes `timeoutMs?: number`. With it, every call ends with `AbortSignal.timeout`, as `DriveError(504, "timeout", "The drive didn't answer in time.")`. `app.ts` gives `AclSync` its own client with `timeoutMs: 10_000`; every other caller keeps the one without.
-- A refused or dropped connection is `DriveError(502, "connection_lost", …)`, for every caller. `noAnswer(err)` is true for it and for a timeout.
+- A refused or dropped connection is `DriveError(502, "connection_lost", …)`, for every caller. `noAnswer(err)` is true for it and for a timeout, also when they hit the body of an error.
 - `find(ids)` is one `POST /v1/lookup { node_ids: ids }` (at most 1,000 ids per call, mindmount's limit), by id; an id that is gone is left out.
 - `setAcl` answers with the id of the folder it wrote on, so a write that reached another folder is noticed.
 
@@ -133,9 +133,14 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 1. Read the row. No row, or `delete_started_at` set: do nothing.
 2. Find the folder: `find([folder_id])`.
    - At its place: write the list.
-   - Somewhere else: write the list where it is, then move it back if its place is free. If it is taken, leave both, and let the retry try again.
-   - Nowhere: make it at its place with the list, history on, and store the new id. A folder that is there already is used, but never another project's or Everyone's.
+   - Somewhere else: write the list where it is, then move it back and look it up again. If its place is taken, correct what is there (below) and try once more. If that fails, or the drive refuses for any other reason, the list is right all the same: log it, and let the retry try again.
+   - Nowhere: make it at its place with an empty list, history on, store the new id, then write the list. A folder that is there already is used only if it is empty and nobody else's. The id that the write answers with is checked before it is stored.
+   - The write answers with another id: it reached another folder. Correct that one, fail, and retry.
 3. The list is empty for an archived project, else `projectSubjects`.
+
+**Correcting a folder that isn't the job's own:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied, and it is removed only if it holds nothing. It first moves to a new path in `/shared`, so a removal that lands late can't reach another folder. A folder that holds something keeps its contents, and is logged once. This also runs for every path where a write without an answer may have landed, at each write until the job is settled, and also when the project is gone by then.
+
+**Who has which skill or account** is read with a limit of 10 s in all, as for one drive call.
 
 Each case is logged with `log.warn`, with the project's id and what was done; a blocked move once, not at every retry. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
 
@@ -143,7 +148,7 @@ Each case is logged with `log.warn`, with the project's id and what was done; a 
 
 **`exclusive(fn)`** is one queue job. If `fn` throws, every project it wrote or tried to write is written again from the database straight away, and goes into the retry set if that fails. A project with no row is skipped. When the drive didn't answer, the caller gets its error before that repair, so it waits for one timeout and not two.
 
-**Fake drive:** ids that survive a move and end with a delete; a moved folder keeps its own list; a move to a taken place is refused; `timeoutMs`; `hold(method): () => void`, which makes the next call of that method wait until released. The contract test covers ids, `find` and moves, so the real drive must agree.
+**Fake drive:** ids that survive a move and end with a delete; a moved folder keeps its own list; a move to a taken place is refused; a list written on a link goes to its target; `timeoutMs`; `hold(method): () => void`, which makes the next call of that method wait until released. The contract test covers ids, `find` and moves, so the real drive must agree.
 
 - [ ] **Step 1: Write the failing client, layout and fake-drive tests.** Include: a call that never answers rejects with code `timeout` (`timeoutMs: 20`); `find` follows a move and leaves out a deleted folder; a refused and a dropped connection are lost connections.
 - [ ] **Step 2: Write the failing list tests:**
@@ -157,6 +162,9 @@ Each case is logged with `log.warn`, with the project's id and what was done; a 
   - an `exclusive` callback writes a shorter list and then throws: the agent is back on the list with nothing else called;
   - a sync queued while `exclusive` takes an agent off and saves it can't put the agent back;
   - moved folder: back at its place, right list, one log line; with its place taken: both untouched there, right list where the folder is, one log line after three retries;
+  - the folder is elsewhere when the write lands, with and without an answer: afterwards a removed agent is on no folder's list;
+  - a folder of no project at the folder's place: with contents, its list is emptied and its files stay; empty, it goes;
+  - the write lands on another project's or Everyone's folder: both have their own list again, and no id is stored twice;
   - missing folder: made again, new id, one log line; Everyone the same; first use of Everyone logs nothing;
   - a project with `delete_started_at` whose folder is missing isn't made again.
 - [ ] **Step 3: Run** the five files. Expected: FAIL.

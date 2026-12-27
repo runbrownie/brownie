@@ -70,7 +70,7 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **One queue, and one lock order.** The drive write and the save run in one `AclSync` job, so another sync can't put a removed agent back between the two (P). Inside a job, rows are locked in the order project, then request. Nothing waits for the queue while it holds a row lock or an open transaction, because Postgres can't see that deadlock.
 
-**A write that times out.** The drive client has no timeout (`apps/server/src/drive/client.ts:146`). Every drive call made inside the queue gets 10 s. A timed-out write can still land later, over a newer one (tested). So its folder is marked unsettled: once a write of it succeeds, the list is written again from the database 60 s later. If a write times out again, this starts over. The folder is settled after that second success.
+**A write that times out.** The drive client has no timeout (`apps/server/src/drive/client.ts:146`). Every drive call made inside the queue gets 10 s. A timed-out write can still land later, over a newer one (tested). So its folder is marked unsettled: once a write of it succeeds, the list is written again from the database 60 s later. If a write times out again, this starts over. The folder is settled after that second success. Until then, each write also checks the places where the lost write may have landed, so no other folder keeps the list.
 
 **Retries.** Every list whose write failed is retried from the database until it works. One timer serves them all: the wait between passes grows from 1 s to a minute, and is 1 s again once a pass succeeds with anything. A pass ends at the first timeout or lost connection, so a drive that hangs doesn't hold up a removal. This lives in memory, because boot writes every list (`apps/server/src/app.ts:439`). It is its own step, not another call at the end of `syncAfterOrgChange`, where one failure skips the rest.
 
@@ -83,8 +83,10 @@ Today a failed write after an org change is logged and left until the next boot 
 `syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
 
 **When a folder isn't where it should be.** On a Docker runner an agent can't move or delete the project's folder itself (tested on a mount). A Host runner doesn't guarantee that, and a moved folder keeps the list it had, so later removals wouldn't reach it. So Brownie stores the drive id of each project's folder and of Everyone, and looks it up before each list write and at boot:
-- **Moved:** write the right list where the folder is now, then move it back. If something is in its old place, nothing is overwritten: the list stays right where the folder is, and the move is retried.
-- **Gone:** make it again with the right list and store its new id. People can restore its files from Deleted files.
+- **Moved:** write the right list where the folder is now, then move it back. If something is in its old place, or the drive refuses the move, the list stays right where the folder is, and the move is retried. It counts as moved back only once a new lookup shows it there.
+- **Gone:** make it again with an empty list, store its new id, then write the right list. An empty folder that is there already is used. One that holds something never is. People can restore the files from Deleted files.
+- **A folder that belongs to no project** and isn't Everyone's, where one of theirs should be or where a list was written by mistake: its list is emptied, so nobody keeps access through it. Its contents are never touched. It is removed only if it holds nothing, which frees the place.
+- **Another project's folder got the list:** both lists are written again. Two projects never store the same folder id.
 - **Files moved out one by one** take the permissions of their new place, as any file an assigned agent copies would. That is allowed.
 - **The server's log says what happened.** There is no notice in the app (CPO). If the folder was deleted, people can restore its files from Deleted files.
 
@@ -106,7 +108,7 @@ Today a failed write after an org change is logged and left until the next boot 
 | `name` | as typed, trimmed and in NFC, 1-40 characters. The rules are in §3.1 |
 | `name_key` | unique; the name in its comparison form (§3.1) |
 | `folder` | unique; made from the name once, never changed |
-| `folder_id` | the folder's id on the drive (§2.3). Everyone's is kept in the team settings |
+| `folder_id` | unique; the folder's id on the drive (§2.3). Everyone's is kept in the team settings |
 | `description` | up to 300 characters |
 | `created_by`, `created_at`, `updated_at` | |
 | `archived_at`, `archived_by` | null while live |

@@ -50,6 +50,8 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
  */
 export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   acl(path: string): AclEntry[] | undefined;
+  /** Every list, by the path that carries it. */
+  acls(): Map<string, AclEntry[]>;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
   /** Makes the next call of `method` that isn't held yet wait; the answer lets it go on. */
@@ -69,6 +71,13 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     const id = files.get(p)?.id ?? ids.get(p) ?? randomUUID();
     if (!files.has(p)) ids.set(p, id);
     return id;
+  };
+
+  /** What a link stands for, as the real drive takes it when it writes a file or a list. */
+  const followed = (p: string): string => {
+    let to = p;
+    for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
+    return to;
   };
 
   const etagOf = (f: File) => `"${f.id}:${f.version}"`;
@@ -181,9 +190,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
       const bytes = await readAll(body);
-      let to = p;
-      for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
-      return { etag: put(to, bytes, o) };
+      return { etag: put(followed(p), bytes, o) };
     },
     async copy(from, to, o) {
       const f = files.get(from);
@@ -259,8 +266,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       if (!links.delete(p)) throw notFound();
       ids.delete(p);
     },
-    async setAcl(p, entries) {
-      checkName(p);
+    async setAcl(path, entries) {
+      checkName(path);
+      const p = followed(path);
       // A file carries its own list; any other missing path becomes a folder.
       if (!files.has(p)) dirs.add(p);
       mkdirs(p);
@@ -328,6 +336,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     },
     waiting: (method) => waiting.get(method) ?? 0,
     acl: (p) => acls.get(p),
+    acls: () => new Map(acls),
     anchor: (p) => anchors.get(p),
     files: () => new Map([...files].map(([k, v]) => [k, v.body])),
   };

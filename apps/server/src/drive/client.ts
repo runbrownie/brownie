@@ -99,7 +99,9 @@ async function failure(res: Response): Promise<DriveError> {
     const body = (await res.json()) as { code?: string; message?: string };
     code = body.code ?? "";
     message = body.message ?? "";
-  } catch {
+  } catch (e) {
+    const cut = callFailure(e);
+    if (noAnswer(cut)) throw cut;
     // not JSON: the status alone says it
   }
   if (code === "invalid_path")

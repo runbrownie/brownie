@@ -170,6 +170,30 @@ describe("a drive that doesn't answer", () => {
     expect(noAnswer(err)).toBe(true);
   });
 
+  test.each<[string, RequestListener, string]>([
+    [
+      "hangs",
+      (_req, res) => {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.write("{");
+      },
+      "timeout",
+    ],
+    [
+      "is cut off",
+      (_req, res) => {
+        res.writeHead(500, { "content-type": "application/json", "content-length": "100" });
+        res.write("{", () => res.destroy());
+      },
+      "connection_lost",
+    ],
+  ])("an error whose body %s is no answer", async (_, handle, code) => {
+    const { drive } = await over(handle, 200);
+    const err = await drive.setAcl("/d", []).catch((e) => e);
+    expect(err).toMatchObject({ code });
+    expect(noAnswer(err)).toBe(true);
+  });
+
   test("a refused connection is a lost connection, and a refusal the drive answers isn't", async () => {
     const { drive, close } = await over((_req, res) => {
       res.writeHead(503, { "content-type": "application/json" });

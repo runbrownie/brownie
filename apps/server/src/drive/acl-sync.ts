@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { type Db, schema } from "@brownie/db";
 import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
@@ -22,6 +23,7 @@ import {
   KITS,
   LIBRARY,
   projectFolder,
+  SHARED,
 } from "./layout.ts";
 import { projectSubjects } from "./project-subjects.ts";
 import { subjectOf } from "./tokens.ts";
@@ -69,6 +71,7 @@ type Found = { id: string; entry?: DriveEntry };
 
 /** A folder in `/shared` and the list it must have. */
 type SharedFolder = {
+  job: WriteJob;
   /** The project's id, or `everyone`, for the log. */
   project: string;
   place: string;
@@ -82,8 +85,11 @@ const FIRST_RETRY_MS = 1000;
 const LONGEST_RETRY_MS = 60_000;
 /** How long after a write that worked a list is written again, when an earlier write of it got no answer. */
 const SETTLE_MS = 60_000;
-/** The longest a job waits for who carries what: that is read through clients that have no time limit of their own. */
-const CARRIERS_MS = 30_000;
+/**
+ * The longest a job waits for who carries what, as long as for one drive call: that is read through clients that have no
+ * time limit of their own.
+ */
+const CARRIERS_MS = 10_000;
 
 /** What `exclusive` gives its callback. The calls run one at a time, in the order they were made. */
 export interface ProjectLists {
@@ -166,8 +172,15 @@ export class AclSync {
    */
   readonly #unsettled = new Map<string, { timer?: NodeJS.Timeout; last?: boolean }>();
   #waiters: (() => void)[] = [];
-  /** By place: where its folder is while the place is taken, so that is logged once. */
-  readonly #blocked = new Map<string, string>();
+  /**
+   * By job: the folders that aren't its own and may have its list. `paths`: where a write without an answer may still
+   * land, until the job settles. `ids`: those still to be corrected.
+   */
+  readonly #astray = new Map<string, { paths: Set<string>; ids: Set<string> }>();
+  /** By place: where its folder is (null: gone) while it can't be at its place, so that is logged once. */
+  readonly #blocked = new Map<string, string | null>();
+  /** The folders of no project whose list was emptied, so each is logged once. */
+  readonly #emptied = new Set<string>();
   #stopped = false;
 
   constructor(
@@ -528,6 +541,7 @@ export class AclSync {
     if (!u || u.timer || this.#stopped) return out;
     if (u.last) {
       this.#unsettled.delete(key);
+      this.#astray.delete(key);
       this.#wake();
       return out;
     }
@@ -695,6 +709,7 @@ export class AclSync {
     const live = await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL);
     return this.#sharedFolder(
       {
+        job: { kind: "everyone" },
         project: "everyone",
         place: EVERYONE,
         id: await this.#everyoneId(),
@@ -715,12 +730,17 @@ export class AclSync {
     found?: Found,
   ): Promise<boolean> {
     const { db } = this.d;
+    const job = { kind: "folder", folder } as const;
     const [row] = await db.select().from(projects).where(eq(projects.folder, folder));
-    if (!row || row.deleteStartedAt) return true;
+    if (!row || row.deleteStartedAt) {
+      await this.#correct(job);
+      return true;
+    }
     const subjects =
       o.empty || row.archivedAt ? [] : await projectSubjects(db, row.id, { without: o.without });
     return this.#sharedFolder(
       {
+        job,
         project: row.id,
         place: projectFolder(folder),
         id: row.folderId,
@@ -737,72 +757,197 @@ export class AclSync {
   }
 
   /**
-   * Writes the list where the folder is (projects spec §2.3), then puts the folder at its place. Never overwrites what
-   * is there: then it answers false, and the retry tries again. A folder that is gone is made again.
+   * Writes the list where the folder is (projects spec §2.3), then puts the folder at its place. A folder that is gone is
+   * made again. False: the list is right wherever the folder is, but the folder can't be at its place yet, which is
+   * logged and tried again. Last, it corrects the folders that its writes may have reached instead (`#astray`).
    */
   async #sharedFolder(f: SharedFolder, found?: Found): Promise<boolean> {
-    const { drive } = this.d;
+    const placed = await this.#placed(f, found);
+    await this.#correct(f.job);
+    if (placed) this.#blocked.delete(f.place);
+    return placed;
+  }
+
+  async #placed(f: SharedFolder, found?: Found): Promise<boolean> {
     if (f.id === null) return this.#makeFolder(f);
-    const at = found?.id === f.id ? found.entry : (await drive.find([f.id])).get(f.id);
+    const at = found?.id === f.id ? found.entry : (await this.d.drive.find([f.id])).get(f.id);
     if (!at) return this.#makeFolder(f);
-    const { id } = await drive.setAcl(at.path, f.entries);
-    // The folder left between the lookup and the write, and another one got its list.
-    if (id !== f.id) throw new Error("The folder wasn't there any more when its list was written.");
-    if (at.path !== f.place) {
-      try {
-        await drive.move(at.path, f.place);
-      } catch (err) {
-        if (!(err instanceof DriveError && err.code === "already_exists")) throw err;
-        return this.#isBlocked(f, at.path);
-      }
-      this.#log.warn(
-        { project: f.project, from: at.path, to: f.place },
-        "A shared folder wasn't at its place: wrote its list and moved it back",
-      );
-    }
-    this.#blocked.delete(f.place);
+    await this.#writeList(f, at.path, f.id);
+    if (at.path === f.place) return true;
+    if (!(await this.#moveBack(f, f.id, at.path))) return this.#isBlocked(f, at.path);
+    this.#log.warn(
+      { project: f.project, from: at.path, to: f.place },
+      "A shared folder wasn't at its place: wrote its list and moved it back",
+    );
     return true;
+  }
+
+  /** Writes the folder's list at `path`. When another folder is there by now, that one is corrected and this fails. */
+  async #writeList(f: SharedFolder, path: string, id: string): Promise<void> {
+    const got = await this.#put(f.job, path, f.entries);
+    if (got === id) return;
+    this.#left(f.job).ids.add(got);
+    await this.#correct(f.job);
+    throw new Error("The folder wasn't there any more when its list was written.");
+  }
+
+  /** False when something else keeps the place, or the drive refuses for any other reason: the list is right already. */
+  async #moveBack(f: SharedFolder, id: string, from: string): Promise<boolean> {
+    const { drive } = this.d;
+    const move = async () => {
+      try {
+        await drive.move(from, f.place);
+        return true;
+      } catch (err) {
+        if (!(err instanceof DriveError) || noAnswer(err)) throw err;
+        return false;
+      }
+    };
+    if (!(await move()) && !((await this.#freePlace(f)) && (await move()))) return false;
+    // The move went by path, so only the id says what is there now.
+    return (await drive.find([id])).get(id)?.path === f.place;
   }
 
   async #makeFolder(f: SharedFolder): Promise<boolean> {
     const { drive } = this.d;
     const there = await drive.stat(f.place);
-    // A folder is taken over (an earlier try that got no answer may have made it), but never another project's.
-    if (there && (there.kind !== "dir" || (await this.#isAnothers(f, there.id))))
-      throw new Error("The folder is gone, and something else is in its place.");
-    const { id } = await drive.setAcl(f.place, f.entries);
+    // An empty folder is used: an earlier try that got no answer may have made it.
+    const usable =
+      there?.kind === "dir" &&
+      there.id !== null &&
+      !(await this.#ownerOf(there.id)) &&
+      (await drive.list(f.place)).length === 0;
+    if (there && !usable && !(await this.#freePlace(f))) return this.#isBlocked(f, null);
+    // Nobody gets in before it is known to be nobody else's, and stored.
+    const id = await this.#put(f.job, f.place, []);
+    const owner = await this.#ownerOf(id);
+    if (owner || (await drive.list(f.place)).length > 0) {
+      this.#left(f.job).ids.add(id);
+      await this.#correct(f.job);
+      throw new Error("Another folder came to the place of the one that was being made.");
+    }
     await drive.setAnchor(f.place, "on");
     await f.store(id);
     if (f.id !== null)
       this.#log.warn(
         { project: f.project, folder: f.place },
-        "A shared folder was gone: made it again with its list",
+        "A shared folder was gone: made it again",
       );
-    this.#blocked.delete(f.place);
+    await this.#writeList(f, f.place, id);
     return true;
   }
 
-  /** The list is right, but something else is at the folder's place. Logged once, not at every retry. */
-  #isBlocked(f: SharedFolder, at: string): false {
+  /** Logged once for each place the folder is at (`at`, null when it is gone), not at every retry. */
+  #isBlocked(f: SharedFolder, at: string | null): false {
     if (this.#blocked.get(f.place) !== at) {
       this.#blocked.set(f.place, at);
       this.#log.warn(
         { project: f.project, at, place: f.place },
-        "A shared folder isn't at its place, and something else is: wrote its list where it is and left both",
+        at === null
+          ? "A shared folder is gone and can't be made again: something else is at its place"
+          : "A shared folder isn't at its place and can't be put back yet: wrote its list where it is",
       );
     }
     return false;
   }
 
-  /** The folder with this id is Everyone's or another project's. */
-  async #isAnothers(f: SharedFolder, id: string | null): Promise<boolean> {
-    if (id === null) return false;
-    if (f.project !== "everyone" && (await this.#everyoneId()) === id) return true;
-    const rows = await this.d.db
-      .select({ id: projects.id })
+  /** Whose folder has this id. `deleting`: a project whose delete has started, so nobody has it any more. */
+  async #ownerOf(id: string): Promise<{ job: WriteJob; deleting: boolean } | undefined> {
+    if ((await this.#everyoneId()) === id) return { job: { kind: "everyone" }, deleting: false };
+    const [row] = await this.d.db
+      .select({ folder: projects.folder, deleteStartedAt: projects.deleteStartedAt })
       .from(projects)
       .where(eq(projects.folderId, id));
-    return rows.some((p) => p.id !== f.project);
+    return row && { job: { kind: "folder", folder: row.folder }, deleting: !!row.deleteStartedAt };
+  }
+
+  /** Makes room for the folder, if what is at its place belongs to nobody and holds nothing. True when it is free. */
+  async #freePlace(f: SharedFolder): Promise<boolean> {
+    const { drive } = this.d;
+    const there = await drive.stat(f.place);
+    if (!there) return true;
+    // A link has no list, nor has a folder without an id. What belongs to another project is that project's job.
+    if (there.kind === "link" || there.id === null || (await this.#ownerOf(there.id))) return false;
+    this.#left(f.job).ids.add(there.id);
+    await this.#correct(f.job);
+    return !(await drive.stat(f.place));
+  }
+
+  #left(job: WriteJob): { paths: Set<string>; ids: Set<string> } {
+    const key = keyOf(job);
+    const left = this.#astray.get(key) ?? { paths: new Set(), ids: new Set() };
+    this.#astray.set(key, left);
+    return left;
+  }
+
+  /** Writes a list, answers with the id of what got it, and remembers the path when there is no answer. */
+  async #put(job: WriteJob, path: string, entries: AclEntry[]): Promise<string> {
+    try {
+      return (await this.d.drive.setAcl(path, entries)).id;
+    } catch (err) {
+      if (noAnswer(err)) this.#left(job).paths.add(path);
+      throw err;
+    }
+  }
+
+  /** Puts right the list of every folder that the job's writes reached, or may have reached, instead of its own. */
+  async #correct(job: WriteJob): Promise<void> {
+    const left = this.#astray.get(keyOf(job));
+    if (!left) return;
+    for (const path of left.paths) {
+      const there = await this.d.drive.stat(path);
+      if (there && there.kind !== "link" && there.id !== null) left.ids.add(there.id);
+    }
+    for (const id of left.ids) {
+      const owner = await this.#ownerOf(id);
+      if (!owner || owner.deleting) await this.#emptyList(job, id, !owner);
+      else if (keyOf(owner.job) !== keyOf(job)) this.#keep(owner.job);
+      left.ids.delete(id);
+    }
+  }
+
+  /**
+   * Nobody keeps access to a folder that no project has. What it holds is left alone; with `remove`, a folder that holds
+   * nothing goes.
+   */
+  async #emptyList(job: WriteJob, id: string, remove: boolean): Promise<void> {
+    const at = (await this.d.drive.find([id])).get(id);
+    if (!at) return;
+    const got = await this.#put(job, at.path, []);
+    if (got !== id) {
+      this.#left(job).ids.add(got);
+      throw new Error("The folder wasn't there any more when its list was emptied.");
+    }
+    const removed = remove && at.kind === "dir" && (await this.#removeEmpty(id, at.path));
+    if (this.#emptied.has(id)) return;
+    this.#emptied.add(id);
+    this.#log.warn(
+      { job, folder: at.path, id, removed },
+      "A folder that belongs to no project was where one was expected: emptied its list",
+    );
+  }
+
+  /**
+   * The drive removes a folder by its path, with all it holds, and may do so late. So the folder first goes to a path
+   * nothing else ever has, and only what is seen to be empty there is removed.
+   */
+  async #removeEmpty(id: string, path: string): Promise<boolean> {
+    const { drive } = this.d;
+    try {
+      if ((await drive.list(path)).length > 0) return false;
+      const aside = `${SHARED}/.${randomUUID()}`;
+      await drive.move(path, aside);
+      if ((await drive.stat(aside))?.id !== id || (await drive.list(aside)).length > 0) {
+        await drive.move(aside, path);
+        return false;
+      }
+      await drive.removeFolder(aside);
+      return true;
+    } catch (err) {
+      // Refused: its list is empty, which is what counts.
+      if (err instanceof DriveError && !noAnswer(err)) return false;
+      throw err;
+    }
   }
 
   async #skills(): Promise<void> {
