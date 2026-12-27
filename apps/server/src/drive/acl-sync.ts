@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type Db, schema } from "@brownie/db";
-import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import { managerChain } from "../principals/manager-chain.ts";
 import type { AccountCarrier } from "./account-carriers.ts";
@@ -104,6 +104,17 @@ export interface ProjectLists {
   write(projectId: string, o?: { without?: string[]; empty?: boolean }): Promise<void>;
 }
 
+/**
+ * The folders that a job's writes and removals may have reached and that aren't its own. `paths`: where a write without
+ * an answer may still land, until the job settles. `ids`: those still to be corrected. `asides`: by the path that a
+ * removal took a folder to, the folder it meant and where that was (`#finishRemoval`).
+ */
+type Astray = {
+  paths: Set<string>;
+  ids: Set<string>;
+  asides: Map<string, { id: string; from: string }>;
+};
+
 type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): void };
 
 const entry = (s: Subject, write: boolean): AclEntry => ({
@@ -154,7 +165,8 @@ export async function syncAfterOrgChange(
  * call while it holds a row lock or an open transaction, and nothing in the queue may call a method that queues.
  *
  * Projects spec §2.3: what fails is tried again until it works (`#failed`). A write that got no answer may still land
- * over a newer one, so its list is written once more a minute after the next write that works (`#unsettled`).
+ * over a newer one, so its list is written once more a minute after the next write that works (`#unsettled`). A restart
+ * forgets those, so at boot that goes for every list.
  *
  * Sessions have no folder of their own: a session works in its owner's folder under the owner's subject.
  */
@@ -172,11 +184,10 @@ export class AclSync {
    */
   readonly #unsettled = new Map<string, { timer?: NodeJS.Timeout; last?: boolean }>();
   #waiters: (() => void)[] = [];
-  /**
-   * By job: the folders that aren't its own and may have its list. `paths`: where a write without an answer may still
-   * land, until the job settles. `ids`: those still to be corrected.
-   */
-  readonly #astray = new Map<string, { paths: Set<string>; ids: Set<string> }>();
+  /** The jobs whose minute is over and whose second write is in the queue. */
+  readonly #due = new Set<WriteJob>();
+  /** By job. */
+  readonly #astray = new Map<string, Astray>();
   /** By place: where its folder is (null: gone) while it can't be at its place, so that is logged once. */
   readonly #blocked = new Map<string, string | null>();
   /** The folders of no project whose list was emptied, so each is logged once. */
@@ -318,20 +329,32 @@ export class AclSync {
 
   /**
    * The boot reconcile: the admin-only roots, Everyone, every project, then every agent's folder. It rejects at the
-   * first failure, except a project's, which is retried.
+   * first failure, except a project's, which is retried. A write from before the restart may still land, so each list is
+   * written again a minute later, which nobody waits for. The roots' lists are never anything but empty.
    */
   syncAll(): Promise<void> {
     return this.#serial(async () => {
       for (const root of ADMIN_ONLY_ROOTS) await this.d.drive.setAcl(root, []);
       // The live sign-ins keep no history (spec §7.3).
       await this.d.drive.setAnchor(ACCOUNTS, "off");
+      const first = <T>(job: WriteJob, write: () => Promise<T>) => {
+        this.#unsettle(job);
+        return this.#settling(job, write);
+      };
+      const folders = await this.d.db
+        .select({ folder: projects.folder, deleting: isNotNull(projects.deleteStartedAt) })
+        .from(projects);
+      this.#unsettle({ kind: "everyone" });
+      for (const { folder } of folders) this.#unsettle({ kind: "folder", folder });
       const shared = await this.#run({ kind: "shared" });
       if (shared.error !== undefined) throw shared.error;
+      // `shared` leaves these out. They get no list, but their delete waits until they are settled.
+      for (const { folder, deleting } of folders)
+        if (deleting) await this.#one({ kind: "folder", folder });
       for (const r of await this.#rows(ne(agents.kind, "session")))
-        if (!r.gone)
-          await this.#settling({ kind: "agent", agentId: r.id }, () => this.#writeAgent(r));
-      await this.#settling({ kind: "skills" }, () => this.#skills());
-      await this.#settling({ kind: "accounts" }, () => this.#accounts());
+        if (!r.gone) await first({ kind: "agent", agentId: r.id }, () => this.#writeAgent(r));
+      await first({ kind: "skills" }, () => this.#skills());
+      await first({ kind: "accounts" }, () => this.#accounts());
     });
   }
 
@@ -531,10 +554,7 @@ export class AclSync {
     try {
       out = await write();
     } catch (err) {
-      if (noAnswer(err)) {
-        clearTimeout(this.#unsettled.get(key)?.timer);
-        this.#unsettled.set(key, {});
-      }
+      if (noAnswer(err)) this.#unsettle(job);
       throw err;
     }
     const u = this.#unsettled.get(key);
@@ -543,15 +563,33 @@ export class AclSync {
       this.#unsettled.delete(key);
       this.#astray.delete(key);
       this.#wake();
+      // A late write may have reached a folder that has left that path since. If a project has it, this puts it right.
+      this.#keep({ kind: "shared" });
       return out;
     }
     u.timer = setTimeout(() => {
       u.timer = undefined;
       u.last = true;
-      this.#background(() => this.#one(job));
+      this.#due.add(job);
+      this.#background(() => this.#second(job));
     }, SETTLE_MS);
     u.timer.unref();
     return out;
+  }
+
+  /** An earlier write of the job's lists may still land: the minute starts with the next one that works. */
+  #unsettle(job: WriteJob): void {
+    const key = keyOf(job);
+    clearTimeout(this.#unsettled.get(key)?.timer);
+    this.#unsettled.set(key, {});
+  }
+
+  /** The second write. Once the drive doesn't answer, the others that are due go to the retry, so they hold up nothing. */
+  async #second(job: WriteJob): Promise<void> {
+    if (this.#stopped || !this.#due.delete(job)) return;
+    if (!(await this.#one(job)).silent) return;
+    for (const other of this.#due) this.#keep(other);
+    this.#due.clear();
   }
 
   #wake(): void {
@@ -564,7 +602,8 @@ export class AclSync {
     /** Every project folder it wrote or tried to write, and those whose last write failed. */
     const touched = new Set<string>();
     const broken = new Set<string>();
-    const made = new Set<string>();
+    /** By folder, its id. */
+    const made = new Map<string, string>();
     let silent = false;
     let open = true;
     let last: Promise<void> = Promise.resolve();
@@ -591,20 +630,22 @@ export class AclSync {
             try {
               await drive.setAnchor(place, "on");
             } catch (err) {
-              // It is empty and nobody can open it: left there, it would only keep its name taken.
-              if (!noAnswer(err)) await drive.removeFolder(place).catch(() => {});
+              // Left there, it would only keep its name taken.
+              if (!noAnswer(err))
+                await this.#undoMake(folder, id).catch((e) => {
+                  if (noAnswer(e)) throw e;
+                });
               throw err;
             }
-            made.add(folder);
+            made.set(folder, id);
             return { folderId: id };
           }),
         ),
       discard: (folder) =>
         step(async () => {
-          if (!made.has(folder)) throw new Error("This exclusive job didn't make that folder.");
-          await this.#settling({ kind: "folder", folder }, () =>
-            drive.removeFolder(projectFolder(folder)),
-          );
+          const id = made.get(folder);
+          if (id === undefined) throw new Error("This exclusive job didn't make that folder.");
+          await this.#settling({ kind: "folder", folder }, () => this.#undoMake(folder, id));
           made.delete(folder);
         }),
       write: (projectId, o = {}) =>
@@ -632,6 +673,26 @@ export class AclSync {
         return { folders: [...(threw ? touched : broken)], silent };
       },
     };
+  }
+
+  /**
+   * Removes a folder that `create` made, as a stray one: its list goes first, and it stays if it holds something by now.
+   * When this fails, the retry does it, once no project has the folder.
+   */
+  async #undoMake(folder: string, id: string): Promise<void> {
+    const job = { kind: "folder", folder } as const;
+    try {
+      const done = await this.#emptyList(job, id, true);
+      if (done && !done.removed)
+        this.#log.warn(
+          { job, folder: done.at, id },
+          "A folder that was made for a project couldn't be removed again: emptied its list",
+        );
+    } catch (err) {
+      this.#left(job).ids.add(id);
+      this.#keep(job);
+      throw err;
+    }
   }
 
   async #agent(agentId: string): Promise<void> {
@@ -795,6 +856,7 @@ export class AclSync {
   /** False when something else keeps the place, or the drive refuses for any other reason: the list is right already. */
   async #moveBack(f: SharedFolder, id: string, from: string): Promise<boolean> {
     const { drive } = this.d;
+    await this.#finishRemovals(f.job, from);
     const move = async () => {
       try {
         await drive.move(from, f.place);
@@ -815,6 +877,7 @@ export class AclSync {
    */
   async #makeFolder(f: SharedFolder): Promise<boolean> {
     const { drive } = this.d;
+    await this.#finishRemovals(f.job);
     const there = await drive.stat(f.place);
     // A folder without an id has never had a list, so it is nobody else's.
     const usable = there?.kind === "dir" && (there.id === null || !(await this.#ownerOf(there.id)));
@@ -877,9 +940,9 @@ export class AclSync {
     return !(await drive.stat(f.place));
   }
 
-  #left(job: WriteJob): { paths: Set<string>; ids: Set<string> } {
+  #left(job: WriteJob): Astray {
     const key = keyOf(job);
-    const left = this.#astray.get(key) ?? { paths: new Set(), ids: new Set() };
+    const left = this.#astray.get(key) ?? { paths: new Set(), ids: new Set(), asides: new Map() };
     this.#astray.set(key, left);
     return left;
   }
@@ -898,23 +961,36 @@ export class AclSync {
   async #correct(job: WriteJob): Promise<void> {
     const left = this.#astray.get(keyOf(job));
     if (!left) return;
+    await this.#finishRemovals(job);
     for (const path of left.paths) {
       const there = await this.d.drive.stat(path);
       if (there && there.kind !== "link" && there.id !== null) left.ids.add(there.id);
     }
     for (const id of left.ids) {
       const owner = await this.#ownerOf(id);
-      if (!owner || owner.deleting) await this.#emptyList(job, id, !owner);
-      else if (keyOf(owner.job) !== keyOf(job)) this.#keep(owner.job);
+      if (!owner || owner.deleting) {
+        const done = await this.#emptyList(job, id, !owner);
+        if (done && !this.#emptied.has(id)) {
+          this.#emptied.add(id);
+          this.#log.warn(
+            { job, folder: done.at, id, removed: done.removed },
+            "A folder that belongs to no project was where one was expected: emptied its list",
+          );
+        }
+      } else if (keyOf(owner.job) !== keyOf(job)) this.#keep(owner.job);
       left.ids.delete(id);
     }
   }
 
   /**
    * Nobody keeps access to a folder that no project has. What it holds is left alone; with `remove`, a folder that holds
-   * nothing goes.
+   * nothing goes. Undefined when there is no such folder.
    */
-  async #emptyList(job: WriteJob, id: string, remove: boolean): Promise<void> {
+  async #emptyList(
+    job: WriteJob,
+    id: string,
+    remove: boolean,
+  ): Promise<{ at: string; removed: boolean } | undefined> {
     const at = (await this.d.drive.find([id])).get(id);
     if (!at) return;
     const got = await this.#put(job, at.path, []);
@@ -922,36 +998,71 @@ export class AclSync {
       this.#left(job).ids.add(got);
       throw new Error("The folder wasn't there any more when its list was emptied.");
     }
-    const removed = remove && at.kind === "dir" && (await this.#removeEmpty(id, at.path));
-    if (this.#emptied.has(id)) return;
-    this.#emptied.add(id);
-    this.#log.warn(
-      { job, folder: at.path, id, removed },
-      "A folder that belongs to no project was where one was expected: emptied its list",
-    );
+    const removed = remove && at.kind === "dir" && (await this.#removeEmpty(job, id, at.path));
+    return { at: at.path, removed };
   }
 
   /**
    * The drive removes a folder by its path, with all it holds, and may do so late. So the folder first goes to a path
-   * nothing else ever has, and only what is seen to be empty there is removed.
+   * nothing else ever has, and only what is seen to be empty there is removed. Without an answer on the way, the job's
+   * next run goes on from there.
    */
-  async #removeEmpty(id: string, path: string): Promise<boolean> {
+  async #removeEmpty(job: WriteJob, id: string, path: string): Promise<boolean> {
     const { drive } = this.d;
+    const { asides } = this.#left(job);
+    const aside = `${SHARED}/.${randomUUID()}`;
     try {
       if ((await drive.list(path)).length > 0) return false;
-      const aside = `${SHARED}/.${randomUUID()}`;
+      asides.set(aside, { id, from: path });
       await drive.move(path, aside);
-      if ((await drive.stat(aside))?.id !== id || (await drive.list(aside)).length > 0) {
-        await drive.move(aside, path);
-        return false;
-      }
-      await drive.removeFolder(aside);
-      return true;
     } catch (err) {
+      if (noAnswer(err) || !(err instanceof DriveError)) throw err;
       // Refused: its list is empty, which is what counts.
-      if (err instanceof DriveError && !noAnswer(err)) return false;
-      throw err;
+      asides.delete(aside);
+      return false;
     }
+    return this.#finishRemoval(job, aside);
+  }
+
+  /** The job's removals that aren't known to be over, but for the one at `except`. */
+  async #finishRemovals(job: WriteJob, except?: string): Promise<void> {
+    for (const aside of [...(this.#astray.get(keyOf(job))?.asides.keys() ?? [])])
+      if (aside !== except) await this.#finishRemoval(job, aside);
+  }
+
+  /**
+   * Removes the folder that was taken to `aside` if it is the one that was meant and holds nothing. Anything else goes
+   * back to where it was. True when it is removed.
+   */
+  async #finishRemoval(job: WriteJob, aside: string): Promise<boolean> {
+    const { drive } = this.d;
+    const { asides } = this.#left(job);
+    const meant = asides.get(aside);
+    if (!meant) return false;
+    let removed = false;
+    try {
+      const there = await drive.stat(aside);
+      if (there) {
+        removed = there.id === meant.id && (await drive.list(aside)).length === 0;
+        if (removed) await drive.removeFolder(aside);
+        else {
+          const owner = there.id === null ? undefined : await this.#ownerOf(there.id);
+          // Its own job puts it at its place if this can't.
+          if (owner && keyOf(owner.job) !== keyOf(job)) this.#keep(owner.job);
+          await drive.move(aside, meant.from);
+        }
+      }
+    } catch (err) {
+      if (noAnswer(err) || !(err instanceof DriveError)) throw err;
+      this.#log.warn(
+        { err, job, folder: aside, from: meant.from },
+        "A folder that was being removed couldn't be removed or put back",
+      );
+      return false;
+    }
+    // Until the job settles, the move there may still land.
+    if (!this.#unsettled.has(keyOf(job))) asides.delete(aside);
+    return removed;
   }
 
   async #skills(): Promise<void> {

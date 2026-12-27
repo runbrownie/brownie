@@ -4,7 +4,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { AclSync } from "./acl-sync.ts";
-import { httpDriveClient } from "./client.ts";
+import { DriveError, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import { agentFolder, projectFolder, SHARED } from "./layout.ts";
 import { DriveTokens } from "./tokens.ts";
@@ -100,6 +100,73 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       await clean();
     }
   });
+
+  test("discard removes the folder that create made, but not one that holds something, whose list it empties", async () => {
+    const { acl, agent, clean } = await setup();
+    const [empty, full] = [`int-${randomUUID().slice(0, 8)}`, `int-${randomUUID().slice(0, 8)}`];
+    const note = `${projectFolder(full)}/.notes.md`;
+    try {
+      await acl.exclusive(async (lists) => {
+        await lists.create(empty);
+        await lists.discard(empty);
+        const { folderId } = await lists.create(full);
+        // Another project's row, so that its agent gets a list on it.
+        const [row] = await t.sql`insert into projects (name, name_key, folder, folder_id)
+          values ('Q', ${full}, ${full}, ${folderId}) returning id`;
+        await t.sql`insert into project_agents (project_id, agent_id) values (${row?.id}, ${agent})`;
+        await lists.write(row?.id);
+        await expect
+          .poll(() => status(as(agent).write(note, Buffer.from("notes"))), { timeout: 5000 })
+          .toBe(200);
+        await t.sql`delete from projects where id = ${row?.id}`;
+        await lists.discard(full);
+      });
+      expect(await admin.stat(projectFolder(empty))).toBeUndefined();
+      expect((await admin.read(note))?.body.toString()).toBe("notes");
+      await expect.poll(() => as(agent).read(note), { timeout: 5000 }).toBeUndefined();
+    } finally {
+      await admin.removeFolder(projectFolder(full));
+      await clean();
+    }
+  });
+
+  test.each(["move", "stat", "list", "removeFolder"] as const)(
+    "a discard whose %s gets no answer once the folder is taken aside is finished by the retry",
+    async (method) => {
+      const folder = `int-${randomUUID().slice(0, 8)}`;
+      const asides: string[] = [];
+      let silent = false;
+      const real = admin[method] as (...paths: string[]) => Promise<unknown>;
+      const drive = {
+        ...admin,
+        [method]: async (...paths: string[]) => {
+          const out = await real(...paths);
+          const aside = paths.find((p) => p.startsWith(`${SHARED}/.`));
+          if (!aside || silent) return out;
+          silent = true;
+          asides.push(aside);
+          throw new DriveError(504, "timeout", "x");
+        },
+      };
+      const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+      try {
+        let id = "";
+        await expect(
+          acl.exclusive(async (lists) => {
+            id = (await lists.create(folder)).folderId;
+            await lists.discard(folder);
+          }),
+        ).rejects.toMatchObject({ code: "timeout" });
+        await expect.poll(async () => (await admin.find([id])).size, { timeout: 5000 }).toBe(0);
+        expect(await admin.stat(projectFolder(folder))).toBeUndefined();
+        expect(await admin.stat(asides[0] as string)).toBeUndefined();
+      } finally {
+        acl.stop();
+        await admin.removeFolder(projectFolder(folder));
+        for (const at of asides) await admin.removeFolder(at);
+      }
+    },
+  );
 
   test("a gone project's folder: the one a file was uploaded in is used, and its id is the one the drive answers", async () => {
     const { acl, agent, path, projectId, stored, clean } = await setup();

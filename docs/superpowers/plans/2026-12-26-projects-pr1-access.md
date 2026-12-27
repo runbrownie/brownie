@@ -127,7 +127,7 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 
 **The `shared` job** looks up every folder in one call, then writes Everyone and each project. A project that fails goes to its own retry, and the rest go on, unless the drive didn't answer: then the rest go to the retry too. Only Everyone's failure fails the job.
 
-**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today. Projects don't stop it, also when one hangs.
+**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today. Projects don't stop it, also when one hangs. A write from before the restart may still land, so every list starts unsettled at boot, a project's whose delete has started too: each is written again 60 s after its first write. Boot doesn't wait for that. Once one of these gets no answer, the others that are due go to the retry.
 
 **The `project` job:**
 1. Read the row. No row, or `delete_started_at` set: do nothing.
@@ -138,13 +138,13 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
    - The write answers with another id: it reached another folder. Correct that one, fail, and retry.
 3. The list is empty for an archived project, else `projectSubjects`.
 
-**Correcting a folder that isn't the job's own:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied first, and only then does anyone look inside: it is removed only if it holds nothing, hidden and nested entries included. It first moves to a new path in `/shared`, so a removal that lands late can't reach another folder. A folder that holds something keeps its contents, and is logged once. This also runs for every path where a write without an answer may have landed, at each write until the job is settled, and also when the project is gone by then.
+**Correcting a folder that isn't the job's own:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied first, and only then does anyone look inside: it is removed only if it holds nothing, hidden and nested entries included. It first moves to a new path in `/shared`, so a removal that lands late can't reach another folder. What is there then is removed only if it is the folder that was meant and still empty; anything else goes back, and if it is another project's, that one's job goes into the retry set. A step without an answer is finished by the job's next run. `create`'s cleanup and `discard` remove a folder in the same way, and one that fails is finished by the retry. A folder that holds something keeps its contents, and is logged once. This also runs for every path where a write without an answer may have landed, at each write until the job is settled, and also when the project is gone by then.
 
 **Who has which skill or account** is read with a limit of 10 s in all, as for one drive call.
 
 Each case is logged with `log.warn`, with the project's id and what was done; a blocked move once, not at every retry. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
 
-**After a timeout or a lost connection** of any list write in the queue (Everyone, project, agent, skill or account), the list is unsettled. Its job is retried like any failure. 60 s after the first write that works, it is written again from the database, whatever was written in between and whether `exclusive` succeeded or failed. If that write times out too, it starts over. The second success settles it. A project's goes by its folder, so a late write of a project that is gone can't win over a new one with the same folder. `whenSettled(projectId)` resolves when the folder isn't unsettled.
+**After a timeout or a lost connection** of any list write in the queue (Everyone, project, agent, skill or account), the list is unsettled. Its job is retried like any failure. 60 s after the first write that works, it is written again from the database, whatever was written in between and whether `exclusive` succeeded or failed. If that write times out too, it starts over. The second success settles it, and puts the `shared` job into the retry set: a late write may have reached another project's folder that has left that path since. A project's goes by its folder, so a late write of a project that is gone can't win over a new one with the same folder. `whenSettled(projectId)` resolves when the folder isn't unsettled.
 
 **`exclusive(fn)`** is one queue job. If `fn` throws, every project it wrote or tried to write is written again from the database straight away, and goes into the retry set if that fails. A project with no row is skipped. When the drive didn't answer, the caller gets its error before that repair, so it waits for one timeout and not two.
 
