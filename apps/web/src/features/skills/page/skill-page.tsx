@@ -1,7 +1,7 @@
 import { ApiError, type SkillGroupsResponse } from "@brownie/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { type ReactNode, useMemo } from "react";
+import { BackLink } from "@/components/back-link";
 import { PageHeader } from "@/components/page-header";
 import { visibleControls } from "@/components/untrusted-text";
 import { FileBrowser } from "@/features/files/file-browser";
@@ -48,7 +48,9 @@ export function SkillPage({ group, name, path }: { group: string; name: string; 
   );
   const title = visibleControls(name);
   const documentTitle =
-    path === "" ? `${title} · Skills` : `${visibleControls(nameOf(path))} · ${title} · Skills`;
+    path === ""
+      ? `${title} · Skills · Library`
+      : `${visibleControls(nameOf(path))} · ${title} · Skills · Library`;
   const header = (refresh: ReactNode | null) => (
     <PageHeader
       title={title}
@@ -60,7 +62,7 @@ export function SkillPage({ group, name, path }: { group: string; name: string; 
   // On a file view, below 40rem only the first facts line stays: the Overview has the rest.
   const lead = (
     <>
-      <BackToSkills />
+      <BackLink to="/skills" label="Skills" />
       <SkillFacts group={group} name={name} compact={path !== ""} />
     </>
   );
@@ -106,16 +108,5 @@ export function SkillPage({ group, name, path }: { group: string; name: string; 
         forceSource={forceSource}
       />
     </FileRootProvider>
-  );
-}
-
-function BackToSkills() {
-  return (
-    <Link
-      to="/skills"
-      className="inline-flex w-fit items-center text-[0.8125rem] leading-[1.125rem] text-muted-foreground hover:text-foreground hover:underline pointer-coarse:min-h-10"
-    >
-      ← Skills
-    </Link>
   );
 }

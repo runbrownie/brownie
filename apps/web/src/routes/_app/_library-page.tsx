@@ -1,0 +1,33 @@
+import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { KitsHeader } from "@/features/kits/kits-header";
+import { LIBRARY_TABS, useRememberLibraryTab } from "@/features/library/last-tab";
+import { LibraryTabs } from "@/features/library/library-tabs";
+import { ProfilesHeader } from "@/features/profiles/profiles-header";
+import { SkillsHeader } from "@/features/skills/skills-header";
+
+// The frame of the three lists: the header (its actions are the tab's) and the tab strip, which stays mounted from
+// tab to tab, so a tab chosen from the keyboard keeps focus. Detail pages sit outside it.
+export const Route = createFileRoute("/_app/_library-page")({ component: LibraryPage });
+
+const HEADERS = { profiles: ProfilesHeader, kits: KitsHeader, skills: SkillsHeader } as const;
+
+function LibraryPage() {
+  // The list on screen, not the address: the address moves as soon as a tab is clicked, before its list has loaded.
+  const id = useChildMatches({
+    select: (matches) => LIBRARY_TABS.find((t) => matches[0]?.fullPath === `${t.to}/`)?.id,
+  });
+  const tab = LIBRARY_TABS.find((t) => t.id === id) ?? LIBRARY_TABS[0];
+  const remember = useRememberLibraryTab();
+  useEffect(() => {
+    if (id !== undefined) remember(tab);
+  }, [id, tab, remember]);
+  const Header = HEADERS[tab.id];
+  return (
+    <>
+      <Header />
+      <LibraryTabs current={tab} />
+      <Outlet />
+    </>
+  );
+}

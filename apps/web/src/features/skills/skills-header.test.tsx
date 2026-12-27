@@ -62,7 +62,7 @@ const line = () => screen.getAllByRole("status")[0] as HTMLElement;
 async function open(state: { data: unknown }) {
   const mocks = serve(state);
   renderApp("/skills", alice);
-  await screen.findByRole("heading", { level: 1, name: "Skills" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   return mocks;
 }
 

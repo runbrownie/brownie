@@ -5,9 +5,8 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { PageBody } from "@/components/page-header";
 import { clearedState, deletedProfileFrom, profilesQueryOptions } from "@/features/profiles/api";
 import { ProfileList } from "@/features/profiles/profile-list";
-import { ProfilesHeader } from "@/features/profiles/profiles-header";
 
-export const Route = createFileRoute("/_app/profiles/")({
+export const Route = createFileRoute("/_app/_library-page/profiles/")({
   component: ProfilesPage,
 });
 
@@ -25,21 +24,18 @@ function ProfilesPage() {
     void navigate({ to: "/profiles", replace: true, state: clearedState() });
   }, [fromState]);
   return (
-    <>
-      <ProfilesHeader />
-      <PageBody>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
-          <div role="status" aria-live="polite" className="empty:hidden">
-            {deleted && <InlineOutcome tone="success">Deleted {deleted}.</InlineOutcome>}
-          </div>
-          {isError && !data && (
-            <p role="alert" className="text-sm text-muted-foreground">
-              Couldn't load profiles.
-            </p>
-          )}
-          {data && <ProfileList profiles={data.profiles} />}
+    <PageBody>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        <div role="status" aria-live="polite" className="empty:hidden">
+          {deleted && <InlineOutcome tone="success">Deleted {deleted}.</InlineOutcome>}
         </div>
-      </PageBody>
-    </>
+        {isError && !data && (
+          <p role="alert" className="text-sm text-muted-foreground">
+            Couldn't load profiles.
+          </p>
+        )}
+        {data && <ProfileList profiles={data.profiles} />}
+      </div>
+    </PageBody>
   );
 }

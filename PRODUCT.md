@@ -36,7 +36,7 @@ Positioned against the "everything is a ticket" model of agent orchestration (Pa
 
 - Self-hosted with Docker or a local runtime. There is one team per deployment, and every signed-in user is an equal admin.
 - Main surfaces:
-  - **Web app** (`apps/web`). Navigation: Inbox, Agents, Tasks, Profiles, Kits, Schedules, Settings. Content updates live without a refresh. Every session event and comment has a deep link.
+  - **Web app** (`apps/web`). Navigation: Inbox, Agents, Tasks, Library (profiles, kits and skills), Schedules, Settings. Content updates live without a refresh. Every session event and comment has a deep link.
   - **Bundled CLI** (`apps/cli`).
   - **Docs site:** published product and install docs. Planned.
   - **GitHub presence:** README, social preview, release notes.

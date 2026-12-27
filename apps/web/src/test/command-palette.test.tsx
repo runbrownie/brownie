@@ -474,7 +474,7 @@ test("in the Session the palette offers 'Open chat' and not 'Open session'; it g
   await waitFor(() => expect(router.state.location.pathname).toBe(`/agents/${refFor("dev")}/chat`));
 });
 
-test("Go to includes Skills, Usage and each Settings page", async () => {
+test("Go to includes Library and its three lists, Usage and each Settings page", async () => {
   const { dialog, router } = await openFromInput();
   const goTo = within(dialog).getByRole("group", { name: "Go to" });
   const names = within(goTo)
@@ -486,6 +486,7 @@ test("Go to includes Skills, Usage and each Settings page", async () => {
       "Agents",
       "Tasks",
       "Team files",
+      "Library",
       "Profiles",
       "Kits",
       "Skills",

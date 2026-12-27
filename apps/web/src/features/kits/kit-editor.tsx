@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import { Trash2 } from "lucide-react";
 import { memo, useCallback, useId, useMemo, useRef, useState } from "react";
+import { BackLink } from "@/components/back-link";
 import type { CodeEditorHandle } from "@/components/code-editor/code-editor";
 import { focusTextareaLine } from "@/components/code-editor/code-surface";
 import { IssueIcon } from "@/components/code-editor/issue-list";
@@ -239,7 +240,12 @@ export function KitEditor({ kit: initial, target }: { kit: KitDetail; target: Ro
   if (gone) {
     return (
       <>
-        <PageHeader title={kit.displayName} titleFromData meta={<HeaderName value={name} />} />
+        <PageHeader
+          title={kit.displayName}
+          documentTitle={`${kit.displayName} · Library`}
+          titleFromData
+          meta={<HeaderName value={name} />}
+        />
         <PageBody>
           <div className="grid max-w-xl gap-3">
             <p role="alert" className="text-sm">
@@ -266,6 +272,7 @@ export function KitEditor({ kit: initial, target }: { kit: KitDetail; target: Ro
           tabIndex={-1}
           className="grid max-w-[44rem] min-w-0 grid-cols-[minmax(0,1fr)] gap-6 outline-none" // ui-contract:allow programmatic focus target, not interactive
         >
+          <BackLink to="/kits" label="Kits" />
           <Tabs
             value={tab}
             onValueChange={(v) => setTab(v as Tab)}
@@ -385,6 +392,7 @@ const KitHeader = memo(function KitHeader({
   return (
     <PageHeader
       title={kit.displayName}
+      documentTitle={`${kit.displayName} · Library`}
       titleFromData
       meta={<HeaderName value={kit.name} />}
       actions={

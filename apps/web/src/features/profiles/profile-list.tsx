@@ -60,7 +60,9 @@ const NEW_PROFILE = { kind: "new-profile" } as const;
 function EmptyProfiles() {
   return (
     <div className="grid justify-items-start gap-3">
-      <p className="text-sm text-muted-foreground">No profiles yet.</p>
+      <p className="text-sm text-muted-foreground">
+        No profiles yet. A profile is a saved starting point for new agents.
+      </p>
       <Button
         onClick={() => openSheet(NEW_PROFILE)}
         onPointerEnter={() => preloadSheet(NEW_PROFILE.kind)}

@@ -7,13 +7,13 @@ import { preloadSheet } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
 import { useImportKit } from "./api";
 
-/** The Kits header: Import and New kit go icon-only below sm. */
-export function KitsHeader({ documentTitle }: { documentTitle?: string }) {
+/** The Library header on the Kits tab: Import and New kit go icon-only below sm. */
+export function KitsHeader() {
   const imported = useImportKit();
   return (
     <PageHeader
-      title="Kits"
-      documentTitle={documentTitle}
+      title="Library"
+      documentTitle="Kits · Library"
       actions={
         <>
           <ImportButton kind="kit" importZip={(file) => imported.mutateAsync(file)} />

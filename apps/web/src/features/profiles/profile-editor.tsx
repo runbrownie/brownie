@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { BackLink } from "@/components/back-link";
 import type { CodeEditorHandle } from "@/components/code-editor/code-editor";
 import type { Diag, Lang } from "@/components/code-editor/code-editor-setup";
 import {
@@ -484,6 +485,7 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
       <>
         <PageHeader
           title={profile.config?.displayName ?? name}
+          documentTitle={`${profile.config?.displayName ?? name} · Library`}
           titleFromData
           meta={<HeaderName value={name} />}
         />
@@ -518,6 +520,7 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
           tabIndex={-1}
           className="grid grid-cols-[minmax(0,1fr)] gap-5 outline-none" // ui-contract:allow programmatic focus target, not interactive
         >
+          <BackLink to="/profiles" label="Profiles" />
           {issues.length > 0 && (
             <IssuesBlock
               issues={issues}
@@ -797,6 +800,7 @@ const ProfileHeader = memo(function ProfileHeader({
     <>
       <PageHeader
         title={profile.config?.displayName ?? name}
+        documentTitle={`${profile.config?.displayName ?? name} · Library`}
         titleFromData
         meta={<HeaderName value={name} />}
         actions={

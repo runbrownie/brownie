@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { sheetIntent } from "@/features/sheets/sheet-bodies";
+import { openSheet } from "@/features/sheets/sheet-store";
 import { apiFetch } from "@/lib/api-fetch";
 import { FORM_MSG } from "@/lib/form-messages";
 import { libraryQueryOptions } from "@/lib/library";
@@ -77,9 +78,9 @@ function Outcome({ results }: { results: Results }) {
   );
 }
 
-/** The h1, Check for updates and Add skills (spec §10.1). The outcome line is derived from the server's check
+/** The Library header on the Skills tab: the h1, Check for updates and Add skills (spec §10.1). The outcome line is derived from the server's check
  *  results; it sits beside the buttons, and on its own line below `sm`. */
-export function SkillsHeader({ onAdd }: { onAdd?(): void }) {
+export function SkillsHeader() {
   const qc = useQueryClient();
   const { data: summary } = useQuery({ ...libraryQueryOptions, select: selectSummary });
   const checkingSince = summary?.checkingSince;
@@ -116,7 +117,8 @@ export function SkillsHeader({ onAdd }: { onAdd?(): void }) {
   const add = { label: "Add skills", intent: ADD_SKILLS_INTENT };
   return (
     <PageHeader
-      title="Skills"
+      title="Library"
+      documentTitle="Skills · Library"
       wrap
       wrapActions
       meta={
@@ -150,7 +152,7 @@ export function SkillsHeader({ onAdd }: { onAdd?(): void }) {
                 variant="ghost"
                 aria-label={add.label}
                 data-add-action=""
-                onClick={onAdd}
+                onClick={() => openSheet({ kind: "add-skills" })}
                 {...add.intent}
               >
                 <Plus aria-hidden="true" data-icon="inline-start" />

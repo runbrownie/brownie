@@ -248,7 +248,7 @@ const hrefs = (nav: HTMLElement) =>
     .getAllByRole("link")
     .map((l) => l.getAttribute("href"));
 
-const MORE_PAGES = ["/profiles", "/kits", "/skills", "/schedules", "/usage", "/settings"];
+const MORE_PAGES = ["/library", "/schedules", "/usage", "/settings"];
 
 test("on a phone the nav shows Inbox, Tasks and Team files, and More discloses the rest, remembered per browser", async () => {
   const first = await openPhoneNav("/inbox");
@@ -274,17 +274,20 @@ test("on a phone More is open for the visit while one of its pages is current, w
   const { nav, router } = await openPhoneNav("/skills");
   const more = within(nav).getByRole("button", { name: "More" });
   expect(more).toHaveAttribute("aria-expanded", "true");
-  expect(within(nav).getByRole("link", { name: "Skills" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("link", { name: "Library" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 
   // Closed by hand, it stays closed on this page.
   await userEvent.click(more);
   expect(more).toHaveAttribute("aria-expanded", "false");
-  expect(within(nav).queryByRole("link", { name: "Skills" })).toBeNull();
+  expect(within(nav).queryByRole("link", { name: "Library" })).toBeNull();
 
   // Another of its pages opens it again for that visit.
-  await act(() => router.navigate({ to: "/kits" }));
+  await act(() => router.navigate({ to: "/usage" }));
   expect(more).toHaveAttribute("aria-expanded", "true");
-  expect(within(nav).getByRole("link", { name: "Kits" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
 
   // Leaving its pages closes it again: the visit was never remembered.
   await act(() => router.navigate({ to: "/inbox" }));
@@ -314,7 +317,7 @@ test("on a phone Search is one icon button with no key hint, and it opens the pa
   expect(await screen.findByRole("dialog", { name: "Search" })).toBeInTheDocument();
 });
 
-test("on a desktop the nav has no More: all nine sections are rows", async () => {
+test("on a desktop the nav has no More: all seven sections are rows", async () => {
   renderApp("/inbox", alice);
   const nav = await screen.findByRole("navigation", { name: "Main" });
   expect(within(nav).queryByRole("button", { name: "More" })).toBeNull();

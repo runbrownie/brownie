@@ -2,14 +2,16 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useRef } from "react";
 import { PageBody } from "@/components/page-header";
 import { closeInstantly } from "@/components/ui/sheet";
-import { openSheet } from "@/features/sheets/sheet-store";
+import { loadSkillsLibrary } from "@/features/skills/load-library";
 import { PeekSheet } from "@/features/skills/peeks/peek-sheet";
 import { SkillList } from "@/features/skills/skill-list";
-import { SkillsHeader } from "@/features/skills/skills-header";
 import { SKILLS_ARRIVAL, useLibraryArrival } from "@/features/skills/use-library-arrival";
 import { type PeekControl, usePeek } from "@/features/skills/use-peek";
 
-export const Route = createFileRoute("/_app/skills/")({ component: SkillsPage });
+export const Route = createFileRoute("/_app/_library-page/skills/")({
+  loader: loadSkillsLibrary,
+  component: SkillsPage,
+});
 
 /** The row a peek shows, where focus returns when it closes. */
 const findRow = (key: string) =>
@@ -28,7 +30,6 @@ function SkillsPage() {
   };
   return (
     <>
-      <SkillsHeader onAdd={() => openSheet({ kind: "add-skills" })} />
       <PageBody>
         {/* At 54rem of container the list keeps 30rem clear of an open peek. */}
         <div className="@container">

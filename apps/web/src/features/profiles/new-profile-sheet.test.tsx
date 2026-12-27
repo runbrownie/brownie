@@ -74,7 +74,7 @@ async function fill(text: string) {
 test("a late success toasts Open, does not navigate, and clears the draft when nothing reopened", async () => {
   const { release } = base();
   const { router } = renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   act(() => openSheet(EDITOR));
   await fill("Lead");
   act(() => closeSheet());
@@ -91,7 +91,7 @@ test("a late success toasts Open, does not navigate, and clears the draft when n
 test("a late success over a New profile reopened on the sent values clears the draft and closes it", async () => {
   const { api, release } = base();
   renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   act(() => openSheet(EDITOR));
   await fill("Lead");
   act(() => closeSheet());
@@ -114,7 +114,7 @@ test("a late success over a New profile reopened on the sent values clears the d
 test("a late success keeps edits made in a reopened New profile", async () => {
   const { release } = base();
   renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   act(() => openSheet(EDITOR));
   await fill("Lead");
   act(() => closeSheet());
@@ -131,7 +131,7 @@ test("a late success keeps edits made in a reopened New profile", async () => {
 test("a result landing after a sign-out neither toasts nor touches the next user's draft", async () => {
   const { release } = base();
   renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   act(() => openSheet(EDITOR));
   await fill("Lead");
   act(() => closeSheet());
@@ -152,7 +152,7 @@ test("a result landing after a sign-out neither toasts nor touches the next user
 test("a failure landing after a sign-out doesn't toast", async () => {
   const { release } = base();
   renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   act(() => openSheet(EDITOR));
   await fill("Lead");
   act(() => closeSheet());
