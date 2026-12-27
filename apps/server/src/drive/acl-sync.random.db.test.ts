@@ -22,15 +22,12 @@ vi.mock("node:crypto", async (original) => {
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const STEPS = 30;
 const MINUTE = 60_000;
-/**
- * In all seeds: the removals that worked, how often somebody else's folder was moved by mistake and went back, and how
- * often one was at the place of a project whose folder was gone.
- */
+/** In all seeds: the removals that worked and that failed, and the folders that were still blocked at the end. */
 let removals = 0;
-let returned = 0;
-let offered = 0;
-/** Nobody that Brownie knows. */
-const STRANGER: AclEntry[] = [{ principal: "user:stranger", write: true }];
+let failed = 0;
+let blocked = 0;
+/** Of those, the ones with another project's or Everyone's folder at their place. */
+let misplaced = 0;
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -67,7 +64,8 @@ type Project = { id: string; place: string };
 const CALLS = ["stat", "list", "find", "setAcl", "setAnchor", "move", "removeFolder"] as const;
 const CHANGING: readonly string[] = ["setAcl", "setAnchor", "move", "removeFolder"];
 
-async function run(seed: number) {
+/** `harsh`: changes come far more often. */
+async function run(seed: number, harsh: boolean) {
   const r = random(seed);
   ids.next = seed * 1_000_000;
   // Earlier seeds leave no project and no agent that any list is about.
@@ -100,20 +98,12 @@ async function run(seed: number) {
   const raw = { ...drive };
   /** Every path that a list was written at. */
   const listed = new Set<string>();
-  /** By path, the ids of the folders that a list with somebody on it reached there. */
-  const reached = new Map<string, Set<string>>();
   /** Calls that got no answer and that the drive has yet to carry out. */
   const late: (() => Promise<unknown>)[] = [];
   let uploaded: string[] = [];
-  /** The ids of somebody else's folders: each has its own list and a file. */
-  const theirs = new Set<string>();
-  /** The folders whose last list, as Brownie was told, has somebody on it; and those it was told of before a restart. */
-  const told = new Set<string>();
-  const forgotten = new Set<string>();
-  /** The next list for a shared folder reaches another one, and both are outside /shared after it. */
-  let astray = false;
-  /** Something else comes to the path of whatever is moved from outside /shared, and nothing can be set aside. */
-  let stuck = false;
+  /** By project, the agents that ever had it. */
+  const had = new Map(projects.map((p) => [p.id, new Set<string>()]));
+  /** Changes come between Brownie's calls, and calls fail. */
   let troubled = false;
   /** Every list write gets no answer, and is carried out later. */
   let unanswered = false;
@@ -128,15 +118,6 @@ async function run(seed: number) {
       union select everyone_folder_id from team_settings`;
     return rows.flatMap((x) => (x.id ? [x.id as string] : [])).sort();
   };
-  /** Puts somebody else's folder at the path of a folder that is outside /shared, which goes elsewhere there. */
-  const swap = async (id: string, from: string) => {
-    if (theirs.has(id)) return;
-    await raw.move(from, `/else/moved${ids.next++}`);
-    theirs.add((await raw.setAcl(from, STRANGER)).id);
-    const content = `theirs ${uploaded.length} of seed ${seed}`;
-    await raw.write(`${from}/theirs`, Buffer.from(content));
-    uploaded.push(content);
-  };
   /** Its files are gone with it. */
   const removeFolder = async (at: string) => {
     const contents = () => new Set([...drive.files().values()].map(String));
@@ -145,22 +126,40 @@ async function run(seed: number) {
     const after = contents();
     uploaded = uploaded.filter((c) => after.has(c) || !before.has(c));
   };
-  /** Moves or removes one of the shared folders or one that a list reached, or puts a file at one of their places. */
+  /** Two shared folders change places. */
+  const swap = async () => {
+    const one = r.pick(places);
+    const other = r.pick(places.filter((at) => at !== one));
+    for (const at of [one, other]) if ((await raw.stat(at))?.kind !== "dir") return;
+    const between = `/else/moved${ids.next++}`;
+    await raw.move(one, between);
+    await raw.move(other, one);
+    await raw.move(between, other);
+  };
+  /** Moves, swaps or removes shared folders, or puts a file or a link at one of their places. */
   const disturb = async () => {
-    if (r.chance(0.3)) {
+    if (r.chance(harsh ? 0.15 : 0.3)) {
       const content = `file ${uploaded.length} of seed ${seed}`;
       const place = r.pick(places);
       const at = r.chance(0.8) ? `${place}/f${uploaded.length}` : place;
       if (at === place && (await raw.stat(place))) return;
-      // A file at the place takes nothing below it.
-      if (at !== place && (await raw.stat(place))?.kind === "file") return;
+      // A file or a link at the place takes nothing below it.
+      if (at !== place && ((await raw.stat(place))?.kind ?? "dir") !== "dir") return;
       await raw.write(at, Buffer.from(content));
       uploaded.push(content);
       return;
     }
-    // A folder that got a list by mistake is only moved while Brownie knows of it.
-    const known = [...new Set([...(await sharedIds()), ...told])];
-    const at = await raw.find(known);
+    if (r.chance(0.1)) {
+      const place = r.pick(places);
+      const target = r.pick(places);
+      const there = await raw.stat(place);
+      if (there?.kind === "link") await raw.unlink(place);
+      else if (!there && place !== target && (await raw.stat(target))?.kind === "dir")
+        await raw.link(place, target);
+      return;
+    }
+    if (r.chance(0.15)) return swap();
+    const at = await raw.find(await sharedIds());
     if (at.size === 0) return;
     const id = r.pick([...at.keys()].sort());
     const from = at.get(id)?.path;
@@ -168,14 +167,8 @@ async function run(seed: number) {
       await removeFolder(from);
       return;
     }
-    if (from?.startsWith("/else/") && r.chance(0.7)) return swap(id, from);
     const n = ids.next++;
-    const to = r.pick([
-      r.pick(places),
-      `${SHARED}/moved${n}`,
-      `${SHARED}/.moved${n}`,
-      `/else/moved${n}`,
-    ]);
+    const to = r.pick([r.pick(places), `${SHARED}/moved${n}`, `/else/moved${n}`]);
     if (from && from !== to && !(await raw.stat(to))) await raw.move(from, to);
   };
 
@@ -186,9 +179,7 @@ async function run(seed: number) {
         if (method !== "setAcl") return real(...args);
         const [at, entries] = args as [string, AclEntry[]];
         listed.add(at);
-        const out = await raw.setAcl(at, entries);
-        if (entries.length > 0) reached.set(at, (reached.get(at) ?? new Set()).add(out.id));
-        return out;
+        return raw.setAcl(at, entries);
       };
       if (unanswered && method === "setAcl") {
         late.push(() => call().catch(() => {}));
@@ -196,25 +187,7 @@ async function run(seed: number) {
       }
       if (!troubled) return call();
       await land();
-      const [from, to] = args as [string, string];
-      if (method === "move" && stuck && to.startsWith(`${SHARED}/.`))
-        throw new DriveError(500, "internal", "no");
-      if (method === "move" && from.startsWith("/else/") && (stuck || r.chance(0.3))) {
-        const id = (await raw.stat(from))?.id;
-        if (id) await swap(id, from);
-      }
-      if (method === "setAcl" && astray && places.includes(from) && (await raw.stat(from))) {
-        const [, entries] = args as [string, AclEntry[]];
-        if (entries.length > 0) {
-          astray = false;
-          await raw.move(from, `/else/moved${ids.next++}`);
-          const out = (await call()) as { id: string };
-          told.add(out.id);
-          await raw.move(from, `/else/moved${ids.next++}`);
-          return out;
-        }
-      }
-      if (r.chance(0.12)) await disturb();
+      if (r.chance(harsh ? 0.35 : 0.12)) await disturb();
       const fate = r.below(100);
       if (fate < 4) throw new DriveError(500, "internal", "no");
       if (fate < 8) {
@@ -225,19 +198,7 @@ async function run(seed: number) {
         }
         throw new DriveError(504, "timeout", "x");
       }
-      const out = await call();
-      if (
-        method === "move" &&
-        to.startsWith("/else/") &&
-        theirs.has((await raw.stat(to))?.id ?? "")
-      )
-        returned++;
-      if (method === "setAcl" && from.startsWith(`${SHARED}/`)) {
-        const { id } = out as { id: string };
-        if ((args[1] as AclEntry[]).length > 0) told.add(id);
-        else told.delete(id);
-      }
-      return out;
+      return call();
     }) as never;
   }
 
@@ -248,9 +209,6 @@ async function run(seed: number) {
   let booted = true;
   const restart = async () => {
     acl.stop();
-    const known = await sharedIds();
-    for (const id of told) if (!known.includes(id)) forgotten.add(id);
-    told.clear();
     acl = start();
     booted = await acl.syncAll().then(
       () => true,
@@ -265,41 +223,53 @@ async function run(seed: number) {
   };
   const projectJob = (p: Project): SyncJob => ({ kind: "project", projectId: p.id });
 
-  /** After a removal that worked, the agent is on no list of the project's: not its folder's, nor one that reached another. */
+  /** After a removal that worked, the project's folder is at its place and the agent isn't on its list. */
   const remove = async (p: Project, a: string) => {
     // A write from before the removal may put the agent back for a minute.
     await land(true);
+    let after: Record<string, unknown> | undefined;
     const worked = await acl
       .exclusive(async (lists) => {
         await lists.write(p.id, { without: [a] });
+        const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
+        const at = (await raw.find([row?.id])).get(row?.id)?.path;
+        after = { on: at && drive.acl(at)?.some((x) => x.principal.startsWith(`user:${a}.`)) };
         await t.sql`delete from project_agents where project_id = ${p.id} and agent_id = ${a}`;
       })
       .then(
         () => true,
         () => false,
       );
-    if (!worked) return;
+    if (!worked) {
+      failed++;
+      return;
+    }
     removals++;
-    const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
-    const others = new Set((await sharedIds()).filter((id) => id !== row?.id));
-    const mine = [...(reached.get(p.place) ?? []), row?.id as string].filter(
-      (x) => !others.has(x) && !forgotten.has(x),
-    );
-    const on = [...(await raw.find(mine)).values()].filter((e) =>
-      drive.acl(e.path)?.some((x) => x.principal.startsWith(`user:${a}.`)),
-    );
-    expect(
-      on.map((e) => e.path),
-      `seed ${seed}: still on a list after a removal`,
-    ).toEqual([]);
+    expect(after, `seed ${seed}: still on the list after a removal`).toEqual({ on: false });
+  };
+  const assigned = async (p: Project) => {
+    const rows = await t.sql`select agent_id as id from project_agents where project_id = ${p.id}`;
+    for (const x of rows) had.get(p.id)?.add(x.id);
+  };
+  /** No agent is on the folder of a project that it never had, wherever that folder is. */
+  const separate = async () => {
+    for (const p of projects) {
+      const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
+      const at = (await raw.find([row?.id])).get(row?.id)?.path;
+      const others = (at ? (drive.acl(at) ?? []) : []).filter(
+        (e) => !had.get(p.id)?.has(e.principal.slice("user:".length).split(".")[0] as string),
+      );
+      expect(others, `seed ${seed}: on the folder of ${p.place}`).toEqual([]);
+    }
   };
 
+  for (const p of projects) await assigned(p);
   await acl.syncAll();
   troubled = true;
   for (let step = 0; step < STEPS; step++) {
     const p = r.pick(projects);
     const a = r.pick(agents);
-    switch (r.below(13)) {
+    switch (r.below(11)) {
       case 0:
         await t.sql`delete from project_agents where project_id = ${p.id} and agent_id = ${a}`;
         await acl.attempt([projectJob(p)]);
@@ -307,6 +277,7 @@ async function run(seed: number) {
       case 1:
         await t.sql`insert into project_agents (project_id, agent_id) values (${p.id}, ${a})
           on conflict do nothing`;
+        await assigned(p);
         await acl.attempt([projectJob(p)]);
         break;
       case 2:
@@ -331,27 +302,6 @@ async function run(seed: number) {
       case 8:
         await remove(p, a);
         break;
-      case 9:
-        astray = true;
-        await acl.attempt([projectJob(p)]);
-        astray = false;
-        break;
-      case 10: {
-        // Something else comes to the project's place and can't be set aside; then the project's folder is removed.
-        const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
-        const at = async () => (await raw.find([row?.id])).get(row?.id)?.path;
-        if ((await at()) !== p.place) break;
-        await raw.move(p.place, `/else/moved${ids.next++}`);
-        stuck = true;
-        await acl.attempt([projectJob(p)]);
-        const now = await at();
-        if (now?.startsWith("/else/")) await removeFolder(now);
-        if (r.chance(0.5)) await restart();
-        if (!(await at()) && theirs.has((await raw.stat(p.place))?.id ?? "")) offered++;
-        await acl.attempt([projectJob(p)]);
-        stuck = false;
-        break;
-      }
       default:
         await disturb();
         await acl.attempt([{ kind: "shared" }]);
@@ -365,6 +315,7 @@ async function run(seed: number) {
   if (!booted) await restart();
   expect(booted, `seed ${seed}: the boot`).toBe(true);
   await acl.attempt([{ kind: "shared" }]);
+  await acl.attempt([]);
   unanswered = true;
   for (const job of [{ kind: "shared" } as const, ...projects.map(projectJob)])
     await acl.attempt([job]);
@@ -373,8 +324,28 @@ async function run(seed: number) {
     join agents a on a.id = p.agent_id where a.archived_at is null order by 1 limit 1`;
   if (leaving) await t.sql`update agents set archived_at = now() where id = ${leaving.id}`;
   await acl.attempt([{ kind: "shared" }]);
+  if (r.chance(0.5)) await swap();
   // From here on only time passes.
   for (let i = 0; i < 8; i++) await pass(MINUTE);
+  await separate();
+  // What the last job queued runs first, so nothing is written while a person is at it.
+  for (let i = 0; i < 3; i++) await acl.attempt([]);
+  // Then a person takes away what is at the place of each folder that is still blocked.
+  for (const place of places) {
+    const there = await raw.stat(place);
+    const [row] =
+      place === EVERYONE
+        ? await t.sql`select everyone_folder_id as id from team_settings`
+        : await t.sql`select folder_id as id from projects where folder = ${place.slice(SHARED.length + 1)}`;
+    if (!there || there.id === row?.id) continue;
+    blocked++;
+    if (there.id !== null && (await sharedIds()).includes(there.id)) misplaced++;
+    if (there.kind !== "link")
+      expect(drive.acl(place), `seed ${seed}: what is at ${place}`).toEqual([]);
+    if (there.kind === "link") await raw.unlink(place);
+    else await raw.move(place, `/else/moved${ids.next++}`);
+  }
+  for (let i = 0; i < 3; i++) await pass(MINUTE);
   acl.stop();
 
   // A project's and Everyone's lists are only ever written directly in /shared.
@@ -395,35 +366,22 @@ async function run(seed: number) {
     live.map((x) => x.principal).sort(),
   );
   for (const p of projects) {
-    const assigned = await t.sql`select a.agent_id as id from project_agents a
+    const on = await t.sql`select a.agent_id as id from project_agents a
       join projects p on p.id = a.project_id where p.id = ${p.id} and p.archived_at is null`;
     expect(sorted(drive.acl(p.place)), `seed ${seed}: ${p.place}`).toEqual(
       live
-        .filter((x) => assigned.some((y) => y.id === x.id))
+        .filter((x) => on.some((y) => y.id === x.id))
         .map((x) => x.principal)
         .sort(),
     );
     const [row] = await t.sql`select folder_id from projects where id = ${p.id}`;
     expect((await raw.stat(p.place))?.id, `seed ${seed}: ${p.place}`).toBe(row?.folder_id);
   }
-  // Nobody is on any other list: not on a folder of no project, wherever it is, unless a restart made Brownie forget it.
-  const lost = new Set([...(await raw.find([...forgotten])).values()].map((e) => e.path));
+  // Nobody is on any other list.
   const elsewhere = [...drive.acls()].filter(
-    ([at, list]) =>
-      list.length > 0 && list !== STRANGER && !places.includes(at) && !own.has(at) && !lost.has(at),
+    ([at, list]) => list.length > 0 && !places.includes(at) && !own.has(at),
   );
   expect(elsewhere, `seed ${seed}: other lists`).toEqual([]);
-
-  // Somebody else's folder is where it was with its own list, or in /shared with nobody on it, and never a project's.
-  const got = new Set([...reached.values()].flatMap((x) => [...x]));
-  const used = await sharedIds();
-  for (const [id, { path }] of await raw.find([...theirs])) {
-    expect(used, `seed ${seed}: ${path}`).not.toContain(id);
-    if (got.has(id)) continue;
-    expect(drive.acl(path), `seed ${seed}: ${path}`).toEqual(
-      path.startsWith(`${SHARED}/`) ? [] : STRANGER,
-    );
-  }
 
   const kept = new Set([...drive.files().values()].map(String));
   expect(
@@ -432,10 +390,18 @@ async function run(seed: number) {
   ).toEqual([]);
 }
 
-test.each(SEEDS)("after random changes, seed %i: the lists are right and no file is lost", run);
+test.each(SEEDS)("after random changes, seed %i: the lists are right and no file is lost", (seed) =>
+  run(seed, false),
+);
 
-test("the sequences have removals that worked, and folders that went back", () => {
+test.each(SEEDS)(
+  "after far more random changes, seed %i: the lists are right and no file is lost",
+  (seed) => run(100 + seed, true),
+);
+
+test("the sequences have removals that worked and that failed, and folders that were blocked", () => {
   expect(removals).toBeGreaterThan(0);
-  expect(returned).toBeGreaterThan(0);
-  expect(offered).toBeGreaterThan(0);
+  expect(failed).toBeGreaterThan(0);
+  expect(blocked).toBeGreaterThan(0);
+  expect(misplaced).toBeGreaterThan(0);
 });

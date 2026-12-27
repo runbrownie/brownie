@@ -4,7 +4,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { AclSync } from "./acl-sync.ts";
-import { type DriveClient, DriveError, httpDriveClient } from "./client.ts";
+import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import { agentFolder, projectFolder, SHARED } from "./layout.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
@@ -92,7 +92,6 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
         "move its own folder": await status(mine.move(own, free)),
         "link its own folder": await status(mine.link(free, own)),
         "link the project's folder": await status(mine.link(free, path)),
-        "link at a hidden path": await status(mine.link(`${SHARED}/.${free.slice(8)}`, own)),
       };
       for (const [what, got] of Object.entries(tries))
         expect([403, 404], `${what}: ${got}`).toContain(got);
@@ -100,7 +99,6 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       expect((await admin.find([id])).get(id)?.path).toBe(path);
       expect(await admin.stat(free)).toBeUndefined();
       expect(await admin.stat(`${free}.md`)).toBeUndefined();
-      expect(await admin.stat(`${SHARED}/.${free.slice(8)}`)).toBeUndefined();
       expect((await admin.read(`${own}/a.md`))?.body.toString()).toBe("a");
     } finally {
       await admin.removeFolder(free);
@@ -109,180 +107,163 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     }
   });
 
-  test("two projects at each other's place go back, each with its own list and files", async () => {
-    const [p, q] = [await setup(), await setup()];
-    const aside = `/int-${randomUUID().slice(0, 8)}`;
-    try {
-      const ids = [await p.stored(), await q.stored()];
-      await admin.write(`${q.path}/theirs.md`, Buffer.from("theirs"));
-      await admin.move(p.path, `${aside}/x`);
-      await admin.move(q.path, p.path);
-      await admin.move(`${aside}/x`, q.path);
-      await p.acl.attempt([{ kind: "project", projectId: p.projectId }]);
-      // The other's own job, which this one queued.
-      await expect
-        .poll(async () => (await admin.stat(q.path))?.id, { timeout: 10_000 })
-        .toBe(ids[1]);
-      expect((await admin.stat(p.path))?.id).toBe(ids[0]);
-      await p.acl.attempt([]);
-      const reads = (who: typeof p, at: string) => async () =>
-        (await as(who.agent).read(at))?.body.toString();
-      await expect.poll(reads(p, `${p.path}/plan.md`), { timeout: 5000 }).toBe("plan");
-      await expect.poll(reads(q, `${q.path}/theirs.md`), { timeout: 5000 }).toBe("theirs");
-      await expect.poll(reads(p, `${q.path}/theirs.md`), { timeout: 5000 }).toBeUndefined();
-      await expect.poll(reads(q, `${p.path}/plan.md`), { timeout: 5000 }).toBeUndefined();
-    } finally {
-      await admin.removeFolder(aside);
-      await p.clean();
-      await q.clean();
-    }
-  });
+  /** rc.1 applies a rewritten list within about a second. */
+  const soon = <T>(get: () => Promise<T>) => expect.poll(get, { timeout: 5000 });
+  const reads = (who: string, at: string) => async () => (await as(who).read(at))?.body.toString();
+  const elsewhere = () => `/int-${randomUUID().slice(0, 8)}`;
 
-  test("what was at a project's place is set aside with its files, closed to agents, and still is after a restart", async () => {
+  test("a project's folder that is elsewhere is put back, with its files and its list", async () => {
     const { acl, agent, path, projectId, stored, clean } = await setup();
-    const elsewhere = `/int-${randomUUID().slice(0, 8)}`;
-    let at = "";
+    const away = elsewhere();
     try {
       const id = await stored();
-      await admin.move(path, `${elsewhere}/x`);
-      const other = (
-        await admin.setAcl(path, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }])
-      ).id;
-      await admin.write(`${path}/other.md`, Buffer.from("other"));
-      await expect
-        .poll(() => status(as(agent).write(`${path}/mine.md`, Buffer.from("m"))), { timeout: 5000 })
-        .toBe(200);
-
+      await admin.move(path, `${away}/x`);
       await acl.attempt([{ kind: "project", projectId }]);
       expect((await admin.stat(path))?.id).toBe(id);
-      at = (await admin.find([other])).get(other)?.path as string;
-      expect(at.startsWith(`${SHARED}/.`)).toBe(true);
-      const read = () => as(agent).read(`${at}/other.md`);
-      await expect.poll(read, { timeout: 5000 }).toBeUndefined();
-
-      // As if the server had stopped with a list still on it.
-      await admin.setAcl(at, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }]);
-      await expect.poll(async () => !!(await read()), { timeout: 5000 }).toBe(true);
-      acl.stop();
-      const next = new AclSync({
-        db: t.db,
-        drive: admin,
-        log: { warn: () => {}, error: () => {} },
-      });
-      await next.syncAll();
-      next.stop();
-      await expect.poll(read, { timeout: 5000 }).toBeUndefined();
-      expect((await admin.read(`${at}/other.md`))?.body.toString()).toBe("other");
+      expect(await stored()).toBe(id);
+      expect(await admin.stat(`${away}/x`)).toBeUndefined();
+      await soon(reads(agent, `${path}/plan.md`)).toBe("plan");
     } finally {
-      await admin.removeFolder(elsewhere);
-      if (at.startsWith(`${SHARED}/.`)) await admin.removeFolder(at);
+      await admin.removeFolder(away);
       await clean();
     }
   });
 
-  test("discard removes the folder that create made, but not one that holds something, whose list it empties", async () => {
-    const { acl, agent, clean } = await setup();
-    const [empty, full] = [`int-${randomUUID().slice(0, 8)}`, `int-${randomUUID().slice(0, 8)}`];
-    const note = `${projectFolder(full)}/.notes.md`;
-    try {
-      await acl.exclusive(async (lists) => {
-        await lists.create(empty);
-        await lists.discard(empty);
-        const { folderId } = await lists.create(full);
-        // Another project's row, so that its agent gets a list on it.
-        const [row] = await t.sql`insert into projects (name, name_key, folder, folder_id)
-          values ('Q', ${full}, ${full}, ${folderId}) returning id`;
-        await t.sql`insert into project_agents (project_id, agent_id) values (${row?.id}, ${agent})`;
-        await lists.write(row?.id);
-        await expect
-          .poll(() => status(as(agent).write(note, Buffer.from("notes"))), { timeout: 5000 })
-          .toBe(200);
-        await t.sql`delete from projects where id = ${row?.id}`;
-        await lists.discard(full);
-      });
-      expect(await admin.stat(projectFolder(empty))).toBeUndefined();
-      expect((await admin.read(note))?.body.toString()).toBe("notes");
-      await expect.poll(() => as(agent).read(note), { timeout: 5000 }).toBeUndefined();
-    } finally {
-      await admin.removeFolder(projectFolder(full));
-      await clean();
-    }
-  });
-
-  test.each(["move", "stat", "list", "removeFolder"] as const)(
-    "a discard whose %s gets no answer once the folder is taken aside is finished by the retry",
-    async (method) => {
-      const folder = `int-${randomUUID().slice(0, 8)}`;
-      const asides: string[] = [];
-      let silent = false;
-      const real = admin[method] as (...paths: string[]) => Promise<unknown>;
-      const drive = {
-        ...admin,
-        [method]: async (...paths: string[]) => {
-          const out = await real(...paths);
-          const aside = paths.find((p) => p.startsWith(`${SHARED}/.`));
-          if (!aside || silent) return out;
-          silent = true;
-          asides.push(aside);
-          throw new DriveError(504, "timeout", "x");
-        },
-      };
-      const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
-      try {
-        let id = "";
-        await expect(
-          acl.exclusive(async (lists) => {
-            id = (await lists.create(folder)).folderId;
-            await lists.discard(folder);
-          }),
-        ).rejects.toMatchObject({ code: "timeout" });
-        await expect.poll(async () => (await admin.find([id])).size, { timeout: 5000 }).toBe(0);
-        expect(await admin.stat(projectFolder(folder))).toBeUndefined();
-        expect(await admin.stat(asides[0] as string)).toBeUndefined();
-      } finally {
-        acl.stop();
-        await admin.removeFolder(projectFolder(folder));
-        for (const at of asides) await admin.removeFolder(at);
-      }
-    },
-  );
-
-  test("a gone project's folder: the one a file was uploaded in is set aside with it, and the folder is made again", async () => {
+  test("a project's folder that is gone is made again, with history on", async () => {
     const { acl, agent, path, projectId, stored, clean } = await setup();
     const mine = as(agent);
-    const asides = async () =>
-      (await admin.list(SHARED)).map((e) => e.path).filter((at) => at.startsWith(`${SHARED}/.`));
-    const before = new Set(await asides());
-    let aside = "";
     try {
       const old = await stored();
-      expect((await admin.stat(path))?.id).toBe(old);
       await admin.removeFolder(path);
-      await admin.write(`${path}/notes.md`, Buffer.from("notes"));
-      expect((await admin.stat(path))?.id).toBeNull();
-
       await acl.attempt([{ kind: "project", projectId }]);
-
-      const added = (await asides()).filter((x) => !before.has(x));
-      expect(added).toHaveLength(1);
-      aside = added[0] as string;
-      expect((await admin.read(`${aside}/notes.md`))?.body.toString()).toBe("notes");
       expect(await stored()).not.toBe(old);
       expect((await admin.stat(path))?.id).toBe(await stored());
       expect(await admin.list(path)).toEqual([]);
-      // rc.1 applies a rewritten list within about a second.
-      await expect
-        .poll(() => status(mine.write(`${path}/more.md`, Buffer.from("more"))), { timeout: 5000 })
-        .toBe(200);
-      expect(await mine.read(`${aside}/notes.md`)).toBeUndefined();
-      // History is on: what is deleted from now on can be restored.
+      await soon(() => status(mine.write(`${path}/more.md`, Buffer.from("more")))).toBe(200);
       const at = new Date();
       await new Promise((r) => setTimeout(r, 50));
       await admin.remove(`${path}/more.md`);
       await admin.restore(`${path}/more.md`, at);
       expect((await mine.read(`${path}/more.md`))?.body.toString()).toBe("more");
     } finally {
-      if (aside) await admin.removeFolder(aside);
+      await clean();
+    }
+  });
+
+  test.each([false, true])(
+    "something else is at a project's place (its folder is gone: %s): that is closed and stays, and a removal fails",
+    async (gone) => {
+      const { acl, agent, path, projectId, stored, clean } = await setup();
+      const away = elsewhere();
+      try {
+        const id = await stored();
+        if (gone) await admin.removeFolder(path);
+        else await admin.move(path, `${away}/x`);
+        await admin.write(`${path}/other.md`, Buffer.from("other"));
+        const list: AclEntry[] = [{ principal: `user:${subjectOf(agent, 0)}`, write: true }];
+        const other = (await admin.setAcl(path, list)).id;
+        await soon(reads(agent, `${path}/other.md`)).toBe("other");
+
+        await expect(
+          acl.exclusive((lists) => lists.write(projectId, { without: [agent] })),
+        ).rejects.toMatchObject({ name: "FolderBlockedError", place: path, gone });
+
+        await soon(reads(agent, `${path}/other.md`)).toBeUndefined();
+        expect((await admin.stat(path))?.id).toBe(other);
+        expect((await admin.read(`${path}/other.md`))?.body.toString()).toBe("other");
+        expect(await stored()).toBe(id);
+        if (!gone) expect((await admin.find([id])).get(id)?.path).toBe(`${away}/x`);
+      } finally {
+        await admin.removeFolder(away);
+        await clean();
+      }
+    },
+  );
+
+  test("a link to another project's folder is there right before the write: it doesn't count, and that project gets its own list back", async () => {
+    const [p, q] = [await setup(), await setup()];
+    const away = elsewhere();
+    let done = false;
+    const drive: DriveClient = {
+      ...admin,
+      setAcl: async (at, entries) => {
+        if (!done && at === p.path) {
+          done = true;
+          await admin.move(p.path, `${away}/x`);
+          await admin.link(p.path, q.path);
+        }
+        return admin.setAcl(at, entries);
+      },
+    };
+    const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+    try {
+      await expect(
+        acl.exclusive((lists) => lists.write(p.projectId, { without: [p.agent] })),
+      ).rejects.toThrow("another folder");
+      expect(done).toBe(true);
+      await acl.attempt([]);
+      await soon(reads(q.agent, `${q.path}/plan.md`)).toBe("plan");
+      await soon(reads(p.agent, `${q.path}/plan.md`)).toBeUndefined();
+
+      await admin.unlink(p.path);
+      await acl.attempt([{ kind: "project", projectId: p.projectId }]);
+      expect((await admin.stat(p.path))?.id).toBe(await p.stored());
+      await soon(reads(p.agent, `${p.path}/plan.md`)).toBe("plan");
+      expect(await reads(p.agent, `${q.path}/plan.md`)()).toBeUndefined();
+    } finally {
+      acl.stop();
+      await admin.unlink(p.path).catch(() => {});
+      await admin.removeFolder(away);
+      await p.clean();
+      await q.clean();
+    }
+  });
+
+  test("two projects at each other's place: nobody reads either, and both get their own lists once one is away", async () => {
+    const [p, q] = [await setup(), await setup()];
+    const away = elsewhere();
+    const jobs = [p, q].map(({ projectId }) => ({ kind: "project", projectId }) as const);
+    const all = () =>
+      Promise.all(
+        [p, q].flatMap(({ agent }) => [p, q].map(({ path }) => reads(agent, `${path}/plan.md`)())),
+      );
+    try {
+      await soon(all).toEqual(["plan", undefined, undefined, "plan"]);
+      const ids = [await p.stored(), await q.stored()];
+      await admin.move(p.path, `${away}/x`);
+      await admin.move(q.path, p.path);
+      await admin.move(`${away}/x`, q.path);
+      await p.acl.attempt(jobs);
+      expect([(await admin.stat(q.path))?.id, (await admin.stat(p.path))?.id]).toEqual(ids);
+      await soon(all).toEqual([undefined, undefined, undefined, undefined]);
+
+      await admin.move(p.path, `${away}/x`);
+      await p.acl.attempt(jobs);
+      await p.acl.attempt(jobs);
+      expect([(await admin.stat(p.path))?.id, (await admin.stat(q.path))?.id]).toEqual(ids);
+      await soon(all).toEqual(["plan", undefined, undefined, "plan"]);
+    } finally {
+      await admin.removeFolder(away);
+      await p.clean();
+      await q.clean();
+    }
+  });
+
+  test("create uses an empty folder of nobody's, and one that holds a hidden file is taken", async () => {
+    const { acl, clean } = await setup();
+    const [empty, full] = [`int-${randomUUID().slice(0, 8)}`, `int-${randomUUID().slice(0, 8)}`];
+    try {
+      const { id } = await admin.setAcl(projectFolder(empty), []);
+      expect(await acl.exclusive((lists) => lists.create(empty))).toEqual({ folderId: id });
+      await admin.write(`${projectFolder(full)}/.notes.md`, Buffer.from("notes"));
+      await expect(acl.exclusive((lists) => lists.create(full))).rejects.toMatchObject({
+        code: "taken",
+      });
+      // It never got a list, so it still has no id.
+      expect((await admin.stat(projectFolder(full)))?.id).toBeNull();
+    } finally {
+      await admin.removeFolder(projectFolder(empty));
+      await admin.removeFolder(projectFolder(full));
       await clean();
     }
   });

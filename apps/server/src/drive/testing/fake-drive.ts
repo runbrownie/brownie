@@ -210,6 +210,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         files.set(to, f);
         mkdirs(to);
         record(to, f.body);
+        // The file's own list goes with it.
+        const list = acls.get(from);
+        if (acls.delete(from) && list) acls.set(to, list);
         return;
       }
       const isDir = !links.has(from);
@@ -277,8 +280,11 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       acls.set(p, entries);
       return { id: identify(p) };
     },
-    async setAnchor(p, h) {
-      checkName(p);
+    // As the real drive: on a link it goes to what that links to, and a file has none.
+    async setAnchor(path, h) {
+      checkName(path);
+      const p = followed(path);
+      if (files.has(p)) throw new DriveError(400, "invalid_request", "path is not a folder");
       dirs.add(p);
       mkdirs(p);
       anchors.set(p, h);

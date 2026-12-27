@@ -147,6 +147,27 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
     });
 
+    test("setAnchor goes to what a link links to, and a file refuses it", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/target`, []);
+      await drive.link(`${root}/l`, `${root}/target`);
+      await drive.setAnchor(`${root}/l`, "on");
+      expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+      expect((await drive.stat(`${root}/target`))?.id).toBe(id);
+      await drive.write(`${root}/f`, Buffer.from("x"));
+      await expect(drive.setAnchor(`${root}/f`, "on")).rejects.toMatchObject({ status: 400 });
+      expect((await drive.stat(`${root}/f`))?.kind).toBe("file");
+    });
+
+    test("a file with a list of its own leaves nothing behind when it moves", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/f`, Buffer.from("x"));
+      const { id } = await drive.setAcl(`${root}/f`, []);
+      await drive.move(`${root}/f`, `${root}/g`);
+      expect(await drive.stat(`${root}/f`)).toBeUndefined();
+      expect((await drive.stat(`${root}/g`))?.id).toBe(id);
+    });
+
     test("list shows an empty subfolder and a hidden file, so a folder without entries holds nothing", async () => {
       const { drive, root } = fresh();
       await drive.setAcl(`${root}/a/sub`, []);

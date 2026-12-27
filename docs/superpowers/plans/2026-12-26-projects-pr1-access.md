@@ -24,7 +24,7 @@ The index's Global Constraints apply in full. Branch `spec/projects`.
 2. **A slow old write lands after a newer one.** The folder must end with the newer list. Task 4.
 3. **A spawned agent of a session of an assigned agent** must have the project, and lose it with that agent. Task 3.
 4. **One project's folder can't be written at boot.** Brownie must start, and the other projects must get their lists. Task 4.
-5. **A folder was moved and something else is in its place.** Nothing may be overwritten, and the moved folder must still get the right list. Task 4.
+5. **A folder isn't at its place and something else is there.** Nothing may be moved or overwritten, nobody may stay on the wrong list, and a removal must fail. Task 4.
 
 ---
 
@@ -126,28 +126,28 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 
 **Retries:** one timer for the whole set. The wait between passes is 1, 2, 4… up to 60 s, and goes back to 1 s once a pass succeeds with anything. A pass ends at the first timeout or lost connection; any other error skips only that job. A job that failed goes to the end, so it can't keep the others from their turn. `stop()` clears every timer, and the app's close calls it.
 
-**The `shared` job** looks up every folder in one call, then writes Everyone and each project. A project that fails goes to its own retry, and the rest go on, unless the drive didn't answer: then the rest go to the retry too. Only Everyone's failure fails the job.
+**The `shared` job** writes Everyone, then each project. A project that fails goes to its own retry, and the rest go on, unless the drive didn't answer: then the rest go to the retry too. Only Everyone's failure fails the job.
 
-**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today, with one exception: Everyone's folder can't be put at its place, because the drive refuses a move (its own, or the one that sets aside what is there) or something else is there after all three tries. That has its own error type, is logged and retried, and the boot goes on with the projects, what was set aside, the agents, skills and accounts. A refused list or lookup, a timeout and a lost connection still stop it. Projects don't stop it, also when one hangs. A write from before the restart may still land, so every list starts unsettled at boot, a project's whose delete has started too: each is written again 60 s after its first write. Boot doesn't wait for that. Once one of these gets no answer, the others that are due go to the retry.
+**`syncAll`** writes the admin-only roots and Everyone first, and a failure there stops the boot, as `/team` does today, with one exception: Everyone's folder isn't at its place, because the drive refuses to move it there, something else is there, or the list was written on another folder. That has its own error type, is logged and retried, and the boot goes on with the projects, the agents, skills and accounts. A refused list or lookup, a timeout and a lost connection still stop it. Projects don't stop it, also when one hangs. A write from before the restart may still land, so every list starts unsettled at boot, a project's whose delete has started too: each is written again 60 s after its first write. Boot doesn't wait for that. Once one of these gets no answer, the others that are due go to the retry.
 
 **The `project` job:**
-1. Read the row. No row, or `delete_started_at` set: do nothing.
-2. Find the folder: `find([folder_id])`.
-   - At its place: write the list.
-   - Somewhere else: set aside what is at its place (below), move the folder back, check the id at its place, and only then write the list, there. If something else arrived, set that aside too.
-   - Nowhere: make it at its place with an empty list, history on, store the new id, then write the list. A folder of nobody's that is there already (one without an id is nobody's) has its list emptied and is then looked into: it is used if it holds nothing, hidden and nested entries included, and set aside with its files otherwise. If that is refused, the job fails and nothing is stored. Another project's folder, Everyone's, a file or a link is set aside. The id that the write answers with is checked before it is stored: it must be nobody else's, and at the place.
-   - The write answers with another id: it reached another folder. Correct that one (below).
-   - All of this is tried up to three times in one job. Then the job fails, nothing is written, and it is retried; a removal through `exclusive` fails. A timeout or a lost connection ends the job at once.
-   - No list of a project or Everyone is ever written outside `/shared`.
-3. The list is empty for an archived project, else `projectSubjects`.
+1. Read the row. No row, or `delete_started_at` set while the folder is unsettled: nobody stays on the list of what is at the place, as when it is blocked (3). `delete_started_at` set and the folder settled: do nothing.
+2. Look at the place. If a folder (not a link) with the stored id is there, write the list. It counts only if the answer has the stored id. On any other id: log it, put the `shared` job into the queue at once, and fail the job.
+3. If it isn't there, look the id up with `find([folder_id])`, then look at the place again.
+   - **Somewhere else, and nothing at its place:** move it back, check the id at its place, write the list.
+   - **Gone, and nothing or an empty folder of nobody's at its place:** write an empty list there, then look inside, hidden and nested entries included. Check that the id is nobody else's and at the place, turn history on, store the id, write the list. Only a lookup that answered counts as gone.
+   - **Anything else at its place:** blocked. No list is written on a link, and while one is there the `shared` job runs each minute: a late write goes to what it links to. Anything else has its list emptied, every time, another project's folder and Everyone's too. The job of such a folder goes into the retry set, so it gets its own list again once it is at its own place. All of it stays where it is, and the job is retried.
+4. The list is empty for an archived project, else `projectSubjects`.
 
-**Setting aside what is at a folder's place:** empty its list there, then move it to `/shared/.<uuid>`. Another project's folder or Everyone's keeps its list, and its job goes into the retry set; a link gets no list. At the hidden path it is looked at again: another project's is left to that one's job; anything else has its list emptied, and is removed only if it holds nothing, hidden and nested entries included. Otherwise it stays, and is logged once with the project, its path and its id. A step without an answer is finished by the job's next run. At boot, and again 60 s later, the list of every `/shared/.*` folder that is no project's and not Everyone's is emptied; a failure is retried and doesn't stop the boot.
+A refused call is tried up to three times in one job. A blocked folder, a list that reached another folder, a timeout and a lost connection end the job at once. No list of a project or Everyone is ever written outside `/shared`.
 
-**Correcting another folder that got the list:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied, and it is set aside to be removed if it holds nothing. Outside `/shared` it is set aside first, with what it holds, and closed there, once the id at the hidden path is the right one. Anything else goes back to where it was with its list unchanged; if that is refused, its list is emptied, and it is kept and logged with its old path, new path and id. Then the right one is looked up again, up to three times. Another project's folder or Everyone's goes to its own job. `create`'s cleanup and `discard` do the same for the folder that was made: one that holds something keeps its contents at its place. For a project that is gone, this runs for what is at its place until the job is settled.
+**Blocked** has its own error type, `FolderBlockedError`, with `place` (the expected path) and `gone` (the lookup answered that the folder no longer exists; false when it is somewhere else). The log gets one error for each situation in each run of the server: the project's name and id (or Everyone), the expected path, what is there with its id and its owner's name and id, where the folder is with its id, and that agents can't be removed until this is sorted out.
+
+**`create`** uses an empty folder of nobody's, in the same order as a gone one. A folder that holds something, somebody's folder, a file or a link is `taken`, and its list isn't touched: it looks inside before it writes the empty list, and again after. A create or a save that fails leaves the empty folder.
 
 **Who has which skill or account** is read with a limit of 10 s in all, as for one drive call.
 
-Each case is logged with `log.warn`, with the project's id and what was done. A job that fails is logged at each run. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
+A folder that was put back or made again is logged with `log.warn`, with the project and what was done. Any other job that fails is logged at each run. Everyone follows the same steps, with its column in `team_settings`. A null id means first use: make it, and log nothing.
 
 **After a timeout or a lost connection** of any list write in the queue (Everyone, project, agent, skill or account), the list is unsettled. Its job is retried like any failure. 60 s after the first write that works, it is written again from the database, whatever was written in between and whether `exclusive` succeeded or failed. If that write times out too, it starts over. The second success settles it, and puts the `shared` job into the retry set: a late write may have reached another project's folder that has left that path since. A project's goes by its folder, so a late write of a project that is gone can't win over a new one with the same folder. `whenSettled(projectId)` resolves when the folder isn't unsettled.
 
@@ -168,17 +168,17 @@ Each case is logged with `log.warn`, with the project's id and what was done. A 
   - with a hung drive and 20 projects to retry, a removal through `exclusive` fails within about two timeouts;
   - an `exclusive` callback writes a shorter list and then throws: the agent is back on the list with nothing else called;
   - a sync queued while `exclusive` takes an agent off and saves it can't put the agent back;
-  - moved folder: back at its place, right list, one log line; with something else at its place: that is at a hidden path with its files and an empty list, logged once, and still closed after a restart;
-  - two projects at each other's place, and a project and Everyone: both go back, with their own lists and files;
-  - something else arrives when the folder is moved back: it is set aside and closed, and the folder is found again;
+  - a folder that is elsewhere: back at its place, right list, one log line;
+  - something else at its place (a folder with contents, hidden or nested ones too, a file, a link, another project's folder, Everyone's), with the folder elsewhere and with it gone: everything stays, nobody is on the list of what is there, before anyone looks inside, and nothing is written on a link; once that is away, the retry works;
+  - a removal then fails with `FolderBlockedError`, with the right `place` and `gone`; the log names both sides once, and again after a restart;
+  - another project's folder or Everyone's at its place has its list emptied, goes home by its own job when its place is free, and has its right list there; two at each other's place both stay with nobody on their lists, also after a late write, until one is away;
+  - something else arrives when the folder is moved back: nobody stays on its list, and it stays;
   - the move back is refused: three tries, nothing written, and a removal through `exclusive` fails; once the drive works, the retry puts the folder back and the agent still has its row and its access;
   - in every test: no list of a project or Everyone is written outside `/shared`;
-  - the folder is elsewhere when the write lands, with and without an answer: afterwards a removed agent is on no folder's list;
-  - a folder of no project at the place of a folder that is elsewhere: with contents, hidden or nested ones too, its list is emptied before anyone looks inside and its files stay; empty, it goes;
-  - the folder is gone and a file was uploaded at its path before the repair: that is set aside with the file, and the folder is made again with the right list, history and its id stored; when setting it aside is refused, nothing is used, also after a restart;
-  - something else is set aside from outside `/shared` instead of a folder that got the list: it goes back with its list unchanged, or, when that is refused, stays with an empty list and its files; the right one is closed in the end;
+  - right before the write, a link to another project's folder, another project's folder or nothing is at the place: the job fails, and without waiting for a timer every project at its own place has its own list again, and nobody is on the list of a folder at another's place;
+  - gone, with an empty folder of nobody's at its place: that one is used, once nobody is on its list and its id is stored;
+  - `create`: uses such a folder; anything else is taken, with its list untouched; a failed one leaves its empty folder;
   - in `projects.int.test.ts`, on the real drive: an assigned agent's token can't move its project's folder to a free path in `/shared`, nor write a file or make a link there;
-  - the write lands on another project's or Everyone's folder: both have their own list again, and no id is stored twice;
   - missing folder: made again, new id, one log line; Everyone the same; first use of Everyone logs nothing;
   - a project with `delete_started_at` whose folder is missing isn't made again.
 - [ ] **Step 3: Run** the five files. Expected: FAIL.
