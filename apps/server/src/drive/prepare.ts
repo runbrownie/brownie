@@ -18,7 +18,7 @@ import {
   type Writer,
 } from "../workspace/instructions.ts";
 import type { AclEntry, DriveClient } from "./client.ts";
-import { onRunner } from "./folders.ts";
+import { onRunner, removeLinkedFolder } from "./folders.ts";
 import { agentFolder, kitSkillFolder } from "./layout.ts";
 
 export interface PrepareInput {
@@ -147,6 +147,7 @@ export class DrivePrepare {
     const adapter = this.d.harnesses.get(config.harness);
     const folder = agentFolder(i.ownerRef);
     const configFolder = adapter.processDir(folder, i.ref, i.owner);
+    await removeLinkedFolder(drive, configFolder, configFolder);
     const skills = await this.skills(i);
     // Carried from PR1: a new session's config folder triggers no ACL sync, so its anchor is written here, every start.
     await drive.setAnchor(configFolder, "off");
@@ -154,10 +155,12 @@ export class DrivePrepare {
     // A generated file is written where it is, never through a link the agent put in its place, and its read-only
     // carrier is on the file before its content is.
     const writeGenerated = async (path: string, text: string) => {
+      const inFolder = path.slice(0, path.lastIndexOf("/"));
       const taken = () =>
         new WorkspaceError(
           `${path.slice(folder.length + 1)} isn't a file Brownie can write. Delete it and start again.`,
         );
+      await removeLinkedFolder(drive, configFolder, inFolder);
       const at = await drive.stat(path);
       if (at?.kind === "dir") throw taken();
       if (at?.kind === "link") await drive.unlink(path);
@@ -165,8 +168,12 @@ export class DrivePrepare {
         await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });
+      // A list written on a link goes to what it links to.
+      await removeLinkedFolder(drive, configFolder, inFolder);
+      if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.setAcl(path, acl);
       // Something put in its place meanwhile is never written through.
+      await removeLinkedFolder(drive, configFolder, inFolder);
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));
     };
@@ -190,8 +197,10 @@ export class DrivePrepare {
     const notesFile = `${folder}/AGENTS.md`;
     const notesPath = onRunner(i.driveRoot, notesFile);
     // The notes are the agent's own file: made empty when missing, never overwritten.
-    const notes = await drive.read(notesFile);
-    if (!notes)
+    // A link there is the agent's too: it stays, and is neither read nor written through.
+    const linked = (await drive.stat(notesFile))?.kind === "link";
+    const notes = linked ? undefined : await drive.read(notesFile);
+    if (!notes && !linked)
       await drive.write(notesFile, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
         if ((err as { code?: string }).code !== "stale") throw err;
       });
