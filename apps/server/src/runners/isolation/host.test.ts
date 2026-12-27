@@ -290,7 +290,7 @@ const SERVE = `mkdir -p "$mp/.mindmount"
 sleep 0.3
 echo ok > "$mp/.mindmount/status"
 trap 'exit 0' TERM
-while true; do sleep 0.05; done`;
+while kill -0 "$PPID" 2>/dev/null; do sleep 0.05; done`;
 
 function hostWith(
   bin: string,
@@ -563,7 +563,7 @@ echo "start $$" >> "${log}"
 mkdir -p "$mp/.mindmount"
 echo ok > "$mp/.mindmount/status"
 trap 'sleep 0.4; echo "exit $$" >> "${log}"; exit 0' TERM
-while true; do sleep 0.05; done
+while kill -0 "$PPID" 2>/dev/null; do sleep 0.05; done
 `,
     { mode: 0o755 },
   );

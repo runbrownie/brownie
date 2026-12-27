@@ -61,8 +61,16 @@ beforeEach(() => {
   scratch = mkdtempSync(path.join(tmpdir(), "ssh-host-test-"));
 });
 afterEach(async () => {
-  for (const f of closers.splice(0).reverse()) await f();
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    for (const f of closers.splice(0).reverse()) await f();
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  // A mount the test left running (a server gone, a machine that stopped answering) ends with the test's folder.
+  const processes = () => execFileSync("ps", ["-eo", "args="], { encoding: "utf8" });
+  await vi.waitFor(() => expect(processes()).not.toContain(`${scratch}/bin/mindmount mount`), {
+    timeout: 5000,
+  });
 });
 
 /** The server's ends of the loopback forwards: an agent listener and a drive that echoes, each on a unix socket. */
