@@ -72,7 +72,7 @@ describe("listSkillFolder", () => {
     expect(l.entries.map((e) => e.name)).toEqual(["a.md"]);
     expect(l.entries.every((e) => e.isLink === false)).toBe(true);
   });
-  test("never marks executables: the drive's API carries no mode", async () => {
+  test("never marks executables: the skill browser doesn't show them", async () => {
     const scripts = await listSkillFolder(drive, root, "scripts", await walkSkill(drive, root));
     expect(scripts.entries[0]).toMatchObject({ name: "run.sh", executable: false });
   });

@@ -1037,7 +1037,7 @@ export class SourcesService {
     const co = await this.updatePreview(row, row.updateCommit);
     const newRoot = path.join(co, subpath);
     // What is installed on the drive, when it is the pin being replaced: its hooks are read from the drive's SKILL.md,
-    // its executables from the install record (the drive's API carries no mode).
+    // its executables from the install record, which has their hashes.
     const install = await readInstall(this.d.drive, row.id);
     const oldKnown = install?.commit === row.commit;
     const view: UpdateView = {

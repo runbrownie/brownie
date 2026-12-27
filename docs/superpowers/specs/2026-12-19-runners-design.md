@@ -50,8 +50,7 @@ A VM-backed Docker host is detected by the server's own platform (`process.platf
 
 ## 3. Constraints
 
-- **mindmount v0.0.1-rc.1, pinned** (`ghcr.io/mindmount-ai/mindmount-server:0.0.1-rc.1`, `ghcr.io/mindmount-ai/mindmount:0.0.1-rc.1`; both confirmed on ghcr). What rc.1 can't do shapes the design:
-  - no exec bits;
+- **mindmount v0.0.2-rc.1, pinned** (`ghcr.io/mindmount-ai/mindmount-server:0.0.2-rc.1`, `ghcr.io/mindmount-ai/mindmount:0.0.2-rc.1`). What it can't do shapes the design:
   - no symlink creation (server-made links only);
   - `flock`/`fcntl` hold only within one mount;
   - `O_EXCL` claims across mounts only for `*.lock` names by default;
@@ -891,7 +890,7 @@ Stack 2 runs end to end against a stand-in remote on this host: a Sysbox contain
 ## 18. Asks for mindmount (to the CPO, who passes them on)
 
 1. Make `allow_other` optional (non-root host mounts without a root step).
-2. Exec bits.
+2. Exec bits. Shipped in 0.0.2-rc.1.
 3. FUSE `forget` (memory grows with every inode seen).
 4. Links scoped to a subtree, or links that resolve outside `--root` (**P**).
 5. Folder server-side copy.

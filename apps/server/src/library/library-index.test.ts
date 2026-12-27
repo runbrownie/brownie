@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -668,6 +669,20 @@ test("a folder source is mirrored to the drive at each read: an edit lands, a de
   const groups = await idx.skills(SYSTEM);
   expect(groups[1]?.skills[0]).toMatchObject({ name: "a", description: "v2" });
   expect([...drive.files().keys()]).toEqual([`/library/${id}/a/SKILL.md`]);
+});
+
+test("a mirrored skill's script made executable is written again as executable", async () => {
+  const src = path.join(tmp, "mirror-mode");
+  const dir = md(path.join(src, "a"), "name: a\ndescription: v1");
+  writeFileSync(path.join(dir, "run.sh"), "#!/bin/sh\n", { mode: 0o644 });
+  const id = "11111111-1111-4111-8111-111111111111";
+  const idx = make({ sources: [source({ kind: "folder", path: src, repo: null, skills: ["a"] })] });
+  await idx.resolveSkill("a");
+  expect(await drive.stat(`/library/${id}/a/run.sh`)).toMatchObject({ executable: false });
+
+  chmodSync(path.join(dir, "run.sh"), 0o755);
+  await idx.skills(SYSTEM);
+  expect(await drive.stat(`/library/${id}/a/run.sh`)).toMatchObject({ executable: true });
 });
 
 test("a host or folder skill holding a file over 72 MB is unusable, naming the file, and nothing of it is mirrored", async () => {
