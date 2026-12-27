@@ -196,7 +196,14 @@ async function startLeavesTarget(
   file = "",
 ) {
   const folder = "/elsewhere/theirs";
-  const names = ["AGENTS.md", "brownie.rules", "config.toml", "hooks.json", "settings.json"];
+  const names = [
+    "AGENTS.md",
+    "antigravity-oauth-token-unified",
+    "brownie.rules",
+    "config.toml",
+    "hooks.json",
+    "settings.json",
+  ];
   await drive.setAnchor(folder, "on");
   for (const f of names) await drive.write(`${folder}/${f}`, Buffer.from(`theirs: ${f}`));
   await drive.link(link, `${folder}${file}`);
