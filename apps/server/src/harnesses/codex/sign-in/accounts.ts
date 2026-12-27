@@ -25,7 +25,7 @@ export class ChatgptAccounts {
     private readonly d: {
       drive: DriveClient;
       /** The drive as `AclSync` calls it, each call with its time limit: for the guard's list. */
-      aclDrive: Pick<DriveClient, "setAcl">;
+      aclDrive: Pick<DriveClient, "within">;
       /** Told of a file the drive refused, by account key. */
       log?: { warn(o: object, msg: string): void };
     },
@@ -72,7 +72,7 @@ export class ChatgptAccounts {
     const guard = guardOf(folder);
     // A list written on a link would go to what it links to.
     if ((await this.d.drive.stat(guard))?.kind === "link") throw new Error("the guard is a link");
-    await this.d.aclDrive.setAcl(guard, []);
+    await this.d.aclDrive.within([folder]).setAcl(guard, []);
   }
 
   async remove(accountId: string): Promise<void> {

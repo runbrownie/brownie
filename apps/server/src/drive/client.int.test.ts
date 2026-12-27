@@ -451,8 +451,13 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
           code: "outside_folder",
         });
         await drive.write(there, Buffer.from("elsewhere"));
+        await drive.setAcl(elsewhere, [{ principal: "user:u1", write: true }]);
+        const list = await get("/v1/acl", elsewhere);
+        const entries = await drive.list(elsewhere);
         await expect(store.save(key, Buffer.from("four"))).rejects.toThrow("Could not store");
         expect(await text(there)).toBe("elsewhere");
+        expect(await get("/v1/acl", elsewhere)).toEqual(list);
+        expect(await drive.list(elsewhere)).toEqual(entries);
         expect(msgs).toHaveLength(1);
         if (folder === agyAccountFolder(key))
           expect(await check("five")).toEqual({ status: "refused" });

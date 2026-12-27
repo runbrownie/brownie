@@ -113,6 +113,13 @@ describe("the closed folder in an account's folder", () => {
   const FOLDER = "/accounts/chatgpt/acct-1";
   const GUARD = `${FOLDER}/.brownie`;
   const agent = { principal: "user:a.g0", write: true } as const;
+  /** The drive for the guard's list, which is written with `setAcl` and a token for the account's folder. */
+  const aclDriveWith = (setAcl: DriveClient["setAcl"]): Pick<DriveClient, "within"> => ({
+    within: (folders) => {
+      expect(folders).toEqual([FOLDER]);
+      return { ...drive.within(folders), setAcl };
+    },
+  });
 
   test("is written before every saved sign-in", async () => {
     const calls: string[] = [];
@@ -124,12 +131,10 @@ describe("the closed folder in an account's folder", () => {
           return drive.write(p, body, o);
         },
       } as DriveClient,
-      aclDrive: {
-        setAcl: async (p, entries) => {
-          calls.push(`list ${p} ${JSON.stringify(entries)}`);
-          return drive.setAcl(p, entries);
-        },
-      },
+      aclDrive: aclDriveWith(async (p, entries) => {
+        calls.push(`list ${p} ${JSON.stringify(entries)}`);
+        return drive.setAcl(p, entries);
+      }),
     });
     await watched.save("acct-1", Buffer.from('{"v":1}'));
     expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
@@ -149,12 +154,10 @@ describe("the closed folder in an account's folder", () => {
           return drive.write(p, body, o);
         },
       } as DriveClient,
-      aclDrive: {
-        setAcl: async (p, entries) => {
-          calls.push(`list ${p} ${JSON.stringify(entries)}`);
-          return drive.setAcl(p, entries);
-        },
-      },
+      aclDrive: aclDriveWith(async (p, entries) => {
+        calls.push(`list ${p} ${JSON.stringify(entries)}`);
+        return drive.setAcl(p, entries);
+      }),
     });
     await watched.save("acct-1", Buffer.from('{"v":2}'));
     expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
@@ -182,11 +185,9 @@ describe("the closed folder in an account's folder", () => {
   ])("%s: the sign-in isn't saved, and the error is the store's own", async (_, err) => {
     const failing = new ChatgptAccounts({
       drive,
-      aclDrive: {
-        setAcl: async () => {
-          throw err;
-        },
-      },
+      aclDrive: aclDriveWith(async () => {
+        throw err;
+      }),
     });
     await expect(failing.save("acct-1", Buffer.from("{}"))).rejects.toThrow(
       /^Could not store the ChatGPT sign-in\.$/,
@@ -245,10 +246,15 @@ test.each([
 
   // A refusal is the sign-in's general error, and changes nothing.
   await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.setAcl("/elsewhere/x", [{ principal: "user:a.g0", write: true }]);
   await drive.link(folder, "/elsewhere/x");
+  const lists = drive.acls();
+  const entries = await drive.list("/elsewhere/x");
   await expect(store.save(key, Buffer.from("three"))).rejects.toThrow(c.message);
   expect(drive.files().get(file)?.toString()).toBe("two");
   expect([...drive.files().keys()].sort()).toEqual([file, "/elsewhere/x/f"].sort());
+  expect(drive.acls()).toEqual(lists);
+  expect(await drive.list("/elsewhere/x")).toEqual(entries);
   expect(warned).toEqual([
     [{ err: expect.any(DriveError), account: key }, `${c.kind}.account_refused`],
   ]);
