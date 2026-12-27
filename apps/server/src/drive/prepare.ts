@@ -146,6 +146,11 @@ export class DrivePrepare {
        * nothing there.
        */
       hasSharedFolder: (path: string) => Promise<boolean>;
+      /**
+       * The list of a generated file was written on what has this id. When that is in a shared folder, the list is removed
+       * again (`AclSync.listReachedShared`), and the start fails.
+       */
+      listReachedShared: (ownerId: string, id: string) => Promise<boolean>;
       /** What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`). */
       log?: { info(o: object, msg: string): void };
       /**
@@ -177,10 +182,9 @@ export class DrivePrepare {
     };
     await refuseShared(configFolder);
     // What is written on a link goes to what it links to.
-    if (((await drive.stat(configFolder))?.kind ?? "dir") !== "dir")
-      throw new WorkspaceError(
-        `${relative(configFolder)} isn't a folder. Delete it and start again.`,
-      );
+    const notFolder = (at: string) =>
+      new WorkspaceError(`${relative(at)} isn't a folder. Delete it and start again.`);
+    if (((await drive.stat(configFolder))?.kind ?? "dir") !== "dir") throw notFolder(configFolder);
     // Carried from PR1: a new session's config folder triggers no ACL sync, so its anchor is written here, every start.
     await drive.setAnchor(configFolder, "off");
     const acl = await this.d.generatedAcl(i.ownerId);
@@ -199,11 +203,15 @@ export class DrivePrepare {
         await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });
-      await this.d.aclDrive.setAcl(path, acl).catch((err) => {
+      const { id } = await this.d.aclDrive.setAcl(path, acl).catch((err) => {
         // Also when the list is still right at the end of the start: access may change before the late write lands.
         if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
         throw err;
       });
+      if (await this.d.listReachedShared(i.ownerId, id)) {
+        const above = path.slice(0, path.lastIndexOf("/"));
+        throw (await drive.stat(above))?.kind === "link" ? notFolder(above) : taken();
+      }
       // Something put in its place meanwhile is never written through.
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));

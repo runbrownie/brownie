@@ -36,6 +36,7 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
     link: (p, target) => drive.link(to(p), to(target)),
     unlink: (p) => drive.unlink(to(p)),
     setAcl: (p, entries) => drive.setAcl(to(p), entries),
+    removeAcl: (p) => drive.removeAcl(to(p)),
     setAnchor: (p, history) => drive.setAnchor(to(p), history),
     restore: (p, at) => drive.restore(to(p), at),
   };

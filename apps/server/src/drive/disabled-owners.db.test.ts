@@ -262,6 +262,7 @@ describe("a start that is writing its files while the person is disabled", () =>
       rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
       onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
+      listReachedShared: (agentId, id) => acl.listReachedShared(agentId, id),
     });
 
   test.each(

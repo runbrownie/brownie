@@ -163,6 +163,7 @@ async function setup(o: {
     rewriteAcl: () => {},
     onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   const configs = testConfigStore(t.db, home, lock);
   await configs.create(

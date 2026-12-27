@@ -47,7 +47,8 @@ const prepareOf = (
   hasSharedFolder?: (path: string) => Promise<boolean>,
   rewriteAcl?: (id: string) => void,
   onUnansweredAcl?: (id: string) => void,
-  aclDrive?: DriveClient,
+  aclDrive?: Pick<DriveClient, "setAcl">,
+  listReachedShared?: (id: string, file: string) => Promise<boolean>,
 ) =>
   new DrivePrepare({
     drive,
@@ -63,6 +64,7 @@ const prepareOf = (
     rewriteAcl: rewriteAcl ?? (() => {}),
     onUnansweredAcl: onUnansweredAcl ?? (() => {}),
     hasSharedFolder: hasSharedFolder ?? (async () => false),
+    listReachedShared: listReachedShared ?? (async () => false),
   });
 
 const text = async (p: string) => (await drive.read(p))?.body.toString("utf8");
@@ -371,6 +373,63 @@ describe("a shared folder in the config folder", () => {
     // And then the next start works.
     await prepare.prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
     expect(await text(`${codex(testRef(a))}/config.toml`)).toBeDefined();
+  });
+
+  /** A start that writes the list of `rules/brownie.rules` on a file in a project's folder. */
+  async function elsewhere() {
+    await t.sql`delete from projects`;
+    const [a, id, folder] = [randomUUID(), randomUUID(), `p-${randomUUID().slice(0, 8)}`];
+    await insertAgent(t.sql, { id: a, handle: `dev-${a.slice(0, 8)}` });
+    await t.sql`insert into projects (id, name, name_key, folder) values (${id}, 'P', ${id}, ${folder})`;
+    const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+    await acl.attempt([{ kind: "project", projectId: id }]);
+    const theirs = `/shared/${folder}/sub/brownie.rules`;
+    await drive.write(theirs, Buffer.from("theirs"));
+    const rules = `${codex(testRef(a))}/rules`;
+    const aclDrive: Pick<DriveClient, "setAcl"> = {
+      async setAcl(at, entries) {
+        if (at === `${rules}/brownie.rules`) {
+          await drive.removeFolder(rules);
+          await drive.link(rules, `/shared/${folder}/sub`);
+        }
+        return drive.setAcl(at, entries);
+      },
+    };
+    const start = () =>
+      prepareOf(
+        (owner) => acl.generatedAcl(owner),
+        (path) => acl.hasSharedFolder(path),
+        undefined,
+        undefined,
+        aclDrive,
+        (owner, file) => acl.listReachedShared(owner, file),
+      ).prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
+    return { acl, theirs, start };
+  }
+
+  test("a file's list is written in one: the start fails, and the file there keeps its text and no list", async () => {
+    const { acl, theirs, start } = await elsewhere();
+    await expect(start()).rejects.toThrow(
+      ".codex-home/rules isn't a folder. Delete it and start again.",
+    );
+    acl.stop();
+    expect(await text(theirs)).toBe("theirs");
+    expect(drive.acl(theirs)).toBeUndefined();
+  });
+
+  test("a file's list is written in one, and the drive refuses to remove it: the start fails, and the agent's next lists remove it", async () => {
+    const { acl, theirs, start } = await elsewhere();
+    const { removeAcl } = drive;
+    const failure = new DriveError(500, "internal", "no");
+    drive.removeAcl = async () => {
+      drive.removeAcl = removeAcl;
+      throw failure;
+    };
+    await expect(start()).rejects.toBe(failure);
+    await acl.attempt([]);
+    acl.stop();
+    expect(await text(theirs)).toBe("theirs");
+    expect(drive.acl(theirs)).toBeUndefined();
   });
 
   test("a link in the config folder's place fails the start, and nothing is written on what it links to", async () => {

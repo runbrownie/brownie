@@ -23,9 +23,11 @@ import {
   guardOf,
   holdsGeneratedFiles,
   isGeneratedFile,
+  isGuardPath,
   KITS,
   LIBRARY,
   projectFolder,
+  SHARED,
 } from "./layout.ts";
 import { projectSubjects } from "./project-subjects.ts";
 import { subjectOf } from "./tokens.ts";
@@ -230,6 +232,11 @@ export class AclSync {
   #sharedQueued = false;
   /** The ids of the shared folders whose history this run turned on, since each was last put back. */
   readonly #historyOn = new Set<string>();
+  /**
+   * By agent, the ids that its generated files' lists were written on and that weren't all seen outside the shared
+   * folders yet: its next job looks again.
+   */
+  readonly #unchecked = new Map<string, Set<string>>();
   /** The archived agents whose lists wait for their stop (`attemptOnceStopped`), each with its longest wait. */
   readonly #stopping = new Map<string, NodeJS.Timeout>();
   #stopped = false;
@@ -413,6 +420,22 @@ export class AclSync {
     const there = [...found.values()].find((e) => within(e.path, path) || within(path, e.path));
     if (there) this.#misplaced(there.path, there.id);
     return there !== undefined;
+  }
+
+  /**
+   * A start wrote the list of one of the agent's generated files, and the drive answered with this id. Whether that is in
+   * a shared folder: the list is then removed. If this fails, the agent's lists are written again, which looks again;
+   * without an answer as `rewriteUnanswered` does, because the removal may still land.
+   */
+  async listReachedShared(agentId: string, id: string): Promise<boolean> {
+    try {
+      return await this.#takeOut([id]);
+    } catch (err) {
+      this.#checkLater(agentId, [id]);
+      if (noAnswer(err)) void this.rewriteUnanswered(agentId);
+      else void this.attempt([{ kind: "agent", agentId }]);
+      throw err;
+    }
   }
 
   /**
@@ -764,6 +787,7 @@ export class AclSync {
   async #agent(agentId: string): Promise<void> {
     const [row] = await this.#rows(eq(agents.id, agentId));
     if (row && row.kind !== "session" && !row.gone) await this.#writeAgent(row);
+    else await this.#checkWritten(agentId);
   }
 
   /** The agent folder's list: the agent `rw` while live, every live manager up its chain `r`. */
@@ -782,6 +806,17 @@ export class AclSync {
   }
 
   async #writeAgent(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
+    try {
+      await this.#writeAgentLists(row);
+    } catch (err) {
+      // Those written before the failure are looked at now, unless the drive doesn't answer: then by the retry.
+      if (!noAnswer(err)) await this.#checkWritten(row.id);
+      throw err;
+    }
+    await this.#checkWritten(row.id);
+  }
+
+  async #writeAgentLists(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
     const { db, drive } = this.d;
     const entries = await this.#entries(row);
     const shared = await this.#sharedIds();
@@ -809,8 +844,88 @@ export class AclSync {
         if (there?.kind !== "dir" || this.#isShared(there, shared)) continue;
         await drive.setAnchor(folder, "off");
         for (const file of await this.#generatedFiles(row.ref, folder, shared))
-          await drive.setAcl(file, generated);
+          this.#checkLater(row.id, [(await drive.setAcl(file, generated)).id]);
       }
+  }
+
+  #checkLater(agentId: string, ids: string[]): void {
+    this.#unchecked.set(agentId, new Set([...(this.#unchecked.get(agentId) ?? []), ...ids]));
+  }
+
+  /** No list of the agent's generated files stays in a shared folder (`#takeOut`). What fails is left to its next job. */
+  async #checkWritten(agentId: string): Promise<void> {
+    const ids = [...(this.#unchecked.get(agentId) ?? [])];
+    this.#unchecked.delete(agentId);
+    try {
+      await this.#takeOut(ids);
+    } catch (err) {
+      this.#checkLater(agentId, ids);
+      throw err;
+    }
+  }
+
+  /**
+   * Those of `ids` that are in a shared folder lose their list, so they have that folder's access again (projects spec
+   * §2.3: no file in one has a list of its own). `/shared` itself, what is directly in it and the guards must always have
+   * a list: theirs is emptied, never removed. A removal goes by path, so the path is checked right before it, and each id
+   * is looked up again after it. One that is refused skips no other. Answers whether there was any.
+   */
+  async #takeOut(ids: string[]): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const { drive } = this.d;
+    const shared = await this.#sharedIds();
+    let reached = false;
+    let failed: { err: unknown } | undefined;
+    /** Each id still to look up, and its last try. `done`: it needs no other at that path. */
+    type Tried = { path: string; done: boolean };
+    let left = new Map<string, Tried | undefined>(ids.map((id) => [id, undefined]));
+    for (let tries = 0; left.size > 0; tries++) {
+      const found = await drive.find([...left.keys(), ...shared]);
+      const folders = [...shared].flatMap((id) => found.get(id)?.path ?? []);
+      const next = new Map<string, Tried | undefined>();
+      for (const [id, last] of left) {
+        const path = found.get(id)?.path;
+        if (path === undefined || (last?.done && path === last.path)) continue;
+        if (![SHARED, ...folders].some((folder) => within(path, folder))) continue;
+        reached = true;
+        // A shared folder has a list of its own, and would lose its id without one.
+        if (shared.has(id)) {
+          this.#reachedAnother(path, id);
+          continue;
+        }
+        if (tries === TRIES) throw new Error(`The list of ${path} couldn't be removed.`);
+        try {
+          const there = await drive.stat(path);
+          if (there?.kind === "link" || there?.id !== id) {
+            next.set(id, undefined);
+            continue;
+          }
+          // Also a folder that no project has yet, which `shared` doesn't name.
+          const keepsList =
+            path === SHARED ||
+            path.lastIndexOf("/") === SHARED.length ||
+            isGuardPath(path) ||
+            folders.some((folder) => path === guardOf(folder));
+          const removed = keepsList
+            ? (await drive.setAcl(path, [])).id === id
+            : await drive.removeAcl(path);
+          // No list there: something else may have been at the path just then, so it is tried once more.
+          next.set(id, { path, done: removed || last?.path === path });
+          if (!removed) continue;
+          this.#log.error(
+            { path, id },
+            "A generated file's list was written in a shared folder: removed it",
+          );
+          this.#queueShared();
+        } catch (err) {
+          if (noAnswer(err)) throw err;
+          failed ??= { err };
+        }
+      }
+      left = next;
+    }
+    if (failed) throw failed.err;
+    return reached;
   }
 
   /**

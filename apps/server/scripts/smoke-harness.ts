@@ -130,6 +130,7 @@ const prepare = new DrivePrepare({
   rewriteAcl: () => {},
   onUnansweredAcl: () => {},
   hasSharedFolder: async () => false,
+  listReachedShared: async () => false,
 });
 const prepareStart = createPrepareStart({
   db,

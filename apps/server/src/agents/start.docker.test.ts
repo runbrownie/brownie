@@ -183,6 +183,7 @@ async function setup(
     rewriteAcl: () => {},
     onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   // What a create leaves behind: the agent's config files and an empty workspace.
   const configs = testConfigStore(t.db, home, lock);

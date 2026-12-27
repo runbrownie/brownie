@@ -147,6 +147,41 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
     });
 
+    test("removeAcl gives a file its folder's list again, also through a link, and says whether it had its own", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/d/f`, Buffer.from("x"));
+      const { id } = await drive.setAcl(`${root}/d/f`, []);
+      expect(await drive.removeAcl(`${root}/d/f`)).toBe(true);
+      expect(await drive.removeAcl(`${root}/d/f`)).toBe(false);
+      expect((await drive.stat(`${root}/d/f`))?.id).toBe(id);
+      await drive.setAcl(`${root}/d/f`, []);
+      await drive.link(`${root}/l`, `${root}/d/f`);
+      expect(await drive.removeAcl(`${root}/l`)).toBe(true);
+      expect(await drive.removeAcl(`${root}/d/f`)).toBe(false);
+    });
+
+    test("removeAcl at a path where nothing is, or where a file with a list was, removes none and makes nothing", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/d/f`, Buffer.from("x"));
+      await drive.setAcl(`${root}/d/f`, []);
+      await drive.move(`${root}/d/f`, `${root}/d/g`);
+      expect(await drive.removeAcl(`${root}/d/f`)).toBe(false);
+      expect(await drive.stat(`${root}/d/f`)).toBeUndefined();
+      expect(await drive.removeAcl(`${root}/d/g`)).toBe(true);
+    });
+
+    test("removeAcl on a folder ends its id, and an empty one is gone", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/d`, []);
+      await drive.write(`${root}/d/f`, Buffer.from("x"));
+      expect(await drive.removeAcl(`${root}/d`)).toBe(true);
+      expect(await drive.stat(`${root}/d`)).toMatchObject({ kind: "dir", id: null });
+      expect(await drive.find([id])).toEqual(new Map());
+      await drive.setAcl(`${root}/empty`, []);
+      expect(await drive.removeAcl(`${root}/empty`)).toBe(true);
+      expect(await drive.stat(`${root}/empty`)).toBeUndefined();
+    });
+
     test("a path through a link leads into what it links to, and an entry has the path asked for", async () => {
       const { drive, root } = fresh();
       await drive.write(`${root}/t/a`, Buffer.from("a"));

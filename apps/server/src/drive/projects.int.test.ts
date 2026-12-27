@@ -97,10 +97,15 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   }
 
   /** Writes a start's files for the agent, as its runner's start does. */
-  const start = (acl: AclSync, agent: string, harness: "claude" | "codex" | "antigravity") =>
+  const start = (
+    acl: AclSync,
+    agent: string,
+    harness: "claude" | "codex" | "antigravity",
+    aclDrive = admin,
+  ) =>
     new DrivePrepare({
       drive: admin,
-      aclDrive: admin,
+      aclDrive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses: createHarnessRegistry([
         createClaudeAdapter({
@@ -115,6 +120,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
       onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
+      listReachedShared: (agentId, id) => acl.listReachedShared(agentId, id),
     }).prepare(input(testRef(agent), { ownerId: agent, harness }));
 
   test("an assigned agent can put nothing directly in /shared, and its project's folder stays there", async () => {
@@ -240,6 +246,46 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
           expect(await res.json(), f).toMatchObject({ explicit: false });
         }
       } finally {
+        await clean();
+      }
+    },
+  );
+
+  test.each(["a sync", "a start"])(
+    "a generated file's list that %s wrote in a project's folder is removed: the file there has its folder's access again",
+    async (by) => {
+      const { acl: whole, agent, path, clean } = await setup();
+      const rules = `${codexHomeFolder(testRef(agent))}/rules`;
+      const theirs = `${path}/sub/brownie.rules`;
+      let landed: string | undefined;
+      const drive: DriveClient = {
+        ...admin,
+        async setAcl(at, entries) {
+          if (at !== `${rules}/brownie.rules`) return admin.setAcl(at, entries);
+          await admin.removeFolder(rules);
+          await admin.link(rules, `${path}/sub`);
+          const out = await admin.setAcl(at, entries);
+          landed = (await admin.find([out.id])).get(out.id)?.path;
+          // The agent has the project `rw`; the list makes it `r` for this one file.
+          await soon(() => status(as(agent).write(theirs, Buffer.from("x")))).toBe(403);
+          return out;
+        },
+      };
+      const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+      try {
+        await start(whole, agent, "codex");
+        await admin.write(theirs, Buffer.from("theirs"));
+        if (by === "a sync") await acl.syncAgent(agent);
+        else
+          await expect(start(acl, agent, "codex", drive)).rejects.toThrow(
+            ".codex-home/rules isn't a folder. Delete it and start again.",
+          );
+        await acl.attempt([]);
+        expect(landed).toBe(theirs);
+        expect(await reads(agent, theirs)()).toBe("theirs");
+        await soon(() => status(as(agent).write(theirs, Buffer.from("more")))).toBe(200);
+      } finally {
+        acl.stop();
         await clean();
       }
     },

@@ -830,6 +830,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
     onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
     hasSharedFolder: (path) => acl.hasSharedFolder(path),
+    listReachedShared: (agentId, id) => acl.listReachedShared(agentId, id),
     log: app.log,
     onSignInLost: (kind, accountKey, etag) => signInLost.raise(kind, accountKey, { etag }),
   });

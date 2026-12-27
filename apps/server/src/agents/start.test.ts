@@ -142,6 +142,7 @@ beforeEach(async () => {
     rewriteAcl: () => {},
     onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   configs = testConfigStore(t.db, home, lock);
   brownieConfig = loadConfig({

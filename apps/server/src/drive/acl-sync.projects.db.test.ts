@@ -1605,6 +1605,255 @@ describe("a shared folder among an agent's files", () => {
   });
 });
 
+describe("a generated file's list that was written in a shared folder", () => {
+  /** An agent with `files` in its Codex `rules`, and a shared folder with the same files in `sub`. */
+  async function rules(o: { files?: string[]; everyone?: boolean } = {}) {
+    const s = setup();
+    const { drive, acl } = s;
+    const files = o.files ?? ["a.rules"];
+    const a = await agent({ reportsTo: await agent() });
+    const p = await project(a);
+    await acl.attempt([{ kind: "shared" }]);
+    const path = o.everyone ? EVERYONE : p.path;
+    const sub = `${path}/sub`;
+    const at = `${codexHomeFolder(testRef(a))}/rules`;
+    for (const f of files) {
+      await drive.write(`${sub}/${f}`, Buffer.from("theirs"));
+      await drive.write(`${at}/${f}`, Buffer.from("own"));
+    }
+    before(drive, "setAcl", `${at}/${files[0]}`, async () => {
+      await drive.removeFolder(at);
+      await drive.link(at, sub);
+    });
+    /** The lists in the shared folder but its guard's. */
+    const inside = () =>
+      [...drive.acls().keys()].filter((x) => x.startsWith(`${path}/`) && x !== guardOf(path));
+    const sync = () => acl.attempt([{ kind: "agent", agentId: a }]);
+    return { ...s, a, p, path, sub, at, inside, sync };
+  }
+  /** The next call of the method fails. */
+  const failOnce = (drive: Fake, method: "find" | "removeAcl", error: Error) => {
+    const real = drive[method];
+    drive[method] = (async () => {
+      drive[method] = real as never;
+      throw error;
+    }) as never;
+  };
+  const silent = () => new DriveError(504, "timeout", "x");
+
+  test.each([
+    ["a project's", false],
+    ["Everyone's", true],
+  ])(
+    "in %s: it is removed and logged, the file there stays, and the shared lists are written again",
+    async (_, everyone) => {
+      const { drive, acl, log, path, sub, inside, sync } = await rules({ everyone });
+      listed.splice(0);
+      await sync();
+      expect(inside()).toEqual([]);
+      expect(await text(drive, `${sub}/a.rules`)).toBe("theirs");
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ path: `${sub}/a.rules` }),
+        "A generated file's list was written in a shared folder: removed it",
+      );
+      await acl.attempt([]);
+      expect(listed).toContain(path);
+    },
+  );
+
+  test("while that folder is among the agent's files: it is removed, and the folder is put back", async () => {
+    const { drive, acl } = setup();
+    const a = await agent();
+    const p = await project(a);
+    await acl.attempt([job(p)]);
+    await drive.write(`${p.path}/a.rules`, Buffer.from("theirs"));
+    const at = `${codexHomeFolder(testRef(a))}/rules`;
+    await drive.write(`${at}/a.rules`, Buffer.from("own"));
+    before(drive, "setAcl", `${at}/a.rules`, async () => {
+      await drive.removeFolder(at);
+      await drive.move(p.path, at);
+    });
+    await acl.attempt([{ kind: "agent", agentId: a }]);
+    await acl.attempt([]);
+    expect(await text(drive, `${p.path}/a.rules`)).toBe("theirs");
+    expect([...drive.acls().keys()].filter((x) => x.startsWith(p.path))).toEqual(
+      expect.arrayContaining([p.path, guardOf(p.path)]),
+    );
+    expect(drive.acl(`${p.path}/a.rules`)).toBeUndefined();
+  });
+
+  test.each<[string, "find" | "removeAcl", () => Error]>([
+    ["the lookup gets no answer", "find", silent],
+    ["the lookup is refused", "find", refused],
+    ["the removal gets no answer", "removeAcl", silent],
+    ["the removal is refused", "removeAcl", refused],
+  ])("%s: the retry removes the list", async (_, method, error) => {
+    const { drive, inside, sub, sync, pass } = await rules();
+    failOnce(drive, method, error());
+    await sync();
+    expect(inside()).toEqual([`${sub}/a.rules`]);
+    await pass(1000);
+    expect(inside()).toEqual([]);
+  });
+
+  test("the removal is refused and the agent's folder is deleted meanwhile: the retry still removes the list", async () => {
+    const { drive, a, inside, sync, pass } = await rules();
+    failOnce(drive, "removeAcl", refused());
+    await sync();
+    await t.sql`update agents set workspace_deleted_at = now() where id = ${a}`;
+    expect(inside()).toHaveLength(1);
+    await pass(1000);
+    expect(inside()).toEqual([]);
+  });
+
+  test("one removal is refused: the other lists are removed at once", async () => {
+    const { drive, inside, sub, sync } = await rules({ files: ["a.rules", "b.rules"] });
+    failOnce(drive, "removeAcl", refused());
+    await sync();
+    expect(inside()).toEqual([`${sub}/a.rules`]);
+  });
+
+  test("the next file's list is refused: the one that was written is removed at once", async () => {
+    const { drive, at, inside, sync } = await rules({ files: ["a.rules", "b.rules"] });
+    failing(drive, `${at}/b.rules`, refused);
+    await sync();
+    expect(inside()).toEqual([]);
+  });
+
+  test("the file moves on before its list is removed: it is removed at the new path", async () => {
+    const { drive, inside, path, sub, sync } = await rules();
+    const { removeAcl } = drive;
+    drive.removeAcl = async (at) => {
+      drive.removeAcl = removeAcl;
+      await drive.move(`${sub}/a.rules`, `${path}/moved.rules`);
+      return removeAcl(at);
+    };
+    await sync();
+    expect(await text(drive, `${path}/moved.rules`)).toBe("theirs");
+    expect(inside()).toEqual([]);
+  });
+
+  test("another file is at the path when its list would be removed: that one keeps its list, and the file loses its own", async () => {
+    const { drive, inside, path, sub, sync } = await rules();
+    const own = [rw(randomUUID())];
+    before(drive, "stat", `${sub}/a.rules`, async () => {
+      await drive.move(`${sub}/a.rules`, `${path}/moved.rules`);
+      await drive.write(`${sub}/a.rules`, Buffer.from("another"));
+      await drive.setAcl(`${sub}/a.rules`, own);
+      filled.splice(0);
+    });
+    await sync();
+    expect(inside()).toEqual([`${sub}/a.rules`]);
+    expect(drive.acl(`${sub}/a.rules`)).toEqual(own);
+  });
+
+  test("a link to the file is at the path when its list would be removed: it is removed where the file is", async () => {
+    const { drive, inside, path, sub, sync } = await rules();
+    before(drive, "stat", `${sub}/a.rules`, async () => {
+      await drive.move(`${sub}/a.rules`, `${path}/moved.rules`);
+      await drive.link(`${sub}/a.rules`, `${path}/moved.rules`);
+    });
+    const removed: string[] = [];
+    const { removeAcl } = drive;
+    drive.removeAcl = async (at) => {
+      removed.push(at);
+      return removeAcl(at);
+    };
+    await sync();
+    expect(removed).toEqual([`${path}/moved.rules`]);
+    expect(inside()).toEqual([]);
+  });
+
+  test("the drive says there is no list at the path, and the file is there: it is tried once more", async () => {
+    const { drive, inside, sync } = await rules();
+    const { removeAcl } = drive;
+    drive.removeAcl = async () => {
+      drive.removeAcl = removeAcl;
+      return false;
+    };
+    await sync();
+    expect(inside()).toEqual([]);
+  });
+
+  test("the drive keeps saying there is no list at the path: that is the end of it", async () => {
+    const { drive, sync, log } = await rules();
+    let tries = 0;
+    drive.removeAcl = async () => {
+      tries++;
+      return false;
+    };
+    await sync();
+    expect(tries).toBe(2);
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, () => Error, boolean]>([
+    ["gets no answer: the agent's lists are written now and again a minute later", silent, true],
+    ["is refused: they are written once", refused, false],
+  ])("a start's removal %s", async (_, error, again) => {
+    const { drive, acl, inside, a, sub, pass } = await rules();
+    const { id } = await drive.setAcl(`${sub}/a.rules`, []);
+    const home = agentFolder(testRef(a));
+    failOnce(drive, "removeAcl", error());
+    listed.splice(0);
+    await expect(acl.listReachedShared(a, id)).rejects.toThrow();
+    await acl.attempt([]);
+    expect(listed.filter((x) => x === home)).toHaveLength(1);
+    expect(inside()).toEqual([]);
+    await pass(MINUTE);
+    expect(listed.filter((x) => x === home)).toHaveLength(again ? 2 : 1);
+  });
+
+  test.each<[string, (folder: string) => string]>([
+    ["a folder in /shared that no project has yet", (folder) => folder],
+    ["the guard of one", guardOf],
+  ])("on %s: it keeps its id and gets an empty list", async (_, to) => {
+    const { drive, acl } = setup();
+    const a = await agent();
+    const at = to(`${SHARED}/new`);
+    const { id } = await drive.setAcl(at, []);
+    const file = `${codexHomeFolder(testRef(a))}/config.toml`;
+    await drive.write(file, Buffer.from("own"));
+    before(drive, "setAcl", file, async () => {
+      await drive.remove(file);
+      await drive.link(file, at);
+    });
+    await acl.attempt([{ kind: "agent", agentId: a }]);
+    expect(drive.acl(at)).toEqual([]);
+    expect((await drive.stat(at))?.id).toBe(id);
+  });
+
+  test.each<[string, (path: string) => string]>([
+    ["the folder itself", (path) => path],
+    ["its guard", guardOf],
+    ["the folder that holds them all", () => SHARED],
+  ])(
+    "on %s: the folder and its guard keep their ids and get their own lists back",
+    async (_, to) => {
+      const { drive, acl } = setup();
+      const a = await agent();
+      const p = await project(a);
+      await drive.setAcl(SHARED, []);
+      await acl.attempt([job(p)]);
+      const ids = async () =>
+        Promise.all([SHARED, p.path, guardOf(p.path)].map(async (x) => (await drive.stat(x))?.id));
+      const was = await ids();
+      const file = `${codexHomeFolder(testRef(a))}/config.toml`;
+      await drive.write(file, Buffer.from("own"));
+      before(drive, "setAcl", file, async () => {
+        await drive.remove(file);
+        await drive.link(file, to(p.path));
+      });
+      await acl.attempt([{ kind: "agent", agentId: a }]);
+      await acl.attempt([]);
+      expect(await ids()).toEqual(was);
+      expect(drive.acl(SHARED)).toEqual([]);
+      expect(drive.acl(p.path)).toEqual([rw(a)]);
+      expect(drive.acl(guardOf(p.path))).toEqual([]);
+    },
+  );
+});
+
 describe("a folder that isn't at its place", () => {
   type Which = "a project" | "Everyone";
   const both = ["a project", "Everyone"] as const;
