@@ -2,15 +2,18 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakeClaude } from "@brownie/harness/testing";
-import ssh2 from "ssh2";
 import { afterEach, expect, test, vi } from "vitest";
 import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import { makeTestApp, runtimeOf } from "../test/helpers.ts";
 import { SshHostIsolation } from "./isolation/ssh-host.ts";
+import { ed25519KeyPair } from "./key-pair.ts";
 import { fakeMindmount } from "./testing/fake-mindmount.ts";
 import { makeHostKey, startFakeSshServer } from "./testing/fake-ssh-server.ts";
 
 // #495, end to end: a real process on a (fake) SSH machine whose connection to Brownie is lost.
+
+// Each test starts a server and a process and waits for a lost connection to come back.
+vi.setConfig({ testTimeout: 120_000 });
 
 const PATH = process.env.PATH;
 const closers: (() => unknown)[] = [];
@@ -77,10 +80,9 @@ async function world() {
       .map(Number);
 
   const ssh = await startFakeSshServer({
-    // Not ed25519: ssh2 now and then generates one it cannot parse back.
-    hostKey: makeHostKey("ecdsa"),
+    hostKey: makeHostKey("ed25519"),
     user: "ubuntu",
-    authorizedKey: ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 }).public,
+    authorizedKey: ed25519KeyPair().public,
     home: dir,
   });
   const bundle = path.join(bin, "bwn.js");
@@ -181,6 +183,8 @@ async function world() {
     },
     online: async () => {
       await ssh.listenAgain();
+      // Connects now, rather than at the next step of the reconnect backoff.
+      await call("POST", "/api/runners/gpu-box/connect");
       await until(() => expect(app.runners.status("gpu-box").state).toBe("ready"), 90_000);
     },
   };
@@ -392,4 +396,24 @@ test("an agent restored while its machine is offline keeps its new process and m
   await new Promise((r) => setTimeout(r, 3000));
   expect(w.living()).toEqual([w.pids()[1]]);
   expect(w.mounts()).toHaveLength(1);
+});
+
+test("a recovery leaves a journal that names processes on another runner", async () => {
+  const w = await world();
+  const rt = await runtimeOf(w.app(), "dev");
+  const [runner] = await w.t.sql`select id from runners where name = 'gpu-box'`;
+  if (!rt || !runner) throw new Error("no runtime or runner");
+  const journal = {
+    runnerId: "00000000-0000-4000-8000-0000000000b2",
+    proc: { pid: 999_999_999, start: "Thu Jan 1 00:00:00 2026", comm: "claude" },
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  };
+  await w.t
+    .sql`update agents set runtime_journal = ${JSON.stringify(journal)}::text::jsonb where id = ${rt.agent.id}`;
+
+  await rt.recover(runner.id as string);
+
+  expect((await w.row()).runtime_journal).toMatchObject(journal);
 });

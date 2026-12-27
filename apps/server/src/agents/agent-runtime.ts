@@ -2957,15 +2957,19 @@ export class AgentRuntime {
     return this.run(async () => {
       if (this.terminated || this.proc || this.starting || this.stopsInProgress > 0) return;
       if (this.attempting) return;
+      const runner = this.d.runners?.byId(runnerId);
+      if (!runner) return;
       const row = await this.d.store.agentByIdSystem(this.agent.id);
       const j = row?.runtimeJournal;
+      const journaled = Boolean(j?.proc || j?.descendants?.length);
+      // The journal may have moved on since this agent was picked: another runner's processes aren't this one's to drop.
+      if (journaled && j?.runnerId !== runnerId) return;
       // The row too: a failed removal of a moved agent's workload marks it without this runtime.
       const failed = this.stopFailed() || row?.errorKind === "stop_failed";
-      if (!failed && !j?.proc && !j?.descendants?.length) return;
-      this.recordedRunnerId = runnerId;
+      if (!failed && !journaled) return;
       let done: CleanupResult | undefined;
       try {
-        done = await this.cleanup();
+        done = await this.cleanup([runner]);
       } catch (err) {
         this.d.log.error(
           { err, agent: this.agent.handle },
@@ -4832,8 +4836,7 @@ export class AgentRuntime {
    * Docker: this process leaves the workspace, and the last one out stops the container). Undefined when nothing was
    * done; a throw means the stop failed.
    */
-  private async cleanup(): Promise<CleanupResult | undefined> {
-    const runners = this.cleanupRunners();
+  private async cleanup(runners = this.cleanupRunners()): Promise<CleanupResult | undefined> {
     this.assertCleanable(runners);
     if (!runners.length) return undefined;
     const owner = await this.workloadRef();
