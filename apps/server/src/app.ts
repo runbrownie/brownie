@@ -157,6 +157,7 @@ import { messagesRoutes } from "./routes/messages.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { principalsRoutes } from "./routes/principals.ts";
 import { profilesRoutes } from "./routes/profiles.ts";
+import { projectsRoutes } from "./routes/projects.ts";
 import { pushRoutes } from "./routes/push.ts";
 import { runnerRoutes } from "./routes/runners.ts";
 import { schedulesRoutes } from "./routes/schedules.ts";
@@ -444,6 +445,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       token: (act) => driveTokens.admin(act),
       timeoutMs: ACL_TIMEOUT_MS,
     });
+  const bus = new EventBus();
+  const projectsChanged = (ids: string[]) => bus.publishAll({ type: "projects_changed", ids });
   const acl = new AclSync({
     db: deps.db,
     drive: aclDrive,
@@ -451,12 +454,17 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    // A project's id, or `everyone`: every read says whether it is blocked.
+    blockedChanged: (id) => projectsChanged([id]),
   });
   await acl.syncAll().catch((err) => {
     acl.stop();
     throw err;
   });
-  app.decorate("projects", new ProjectService({ db: deps.db, acl, log: app.log }));
+  app.decorate(
+    "projects",
+    new ProjectService({ db: deps.db, acl, log: app.log, changed: projectsChanged }),
+  );
 
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
@@ -483,7 +491,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await ensureHostBwn?.();
 
   const store = new EventStore(deps.db, app.log);
-  const bus = new EventBus();
   const orgActions = new OrgActions({
     db: deps.db,
     bus,
@@ -1651,6 +1658,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(uploadsRoutes);
   await app.register(filesRoutes);
   await app.register(teamFilesRoutes);
+  await app.register(projectsRoutes);
   await registerStatic(app, deps.webRoot, frameAncestors(clientOrigins(config)));
   // The agent listener (spec §5.3) starts before boot reconciliation: step 6 can start agents, and Claude connects to
   // its MCP servers only at startup. A bind failure fails the boot.
