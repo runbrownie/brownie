@@ -71,7 +71,7 @@ import { moveToParent } from "../sessions/redirect.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import type { RuntimeLog } from "./agent-runtime.ts";
+import type { AgentRuntime, RuntimeLog } from "./agent-runtime.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { configRefs } from "./config-service.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -1987,11 +1987,7 @@ export class AgentService {
     rt?.markArchived(actor ? actorMention(actor) : "@brownie");
     // Before the stop (up to ~13 s): the rows moved to the parent must not be handed to this runtime meanwhile.
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
-    try {
-      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
-    } catch (err) {
-      this.d.log.error({ err, agent: row.id }, "Stopping an archived agent failed");
-    }
+    await this.stopArchived(row.id, rt, "Stopping an archived agent failed");
     await runtimes.refresh(row.id);
     // The exit of the stopped process put back to pending what it had written before session_started (never read:
     // the move above left it, as the session might have read it). The process is gone now, so it moves like the rest.
@@ -2020,6 +2016,24 @@ export class AgentService {
       await this.d.ending.recordEnded(row.id, row.reportsTo, by ? endedActor(by) : null);
     }
     return true;
+  }
+
+  /** An archived agent's process stops, then its workload, also when no process ran. Never throws: a failure is logged. */
+  private async stopArchived(
+    agent: string,
+    rt: AgentRuntime | undefined,
+    failed: string,
+  ): Promise<void> {
+    try {
+      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
+    } catch (err) {
+      this.d.log.error({ err, agent }, failed);
+    }
+    try {
+      await rt?.stopArchivedWorkload();
+    } catch (err) {
+      this.d.log.error({ err, agent }, failed);
+    }
   }
 
   /** After the stop: what the exit put back to pending moves to the parent too. A failure is logged, the rest stands. */
@@ -2093,11 +2107,7 @@ export class AgentService {
     const rt = await runtimes.get(row.id);
     rt?.markArchived(ender ? agentMentionOf(ender) : undefined);
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
-    try {
-      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
-    } catch (err) {
-      this.d.log.error({ err, agent: row.id }, "Stopping a failed ex-main restore failed");
-    }
+    await this.stopArchived(row.id, rt, "Stopping a failed ex-main restore failed");
     await runtimes.refresh(row.id);
     moved = await this.sweepLate(row, moved);
     await this.handOffMoved(row, moved.moved);

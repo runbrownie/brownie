@@ -83,6 +83,7 @@ import { WorkspaceHosts } from "../runtime/workspace-host.ts";
 import type { SlotPort, WakeReason } from "../supervisor/slots.ts";
 import type { ImageOnRunner } from "../supervisor/supervisor.ts";
 import type { HandoffPort, OpenHandoff } from "../viewports/handoffs.ts";
+import { withTimeout } from "../with-timeout.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { BackgroundTasks } from "./background-tasks.ts";
 import type { Effective } from "./config-resolver.ts";
@@ -591,6 +592,8 @@ export const stopFailedMessage = (pid: number | undefined) =>
 const previousProcessMessage = (pid: number | undefined) =>
   `The agent's previous process couldn't be stopped. Check the host${pid ? ` (pid ${pid})` : ""}, then restart again.`;
 
+/** How long an archive waits for the workload to stop on its runner (`stopArchivedWorkload`). */
+export const ARCHIVED_STOP_MS = 10_000;
 /** A start refused because the agent was terminated (S7 §8 step 1): not recorded as a start failure. */
 const TERMINATED_START = "The agent was terminated.";
 
@@ -3493,6 +3496,33 @@ export class AgentRuntime {
   }
 
   /**
+   * After an archive's `stop()`, whether or not a process ran: the workload stops on its runner, its drive mount with it
+   * (a clean exit on a Host runner leaves the mount). As a job, so no start slips in between; nothing to do once the
+   * agent is restored. Each runner has `ARCHIVED_STOP_MS`; a stop that fails or is slower is only logged: a Host gives
+   * an archived owner no new drive token either way.
+   */
+  stopArchivedWorkload(): Promise<void> {
+    return this.run(async () => {
+      if (!this.archived) return;
+      const owner = await this.workloadRef();
+      await Promise.all(
+        this.cleanupRunners().map((r) =>
+          withTimeout(
+            r.isolation.stop(owner, this.agent.id),
+            ARCHIVED_STOP_MS,
+            `It didn't finish within ${ARCHIVED_STOP_MS / 1000} s.`,
+          ).catch((err: unknown) =>
+            this.d.log.error(
+              { err, agent: this.agent.handle, runner: r.name },
+              "stopping an archived agent's workload failed",
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  /**
    * A spawner's move stops this spawned agent (runners spec §6.6): `stop()`'s path with the hibernate recorded as
    * `moved`, with the runner it moves to and its spawner's mention (`by`), so the exit is a deliberate stop (no crash,
    * no recovery, no wake of its own: the move wakes it once it is done, `wakeAfterMove`). Resolves true when a process
@@ -4648,6 +4678,11 @@ export class AgentRuntime {
     try {
       return await runner.isolation.ensure(w, new AbortController().signal);
     } catch (err) {
+      // Ended while it started: not a start failure to record, as `refuseBeforeLaunch`'s.
+      if (err instanceof AgentArchivedError || err instanceof AgentTerminatedError) {
+        await this.stopUnlaunchedWorkload(runner);
+        throw err instanceof AgentTerminatedError ? new AgentStartError(TERMINATED_START) : err;
+      }
       // Removed after the pull check (spec §11.2): the start fails, and the image is forgotten so the next wake
       // checks and pulls it again.
       if (err instanceof ImageMissingError)

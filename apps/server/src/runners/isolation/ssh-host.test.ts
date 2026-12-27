@@ -17,9 +17,12 @@ import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
 import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { ARCHIVED_STOP_MS } from "../../agents/agent-runtime.ts";
 import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
+import { RuntimeHarness } from "../../agents/testing/runtime-harness.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
+import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
 import { SshConnection, type SshTunnelTargets } from "../connection/ssh.ts";
@@ -616,3 +619,193 @@ test("an SSH Host's paths home is the agent's own home, the HOME its processes r
   expect(host.paths(spec.ownerRef).realHome).toBe(scratch);
   expect(w.home).toBe(host.paths(spec.ownerRef).home);
 });
+
+/** The token timers that run, by handle (`tokenClock`): the SSH client's own keepalive keeps the real clock. */
+const tokenTimers = new Map<unknown, () => void>();
+
+/** Token timers tick only by `signedInAnHour` from here on, and every token signed is in the list this returns. */
+function tokenClock() {
+  const { setInterval, clearInterval } = globalThis;
+  vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms: number) => {
+    const timer = setInterval(fn, ms);
+    if (ms === TOKEN_ROTATE_MS) tokenTimers.set(timer, fn);
+    return timer;
+  }) as typeof globalThis.setInterval);
+  vi.spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
+    tokenTimers.delete(timer);
+    clearInterval(timer);
+  });
+  closers.push(() => {
+    vi.restoreAllMocks();
+    tokenTimers.clear();
+  });
+  const signed: string[] = [];
+  const tokens = {
+    workload: (id: string) => {
+      signed.push(id);
+      return `token-${signed.length}`;
+    },
+  };
+  return { signed, tokens };
+}
+
+/** 60 minutes pass for the token timers that run; how many of `signed` they added. */
+async function signedInAnHour(signed: string[]) {
+  const before = signed.length;
+  for (let i = 0; i < (60 * 60_000) / TOKEN_ROTATE_MS; i++) {
+    for (const tick of [...tokenTimers.values()]) tick();
+    await new Promise((r) => setTimeout(r, 300)); // the owner's row is read, and the file written on the host
+  }
+  return signed.length - before;
+}
+
+/** An agent's runtime over the real SSH Host isolation, started and idle. */
+async function running(
+  s: FakeSshServer,
+  c: SshConnection,
+  o: Parameters<typeof isolation>[1] = {},
+) {
+  const { signed, tokens } = tokenClock();
+  const h = new RuntimeHarness();
+  await h.setup();
+  closers.push(() => h.close());
+  const host = isolation(c, { store: h.store, tokens, trackProcesses: false, ...o });
+  await h.makeRuntime({
+    runner: { id: "r1", name: "gpu-box", connection: c, isolation: host },
+  });
+  await h.send("hi");
+  await h.answeredTurn("sess-1");
+  const ref = await h.store.refOfAgent(h.agentId);
+  // The fake mount leaves its files in the folder; a real one's end leaves it empty for the next mount.
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (script.includes("not empty and not a mount"))
+      for (const name of readdirSync(host.paths(ref).driveRoot))
+        rmSync(path.join(host.paths(ref).driveRoot, name), { recursive: true });
+    shell(command, channel, script);
+  };
+  const file = (name: string) => path.join(scratch, ".brownie", "run", `${ref}.${name}`);
+  return {
+    h,
+    signed,
+    mountPid: () => Number(readFileSync(path.join(scratch, ".brownie", "run", `${ref}-mount.pid`))),
+    token: () => (existsSync(file("token")) ? readFileSync(file("token"), "utf8") : undefined),
+    /** What the archive does with the runtime once its row is written. */
+    archive: async () => {
+      await h.t.sql`update agents set archived_at = now() where id = ${h.agentId}`;
+      h.rt.markArchived();
+      await h.rt.stop();
+      await h.rt.stopArchivedWorkload();
+    },
+    restoreAndStart: async () => {
+      await h.t.sql`update agents set archived_at = null where id = ${h.agentId}`;
+      await h.rt.reload();
+      const starts = h.driver.starts.length;
+      await h.send("again");
+      await vi.waitFor(() => expect(h.driver.starts).toHaveLength(starts + 1), { timeout: 40_000 });
+      await h.rt.settled();
+    },
+  };
+}
+
+test.each(["running", "asleep"] as const)(
+  "archived while %s, an SSH Host agent's mount and tokens end, and a restore brings both back",
+  async (how) => {
+    const { s, c } = await connected();
+    const a = await running(s, c);
+    const pid = a.mountPid();
+    expect(alive(pid)).toBe(true);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+    if (how === "asleep") {
+      await a.h.rt.hibernate("warm_window");
+      await a.h.rt.settled();
+      expect(alive(pid)).toBe(true);
+    }
+
+    await a.archive();
+
+    expect(alive(pid)).toBe(false);
+    expect(a.token()).toBeUndefined();
+    expect(await signedInAnHour(a.signed)).toBe(0);
+
+    const before = a.signed.length;
+    await a.restoreAndStart();
+    expect(alive(a.mountPid())).toBe(true);
+    expect(a.signed).toHaveLength(before + 1);
+    expect(a.token()).toBe(`token-${a.signed.length}`);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+  },
+  60_000,
+);
+
+test("an archive doesn't wait for an SSH machine that stopped answering; a restore mounts again once it answers", async () => {
+  const { s, c } = await connected();
+  const a = await running(s, c, { mountStopMs: 200 });
+  const pid = a.mountPid();
+  await a.h.rt.hibernate("warm_window");
+  await a.h.rt.settled();
+  // Every command is taken and never answered.
+  const shell = s.exec;
+  s.exec = () => {};
+  // The archive's own limit, sooner.
+  const setTimeout_ = globalThis.setTimeout;
+  const timer = vi
+    .spyOn(globalThis, "setTimeout")
+    .mockImplementation(((fn: () => void, ms?: number) =>
+      setTimeout_(fn, ms === ARCHIVED_STOP_MS ? 300 : ms)) as typeof globalThis.setTimeout);
+
+  const began = Date.now();
+  await a.archive();
+
+  expect(Date.now() - began).toBeLessThan(3000);
+  timer.mockRestore();
+  expect(alive(pid)).toBe(true);
+  expect(await signedInAnHour(a.signed)).toBe(0);
+
+  s.exec = shell;
+  const before = a.signed.length;
+  await a.restoreAndStart();
+  await vi.waitFor(() => expect(a.mountPid()).not.toBe(pid));
+  expect(alive(a.mountPid())).toBe(true);
+  expect(a.signed).toHaveLength(before + 1);
+  expect(a.token()).toBe(`token-${a.signed.length}`);
+  expect(await signedInAnHour(a.signed)).toBe(2);
+}, 60_000);
+
+test("an archive with the SSH connection lost succeeds, and nothing is signed after it", async () => {
+  const { s, c } = await connected();
+  const a = await running(s, c);
+  await c.close();
+  await a.archive();
+  expect(await signedInAnHour(a.signed)).toBe(0);
+}, 60_000);
+
+test("an SSH Host signs only for an owner that is live, read at each token", async () => {
+  const { c } = await connected();
+  const { signed, tokens } = tokenClock();
+  const hosts = new WorkspaceHosts();
+  const host = isolation(c, { tokens, hosts });
+  const { owner, spec } = await agent("a-live", "liver");
+  hosts.acquire(owner.ownerId, owner.ownerId);
+  hosts.acquire(owner.ownerId, "session-1");
+  hosts.acquire(owner.ownerId, "session-2");
+  await host.ensure(spec, new AbortController().signal);
+
+  // One session is archived: the mount and its tokens stay for the others.
+  await host.stop(owner, "session-1");
+  hosts.release(owner.ownerId, "session-1");
+  expect(await signedInAnHour(signed)).toBe(2);
+
+  await t.sql`update agents set archived_at = now() where id = 'a-live'`;
+  expect(await signedInAnHour(signed)).toBe(0);
+  await expect(host.ensure(spec, new AbortController().signal)).rejects.toThrow("is archived");
+  await t.sql`update agents set archived_at = null where id = 'a-live'`;
+  expect(await signedInAnHour(signed)).toBe(2);
+  const before = signed.length;
+  await expect(
+    host.ensure({ ...spec, ownerId: "nobody" }, new AbortController().signal),
+  ).rejects.toThrow("No agent nobody");
+  expect(signed).toHaveLength(before);
+  hosts.release(owner.ownerId, "session-2");
+  await host.stop(owner, owner.ownerId);
+}, 60_000);

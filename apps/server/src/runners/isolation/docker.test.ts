@@ -806,6 +806,17 @@ test("a stop that fails still ends the token writes", async () => {
   expect(tokenWrites()).toHaveLength(1);
 });
 
+test("an archive's stop of a workload its exit already stopped does nothing, and no token follows", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  await iso.stop(OWNER, OWNER.ownerId);
+  expect(await iso.stop(OWNER, OWNER.ownerId)).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(tokenWrites()).toHaveLength(1);
+});
+
 test("a workload moved away gets no more tokens, with no call to its runner", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { iso } = driveIsolation();
