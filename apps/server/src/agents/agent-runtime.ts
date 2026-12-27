@@ -2948,6 +2948,51 @@ export class AgentRuntime {
     });
   }
 
+  /**
+   * The runner this agent's processes were left on is ready again (#495): the cleanup is tried again for an agent with
+   * no process that is `stop_failed`, or whose journal still names processes. A failure leaves it as it is, reported
+   * once already. A terminated agent is the sweep's.
+   */
+  recover(runnerId: string): Promise<void> {
+    return this.run(async () => {
+      if (this.terminated || this.proc || this.starting || this.stopsInProgress > 0) return;
+      if (this.attempting) return;
+      const j = (await this.d.store.agentByIdSystem(this.agent.id))?.runtimeJournal;
+      const failed = this.stopFailed();
+      if (!failed && !j?.proc && !j?.descendants?.length) return;
+      this.recordedRunnerId = runnerId;
+      let done: CleanupResult | undefined;
+      try {
+        done = await this.cleanup();
+      } catch (err) {
+        this.d.log.error(
+          { err, agent: this.agent.handle },
+          `cleanup after the runner turned ready failed${err instanceof Error ? `: ${err.message}` : ""}`,
+        );
+        return;
+      }
+      this.journalProc = undefined;
+      this.carriedPids = [];
+      this.journalWork = { tasks: [], crons: [] };
+      await this.d.store.setRuntimeJournal(this.agent.id, null);
+      this.journalJson = "null";
+      if (done) await this.append(null, { type: "cleanup", ...done });
+      if (failed) {
+        const reported = this.erroredForwarded;
+        this.errored = false;
+        this.lastError = undefined;
+        this.errorKind = undefined;
+        this.erroredForwarded = false;
+        await this.d.store.clearErrored(this.agent.id);
+        this.slots.release(this.agent.id);
+        if (reported && !this.archived) await this.forwardRecovered();
+      }
+      if (!this.errored && !this.archived && this.hasDeliverable())
+        await this.beginAttempt("crash_recovery", false);
+      this.publishStatus();
+    });
+  }
+
   /** S7 §10.2: the in-memory activity time, persisted as its own statement; a failure is only logged. */
   private persistActivity() {
     this.activityRecorded = Math.max(this.activityRecorded ?? 0, this.lastActivityAt);

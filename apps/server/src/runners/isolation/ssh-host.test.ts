@@ -476,6 +476,36 @@ test.each([
   expect(running(snap.proc.pid)).toBe(true);
 });
 
+test("a forced remove reaps what the journal names and removes no files", async () => {
+  const { c } = await connected();
+  const host = shellHarness(c, {
+    journal: new ProcessJournal({ connection: c, remote: true, sleep: async () => {} }),
+  });
+  const { owner } = await agent("a-force", "forced");
+  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
+  host.transport(w, shellSpec(owner), [
+    "-c",
+    'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
+    "sh",
+    String(process.pid),
+  ]);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+  if (!snap) throw new Error("no snapshot");
+  closers.push(() => running(snap.proc.pid) && process.kill(snap.proc.pid, "SIGKILL"));
+  await store.setRuntimeJournal("a-force", {
+    runnerId: "r1",
+    proc: snap.proc,
+    descendants: [],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+
+  expect(await host.remove(owner, { force: true })).toBeUndefined();
+
+  expect(running(snap.proc.pid)).toBe(false);
+});
+
 const mountJournalOf = (ref: string) => path.join(scratch, ".brownie", "run", `${ref}.mount.json`);
 
 test("a remove after a restart reaps the mount a journal names, and unmounts it before the journal goes", async () => {
@@ -621,6 +651,11 @@ test("a start goes on when an old mount's process is gone and only its unmount f
   await isolation(c).ensure(m.spec, new AbortController().signal);
 
   await expect.poll(m.kept, { timeout: 10_000 }).toBe(false);
+  // The mount this start made.
+  const { pid } = JSON.parse(readFileSync(mountJournalOf(m.owner.ownerRef), "utf8")) as {
+    pid: number;
+  };
+  closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
 });
 
 /** Where this server's `bwn` lands on the host (sid6 `abc123`). */

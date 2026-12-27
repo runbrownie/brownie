@@ -1706,6 +1706,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         const status = runtimes.byId(id)?.statusFrame().status;
         return status !== undefined && status !== "hibernated" && status !== "errored";
       },
+      recover: async (id, runnerId) => (await runtimes.load(id))?.recover(runnerId),
       // Its browsers too: a runner skipped while unreachable is never taken for empty (spec §11).
       browsers: async (runner) => {
         await reconcileBrowsers({

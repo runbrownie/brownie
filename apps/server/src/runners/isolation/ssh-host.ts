@@ -687,14 +687,17 @@ export class SshHostIsolation implements RunnerIsolation {
 
   /**
    * Terminate and move: the stop, then (the last process of the workspace out) the owner's home on the host, its mount
-   * point folder (only when empty) and its run files. A forced remove (after a failed stop) removes nothing: there is
-   * nothing stronger than the reap.
+   * point folder (only when empty) and its run files. A forced remove is the stop alone: there is nothing stronger than
+   * the reap, so it removes and reports nothing, and throws when the reap can't be seen done.
    */
   async remove(
     owner: WorkloadRef,
     o: { agentId?: string; force?: true } = {},
   ): Promise<StopResult> {
-    if (o.force) return undefined;
+    if (o.force) {
+      await this.stop(owner, o.agentId);
+      return undefined;
+    }
     const home = this.agentHome(owner.ownerRef);
     const done = await this.stop(owner, o.agentId);
     if (othersLiveIn(this.d.hosts, owner, o.agentId)) return done;
