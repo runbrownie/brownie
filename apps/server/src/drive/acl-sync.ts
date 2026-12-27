@@ -758,8 +758,9 @@ export class AclSync {
 
   /**
    * Writes the list where the folder is (projects spec §2.3), then puts the folder at its place. A folder that is gone is
-   * made again. False: the list is right wherever the folder is, but the folder can't be at its place yet, which is
-   * logged and tried again. Last, it corrects the folders that its writes may have reached instead (`#astray`).
+   * made again, or the one at its place is used. False: the list is right wherever the folder is, but the folder can't be
+   * at its place yet, which is logged and tried again. Last, it corrects the folders that its writes may have reached
+   * instead (`#astray`).
    */
   async #sharedFolder(f: SharedFolder, found?: Found): Promise<boolean> {
     const placed = await this.#placed(f, found);
@@ -808,30 +809,33 @@ export class AclSync {
     return (await drive.find([id])).get(id)?.path === f.place;
   }
 
+  /**
+   * Makes the folder of a project that has none on the drive. One that is at its place already is used with all it holds,
+   * unless it is somebody else's: only the server can put anything there, so its files were written for this project.
+   */
   async #makeFolder(f: SharedFolder): Promise<boolean> {
     const { drive } = this.d;
     const there = await drive.stat(f.place);
-    // An empty folder is used: an earlier try that got no answer may have made it.
-    const usable =
-      there?.kind === "dir" &&
-      there.id !== null &&
-      !(await this.#ownerOf(there.id)) &&
-      (await drive.list(f.place)).length === 0;
+    // A folder without an id has never had a list, so it is nobody else's.
+    const usable = there?.kind === "dir" && (there.id === null || !(await this.#ownerOf(there.id)));
     if (there && !usable && !(await this.#freePlace(f))) return this.#isBlocked(f, null);
-    // Nobody gets in before it is known to be nobody else's, and stored.
+    // Nobody gets in before it is known to be at the place and nobody else's, and stored.
     const id = await this.#put(f.job, f.place, []);
     const owner = await this.#ownerOf(id);
-    if (owner || (await drive.list(f.place)).length > 0) {
+    if (owner) {
       this.#left(f.job).ids.add(id);
       await this.#correct(f.job);
-      throw new Error("Another folder came to the place of the one that was being made.");
     }
+    if (owner || (await drive.find([id])).get(id)?.path !== f.place)
+      throw new Error("Something else came to the folder's place while it was being made.");
     await drive.setAnchor(f.place, "on");
     await f.store(id);
     if (f.id !== null)
       this.#log.warn(
         { project: f.project, folder: f.place },
-        "A shared folder was gone: made it again",
+        there
+          ? "A shared folder was gone: the one at its place is used from now on, with its files"
+          : "A shared folder was gone: made it again",
       );
     await this.#writeList(f, f.place, id);
     return true;

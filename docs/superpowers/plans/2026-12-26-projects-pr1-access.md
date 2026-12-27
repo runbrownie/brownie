@@ -134,11 +134,11 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 2. Find the folder: `find([folder_id])`.
    - At its place: write the list.
    - Somewhere else: write the list where it is, then move it back and look it up again. If its place is taken, correct what is there (below) and try once more. If that fails, or the drive refuses for any other reason, the list is right all the same: log it, and let the retry try again.
-   - Nowhere: make it at its place with an empty list, history on, store the new id, then write the list. A folder that is there already is used only if it is empty and nobody else's. The id that the write answers with is checked before it is stored.
+   - Nowhere: make it at its place with an empty list, history on, store the new id, then write the list. A folder that is there already is used, with the files it holds, unless its id is another project's or Everyone's; one without an id is nobody's. A file, a link or somebody else's folder there is logged once and retried. The id that the write answers with is checked before it is stored: it must be nobody else's, and at the place.
    - The write answers with another id: it reached another folder. Correct that one, fail, and retry.
 3. The list is empty for an archived project, else `projectSubjects`.
 
-**Correcting a folder that isn't the job's own:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied, and it is removed only if it holds nothing. It first moves to a new path in `/shared`, so a removal that lands late can't reach another folder. A folder that holds something keeps its contents, and is logged once. This also runs for every path where a write without an answer may have landed, at each write until the job is settled, and also when the project is gone by then.
+**Correcting a folder that isn't the job's own:** if it is another project's or Everyone's, that one's job goes into the retry set. If it belongs to nobody, its list is emptied first, and only then does anyone look inside: it is removed only if it holds nothing, hidden and nested entries included. It first moves to a new path in `/shared`, so a removal that lands late can't reach another folder. A folder that holds something keeps its contents, and is logged once. This also runs for every path where a write without an answer may have landed, at each write until the job is settled, and also when the project is gone by then.
 
 **Who has which skill or account** is read with a limit of 10 s in all, as for one drive call.
 
@@ -163,7 +163,9 @@ Each case is logged with `log.warn`, with the project's id and what was done; a 
   - a sync queued while `exclusive` takes an agent off and saves it can't put the agent back;
   - moved folder: back at its place, right list, one log line; with its place taken: both untouched there, right list where the folder is, one log line after three retries;
   - the folder is elsewhere when the write lands, with and without an answer: afterwards a removed agent is on no folder's list;
-  - a folder of no project at the folder's place: with contents, its list is emptied and its files stay; empty, it goes;
+  - a folder of no project at the place of a folder that is elsewhere: with contents, hidden or nested ones too, its list is emptied and its files stay; empty, it goes;
+  - the folder is gone and a file was uploaded at its path before the repair: that folder is used, with the right list, history and its id stored, and the file stays;
+  - in `projects.int.test.ts`, on the real drive: an assigned agent's token can't move its project's folder to a free path in `/shared`, nor write a file there;
   - the write lands on another project's or Everyone's folder: both have their own list again, and no id is stored twice;
   - missing folder: made again, new id, one log line; Everyone the same; first use of Everyone logs nothing;
   - a project with `delete_started_at` whose folder is missing isn't made again.
