@@ -14,7 +14,7 @@ export const skill = (
 export function input(
   ref: string,
   o: {
-    harness?: "claude" | "codex";
+    harness?: "claude" | "codex" | "antigravity";
     skills?: ReturnType<typeof skill>[];
     driveRoot?: string;
     cwd?: string;

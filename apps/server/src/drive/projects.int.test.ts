@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
@@ -12,6 +13,7 @@ import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
   agentFolder,
+  agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
   guardOf,
@@ -85,7 +87,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   }
 
   /** Writes a start's files for the agent, as its runner's start does. */
-  const start = (acl: AclSync, agent: string, harness: "claude" | "codex") =>
+  const start = (acl: AclSync, agent: string, harness: "claude" | "codex" | "antigravity") =>
     new DrivePrepare({
       drive: admin,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
@@ -96,6 +98,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
           verifyDriver: new FakeDriver(),
         }),
         createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+        createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: (id) => acl.generatedAcl(id),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
@@ -146,7 +149,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   const reads = (who: string, at: string) => async () => (await as(who).read(at))?.body.toString();
   const elsewhere = () => `/int-${randomUUID().slice(0, 8)}`;
 
-  test.each(["claude", "codex"] as const)(
+  test.each(["claude", "codex", "antigravity"] as const)(
     "an agent that was started (%s) can't move or delete its own folder or its config folder",
     async (harness) => {
       const { acl, agent, path, clean } = await setup();
@@ -155,9 +158,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       try {
         await start(acl, agent, harness);
         await mine.write(`${own}/notes/a.md`, Buffer.from("a"));
-        const config = (harness === "claude" ? claudeConfigFolder : codexHomeFolder)(
-          testRef(agent),
-        );
+        const config = {
+          claude: claudeConfigFolder,
+          codex: codexHomeFolder,
+          antigravity: agyHomeFolder,
+        }[harness](testRef(agent));
         for (const at of [own, config]) {
           expect(await status(mine.move(at, `${path}/x`)), at).toBe(403);
           expect(await status(mine.removeFolder(at)), at).toBe(403);
