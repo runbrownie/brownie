@@ -54,8 +54,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   acls(): Map<string, AclEntry[]>;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
-  /** Makes the next call of `method` that isn't held yet wait; the answer lets it go on. */
-  hold(method: keyof DriveClient): () => void;
+  /** Makes the next call of `method` (on `path`, if given) that isn't held yet wait; the answer lets it go on. */
+  hold(method: keyof DriveClient, path?: string): () => void;
   /** Makes every call from now on wait, as with a drive that doesn't answer; the answer lets them all go on. */
   holdAll(): () => void;
   /** How many calls of `method` wait in a `hold` now, those that timed out included. */
@@ -80,6 +80,17 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     let to = p;
     for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
     return to;
+  };
+
+  /** The path once the links above its last part are followed, as the real drive takes every path. */
+  const at = (p: string): string => {
+    let out = "";
+    for (const seg of p.split("/").slice(1)) out = `${followed(out)}/${seg}`;
+    return out;
+  };
+  const noFileAbove = (p: string) => {
+    for (let d = parent(p); d !== "/"; d = parent(d))
+      if (files.has(d)) throw new DriveError(409, "not_a_directory", "a path component is a file");
   };
 
   const etagOf = (f: File) => `"${f.id}:${f.version}"`;
@@ -147,6 +158,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   const put = (p: string, body: Buffer, o?: { ifMatch?: string; ifNoneMatch?: "*" }) => {
     checkName(p);
     if (body.length > DRIVE_MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+    noFileAbove(p);
     const cur = files.get(p);
     if (o?.ifNoneMatch === "*" && cur) throw new DriveError(412, "stale", "file already exists");
     if (o?.ifMatch && (!cur || etagOf(cur) !== o.ifMatch))
@@ -161,15 +173,22 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   };
 
   const client: DriveClient = {
+    // As the real drive: the entry has the path that was asked for.
     async stat(p) {
-      return entry(p);
+      const e = entry(at(p));
+      return e && { ...e, path: p };
     },
-    async list(p) {
+    async list(asked) {
+      const p = followed(at(asked));
+      if (files.has(p)) throw new DriveError(409, "not_a_directory", "a path component is a file");
       const names = new Set<string>();
       for (const k of [...files.keys(), ...links.keys(), ...dirs])
         if (k !== p && under(k, p))
           names.add(`${p === "/" ? "" : p}/${k.slice(p === "/" ? 1 : p.length + 1).split("/")[0]}`);
-      return [...names].sort().flatMap((n) => entry(n) ?? []);
+      return [...names].sort().flatMap((n) => {
+        const e = entry(n);
+        return e ? [{ ...e, path: `${asked === "/" ? "" : asked}/${e.name}` }] : [];
+      });
     },
     async find(wanted) {
       const out = new Map<string, DriveEntry>();
@@ -180,11 +199,11 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       return out;
     },
     async read(p) {
-      const f = files.get(p);
+      const f = files.get(at(p));
       return f ? { body: f.body, etag: etagOf(f) } : undefined;
     },
     async readStream(p) {
-      const f = files.get(p);
+      const f = files.get(at(p));
       if (!f) return undefined;
       const { Readable } = await import("node:stream");
       return { body: Readable.from([f.body]), size: f.body.length, etag: etagOf(f) };
@@ -192,15 +211,16 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
       const bytes = await readAll(body);
-      return { etag: put(followed(p), bytes, o) };
+      return { etag: put(followed(at(p)), bytes, o) };
     },
     async copy(from, to, o) {
-      const f = files.get(from);
+      const f = files.get(at(from));
       if (!f) throw notFound();
-      put(to, Buffer.from(f.body), o);
+      put(at(to), Buffer.from(f.body), o);
     },
-    async move(from, to) {
-      checkName(to);
+    async move(askedFrom, askedTo) {
+      checkName(askedTo);
+      const [from, to] = [at(askedFrom), at(askedTo)];
       if (!entry(from)) throw notFound();
       if (entry(to)) throw alreadyExists();
       const f = files.get(from);
@@ -240,13 +260,15 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       if (isDir) dirs.add(to);
       mkdirs(to);
     },
-    async remove(p) {
+    async remove(asked) {
+      const p = at(asked);
       if (!files.delete(p)) return;
       record(p, null);
       // The file's own list goes with it.
       acls.delete(p);
     },
-    async removeFolder(p) {
+    async removeFolder(asked) {
+      const p = at(asked);
       for (const k of [...files.keys()]) {
         if (under(k, p)) {
           files.delete(k);
@@ -260,20 +282,23 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       for (const m of [acls, anchors] as Map<string, unknown>[])
         for (const k of [...m.keys()]) if (k === p || under(k, p)) m.delete(k);
     },
-    async link(p, target) {
-      checkName(p);
+    async link(asked, target) {
+      checkName(asked);
+      const p = at(asked);
       if (!entry(target)) throw notFound();
       links.set(p, target);
       identify(p);
       mkdirs(p);
     },
-    async unlink(p) {
+    async unlink(asked) {
+      const p = at(asked);
       if (!links.delete(p)) throw notFound();
       ids.delete(p);
     },
     async setAcl(path, entries) {
       checkName(path);
-      const p = followed(path);
+      const p = followed(at(path));
+      noFileAbove(p);
       // A file carries its own list; any other missing path becomes a folder.
       if (!files.has(p)) dirs.add(p);
       mkdirs(p);
@@ -283,7 +308,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     // As the real drive: on a link it goes to what that links to, and a file has none.
     async setAnchor(path, h) {
       checkName(path);
-      const p = followed(path);
+      const p = followed(at(path));
+      noFileAbove(p);
       if (files.has(p)) throw new DriveError(400, "invalid_request", "path is not a folder");
       dirs.add(p);
       mkdirs(p);
@@ -304,7 +330,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     },
   };
 
-  const holds = new Map<string, Promise<void>[]>();
+  const holds = new Map<string, { path?: string; released: Promise<void> }[]>();
   const waiting = new Map<string, number>();
   let down: Promise<void> | undefined;
   const timed = <T>(call: Promise<T>, ms: number): Promise<T> =>
@@ -320,7 +346,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       method,
       (...args: unknown[]) => {
         const run = async () => {
-          const released = holds.get(method)?.shift() ?? down;
+          const list = holds.get(method) ?? [];
+          const i = list.findIndex((h) => h.path === undefined || h.path === args[0]);
+          const released = i < 0 ? down : list.splice(i, 1)[0]?.released;
           if (released) {
             waiting.set(method, (waiting.get(method) ?? 0) + 1);
             await released;
@@ -335,12 +363,12 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
 
   return {
     ...held,
-    hold(method) {
+    hold(method, path) {
       let release = () => {};
       const released = new Promise<void>((resolve) => {
         release = resolve;
       });
-      holds.set(method, [...(holds.get(method) ?? []), released]);
+      holds.set(method, [...(holds.get(method) ?? []), { path, released }]);
       return release;
     },
     holdAll() {

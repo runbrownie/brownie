@@ -55,6 +55,18 @@ export const EVERYONE = `${SHARED}/everyone`;
 /** `folder` is the project's own, never the word `everyone` (`projectFolderOf`). */
 export const projectFolder = (folder: string): string => `${SHARED}/${folder}`;
 
+const GUARD = ".brownie";
+/**
+ * The closed folder in every shared folder (projects spec §2.3): with it, the drive lets no agent move, rename or delete
+ * the shared folder as a whole. Its list is always empty.
+ */
+export const guardOf = (sharedFolder: string): string => `${sharedFolder}/${GUARD}`;
+/** `p` is a shared folder's guard, or below it: the file pages never show it. */
+export const isGuardPath = (p: string): boolean => {
+  const [, root, folder, name] = p.split("/");
+  return `/${root}` === SHARED && !!folder && name === GUARD;
+};
+
 export const LIBRARY = "/library";
 export const KITS = "/kits";
 export const PROFILES = "/profiles";

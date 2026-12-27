@@ -9,7 +9,10 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  claudeConfigFolder,
+  codexHomeFolder,
   EVERYONE,
+  guardOf,
   libraryFolder,
   SHARED,
 } from "./layout.ts";
@@ -99,7 +102,7 @@ const assign = (project: string, a: string) =>
   t.sql`insert into project_agents (project_id, agent_id) values (${project}, ${a})`;
 const unassign = (project: string, a: string) =>
   t.sql`delete from project_agents where project_id = ${project} and agent_id = ${a}`;
-const folderId = async (project: string) =>
+const storedId = async (project: string) =>
   (await t.sql`select folder_id from projects where id = ${project}`)[0]?.folder_id;
 
 const rw = (id: string, generation = 0): AclEntry => ({
@@ -286,7 +289,7 @@ describe("a restart while a write without an answer may still land", () => {
     await acl.attempt([write]);
     const mine = () =>
       (drive.acl(path) ?? []).map((e) => e.principal).filter((x) => x.startsWith(`user:${a}.`));
-    const land = drive.hold("setAcl");
+    const land = drive.hold("setAcl", path);
     await timeouts(drive, acl.attempt([write]));
     await t.sql`update agents set drive_generation = 1 where id = ${a}`;
 
@@ -489,7 +492,7 @@ describe("a write that times out", () => {
         (drive.acl(path) ?? []).map((e) => e.principal).filter((x) => x.startsWith(`user:${a}.`));
       expect(mine()).toEqual([`user:${subjectOf(a, 0)}`]);
 
-      const land = drive.hold("setAcl");
+      const land = drive.hold("setAcl", path);
       expect(await timeouts(drive, acl.attempt([write]))).toBe(1);
       await t.sql`update agents set drive_generation = 1 where id = ${a}`;
       await acl.attempt([write]);
@@ -510,7 +513,7 @@ describe("a write that times out", () => {
     await acl.whenSettled(p.id);
 
     const settled = vi.fn();
-    const land = drive.hold("setAcl");
+    const land = drive.hold("setAcl", p.path);
     await timeouts(drive, acl.attempt([job(p)]));
     const waiting = acl.whenSettled(p.id).then(settled);
     await pass(1000);
@@ -529,10 +532,10 @@ describe("a write that times out", () => {
     const p = await project();
     await acl.attempt([job(p)]);
     const settled = vi.fn();
-    drive.hold("setAcl");
+    drive.hold("setAcl", p.path);
     await timeouts(drive, acl.attempt([job(p)]));
     await pass(1000);
-    drive.hold("setAcl");
+    drive.hold("setAcl", p.path);
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(await timeouts(drive, acl.attempt([]))).toBe(1);
     void acl.whenSettled(p.id).then(settled);
@@ -547,7 +550,7 @@ describe("a write that times out", () => {
     const { drive, acl, pass } = setup();
     const p = await project();
     await acl.attempt([job(p)]);
-    drive.hold("setAcl");
+    drive.hold("setAcl", p.path);
     await timeouts(drive, acl.attempt([job(p)]));
     await pass(1000);
     const waiting = expect(acl.whenSettled(p.id)).rejects.toThrow("stopped");
@@ -565,7 +568,7 @@ describe("a write that times out", () => {
     const p = await project(a);
     await acl.attempt([job(p)]);
 
-    const land = drive.hold("setAcl");
+    const land = drive.hold("setAcl", p.path);
     const add = acl.exclusive(async (lists) => {
       await assign(p.id, b);
       try {
@@ -591,7 +594,7 @@ describe("a write that times out", () => {
     const [a, b] = [await agent(), await agent()];
     const old = await project(a);
     await acl.attempt([job(old)]);
-    const land = drive.hold("setAcl");
+    const land = drive.hold("setAcl", old.path);
     await timeouts(drive, acl.attempt([job(old)]));
     await t.sql`delete from projects where id = ${old.id}`;
     const id = randomUUID();
@@ -802,6 +805,280 @@ describe("exclusive", () => {
   });
 });
 
+describe("the guard of a shared folder", () => {
+  const CHANGES = ["setAcl", "setAnchor", "move"] as const;
+  /**
+   * Checks after every change that no shared folder has agents on its list and no closed guard. Change number `at` goes
+   * wrong: the drive refuses it, or carries it out without an answer, or Brownie stops (`stop`) right after it.
+   */
+  function watched(
+    drive: Fake,
+    at: number,
+    how: "refused" | "no answer" | "stops",
+    stop: () => void,
+  ) {
+    let count = 0;
+    let filled = 0;
+    const check = () => {
+      for (const [path, list] of drive.acls()) {
+        if (!/^\/shared\/[^/]+$/.test(path) || list.length === 0) continue;
+        filled++;
+        expect(drive.acl(guardOf(path)), `the guard of ${path} at change ${count}`).toEqual([]);
+      }
+    };
+    for (const method of CHANGES) {
+      const real = drive[method] as (...args: unknown[]) => Promise<unknown>;
+      drive[method] = (async (...args: unknown[]) => {
+        const wrong = ++count === at;
+        if (wrong && how === "refused") throw refused();
+        const out = await real(...args);
+        check();
+        if (wrong) {
+          if (how === "stops") stop();
+          throw new DriveError(504, "timeout", "x");
+        }
+        return out;
+      }) as never;
+    }
+    return { count: () => count, filled: () => filled };
+  }
+
+  /** Brings a project's folder about, from what `before` made. */
+  const ways: Record<string, (s: ReturnType<typeof setup>, p: Project) => Promise<unknown>> = {
+    "is created": async ({ acl }, p) =>
+      acl.exclusive(async (lists) => {
+        const { folderId } = await lists.create(p.folder);
+        await t.sql`update projects set folder_id = ${folderId} where id = ${p.id}`;
+        await lists.write(p.id);
+      }),
+    "is made at the first boot, as Everyone's,": ({ acl }) => acl.syncAll(),
+    "is made again": async ({ acl }, p) => acl.attempt([job(p)]),
+    "is put back": async ({ acl }, p) => acl.attempt([job(p)]),
+  };
+  const before: Record<string, (s: ReturnType<typeof setup>, p: Project) => Promise<unknown>> = {
+    "is made again": async ({ drive, acl }, p) => {
+      await acl.attempt([job(p)]);
+      await drive.removeFolder(p.path);
+    },
+    // A person took its guard away too.
+    "is put back": async ({ drive, acl }, p) => {
+      await acl.attempt([job(p)]);
+      await drive.setAcl(p.path, []);
+      await drive.removeFolder(guardOf(p.path));
+      await drive.move(p.path, "/else/where");
+    },
+  };
+  test.each(Object.keys(ways))(
+    "a folder that %s has it before any agent, whatever goes wrong at any step, and after a restart",
+    async (what) => {
+      // Boot writes no other test's agent.
+      await t.sql`update agents set archived_at = now(), workspace_deleted_at = now()`;
+      const a = await agent();
+      let steps = 1;
+      for (const how of ["refused", "no answer", "stops"] as const)
+        for (let at = 0; at <= steps; at++) {
+          await t.sql`delete from projects`;
+          await t.sql`update team_settings set everyone_folder_id = null`;
+          const s = setup();
+          const p = await project(a);
+          await before[what]?.(s, p);
+          const w = watched(s.drive, at, how, () => s.acl.stop());
+          await ways[what]?.(s, p).catch(() => {});
+          if (at === 0) steps = w.count();
+          const next = s.restart();
+          await next.syncAll();
+          expect(s.drive.acl(p.path), `${how} at ${at}`).toEqual([rw(a)]);
+          expect(s.drive.anchor(p.path)).toBe("on");
+          expect(w.filled()).toBeGreaterThan(0);
+          next.stop();
+        }
+      expect(steps).toBeGreaterThan(3);
+    },
+  );
+
+  test.each(["a project", "Everyone"])(
+    "the drive refuses it for %s: the list isn't written, the job fails, and the retry writes both",
+    async (which) => {
+      const { drive, acl, pass } = setup();
+      const [a, b] = [await agent(), await agent()];
+      const p = await project(a);
+      await acl.attempt([{ kind: "shared" }]);
+      const path = which === "Everyone" ? EVERYONE : p.path;
+      const old = drive.acl(path);
+      await assign(p.id, b);
+      await t.sql`update agents set drive_generation = 1 where id = ${a}`;
+      let down = true;
+      failing(drive, guardOf(path), () => (down ? refused() : undefined));
+      if (which === "Everyone")
+        await expect(acl.syncAll()).rejects.toMatchObject({ code: "internal" });
+      else
+        await expect(
+          acl.exclusive((lists) => lists.write(p.id, { without: [a] })),
+        ).rejects.toMatchObject({ code: "internal" });
+      expect(drive.acl(path)).toEqual(old);
+      down = false;
+      await pass(1000);
+      await acl.attempt([{ kind: "shared" }]);
+      expect(drive.acl(path)).toContainEqual(rw(a, 1));
+    },
+  );
+
+  test("an archived project's list is emptied without it", async () => {
+    const { drive, acl } = setup();
+    const p = await project(await agent());
+    await acl.attempt([job(p)]);
+    failing(drive, guardOf(p.path), refused);
+    await acl.exclusive((lists) => lists.write(p.id, { empty: true }));
+    expect(drive.acl(p.path)).toEqual([]);
+  });
+
+  test("a link in its place: nothing is written on what it links to, and the list isn't written", async () => {
+    const { drive, acl, log } = setup();
+    const [a, b] = [await agent(), await agent()];
+    const p = await project(a);
+    await acl.attempt([job(p)]);
+    await drive.removeFolder(guardOf(p.path));
+    await drive.setAcl("/agents/x", [rw(b)]);
+    await drive.link(guardOf(p.path), "/agents/x");
+    await assign(p.id, b);
+    await acl.attempt([job(p)]);
+    expect(drive.acl("/agents/x")).toEqual([rw(b)]);
+    expect(drive.acl(p.path)).toEqual([rw(a)]);
+    expect(log.error).toHaveBeenCalled();
+  });
+
+  test("a folder that holds only it is empty: a new project and a gone one use it", async () => {
+    const { drive, acl } = setup();
+    const a = await agent();
+    const { folderId } = await acl.exclusive((lists) => lists.create("new"));
+    expect(await drive.list("/shared/new")).toMatchObject([{ name: ".brownie", kind: "dir" }]);
+    expect(await acl.exclusive((lists) => lists.create("new"))).toEqual({ folderId });
+
+    const p = await project(a);
+    await acl.attempt([job(p)]);
+    await drive.removeFolder(p.path);
+    const { id } = await drive.setAcl(p.path, []);
+    await drive.setAcl(guardOf(p.path), []);
+    await acl.attempt([job(p)]);
+    expect(await storedId(p.id)).toBe(id);
+    expect(drive.acl(p.path)).toEqual([rw(a)]);
+  });
+
+  test.each<[string, (drive: Fake) => Promise<unknown>]>([
+    ["with a file in it", (d) => d.write("/shared/new/.brownie/x", Buffer.from("x"))],
+    ["with a folder in it", (d) => d.setAcl("/shared/new/.brownie/x", [])],
+    ["that is a file", (d) => d.write("/shared/new/.brownie", Buffer.from("x"))],
+    ["beside a folder of a name like it", (d) => d.setAcl("/shared/new/.brownie2", [])],
+    ["of a folder below", (d) => d.setAcl("/shared/new/sub/.brownie", [])],
+  ])("a folder with one %s isn't empty", async (_, put) => {
+    const { drive, acl } = setup();
+    await put(drive);
+    const lists = drive.acls();
+    await expect(acl.exclusive((l) => l.create("new"))).rejects.toMatchObject({ code: "taken" });
+    expect(drive.acls()).toEqual(lists);
+  });
+
+  test("a folder that is put back has history on, also when that failed at first", async () => {
+    const { drive, acl, pass } = setup();
+    const p = await project(await agent());
+    await acl.attempt([job(p)]);
+    for (const down of [false, true]) {
+      await drive.move(p.path, "/else/where");
+      await drive.setAnchor("/else/where", "off");
+      const setAnchor = drive.setAnchor;
+      if (down)
+        drive.setAnchor = async () => {
+          throw refused();
+        };
+      await acl.attempt([job(p)]);
+      expect(drive.anchor(p.path)).toBe(down ? "off" : "on");
+      drive.setAnchor = setAnchor;
+      await pass(1000);
+      expect(drive.anchor(p.path)).toBe("on");
+    }
+  });
+});
+
+describe("a shared folder among an agent's files", () => {
+  const places: [string, (ref: string) => string][] = [
+    ["as its Claude config folder", (ref) => claudeConfigFolder(ref)],
+    ["as its Codex home", (ref) => codexHomeFolder(ref)],
+    ["as `rules`", (ref) => `${codexHomeFolder(ref)}/rules`],
+    ["deeper in `rules`", (ref) => `${codexHomeFolder(ref)}/rules/a/b`],
+  ];
+  test.each(
+    places.flatMap(([what, of]) => ["a project", "Everyone"].map((w) => [what, w, of] as const)),
+  )(
+    "%s (%s): no file in it gets a list, its history stays, and it is put back at once",
+    async (_, which, of) => {
+      const { drive, acl, log } = setup();
+      const manager = await agent();
+      const a = await agent({ reportsTo: manager });
+      const p = await project(a);
+      await acl.attempt([{ kind: "shared" }]);
+      const path = which === "Everyone" ? EVERYONE : p.path;
+      for (const f of ["CLAUDE.md", "config.toml", "x.rules", "rules/y.rules"])
+        await drive.write(`${path}/${f}`, Buffer.from("x"));
+      const at = of(testRef(a));
+      await drive
+        .write(`${codexHomeFolder(testRef(a))}/AGENTS.md`, Buffer.from("x"))
+        .catch(() => {});
+      if ((await drive.stat(at))?.kind === "dir") await drive.removeFolder(at);
+      await drive.move(path, at);
+      await unassign(p.id, a);
+      await t.sql`update agents set archived_at = now() where id = ${a}`;
+
+      const anchors: string[] = [];
+      const setAnchor = drive.setAnchor;
+      drive.setAnchor = async (to, history) => {
+        if (history === "off") anchors.push(to);
+        return setAnchor(to, history);
+      };
+      await acl.attempt([{ kind: "agent", agentId: a }]);
+      const inIt = [...drive.acls()].filter(([x]) => x.startsWith(`${at}/`) && x !== guardOf(at));
+      expect(inIt).toEqual([]);
+      expect(anchors).not.toContain(at);
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({ path: at }),
+        "A shared folder is among an agent's files",
+      );
+
+      // No timer has run.
+      await acl.attempt([]);
+      expect(await text(drive, `${path}/CLAUDE.md`)).toBe("x");
+      const lists = [...drive.acls()].filter(([x]) => x.startsWith(`${path}/`));
+      expect(lists).toEqual([[guardOf(path), []]]);
+      expect(drive.anchor(path)).toBe("on");
+      expect(drive.acl(path)).not.toContainEqual(rw(a));
+    },
+  );
+
+  test("in the place of its own folder: the agent and its manager are off its list at once", async () => {
+    const { drive, acl } = setup();
+    const a = await agent({ reportsTo: await agent() });
+    const b = await agent();
+    const p = await project(b);
+    await acl.attempt([job(p)]);
+    await drive.move(p.path, agentFolder(testRef(a)));
+    await acl.attempt([{ kind: "agent", agentId: a }]);
+    await acl.attempt([]);
+    expect(await drive.stat(agentFolder(testRef(a)))).toBeUndefined();
+    expect(drive.acl(p.path)).toEqual([rw(b)]);
+  });
+
+  test("a link in the place of a config folder: nothing is written on what it links to", async () => {
+    const { drive, acl } = setup();
+    const a = await agent();
+    const p = await project(await agent());
+    await acl.attempt([job(p)]);
+    await drive.write(`${p.path}/CLAUDE.md`, Buffer.from("x"));
+    await drive.link(claudeConfigFolder(testRef(a)), p.path);
+    await acl.attempt([{ kind: "agent", agentId: a }]);
+    expect(drive.acl(`${p.path}/CLAUDE.md`)).toBeUndefined();
+    expect(drive.anchor(p.path)).toBe("on");
+  });
+});
+
 describe("a folder that isn't at its place", () => {
   type Which = "a project" | "Everyone";
   const both = ["a project", "Everyone"] as const;
@@ -819,7 +1096,7 @@ describe("a folder that isn't at its place", () => {
     const stored = async () =>
       which === "Everyone"
         ? (await t.sql`select everyone_folder_id as id from team_settings`)[0]?.id
-        : folderId(p.id);
+        : storedId(p.id);
     await t.sql`update agents set drive_generation = 1 where id = ${a}`;
     const right = (at: string) => {
       expect(s.drive.acl(at)).toContainEqual(rw(a, 1));
@@ -1009,7 +1286,7 @@ describe("a folder that isn't at its place", () => {
         const [list, id, own] = [
           drive.acl(theirs),
           (await drive.stat(theirs))?.id,
-          await folderId(p.id),
+          await storedId(p.id),
         ];
         await drive.move(p.path, AWAY);
         await drive.move(theirs, p.path);
@@ -1026,15 +1303,15 @@ describe("a folder that isn't at its place", () => {
 
     test("another project's folder at a gone one's place: it goes back, and the gone one is made again", async () => {
       const { drive, acl, a, b, p, q, pass } = await two();
-      const theirs = await folderId(q.id);
+      const theirs = await storedId(q.id);
       await drive.removeFolder(p.path);
       await drive.move(q.path, p.path);
       await acl.attempt([job(p)]);
       await pass(1000);
       expect((await drive.stat(q.path))?.id).toBe(theirs);
       expect(drive.acl(q.path)).toEqual([rw(b)]);
-      expect((await drive.stat(p.path))?.id).toBe(await folderId(p.id));
-      expect(await folderId(p.id)).not.toBe(theirs);
+      expect((await drive.stat(p.path))?.id).toBe(await storedId(p.id));
+      expect(await storedId(p.id)).not.toBe(theirs);
       expect(drive.acl(p.path)).toEqual([rw(a)]);
     });
 
@@ -1117,7 +1394,7 @@ describe("a folder that isn't at its place", () => {
       async (_, leave) => {
         const { drive, acl, a, p, q } = await two();
         const { path } = p;
-        const id = await folderId(p.id);
+        const id = await storedId(p.id);
         await leave(drive, p, q);
         await drive.write(`${path}/other.md`, Buffer.from("other"));
         const removal = acl.exclusive(async (lists) => {
@@ -1206,7 +1483,7 @@ describe("a folder that isn't at its place", () => {
         "%s is at its path right before the write: that is logged, and every project gets its own list at once",
         async (_, arrive) => {
           const { drive, acl, b, p, q, log } = await stuck();
-          const id = await folderId(q.id);
+          const id = await storedId(q.id);
           const move = drive.move;
           before(drive, "setAcl", AWAY, async () => {
             await move(AWAY, "/else/again");
@@ -1253,7 +1530,7 @@ describe("a folder that isn't at its place", () => {
       "it got the list of %s, at that one's place, and then went elsewhere: nobody stays on it, and it gets its own back once its place is free",
       async (which) => {
         const { drive, acl, a, b, p, theirs, pass } = await swappable(which);
-        const id = await folderId(p.id);
+        const id = await storedId(p.id);
         const move = drive.move;
         before(drive, "setAcl", theirs, async () => {
           await move(theirs, "/else/theirs");
@@ -1329,7 +1606,7 @@ describe("a folder that isn't at its place", () => {
 
     test("names both projects when they are at each other's place, and again after a restart", async () => {
       const { drive, acl, log, p, q, restart } = await two();
-      const [pId, qId] = [await folderId(p.id), await folderId(q.id)];
+      const [pId, qId] = [await storedId(p.id), await storedId(q.id)];
       await drive.move(p.path, AWAY);
       await drive.move(q.path, p.path);
       await drive.move(AWAY, q.path);
@@ -1390,7 +1667,9 @@ describe("a folder that isn't at its place", () => {
       listed.splice(0);
       await run();
       expect(left).toBe(2);
-      expect(listed.filter((at) => at !== p.path || which === "a project")).toEqual([AWAY]);
+      expect(listed.filter((at) => which === "a project" || !at.startsWith(p.path))).toEqual([
+        AWAY,
+      ]);
       expect(drive.acl(AWAY)).toEqual([]);
       const lines = [
         {
@@ -1515,7 +1794,7 @@ describe("a folder that isn't at its place", () => {
       ).rejects.toThrow("another folder");
       expect(await t.sql`select 1 from project_agents where project_id = ${p.id}`).toHaveLength(2);
       expect(log.error).toHaveBeenCalledWith(
-        expect.objectContaining({ place: p.path, id: await folderId(q.id) }),
+        expect.objectContaining({ place: p.path, id: await storedId(q.id) }),
         expect.any(String),
       );
       // At once: no timer has run.
@@ -1594,16 +1873,16 @@ describe("a folder that isn't at its place", () => {
       before(drive, "setAcl", p.path, () => drive.link(p.path, q.path));
       await acl.attempt([job(p)]);
       await acl.attempt([]);
-      expect(await folderId(p.id)).not.toBe(await folderId(q.id));
+      expect(await storedId(p.id)).not.toBe(await storedId(q.id));
       expect(drive.acl(q.path)).toEqual([rw(b)]);
       await drive.unlink(p.path);
       await pass(1000);
-      expect((await drive.stat(p.path))?.id).toBe(await folderId(p.id));
+      expect((await drive.stat(p.path))?.id).toBe(await storedId(p.id));
     });
 
     test("another project's empty folder comes to a gone project's place: its id isn't stored, and both end with their own list", async () => {
       const { drive, acl, a, b, p, q, log, pass } = await two();
-      const theirs = await folderId(q.id);
+      const theirs = await storedId(q.id);
       await drive.removeFolder(p.path);
       before(drive, "setAcl", p.path, () => drive.move(q.path, p.path));
       await acl.attempt([job(p)]);
@@ -1612,7 +1891,7 @@ describe("a folder that isn't at its place", () => {
       await pass(1000);
       expect((await drive.stat(q.path))?.id).toBe(theirs);
       expect(drive.acl(q.path)).toEqual([rw(b)]);
-      expect(await folderId(p.id)).toBe((await drive.stat(p.path))?.id);
+      expect(await storedId(p.id)).toBe((await drive.stat(p.path))?.id);
       expect(drive.acl(p.path)).toEqual([rw(a)]);
     });
   });
@@ -1622,7 +1901,7 @@ describe("a folder that isn't at its place", () => {
       "on the folder of %s, at each other's place with its own (a restart in between: %s): its list is emptied again",
       async (which, again) => {
         const { drive, acl, a, p, theirs, swap, pass, restart } = await swappable(which);
-        const land = drive.hold("setAcl");
+        const land = drive.hold("setAcl", p.path);
         await timeouts(drive, acl.attempt([job(p)]));
         await swap();
         const now = again ? restart() : acl;
@@ -1639,7 +1918,7 @@ describe("a folder that isn't at its place", () => {
 
     test("on another project's folder, which is back at its own place by the second write: it gets its own list again", async () => {
       const { drive, acl, a, b, p, q, pass } = await two();
-      const land = drive.hold("setAcl");
+      const land = drive.hold("setAcl", p.path);
       await timeouts(drive, acl.attempt([job(p)]));
       await pass(1000);
       await drive.move(p.path, AWAY);
@@ -1659,7 +1938,7 @@ describe("a folder that isn't at its place", () => {
       async (which) => {
         const { drive, acl, a, p, theirs, pass } = await swappable(which);
         const list = drive.acl(theirs);
-        const land = drive.hold("setAcl");
+        const land = drive.hold("setAcl", p.path);
         await timeouts(drive, acl.attempt([job(p)]));
         await drive.move(p.path, AWAY);
         await drive.link(p.path, theirs);
@@ -1682,7 +1961,7 @@ describe("a folder that isn't at its place", () => {
       "through a link that something else has replaced since (another write without an answer in between: %s): the other project gets its own list again within a minute",
       async (again) => {
         const { drive, acl, a, b, p, q, pass } = await two();
-        const land = drive.hold("setAcl");
+        const land = drive.hold("setAcl", p.path);
         await timeouts(drive, acl.attempt([job(p)]));
         await drive.move(p.path, AWAY);
         await drive.link(p.path, q.path);
@@ -1692,7 +1971,7 @@ describe("a folder that isn't at its place", () => {
         await drive.unlink(p.path);
         if (again) {
           await drive.move(AWAY, p.path);
-          drive.hold("setAcl");
+          drive.hold("setAcl", p.path);
           await timeouts(drive, acl.attempt([job(p)]));
           expect(drive.acl(q.path)).toEqual([rw(a)]);
           await drive.move(p.path, AWAY);
@@ -1705,7 +1984,7 @@ describe("a folder that isn't at its place", () => {
 
     test("while a link is at its place, every list is written at its retries, which come no more often for it", async () => {
       const { drive, acl, p, q, pass } = await two();
-      const land = drive.hold("setAcl");
+      const land = drive.hold("setAcl", p.path);
       await timeouts(drive, acl.attempt([job(p)]));
       land();
       await drive.move(p.path, AWAY);
@@ -1734,7 +2013,7 @@ describe("a folder that isn't at its place", () => {
     test("on a folder of nobody's: that is closed, and a removal fails until the project's own is at its place", async () => {
       const { drive, acl, a, p, path, stored, whole, pass } = await placed("a project");
       const id = await stored();
-      const land = drive.hold("setAcl");
+      const land = drive.hold("setAcl", path);
       await timeouts(drive, acl.attempt([job(p)]));
       await drive.move(path, AWAY);
       land();
@@ -1751,7 +2030,7 @@ describe("a folder that isn't at its place", () => {
 
     test("for a project that is gone: nobody stays on the list of what is there", async () => {
       const { drive, acl, a, p, pass } = await placed("a project");
-      const land = drive.hold("setAcl");
+      const land = drive.hold("setAcl", p.path);
       await timeouts(drive, acl.attempt([job(p)]));
       await t.sql`delete from projects where id = ${p.id}`;
       await drive.removeFolder(p.path);

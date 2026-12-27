@@ -147,6 +147,56 @@ export function driveContract(make: () => DriveClient) {
       expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
     });
 
+    test("a path through a link leads into what it links to, and an entry has the path asked for", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/t/a`, Buffer.from("a"));
+      const { id } = await drive.setAcl(`${root}/t/sub`, []);
+      await drive.link(`${root}/l`, `${root}/t`);
+      expect(await drive.stat(`${root}/l/sub`)).toMatchObject({ id, path: `${root}/l/sub` });
+      expect((await drive.list(`${root}/l`)).map((e) => e.path)).toEqual([
+        `${root}/l/a`,
+        `${root}/l/sub`,
+      ]);
+      expect((await drive.read(`${root}/l/a`))?.body.toString()).toBe("a");
+      expect(await drive.setAcl(`${root}/l/sub`, [])).toEqual({ id });
+      await drive.write(`${root}/l/b`, Buffer.from("b"));
+      await drive.setAnchor(`${root}/l/c`, "on");
+      await drive.move(`${root}/l/a`, `${root}/l/moved`);
+      await drive.remove(`${root}/l/b`);
+      await drive.removeFolder(`${root}/l/sub`);
+      expect((await drive.list(`${root}/t`)).map((e) => e.name).sort()).toEqual(["c", "moved"]);
+      expect((await drive.stat(`${root}/l`))?.kind).toBe("link");
+    });
+
+    test("nothing goes below a file", async () => {
+      const { drive, root } = fresh();
+      await drive.write(`${root}/f`, Buffer.from("f"));
+      for (const call of [
+        () => drive.setAcl(`${root}/f/x`, []),
+        () => drive.setAnchor(`${root}/f/x`, "on"),
+        () => drive.write(`${root}/f/x`, Buffer.from("x")),
+        () => drive.list(`${root}/f`),
+      ])
+        await expect(call()).rejects.toMatchObject({ status: 409, code: "not_a_directory" });
+      expect((await drive.read(`${root}/f`))?.body.toString()).toBe("f");
+    });
+
+    test("a list on a closed folder inside leaves the folder's id, and it moves and goes with the folder", async () => {
+      const { drive, root } = fresh();
+      const { id } = await drive.setAcl(`${root}/p`, []);
+      const guard = await drive.setAcl(`${root}/p/.g`, []);
+      expect(await drive.setAcl(`${root}/p/.g`, [])).toEqual(guard);
+      expect((await drive.list(`${root}/p`)).map((e) => [e.name, e.kind, e.id])).toEqual([
+        [".g", "dir", guard.id],
+      ]);
+      expect(await drive.list(`${root}/p/.g`)).toEqual([]);
+      await drive.move(`${root}/p`, `${root}/q`);
+      const at = await drive.find([id, guard.id]);
+      expect([at.get(id)?.path, at.get(guard.id)?.path]).toEqual([`${root}/q`, `${root}/q/.g`]);
+      await drive.removeFolder(`${root}/q`);
+      expect(await drive.find([id, guard.id])).toEqual(new Map());
+    });
+
     test("setAnchor goes to what a link links to, and a file refuses it", async () => {
       const { drive, root } = fresh();
       const { id } = await drive.setAcl(`${root}/target`, []);

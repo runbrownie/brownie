@@ -138,6 +138,7 @@ beforeEach(async () => {
     library: hostOnlyLibrary(hs, [], driveOfHome(home)),
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
+    hasSharedFolder: async () => false,
   });
   configs = testConfigStore(t.db, home, lock);
   brownieConfig = loadConfig({

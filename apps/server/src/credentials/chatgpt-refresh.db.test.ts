@@ -280,6 +280,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
       createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
     ]),
     generatedAcl: async () => [],
+    hasSharedFolder: async () => false,
     log: { info: log("info") },
   });
   const link = `${codexHomeFolder("dev")}/auth.json`;

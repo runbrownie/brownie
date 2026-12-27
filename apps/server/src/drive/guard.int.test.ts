@@ -5,12 +5,12 @@ import WebSocket from "ws";
 import { testRef } from "../test/principals.ts";
 import { type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
-import { agentFolder, EVERYONE, projectFolder, SHARED } from "./layout.ts";
+import { agentFolder, EVERYONE, guardOf, projectFolder, SHARED } from "./layout.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
  * What Brownie relies on in mindmount, which mindmount doesn't document: a folder that holds a closed folder (one with
- * an empty list) stays where it is for everyone who can't open that one, and they don't see it. Run as
+ * an empty list) stays where it is for everyone who can't open that one, and they don't see it. These tests fail when that closed folder isn't closed, or when mindmount changes any of this. Run as
  * `client.int.test.ts`: BROWNIE_DRIVE_TESTS=1 BROWNIE_DRIVE_URL=http://127.0.0.1:<port> BROWNIE_SECRET_KEY=<test secret>.
  *
  * Every refusal is checked with the drive's own reason, and has a control: the same request on an open folder (or a
@@ -19,8 +19,6 @@ import { DriveTokens, subjectOf } from "./tokens.ts";
 const url = process.env.BROWNIE_DRIVE_URL as string;
 const secret = process.env.BROWNIE_SECRET_KEY;
 const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
-
-const GUARD = ".brownie";
 
 type Json = Record<string, unknown>;
 type Call = {
@@ -323,7 +321,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
   const [mine, admin]: [DriveClient, DriveClient] = [client(agent), client(brownie)];
 
   const folder = kind === "Everyone" ? EVERYONE : projectFolder(name);
-  const guard = `${folder}/${GUARD}`;
+  const guard = guardOf(folder);
   const own = agentFolder(testRef(id));
   const other = projectFolder(`${name}-other`);
   /** As `folder`, but its `.brownie` is an ordinary folder that the agent can write. */
@@ -357,11 +355,11 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
     const everyone = await listOf(EVERYONE);
     had = {
       list: everyone.explicit ? await entriesOf(EVERYONE) : undefined,
-      guard: !!(await admin.stat(`${EVERYONE}/${GUARD}`)),
+      guard: !!(await admin.stat(guardOf(EVERYONE))),
     };
     for (const f of new Set([folder, other, EVERYONE])) {
       if (f !== EVERYONE) await admin.setAcl(f, []);
-      await admin.setAcl(`${f}/${GUARD}`, []);
+      await admin.setAcl(guardOf(f), []);
       await admin.setAnchor(f, "on");
       await grant(f);
     }
@@ -377,7 +375,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
     await clearFree();
     for (const f of [own, other, open, projectFolder(name)]) await admin.removeFolder(f);
     for (const f of ["taken", name]) await admin.removeFolder(`${EVERYONE}/${f}`);
-    if (!had.guard) await admin.removeFolder(`${EVERYONE}/${GUARD}`);
+    if (!had.guard) await admin.removeFolder(guardOf(EVERYONE));
     if (had.list) await admin.setAcl(EVERYONE, had.list);
     else await admin.removeFolder(EVERYONE);
   });
@@ -412,7 +410,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
     for (const f of [open, own]) for (const e of await admin.list(f)) await remove(e);
     await clearFree();
     await admin.setAcl(open, [me]);
-    await admin.setAcl(`${open}/${GUARD}`, [me]);
+    await admin.setAcl(guardOf(open), [me]);
     await admin.setAnchor(open, "on");
     await spare();
     const { etag } = await admin.write(`${p}/keep.md`, Buffer.from("keep"));
@@ -504,7 +502,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
     for (const r of inside) {
       // In the open folder the agent may rename it too.
       const by = r.by === "admin" && !r.name.endsWith("another name") ? brownie : agent;
-      await control(r, `${open}/${GUARD}`, by, `${open}/free`);
+      await control(r, guardOf(open), by, `${open}/free`);
     }
   }, 120_000);
 
@@ -560,7 +558,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
     const make = async (at: string, guarded: boolean) => {
       const stop = overAndOver(at);
       const made = (await admin.setAcl(at, [])).id;
-      if (guarded) await admin.setAcl(`${at}/${GUARD}`, []);
+      if (guarded) await admin.setAcl(guardOf(at), []);
       await admin.setAnchor(at, "on");
       await admin.setAcl(at, [me]);
       await expect.poll(async () => !!(await mine.stat(at)) || !(await admin.stat(at))).toBe(true);
@@ -581,7 +579,7 @@ describe.skipIf(!enabled).each(["a project", "Everyone"])("the guard of %s", (ki
 
   test("the agent doesn't see the guard", async () => {
     const file = `${folder}/${name}/seen.md`;
-    await mine.write(file, Buffer.from(`seen ${GUARD}`));
+    await mine.write(file, Buffer.from(`seen ${guard}`));
     const get = (path: string): Call => ({ method: "GET", path });
     const looks: Record<string, [Call, sees?: "nothing"]> = {
       list: [get(`/v1/list?${q(folder)}`)],

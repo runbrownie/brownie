@@ -42,6 +42,7 @@ const prepare = () =>
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses,
     generatedAcl: async () => [],
+    hasSharedFolder: async () => false,
     log: { info: (o, msg) => void logged.push({ o, msg }) },
     onSignInLost: async (_kind, accountKey, etag) => void lost.push([accountKey, etag]),
   });

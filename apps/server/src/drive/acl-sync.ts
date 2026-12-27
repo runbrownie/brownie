@@ -18,6 +18,7 @@ import {
   claudeConfigFolder,
   codexHomeFolder,
   EVERYONE,
+  guardOf,
   isGeneratedFile,
   KITS,
   LIBRARY,
@@ -99,8 +100,9 @@ const TRIES = 3;
 /** What `exclusive` gives its callback. The calls run one at a time, in the order they were made. */
 export interface ProjectLists {
   /**
-   * Makes the folder of a new project, with an empty list and history on, or uses an empty one that is nobody's. A
-   * `taken` DriveError for anything else that is there. The folder stays, also when this or the project's save fails.
+   * Makes the folder of a new project, with an empty list, its guard and history on, or uses an empty one that is
+   * nobody's. A `taken` DriveError for anything else that is there. The folder stays, also when this or the project's save
+   * fails.
    */
   create(folder: string): Promise<{ folderId: string }>;
   /**
@@ -149,6 +151,9 @@ type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): 
 
 const isFolder = (e: DriveEntry | undefined, id: string | null): boolean =>
   e?.kind === "dir" && id !== null && e.id === id;
+
+/** `p` is `dir` or below it. */
+const within = (p: string, dir: string): boolean => p === dir || p.startsWith(`${dir}/`);
 
 const entry = (s: Subject, write: boolean): AclEntry => ({
   principal: `user:${subjectOf(s.id, s.generation)}`,
@@ -217,8 +222,10 @@ export class AclSync {
   readonly #due = new Set<WriteJob>();
   /** What was logged about a folder that isn't at its place, so each is logged once. */
   readonly #awayLogged = new Set<string>();
-  /** The `shared` job is in the queue because a list reached another folder. */
+  /** The `shared` job is in the queue because a shared folder isn't where it should be. */
   #sharedQueued = false;
+  /** The ids of the shared folders whose history this run turned on, since each was last put back. */
+  readonly #historyOn = new Set<string>();
   #stopped = false;
 
   constructor(
@@ -347,6 +354,17 @@ export class AclSync {
     const [row] = await this.#rows(eq(agents.id, agentId));
     if (!row) return [];
     return (await this.#entries(row)).map((e) => ({ ...e, write: false }));
+  }
+
+  /**
+   * Whether a project's or Everyone's folder is at this path, above it or below it. Nothing of an agent's may be written
+   * there. The `shared` job, which puts it back, is then in the queue.
+   */
+  async hasSharedFolder(path: string): Promise<boolean> {
+    const found = await this.d.drive.find([...(await this.#sharedIds())]);
+    const there = [...found.values()].find((e) => within(e.path, path) || within(path, e.path));
+    if (there) this.#misplaced(there.path, there.id);
+    return there !== undefined;
   }
 
   /**
@@ -666,12 +684,12 @@ export class AclSync {
       there &&
       (there.kind !== "dir" ||
         (await this.#ownerOf(there.id)) ||
-        (await drive.list(place)).length > 0)
+        (await this.#holdsSomething(place)))
     )
       throw taken();
     const folderId = await this.#emptyFolder(place);
     if (folderId === undefined) throw taken();
-    await drive.setAnchor(place, "on");
+    await this.#turnHistoryOn(place, folderId);
     return { folderId };
   }
 
@@ -698,7 +716,9 @@ export class AclSync {
   async #writeAgent(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
     const { db, drive } = this.d;
     const entries = await this.#entries(row);
-    await drive.setAcl(agentFolder(row.ref), entries);
+    const shared = await this.#sharedIds();
+    const { id } = await drive.setAcl(agentFolder(row.ref), entries);
+    if (shared.has(id)) return this.#reachedAnother(agentFolder(row.ref), id);
     const sessions = await db
       .select({ ref: principals.ref })
       .from(agents)
@@ -714,10 +734,12 @@ export class AclSync {
         codexHomeFolder(row.ref, session),
       ]) {
         // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
-        // `setAnchor` would create the other harness's folder as an empty one.
-        if (!(await drive.stat(folder))) continue;
+        // `setAnchor` would create the other harness's folder as an empty one. What is written on a link goes to what
+        // it links to.
+        const there = await drive.stat(folder);
+        if (there?.kind !== "dir" || this.#isShared(there, shared)) continue;
         await drive.setAnchor(folder, "off");
-        for (const file of await this.#generatedFiles(row.ref, folder))
+        for (const file of await this.#generatedFiles(row.ref, folder, shared))
           await drive.setAcl(file, generated);
       }
   }
@@ -725,18 +747,35 @@ export class AclSync {
   /**
    * The files Brownie generated in one config folder of the agent (`isGeneratedFile`): the folder's own files, and
    * everything in a Codex home's `rules/`. A link never counts, and nothing else is walked (transcripts live here).
+   * No file inside a shared folder counts: those get no list of their own (projects spec §2.3).
    */
-  async #generatedFiles(ref: string, folder: string): Promise<string[]> {
+  async #generatedFiles(ref: string, folder: string, shared: Set<string>): Promise<string[]> {
     const base = agentFolder(ref);
     const out: string[] = [];
     const walk = async (dir: string, deep: boolean): Promise<void> => {
       for (const e of await this.d.drive.list(dir)) {
         if (e.kind === "file" && isGeneratedFile(e.path.slice(base.length + 1))) out.push(e.path);
-        else if (e.kind === "dir" && (deep || e.name === "rules")) await walk(e.path, true);
+        else if (e.kind === "dir" && (deep || e.name === "rules") && !this.#isShared(e, shared))
+          await walk(e.path, true);
       }
     };
     await walk(folder, false);
     return out;
+  }
+
+  /** The ids of every project's folder and Everyone's. */
+  async #sharedIds(): Promise<Set<string>> {
+    const rows = await this.d.db.select({ id: projects.folderId }).from(projects);
+    return new Set(
+      [...rows.map((r) => r.id), await this.#everyoneId()].filter((id) => id !== null),
+    );
+  }
+
+  /** This is a project's or Everyone's folder, where none belongs. */
+  #isShared(e: DriveEntry, shared: Set<string>): boolean {
+    if (e.id === null || !shared.has(e.id)) return false;
+    this.#misplaced(e.path, e.id);
+    return true;
   }
 
   async #everyoneId(): Promise<string | null> {
@@ -826,10 +865,36 @@ export class AclSync {
       if (!isFolder(await drive.stat(f.place), f.id))
         throw new NotAtPlaceError("The folder isn't at its place.", true);
     }
+    if (!this.#historyOn.has(f.id as string)) await this.#turnHistoryOn(f.place, f.id as string);
+    // No agent is ever on the list of a shared folder without its guard.
+    if (f.entries.length > 0) await this.#guard(f.place);
     const { id } = await drive.setAcl(f.place, f.entries);
     if (id === f.id) return;
     this.#reachedAnother(f.place, id);
     throw new NotAtPlaceError("The list was written on another folder.", false);
+  }
+
+  /** Closes the shared folder's guard, and makes it if it isn't there. */
+  async #guard(place: string): Promise<void> {
+    const { drive } = this.d;
+    const guard = guardOf(place);
+    // A list written on a link would go to what it links to.
+    if ((await drive.stat(guard))?.kind === "link") throw new Error(`${guard} is a link.`);
+    await drive.setAcl(guard, []);
+  }
+
+  /** Something is in the folder besides its guard. A guard is an empty folder, so one that holds something counts. */
+  async #holdsSomething(place: string): Promise<boolean> {
+    const { drive } = this.d;
+    for (const e of await drive.list(place))
+      if (e.path !== guardOf(place) || e.kind !== "dir" || (await drive.list(e.path)).length > 0)
+        return true;
+    return false;
+  }
+
+  async #turnHistoryOn(place: string, id: string): Promise<void> {
+    await this.d.drive.setAnchor(place, "on");
+    this.#historyOn.add(id);
   }
 
   /** The folder isn't at its place: moves it back if nothing is there, or makes it again if it is gone. */
@@ -840,6 +905,7 @@ export class AclSync {
     if (isFolder(there, f.id)) return;
     if (!real) return this.#make(f, there);
     if (there) throw await this.#blocked(f, there, real);
+    this.#historyOn.delete(f.id as string);
     try {
       await drive.move(real.path, f.place);
     } catch (err) {
@@ -867,7 +933,7 @@ export class AclSync {
       if (now) throw await this.#blocked(f, now);
       throw new NotAtPlaceError("The folder left its place while it was being made.", true);
     }
-    await drive.setAnchor(f.place, "on");
+    await this.#turnHistoryOn(f.place, id);
     await f.store(id);
     if (f.id !== null)
       this.#log.warn(
@@ -880,17 +946,19 @@ export class AclSync {
   }
 
   /**
-   * An empty list at the place, on the folder that is there or on a new one. Its id, or nothing when it isn't empty, is
-   * somebody's, or isn't what is at the place. The list goes before the look inside, so no agent can add to it after that.
+   * An empty list at the place, on the folder that is there or on a new one, and its guard. Its id, or nothing when it
+   * isn't empty, is somebody's, or isn't what is at the place. The list goes before the look inside, so no agent can add
+   * to it after that.
    */
   async #emptyFolder(place: string): Promise<string | undefined> {
     const { drive } = this.d;
     const { id } = await drive.setAcl(place, []);
     const owned = await this.#ownerOf(id);
     if (owned) this.#reachedAnother(place, id);
-    const holds = (await drive.list(place)).length > 0;
-    // Looked up after the list, so it was this folder that was looked into.
-    return !owned && !holds && isFolder(await drive.stat(place), id) ? id : undefined;
+    if (owned || (await this.#holdsSomething(place))) return undefined;
+    await this.#guard(place);
+    // Looked up last, so it was this folder that was looked into and got the guard.
+    return isFolder(await drive.stat(place), id) ? id : undefined;
   }
 
   /**
@@ -993,7 +1061,17 @@ export class AclSync {
 
   /** Another folder got a list: every project and Everyone gets its own again, right after this job. */
   #reachedAnother(place: string, id: string): void {
-    this.#log.error({ place, id }, "The list for a shared folder was written on another folder");
+    this.#log.error({ place, id }, "A list was written on another folder");
+    this.#queueShared();
+  }
+
+  /** A shared folder is where an agent's files belong: nothing is written there, and it is put back right after. */
+  #misplaced(path: string, id: string | null): void {
+    this.#log.error({ path, id }, "A shared folder is among an agent's files");
+    this.#queueShared();
+  }
+
+  #queueShared(): void {
     if (this.#sharedQueued) return;
     this.#sharedQueued = true;
     this.#background(async () => {

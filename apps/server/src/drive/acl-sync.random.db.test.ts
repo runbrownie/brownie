@@ -4,7 +4,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { AclSync, orgChangeJobs, type SyncJob } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, DriveError } from "./client.ts";
-import { ADMIN_ONLY_ROOTS, agentFolder, EVERYONE, SHARED } from "./layout.ts";
+import { ADMIN_ONLY_ROOTS, agentFolder, EVERYONE, guardOf, SHARED } from "./layout.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { subjectOf } from "./tokens.ts";
 
@@ -67,6 +67,7 @@ const CHANGING: readonly string[] = ["setAcl", "setAnchor", "move", "removeFolde
 /**
  * `harsh`: changes come far more often. `settled`: after every step the late writes land and time passes, and then no
  * project's folder has another project's agents. Without it, writes are still on their way from one step to the next.
+ * After every list with agents on a shared folder, that folder's guard is closed.
  * `others`: folders that are nobody's leave the places too.
  */
 async function run(
@@ -106,6 +107,8 @@ async function run(
   const raw = { ...drive };
   /** Every path that a list with somebody on it was written at. */
   const listed = new Set<string>();
+  /** The shared folders that had agents and no closed guard. */
+  const unguarded: string[] = [];
   /** Calls that got no answer and that the drive has yet to carry out. */
   const late: (() => Promise<unknown>)[] = [];
   let uploaded: string[] = [];
@@ -195,7 +198,11 @@ async function run(
         if (method !== "setAcl") return real(...args);
         const [at, entries] = args as [string, AclEntry[]];
         if (entries.length > 0) listed.add(at);
-        return raw.setAcl(at, entries);
+        const out = await raw.setAcl(at, entries);
+        const on = entries.length > 0 && (await sharedIds()).includes(out.id);
+        const to = on && (await raw.find([out.id])).get(out.id)?.path;
+        if (to) unguarded.push(...(drive.acl(guardOf(to))?.length === 0 ? [] : [to]));
+        return out;
       };
       if (unanswered && method === "setAcl") {
         late.push(() => call().catch(() => {}));
@@ -379,6 +386,7 @@ async function run(
   for (let i = 0; i < 3; i++) await pass(MINUTE);
   acl.stop();
 
+  expect(unguarded, `seed ${seed}: no guard`).toEqual([]);
   // Outside /shared, a project's and Everyone's folders only ever get an empty list.
   const own = new Set<string>([...ADMIN_ONLY_ROOTS, ...agents.map((a) => agentFolder(testRef(a)))]);
   expect(

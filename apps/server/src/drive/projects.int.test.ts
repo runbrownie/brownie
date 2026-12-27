@@ -1,12 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { createClaudeAdapter } from "../harnesses/claude/index.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { AclSync } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
-import { agentFolder, projectFolder, SHARED } from "./layout.ts";
+import {
+  agentFolder,
+  claudeConfigFolder,
+  codexHomeFolder,
+  guardOf,
+  projectFolder,
+  SHARED,
+} from "./layout.ts";
+import { DrivePrepare } from "./prepare.ts";
+import { input } from "./testing/prepare-input.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
@@ -40,10 +53,10 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     );
 
   /** A project with one assigned agent, its folder made and holding `plan.md`. */
-  async function setup() {
+  async function setup(o: { reportsTo?: string } = {}) {
     const folder = `int-${randomUUID().slice(0, 8)}`;
     const agent = randomUUID();
-    await insertAgent(t.sql, { id: agent, handle: `pr-${agent.slice(0, 8)}` });
+    await insertAgent(t.sql, { id: agent, handle: `pr-${agent.slice(0, 8)}`, ...o });
     const [row] = await t.sql`insert into projects (name, name_key, folder)
       values ('P', ${folder}, ${folder}) returning id`;
     const projectId = row?.id as string;
@@ -71,7 +84,24 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     };
   }
 
-  test("an assigned agent can put nothing directly in /shared", async () => {
+  /** Writes a start's files for the agent, as its runner's start does. */
+  const start = (acl: AclSync, agent: string, harness: "claude" | "codex") =>
+    new DrivePrepare({
+      drive: admin,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses: createHarnessRegistry([
+        createClaudeAdapter({
+          bins: { host: "claude", docker: "claude" },
+          driver: new FakeDriver(),
+          verifyDriver: new FakeDriver(),
+        }),
+        createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+      ]),
+      generatedAcl: (id) => acl.generatedAcl(id),
+      hasSharedFolder: (at) => acl.hasSharedFolder(at),
+    }).prepare(input(testRef(agent), { ownerId: agent, harness }));
+
+  test("an assigned agent can put nothing directly in /shared, and its project's folder stays there", async () => {
     const { agent, path, stored, clean } = await setup();
     const mine = as(agent);
     const own = `${agentFolder(testRef(agent))}/notes`;
@@ -87,6 +117,8 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
       const tries = {
         "move the project's folder": await status(mine.move(path, free)),
+        "move the project's folder into its own": await status(mine.move(path, `${own}/x`)),
+        "delete the project's folder": await status(mine.removeFolder(path)),
         "write a file": await status(mine.write(`${free}.md`, Buffer.from("x"))),
         "write a file in a new folder": await status(mine.write(`${free}/x.md`, Buffer.from("x"))),
         "move its own folder": await status(mine.move(own, free)),
@@ -97,6 +129,8 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
         expect([403, 404], `${what}: ${got}`).toContain(got);
 
       expect((await admin.find([id])).get(id)?.path).toBe(path);
+      expect((await admin.list(path)).map((e) => e.path)).toContain(guardOf(path));
+      expect((await mine.list(path)).map((e) => e.name).sort()).toEqual(["plan.md", "work.md"]);
       expect(await admin.stat(free)).toBeUndefined();
       expect(await admin.stat(`${free}.md`)).toBeUndefined();
       expect((await admin.read(`${own}/a.md`))?.body.toString()).toBe("a");
@@ -111,6 +145,87 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   const soon = <T>(get: () => Promise<T>) => expect.poll(get, { timeout: 5000 });
   const reads = (who: string, at: string) => async () => (await as(who).read(at))?.body.toString();
   const elsewhere = () => `/int-${randomUUID().slice(0, 8)}`;
+
+  test.each(["claude", "codex"] as const)(
+    "an agent that was started (%s) can't move or delete its own folder or its config folder",
+    async (harness) => {
+      const { acl, agent, path, clean } = await setup();
+      const mine = as(agent);
+      const own = agentFolder(testRef(agent));
+      try {
+        await start(acl, agent, harness);
+        await mine.write(`${own}/notes/a.md`, Buffer.from("a"));
+        const config = (harness === "claude" ? claudeConfigFolder : codexHomeFolder)(
+          testRef(agent),
+        );
+        for (const at of [own, config]) {
+          expect(await status(mine.move(at, `${path}/x`)), at).toBe(403);
+          expect(await status(mine.removeFolder(at)), at).toBe(403);
+        }
+        // Control: a folder of its own without Brownie's files goes there.
+        await mine.move(`${own}/notes`, `${path}/x`);
+        expect((await admin.read(`${path}/x/a.md`))?.body.toString()).toBe("a");
+      } finally {
+        await clean();
+      }
+    },
+  );
+
+  test.each<[string, (ref: string) => string]>([
+    ["as an agent's config folder", codexHomeFolder],
+    ["as `rules` in it", (ref) => `${codexHomeFolder(ref)}/rules`],
+    ["deeper in `rules`", (ref) => `${codexHomeFolder(ref)}/rules/a/b`],
+  ])(
+    "a project's folder stands %s: a sync or a start puts it back, no file in it gets a list, and once the agent is removed neither it nor its manager reads any",
+    async (_, of) => {
+      const manager = randomUUID();
+      await insertAgent(t.sql, { id: manager, handle: `mg-${manager.slice(0, 8)}` });
+      const { acl, agent, path, projectId, stored, clean } = await setup({ reportsTo: manager });
+      const at = of(testRef(agent));
+      const files = ["AGENTS.md", "config.toml", "brownie.rules", "rules/brownie.rules"];
+      try {
+        const id = await stored();
+        for (const f of files) await admin.write(`${path}/${f}`, Buffer.from("theirs"));
+        await start(acl, agent, "codex");
+        await soon(reads(agent, `${path}/config.toml`)).toBe("theirs");
+        const stand = async () => {
+          if (await admin.stat(at)) await admin.removeFolder(at);
+          await admin.move(path, at);
+        };
+        const whole = async () => {
+          await acl.attempt([]);
+          expect((await admin.find([id])).get(id)?.path).toBe(path);
+          for (const f of files)
+            expect((await admin.read(`${path}/${f}`))?.body.toString(), f).toBe("theirs");
+        };
+        await stand();
+        await acl.attempt([{ kind: "agent", agentId: agent }]);
+        await whole();
+        await stand();
+        await expect(start(acl, agent, "codex")).rejects.toThrow("Start again in a minute.");
+        await whole();
+
+        await stand();
+        await acl.exclusive(async (lists) => {
+          await lists.write(projectId, { without: [agent] });
+          await t.sql`delete from project_agents where project_id = ${projectId}`;
+        });
+        await acl.attempt([{ kind: "agent", agentId: agent }]);
+        await whole();
+        for (const who of [agent, manager])
+          for (const f of files) await soon(reads(who, `${path}/${f}`)).toBeUndefined();
+        for (const f of files) {
+          const token = await (tokens as DriveTokens).admin();
+          const res = await fetch(`${url}/v1/acl?path=${encodeURIComponent(`${path}/${f}`)}`, {
+            headers: { authorization: `Bearer ${token}` },
+          });
+          expect(await res.json(), f).toMatchObject({ explicit: false });
+        }
+      } finally {
+        await clean();
+      }
+    },
+  );
 
   test("a project's folder that is elsewhere is put back, with its files and its list", async () => {
     const { acl, agent, path, projectId, stored, clean } = await setup();
@@ -138,7 +253,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       await acl.attempt([{ kind: "project", projectId }]);
       expect(await stored()).not.toBe(old);
       expect((await admin.stat(path))?.id).toBe(await stored());
-      expect(await admin.list(path)).toEqual([]);
+      expect((await admin.list(path)).map((e) => e.path)).toEqual([guardOf(path)]);
       await soon(() => status(mine.write(`${path}/more.md`, Buffer.from("more")))).toBe(200);
       const at = new Date();
       await new Promise((r) => setTimeout(r, 50));

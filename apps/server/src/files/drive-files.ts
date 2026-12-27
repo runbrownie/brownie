@@ -16,7 +16,7 @@ import {
   DriveError,
 } from "../drive/client.ts";
 import { removeEntry } from "../drive/folders.ts";
-import { ACCOUNTS, AGY_TOKEN_FILE, isGeneratedFile, TEAM } from "../drive/layout.ts";
+import { ACCOUNTS, AGY_TOKEN_FILE, isGeneratedFile, isGuardPath, TEAM } from "../drive/layout.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
@@ -177,6 +177,7 @@ export class DriveFiles {
 
   /** Where a link may lead: inside the browsed folder, and from an agent's folder into Team files to read. */
   private reachable(p: string, access: Access): boolean {
+    if (isGuardPath(p)) return false;
     if (within(p, this.root)) return true;
     return access === "read" && !this.isTeam && within(p, TEAM);
   }
@@ -224,6 +225,11 @@ export class DriveFiles {
       const last = i === segments.length - 1;
       cur = `${cur === "/" ? "" : cur}/${seg}`;
       this.refuseCredential(cur);
+      // A shared folder's guard isn't there for people, and nothing can take its name.
+      if (isGuardPath(cur))
+        throw access === "read"
+          ? notFound()
+          : new ApiError(422, "name_refused", DRIVE_NAME_REFUSED);
       // Below a missing folder nothing exists; the path is still built, so a save can name where it would go.
       if (missing) {
         entry = undefined;
@@ -256,7 +262,7 @@ export class DriveFiles {
         if (!r.entry) throw notFound();
         if (r.entry.kind !== "dir") throw new ApiError(422, "not_a_folder", "That isn't a folder.");
       }
-      const dirents = await this.drive.list(r.abs);
+      const dirents = (await this.drive.list(r.abs)).filter((e) => !isGuardPath(e.path));
       const rows = await Promise.all(
         dirents.map(async (d): Promise<FileEntry & { sort: number }> => {
           if (d.kind === "link") {
