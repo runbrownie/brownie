@@ -36,6 +36,15 @@ test("a folder is taken once", async () => {
   });
 });
 
+test("two projects never have one folder on the drive", async () => {
+  const id = "00000000-0000-4000-8000-000000000002";
+  await sql`insert into projects (name, name_key, folder, folder_id) values ('A', 'a', 'a', ${id})`;
+  await expect(
+    sql`insert into projects (name, name_key, folder, folder_id) values ('B', 'b', 'b', ${id})`,
+  ).rejects.toMatchObject({ code: "23505", constraint_name: "projects_folder_id_unique" });
+  await sql`delete from projects where folder = 'a'`;
+});
+
 test.each([
   ["a folder named everyone", { folder: "everyone" }, "projects_folder_not_everyone"],
   ["an empty name", { name: "" }, "projects_name_length"],

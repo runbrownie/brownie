@@ -16,8 +16,8 @@ export const projects = pgTable(
     nameKey: text("name_key").notNull().unique(),
     /** Made from the name once, never changed. */
     folder: text("folder").notNull().unique(),
-    /** The folder's id on the drive (§2.3). */
-    folderId: uuid("folder_id"),
+    /** The folder's id on the drive (§2.3): two projects never have one folder. */
+    folderId: uuid("folder_id").unique(),
     description: text("description").notNull().default(""),
     createdBy: text("created_by").references(() => principals.id),
     createdAt: ts("created_at").notNull().defaultNow(),

@@ -21,6 +21,7 @@ CREATE TABLE "projects" (
 	"delete_started_at" timestamp with time zone,
 	CONSTRAINT "projects_name_key_unique" UNIQUE("name_key"),
 	CONSTRAINT "projects_folder_unique" UNIQUE("folder"),
+	CONSTRAINT "projects_folder_id_unique" UNIQUE("folder_id"),
 	CONSTRAINT "projects_name_length" CHECK (char_length("projects"."name") BETWEEN 1 AND 40),
 	CONSTRAINT "projects_description_length" CHECK (char_length("projects"."description") <= 300),
 	CONSTRAINT "projects_folder_not_everyone" CHECK ("projects"."folder" <> 'everyone'),

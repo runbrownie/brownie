@@ -1,5 +1,5 @@
 {
-  "id": "70fc5249-7130-451c-a1a0-2cf6b0dec01f",
+  "id": "5a199377-632e-43a5-9781-74ace329de6a",
   "prevId": "3329e224-5095-4fca-b214-1a79042826f1",
   "version": "7",
   "dialect": "postgresql",
@@ -3222,6 +3222,13 @@
           "nullsNotDistinct": false,
           "columns": [
             "folder"
+          ]
+        },
+        "projects_folder_id_unique": {
+          "name": "projects_folder_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "folder_id"
           ]
         }
       },
