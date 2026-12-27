@@ -1,5 +1,5 @@
-import { beforeEach, expect, test } from "vitest";
-import type { DriveClient } from "../../../drive/client.ts";
+import { beforeEach, describe, expect, test } from "vitest";
+import { type DriveClient, DriveError } from "../../../drive/client.ts";
 import { createFakeDrive } from "../../../drive/testing/fake-drive.ts";
 import { ChatgptAccounts } from "./accounts.ts";
 
@@ -7,7 +7,7 @@ let drive: ReturnType<typeof createFakeDrive>;
 let accounts: ChatgptAccounts;
 beforeEach(() => {
   drive = createFakeDrive();
-  accounts = new ChatgptAccounts({ drive });
+  accounts = new ChatgptAccounts({ drive, aclDrive: drive });
 });
 
 const FILE = "/accounts/chatgpt/acct-1/auth.json";
@@ -36,6 +36,7 @@ test("remove deletes the account's folder and is quiet when it is gone", async (
 
 test("a store failure's message carries neither the account id nor the path", async () => {
   const failing = new ChatgptAccounts({
+    aclDrive: drive,
     drive: {
       ...drive,
       write: async () => {
@@ -53,6 +54,7 @@ test("a sign-in over an existing account file is a PUT with If-Match, never a de
   const before = await drive.stat(FILE);
   const calls: { op: string; path: string; ifMatch?: string; ifNoneMatch?: string }[] = [];
   const watched = new ChatgptAccounts({
+    aclDrive: drive,
     drive: {
       ...drive,
       write: async (p, body, o) => {
@@ -83,6 +85,7 @@ test("a sign-in that meets a write in between writes again over the newer file",
   await accounts.save("acct-1", Buffer.from('{"v":1}'));
   let first = true;
   const racing = new ChatgptAccounts({
+    aclDrive: drive,
     drive: {
       ...drive,
       write: async (p, body, o) => {
@@ -97,4 +100,77 @@ test("a sign-in that meets a write in between writes again over the newer file",
   });
   await racing.save("acct-1", Buffer.from('{"v":"signed-in"}'));
   expect((await drive.read(FILE))?.body.toString()).toBe('{"v":"signed-in"}');
+});
+
+describe("the closed folder in an account's folder", () => {
+  const FOLDER = "/accounts/chatgpt/acct-1";
+  const GUARD = `${FOLDER}/.brownie`;
+  const agent = { principal: "user:a.g0", write: true } as const;
+
+  test("is written before the first sign-in, and not for a later one", async () => {
+    const calls: string[] = [];
+    const watched = new ChatgptAccounts({
+      drive: {
+        ...drive,
+        write: async (p, body, o) => {
+          calls.push(`write ${p}`);
+          return drive.write(p, body, o);
+        },
+      } as DriveClient,
+      aclDrive: {
+        setAcl: async (p, entries) => {
+          calls.push(`list ${p} ${JSON.stringify(entries)}`);
+          return drive.setAcl(p, entries);
+        },
+      },
+    });
+    await watched.save("acct-1", Buffer.from('{"v":1}'));
+    expect(calls).toEqual([`list ${GUARD} []`, `write ${FILE}`]);
+    calls.length = 0;
+    await watched.save("acct-1", Buffer.from('{"v":2}'));
+    expect(calls).toEqual([`write ${FILE}`]);
+  });
+
+  test("is written too when a list made the folder again after a sign-out, and that list stays", async () => {
+    await accounts.save("acct-1", Buffer.from("{}"));
+    const letGo = drive.hold("setAcl", FOLDER);
+    const late = drive.setAcl(FOLDER, [agent]);
+    await accounts.remove("acct-1");
+    letGo();
+    await late;
+    expect(drive.acl(GUARD)).toBeUndefined();
+
+    await accounts.save("acct-1", Buffer.from('{"v":2}'));
+    expect(drive.acl(GUARD)).toEqual([]);
+    expect(drive.acl(FOLDER)).toEqual([agent]);
+    expect((await drive.read(FILE))?.body.toString()).toBe('{"v":2}');
+  });
+
+  test.each([
+    ["is refused", new DriveError(403, "forbidden", `no ${GUARD}`)],
+    ["gets no answer", new DriveError(504, "timeout", `no ${GUARD}`)],
+  ])("%s: the sign-in isn't saved, and the error is the store's own", async (_, err) => {
+    const failing = new ChatgptAccounts({
+      drive,
+      aclDrive: {
+        setAcl: async () => {
+          throw err;
+        },
+      },
+    });
+    await expect(failing.save("acct-1", Buffer.from("{}"))).rejects.toThrow(
+      /^Could not store the ChatGPT sign-in\.$/,
+    );
+    expect(await drive.stat(FILE)).toBeUndefined();
+  });
+
+  test("is a link: the sign-in isn't saved, and what it links to keeps its list", async () => {
+    await drive.setAcl("/agents/x", [agent]);
+    await drive.link(GUARD, "/agents/x");
+    await expect(accounts.save("acct-1", Buffer.from("{}"))).rejects.toThrow(
+      "Could not store the ChatGPT sign-in.",
+    );
+    expect(await drive.stat(FILE)).toBeUndefined();
+    expect(drive.acl("/agents/x")).toEqual([agent]);
+  });
 });

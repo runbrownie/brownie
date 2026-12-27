@@ -1502,6 +1502,18 @@ describe("the guard of a ChatGPT account's folder", () => {
     for (const at of [one, two]) expect(said).toContainEqual(expect.stringContaining(guardOf(at)));
     expect([drive.acl(one), drive.acl(two)]).toEqual([undefined, undefined]);
   });
+
+  test("one is refused and a later one gets no answer: both are in the log, and the job fails with the second", async () => {
+    const { drive, acl, log, one, two } = await accounts();
+    const [first, second] = [refused(), new DriveError(504, "timeout", "x")];
+    failing(drive, guardOf(one), () => first);
+    failing(drive, guardOf(two), () => second);
+    await expect(acl.syncAccounts()).rejects.toBe(second);
+    expect(log.error.mock.calls).toEqual([
+      [{ err: first }, expect.stringContaining(guardOf(one))],
+      [{ err: second, job: { kind: "accounts" } }, "Writing the drive's lists failed"],
+    ]);
+  });
 });
 
 describe("a shared folder among an agent's files", () => {

@@ -405,7 +405,7 @@ export function loggerOptions(config: Config) {
   };
 }
 
-/** The longest any one drive call in the lists' queue, or a start's list write, may take (projects spec §2.3). */
+/** The longest any one drive call in the lists' queue, or a start's or a sign-in's list write, may take (projects spec §2.3). */
 const ACL_TIMEOUT_MS = 10_000;
 
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
@@ -1102,7 +1102,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   carriers = () => reads.read(whoHasSkills);
   await acl.syncSkills();
-  // An account's list that is refused is logged and tried again, as a project's; a drive that doesn't answer stops the boot.
+  // Only a drive that doesn't answer stops the boot. Any other failure (a refused list, a refused listing, the database)
+  // is logged by `AclSync` and tried again, and Brownie starts.
   await acl.syncAccounts().catch((err) => {
     if (noAnswer(err)) throw err;
   });
@@ -1226,7 +1227,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, aclDrive }),
     agyAccounts: new AgyAccounts({ drive }),
     harnesses,
     readModel,

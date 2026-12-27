@@ -78,7 +78,7 @@ beforeAll(async () => {
   baseDeps = {
     db: t.db,
     vault,
-    accounts: new ChatgptAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, aclDrive: drive }),
     agyAccounts: new AgyAccounts({ drive }),
     harnesses,
     readModel,

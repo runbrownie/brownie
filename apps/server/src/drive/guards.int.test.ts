@@ -96,8 +96,9 @@ describe.skipIf(!enabled)("a ChatGPT account's folder, against mindmount", () =>
     await drive.setAcl(ACCOUNTS, []);
     const own = agentFolder(testRef(a));
     await drive.setAcl(own, [{ principal: `user:${subjectOf(a, 0)}`, write: true }]);
-    const accounts = new ChatgptAccounts({ drive });
-    await accounts.save("acct", Buffer.from("first"));
+    const accounts = new ChatgptAccounts({ drive, aclDrive: drive });
+    // Not with `save`, which closes the guard: the tests start without one.
+    await drive.write(file, Buffer.from("first"));
     /** A file moved over another, as a save that replaces the file does it. */
     const replace = async (from: string, to: string) => {
       const res = await fetch(`${url}/v1/move`, {
@@ -206,6 +207,21 @@ describe.skipIf(!enabled)("a ChatGPT account's folder, against mindmount", () =>
       expect(await read(s.other)).toBe("third");
       expect(await read(s.mine)).toBeUndefined();
       expect(await s.mine.list(`${s.own}/taken`)).toEqual([]);
+    } finally {
+      await s.end();
+    }
+  });
+
+  test("a first sign-in closes the guard, before any list is written", async () => {
+    const s = await account();
+    try {
+      await s.accounts.remove("acct");
+      await s.accounts.save("acct", Buffer.from("again"));
+      expect((await s.drive.stat(guard))?.kind).toBe("dir");
+      await s.openList();
+      expect((await s.mine.read(file))?.body.toString()).toBe("again");
+      expect((await s.mine.list(folder)).map((e) => e.name)).toEqual(["auth.json"]);
+      await expect(s.mine.move(folder, `${s.own}/taken`)).rejects.toMatchObject({ status: 403 });
     } finally {
       await s.end();
     }

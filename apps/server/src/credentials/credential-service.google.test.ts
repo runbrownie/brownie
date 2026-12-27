@@ -70,7 +70,7 @@ beforeAll(async () => {
   svc = new CredentialService({
     db: t.db,
     vault: new Vault("t".repeat(40)),
-    accounts: new ChatgptAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, aclDrive: drive }),
     agyAccounts: new AgyAccounts({ drive }),
     harnesses,
     readModel,

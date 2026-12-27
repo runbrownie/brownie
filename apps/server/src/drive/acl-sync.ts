@@ -1228,9 +1228,15 @@ export class AclSync {
           subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
         );
       } catch (err) {
-        if (noAnswer(err)) throw err;
+        const log = (e: unknown) =>
+          this.#log.error({ err: e }, this.#failure({ kind: "accounts" }, e));
+        if (noAnswer(err)) {
+          // The job fails with this one, so the first refused one is logged here.
+          if (failed) log(failed.err);
+          throw err;
+        }
         // One account that is refused skips no other. The job fails with the first, which `#fail` logs.
-        if (failed) this.#log.error({ err }, this.#failure({ kind: "accounts" }, err));
+        if (failed) log(err);
         else failed = { err };
       }
     }
