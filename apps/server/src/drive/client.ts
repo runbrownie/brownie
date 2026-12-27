@@ -14,6 +14,8 @@ export type DriveEntry = {
 export type AclEntry = { principal: `user:${string}` | `group:${string}`; write: boolean };
 
 export const DRIVE_NAME_REFUSED = "The drive doesn't allow this name.";
+export const DRIVE_OUTSIDE_FOLDER =
+  "A link in this path leads out of the agent's folder. Delete the link and try again.";
 export const DRIVE_TOO_LARGE = "Too large. The limit is 72 MB.";
 /** The largest file the drive takes: the mindmount API's request body limit. */
 export const DRIVE_MAX_BYTES = 72 * 1024 * 1024;
@@ -55,6 +57,11 @@ export interface DriveClient {
   /** Creates the folder when it's missing. */
   setAnchor(path: string, history: "on" | "off"): Promise<void>;
   restore(path: string, at: Date): Promise<void>;
+  /**
+   * This drive with a token for `folders` only: any other path is refused (403 `outside_folder`). `stat` and `list`
+   * are this client's own. `link`'s token also covers its target.
+   */
+  within(folders: readonly string[]): DriveClient;
 }
 
 type EntryMeta = components["schemas"]["EntryMeta"];
@@ -78,7 +85,7 @@ const encodePath = (p: string) =>
     .map((s) => encodeURIComponent(s))
     .join("/");
 
-async function failure(res: Response): Promise<DriveError> {
+async function failure(res: Response, limited: boolean): Promise<DriveError> {
   let code = "";
   let message = "";
   try {
@@ -90,6 +97,8 @@ async function failure(res: Response): Promise<DriveError> {
   }
   if (code === "invalid_path")
     return new DriveError(res.status, "name_refused", DRIVE_NAME_REFUSED);
+  if (res.status === 403 && limited)
+    return new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER);
   if (res.status === 403) return new DriveError(403, "forbidden", message || "Forbidden");
   if (res.status === 412) return new DriveError(412, "stale", message || "The file changed.");
   if (res.status === 413 || code === "too_large")
@@ -101,22 +110,33 @@ async function failure(res: Response): Promise<DriveError> {
   );
 }
 
+const DRIVE_CLOSED = "The drive closed the connection during the write.";
+
 /**
  * A write whose request failed before an answer: the body's own error (a stream that refused to go on, e.g. over a
  * cap) is the failure; anything else (the drive closed the connection mid-stream) is a drive error, never a 500.
  */
 function sendFailure(e: unknown): unknown {
   for (let c: unknown = e; c instanceof Error; c = c.cause) if (c instanceof DriveError) return c;
-  if (e instanceof TypeError)
-    return new DriveError(502, "drive_error", "The drive closed the connection during the write.");
+  if (e instanceof TypeError) return new DriveError(502, "drive_error", DRIVE_CLOSED);
   return e;
 }
 
-export function httpDriveClient(o: {
+type HttpDriveOptions = {
   url: string;
-  token: () => Promise<string>;
+  /** The server's token, for `paths` only when given. */
+  token: (paths?: readonly string[]) => Promise<string>;
   fetch?: typeof fetch;
-}): DriveClient {
+};
+
+export function httpDriveClient(o: HttpDriveOptions): DriveClient {
+  return driveClient(o);
+}
+
+function driveClient(
+  o: HttpDriveOptions,
+  limited?: { folders: readonly string[]; outer: DriveClient },
+): DriveClient {
   const base = o.url.replace(/\/$/, "");
   const doFetch = o.fetch ?? fetch;
 
@@ -127,10 +147,14 @@ export function httpDriveClient(o: {
       json?: unknown;
       body?: Buffer | NodeJS.ReadableStream;
       headers?: Record<string, string>;
+      /** What the token covers besides the client's folders. */
+      alsoCovers?: string;
     } = {},
   ): Promise<Response> => {
+    const { alsoCovers } = init;
+    const paths = limited && [...limited.folders, ...(alsoCovers ? [alsoCovers] : [])];
     const headers: Record<string, string> = {
-      authorization: `Bearer ${await o.token()}`,
+      authorization: `Bearer ${await o.token(paths)}`,
       ...init.headers,
     };
     let body: RequestInit["body"];
@@ -153,7 +177,7 @@ export function httpDriveClient(o: {
   const query = (p: string, extra: Record<string, string> = {}) =>
     `?${new URLSearchParams({ path: p, ...extra }).toString()}`;
   const ok = async (res: Response) => {
-    if (!res.ok) throw await failure(res);
+    if (!res.ok) throw await failure(res, !!limited);
     return res;
   };
   /** A 404 is an answer, not a failure: free the connection by cancelling the unread body. */
@@ -162,9 +186,20 @@ export function httpDriveClient(o: {
   };
   const json = async <T>(res: Response) => (await ok(res)).json() as Promise<T>;
   const file = (p: string) => `/v1/files${encodePath(p)}`;
+  /** The drive may close a long write before its answer is read: a read of the path says whether it's refused. */
+  const closedWrite = async (p: string, closed: DriveError): Promise<DriveError> => {
+    try {
+      const found = await client.readStream(p);
+      (found?.body as Readable | undefined)?.destroy();
+    } catch (e) {
+      if (e instanceof DriveError && e.code === "outside_folder") return e;
+    }
+    return closed;
+  };
 
-  return {
+  const client: DriveClient = {
     async stat(p) {
+      if (limited) return limited.outer.stat(p);
       const res = await call("GET", `/v1/stat${query(p)}`);
       if (res.status === 404) {
         missing(res);
@@ -173,6 +208,7 @@ export function httpDriveClient(o: {
       return toEntry(await json<EntryMeta>(res));
     },
     async list(p) {
+      if (limited) return limited.outer.list(p);
       const out: DriveEntry[] = [];
       let cursor: string | null | undefined;
       do {
@@ -214,8 +250,11 @@ export function httpDriveClient(o: {
       const headers: Record<string, string> = {};
       if (opts.ifMatch) headers["if-match"] = opts.ifMatch;
       if (opts.ifNoneMatch) headers["if-none-match"] = opts.ifNoneMatch;
-      const res = await call("PUT", file(p), { body, headers }).catch((e: unknown) => {
-        throw sendFailure(e);
+      const res = await call("PUT", file(p), { body, headers }).catch(async (e: unknown) => {
+        const err = sendFailure(e);
+        if (limited && err instanceof DriveError && err.message === DRIVE_CLOSED)
+          throw await closedWrite(p, err);
+        throw err;
       });
       const meta = await json<EntryMeta>(res);
       return { etag: meta.etag ?? "" };
@@ -240,7 +279,7 @@ export function httpDriveClient(o: {
     },
     // The API takes absolute paths; the mount shows the link relative to its folder.
     async link(p, target) {
-      await ok(await call("POST", "/v1/links", { json: { path: p, target } }));
+      await ok(await call("POST", "/v1/links", { json: { path: p, target }, alsoCovers: target }));
     },
     async unlink(p) {
       await ok(await call("DELETE", `/v1/links${query(p)}`));
@@ -263,5 +302,11 @@ export function httpDriveClient(o: {
     async restore(p, at) {
       await ok(await call("POST", "/v1/restore", { json: { path: p, at: at.toISOString() } }));
     },
+    within(folders) {
+      if (limited) throw new Error("already limited");
+      if (folders.length === 0) throw new Error("no folders");
+      return driveClient(o, { folders: [...folders], outer: client });
+    },
   };
+  return client;
 }

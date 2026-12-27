@@ -101,7 +101,7 @@ export async function startStandIn(o: {
   const key = ssh2.utils.generateKeyPairSync("ed25519", { comment: marker });
   const hosts = new WorkspaceHosts();
   const tokens = new DriveTokens(driveIssuer(secret));
-  const drive = httpDriveClient({ url, token: () => tokens.admin() });
+  const drive = httpDriveClient({ url, token: (paths) => tokens.admin(paths) });
   let dir = "";
   let driveSocket: DriveSocket | undefined;
   let listener: Awaited<ReturnType<typeof startAgentListener>> | undefined;

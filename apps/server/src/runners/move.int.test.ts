@@ -37,7 +37,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
 
   test("a workload holding the old generation's token can no longer write or read anywhere it reached", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
     const as = (id: string, generation: number) => {
       const token = tokens.workload(id, generation);
       return httpDriveClient({ url: url as string, token: async () => token });

@@ -3,6 +3,7 @@ import {
   type AclEntry,
   DRIVE_MAX_BYTES,
   DRIVE_NAME_REFUSED,
+  DRIVE_OUTSIDE_FOLDER,
   DRIVE_TOO_LARGE,
   type DriveClient,
   type DriveEntry,
@@ -14,7 +15,20 @@ const MAX_SEGMENT_BYTES = 255;
 type File = { id: string; version: number; body: Buffer; modifiedAt: string };
 type Version = { at: number; body: Buffer | null };
 
+/** A folder a token can name: from the root, without an empty or dot segment or a slash at the end. */
+const isFolderPath = (p: string) =>
+  p === "/" ||
+  (p.startsWith("/") &&
+    !p
+      .slice(1)
+      .split("/")
+      .some((s) => ["", ".", ".."].includes(s)));
+
 const notFound = () => new DriveError(404, "not_found", "not found");
+const outside = () => new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER);
+const badFolder = () => new DriveError(401, "unauthenticated", "token has an invalid paths claim");
+const exists = () => new DriveError(409, "already_exists", "already exists");
+const invalid = (message: string) => new DriveError(400, "invalid_request", message);
 const parent = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
 const under = (p: string, dir: string) => p.startsWith(dir === "/" ? "/" : `${dir}/`);
 
@@ -130,6 +144,23 @@ export function createFakeDrive(): DriveClient & {
     record(p, body);
     return etagOf(f);
   };
+  /** Where a write to `p` goes: the target when `p` itself is a link. */
+  const written = (p: string) => {
+    let to = p;
+    for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
+    return to;
+  };
+  /** `p` after every link on the way, and after the one at `p` itself unless `atLink`. */
+  const resolved = (p: string, atLink = false, hops = 0): string => {
+    if (p === "/") return p;
+    const dir = resolved(parent(p), false, hops);
+    const at = `${dir === "/" ? "" : dir}/${p.slice(p.lastIndexOf("/") + 1)}`;
+    // A link made through another link is kept under the path it was made with.
+    const target = atLink ? undefined : (links.get(p) ?? links.get(at));
+    if (target === undefined) return at;
+    if (hops === 16) throw outside();
+    return resolved(target, false, hops + 1);
+  };
 
   return {
     async stat(p) {
@@ -155,9 +186,7 @@ export function createFakeDrive(): DriveClient & {
     // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
       const bytes = await readAll(body);
-      let to = p;
-      for (let hops = 0; links.has(to) && hops < 16; hops++) to = links.get(to) as string;
-      return { etag: put(to, bytes, o) };
+      return { etag: put(written(p), bytes, o) };
     },
     async copy(from, to, o) {
       const f = files.get(from);
@@ -253,6 +282,95 @@ export function createFakeDrive(): DriveClient & {
       });
       if (back.length === 0) throw notFound();
       for (const [k, body] of back) put(k, Buffer.from(body));
+    },
+    // As the real drive: a path is covered as it was asked for and as it is after its links.
+    within(folders) {
+      if (folders.length === 0) throw new Error("no folders");
+      const own = [...folders];
+      const covered = (p: string, paths: string[]) => {
+        if (!paths.every(isFolderPath)) throw badFolder();
+        if (!paths.some((f) => p === f || p.startsWith(`${f}/`))) throw outside();
+      };
+      const check = (p: string, paths = own) => {
+        checkName(p);
+        for (const at of [p, written(p), resolved(p)]) covered(at, paths);
+      };
+      /** For a call on the entry itself, which may be a link. */
+      const checkEntry = (p: string, paths = own) => {
+        checkName(p);
+        for (const at of [p, resolved(p, true)]) covered(at, paths);
+      };
+      const taken = (p: string) => !!(entry(p) ?? entry(resolved(p, true)));
+      const refuseLink = (p: string) => {
+        if (links.has(p) || links.has(resolved(p, true))) throw invalid("path is a link");
+      };
+      // Its methods, also when one was replaced.
+      const drive: DriveClient = this;
+      return {
+        stat: (p) => drive.stat(p),
+        list: (p) => drive.list(p),
+        async read(p) {
+          check(p);
+          return drive.read(p);
+        },
+        async readStream(p) {
+          check(p);
+          return drive.readStream(p);
+        },
+        async write(p, body, o) {
+          check(p);
+          return drive.write(p, body, o);
+        },
+        async copy(from, to, o) {
+          check(from);
+          check(to);
+          return drive.copy(from, to, o);
+        },
+        async move(from, to) {
+          checkEntry(from);
+          checkEntry(to);
+          if (taken(to)) throw exists();
+          return drive.move(from, to);
+        },
+        async remove(p) {
+          checkEntry(p);
+          refuseLink(p);
+          return drive.remove(p);
+        },
+        async removeFolder(p) {
+          checkEntry(p);
+          refuseLink(p);
+          return drive.removeFolder(p);
+        },
+        async link(p, target) {
+          const paths = [...own, target];
+          checkEntry(p, paths);
+          check(target, paths);
+          if (taken(p)) throw exists();
+          if (under(resolved(p, true), resolved(target)))
+            throw invalid("a link cannot target one of its own ancestors");
+          return drive.link(p, target);
+        },
+        async unlink(p) {
+          checkEntry(p);
+          return drive.unlink(p);
+        },
+        async setAcl(p, entries) {
+          check(p);
+          return drive.setAcl(p, entries);
+        },
+        async setAnchor(p, h) {
+          check(p);
+          return drive.setAnchor(p, h);
+        },
+        async restore(p, at) {
+          check(p);
+          return drive.restore(p, at);
+        },
+        within() {
+          throw new Error("already limited");
+        },
+      };
     },
     acl: (p) => acls.get(p),
     anchor: (p) => anchors.get(p),

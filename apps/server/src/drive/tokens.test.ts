@@ -35,6 +35,33 @@ test("the admin token is reused until 60 s before it expires, then a fresh one i
   expect(await tokens.admin()).toBe(next);
 });
 
+test("an admin token for folders names them, and one without folders names none", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  expect(claimsOf(await tokens.admin(["/a"]))).toMatchObject({ scope: "fs:admin", paths: ["/a"] });
+  expect(claimsOf(await tokens.admin())).not.toHaveProperty("paths");
+});
+
+test("the same folders in another order reuse the token, and other folders get their own", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  const both = await tokens.admin(["/b", "/a"]);
+  vi.advanceTimersByTime(1_000);
+  expect(await tokens.admin(["/a", "/b"])).toBe(both);
+  expect(claimsOf(await tokens.admin(["/a"])).paths).toEqual(["/a"]);
+  expect(claimsOf(await tokens.admin(["/a,/b"])).paths).toEqual(["/a,/b"]);
+  vi.advanceTimersByTime(9 * 60_000);
+  expect(await tokens.admin(["/a", "/b"])).not.toBe(both);
+});
+
+test("an expired token is dropped when another one is minted", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  const start = Date.now();
+  const first = await tokens.admin(["/a"]);
+  vi.advanceTimersByTime(9 * 60_000);
+  await tokens.admin(["/b"]);
+  vi.setSystemTime(start + 1_000);
+  expect(await tokens.admin(["/a"])).not.toBe(first);
+});
+
 test("a workload token names the principal's generation, can read and write, and lasts an hour", () => {
   const c = claimsOf(new DriveTokens(driveIssuer(SECRET)).workload("p-123", 4));
   expect(c).toMatchObject({ sub: "p-123.g4", scope: "fs:read fs:write" });
