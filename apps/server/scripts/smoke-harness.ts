@@ -123,6 +123,7 @@ const harnesses = createHarnessRegistry([
 // The start's generated files go to the same in-memory drive: a real Claude run needs a mounted drive to read them.
 const prepare = new DrivePrepare({
   drive,
+  aclDrive: drive,
   library,
   harnesses,
   generatedAcl: async () => [],

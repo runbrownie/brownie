@@ -39,6 +39,7 @@ const harnesses = createHarnessRegistry([
 const prepare = () =>
   new DrivePrepare({
     drive,
+    aclDrive: drive,
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses,
     generatedAcl: async () => [],

@@ -255,6 +255,7 @@ describe("a start that is writing its files while the person is disabled", () =>
   const preparing = (drive: ReturnType<typeof createFakeDrive>, acl: AclSync) =>
     new DrivePrepare({
       drive,
+      aclDrive: drive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses,
       generatedAcl: (id) => acl.generatedAcl(id),

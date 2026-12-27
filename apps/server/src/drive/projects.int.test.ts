@@ -100,6 +100,7 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   const start = (acl: AclSync, agent: string, harness: "claude" | "codex" | "antigravity") =>
     new DrivePrepare({
       drive: admin,
+      aclDrive: admin,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses: createHarnessRegistry([
         createClaudeAdapter({

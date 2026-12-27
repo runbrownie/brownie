@@ -127,6 +127,8 @@ export class DrivePrepare {
   constructor(
     private readonly d: {
       drive: DriveClient;
+      /** The drive as `AclSync` calls it, each call with its time limit: for the start's list writes. */
+      aclDrive: Pick<DriveClient, "setAcl">;
       /** Every listed Library skill resolves through the Library at a start (spec §6.4). */
       library: Pick<LibraryIndex, "resolveSkill">;
       harnesses: HarnessRegistry;
@@ -197,7 +199,7 @@ export class DrivePrepare {
         await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });
-      await drive.setAcl(path, acl).catch((err) => {
+      await this.d.aclDrive.setAcl(path, acl).catch((err) => {
         // Also when the list is still right at the end of the start: access may change before the late write lands.
         if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
         throw err;

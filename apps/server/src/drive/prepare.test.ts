@@ -9,7 +9,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
-import { type AclEntry, DriveError } from "./client.ts";
+import { type AclEntry, type DriveClient, DriveError, httpDriveClient } from "./client.ts";
 import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { input, skill } from "./testing/prepare-input.ts";
@@ -47,9 +47,11 @@ const prepareOf = (
   hasSharedFolder?: (path: string) => Promise<boolean>,
   rewriteAcl?: (id: string) => void,
   onUnansweredAcl?: (id: string) => void,
+  aclDrive?: DriveClient,
 ) =>
   new DrivePrepare({
     drive,
+    aclDrive: aclDrive ?? drive,
     library: {
       resolveSkill: async (name) =>
         name === "review"
@@ -126,6 +128,44 @@ test.each([
   );
   await expect(start).rejects.toBe(failure);
   expect(asked).toEqual(told);
+});
+
+test("a list write that hangs fails the start at its own limit, and the agent's lists are then written again", async () => {
+  const id = randomUUID();
+  await insertAgent(t.sql, { id, handle: `dev-${id.slice(0, 8)}` });
+  const acl = new AclSync({ db: t.db, drive });
+  // The server's client for the lists, over a drive that never answers. The start's own client has no limit.
+  const hanging = httpDriveClient({
+    url: "http://drive",
+    token: async () => "token",
+    timeoutMs: 20,
+    fetch: (_url, init) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      }),
+  });
+  const rewrites: Promise<void>[] = [];
+  const prepare = prepareOf(
+    (owner) => acl.generatedAcl(owner),
+    undefined,
+    undefined,
+    (owner) => void rewrites.push(acl.rewriteUnanswered(owner)),
+    hanging,
+  );
+  const ref = testRef(id);
+
+  await expect(prepare.prepare(input(ref, { ownerId: id }))).rejects.toMatchObject({
+    status: 504,
+    code: "timeout",
+    message: "The drive didn't answer in time.",
+  });
+  await Promise.all(rewrites);
+  acl.stop();
+
+  expect(rewrites).toHaveLength(1);
+  expect(drive.acl(`/agents/${ref}/.claude-config/settings.json`)).toEqual(
+    await acl.generatedAcl(id),
+  );
 });
 
 test("a link in a generated file's place is replaced by the file, and its target is untouched", async () => {

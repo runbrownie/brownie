@@ -156,6 +156,7 @@ async function setup(o: {
   const library = hostOnlyLibrary(hs);
   const prepare = new DrivePrepare({
     drive: driveOfHome(home),
+    aclDrive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],

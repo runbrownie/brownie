@@ -134,6 +134,7 @@ beforeEach(async () => {
   const library = hostOnlyLibrary(hs, [], driveOfHome(home));
   drivePrepare = new DrivePrepare({
     drive: driveOfHome(home),
+    aclDrive: driveOfHome(home),
     // The start links a Library skill to its folder on the drive, where the Library mirrors a host skill.
     library: hostOnlyLibrary(hs, [], driveOfHome(home)),
     harnesses: testHarnesses(new FakeDriver()),

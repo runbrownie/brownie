@@ -270,6 +270,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
   );
   const prepare = new DrivePrepare({
     drive,
+    aclDrive: drive,
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses: createHarnessRegistry([
       createClaudeAdapter({

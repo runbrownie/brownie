@@ -405,7 +405,7 @@ export function loggerOptions(config: Config) {
   };
 }
 
-/** The longest any one drive call in the lists' queue may take (projects spec §2.3). */
+/** The longest any one drive call in the lists' queue, or a start's list write, may take (projects spec §2.3). */
 const ACL_TIMEOUT_MS = 10_000;
 
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
@@ -823,6 +823,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
+    aclDrive,
     library,
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
