@@ -6,8 +6,8 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
-import type { DriveClient } from "../drive/client.ts";
-import { accountFile, codexHomeFolder } from "../drive/layout.ts";
+import { type DriveClient, DriveError } from "../drive/client.ts";
+import { accountFile, accountFolder, codexHomeFolder } from "../drive/layout.ts";
 import { DrivePrepare, type PrepareInput } from "../drive/prepare.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
@@ -68,7 +68,7 @@ let codex: {
   during?: () => Promise<void>;
 };
 const writes: { path: string; ifMatch?: string }[] = [];
-/** The links, by path, made on the drive itself, and the folders its limited clients were made for. */
+/** What was read or changed, by path, on the drive itself, and the folders its limited clients were made for. */
 const direct: string[] = [];
 const folders: (readonly string[])[] = [];
 
@@ -125,11 +125,15 @@ beforeEach(() => {
   };
 });
 
-/** The drive, its writes recorded with their `If-Match`, and which client the links are made with. */
+/** The drive, its limited clients' writes recorded with their `If-Match`, and what is done on the drive itself. */
 const recorded = (): DriveClient => ({
   ...drive,
+  read: async (p) => {
+    direct.push(p);
+    return drive.read(p);
+  },
   write: async (p, body, o) => {
-    writes.push({ path: p, ...(o?.ifMatch ? { ifMatch: o.ifMatch } : {}) });
+    direct.push(p);
     return drive.write(p, body, o);
   },
   link: async (p, target) => {
@@ -146,7 +150,14 @@ const recorded = (): DriveClient => ({
   },
   within: (f) => {
     folders.push(f);
-    return drive.within(f);
+    const limited = drive.within(f);
+    return {
+      ...limited,
+      write: async (p, body, o) => {
+        writes.push({ path: p, ...(o?.ifMatch ? { ifMatch: o.ifMatch } : {}) });
+        return limited.write(p, body, o);
+      },
+    };
   },
 });
 
@@ -225,6 +236,9 @@ test("the refreshed file is written in place with If-Match, so the agents' links
 
   expect(await refresher().refresh(a)).toBe("written");
   expect(writes).toEqual([{ path: accountFile(a), ifMatch: before?.etag }]);
+  // Read and written with a token for the account's folder.
+  expect(folders).toEqual([[accountFolder(a)], [accountFolder(a)]]);
+  expect(direct).toEqual([]);
   for (const ref of ["ag1", "ag2"])
     expect(await drive.stat(`${codexHomeFolder(ref)}/auth.json`)).toMatchObject({
       kind: "link",
@@ -360,7 +374,7 @@ test("the sweep puts a link back with the token for that agent's folder", async 
       linkTarget: accountFile(a),
     });
   expect(await drive.stat(`${codexHomeFolder("ag2")}/auth.json`)).toBeUndefined();
-  expect(folders).toEqual([["/agents/ag1"], ["/agents/ag2"], ["/agents/ag3"]]);
+  expect(folders).toEqual([[accountFolder(a)], ["/agents/ag1"], ["/agents/ag2"], ["/agents/ag3"]]);
   expect(direct).toEqual([]);
   expect(logs.filter((l) => l.msg === "chatgpt.link_refused").map((l) => l.o)).toEqual([
     { agent: "ag2", account: a },
@@ -404,6 +418,102 @@ test("a permanent refresh failure marks the account lost and shows nothing else"
   // A lost sign-in isn't run through Codex again on every sweep.
   await refresher(carriers).run();
   expect(codex.runs).toBe(1);
+});
+
+/** An account with its credential row and a file that is due. */
+async function signedIn() {
+  const a = account();
+  const id = randomUUID();
+  await t.db.insert(schema.credentials).values({
+    id,
+    name: `chat-${a}`,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: a,
+  });
+  const file = authFile(a, { expires: NOW, lastRefresh: NOW });
+  await drive.write(accountFile(a), file);
+  const row = async () =>
+    (await t.db.select().from(schema.credentials).where(eq(schema.credentials.id, id)))[0];
+  return { a, file, row, before: await row() };
+}
+/** From now on the account's folder leads elsewhere. */
+const leadElsewhere = async (a: string) => {
+  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.link(accountFolder(a), "/elsewhere/x");
+};
+const REFUSED = (a: string) => ({
+  level: "warn",
+  o: { err: expect.any(DriveError), account: a },
+  msg: "chatgpt.account_refused",
+});
+
+test("a refused account file leaves the sign-in as it was, and the sweep goes on to the others", async () => {
+  const [refused, other] = [await signedIn(), await signedIn()];
+  await leadElsewhere(refused.a);
+  const etag = (await drive.stat(accountFile(refused.a)))?.etag;
+  await drive.write(`${codexHomeFolder("ag1")}/config.toml`, Buffer.from(""));
+  await drive.write(`${codexHomeFolder("ag1")}/auth.json`, Buffer.from("own"));
+  const agents = [{ id: randomUUID(), ref: "ag1", handle: "ag1" }];
+
+  await refresher([
+    { accountKey: refused.a, credential: "A", agents },
+    { accountKey: other.a, credential: "B", agents: [] },
+  ]).run();
+
+  expect(await refused.row()).toEqual(refused.before);
+  expect((await drive.read(accountFile(refused.a)))?.body).toEqual(refused.file);
+  expect((await drive.read(`${codexHomeFolder("ag1")}/auth.json`))?.body.toString()).toBe("own");
+  expect(logs.filter((l) => l.level !== "info")).toEqual([REFUSED(refused.a)]);
+  expect((await tokensOf(other.a)).refresh_token).toBe("rt-2");
+  expect(codex.runs).toBe(1);
+
+  // Also when an agent's report asks for it, and a model list.
+  const o = { force: true, ...(etag ? { startEtag: etag } : {}) };
+  expect(await refresher().refresh(refused.a, o)).toBe("refused");
+  expect(await listModels(refused.a)).toEqual([]);
+  expect(await refused.row()).toEqual(refused.before);
+  expect(codex.runs).toBe(1);
+
+  // The next sweep tries again.
+  await drive.unlink(accountFolder(refused.a));
+  await refresher([{ accountKey: refused.a, credential: "A", agents: [] }]).run();
+  expect((await tokensOf(refused.a)).refresh_token).toBe("rt-3");
+});
+
+test("a refused account file that has nothing at its path isn't a missing one", async () => {
+  const s = await signedIn();
+  await drive.remove(accountFile(s.a));
+  await leadElsewhere(s.a);
+  expect(await refresher().refresh(s.a)).toBe("refused");
+  expect(await s.row()).toEqual(s.before);
+});
+
+test.each(["answers", "times out"])(
+  "a refused write-back leaves the sign-in as it was, when Codex %s",
+  async (how) => {
+    const s = await signedIn();
+    codex.during = () => leadElsewhere(s.a);
+    if (how === "times out") codex.hangMs = 60_000;
+
+    expect(await refresher([], { timeoutMs: 100 }).refresh(s.a)).toBe("refused");
+
+    expect(codex.runs).toBe(1);
+    expect(await s.row()).toEqual(s.before);
+    expect((await drive.read(accountFile(s.a)))?.body).toEqual(s.file);
+    expect(logs).toContainEqual(REFUSED(s.a));
+    expect(JSON.stringify(logs)).not.toMatch(/rt-\d|at-new/);
+  },
+);
+
+test("a model list whose write-back is refused still answers, and changes nothing", async () => {
+  const s = await signedIn();
+  modelListCodex({ refreshes: true, during: () => leadElsewhere(s.a) });
+  expect((await listModels(s.a)).map((m) => m.id)).toEqual(["gpt-6-luna"]);
+  expect((await drive.read(accountFile(s.a)))?.body).toEqual(s.file);
+  expect(await s.row()).toEqual(s.before);
+  expect(logs).toContainEqual(REFUSED(s.a));
 });
 
 test("a fresh sign-in written while Codex ran is never marked lost", async () => {

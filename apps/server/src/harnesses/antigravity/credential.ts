@@ -1,5 +1,5 @@
 import { GOOGLE_SIGN_IN_LOST } from "@brownie/shared";
-import type { DriveClient } from "../../drive/client.ts";
+import { type DriveClient, DriveError } from "../../drive/client.ts";
 import { removeEntry } from "../../drive/folders.ts";
 import { AGY_TOKEN_ACCOUNT_FILE, AGY_TOKEN_FILE, agyAccountTokenFile } from "../../drive/layout.ts";
 import { AccountLostError, WorkspaceError } from "../../workspace/errors.ts";
@@ -36,17 +36,32 @@ export function deliverAgyCredential(c: ResolvedCredential): CredentialDelivery 
 export const agySignInAgain = (name: string): string =>
   `Antigravity credential ${name} needs you to sign in again.`;
 
+const NO_ACCOUNT_DRIVE = "A sign-in's start has no drive client for its account.";
+
 /**
  * A start's check of the account's token file (spec §8), with the admin token: a missing one is a lost sign-in, and the
  * start fails as one (`AccountLostError`, kind `google`; the start names the credential, `agySignInAgain`). Its bytes
  * are never read, only its presence. Returns the file's etag: an agent refused later is weighed by it
- * (`SignInLost.raise`), so a sign-in made since is never marked lost.
+ * (`SignInLost.raise`), so a sign-in made since is never marked lost. `accountDrive` has a token for the account's
+ * folder: when it's refused there, or the drive doesn't answer, that error is the start's and the sign-in isn't lost.
  */
-export async function checkAgyAccountFile(drive: DriveClient, accountKey: string): Promise<string> {
-  const file = await drive.stat(agyAccountTokenFile(accountKey));
-  if (file?.kind !== "file")
-    throw new AccountLostError(GOOGLE_SIGN_IN_LOST, accountKey, undefined, "google");
-  return file.etag;
+export async function checkAgyAccountFile(
+  drive: DriveClient,
+  accountDrive: DriveClient | undefined,
+  accountKey: string,
+): Promise<string> {
+  const at = agyAccountTokenFile(accountKey);
+  const file = await drive.stat(at);
+  if (file?.kind === "file") return file.etag;
+  if (!accountDrive) throw new Error(NO_ACCOUNT_DRIVE);
+  // The file's folder, not the file: a token file that is itself a link is a lost sign-in.
+  try {
+    await accountDrive.read(at.slice(0, at.lastIndexOf("/")));
+  } catch (err) {
+    // The drive's answer for a folder it allows.
+    if (!(err instanceof DriveError && err.code === "is_a_directory")) throw err;
+  }
+  throw new AccountLostError(GOOGLE_SIGN_IN_LOST, accountKey, undefined, "google");
 }
 
 /**
@@ -91,7 +106,7 @@ export async function syncAgyTokenLink(
     if (record) await removeEntry(drive, record);
     return { link: "none" };
   }
-  if (!accountDrive) throw new Error("A sign-in's start has no drive client for its account.");
+  if (!accountDrive) throw new Error(NO_ACCOUNT_DRIVE);
   const target = agyAccountTokenFile(accountKey);
   if (cur?.kind === "link" && cur.linkTarget === target) {
     // A link made before the record existed: what agy writes through it is this account's.

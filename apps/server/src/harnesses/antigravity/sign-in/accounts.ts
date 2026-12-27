@@ -1,4 +1,4 @@
-import type { DriveClient } from "../../../drive/client.ts";
+import { type DriveClient, isOutsideFolder } from "../../../drive/client.ts";
 import { agyAccountFolder, agyAccountTokenFile } from "../../../drive/layout.ts";
 
 const STORE_FAILED = "Could not store the Google sign-in.";
@@ -12,12 +12,18 @@ export function isAgyAccountKey(key: string): boolean {
 
 /**
  * One token file per Google account on the drive, `/accounts/antigravity/<key>/.gemini/<AGY_TOKEN_FILE>` (spec §8),
- * written with the admin token, opaque: its bytes are never parsed, logged or put in an error. Agents reach it through
- * server links, so after the first write it is only ever rewritten in place (`If-Match`), never removed and recreated:
- * `ChatgptAccounts` for agy.
+ * written with a token for the account's folder, opaque: its bytes are never parsed, logged or put in an error. Agents
+ * reach it through server links, so after the first write it is only ever rewritten in place (`If-Match`), never removed
+ * and recreated: `ChatgptAccounts` for agy.
  */
 export class AgyAccounts {
-  constructor(private readonly d: { drive: DriveClient }) {}
+  constructor(
+    private readonly d: {
+      drive: DriveClient;
+      /** Told of a file the drive refused, by account key. */
+      log?: { warn(o: object, msg: string): void };
+    },
+  ) {}
 
   private check(key: string): void {
     if (!isAgyAccountKey(key)) throw new Error("invalid account key");
@@ -27,11 +33,12 @@ export class AgyAccounts {
   async save(key: string, bytes: Buffer): Promise<void> {
     this.check(key);
     const file = agyAccountTokenFile(key);
+    const drive = this.d.drive.within([agyAccountFolder(key)]);
     try {
       for (let attempt = 1; ; attempt++) {
-        const cur = await this.d.drive.stat(file);
+        const cur = await drive.stat(file);
         try {
-          await this.d.drive.write(
+          await drive.write(
             file,
             bytes,
             cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" as const },
@@ -41,7 +48,8 @@ export class AgyAccounts {
           if ((err as { code?: string }).code !== "stale" || attempt >= SAVE_ATTEMPTS) throw err;
         }
       }
-    } catch {
+    } catch (err) {
+      if (isOutsideFolder(err)) this.d.log?.warn({ err, account: key }, "google.account_refused");
       // The real error names the account's path; what leaves here never does.
       throw new Error(STORE_FAILED);
     }

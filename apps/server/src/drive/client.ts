@@ -28,11 +28,17 @@ export class DriveError extends Error {
     message: string,
     /** `outside_folder`: the folders the client was made for. For the server only, never in a message or an answer. */
     readonly folders?: readonly string[],
+    /** `outside_folder`: the drive's own answer. For the server's log only, as `folders`. */
+    cause?: DriveError,
   ) {
-    super(message);
+    super(message, cause && { cause });
     this.name = "DriveError";
   }
 }
+
+/** Whether a client made for some folders was refused a path that isn't in them. */
+export const isOutsideFolder = (e: unknown): boolean =>
+  e instanceof DriveError && e.code === "outside_folder";
 
 export interface DriveClient {
   stat(path: string): Promise<DriveEntry | undefined>;
@@ -100,9 +106,12 @@ async function failure(res: Response, folders?: readonly string[]): Promise<Driv
   }
   if (code === "invalid_path")
     return new DriveError(res.status, "name_refused", DRIVE_NAME_REFUSED);
-  if (res.status === 403 && folders)
-    return new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER, folders);
-  if (res.status === 403) return new DriveError(403, "forbidden", message || "Forbidden");
+  if (res.status === 403) {
+    const own = new DriveError(403, "forbidden", message || "Forbidden");
+    return folders
+      ? new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER, folders, own)
+      : own;
+  }
   if (res.status === 412) return new DriveError(412, "stale", message || "The file changed.");
   if (res.status === 413 || code === "too_large")
     return new DriveError(413, "too_large", DRIVE_TOO_LARGE);

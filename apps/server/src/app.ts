@@ -1188,8 +1188,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ drive }),
-    agyAccounts: new AgyAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, log: app.log }),
+    agyAccounts: new AgyAccounts({ drive, log: app.log }),
     harnesses,
     readModel,
     runtimes,

@@ -680,6 +680,8 @@ export class CredentialService {
         throw err;
       }
     const r = await this.d.harnesses.get(row.harness).verifyCredential(row.kind, value);
+    // The account's file was refused: the person is told it couldn't be checked, and the credential stays as it was.
+    if (!r.ok && r.refused) this.assertVerified(r);
     // A lost Google sign-in (marked by its `lastError`, as ChatGPT's is) is marked by `SignInLost`, under the account's
     // lock and only while its token file is still the one the check found lost: a Sign in again landing meanwhile is
     // never marked. It tells people the way a refusal does (its agents' count and the one Inbox item).

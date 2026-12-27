@@ -404,6 +404,23 @@ test.each([
   expect(await text("/elsewhere/x/brownie.rules")).toBe("x");
 });
 
+test("a start whose skills folder leads elsewhere says so when the agent has a skill of its own", async () => {
+  await drive.write("/elsewhere/x/mine/SKILL.md", Buffer.from("x"));
+  await drive.link("/agents/dev/skills", "/elsewhere/x");
+  // As the real drive, a look follows the link.
+  const { stat } = drive;
+  drive.stat = (p) => stat(p.replace("/agents/dev/skills/", "/elsewhere/x/"));
+  const skills = [skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" })];
+  for (const harness of ["claude", "codex"] as const) {
+    const err = await prepareOf()
+      .prepare(input("dev", { skills, harness }))
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WorkspaceError);
+    expect(err).toMatchObject({ message: `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}` });
+  }
+  expect(await text("/elsewhere/x/mine/SKILL.md")).toBe("x");
+});
+
 test("a refusal in the account's folder stays the drive's own error", async () => {
   await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
   await drive.link(accountFolder("k1"), "/elsewhere/x");

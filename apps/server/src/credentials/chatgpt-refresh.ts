@@ -3,8 +3,8 @@ import { CHATGPT_SIGN_IN_LOST, GOOGLE_SIGN_IN_LOST, type SignInKind } from "@bro
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Exec } from "../agents/event-store.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
-import type { DriveClient } from "../drive/client.ts";
-import { accountFile, agentFolder, codexHomeFolder } from "../drive/layout.ts";
+import { type DriveClient, isOutsideFolder } from "../drive/client.ts";
+import { accountFile, accountFolder, agentFolder, codexHomeFolder } from "../drive/layout.ts";
 import { AUTH_FILE, syncAccountLink } from "../harnesses/codex/credential.ts";
 import {
   type AuthTokens,
@@ -38,7 +38,8 @@ export function refreshDue(auth: Buffer, now: Date): boolean {
 
 /**
  * What one account's refresh came to; nothing of it is shown to people unless the sign-in is lost. `stale`: the file
- * is no longer the one the asker started with (`startEtag`), so Codex didn't run.
+ * is no longer the one the asker started with (`startEtag`), so Codex didn't run. `refused`: the drive refused the
+ * account's file, which says nothing about the sign-in: everything stays as it was, and the next sweep tries again.
  */
 export type RefreshOutcome =
   | "fresh"
@@ -47,7 +48,8 @@ export type RefreshOutcome =
   | "unchanged"
   | "lost"
   | "failed"
-  | "stale";
+  | "stale"
+  | "refused";
 
 /**
  * The lock every write of an account's file and lost mark takes (`pg_advisory_xact_lock`), across servers. `kind`: whose
@@ -149,7 +151,8 @@ export class ChatgptRefresh {
     for (const c of await this.d.carriers()) {
       if (this.stopped) return;
       try {
-        if (!(await markedLost(this.d.db, c.accountKey))) await this.refresh(c.accountKey);
+        if (!(await markedLost(this.d.db, c.accountKey)))
+          if ((await this.refresh(c.accountKey)) === "refused") continue;
         await this.restoreLinks(c);
       } catch (err) {
         this.d.log.error({ err, account: c.accountKey }, "refreshing a ChatGPT sign-in failed");
@@ -167,6 +170,7 @@ export class ChatgptRefresh {
    * said it couldn't refresh this file, `SignInLost.confirm`). `startEtag`: the file that agent started with; under the
    * lock, a file that has moved on from it is `stale` and a sign-in already marked is `lost`, with no Codex run, so
    * agents reporting at once cause one refresh. A copy Codex refreshed before its call failed is still written back.
+   * The file is read and written with a token for the account's folder; a refusal is `refused`, never a lost sign-in.
    */
   async refresh(
     accountKey: string,
@@ -191,7 +195,8 @@ export class ChatgptRefresh {
     return this.d.db.transaction(async (tx) => {
       await lockAccount(tx, accountKey);
       const file = accountFile(accountKey);
-      const cur = await drive.read(file);
+      const cur = await this.readFile(accountKey);
+      if (cur === "refused") return "refused";
       if (startEtag !== undefined) {
         if (await markedLost(tx, accountKey)) return "lost";
         if (cur && cur.etag !== startEtag) {
@@ -223,7 +228,7 @@ export class ChatgptRefresh {
         // Codex may have refreshed the copy before the call failed: its new tokens are the only live ones.
         if (!r.copy) return "failed";
         const back = await this.writeBack(accountKey, cur, before, r.copy);
-        return back === "written" ? "written" : back === "raced" ? "raced" : "failed";
+        return back === "written" || back === "raced" || back === "refused" ? back : "failed";
       }
       const back = await this.writeBack(accountKey, cur, before, r.auth);
       if (back === "other") {
@@ -239,16 +244,35 @@ export class ChatgptRefresh {
     });
   }
 
+  /** The account's file, read with a token for the account's folder. A refusal is logged. */
+  private async readFile(
+    accountKey: string,
+  ): Promise<{ body: Buffer; etag: string } | undefined | "refused"> {
+    try {
+      return await this.d.drive.within([accountFolder(accountKey)]).read(accountFile(accountKey));
+    } catch (err) {
+      return this.refused(accountKey, err);
+    }
+  }
+
+  /** A refusal of the account's file, logged; any other error is thrown on. */
+  private refused(accountKey: string, err: unknown): "refused" {
+    if (!isOutsideFolder(err)) throw err;
+    this.d.log.warn({ err, account: accountKey }, "chatgpt.account_refused");
+    return "refused";
+  }
+
   /**
    * Writes a copy Codex left back into the account file in place (`If-Match` on the file it ran on), when it is the
    * same account with new tokens. `raced`: someone wrote a newer file meanwhile (412), which is kept, with no retry.
+   * Written with a token for the account's folder; `refused`: the drive refused it, and the file is as it was.
    */
   private async writeBack(
     accountKey: string,
     cur: { etag: string },
     before: AuthTokens | undefined,
     copy: Buffer,
-  ): Promise<"written" | "raced" | "unchanged" | "other"> {
+  ): Promise<"written" | "raced" | "unchanged" | "other" | "refused"> {
     const { drive, log } = this.d;
     const after = parseAuth(copy);
     if (!after || after.accountId !== accountKey) return "other";
@@ -259,9 +283,11 @@ export class ChatgptRefresh {
     )
       return "unchanged";
     try {
-      await drive.write(accountFile(accountKey), copy, { ifMatch: cur.etag });
+      await drive
+        .within([accountFolder(accountKey)])
+        .write(accountFile(accountKey), copy, { ifMatch: cur.etag });
     } catch (err) {
-      if ((err as { code?: string }).code !== "stale") throw err;
+      if ((err as { code?: string }).code !== "stale") return this.refused(accountKey, err);
       log.info({ account: accountKey }, "chatgpt.refresh_raced");
       return "raced";
     }
@@ -273,7 +299,7 @@ export class ChatgptRefresh {
    * as `refresh`, so the two never spend one refresh token side by side. When Codex refreshed the copy on the way, it is
    * written back in place with `If-Match`, as a refresh's is: a 412 means someone wrote a newer file meanwhile, which
    * is kept, with no retry. `run` hands the copy back even when its call failed. Undefined when the account has no
-   * file.
+   * file, or the drive refused it.
    */
   async runOnCopy<T>(
     accountKey: string,
@@ -281,8 +307,8 @@ export class ChatgptRefresh {
   ): Promise<T | undefined> {
     return this.d.db.transaction(async (tx) => {
       await lockAccount(tx, accountKey);
-      const cur = await this.d.drive.read(accountFile(accountKey));
-      if (!cur) return undefined;
+      const cur = await this.readFile(accountKey);
+      if (!cur || cur === "refused") return undefined;
       const r = await run(cur.body);
       if (
         r.copy &&

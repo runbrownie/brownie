@@ -20,6 +20,8 @@ export type VerifyResult =
       message: string;
       /** A lost Google sign-in: the etag of the token file found lost (missing: no file), so only it is marked. */
       accountEtag?: string;
+      /** The drive refused the account's file: it says nothing about the credential, so nothing is recorded. */
+      refused?: true;
     };
 
 /**

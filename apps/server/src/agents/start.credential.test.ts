@@ -7,9 +7,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
 import { DRIVE_OUTSIDE_FOLDER } from "../drive/client.ts";
-import { accountFolder, codexHomeFolder } from "../drive/layout.ts";
+import { accountFolder, agyAccountFolder, codexHomeFolder } from "../drive/layout.ts";
 import { DrivePrepare } from "../drive/prepare.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
@@ -337,13 +338,16 @@ describe("a start refused by the drive", () => {
     const harnesses = createHarnessRegistry([
       baseAdapter,
       createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+      createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
     ]);
+    const lost: string[] = [];
     const prepare = new DrivePrepare({
       drive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses,
       generatedAcl: async () => [],
       log: silentLog,
+      onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
     });
     const startError: Error = await createPrepareStart({ ...deps, harnesses, prepare })(a, {
       agentToken: "tok",
@@ -370,7 +374,7 @@ describe("a start refused by the drive", () => {
     const event = (await h.store.after(h.agentId, 0, 100)).at(-1)?.event;
     expect(event).toEqual({ type: "error", source: "spawn", message: (thrown as Error).message });
     expect(h.rt.live()).toMatchObject({ status: "errored", lastError: (thrown as Error).message });
-    return { message: (thrown as Error).message, startError, logged };
+    return { message: (thrown as Error).message, startError, logged, lost };
   }
 
   /** A drive on which the start of `a` is refused in the agent's folder. */
@@ -405,26 +409,37 @@ describe("a start refused by the drive", () => {
     });
     const { message } = await shown(a, await refusing(a));
     expect(message).toBe(
-      "A link in this path leads out of the agent's folder. Terminate it and spawn a new one.",
+      "A link in this path leads out of the agent's folder. Terminate the agent and spawn a new one.",
     );
   });
 
-  test("in the account's folder, gives the general message and logs the error", async () => {
-    await t.db.insert(schema.credentials).values({
-      id: "c-chatgpt",
-      name: "chat",
-      harness: "codex",
-      kind: "chatgpt",
-      valueEnc: null,
-      accountKey: "k1",
-    });
-    const a = await seedAgent("harness: codex\nrunner: this-machine-host\ncredential: chat\n");
-    const drive = createFakeDrive();
-    await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
-    await drive.link(accountFolder("k1"), "/elsewhere/x");
-    const { message, startError, logged } = await shown(a, drive);
-    expect(message).toBe("The agent couldn't be prepared to start.");
-    expect(startError).toMatchObject({ code: "outside_folder", folders: [accountFolder("k1")] });
-    expect(logged).toEqual([expect.objectContaining({ err: startError })]);
-  });
+  test.each([
+    ["codex", "chatgpt", accountFolder("k1")],
+    ["antigravity", "google", agyAccountFolder("k1")],
+  ] as const)(
+    "in the account's folder (%s), gives the general message and logs the error",
+    async (harness, kind, folder) => {
+      await t.db.insert(schema.credentials).values({
+        id: "c-account",
+        name: "account",
+        harness,
+        kind,
+        valueEnc: null,
+        accountKey: "k1",
+        // A Google sign-in runs the agents of the person who added it.
+        createdBy: await testManagerUserId(t.db),
+      });
+      const a = await seedAgent(
+        `harness: ${harness}\nrunner: this-machine-host\ncredential: account\n`,
+      );
+      const drive = createFakeDrive();
+      await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
+      await drive.link(folder, "/elsewhere/x");
+      const { message, startError, logged, lost } = await shown(a, drive);
+      expect(message).toBe("The agent couldn't be prepared to start.");
+      expect(startError).toMatchObject({ code: "outside_folder", folders: [folder] });
+      expect(lost).toEqual([]);
+      expect(logged).toEqual([expect.objectContaining({ err: startError })]);
+    },
+  );
 });

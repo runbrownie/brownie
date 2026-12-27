@@ -1,3 +1,4 @@
+import Fastify from "fastify";
 import { describe, expect, test } from "vitest";
 import {
   DRIVE_OUTSIDE_FOLDER,
@@ -188,6 +189,26 @@ describe("a client for given folders", () => {
       message: "no",
       folders: undefined,
     });
+  });
+
+  test("the drive's own answer to a refusal is the error's cause, for the log only", async () => {
+    const { drive } = recording(() => jsonRes({ code: "forbidden", message: "its own text" }, 403));
+    const err = await drive
+      .within(["/a"])
+      .write("/a/f", body)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message: DRIVE_OUTSIDE_FOLDER,
+      cause: { status: 403, code: "forbidden", message: "its own text" },
+    });
+    expect(JSON.stringify(err)).not.toContain("its own text");
+    // As the server's logger writes it.
+    const lines: string[] = [];
+    Fastify({ logger: { stream: { write: (l: string) => void lines.push(l) } } }).log.warn(
+      { err },
+      "start.outside_folder",
+    );
+    expect(lines.join("")).toContain("its own text");
   });
 
   describe("a write whose connection the drive closes", () => {

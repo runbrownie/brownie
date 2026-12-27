@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { buildAgentEnv } from "../../agents/runtime-spec.ts";
+import { DriveError } from "../../drive/client.ts";
 import {
   AGY_TOKEN_ACCOUNT_FILE,
   AGY_TOKEN_FILE,
@@ -83,6 +84,13 @@ describe("the token link", () => {
     logged = [];
   });
 
+  const check = () =>
+    checkAgyAccountFile(
+      drive.within(["/agents/dev"]),
+      drive.within([agyAccountFolder(ACCOUNT_KEY)]),
+      ACCOUNT_KEY,
+    );
+
   /** As a start does: with the agent's folder's client and, on a sign-in, its account's. */
   const sync = (key: string | undefined) =>
     syncAgyTokenLink(
@@ -95,7 +103,7 @@ describe("the token link", () => {
 
   test("a google start links the gemini dir's token file to the account's", async () => {
     await drive.write(agyAccountTokenFile(ACCOUNT_KEY), tokenBytes("one"));
-    const etag = await checkAgyAccountFile(drive, ACCOUNT_KEY);
+    const etag = await check();
     expect(etag).toBe((await drive.stat(agyAccountTokenFile(ACCOUNT_KEY)))?.etag);
     expect((await sync(ACCOUNT_KEY)).link).toBe("linked");
     expect(await drive.stat(LINK)).toMatchObject({
@@ -196,7 +204,7 @@ describe("the token link", () => {
     expect(r1.etag).toBe((await drive.stat(agyAccountTokenFile(ACCOUNT_KEY)))?.etag);
     await drive.unlink(LINK);
     await drive.write(LINK, tokenBytes("newer"));
-    const before = await checkAgyAccountFile(drive, ACCOUNT_KEY);
+    const before = await check();
 
     const r2 = await sync(ACCOUNT_KEY);
 
@@ -206,12 +214,40 @@ describe("the token link", () => {
   });
 
   test("a missing account file fails the start as lost sign-in", async () => {
-    const err = await checkAgyAccountFile(drive, ACCOUNT_KEY).catch((e: unknown) => e);
+    const err = await check().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AccountLostError);
     expect(err).toMatchObject({ kind: "google", accountKey: ACCOUNT_KEY, etag: undefined });
     expect((err as Error).message).not.toContain(ACCOUNT_KEY);
     await expect(sync(ACCOUNT_KEY)).rejects.toBeInstanceOf(WorkspaceError);
     expect(await drive.stat(LINK)).toBeUndefined();
+  });
+
+  test.each([
+    ["account's folder", agyAccountFolder(ACCOUNT_KEY)],
+    ["folder in it", `${agyAccountFolder(ACCOUNT_KEY)}/.gemini`],
+  ])("a refusal in the %s is not a lost sign-in", async (_, at) => {
+    await drive.write("/elsewhere/x/f", Buffer.from("x"));
+    await drive.link(at, "/elsewhere/x");
+    const err = await check().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DriveError);
+    expect(err).toMatchObject({
+      code: "outside_folder",
+      folders: [agyAccountFolder(ACCOUNT_KEY)],
+    });
+  });
+
+  test("a token file that is a link, in the account's own folder, is a lost sign-in", async () => {
+    await drive.write("/elsewhere/x", Buffer.from("x"));
+    await drive.link(agyAccountTokenFile(ACCOUNT_KEY), "/elsewhere/x");
+    await expect(check()).rejects.toBeInstanceOf(AccountLostError);
+  });
+
+  test("a drive that doesn't answer is not a lost sign-in", async () => {
+    const down = new DriveError(503, "drive_error", "down");
+    drive.read = async () => {
+      throw down;
+    };
+    await expect(check()).rejects.toBe(down);
   });
 
   test("an api_key start removes a stale token link", async () => {

@@ -2,17 +2,28 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { syncAgyTokenLink } from "../harnesses/antigravity/credential.ts";
+import { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
+import { agyStatusCheck } from "../harnesses/antigravity/sign-in/status.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
+import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
 import { prepareCodexWorkspace } from "../harnesses/codex/workspace.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
+import { AccountLostError } from "../workspace/errors.ts";
 import type { components } from "./api-types.ts";
-import { DRIVE_OUTSIDE_FOLDER, httpDriveClient } from "./client.ts";
+import { DRIVE_OUTSIDE_FOLDER, DriveError, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
   AGY_TOKEN_ACCOUNT_FILE,
   AGY_TOKEN_FILE,
+  accountFile,
+  accountFolder,
+  agentFolder,
   agyAccountFolder,
   agyAccountTokenFile,
 } from "./layout.ts";
+import { DrivePrepare, type PrepareInput } from "./prepare.ts";
 import { driveContract } from "./testing/drive-contract.ts";
 import { DriveTokens } from "./tokens.ts";
 
@@ -164,6 +175,193 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
     } finally {
       await drive.removeFolder(folder);
       await drive.removeFolder(agyAccountFolder(key));
+    }
+  });
+
+  test("a start whose skills folder leads elsewhere says so when the agent has a skill of its own", async () => {
+    const drive = make();
+    const ref = `int-${randomUUID().slice(0, 8)}`;
+    const [folder, elsewhere] = [agentFolder(ref), `/int-skills-${ref}`];
+    const warned: { err?: unknown }[] = [];
+    try {
+      await drive.write(`${elsewhere}/mine/SKILL.md`, Buffer.from("x"));
+      await drive.link(`${folder}/skills`, elsewhere);
+      const prepare = new DrivePrepare({
+        drive,
+        library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+        harnesses: createHarnessRegistry([
+          createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+        ]),
+        generatedAcl: async () => [],
+        log: { info() {}, warn: (o) => void warned.push(o) },
+      });
+      const dir = `${folder}/skills/mine`;
+      const start = {
+        ownerId: ref,
+        ownerRef: ref,
+        ref,
+        owner: true,
+        handle: "dev",
+        cwd: "/home/agent",
+        driveRoot: "/home/agent/brownie",
+        bwnPath: "/usr/local/bin/bwn",
+        home: "/home/agent",
+        mcpUrl: "http://host/mcp",
+        credential: { kind: "api_key" },
+        effective: {
+          doc: { settings: {}, mcp: {} },
+          config: { harness: "codex", skills: [] },
+          capabilities: {
+            skills: [
+              {
+                key: "mine",
+                value: { kind: "bundled", dir },
+                source: { kind: "own" },
+                overridden: [],
+              },
+            ],
+            mcpServers: [],
+            env: [],
+          },
+        },
+      } as unknown as PrepareInput;
+      await expect(prepare.prepare(start)).rejects.toThrow(
+        `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}`,
+      );
+      // The log has the drive's own answer.
+      const cause = { status: 403, code: "forbidden", message: expect.stringMatching(/./) };
+      expect(warned).toEqual([{ agent: "dev", err: expect.any(DriveError) }]);
+      expect(warned[0]?.err).toMatchObject({ code: "outside_folder", cause });
+      expect((await drive.list(elsewhere)).map((e) => e.name)).toEqual(["mine"]);
+    } finally {
+      await drive.removeFolder(folder);
+      await drive.removeFolder(elsewhere);
+    }
+  });
+
+  test("a start refused in a Google account's folder is not a lost sign-in", async () => {
+    const drive = make();
+    const key = randomUUID().replaceAll("-", "").slice(0, 16);
+    const [folder, elsewhere] = [agentFolder(key), `/int-start-${key}`];
+    const [account, file] = [agyAccountFolder(key), agyAccountTokenFile(key)];
+    const lost: string[] = [];
+    const prepare = new DrivePrepare({
+      drive,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses: createHarnessRegistry([
+        createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
+      ]),
+      generatedAcl: async () => [],
+      onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
+    });
+    const start = () =>
+      prepare.prepare({
+        ownerId: key,
+        ownerRef: key,
+        ref: key,
+        owner: true,
+        handle: "dev",
+        cwd: "/home/agent",
+        driveRoot: "/home/agent/brownie",
+        effective: {
+          doc: { settings: {}, mcp: {} },
+          config: { harness: "antigravity", skills: [] },
+          capabilities: { skills: [], mcpServers: [], env: [] },
+        },
+        credential: { kind: "google", accountKey: key },
+      } as unknown as PrepareInput);
+    const refused = async () => {
+      await expect(start()).rejects.toMatchObject({ code: "outside_folder", folders: [account] });
+      expect(lost).toEqual([]);
+    };
+    const isLost = async () => {
+      await expect(start()).rejects.toBeInstanceOf(AccountLostError);
+      expect(lost.splice(0)).toEqual([key]);
+    };
+    try {
+      await drive.write(`${elsewhere}/f`, Buffer.from("f"));
+      for (const at of [account, `${account}/.gemini`]) {
+        await drive.link(at, elsewhere);
+        await refused();
+        // The same when the token file there is a link.
+        const there = `${elsewhere}${file.slice(at.length)}`;
+        await drive.link(there, `${elsewhere}/f`);
+        await refused();
+        await drive.unlink(there);
+        await drive.unlink(at);
+      }
+      // In the account's own folder: no token file, with and without its folder, and one that is a link.
+      await isLost();
+      await drive.write(`${file}-other`, Buffer.from("x"));
+      await isLost();
+      await drive.link(file, `${elsewhere}/f`);
+      await isLost();
+    } finally {
+      for (const p of [`${account}/.gemini`, account])
+        if ((await drive.stat(p))?.kind === "link") await drive.unlink(p);
+      for (const p of [account, folder, elsewhere]) await drive.removeFolder(p);
+    }
+  });
+
+  test("an account's file uses a token for the account's folder", async () => {
+    const drive = make();
+    const key = randomUUID().replaceAll("-", "").slice(0, 16);
+    const elsewhere = `/int-account-${key}`;
+    const msgs: string[] = [];
+    const push = (_: object, msg: string) => void msgs.push(msg);
+    const log = { info: push, warn: push };
+    const text = async (p: string) => (await drive.read(p))?.body.toString();
+    const cases = [
+      {
+        store: new ChatgptAccounts({ drive, log }),
+        folder: accountFolder(key),
+        file: accountFile(key),
+      },
+      {
+        store: new AgyAccounts({ drive, log }),
+        folder: agyAccountFolder(key),
+        file: agyAccountTokenFile(key),
+      },
+    ];
+    const check = (copy: string) =>
+      agyStatusCheck({
+        drive,
+        run: () => async () => ({ code: 0, copy: Buffer.from(copy) }),
+        log,
+      })(key);
+    try {
+      for (const { store, folder, file } of cases) {
+        // The first sign-in makes the folder.
+        await store.save(key, Buffer.from("one"));
+        await store.save(key, Buffer.from("two"));
+        expect(await text(file)).toBe("two");
+        if (folder === agyAccountFolder(key)) {
+          expect((await check("three")).status).toBe("ok");
+          expect(await text(file)).toBe("three");
+        }
+        msgs.length = 0;
+        const there = `${elsewhere}${file.slice(folder.length)}`;
+        await drive.removeFolder(folder);
+        await drive.removeFolder(elsewhere);
+        await drive.write(`${elsewhere}/f`, Buffer.from("f"));
+        await drive.link(folder, elsewhere);
+        // A file that isn't there is refused as well, never missing.
+        await expect(drive.within([folder]).read(file)).rejects.toMatchObject({
+          code: "outside_folder",
+        });
+        await drive.write(there, Buffer.from("elsewhere"));
+        await expect(store.save(key, Buffer.from("four"))).rejects.toThrow("Could not store");
+        expect(await text(there)).toBe("elsewhere");
+        expect(msgs).toHaveLength(1);
+        if (folder === agyAccountFolder(key))
+          expect(await check("five")).toEqual({ status: "refused" });
+        expect(await text(there)).toBe("elsewhere");
+      }
+    } finally {
+      for (const { folder } of cases)
+        if ((await drive.stat(folder))?.kind === "link") await drive.unlink(folder);
+        else await drive.removeFolder(folder);
+      await drive.removeFolder(elsewhere);
     }
   });
 });

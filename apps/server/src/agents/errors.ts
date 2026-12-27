@@ -69,12 +69,14 @@ export function secretStartError(kind: "missing" | "undecryptable", env: string)
 
 /**
  * S7 §8: a spawned agent can't be edited or configured, so a start error whose fix is one of those drops
- * the fix and its advice: the diagnosis ends with "Terminate it and spawn a new one." instead. So does a start refused
- * for a link in the agent's folder, which has no fix. Other errors are returned unchanged.
+ * the fix and its advice: the diagnosis ends with "Terminate it and spawn a new one." instead. A start refused
+ * for a link in the agent's folder has no fix, and its advice names the agent ("it" would read as the link). Other
+ * errors are returned unchanged.
  */
 export function forSpawnedAgent(err: AgentStartError): AgentStartError {
-  const linkLeadsOut = err.diagnosis === DRIVE_LINK_LEADS_OUT;
-  if (err.fix !== "credential" && err.fix !== "config" && !linkLeadsOut) return err;
+  if (err.diagnosis === DRIVE_LINK_LEADS_OUT)
+    return new AgentStartError(`${err.diagnosis} Terminate the agent and spawn a new one.`);
+  if (err.fix !== "credential" && err.fix !== "config") return err;
   return new AgentStartError(`${err.diagnosis} Terminate it and spawn a new one.`);
 }
 

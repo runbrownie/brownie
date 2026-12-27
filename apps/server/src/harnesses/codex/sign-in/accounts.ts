@@ -1,4 +1,4 @@
-import type { DriveClient } from "../../../drive/client.ts";
+import { type DriveClient, isOutsideFolder } from "../../../drive/client.ts";
 import { accountFile, accountFolder } from "../../../drive/layout.ts";
 
 const STORE_FAILED = "Could not store the ChatGPT sign-in.";
@@ -16,12 +16,18 @@ export function isAccountId(id: string): boolean {
 
 /**
  * One `auth.json` per ChatGPT account on the drive, `/accounts/chatgpt/<account_id>/auth.json` (runners spec §10.3),
- * written with the admin token. Agents reach it through server links, so after the first write it is only ever
- * rewritten in place (a write through the API keeps the file and every link to it), never removed and recreated. Who
- * reads it is the account folder's ACL (`AclSync`).
+ * written with a token for the account's folder. Agents reach it through server links, so after the first write it is
+ * only ever rewritten in place (a write through the API keeps the file and every link to it), never removed and
+ * recreated. Who reads it is the account folder's ACL (`AclSync`).
  */
 export class ChatgptAccounts {
-  constructor(private readonly d: { drive: DriveClient }) {}
+  constructor(
+    private readonly d: {
+      drive: DriveClient;
+      /** Told of a file the drive refused, by account key. */
+      log?: { warn(o: object, msg: string): void };
+    },
+  ) {}
 
   private check(accountId: string): void {
     if (!isAccountId(accountId)) throw new Error("invalid account id");
@@ -35,11 +41,12 @@ export class ChatgptAccounts {
   async save(accountId: string, bytes: Buffer): Promise<void> {
     this.check(accountId);
     const file = accountFile(accountId);
+    const drive = this.d.drive.within([accountFolder(accountId)]);
     try {
       for (let attempt = 1; ; attempt++) {
-        const cur = await this.d.drive.stat(file);
+        const cur = await drive.stat(file);
         try {
-          await this.d.drive.write(
+          await drive.write(
             file,
             bytes,
             cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" as const },
@@ -49,7 +56,9 @@ export class ChatgptAccounts {
           if ((err as { code?: string }).code !== "stale" || attempt >= SAVE_ATTEMPTS) throw err;
         }
       }
-    } catch {
+    } catch (err) {
+      if (isOutsideFolder(err))
+        this.d.log?.warn({ err, account: accountId }, "chatgpt.account_refused");
       // The real error names the account's path; what leaves here never does.
       throw new Error(STORE_FAILED);
     }
