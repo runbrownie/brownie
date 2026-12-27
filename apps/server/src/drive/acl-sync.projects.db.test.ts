@@ -607,9 +607,9 @@ describe("retries", () => {
 
 describe("the lists of an archived agent", () => {
   /** An agent on its own folder's list, a project's and Everyone's. */
-  async function archiving() {
+  async function archiving(reportsTo?: string) {
     const s = setup();
-    const a = await agent();
+    const a = await agent({ reportsTo });
     const p = await project(a);
     await s.acl.syncAll();
     const paths = [agentFolder(testRef(a)), p.path, EVERYONE];
@@ -666,6 +666,21 @@ describe("the lists of an archived agent", () => {
       expect(on()).toEqual(NONE);
     },
   );
+
+  test("its own folder's stays as it is when another agent is spawned beside it meanwhile", async () => {
+    const manager = await agent();
+    const { on, archive, pass, drive, acl } = await archiving(manager);
+    const stopped = await archive();
+    const spawned = await agent({ reportsTo: manager });
+    // What a spawn writes.
+    await acl.attempt(orgChangeJobs(spawned, { shared: true }));
+    expect(drive.acl(EVERYONE)).toContainEqual(rw(spawned));
+    expect(on()[0]).toBe(true);
+    await pass(STOP_WAIT_MS - 1);
+    expect(on()[0]).toBe(true);
+    await stopped(true);
+    expect(on()).toEqual(NONE);
+  });
 
   test("keep it when it is unarchived meanwhile, and a second archive waits for its own stop", async () => {
     const { on, archive, unarchive, pass } = await archiving();
