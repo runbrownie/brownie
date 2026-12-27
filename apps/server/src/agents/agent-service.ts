@@ -1976,6 +1976,11 @@ export class AgentService {
           "The agent changed while it was being archived; try again.",
         );
     }
+    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. Queued first, so no later
+    // step can hold it up or lose it. Not awaited: a drive that doesn't answer never holds up the end. What fails is
+    // retried.
+    if (!isSession)
+      void this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
     const actor = by?.actor;
     const rt = await runtimes.get(row.id);
     // Only this agent's process stops (B1): a session's parent shares its workspace and keeps running.
@@ -2001,11 +2006,8 @@ export class AgentService {
       },
       before,
     );
-    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. Not awaited: a drive that
-    // doesn't answer never holds up the end. What fails is retried.
-    if (!isSession)
-      void this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
-    await this.d.publishPrincipal(row.id);
+    // Not awaited: the frame carries the avatar, which is read from the drive. It never rejects.
+    void this.d.publishPrincipal(row.id);
     const ref = await this.refOfId(row.id);
     if (actor) await this.orgAction(actor, "agent_archived", ref);
     if (isSession && this.d.ending) {
@@ -2099,7 +2101,8 @@ export class AgentService {
     await runtimes.refresh(row.id);
     moved = await this.sweepLate(row, moved);
     await this.handOffMoved(row, moved.moved);
-    await this.d.publishPrincipal(row.id);
+    // Not awaited, as in `archiveRow`.
+    void this.d.publishPrincipal(row.id);
   }
 
   /**

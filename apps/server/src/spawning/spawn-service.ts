@@ -98,7 +98,7 @@ export class SpawnService {
       closing(): boolean;
       /** Tells the browsers about the new agent once its transaction has committed. */
       publishPrincipal: PublishPrincipal;
-      /** Runners spec §7.3: the spawned agent's folder and its /team entry, before its brief is handed off. */
+      /** Runners spec §7.3: the spawned agent's folder and its /shared entry, before its brief is handed off. */
       acl?: Pick<AclSync, "attempt">;
       random?: () => string;
       now?: () => number;

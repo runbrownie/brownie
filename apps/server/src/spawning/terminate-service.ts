@@ -35,7 +35,7 @@ export class TerminateService implements TerminatePort {
       forms?: Pick<FormService, "withdrawFor">;
       /** A held loop's notice leaves the Inbox when its agent ends: clients refetch. */
       inbox?: Pick<InboxStore, "changedForHoldsOf">;
-      /** Runners spec §7.3: a terminated agent keeps no drive entry (its folder, its reports' folders, /team). */
+      /** Runners spec §7.3: a terminated agent keeps no drive entry (its folder, its reports' folders, /shared). */
       acl?: Pick<AclSync, "attempt">;
     },
   ) {}
@@ -146,7 +146,8 @@ export class TerminateService implements TerminatePort {
     if (already) return { status: "terminated" };
     // Not awaited: a drive that doesn't answer never holds up the stop. What fails is retried.
     void this.d.acl?.attempt(orgChangeJobs(agentId, { reports: true, shared: true }));
-    await this.d.publishPrincipal(agentId);
+    // Nor is this: the frame carries the avatar, which is read from the drive. It never rejects.
+    void this.d.publishPrincipal(agentId);
     // A row whose insert committed after the transaction's reject-pending update (its sender read the agent live, and
     // READ COMMITTED doesn't show the transaction that row) is pending still: reject it now. Any later hand-off finds
     // the committed latch, which rejects it.

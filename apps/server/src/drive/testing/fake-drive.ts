@@ -56,6 +56,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   files(): Map<string, Buffer>;
   /** Makes the next call of `method` that isn't held yet wait; the answer lets it go on. */
   hold(method: keyof DriveClient): () => void;
+  /** Makes every call from now on wait, as with a drive that doesn't answer; the answer lets them all go on. */
+  holdAll(): () => void;
   /** How many calls of `method` wait in a `hold` now, those that timed out included. */
   waiting(method: keyof DriveClient): number;
 } {
@@ -298,6 +300,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
 
   const holds = new Map<string, Promise<void>[]>();
   const waiting = new Map<string, number>();
+  let down: Promise<void> | undefined;
   const timed = <T>(call: Promise<T>, ms: number): Promise<T> =>
     new Promise((resolve, reject) => {
       const timer = setTimeout(
@@ -311,7 +314,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       method,
       (...args: unknown[]) => {
         const run = async () => {
-          const released = holds.get(method)?.shift();
+          const released = holds.get(method)?.shift() ?? down;
           if (released) {
             waiting.set(method, (waiting.get(method) ?? 0) + 1);
             await released;
@@ -332,6 +335,16 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         release = resolve;
       });
       holds.set(method, [...(holds.get(method) ?? []), released]);
+      return release;
+    },
+    holdAll() {
+      let release = () => {};
+      down = new Promise<void>((resolve) => {
+        release = () => {
+          down = undefined;
+          resolve();
+        };
+      });
       return release;
     },
     waiting: (method) => waiting.get(method) ?? 0,

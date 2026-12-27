@@ -549,6 +549,50 @@ describe("the drive's lists when an agent ends", () => {
     },
   );
 
+  test.each(["terminate", "archive"] as const)(
+    "%s stops the process while the drive answers nothing at all, the avatar's read included",
+    async (how) => {
+      const { drive, has, ends } = await ending();
+      const { id, rt, proc, run } = ends[how];
+      const release = drive.holdAll();
+      let ended: Promise<unknown> | undefined;
+      try {
+        ended = run();
+        // An archive's answer reads the avatar, so only a terminate's can come before the release.
+        if (how === "terminate") {
+          const late = new Promise((r) => setTimeout(r, 3000, "still waiting"));
+          expect(await Promise.race([ended, late])).toEqual({ status: "terminated" });
+        }
+        await vi.waitFor(() => expect(proc.stopped).toBe(true), { timeout: 3000 });
+        await rt.settled();
+        await vi.waitFor(() => expect(drive.waiting("stat")).toBeGreaterThan(0));
+        expect(has(EVERYONE, id)).toBe(true);
+      } finally {
+        release();
+        await ended;
+      }
+      await vi.waitFor(() => expect(has(EVERYONE, id)).toBe(false));
+    },
+  );
+
+  test("an archive's lists are written while its process is still stopping", async () => {
+    const { has, ends } = await ending();
+    const { id, proc, run } = ends.archive;
+    proc.holdStop = true;
+    let done = false;
+    const ended = run().finally(() => {
+      done = true;
+    });
+    try {
+      await vi.waitFor(() => expect(proc.stopped).toBe(true));
+      await vi.waitFor(() => expect(has(EVERYONE, id)).toBe(false));
+      expect(done).toBe(false);
+    } finally {
+      proc.releaseStop();
+      await ended;
+    }
+  });
+
   test("with a project's move back refused, both ends succeed at once, and the retry puts it back without them", async () => {
     const { t, driver, lead, pm, drive, kid, has, ends } = await ending();
     const project = randomUUID();

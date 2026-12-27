@@ -299,6 +299,63 @@ test("a parent with live sessions: confirm_required lists them and their working
   expect(s?.session).toMatchObject({ endedHow: "with_parent", parentArchived: true });
 });
 
+/** Resolves as `p`, or as "still waiting" after 3 s. */
+const inTime = <T>(p: Promise<T>) =>
+  Promise.race([p, new Promise((r) => setTimeout(r, 3000, "still waiting"))]);
+
+test("a parent's archive ends its live session and stops both while the drive answers nothing", async () => {
+  const { session, p } = await startSession("pricing");
+  const release = t.drive.holdAll();
+  let ended: Promise<unknown> | undefined;
+  try {
+    // Its answer reads the avatar, so it comes only after the release.
+    ended = t.app.agents.archive(cpo.ref, human(), { confirm: true });
+    await vi.waitFor(() => expect([p.stopped, parentProc.stopped]).toEqual([true, true]), {
+      timeout: 3000,
+    });
+    for (const id of [session.id, cpo.id])
+      expect((await archivedOf(id))?.archived_at).toEqual(expect.any(Number));
+    await vi.waitFor(() => expect(t.drive.waiting("stat")).toBeGreaterThan(0));
+  } finally {
+    release();
+    await ended;
+  }
+});
+
+test("a session with a spawned agent ends, with it, while the drive answers nothing", async () => {
+  const { session, p } = await startSession("pricing");
+  const kid = await spawnedOf(session.id, "cpo-pricing-idle");
+  const release = t.drive.holdAll();
+  let ended: Promise<unknown> | undefined;
+  try {
+    ended = t.app.agents.archiveByServer(session.id);
+    expect(await inTime(ended)).toBe(true);
+    expect(p.stopped).toBe(true);
+    expect((await terminatedOf(kid))?.terminated_at).toEqual(expect.any(Number));
+    expect((await archivedOf(session.id))?.archived_at).toEqual(expect.any(Number));
+    await vi.waitFor(() => expect(t.drive.waiting("stat")).toBeGreaterThan(0));
+  } finally {
+    release();
+    await ended;
+  }
+});
+
+test("a restored ex-main ends again while the drive answers nothing", async () => {
+  const { session, p } = await startSession("pricing");
+  await t.sql`update agents set was_main_until = now() where id = ${session.id}`;
+  const release = t.drive.holdAll();
+  let ended: Promise<unknown> | undefined;
+  try {
+    ended = t.app.agents.rearchiveExMain(session.id);
+    expect(await inTime(ended)).toBeUndefined();
+    expect(p.stopped).toBe(true);
+    expect((await archivedOf(session.id))?.archived_at).toEqual(expect.any(Number));
+  } finally {
+    release();
+    await ended;
+  }
+});
+
 test("a confirmed archive whose retry finds a session the confirm didn't cover asks again; the sessions already archived stay so", async () => {
   const { session: pricing } = await startSession("pricing");
   const refresh = t.app.runtimes.refresh.bind(t.app.runtimes);
