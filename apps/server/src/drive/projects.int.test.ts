@@ -4,7 +4,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { AclSync } from "./acl-sync.ts";
-import { DriveError, httpDriveClient } from "./client.ts";
+import { type DriveClient, DriveError, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import { agentFolder, projectFolder, SHARED } from "./layout.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
@@ -25,9 +25,13 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   });
   afterAll(() => t?.close());
 
+  // `describe.skipIf` still runs this body, so nothing here may need the drive's settings.
   const tokens = enabled ? new DriveTokens(driveIssuer(secret as string)) : undefined;
   const client = (token: () => Promise<string>) => httpDriveClient({ url: url as string, token });
-  const admin = client(async () => (tokens as DriveTokens).admin());
+  let admin: DriveClient;
+  beforeAll(() => {
+    admin = client(async () => (tokens as DriveTokens).admin());
+  });
   const as = (id: string) => client(async () => (tokens as DriveTokens).workload(id, 0));
   const status = (p: Promise<unknown>) =>
     p.then(
