@@ -70,9 +70,9 @@ export type MoveDeps = {
  * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation, and only then
  *    its agent.yaml names `to`. One that fails here is logged and stops no other: it stays on `from`, by its config
  *    too (when only that write failed, it has moved and its start is refused), and its tokens are revoked. One
- *    on another runner than `from` (an earlier move left it behind) isn't touched, and is logged; when it is already
- *    on `to`, only its transcript folders are renamed (step 2), as that move may have renamed them. A spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is
- *    recorded.
+ *    on a third runner (an earlier move left it behind) isn't touched, and is logged. For one already on `to`, only
+ *    its transcript folders are renamed (step 2), as that move may have renamed them, and only a failure is logged. A
+ *    spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is recorded.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
  */
