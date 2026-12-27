@@ -97,7 +97,7 @@ Check with `docker run --rm <image> find /home/agent ! -uid 1000`, which should 
 
 ## agent-browser
 
-Every base image has the `agent-browser` CLI, pinned by `agent-browser-version`. It has no browser of its own: an agent with the Browser setting on drives the factory's browser container (`ghcr.io/runbrownie/brownie/browser`, see [Built-in browser](https://usebrownie.co/self-hosting/browser/)) through `AGENT_BROWSER_CDP`. The old `base:browser` image (the base plus a Playwright Chromium) is gone.
+Every base image has the `agent-browser` CLI, pinned by `agent-browser-version`. It has no browser of its own: an agent with the Browser setting on drives the factory's browser container (`ghcr.io/runbrownie/brownie/browser`, see [Built-in browser](https://runbrownie.com/self-hosting/browser/)) through `AGENT_BROWSER_CDP`. The old `base:browser` image (the base plus a Playwright Chromium) is gone.
 
 ## Tags
 
