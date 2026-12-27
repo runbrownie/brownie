@@ -1074,23 +1074,25 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     loopGuard,
     attachedPaths: (agentId, rows) => app.uploads.attachedPaths(agentId, rows),
   });
+  const projectNotes = new ProjectNotes({
+    db: deps.db,
+    acl,
+    store,
+    adopt: (agentId, rowId) => runtimes.adoptNotice(agentId, rowId),
+    place: async (agentId) => {
+      const agent = await store.agentByIdSystem(agentId);
+      if (!agent) throw new Error(`There is no agent ${agentId}.`);
+      return placeOf({ db: deps.db, resolver, runtimes, runners }, agent);
+    },
+    log: app.log,
+  });
   app.decorate(
     "projects",
     new ProjectService({
       db: deps.db,
       acl,
       drive,
-      notes: new ProjectNotes({
-        db: deps.db,
-        store,
-        adopt: (agentId, rowId) => runtimes.adoptNotice(agentId, rowId),
-        place: async (agentId) => {
-          const agent = await store.agentByIdSystem(agentId);
-          if (!agent) throw new Error(`There is no agent ${agentId}.`);
-          return placeOf({ db: deps.db, resolver, runtimes, runners }, agent);
-        },
-        log: app.log,
-      }),
+      notes: projectNotes,
       log: app.log,
       changed: projectsChanged,
       actions: orgActions,
@@ -1630,6 +1632,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await chatgptRefresh.idle();
     await scheduler.idle();
     await skillSources.idle();
+    await projectNotes.idle();
   });
 
   await app.register(statusRoutes, { sql: deps.sql });

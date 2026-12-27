@@ -143,6 +143,16 @@ export function scanMentions(text: string): MentionScan {
   return { tokens, plain };
 }
 
+/**
+ * Every `<@ref|label>` as `<@ref>`, in code too, for a text that is stored and shown to several readers: a label can be
+ * a handle that not all of them may see. Looser than `MENTION_SHAPE`, since a sanitiser leaves another label readable.
+ */
+export const withoutMentionLabels = (text: string): string =>
+  text.replace(/<@([0-9A-Za-z]{8})\|[^<>]*>/g, (all, name: string) => {
+    const ref = normaliseRef(name);
+    return ref ? mentionOf(ref) : all;
+  });
+
 export const mentionOf = (ref: string): string => `<@${ref}>`;
 export const agentMentionOf = (p: HandlePrincipal): string => `<@${p.ref}|${p.handle}>`;
 

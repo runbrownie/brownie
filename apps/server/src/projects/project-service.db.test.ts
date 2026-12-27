@@ -391,6 +391,17 @@ describe("what is refused", () => {
     expect(await projectCount()).toBe(1);
   });
 
+  test("a mention in a description is saved without its label, before it is measured", async () => {
+    const { service } = setup();
+    const labelled = `${"a".repeat(288)} <@${by.ref}|or>`;
+    const saved = `${"a".repeat(288)} <@${by.ref}>`;
+    const { project } = await service.create(by, { name: "Brownie", description: labelled });
+    expect(project.description).toBe(saved);
+    await service.update(by, project.id, { description: "" });
+    const again = await service.update(by, project.id, { description: labelled });
+    expect(again.description).toBe(saved);
+  });
+
   test.each<[string, () => Promise<string>, object]>([
     [
       "a spawned agent",

@@ -70,6 +70,16 @@ test("a description with a mention and a tag is one line that can't pass for a m
   );
 });
 
+test("a mention in the description is written without its label, in code too", async () => {
+  const { service, readme } = setup();
+  const mention = `<@${person.by.ref}`;
+  await service.create(person.by, {
+    name: "Brownie",
+    description: `Ask ${mention}|or-chief> or \`${mention}|or-chief>\`.`,
+  });
+  expect(await readme()).toBe(`# Brownie\n\nAsk ${mention}> or \`${mention}>\`.\n\n${INTRO}`);
+});
+
 test("a person's project has its README written as that person", async () => {
   const { drive, service } = setup();
   await service.create(person.by, { name: "Brownie" });

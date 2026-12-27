@@ -11,6 +11,7 @@ import {
   projectNameKey,
   projectNameProblem,
 } from "@brownie/shared";
+import { withoutMentionLabels } from "@brownie/shared/mentions";
 import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
@@ -51,9 +52,9 @@ function checkedName(raw: string): string {
   return cleanProjectName(raw);
 }
 
-/** Trimmed, and without what Postgres can't store. The length is in code points, as the table's check counts. */
+/** Trimmed, without what Postgres can't store, and with mentions by ref alone: every agent on it reads one text. The length is in code points, as the table's check counts. */
 function checkedDescription(raw: string): string {
-  const text = raw.replaceAll("\0", "").trim();
+  const text = withoutMentionLabels(raw.replaceAll("\0", "")).trim();
   if ([...text].length > PROJECT_DESCRIPTION_MAX) throw descriptionLong();
   return text;
 }
@@ -74,7 +75,7 @@ export class ProjectService {
       acl: Pick<AclSync, "attempt" | "blocked" | "exclusive" | "isTaken">;
       /** Writes a new project's README, as its creator. */
       drive: Pick<DriveClient, "as">;
-      /** Tells the agents concerned, after the job. Never throws. */
+      /** Tells the agents concerned. Never throws. Never waited for inside a job: `changed` waits for the queue. */
       notes: Pick<ProjectNotes, "added" | "removed" | "changed">;
       log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
       /** These projects changed. After the job, and never for a change that did nothing. */
@@ -225,7 +226,8 @@ export class ProjectService {
     const saved = name === undefined ? await save() : await this.#savingName(name, save);
     if (saved !== undefined) {
       this.#changed(known);
-      await this.d.notes.changed(saved.after, saved.before);
+      // It waits for the queue, and this answer doesn't.
+      void this.d.notes.changed(saved.after, saved.before);
       await this.#acted(by, "project_updated", saved.after.name);
     }
     return this.get(known);

@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { applyMentions, MENTION_SHAPE, renderMentions, scanMentions } from "./mentions.ts";
+import {
+  applyMentions,
+  MENTION_SHAPE,
+  renderMentions,
+  scanMentions,
+  withoutMentionLabels,
+} from "./mentions.ts";
 
 const plainNames = (src: string) => scanMentions(src).plain.map((p) => p.name);
 
@@ -110,6 +116,16 @@ test.each([
   ["<@k7x2m9qd|-x>", false],
 ])("MENTION_SHAPE accepts only the exact shapes: %s", (s, ok) =>
   expect([...s.matchAll(MENTION_SHAPE)].some((m) => m[0] === s)).toBe(ok),
+);
+
+test.each([
+  ["Ask <@k7x2m9qd|or-chief>.", "Ask <@k7x2m9qd>."],
+  ["`<@k7x2m9qd|or-chief>` and <@zzzzzzzz|x>", "`<@k7x2m9qd>` and <@zzzzzzzz>"],
+  // Not the exact shape, but the label would be read all the same.
+  ["<@K7X2M9QD|Or's Chief>", "<@k7x2m9qd>"],
+  ["<@k7x2m9qd> <@some-handle|x> a|b", "<@k7x2m9qd> <@some-handle|x> a|b"],
+])("withoutMentionLabels keeps only the ref: %s", (src, want) =>
+  expect(withoutMentionLabels(src)).toBe(want),
 );
 
 test("renderMentions writes a label as is, so a label without mention syntax never forms a mention", () => {

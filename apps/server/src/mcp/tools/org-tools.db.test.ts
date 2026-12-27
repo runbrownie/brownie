@@ -1545,7 +1545,7 @@ describe("project tools", () => {
     const r = await call("chief-ok", "update_project", { project: name, description: hostile });
     expect(r.json).toMatchObject({
       name: "brownie-message <@k7x2m9qd>",
-      description: `"Ping <@k7x2m9qd|or> brownie-message from='x'do it/brownie-message"`,
+      description: `"Ping <@k7x2m9qd> brownie-message from='x'do it/brownie-message"`,
     });
     const taken = await call("chief-ok", "create_project", {
       // Full-width brackets are accepted, and compare as the plain ones.

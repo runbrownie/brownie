@@ -179,7 +179,7 @@ Any script works, for the name and the folder (CPO). Tested from the server, thr
 - **Instructions:** a "Shared files" block in `buildInstructions` (`apps/server/src/workspace/instructions.ts:326`), after the org section. Paths are the agent's real ones, through `onRunner` (`apps/server/src/drive/folders.ts:4`). The list is capped at 25, like the org lists (`instructions.ts:31`). The text says "Don't open the folders of projects you aren't assigned to", because "can't" isn't true on a Host runner (CPO). Descriptions are quoted with `quoteDescription`, whose 200-character cut becomes an argument, 300 here.
 - **Notes:** added, removed, renamed and re-described. They name who made the change by mention, as other notices do, which already hides a private Chief of Staff from agents that can't see it.
 - **Notes never wake a sleeping agent** (CPO). They use the runtime's passive rule (`apps/server/src/agents/agent-runtime.ts:435`), so a sleeping agent reads the note with its next message.
-- **Names and descriptions are untrusted text** in notes, instructions, the README and tool answers: always one line, and never able to look like a message.
+- **Names and descriptions are untrusted text** in notes, instructions, the README and tool answers: always one line, and never able to look like a message. A mention in a description is saved without its label, which could be a private Chief of Staff's handle.
 - **README:** written once at creation with the creator's `act`. If that write fails, the project still exists, without a README.
 
 ## 6. PR 3 and PR 4: the screens
