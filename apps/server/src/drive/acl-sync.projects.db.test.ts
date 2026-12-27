@@ -923,6 +923,74 @@ describe("the guard of a shared folder", () => {
     },
   );
 
+  const linkAt = async (drive: Fake, guard: string) => {
+    await drive.removeFolder(guard);
+    await drive.setAcl("/agents/x", []);
+    await drive.link(guard, "/agents/x");
+  };
+  const CLOSE_EVERYONE =
+    "refused to close /shared/everyone/.brownie, a folder Brownie keeps there. Check that Brownie has admin access to the drive";
+  const LINK_EVERYONE = "/shared/everyone/.brownie is a link, and Brownie needs a folder there.";
+  test.each([
+    [
+      "refused",
+      "a start",
+      `Brownie can't start: the drive ${CLOSE_EVERYONE}, then start it again.`,
+    ],
+    ["refused", "a later sync", `The drive ${CLOSE_EVERYONE}. Brownie keeps trying.`],
+    [
+      "a link",
+      "a start",
+      `Brownie can't start: ${LINK_EVERYONE} Remove the link, then start Brownie again.`,
+    ],
+    ["a link", "a later sync", `${LINK_EVERYONE} Remove the link. Brownie keeps trying.`],
+    ["no answer", "a start", "Writing the drive's lists failed"],
+  ])("Everyone's is %s at %s: the log says so", async (how, when, message) => {
+    const { drive, acl, log } = setup();
+    await agent();
+    await acl.attempt([{ kind: "shared" }]);
+    const err = how === "no answer" ? new DriveError(504, "timeout", "x") : refused();
+    if (how === "a link") await linkAt(drive, guardOf(EVERYONE));
+    else failing(drive, guardOf(EVERYONE), () => err);
+    const start = await acl.syncAll().catch((e) => e);
+    expect(start).toBeInstanceOf(Error);
+    if (how !== "a link") expect(start).toBe(err);
+    if (when === "a later sync") {
+      log.error.mockClear();
+      await acl.attempt([{ kind: "shared" }]);
+    }
+    expect(log.error.mock.calls).toEqual([
+      [{ err: how === "a link" ? expect.any(Error) : err, job: { kind: "everyone" } }, message],
+    ]);
+  });
+
+  test.each(["refused", "a link", "no answer"])(
+    "a project's is %s at a start: the log says so, and that Brownie keeps trying",
+    async (how) => {
+      const { drive, acl, log } = setup();
+      const p = await project(await agent());
+      await acl.attempt([job(p)]);
+      const guard = guardOf(p.path);
+      const err = how === "no answer" ? new DriveError(504, "timeout", "x") : refused();
+      if (how === "a link") await linkAt(drive, guard);
+      else failing(drive, guard, () => err);
+      await acl.syncAll();
+      expect(log.error.mock.calls).toEqual([
+        [
+          {
+            err: how === "a link" ? expect.any(Error) : err,
+            job: { kind: "folder", folder: p.folder },
+          },
+          {
+            refused: `The drive refused to close ${guard}, a folder Brownie keeps there. Check that Brownie has admin access to the drive. Brownie keeps trying.`,
+            "a link": `${guard} is a link, and Brownie needs a folder there. Remove the link. Brownie keeps trying.`,
+            "no answer": "Writing the drive's lists failed",
+          }[how],
+        ],
+      ]);
+    },
+  );
+
   test("an archived project's list is emptied without it", async () => {
     const { drive, acl } = setup();
     const p = await project(await agent());

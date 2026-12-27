@@ -227,6 +227,10 @@ export class AclSync {
   /** The ids of the shared folders whose history this run turned on, since each was last put back. */
   readonly #historyOn = new Set<string>();
   #stopped = false;
+  /** `syncAll` is writing the shared folders: Everyone's failure stops the start. */
+  #starting = false;
+  /** The errors that came from a shared folder's guard, for the log. They reach the caller as they are. */
+  readonly #guardErrors = new WeakMap<object, { guard: string; link: boolean }>();
 
   constructor(
     private readonly d: {
@@ -387,7 +391,10 @@ export class AclSync {
         .from(projects);
       this.#unsettle({ kind: "everyone" });
       for (const { folder } of folders) this.#unsettle({ kind: "folder", folder });
-      const shared = await this.#run({ kind: "shared" });
+      this.#starting = true;
+      const shared = await this.#run({ kind: "shared" }).finally(() => {
+        this.#starting = false;
+      });
       if (shared.error !== undefined && !(shared.error instanceof NotAtPlaceError))
         throw shared.error;
       // `shared` leaves these out. They get no list, but their delete waits until they are settled.
@@ -507,9 +514,26 @@ export class AclSync {
   #fail(job: Job, err: unknown): Outcome {
     // A blocked folder has its own line in the log, once.
     if (!(err instanceof FolderBlockedError))
-      this.#log.error({ err, job }, "Writing the drive's lists failed");
+      this.#log.error({ err, job }, this.#failure(job, err));
     this.#keep(job);
     return { error: err, silent: noAnswer(err), wrote: false };
+  }
+
+  #failure(job: Job, err: unknown): string {
+    const failed = this.#guardErrors.get(err as object);
+    if (!failed) return "Writing the drive's lists failed";
+    const { guard, link } = failed;
+    const stops = this.#starting && job.kind === "everyone";
+    if (link) {
+      const why = `${guard} is a link, and Brownie needs a folder there.`;
+      return stops
+        ? `Brownie can't start: ${why} Remove the link, then start Brownie again.`
+        : `${why} Remove the link. Brownie keeps trying.`;
+    }
+    const why = `drive refused to close ${guard}, a folder Brownie keeps there. Check that Brownie has admin access to the drive`;
+    return stops
+      ? `Brownie can't start: the ${why}, then start it again.`
+      : `The ${why}. Brownie keeps trying.`;
   }
 
   get #log(): Log {
@@ -879,8 +903,18 @@ export class AclSync {
     const { drive } = this.d;
     const guard = guardOf(place);
     // A list written on a link would go to what it links to.
-    if ((await drive.stat(guard))?.kind === "link") throw new Error(`${guard} is a link.`);
-    await drive.setAcl(guard, []);
+    if ((await drive.stat(guard))?.kind === "link") {
+      const err = new Error(`${guard} is a link.`);
+      this.#guardErrors.set(err, { guard, link: true });
+      throw err;
+    }
+    try {
+      await drive.setAcl(guard, []);
+    } catch (err) {
+      if (err instanceof DriveError && !noAnswer(err))
+        this.#guardErrors.set(err, { guard, link: false });
+      throw err;
+    }
   }
 
   /** Something is in the folder besides its guard. A guard is an empty folder, so one that holds something counts. */
