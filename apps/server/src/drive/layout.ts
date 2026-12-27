@@ -61,10 +61,10 @@ export const projectFolder = (folder: string): string => `${SHARED}/${folder}`;
 
 const GUARD = ".brownie";
 /**
- * The closed folder in every shared folder (projects spec §2.3): with it, the drive lets no agent move, rename or delete
- * the shared folder as a whole. Its list is always empty.
+ * The closed folder in every shared folder (projects spec §2.3) and every ChatGPT account's folder: with it, the drive
+ * lets no agent move, rename or delete that folder as a whole. Its list is always empty.
  */
-export const guardOf = (sharedFolder: string): string => `${sharedFolder}/${GUARD}`;
+export const guardOf = (folder: string): string => `${folder}/${GUARD}`;
 /** `p` is a shared folder's guard, or below it: the file pages never show it. */
 export const isGuardPath = (p: string): boolean => {
   const [, root, folder, name] = p.split("/");

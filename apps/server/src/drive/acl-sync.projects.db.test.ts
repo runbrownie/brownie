@@ -33,6 +33,7 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  agyAccountTokenFile,
   agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
@@ -1417,6 +1418,89 @@ describe("the guard of a shared folder", () => {
       await pass(1000);
       expect(drive.anchor(p.path)).toBe("on");
     }
+  });
+});
+
+describe("the guard of a ChatGPT account's folder", () => {
+  /** Two accounts, each with its agents, as the job reads them at every run. */
+  async function accounts() {
+    const [a, b, c] = [await agent(), await agent(), await agent()];
+    const on: Record<string, string[]> = { one: [a, b], two: [a] };
+    const s = setup({
+      accountCarriers: async () =>
+        Object.entries(on).map(([accountKey, ids]) => ({
+          accountKey,
+          credential: accountKey,
+          agents: ids.map((id) => ({ id, ref: testRef(id), handle: "a" })),
+        })),
+    });
+    return { ...s, on, a, b, c, one: accountFolder("one"), two: accountFolder("two") };
+  }
+  const write: SyncJob[] = [{ kind: "accounts" }];
+
+  test("is closed before the first list with agents on it, and an Antigravity account gets neither", async () => {
+    const { drive, acl, one, two } = await accounts();
+    await drive.write(agyAccountTokenFile("0123456789abcdef"), Buffer.from("{}"));
+    const { setAcl } = drive;
+    drive.setAcl = async (at, entries) => {
+      if (entries.length > 0) expect(drive.acl(guardOf(at)), at).toEqual([]);
+      return setAcl(at, entries);
+    };
+    await acl.syncAccounts();
+    expect([drive.acl(one)?.length, drive.acl(two)?.length]).toEqual([2, 1]);
+    expect([...drive.acls().keys()].filter((at) => at.startsWith("/accounts/antigravity"))).toEqual(
+      [],
+    );
+  });
+
+  test.each(["refused", "a link"])(
+    "is %s: that account's list isn't written, the others' are, the log says what to do, and it is tried again",
+    async (how) => {
+      const { drive, acl, log, pass, on, a, b, c, one, two } = await accounts();
+      await acl.syncAccounts();
+      const before = drive.acl(one);
+      const guard = guardOf(one);
+      let down = true;
+      if (how === "refused") failing(drive, guard, () => (down ? refused() : undefined));
+      else {
+        await drive.removeFolder(guard);
+        await drive.setAcl("/agents/x", [rw(b)]);
+        await drive.link(guard, "/agents/x");
+      }
+      on.one = [a, c];
+      on.two = [c];
+      await expect(acl.syncAccounts()).rejects.toThrow();
+      expect(drive.acl(one)).toEqual(before);
+      expect(drive.acl(two)).toEqual([rw(c)]);
+      expect(log.error.mock.calls).toEqual([
+        [
+          { err: expect.any(Error), job: { kind: "accounts" } },
+          how === "refused"
+            ? `The drive refused to close ${guard}, a folder Brownie keeps there. Check that Brownie has admin access to the drive. Brownie keeps trying.`
+            : `${guard} is a link, and Brownie needs a folder there. Remove the link. Brownie keeps trying.`,
+        ],
+      ]);
+
+      down = false;
+      if (how === "a link") {
+        expect(drive.acl("/agents/x")).toEqual([rw(b)]);
+        await drive.unlink(guard);
+      }
+      await pass(1000);
+      expect(drive.acl(guard)).toEqual([]);
+      expect(drive.acl(one)).toHaveLength(2);
+      expect(drive.acl(one)).toEqual(expect.arrayContaining([rw(a), rw(c)]));
+    },
+  );
+
+  test("each account that is refused is in the log", async () => {
+    const { drive, acl, log, one, two } = await accounts();
+    for (const at of [one, two]) failing(drive, guardOf(at), refused);
+    await acl.attempt(write);
+    const said = log.error.mock.calls.map(([, msg]) => msg);
+    expect(said).toHaveLength(2);
+    for (const at of [one, two]) expect(said).toContainEqual(expect.stringContaining(guardOf(at)));
+    expect([drive.acl(one), drive.acl(two)]).toEqual([undefined, undefined]);
   });
 });
 

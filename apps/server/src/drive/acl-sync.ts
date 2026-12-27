@@ -235,7 +235,7 @@ export class AclSync {
   #stopped = false;
   /** `syncAll` is writing the shared folders: Everyone's failure stops the start. */
   #starting = false;
-  /** The errors that came from a shared folder's guard, for the log. They reach the caller as they are. */
+  /** The errors that came from a folder's guard, for the log. They reach the caller as they are. */
   readonly #guardErrors = new WeakMap<object, { guard: string; link: boolean }>();
 
   constructor(
@@ -388,7 +388,7 @@ export class AclSync {
   /**
    * Every ChatGPT account's folder (`/accounts/chatgpt/<account>`): `user:<a>=rw` for each live agent whose effective
    * credential is the account, and no manager (spec §7.3, CPO). An account folder no credential names gets an empty
-   * list. After an effective-config change, an org change and at boot.
+   * list. One that is refused skips no other. After an effective-config change, an org change and at boot.
    */
   syncAccounts(): Promise<void> {
     return this.#now({ kind: "accounts" });
@@ -945,7 +945,10 @@ export class AclSync {
     throw new NotAtPlaceError("The list was written on another folder.", false);
   }
 
-  /** Closes the shared folder's guard, and makes it if it isn't there. */
+  /**
+   * Closes the guard of a shared folder or a ChatGPT account's, and makes it if it isn't there. A file or a
+   * folder with contents that already has its name is closed as it is, and does the same.
+   */
   async #guard(place: string): Promise<void> {
     const { drive } = this.d;
     const guard = guardOf(place);
@@ -1211,16 +1214,27 @@ export class AclSync {
       byFolder.set(accountFolder(c.accountKey), new Set(c.agents.map((a) => a.id)));
     for (const e of await drive.list(`${ACCOUNTS}/chatgpt`))
       if (e.kind === "dir" && !byFolder.has(e.path)) byFolder.set(e.path, new Set());
+    let failed: { err: unknown } | undefined;
     for (const [folder, ids] of byFolder) {
       const subjects = [...ids].flatMap((id) => {
         const r = live.get(id);
         return r ? [entry(r, true)] : [];
       });
-      await drive.setAcl(
-        folder,
-        subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
-      );
+      try {
+        // No agent is ever on the list of an account's folder without its guard.
+        if (subjects.length > 0) await this.#guard(folder);
+        await drive.setAcl(
+          folder,
+          subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
+        );
+      } catch (err) {
+        if (noAnswer(err)) throw err;
+        // One account that is refused skips no other. The job fails with the first, which `#fail` logs.
+        if (failed) this.#log.error({ err }, this.#failure({ kind: "accounts" }, err));
+        else failed = { err };
+      }
     }
+    if (failed) throw failed.err;
   }
 
   /** Every skill folder on the drive: the Library's and the kits'. */

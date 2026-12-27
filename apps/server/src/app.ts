@@ -58,7 +58,7 @@ import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
-import { type DriveClient, httpDriveClient } from "./drive/client.ts";
+import { type DriveClient, httpDriveClient, noAnswer } from "./drive/client.ts";
 import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
 import { DrivePrepare } from "./drive/prepare.ts";
@@ -1102,7 +1102,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   carriers = () => reads.read(whoHasSkills);
   await acl.syncSkills();
-  await acl.syncAccounts();
+  // An account's list that is refused is logged and tried again, as a project's; a drive that doesn't answer stops the boot.
+  await acl.syncAccounts().catch((err) => {
+    if (noAnswer(err)) throw err;
+  });
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.
   const clock = deps.clock ?? (() => new Date());
   const scheduleStore = new ScheduleStore();

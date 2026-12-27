@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { insertAgent } from "../agents/testing/rows.ts";
+import { ChatgptAccounts } from "../harnesses/codex/sign-in/accounts.ts";
+import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
+import { AclSync } from "./acl-sync.ts";
 import { httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
-import { agentFolder } from "./layout.ts";
-import { DriveTokens } from "./tokens.ts";
+import { ACCOUNTS, accountFile, accountFolder, agentFolder, guardOf } from "./layout.ts";
+import { driveInFolder } from "./testing/drive-in-folder.ts";
+import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
  * Against a real mindmount (as `client.int.test.ts`): a workload token for a subject no ACL names reaches neither a
@@ -50,6 +55,171 @@ describe.skipIf(!enabled)("a subject no ACL names, against mindmount", () => {
     } finally {
       await admin.removeFolder(account);
       await admin.removeFolder(folder);
+    }
+  });
+});
+
+describe.skipIf(!enabled)("a ChatGPT account's folder, against mindmount", () => {
+  let t: Awaited<ReturnType<typeof createTestDb>>;
+  beforeAll(async () => {
+    t = await createTestDb();
+  });
+  afterAll(() => t?.close());
+
+  /** Two agents on one account, on a drive of their own below `root`; `mine` and `other` are their own clients. */
+  async function account() {
+    const tokens = new DriveTokens(driveIssuer(secret as string));
+    const whole = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const root = `/int-account-${randomUUID().slice(0, 8)}`;
+    const drive = driveInFolder(whole, root);
+    const as = (id: string) =>
+      driveInFolder(
+        httpDriveClient({ url: url as string, token: async () => tokens.workload(id, 0) }),
+        root,
+      );
+    const ids = [randomUUID(), randomUUID()] as [string, string];
+    for (const id of ids) await insertAgent(t.sql, { id, handle: `a-${id}` });
+    const [a, b] = ids;
+    let on: string[] = ids;
+    const acl = new AclSync({
+      db: t.db,
+      drive,
+      accountCarriers: async () => [
+        {
+          accountKey: "acct",
+          credential: "c",
+          agents: on.map((id) => ({ id, ref: testRef(id), handle: "a" })),
+        },
+      ],
+      log: { warn: () => {}, error: () => {} },
+    });
+    await drive.setAcl(ACCOUNTS, []);
+    const own = agentFolder(testRef(a));
+    await drive.setAcl(own, [{ principal: `user:${subjectOf(a, 0)}`, write: true }]);
+    const accounts = new ChatgptAccounts({ drive });
+    await accounts.save("acct", Buffer.from("first"));
+    /** A file moved over another, as a save that replaces the file does it. */
+    const replace = async (from: string, to: string) => {
+      const res = await fetch(`${url}/v1/move`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await tokens.workload(a, 0)}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ from: `${root}${from}`, to: `${root}${to}`, overwrite: true }),
+      });
+      return res.status;
+    };
+    return {
+      drive,
+      acl,
+      accounts,
+      own,
+      b,
+      mine: as(a),
+      other: as(b),
+      replace,
+      putOn: (list: string[]) => {
+        on = list;
+        return acl.syncAccounts();
+      },
+      /** Both agents on the list, before the folder has its guard. */
+      openList: () =>
+        drive.setAcl(
+          folder,
+          ids.map((id) => ({ principal: `user:${subjectOf(id, 0)}` as const, write: true })),
+        ),
+      async end() {
+        acl.stop();
+        await whole.removeFolder(root);
+      },
+    };
+  }
+  const folder = accountFolder("acct");
+  const guard = guardOf(folder);
+  const file = accountFile("acct");
+  type Account = Awaited<ReturnType<typeof account>>;
+
+  test.each<[string, (s: Account) => Promise<unknown>]>([
+    ["nothing", async () => {}],
+    ["a file", (s) => s.mine.write(guard, Buffer.from("x"))],
+    [
+      "a folder with contents",
+      async (s) => {
+        await s.mine.write(`${guard}/a.md`, Buffer.from("a"));
+        await s.mine.write(`${guard}/deep/b.md`, Buffer.from("b"));
+      },
+    ],
+  ])(
+    "an agent on it can't move, rename or delete it, with %s at the guard's place before",
+    async (_, before) => {
+      const s = await account();
+      try {
+        await s.openList();
+        await before(s);
+        // Control: without a closed guard it moves.
+        await s.mine.move(folder, `${s.own}/taken`);
+        await s.mine.move(`${s.own}/taken`, `${s.own}/again`);
+        await s.drive.move(`${s.own}/again`, folder);
+
+        await s.acl.syncAccounts();
+        const id = (await s.drive.stat(folder))?.id;
+        const tries = {
+          move: [403, () => s.mine.move(folder, `${s.own}/taken`)],
+          // It may not write beside the folder either, which the drive says first.
+          rename: [404, () => s.mine.move(folder, `${folder}-2`)],
+          delete: [403, () => s.mine.removeFolder(folder)],
+        } as const;
+        const allRefused = async () => {
+          for (const [name, [status, run]] of Object.entries(tries))
+            await expect(run(), name).rejects.toMatchObject({ status });
+        };
+        await allRefused();
+        // Nor can it take the guard away first.
+        await expect(s.mine.move(guard, `${s.own}/guard`)).rejects.toMatchObject({ status: 404 });
+        await expect(s.mine.write(guard, Buffer.from("y"))).rejects.toMatchObject({ status: 404 });
+        await s.mine.remove(guard);
+        await s.mine.removeFolder(guard);
+        await s.mine.write(`${s.own}/over`, Buffer.from("y"));
+        expect(await s.replace(`${s.own}/over`, guard)).toBe(404);
+        await allRefused();
+        expect((await s.drive.stat(folder))?.id).toBe(id);
+        expect((await s.mine.list(folder)).map((e) => e.name)).toEqual(["auth.json"]);
+      } finally {
+        await s.end();
+      }
+    },
+  );
+
+  test("the sign-in can still be replaced, and only the agents on the account read it", async () => {
+    const s = await account();
+    try {
+      await s.acl.syncAccounts();
+      const read = async (as: Account["mine"]) => (await as.read(file))?.body.toString();
+      await s.mine.write(`${folder}/auth.tmp`, Buffer.from("second"));
+      expect(await s.replace(`${folder}/auth.tmp`, file)).toBe(200);
+      expect(await read(s.other)).toBe("second");
+
+      await expect(s.mine.move(folder, `${s.own}/taken`)).rejects.toMatchObject({ status: 403 });
+      await s.putOn([s.b]);
+      await s.accounts.save("acct", Buffer.from("third"));
+      expect(await read(s.other)).toBe("third");
+      expect(await read(s.mine)).toBeUndefined();
+      expect(await s.mine.list(`${s.own}/taken`)).toEqual([]);
+    } finally {
+      await s.end();
+    }
+  });
+
+  test("signing out removes the folder", async () => {
+    const s = await account();
+    try {
+      await s.acl.syncAccounts();
+      expect(await s.drive.stat(guard)).toBeDefined();
+      await s.accounts.remove("acct");
+      expect(await s.drive.stat(folder)).toBeUndefined();
+    } finally {
+      await s.end();
     }
   });
 });

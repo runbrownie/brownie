@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
 import { DriveError } from "./drive/client.ts";
 import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
-import { ADMIN_ONLY_ROOTS, EVERYONE } from "./drive/layout.ts";
+import { ADMIN_ONLY_ROOTS, accountFolder, EVERYONE } from "./drive/layout.ts";
 import { createFakeDrive } from "./drive/testing/fake-drive.ts";
 import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
@@ -30,6 +30,23 @@ test("boot writes the drive's ACLs: Everyone keeps history and the shared roots 
   } finally {
     await t.close();
   }
+});
+
+test.each([
+  ["refuses it", new DriveError(500, "internal", "no"), true],
+  ["doesn't answer", new DriveError(504, "timeout", "no answer"), false],
+])("a ChatGPT account's list at boot: the drive %s", async (_, err, boots) => {
+  const drive = createFakeDrive();
+  const folder = accountFolder("acct");
+  await drive.setAcl(folder, []);
+  const { setAcl } = drive;
+  drive.setAcl = async (at, entries) => {
+    if (at === folder) throw err;
+    return setAcl(at, entries);
+  };
+  const boot = makeTestApp({ drive });
+  if (!boots) return expect(boot).rejects.toBe(err);
+  await (await boot).close();
 });
 
 test("the agent listener is up after buildApp, its port reaches the config, and close revokes tokens then closes it", async () => {
