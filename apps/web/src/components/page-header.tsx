@@ -51,8 +51,9 @@ export function PageHeader({
           // The plate runs under the status bar in standalone (black-translucent): its height grows by the top inset,
           // so the 3rem row keeps its size below it. Border-box, so the inset is added to the height, not taken from it.
           "@container flex shrink-0 items-center gap-2 border-b px-4 md:px-6",
+          // One line of 40px touch controls, the padding and the rule make the same 3rem as an unwrapped header.
           wrap
-            ? "min-h-[calc(3rem_+_var(--safe-top))] flex-wrap gap-y-1 pt-[calc(0.25rem_+_var(--safe-top))] pb-1"
+            ? "min-h-[calc(3rem_+_var(--safe-top))] flex-wrap gap-y-1 pt-[calc(0.25rem_+_var(--safe-top))] pb-[calc(0.25rem_-_1px)]"
             : "h-[calc(3rem_+_var(--safe-top))] pt-[var(--safe-top)]",
         )}
       >

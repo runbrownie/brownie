@@ -193,7 +193,7 @@ function ProfileMenu({ profile: p }: { profile: Summary }) {
 export function ProfileList({ profiles }: { profiles: Summary[] }) {
   if (profiles.length === 0) return <EmptyProfiles />;
   return (
-    <ul className="@container divide-y divide-border border-y border-border">
+    <ul className="@container divide-y divide-border border-b border-border">
       {profiles.map((p) => (
         <li key={p.name} className={isReservedProfileName(p.name) ? undefined : "bwn-row relative"}>
           {isReservedProfileName(p.name) ? (

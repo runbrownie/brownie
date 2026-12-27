@@ -12,7 +12,7 @@ export function LibraryTabs() {
         <Link
           key={tab.id}
           to={tab.to}
-          className="relative flex shrink-0 items-center px-2 text-sm font-medium transition-colors duration-150 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 focus-visible:-outline-offset-2"
+          className="relative flex shrink-0 items-center px-2 text-sm font-medium transition-colors duration-150 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 focus-visible:-outline-offset-4"
           // The router sets aria-current on the same link: as in the sidebar, it follows the address at once.
           activeProps={{ className: "text-foreground after:bg-foreground" }}
           inactiveProps={{ className: "text-muted-foreground hover:text-foreground" }}

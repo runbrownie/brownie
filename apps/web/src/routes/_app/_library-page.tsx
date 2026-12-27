@@ -1,5 +1,5 @@
 import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { KitsHeader } from "@/features/kits/kits-header";
 import { LIBRARY_TABS, useRememberLibraryTab } from "@/features/library/last-tab";
 import { LibraryTabs } from "@/features/library/library-tabs";
@@ -22,11 +22,14 @@ function LibraryPage() {
   useEffect(() => {
     if (id !== undefined) remember(tab);
   }, [id, tab, remember]);
+  const [below, setBelow] = useState<HTMLElement | null>(null);
   const Header = HEADERS[tab.id];
   return (
     <>
-      <Header />
+      <Header below={below} />
       <LibraryTabs />
+      {/* What a narrow header has no room for, on the header's own gutters. */}
+      <div ref={setBelow} className="@container px-4 md:px-6" />
       {/* The loading screen fills its nearest positioned box: this one, so a slow list never covers the tabs. */}
       <div className="relative flex-1">
         <Outlet />

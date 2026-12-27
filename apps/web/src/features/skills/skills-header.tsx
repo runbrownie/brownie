@@ -2,6 +2,7 @@ import type { SkillGroupsResponse } from "@brownie/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw } from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { createPortal } from "react-dom";
 import { z } from "zod";
 import { Elapsed } from "@/components/elapsed";
 import { PageHeader } from "@/components/page-header";
@@ -79,8 +80,8 @@ function Outcome({ results }: { results: Results }) {
 }
 
 /** The Library header on the Skills tab: the h1, Check for updates and Add skills (spec §10.1). The outcome line is derived from the server's check
- *  results; it sits beside the buttons, and on its own line below `sm`. */
-export function SkillsHeader() {
+ *  results; it sits beside the buttons, or in `below` (the slot under the tabs) when the header is narrow. */
+export function SkillsHeader({ below }: { below: HTMLElement | null }) {
   const qc = useQueryClient();
   const { data: summary } = useQuery({ ...libraryQueryOptions, select: selectSummary });
   const checkingSince = summary?.checkingSince;
@@ -116,54 +117,68 @@ export function SkillsHeader() {
     );
   const add = { label: "Add skills", intent: ADD_SKILLS_INTENT };
   return (
-    <PageHeader
-      title="Library"
-      documentTitle="Skills · Library"
-      wrap
-      wrapActions
-      meta={
-        <div
-          role="status"
-          aria-live="polite"
-          // Out of the flow while empty: an empty second line would still take the row gap on a phone.
-          className="empty:sr-only min-w-0 flex-1 text-right text-[0.8125rem] text-muted-foreground @max-[40rem]:order-last @max-[40rem]:basis-full @max-[40rem]:text-left"
-        >
-          {line}
-        </div>
-      }
-      actions={
-        <>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                aria-label="Check for updates"
-                disabled={check.isPending}
-                onClick={onCheck}
-              >
-                <RefreshCw aria-hidden="true" data-icon="inline-start" />
-                <span className="max-sm:sr-only">Check for updates</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent className="sm:hidden">Check for updates</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                aria-label={add.label}
-                data-add-action=""
-                onClick={() => openSheet({ kind: "add-skills" })}
-                {...add.intent}
-              >
-                <Plus aria-hidden="true" data-icon="inline-start" />
-                <span className="max-sm:sr-only">{add.label}</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent className="sm:hidden">{add.label}</TooltipContent>
-          </Tooltip>
-        </>
-      }
-    />
+    <>
+      <PageHeader
+        title="Library"
+        documentTitle="Skills · Library"
+        wrap
+        wrapActions
+        meta={
+          <div
+            role="status"
+            aria-live="polite"
+            className="min-w-0 flex-1 text-right text-[0.8125rem] text-muted-foreground @max-[40rem]:hidden"
+          >
+            {line}
+          </div>
+        }
+        actions={
+          <>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  aria-label="Check for updates"
+                  disabled={check.isPending}
+                  onClick={onCheck}
+                >
+                  <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                  <span className="max-sm:sr-only">Check for updates</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="sm:hidden">Check for updates</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  aria-label={add.label}
+                  data-add-action=""
+                  onClick={() => openSheet({ kind: "add-skills" })}
+                  {...add.intent}
+                >
+                  <Plus aria-hidden="true" data-icon="inline-start" />
+                  <span className="max-sm:sr-only">{add.label}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="sm:hidden">{add.label}</TooltipContent>
+            </Tooltip>
+          </>
+        }
+      />
+      {/* The same line for a header too narrow for it, under the tabs, so the header and the tabs hold still. Both
+          render; CSS hides one. */}
+      {below &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="text-[0.8125rem] text-muted-foreground not-empty:pt-4 not-empty:-mb-2 @min-[40rem]:hidden"
+          >
+            {line}
+          </div>,
+          below,
+        )}
+    </>
   );
 }
