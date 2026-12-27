@@ -61,8 +61,14 @@ export const PROFILES = "/profiles";
 export const AVATARS = "/avatars";
 export const ACCOUNTS = "/accounts";
 
-/** The roots only the server reads: each carries an empty ACL, and narrower carriers below it grant per item. */
-export const ADMIN_ONLY_ROOTS = [LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS] as const;
+/** Holds every agent's own folder (`agentFolder`). */
+export const AGENTS = "/agents";
+
+/**
+ * The folders whose own list is empty: only the server creates or changes what is directly in them, and narrower
+ * carriers below grant per item.
+ */
+export const ADMIN_ONLY_ROOTS = ["/", AGENTS, LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS] as const;
 
 export function libraryFolder(sourceId: string, skill: string): string {
   return `${LIBRARY}/${sourceId}/${skill}`;
@@ -107,7 +113,7 @@ export const AGY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified";
 
 /**
  * The account key the gemini dir's token link was last made for, relative to the gemini dir (server-written, the key
- * only, never token bytes): a plain file agy's atomic rewrite left is written back into an account's file only when it
+ * only, never token bytes): a plain file found where the link was is written back into an account's file only when it
  * was that account's.
  */
 export const AGY_TOKEN_ACCOUNT_FILE = ".brownie-token-account";

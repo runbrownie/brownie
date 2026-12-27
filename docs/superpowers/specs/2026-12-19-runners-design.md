@@ -307,6 +307,7 @@ An agent's own folder is `$BROWNIE_DRIVE/agents/<ref>`. Every path the server sh
 
 | Path | Holds | ACL (nearest carrier replaces) | History |
 |---|---|---|---|
+| `/`, `/agents/` | every agent's folder is in `/agents` | no entries (admin only): only the server creates or changes what is directly in them | off |
 | `/agents/<ref>/` | AGENTS.md (notes), files it shares, `skills/` (its own), `uploads/`, `downloads/` (Host), config folders below | `user:<owner>=rw`, plus `user:<m>=r` for **every manager up the chain**, from the same `managerChain` that `read_session` uses (CPO clarification 3; **P**, 3) | off |
 | `/agents/<ref>/.claude-config[-<session ref>]/`, `.codex-home[-<session ref>]/` | `CLAUDE_CONFIG_DIR` / `CODEX_HOME`: transcripts, state | inherits the folder (owner rw, manager r) (CPO) | **off** (explicit anchor) |
 | generated files: `settings.json`, the instruction file, `mcp.json`, Codex `config.toml` and `rules/` | written by the server (§7.6) | file carrier `user:<owner>=r` plus the managers' `r`. Checked: an agent's `rm`, `mv` over or rename of one is refused by the server (403), and so is deleting a link through a file path (400) | off |
@@ -556,11 +557,11 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
 - **How Codex finds it:** each such agent's `CODEX_HOME/auth.json` is a server link to the account file, so Codex reads and writes it in place.
 - **Sign-in:** a device code on this machine (§12.3). The result is written to the drive with the admin token. Brownie never copies a human's `~/.codex` (**Or**).
 - **`codex logout` is forbidden** by `rules/brownie.rules` (`prefix_rule(["codex","logout"], forbidden)`) and named in the instructions (**Or**). The rule is tested by parsing the rule file.
-- **The server owns the refresh** (check 4, CPO clarification 28). Codex keeps a link when it saves, but it saves by renaming a new file over the account file, and the drive then deletes every link to it. So:
+- **The server owns the refresh** (check 4, CPO clarification 28). Every agent on an account shares one refresh token. So:
   - The server refreshes each sign-in early: when its access token expires within 1 hour, or its last refresh is older than 7 days. Codex's own triggers are 5 minutes and 8 days.
   - It refreshes under a Postgres advisory lock per account, running Codex on a private copy, so Codex stays the OAuth client.
-  - It writes the result into the account file in place with `If-Match`, which keeps the links. Agents pick up the new tokens from the file, because Codex re-reads it before any refresh of its own.
-  - A missing link is re-created at each start and by the server's sweep, and each one is logged: it means an agent refreshed on its own.
+  - It writes the result into the account file in place with `If-Match`. Agents pick up the new tokens from the file, because Codex re-reads it before any refresh of its own.
+  - A missing link is re-created at each start and by the server's sweep, and each one is logged.
   - The sweep removes a link that doesn't lead to the account's own file. The server also checks the links right after it rewrites the accounts' lists and after someone signs in again.
   - People see nothing of this unless the sign-in fails.
 - **The race that's left:** an agent can still refresh on its own (a 401 mid-turn). If it races another agent, the loser adopts the winner's tokens from the file, unless OpenAI revokes the token family on reuse. That can't be checked without a live account; it would show as a lost sign-in (CPO clarification 28).
