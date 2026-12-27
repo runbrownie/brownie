@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor } from "@brownie/shared";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EVERYONE } from "../drive/layout.ts";
+import { STOP_WAIT_MS } from "../drive/acl-sync.ts";
+import { agentFolder, EVERYONE, projectFolder } from "../drive/layout.ts";
 import { DriveTokens } from "../drive/tokens.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
 import { HostIsolation } from "../runners/isolation/host.ts";
@@ -146,21 +147,25 @@ test("a stop that fails doesn't fail the archive: no more tokens, and a restore 
 
 /**
  * `HostIsolation.stop` never answers, and the archive's limit passes sooner: a wait of (nearly) `ARCHIVED_STOP_MS` takes
- * 200 ms, with `Date.now` moved on by the whole of it. `waited` is the sum of those waits.
+ * 200 ms, with `Date.now` moved on by the whole of it. `waited` is the sum of those waits. The lists' `STOP_WAIT_MS` ends
+ * with `passListsWait`.
  */
 function stopNeverAnswers() {
   const { setTimeout } = globalThis;
   const { now } = Date;
   let waited = 0;
+  const listsWaits: (() => void)[] = [];
   const spies = [
     vi.spyOn(Date, "now").mockImplementation(() => now.call(Date) + waited),
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) =>
-      ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) => {
+      if (ms === STOP_WAIT_MS) listsWaits.push(fn);
+      return ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS
         ? setTimeout(() => {
             waited += ms;
             fn();
           }, 200)
-        : setTimeout(fn, ms)) as typeof globalThis.setTimeout),
+        : setTimeout(fn, ms);
+    }) as typeof globalThis.setTimeout),
   ];
   const stop = vi
     .spyOn(HostIsolation.prototype, "stop")
@@ -168,17 +173,33 @@ function stopNeverAnswers() {
   return {
     stop,
     waited: () => waited,
+    passListsWait: () => {
+      expect(listsWaits.length).toBeGreaterThan(0);
+      for (const fn of listsWaits.splice(0)) fn();
+    },
     restore: () => {
       for (const s of [...spies, stop]) s.mockRestore();
     },
   };
 }
-/** A seeded agent is on no list yet: a restore writes them. */
+/** A seeded agent is on no list yet: a restore writes them. It is in one project. */
 async function onLists() {
+  await t.sql`insert into projects (id, name, name_key, folder) values (${PROJECT}, 'P', 'p', 'p')`;
+  await t.sql`insert into project_agents (project_id, agent_id) values (${PROJECT}, ${cpo.id})`;
   await archive(cpo);
   await t.app.agents.unarchive(cpo.ref, human());
+  expect(lists()).toEqual(ON);
 }
-const lists = () => JSON.stringify(t.drive.acl(EVERYONE) ?? []);
+const PROJECT = "7d1f3c52-6a0e-4f0b-9f38-2f0f4f1f0a11";
+/** Whether the agent is on its own folder's list, the project's and Everyone's. */
+const lists = () =>
+  [agentFolder(cpo.ref), projectFolder("p"), EVERYONE].map((at) =>
+    (t.drive.acl(at) ?? []).some((e) => e.principal.startsWith(`user:${cpo.id}.`)),
+  );
+const ON = [true, true, true];
+const OFF = [false, false, false];
+/** Long enough for a list write that isn't held to be seen. */
+const aMoment = () => new Promise((r) => setTimeout(r, 300));
 /** The process has a background task running: its stop cuts work short. */
 async function busy(a: { handle: string }, p: FakeProcess) {
   p.emit(
@@ -188,24 +209,120 @@ async function busy(a: { handle: string }, p: FakeProcess) {
   await (await runtimeOf(t.app, a.handle))?.settled();
 }
 
-test("a stop that never answers holds up neither the archive nor its lists", async () => {
+test("an archive's lists wait for its process, then for its mount", async () => {
+  await onLists();
+  const p = await wake(cpo);
+  p.holdStop = true;
+  let endMount = () => {};
+  const held = new Promise<void>((r) => {
+    endMount = r;
+  });
+  const { stop } = HostIsolation.prototype;
+  const stops = vi.spyOn(HostIsolation.prototype, "stop").mockImplementation(async function (
+    this: HostIsolation,
+    ...a
+  ) {
+    await held;
+    return stop.apply(this, a);
+  });
+  const ended = archive(cpo);
+  await vi.waitFor(() => expect(p.stopped).toBe(true));
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  p.releaseStop();
+  await vi.waitFor(() => expect(stops).toHaveBeenCalled());
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  endMount();
+  await ended;
+  await vi.waitFor(() => expect(lists()).toEqual(OFF));
+  expect(mounted(cpo)).toBe(false);
+}, 30_000);
+
+test("a stop that never answers holds up the archive for its limit, and its lists for 15 s", async () => {
   await onLists();
   await wake(cpo);
   await sleep(cpo);
-  expect(lists()).toContain(cpo.id);
   const slow = stopNeverAnswers();
-  let done = false;
-  const ended = archive(cpo).finally(() => {
-    done = true;
-  });
-  await vi.waitFor(() => expect(slow.stop).toHaveBeenCalled());
-  await vi.waitFor(() => expect(lists()).not.toContain(cpo.id));
-  expect(done).toBe(false);
-  await ended;
+  await archive(cpo);
   expect(slow.waited()).toBe(ARCHIVED_STOP_MS);
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  slow.passListsWait();
+  await vi.waitFor(() => expect(lists()).toEqual(OFF));
   expect(await signedInAnHour(cpo)).toBe(0);
   slow.restore();
 }, 30_000);
+
+test("a stop that fails leaves the lists to the 15 s", async () => {
+  await onLists();
+  await wake(cpo);
+  const slow = stopNeverAnswers();
+  slow.stop.mockRejectedValue(new Error("no"));
+  await archive(cpo);
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  slow.passListsWait();
+  await vi.waitFor(() => expect(lists()).toEqual(OFF));
+  slow.restore();
+}, 30_000);
+
+test("an agent restored while its lists wait stays on them", async () => {
+  await onLists();
+  await wake(cpo);
+  await sleep(cpo);
+  const slow = stopNeverAnswers();
+  await archive(cpo);
+  await t.app.agents.unarchive(cpo.ref, human());
+  slow.passListsWait();
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  slow.restore();
+}, 30_000);
+
+test("a server that stops while an archive's lists wait writes them at its next start", async () => {
+  await onLists();
+  await wake(cpo);
+  await sleep(cpo);
+  const slow = stopNeverAnswers();
+  await archive(cpo);
+  slow.restore();
+  await t.app.close();
+  slow.passListsWait();
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  await t.reopen();
+  expect(lists()).toEqual(OFF);
+}, 30_000);
+
+test("an agent's lists wait for the mount that its session's end is still stopping", async () => {
+  await onLists();
+  await wake(cpo);
+  const one = await session("one");
+  await sleep(cpo);
+  let endMount = () => {};
+  const held = new Promise<void>((r) => {
+    endMount = r;
+  });
+  const host = HostIsolation.prototype as unknown as { endOnce(...a: unknown[]): Promise<void> };
+  const { endOnce } = host;
+  const ending = vi.spyOn(host, "endOnce").mockImplementation(async function (this: unknown, ...a) {
+    // As the real one: from the start of its end, the mount isn't among the live ones.
+    const { mounts } = this as { mounts: Map<unknown, unknown> };
+    mounts.delete(a[0]);
+    await held;
+    return endOnce.apply(this, a);
+  });
+  await archive(one.session);
+  expect(ending).toHaveBeenCalledTimes(1);
+
+  await archive(cpo);
+  await aMoment();
+  expect(lists()).toEqual(ON);
+  endMount();
+  await vi.waitFor(() => expect(lists()).toEqual(OFF));
+  expect(mounted(cpo)).toBe(false);
+}, 40_000);
 
 test("an agent archived with work cut short waits once for a stop that never answers, and can be restored", async () => {
   const p = await wake(cpo);
@@ -236,17 +353,23 @@ test.each(["asleep", "with work cut short"] as const)(
       if (how === "asleep") await sleep(s.session);
       else await busy(s.session, s.p);
     await sleep(cpo);
-    expect(lists()).toContain(cpo.id);
     const slow = stopNeverAnswers();
 
+    let committed: number | undefined;
     const ended = archive(cpo);
-    await vi.waitFor(() => expect(lists()).not.toContain(cpo.id), {
-      timeout: 10_000,
-      interval: 10,
-    });
+    await vi.waitFor(
+      async () => {
+        expect((await agentRowOf(t.app, "cpo"))?.archivedAt).not.toBeNull();
+        committed = slow.waited();
+      },
+      { timeout: 10_000, interval: 10 },
+    );
 
-    expect(slow.waited()).toBeLessThanOrEqual(ARCHIVED_STOP_MS);
+    expect(committed).toBeLessThanOrEqual(ARCHIVED_STOP_MS);
     await ended;
+    expect(lists()).toEqual(ON);
+    slow.passListsWait();
+    await vi.waitFor(() => expect(lists()).toEqual(OFF));
     for (const s of sessions) {
       const row = await agentRowOf(t.app, s.session.handle);
       expect(row?.archivedAt).not.toBeNull();

@@ -733,6 +733,7 @@ test.each(["running", "asleep"] as const)(
 
     await a.archive();
 
+    expect(await a.h.rt.archivedAndStopped()).toBe(true);
     expect(alive(pid)).toBe(false);
     expect(a.token()).toBeUndefined();
     expect(await signedInAnHour(a.signed)).toBe(0);
@@ -798,6 +799,8 @@ test("an archive with the SSH connection lost succeeds, and nothing is signed af
   const a = await running(s, c);
   await c.close();
   await a.archive();
+  // Its mount may still run there and save, so its lists wait their 15 s.
+  expect(await a.h.rt.archivedAndStopped()).toBe(false);
   expect(await signedInAnHour(a.signed)).toBe(0);
 }, 60_000);
 

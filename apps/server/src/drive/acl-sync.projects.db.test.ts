@@ -5,7 +5,13 @@ import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
-import { AclSync, FolderBlockedError, orgChangeJobs, type SyncJob } from "./acl-sync.ts";
+import {
+  AclSync,
+  FolderBlockedError,
+  orgChangeJobs,
+  STOP_WAIT_MS,
+  type SyncJob,
+} from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, DriveError } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
@@ -524,6 +530,121 @@ describe("retries", () => {
     await acl.attempt([{ kind: "skills" }]);
     expect(drive.acl(skillDir)).toEqual([]);
   }, 60_000);
+});
+
+describe("the lists of an archived agent", () => {
+  /** An agent on its own folder's list, a project's and Everyone's. */
+  async function archiving() {
+    const s = setup();
+    const a = await agent();
+    const p = await project(a);
+    await s.acl.syncAll();
+    const paths = [agentFolder(testRef(a)), p.path, EVERYONE];
+    const on = () =>
+      paths.map((at) => (s.drive.acl(at) ?? []).some((e) => e.principal.startsWith(`user:${a}.`)));
+    const jobs = orgChangeJobs(a, { reports: true, shared: true });
+    /** The archive's commit, then its lists; the answer says how the stop went. */
+    const archive = async (acl = s.acl) => {
+      await t.sql`update agents set archived_at = now() where id = ${a}`;
+      let stopped = (_: boolean) => {};
+      acl.attemptOnceStopped(
+        a,
+        jobs,
+        new Promise<boolean>((resolve) => {
+          stopped = resolve;
+        }),
+      );
+      return async (ok: boolean) => {
+        stopped(ok);
+        await vi.advanceTimersByTimeAsync(0);
+        await acl.attempt([]);
+      };
+    };
+    const unarchive = async () => {
+      await t.sql`update agents set archived_at = null where id = ${a}`;
+      await s.acl.attempt(jobs);
+    };
+    return { ...s, on, archive, unarchive };
+  }
+  const ALL = [true, true, true];
+  const NONE = [false, false, false];
+
+  test("are all written once it has stopped, and only once", async () => {
+    const { on, archive, pass, drive } = await archiving();
+    const stopped = await archive();
+    await pass(STOP_WAIT_MS - 1000);
+    expect(on()).toEqual(ALL);
+    await stopped(true);
+    expect(on()).toEqual(NONE);
+    const setAcl = vi.spyOn(drive, "setAcl");
+    await pass(STOP_WAIT_MS);
+    expect(setAcl).not.toHaveBeenCalled();
+  });
+
+  test.each([undefined, false])(
+    "are written after 15 s when it isn't known to have stopped (%s)",
+    async (answer) => {
+      const { on, archive, pass } = await archiving();
+      const stopped = await archive();
+      if (answer !== undefined) await stopped(answer);
+      await pass(STOP_WAIT_MS - 1);
+      expect(on()).toEqual(ALL);
+      await pass(1);
+      expect(on()).toEqual(NONE);
+    },
+  );
+
+  test("keep it when it is unarchived meanwhile, and a second archive waits for its own stop", async () => {
+    const { on, archive, unarchive, pass } = await archiving();
+    const first = await archive();
+    await pass(5000);
+    await unarchive();
+    expect(on()).toEqual(ALL);
+    await pass(5000);
+    const second = await archive();
+    // The first one's 15 s are over, and its stop ends: neither counts for the second.
+    await pass(6000);
+    await first(true);
+    expect(on()).toEqual(ALL);
+    await second(true);
+    expect(on()).toEqual(NONE);
+  });
+
+  test("keep an agent that stays unarchived after the 15 s", async () => {
+    const { on, archive, unarchive, pass } = await archiving();
+    await archive();
+    await unarchive();
+    await pass(STOP_WAIT_MS);
+    expect(on()).toEqual(ALL);
+  });
+
+  test("are left to the next start when the server stops first", async () => {
+    const { on, archive, restart, drive } = await archiving();
+    const stopped = await archive();
+    const setAcl = vi.spyOn(drive, "setAcl");
+    const next = restart();
+    expect(vi.getTimerCount()).toBe(0);
+    await stopped(true);
+    const late = await archive();
+    expect(vi.getTimerCount()).toBe(0);
+    await late(true);
+    expect(setAcl).not.toHaveBeenCalled();
+    expect(on()).toEqual(ALL);
+    await next.syncAll();
+    expect(on()).toEqual(NONE);
+  });
+
+  test("are tried again when one is refused after the stop", async () => {
+    const { on, archive, pass, drive } = await archiving();
+    let refuse = true;
+    failing(drive, EVERYONE, () => (refuse ? refused() : undefined));
+    const stopped = await archive();
+    await stopped(true);
+    expect(on()).toEqual([false, false, true]);
+    refuse = false;
+    await pass(1000);
+    expect(on()).toEqual(NONE);
+  });
 });
 
 describe("a write that times out", () => {

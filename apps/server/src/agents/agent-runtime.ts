@@ -776,6 +776,8 @@ export class AgentRuntime {
   private archivedBy: string | undefined;
   /** What this archive may still wait for its workload to stop. */
   private archiveStop = archiveStopLimit();
+  /** This archive's own stop of the workload, also past the archive's limit: whether it worked. */
+  private archivedStop: Promise<boolean> | undefined;
   // S7 §8 step 1: the termination latch, separate from `archived` (which reload reassigns from the row). Only ever OR'd
   // in from `terminated_at` and cleared only by `unmarkTerminated()`. `terminationCommitted`: the row says so (the
   // status shows it, arriving rows are rejected); a provisional latch only holds everything still.
@@ -3022,6 +3024,7 @@ export class AgentRuntime {
     this.archived = true;
     this.archivedBy = by;
     this.archiveStop = stop;
+    this.archivedStop = undefined;
   }
 
   /**
@@ -3516,11 +3519,33 @@ export class AgentRuntime {
           { err, agent: this.agent.handle, runner },
           "stopping an archived agent's workload failed",
         );
-      const stops = this.cleanupRunners().map((r) =>
-        r.isolation.stop(owner, this.agent.id).catch((err: unknown) => failed(err, r.name)),
+      const runners = this.cleanupRunners();
+      const stops = runners.map((r) =>
+        r.isolation.stop(owner, this.agent.id).then(
+          () => true,
+          (err: unknown) => {
+            failed(err, r.name);
+            return false;
+          },
+        ),
       );
-      await this.withinArchiveLimit(Promise.all(stops)).catch(failed);
+      const all = Promise.all(stops);
+      this.archivedStop = all.then((ok) => runners.length > 0 && ok.every(Boolean));
+      await this.withinArchiveLimit(all).catch(failed);
     });
+  }
+
+  /**
+   * After an archive's `stop()` and `stopArchivedWorkload()`: whether nothing of its workspace can save to the drive any
+   * more, neither a process nor the drive mount. It waits for a stop that outlasts the archive, however long that takes.
+   * False when a stop failed, when something still runs, or when that isn't known.
+   */
+  async archivedAndStopped(): Promise<boolean> {
+    if (!(await this.archivedStop)) return false;
+    const owner = await this.workloadRef();
+    for (const r of this.cleanupRunners())
+      if ((await r.isolation.mountEnded?.(owner)) === false) return false;
+    return this.hosts().live(owner.ownerId).size === 0;
   }
 
   /** `stop`, or a rejection once the archive's limit has passed; the time it took comes off the limit. */

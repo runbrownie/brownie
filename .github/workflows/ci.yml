@@ -228,6 +228,7 @@ jobs:
       # One file at a time: each starts whole workloads, and picks their subnets without knowing of the others.
       - run: >-
           pnpm vitest run --no-file-parallelism
+          apps/server/src/runtime/docker/archive-saves.int.test.ts
           apps/server/src/runtime/docker/docker.int.test.ts
           apps/server/src/runtime/docker/drive-boundary.int.test.ts
           apps/server/src/runtime/docker/project-names.int.test.ts

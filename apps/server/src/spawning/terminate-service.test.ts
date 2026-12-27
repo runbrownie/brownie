@@ -575,7 +575,7 @@ describe("the drive's lists when an agent ends", () => {
     },
   );
 
-  test("an archive's lists are written while its process is still stopping", async () => {
+  test("an archive's lists wait for its process to stop", async () => {
     const { has, ends } = await ending();
     const { id, proc, run } = ends.archive;
     proc.holdStop = true;
@@ -585,12 +585,14 @@ describe("the drive's lists when an agent ends", () => {
     });
     try {
       await vi.waitFor(() => expect(proc.stopped).toBe(true));
-      await vi.waitFor(() => expect(has(EVERYONE, id)).toBe(false));
+      await new Promise((r) => setTimeout(r, 300));
+      expect(has(EVERYONE, id)).toBe(true);
       expect(done).toBe(false);
     } finally {
       proc.releaseStop();
       await ended;
     }
+    await vi.waitFor(() => expect(has(EVERYONE, id)).toBe(false));
   });
 
   test("with a project's move back refused, both ends succeed at once, and the retry puts it back without them", async () => {

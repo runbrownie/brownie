@@ -587,6 +587,12 @@ export class SshHostIsolation implements RunnerIsolation {
     await c.run(["/bin/rmdir", "--", mountPoint], { timeoutMs: STEP_MS }).catch(() => undefined);
   }
 
+  /** Not known while the machine can't be reached: a dropped connection leaves the mount running there. */
+  async mountEnded({ ownerRef }: WorkloadRef): Promise<boolean> {
+    await this.ending.get(ownerRef);
+    return !this.mounts.has(ownerRef) && this.d.connection.state.state === "ready";
+  }
+
   /** Ends the owner's mount: the live one this isolation holds, else one being ended, else an orphan's journal entry. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);

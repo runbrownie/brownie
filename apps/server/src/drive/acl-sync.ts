@@ -85,6 +85,8 @@ type SharedFolder = {
   store(id: string): Promise<unknown>;
 };
 
+/** The longest an archived agent stays on its lists while it stops. */
+export const STOP_WAIT_MS = 15_000;
 const FIRST_RETRY_MS = 1000;
 const LONGEST_RETRY_MS = 60_000;
 /** How long after a write that worked a list is written again, when an earlier write of it got no answer. */
@@ -221,6 +223,8 @@ export class AclSync {
   #sharedQueued = false;
   /** The ids of the shared folders whose history this run turned on, since each was last put back. */
   readonly #historyOn = new Set<string>();
+  /** The archived agents whose lists wait for their stop (`attemptOnceStopped`), each with its longest wait. */
+  readonly #stopping = new Map<string, NodeJS.Timeout>();
   #stopped = false;
   /** `syncAll` is writing the shared folders: Everyone's failure stops the start. */
   #starting = false;
@@ -261,6 +265,29 @@ export class AclSync {
         }),
       ),
     ]);
+  }
+
+  /**
+   * An archive's jobs, to `attempt` once the agent's process and drive mount have stopped (`stopped` answers true), so
+   * what they save until then still arrives; after `STOP_WAIT_MS` at the latest. A later archive of the agent takes the
+   * place of one that still waits. If the server stops first, the next boot writes the lists.
+   */
+  attemptOnceStopped(agentId: string, jobs: SyncJob[], stopped: Promise<boolean>): void {
+    if (this.#stopped) return;
+    clearTimeout(this.#stopping.get(agentId));
+    const go = () => {
+      if (this.#stopping.get(agentId) !== timer) return;
+      clearTimeout(timer);
+      this.#stopping.delete(agentId);
+      void this.attempt(jobs);
+    };
+    const timer = setTimeout(go, STOP_WAIT_MS);
+    timer.unref();
+    this.#stopping.set(agentId, timer);
+    stopped.then(
+      (yes) => yes && go(),
+      () => {},
+    );
   }
 
   /**
@@ -314,6 +341,8 @@ export class AclSync {
     clearTimeout(this.#retry);
     this.#retry = undefined;
     for (const u of this.#unsettled.values()) clearTimeout(u.timer);
+    for (const timer of this.#stopping.values()) clearTimeout(timer);
+    this.#stopping.clear();
     this.#wake();
   }
 

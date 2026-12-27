@@ -19,6 +19,7 @@ import { createTestDb } from "../../test/helpers.ts";
 import { hostOnlyLibrary } from "../../test/library.ts";
 import { seedTestUser } from "../../test/principals.ts";
 import { KeyedMutex } from "../../workspace/lock.ts";
+import type { AgentRuntime } from "../agent-runtime.ts";
 import { AgentService } from "../agent-service.ts";
 import { PolicyInputs } from "../policy-inputs.ts";
 import { agentDoc, type DocAt, setAgentDocs, testConfigStore } from "./config-agents.ts";
@@ -30,10 +31,15 @@ const silent = { debug() {}, info() {}, warn() {}, error() {} };
 /**
  * An `AgentService` over a fresh test database and a test home's fake drive, with the real profile index, workspace and config
  * store, and recording stand-ins for the runtimes, the router and the bus (no process ever starts). Brownie's
- * local-runtime gate is the mutable `defaults.allowLocal`.
+ * local-runtime gate is the mutable `defaults.allowLocal`. `on`: over another harness's database (with its people), lists
+ * and runtime.
  */
-export async function makeAgentServiceHarness() {
-  const t = await createTestDb();
+export async function makeAgentServiceHarness(on?: {
+  t: Awaited<ReturnType<typeof createTestDb>>;
+  acl: AclSync;
+  runtime: () => AgentRuntime;
+}) {
+  const t = on?.t ?? (await createTestDb());
   const home = mkdtempSync(path.join(tmpdir(), "agent-svc-"));
   const hostClaude = mkdtempSync(path.join(tmpdir(), "agent-svc-host-"));
   const config = loadConfig({
@@ -71,7 +77,7 @@ export async function makeAgentServiceHarness() {
   const claude = testHarnesses(new FakeDriver());
   const workspace = new Workspace({ drive, library, lock });
   const runtimes = {
-    get: vi.fn(async (_id: string) => undefined),
+    get: vi.fn(async (_id: string) => on?.runtime()),
     refresh: vi.fn(async (_id: string) => {}),
     statusOf: vi.fn((_a: { id: string }) => "hibernated" as const),
     requestRestart: vi.fn(async (_id: string, _o?: unknown) => {}),
@@ -94,7 +100,7 @@ export async function makeAgentServiceHarness() {
   const publishPrincipal = vi.fn(async (_id: string) => {});
   const svc = new AgentService({
     db: t.db,
-    acl: new AclSync({ db: t.db, drive }),
+    acl: on?.acl ?? new AclSync({ db: t.db, drive }),
     profiles,
     kits,
     workspace,
@@ -119,7 +125,7 @@ export async function makeAgentServiceHarness() {
       installed: () => defaults.claudeInstalled,
     },
   });
-  await seedTestUser(t.db, "or");
+  if (!on) await seedTestUser(t.db, "or");
 
   return {
     t,

@@ -410,6 +410,17 @@ export class HostIsolation implements RunnerIsolation {
     await Promise.allSettled([...this.ending.values()]);
   }
 
+  /** A journal entry left is a mount of an earlier server run, which only the next start ends: it may still run. */
+  async mountEnded({ ownerRef }: WorkloadRef): Promise<boolean> {
+    await this.ending.get(ownerRef);
+    if (this.mounts.has(ownerRef)) return false;
+    const tokenFile = hostTokenFile(ownerRef, this.d.serverEnv ?? process.env, this.d.home);
+    return access(path.join(path.dirname(tokenFile), `${ownerRef}.mount.json`)).then(
+      () => false,
+      () => true,
+    );
+  }
+
   /** SIGTERM and wait (30 s, then SIGKILL); the token file and the journal entry go with it. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);

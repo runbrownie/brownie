@@ -907,6 +907,13 @@ test.each(["container", "mount"] as const)(
         limit.mockRestore();
       }
       expect(ended).toBe(false);
+      // The archive has given up its wait, but the lists haven't: the stop is still under way.
+      let answered = false;
+      void h.rt.archivedAndStopped().finally(() => {
+        answered = true;
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(answered).toBe(false);
       await h.t.sql`update agents set archived_at = null where id = ${h.agentId}`;
       await h.rt.reload();
       const starts = h.driver.starts.length;

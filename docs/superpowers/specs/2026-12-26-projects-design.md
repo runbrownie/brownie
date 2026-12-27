@@ -43,7 +43,7 @@ Different agents work on different things. Today they all share one `/team` fold
 | People, through the app | read and write | read and write | read only |
 
 - Only persistent agents that aren't a Chief of Staff can be assigned. A persistent agent that a Chief of Staff creates is a normal agent and needs assigning (CPO).
-- An archived agent keeps its assignments, has no access and isn't counted. Only spawned agents can be terminated (`packages/db/src/schema/agents.ts:158-161`) and they are never assigned, so "a terminated agent is removed" needs no code.
+- An archived agent keeps its assignments, isn't counted, and has no access once it has stopped (§2.3). Only spawned agents can be terminated (`packages/db/src/schema/agents.ts:158-161`) and they are never assigned, so "a terminated agent is removed" needs no code.
 - **A spawned agent's agent** is the first persistent agent above it in `reports_to`, passing through sessions and other spawned agents. It is worked out each time, never stored.
 - Sessions use their owner's drive subject (`apps/server/src/drive/acl-sync.ts:80-81`), so they need no entry.
 
@@ -74,7 +74,9 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **Retries.** Every list whose write failed is retried from the database until it works. One timer serves them all: the wait between passes grows from 1 s to a minute, and is 1 s again once a pass succeeds with anything. A pass ends at the first timeout or lost connection, so a drive that hangs doesn't hold up a removal. This lives in memory, because boot writes every list (`apps/server/src/app.ts:439`), and writes each again a minute later (see Boot). After an org change each kind of list is its own job, so one that fails skips no other.
 
-**Ending an agent never waits for the drive** (CPO). Terminate waits for the lists today, before it stops the process (`apps/server/src/spawning/terminate-service.ts:147`). It and archive now queue the writes and go on.
+**Ending an agent never waits for the drive** (CPO). Terminate waits for the lists today, before it stops the process (`apps/server/src/spawning/terminate-service.ts:147`). It now queues the writes and goes on, before the stop.
+
+**Archiving an agent** (tech lead): all its list writes, for its own folder, its projects, Everyone, the skills and the accounts, are queued once its process and its drive mount have stopped, or 15 s after the archive is saved, whichever comes first. What it saves in its last seconds, and what its mount sends while it stops, so still arrives. The archive is saved first and signs no new token from then on. It doesn't wait for these writes, and they are retried if they fail. If the server stops in between, its next start writes the lists.
 
 **Moving an agent.** `apps/server/src/runners/move.ts:120-137` saves the new generation, then writes the lists. A drive error there skips the token revocation and the moves of its spawned agents, and the next start doesn't repeat them. This is a bug on `main` today, so PR 1 fixes it in its own commit with its own test (CTO): a failed list goes to the retry, and the rest always runs. Until its lists are written, the moved agent has no access under its new token. Its old token still works, which matters only if the old runner can't be reached and its workload is still running.
 

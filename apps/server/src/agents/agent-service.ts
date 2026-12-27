@@ -431,7 +431,7 @@ export class AgentService {
       /** B3 §8.1: a session's archive beyond its own row (absent in tests that build the service alone). */
       ending?: SessionEnding;
       /** Runners spec §7.3: the drive's ACLs follow a create, an archive, an unarchive and a manager change. */
-      acl?: Pick<AclSync, "attempt">;
+      acl?: Pick<AclSync, "attempt" | "attemptOnceStopped">;
     },
   ) {}
 
@@ -1987,18 +1987,28 @@ export class AgentService {
           "The agent changed while it was being archived; try again.",
         );
     }
-    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. Queued first, so no later
-    // step can hold it up or lose it. Not awaited: a drive that doesn't answer never holds up the end. What fails is
-    // retried.
+    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. All of them wait until
+    // it has stopped, or 15 s: its mount sends its last writes while it stops. Set up first, so no later step can lose it.
+    // Not awaited: a drive that doesn't answer never holds up the end. What fails is retried.
+    let stopped = (_: boolean) => {};
     if (!isSession)
-      void this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
+      this.d.acl?.attemptOnceStopped(
+        row.id,
+        orgChangeJobs(row.id, { reports: true, shared: true }),
+        new Promise((resolve) => {
+          stopped = resolve;
+        }),
+      );
     const actor = by?.actor;
     const rt = await runtimes.get(row.id);
     // Only this agent's process stops (B1): a session's parent shares its workspace and keeps running.
     rt?.markArchived(actor ? actorMention(actor) : "@brownie", o.stopLimit);
     // Before the stop (up to ~13 s): the rows moved to the parent must not be handed to this runtime meanwhile.
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
-    await this.stopArchived(row.id, rt, "Stopping an archived agent failed");
+    if (!(await this.stopArchived(row.id, rt, "Stopping an archived agent failed"))) stopped(false);
+    // Not awaited: the workload's stop may outlast the archive. An agent that isn't loaded runs nothing.
+    else if (rt) void rt.archivedAndStopped().then(stopped, () => stopped(false));
+    else stopped(true);
     await runtimes.refresh(row.id);
     // The exit of the stopped process put back to pending what it had written before session_started (never read:
     // the move above left it, as the session might have read it). The process is gone now, so it moves like the rest.
@@ -2029,22 +2039,29 @@ export class AgentService {
     return true;
   }
 
-  /** An archived agent's process stops, then its workload, also when no process ran. Never throws: a failure is logged. */
+  /**
+   * An archived agent's process stops, then its workload, also when no process ran. Never throws: a failure is logged.
+   * Answers whether both stops could be asked for (`archivedAndStopped` says how the workload's went).
+   */
   private async stopArchived(
     agent: string,
     rt: AgentRuntime | undefined,
     failed: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let ok = true;
     try {
       await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
     } catch (err) {
+      ok = false;
       this.d.log.error({ err, agent }, failed);
     }
     try {
       await rt?.stopArchivedWorkload();
     } catch (err) {
+      ok = false;
       this.d.log.error({ err, agent }, failed);
     }
+    return ok;
   }
 
   /** After the stop: what the exit put back to pending moves to the parent too. A failure is logged, the rest stands. */

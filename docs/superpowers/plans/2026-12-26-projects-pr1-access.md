@@ -204,7 +204,7 @@ A folder that was put back or made again is logged with `log.warn`, with the pro
 **Produces:** the services' `acl` dependency is `Pick<AclSync, "attempt">` (since Task 4). A helper beside `AclSync`: `orgChangeJobs(agentId: string, o?: { reports?: boolean; shared?: boolean }): SyncJob[]`, which gives `agent`, then `reports` and `shared` when asked, then `skills` and `accounts`, as `syncAfterOrgChange` does today.
 
 - Create, spawn, unarchive and a manager change still wait for `attempt`, so a new agent's first start finds its folders.
-- **Terminate and archive don't wait** (CPO): `void acl.attempt(…)`.
+- **Terminate and archive don't wait** (CPO): terminate `void acl.attempt(…)` before its stop, archive `acl.attemptOnceStopped(…)`, which queues its jobs after its stop or 15 s.
 
 - [ ] **Step 1: Write the failing tests:** with a held drive (`hold("setAcl")`), `terminate` and `archive` resolve and the process is stopped, and releasing the drive brings the lists up to date; a failed `agent` job doesn't stop the `shared` one.
 - [ ] **Step 2: Run** the service tests that you changed. Expected: FAIL.
