@@ -8,6 +8,8 @@ export type DriveClaims = {
   ttlSeconds: number;
   /** The principal whose action this is (projects spec §4): the drive records it on what the call changes. */
   act?: string;
+  /** The folders the token is for. Without them it is for the whole drive. */
+  paths?: readonly string[];
 };
 
 export interface DriveIssuer {
@@ -39,7 +41,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
   const publicPem = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
   return {
     publicPem,
-    sign({ sub, scope, ttlSeconds, act }) {
+    sign({ sub, scope, ttlSeconds, act, paths }) {
       const iat = Math.floor(Date.now() / 1000);
       const body = b64url({
         iss: "brownie",
@@ -51,6 +53,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
         ...(act === undefined ? {} : { act: { sub: act } }),
         iat,
         exp: iat + ttlSeconds,
+        ...(paths && { paths }),
       });
       const signature = sign(null, Buffer.from(`${HEADER}.${body}`), privateKey);
       return `${HEADER}.${body}.${signature.toString("base64url")}`;

@@ -22,6 +22,7 @@ import {
   testWorkload,
 } from "../agents/testing/runtime-harness.ts";
 import type { Forward } from "../messaging/forwarder.ts";
+import type { AgentRecord } from "../principals/principal-store.ts";
 import { ThisMachineConnection } from "../runners/connection/this-machine.ts";
 import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
@@ -47,7 +48,7 @@ import { ScheduleStore } from "../scheduling/schedule-store.ts";
 import { Reaper } from "../spawning/reaper.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { principalSql, seedTestUser, testRef } from "../test/principals.ts";
-import { ATTEMPT_CUT_SHORT, reconcile } from "./reconcile.ts";
+import { ATTEMPT_CUT_SHORT, reconcile, reconcileOnReady } from "./reconcile.ts";
 
 /** An envelope sender is a mention; this test reads its handle. */
 const handleOf = (from: string) => from.replace(/^<@[0-9a-z]{8}\|(.+)>$/, "@$1");
@@ -1179,4 +1180,45 @@ test("the open-takeover lookup uses the partial index session_events_viewport_id
     ];
   });
   expect(plan).toContain("session_events_viewport_idx");
+});
+
+test("a runner already ready at the start recovers each agent left on it, by the agent", async () => {
+  const journal = (runnerId: string): RuntimeJournal => ({
+    runnerId,
+    proc: { pid: 1, start: "s", comm: "claude" },
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+  const row = (id: string, o: object) => ({ id, handle: id, ...o }) as unknown as AgentRecord;
+  const rows = [
+    row("journaled", { runtimeJournal: journal("r1") }),
+    row("elsewhere", { runtimeJournal: journal("r2"), errorKind: "stop_failed" }),
+    row("failed", { errorKind: "stop_failed", workloadRunnerId: "r1" }),
+    // A session records no runner of its own: its workspace owner's.
+    row("session", { errorKind: "stop_failed", kind: "session", reportsTo: "failed" }),
+    row("terminated", { runtimeJournal: journal("r1"), terminatedAt: new Date() }),
+    row("healthy", { workloadRunnerId: "r1" }),
+  ];
+  const recovered: string[] = [];
+
+  const stop = reconcileOnReady({
+    runners: {
+      all: () => [{ id: "r1", name: "gpu-box" } as Runner],
+      status: () => ({ state: "ready" }) as ReturnType<RunnerRegistry["status"]>,
+      onChange: () => () => {},
+    },
+    db: t.db,
+    serverId: async () => "server",
+    store: { listAgents: async () => rows, setErrored: async () => {} },
+    live: () => false,
+    recover: async (agentId, runnerId) => {
+      recovered.push(`${agentId} on ${runnerId}`);
+    },
+    log: silentLog,
+  });
+
+  await vi.waitFor(() => expect(recovered).toHaveLength(3));
+  stop();
+  expect(recovered.sort()).toEqual(["failed on r1", "journaled on r1", "session on r1"]);
 });

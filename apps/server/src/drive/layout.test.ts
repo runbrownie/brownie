@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import {
   AGY_TOKEN_FILE,
+  agentFolderOf,
   agyAccountFolder,
   agyAccountTokenFile,
   agyHomeFolder,
@@ -23,4 +24,11 @@ test("an Antigravity agent's home and account paths", () => {
   expect(agyHomeOf("/w", "s1", false)).toBe("/w/.agy-home-s1");
   expect(agyAccountFolder("k1")).toBe("/accounts/antigravity/k1");
   expect(agyAccountTokenFile("k1")).toBe(`/accounts/antigravity/k1/.gemini/${AGY_TOKEN_FILE}`);
+});
+
+test("the agent's folder of a path below it, and of no other path", () => {
+  expect(agentFolderOf("/agents/ab/uploads/x")).toBe("/agents/ab");
+  expect(agentFolderOf("/agents/abc/x")).toBe("/agents/abc");
+  for (const path of ["/shared/x", "/agents/ab", "/agents//x", "/agents/../x", "agents/ab/x"])
+    expect(() => agentFolderOf(path), path).toThrow("isn't in an agent's folder");
 });

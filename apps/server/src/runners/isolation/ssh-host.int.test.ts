@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import ssh2 from "ssh2";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { EventStore } from "../../agents/event-store.ts";
 import { checkServerAddress } from "../../agents/start.ts";
@@ -18,6 +17,7 @@ import type { AgentRecord } from "../../principals/principal-store.ts";
 import { sid6 as sid6Of } from "../../settings/team-settings.ts";
 import { serverAddressCheck } from "../checks.ts";
 import { fetchHostKey, formatHostKey, SshConnection } from "../connection/ssh.ts";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { listenerUrlOf } from "../server-url.ts";
 import { quietListenerLog } from "../testing/ssh-stand-in.ts";
 import type { WorkloadSpec } from "../types.ts";
@@ -51,7 +51,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
   const runnerId = randomUUID();
   const marker = `brownie-ssh-host-int-${randomUUID()}`;
   // A key made for this run only, never written to disk; its public half is authorized under a unique comment.
-  const key = ssh2.utils.generateKeyPairSync("ed25519", { comment: marker });
+  const key = ed25519KeyPair(marker);
   let tokens: DriveTokens;
   let drive: DriveClient | undefined;
   const owners = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
@@ -92,7 +92,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
     tokens = issued;
     drive = httpDriveClient({
       url: process.env.BROWNIE_DRIVE_URL as string,
-      token: () => issued.admin(),
+      token: (o) => issued.admin(o),
     });
     execFileSync("docker", ["exec", "-i", container, "sh", "-c", `cat >> ${AUTHORIZED_KEYS}`], {
       input: `${key.public}\n`,

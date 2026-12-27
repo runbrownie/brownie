@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
@@ -8,6 +9,7 @@ import {
   type DriveClient,
   type DriveEntry,
   DriveError,
+  isOutsideFolder,
   noAnswer,
 } from "./client.ts";
 import {
@@ -15,6 +17,7 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  agyAccountFolder,
   claudeConfigFolder,
   codexHomeFolder,
   EVERYONE,
@@ -186,10 +189,12 @@ export function orgChangeJobs(
 }
 
 /**
- * The ACL writer (spec §7.3): it owns every entry on the drive and writes each carrier's whole list with the admin
- * token (`PUT /v1/acl` replaces it), with no diffing, so any call converges on the org chart as it is now. Calls run
- * one at a time: each reads the database and then writes, so a later call always writes last. So nothing may wait for a
- * call while it holds a row lock or an open transaction, and nothing in the queue may call a method that queues.
+ * The ACL writer (spec §7.3): it owns every entry on the drive and writes each carrier's whole list (`PUT /v1/acl`
+ * replaces it), with no diffing, so any call converges on the org chart as it is now. Calls run one at a time: each
+ * reads the database and then writes, so a later call always writes last. So nothing may wait for a call while it holds
+ * a row lock or an open transaction, and nothing in the queue may call a method that queues. What it sets in an agent's
+ * folder uses a token for that folder; a refusal there, and some answers about its config folders (`#configAllowed`),
+ * are logged and skipped, not retried. The rest uses the admin token.
  *
  * Projects spec §2.3: what fails is tried again until it works (`#failed`). A write that got no answer may still land
  * over a newer one, so its list is written once more a minute after the next write that works (`#unsettled`). A restart
@@ -245,6 +250,13 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      /** The same for each Google account (Antigravity). */
+      googleCarriers?: () => Promise<AccountCarrier[] | null>;
+      /**
+       * Called each time the accounts' lists were written or refused, inside the queue; not when the drive didn't answer,
+       * since the retry calls it. Never awaited, and it may not throw.
+       */
+      onAccountsSynced?: () => void;
       log?: Log;
     },
   ) {}
@@ -369,9 +381,10 @@ export class AclSync {
   }
 
   /**
-   * Every ChatGPT account's folder (`/accounts/chatgpt/<account>`): `user:<a>=rw` for each live agent whose effective
-   * credential is the account, and no manager (spec §7.3, CPO). An account folder no credential names gets an empty
-   * list. After an effective-config change, an org change and at boot.
+   * Every sign-in account's folder, for each live agent whose effective credential is the account, and no manager (spec
+   * §7.3, CPO): `rw` on a ChatGPT account's (`/accounts/chatgpt/<account>`), `r` on a Google account's
+   * (`/accounts/antigravity/<account>`). An account folder no credential names gets an empty list. After an
+   * effective-config change, an org change, a Google sign-in and at boot.
    */
   syncAccounts(): Promise<void> {
     return this.#now({ kind: "accounts" });
@@ -765,11 +778,17 @@ export class AclSync {
   }
 
   async #writeAgent(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
-    const { db, drive } = this.d;
+    const { db } = this.d;
+    const own = agentFolder(row.ref);
+    const drive = this.d.drive.within([own]);
     const entries = await this.#entries(row);
     const shared = await this.#sharedIds();
-    const { id } = await drive.setAcl(agentFolder(row.ref), entries);
-    if (shared.has(id)) return this.#reachedAnother(agentFolder(row.ref), id);
+    let id = "";
+    const set = async () => {
+      ({ id } = await drive.setAcl(own, entries));
+    };
+    if (!(await this.#allowed(row.id, own, set))) return;
+    if (shared.has(id)) return this.#reachedAnother(own, id);
     const sessions = await db
       .select({ ref: principals.ref })
       .from(agents)
@@ -784,15 +803,54 @@ export class AclSync {
         claudeConfigFolder(row.ref, session),
         codexHomeFolder(row.ref, session),
       ]) {
-        // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
-        // `setAnchor` would create the other harness's folder as an empty one. What is written on a link goes to what
-        // it links to.
-        const there = await drive.stat(folder);
-        if (there?.kind !== "dir" || this.#isShared(there, shared)) continue;
-        await drive.setAnchor(folder, "off");
-        for (const file of await this.#generatedFiles(row.ref, folder, shared))
-          await drive.setAcl(file, generated);
+        let files: string[] = [];
+        await this.#configAllowed(row.id, folder, async () => {
+          // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
+          // `setAnchor` would create the other harness's folder as an empty one. The token decides about a link: one
+          // that stays in the agent's folder is set as a folder is, unless it leads to a shared folder.
+          const there = await drive.stat(folder);
+          if (there?.kind !== "dir" && there?.kind !== "link") return;
+          if (this.#isShared(there, shared)) return;
+          if (there.linkTarget !== null) {
+            const target = posix.resolve(posix.dirname(folder), there.linkTarget);
+            if (within(target, own) && (await this.hasSharedFolder(target))) return;
+          }
+          await drive.setAnchor(folder, "off");
+          files = await this.#generatedFiles(row.ref, folder, shared);
+        });
+        for (const file of files)
+          await this.#configAllowed(row.id, file, () => drive.setAcl(file, generated));
       }
+  }
+
+  /**
+   * Runs `set` for one path in the agent's folder. False when the drive refused it (or answered with one of `skipped`):
+   * it's logged, and the next sync writes it. Any other failure, a drive that doesn't answer among them, is thrown.
+   */
+  async #allowed(
+    agent: string,
+    path: string,
+    set: () => Promise<unknown>,
+    skipped: readonly number[] = [],
+  ): Promise<boolean> {
+    try {
+      await set();
+      return true;
+    } catch (err) {
+      if (!(err instanceof DriveError)) throw err;
+      if (!isOutsideFolder(err) && !skipped.includes(err.status)) throw err;
+      const { code } = err;
+      this.#log.warn({ err, agent, path, code }, "the lists of an agent's folder weren't written");
+      return false;
+    }
+  }
+
+  /**
+   * `#allowed` for a config folder or a generated file in it: the drive's answers about the path itself (400, 404, 409)
+   * are skipped too.
+   */
+  #configAllowed(agent: string, path: string, set: () => Promise<unknown>): Promise<boolean> {
+    return this.#allowed(agent, path, set, [400, 404, 409]);
   }
 
   /**
@@ -1183,22 +1241,38 @@ export class AclSync {
   }
 
   async #accounts(): Promise<void> {
-    const { drive, accountCarriers } = this.d;
-    if (!accountCarriers) return;
-    const carriers = await accountCarriers();
+    const { accountCarriers, googleCarriers, onAccountsSynced } = this.d;
+    try {
+      await this.#accountLists("chatgpt", accountCarriers, accountFolder, true);
+      await this.#accountLists("antigravity", googleCarriers, agyAccountFolder, false);
+    } catch (err) {
+      if (!noAnswer(err)) onAccountsSynced?.();
+      throw err;
+    }
+    onAccountsSynced?.();
+  }
+
+  async #accountLists(
+    root: "chatgpt" | "antigravity",
+    carriersOf: (() => Promise<AccountCarrier[] | null>) | undefined,
+    folderOf: (accountKey: string) => string,
+    write: boolean,
+  ): Promise<void> {
+    const { drive } = this.d;
+    const carriers = await carriersOf?.();
     if (!carriers) return;
     const live = new Map(
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
     );
     const byFolder = new Map<string, Set<string>>();
     for (const c of carriers)
-      byFolder.set(accountFolder(c.accountKey), new Set(c.agents.map((a) => a.id)));
-    for (const e of await drive.list(`${ACCOUNTS}/chatgpt`))
+      byFolder.set(folderOf(c.accountKey), new Set(c.agents.map((a) => a.id)));
+    for (const e of await drive.list(`${ACCOUNTS}/${root}`))
       if (e.kind === "dir" && !byFolder.has(e.path)) byFolder.set(e.path, new Set());
     for (const [folder, ids] of byFolder) {
       const subjects = [...ids].flatMap((id) => {
         const r = live.get(id);
-        return r ? [entry(r, true)] : [];
+        return r ? [entry(r, write)] : [];
       });
       await drive.setAcl(
         folder,

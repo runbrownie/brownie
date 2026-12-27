@@ -116,7 +116,7 @@ test("credentials: an api key as GEMINI_API_KEY, verify by kind", async () => {
 
 test("verify of a google sign-in is the status check by account key (S3)", async () => {
   const seen: string[] = [];
-  let status: "ok" | "lost" | "failed" = "ok";
+  let status: "ok" | "lost" | "failed" | "refused" = "ok";
   const a = createAgyAdapter({
     bins: { host: "agy", docker: "/usr/local/bin/agy" },
     statusCheck: async (key) => {
@@ -138,7 +138,15 @@ test("verify of a google sign-in is the status check by account key (S3)", async
     ok: false,
     kind: "unreachable",
   });
-  expect(seen).toEqual(["0123456789abcdef", "0123456789abcdef", "0123456789abcdef"]);
+  expect(await a.verifyCredential("google", "0123456789abcdef")).not.toHaveProperty("refused");
+  status = "refused";
+  expect(await a.verifyCredential("google", "0123456789abcdef")).toEqual({
+    ok: false,
+    kind: "unreachable",
+    message: "Couldn't reach Google. Try again.",
+    refused: true,
+  });
+  expect(new Set(seen)).toEqual(new Set(["0123456789abcdef"]));
 });
 
 test("configIssues: an SSE server is Antigravity's own warning", () => {

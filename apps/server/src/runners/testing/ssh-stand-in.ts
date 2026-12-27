@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import ssh2 from "ssh2";
 import { type DriveClient, httpDriveClient } from "../../drive/client.ts";
 import { driveIssuer } from "../../drive/issuer.ts";
 import { MOUNT_IMAGE } from "../../drive/mount-config.ts";
@@ -17,6 +16,7 @@ import { fetchHostKey, formatHostKey, SshConnection } from "../connection/ssh.ts
 import { ContainerManager } from "../isolation/docker/agent-container.ts";
 import { driveNetworkName, relayName } from "../isolation/docker/relay.ts";
 import type { DockerIsolation } from "../isolation/docker.ts";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { sshDockerIsolation } from "../ssh-docker.ts";
 import { memoryWorkloadSubnets } from "./memory-subnets.ts";
 
@@ -98,10 +98,10 @@ export async function startStandIn(o: {
   const sid6 = sid6Of(serverId);
   const marker = `brownie-ssh-int-${randomUUID()}`;
   // A key made for this run only, never written to disk; its public half is authorized under a unique comment.
-  const key = ssh2.utils.generateKeyPairSync("ed25519", { comment: marker });
+  const key = ed25519KeyPair(marker);
   const hosts = new WorkspaceHosts();
   const tokens = new DriveTokens(driveIssuer(secret));
-  const drive = httpDriveClient({ url, token: () => tokens.admin() });
+  const drive = httpDriveClient({ url, token: (o) => tokens.admin(o) });
   let dir = "";
   let driveSocket: DriveSocket | undefined;
   let listener: Awaited<ReturnType<typeof startAgentListener>> | undefined;

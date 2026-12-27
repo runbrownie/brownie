@@ -12,6 +12,7 @@ import {
 import { createFakeRunner, FakeConnection } from "../runners/testing/fake-runner.ts";
 import type { Runner } from "../runners/types.ts";
 import { ProcessJournal } from "../runtime/local/journal.ts";
+import { psListing } from "../runtime/local/testing/ps.ts";
 import { mergeSnapshot, type ProcessPart } from "./agent-runtime.ts";
 import { ev } from "./testing/fake-driver.ts";
 import { RuntimeHarness } from "./testing/runtime-harness.ts";
@@ -52,7 +53,7 @@ function fakeJournal() {
   const startsAtKill: number[] = [];
   const snapshot = vi.fn(async (_pid: number) => structuredClone(SNAP));
   const reaper = new ProcessJournal({
-    startOf: async (pid) => alive.get(pid),
+    ps: async () => psListing(alive),
     kill: (pid, sig) => {
       if (!alive.has(pid)) throw new Error("ESRCH");
       kills.push([pid, sig]);

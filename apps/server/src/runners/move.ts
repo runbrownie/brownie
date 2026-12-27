@@ -8,8 +8,8 @@ import { MovePendingError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
-import type { DriveClient } from "../drive/client.ts";
-import { claudeConfigFolder } from "../drive/layout.ts";
+import { type DriveClient, isOutsideFolder } from "../drive/client.ts";
+import { agentFolder, claudeConfigFolder } from "../drive/layout.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -58,7 +58,8 @@ export type MoveDeps = {
  * 1. a ready `from` stops each live spawned agent's processes (a running one is stopped through its runtime, as a
  *    stop for the move, not waited for), then the workload; an unreachable one only forgets it (no more token writes);
  * 2. Claude's transcript folders follow the cwd: `projects/<enc(old cwd)>` → `projects/<enc(new cwd)>` in the owner's
- *    and every session's config folder, through the drive API (it is reachable even when `from` isn't);
+ *    and every session's config folder, through the drive API (it is reachable even when `from` isn't), with a token for
+ *    the agent's folder; a folder that token refuses is logged and left;
  * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
  *    deleted (a Host agent's sign-ins included); a ready `from` removes the workload; a `"user"` home (This machine
  *    (Host)) is the host user's own, and nothing of it is deleted;
@@ -103,7 +104,7 @@ export async function moveWorkload(
     }
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
-  if (d.from) await moveTranscripts(d.drive, d.from, d.to, agent.ref, sessions);
+  if (d.from) await moveTranscripts(d, d.from, agent, sessions);
   else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
   const browserIds = [agent.id, ...sessions.map((s) => s.id)];
@@ -141,7 +142,7 @@ export async function moveWorkload(
     if (d.from && other === d.to.id) {
       // Its earlier move may have failed after its transcript folders were renamed.
       try {
-        await moveTranscripts(d.drive, d.from, d.to, child.ref, await sessionsOf(d.db, child.id));
+        await moveTranscripts(d, d.from, child, await sessionsOf(d.db, child.id));
       } catch (err) {
         d.log?.error(
           { err, ...about, runner: d.to.name },
@@ -176,24 +177,32 @@ export async function moveWorkload(
   }
 }
 
-/** Claude's transcript folders of an owner and its sessions, renamed from the cwd on `from` to the one on `to`. */
+/**
+ * Claude's transcript folders of an owner and its sessions, renamed from the cwd on `from` to the one on `to`, with a
+ * token for the owner's folder. A folder that token refuses is logged and left.
+ */
 async function moveTranscripts(
-  drive: DriveClient,
+  d: Pick<MoveDeps, "drive" | "to" | "log">,
   from: Runner,
-  to: Runner,
-  ref: string,
+  owner: { id: string; ref: string },
   sessions: { ref: string }[],
 ): Promise<void> {
-  const oldCwd = from.isolation.paths(ref).cwd;
-  const newCwd = to.isolation.paths(ref).cwd;
+  const oldCwd = from.isolation.paths(owner.ref).cwd;
+  const newCwd = d.to.isolation.paths(owner.ref).cwd;
   if (oldCwd === newCwd) return;
+  const own = d.drive.within([agentFolder(owner.ref)]);
   for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
-    const projects = `${claudeConfigFolder(ref, session)}/projects`;
-    await moveFolder(
-      drive,
-      `${projects}/${claudeProjectDirName(oldCwd)}`,
-      `${projects}/${claudeProjectDirName(newCwd)}`,
-    );
+    const projects = `${claudeConfigFolder(owner.ref, session)}/projects`;
+    try {
+      await moveFolder(
+        own,
+        `${projects}/${claudeProjectDirName(oldCwd)}`,
+        `${projects}/${claudeProjectDirName(newCwd)}`,
+      );
+    } catch (err) {
+      if (!isOutsideFolder(err)) throw err;
+      d.log?.warn({ err, agent: owner.id }, "a conversation folder wasn't moved");
+    }
   }
 }
 

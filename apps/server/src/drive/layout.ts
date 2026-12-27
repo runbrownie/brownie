@@ -8,6 +8,13 @@ export function agentFolder(ref: string): string {
   return `/agents/${ref}`;
 }
 
+/** The agent's folder that `path` is below: `/agents/<ref>`. Any other path throws. */
+export function agentFolderOf(path: string): string {
+  const ref = /^\/agents\/([^/]+)\/./.exec(path)?.[1];
+  if (!ref || ref === "." || ref === "..") throw new Error(`${path} isn't in an agent's folder.`);
+  return agentFolder(ref);
+}
+
 /** `CLAUDE_CONFIG_DIR` of the agent's main session, or of one of its sessions. */
 export function claudeConfigFolder(ref: string, sessionRef?: string): string {
   return `${agentFolder(ref)}/.claude-config${sessionRef ? `-${sessionRef}` : ""}`;

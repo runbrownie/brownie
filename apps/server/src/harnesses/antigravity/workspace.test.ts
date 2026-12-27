@@ -237,7 +237,12 @@ describe("prepareAgyWorkspace", () => {
     const key = "0123456789abcdef";
     const account = `/accounts/antigravity/${key}/.gemini/antigravity-cli/antigravity-oauth-token-unified`;
     await drive.write(account, Buffer.from("FAKE-agy-token"));
-    const c = { ...ctx(), credential: { kind: "google", accountKey: key } };
+    const c = {
+      ...ctx(),
+      drive: drive.within(["/agents/dev"]),
+      accountDrive: drive.within([`/accounts/antigravity/${key}`]),
+      credential: { kind: "google", accountKey: key },
+    };
     const out = await prepareAgyWorkspace(c, { home: HOME });
     expect(out.accountEtag).toBe((await drive.stat(account))?.etag);
     expect(

@@ -43,7 +43,7 @@ export function answeredReads(base: DriveClient): {
   const drive = new Proxy(base, {
     get(target, prop, receiver) {
       const value = prop === "write" ? upload : Reflect.get(target, prop, receiver);
-      if (typeof value !== "function" || prop === "as") return value;
+      if (typeof value !== "function" || prop === "as" || prop === "within") return value;
       return async (...args: unknown[]) => {
         if (lost) throw lost.err;
         try {

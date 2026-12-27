@@ -1,37 +1,47 @@
 import { expect, test } from "vitest";
 import { descendants, ProcessJournal, parsePs } from "./journal.ts";
+import { psListing } from "./testing/ps.ts";
 
 test("parsePs and descendants walk the tree including setsid children", () => {
   const rows = parsePs(
-    " 10 1 Wed Nov 19 10:00:00 2026\n 11 10 Wed Nov 19 10:00:01 2026\n 12 11 Wed Nov 19 10:00:02 2026\n 13 1 Wed Nov 19 10:00:03 2026\n",
+    " 10 1 S Wed Nov 19 10:00:00 2026\n 11 10 S Wed Nov 19 10:00:01 2026\n 12 11 S Wed Nov 19 10:00:02 2026\n 13 1 S Wed Nov 19 10:00:03 2026\n",
   );
   expect(descendants(rows, 10).map((r) => r.pid)).toEqual([11, 12]);
 });
 
 test("parsePs normalizes the padded day and skips junk lines", () => {
-  expect(parsePs("  7   1 Sun Nov  9 08:00:00 2026\n\nnot a row\n")).toEqual([
-    { pid: 7, ppid: 1, start: "Sun Nov 9 08:00:00 2026" },
+  expect(parsePs("  7   1 Ss Sun Nov  9 08:00:00 2026\n\nnot a row\n")).toEqual([
+    { pid: 7, ppid: 1, state: "Ss", start: "Sun Nov 9 08:00:00 2026" },
   ]);
 });
 
 test("descendants survives a ppid cycle", () => {
   const rows = [
-    { pid: 11, ppid: 12, start: "S" },
-    { pid: 12, ppid: 11, start: "S" },
-    { pid: 13, ppid: 10, start: "S" },
+    { pid: 11, ppid: 12, state: "S", start: "S" },
+    { pid: 12, ppid: 11, state: "S", start: "S" },
+    { pid: 13, ppid: 10, state: "S", start: "S" },
   ];
   expect(descendants(rows, 10).map((r) => r.pid)).toEqual([13]);
 });
 
 test("the journal records and reaps the harness process under proc", async () => {
   const kills: [number, string][] = [];
+  const gone = new Set<number>();
+  const rows = [
+    " 10 5 S Wed Nov 19 10:00:00 2026",
+    " 11 10 S Wed Nov 19 10:00:01 2026",
+    " 20 1 S X",
+    " 30 1 S Y",
+    " 31 30 S Z",
+  ];
   const j = new ProcessJournal({
     parentPid: 5,
-    startOf: async (p) => (p === 10 ? "Wed Nov 19 10:00:00 2026" : "Wed Nov 19 10:00:01 2026"),
-    kill: (p, sig) => kills.push([p, sig]),
+    kill: (p, sig) => {
+      kills.push([p, sig]);
+      gone.add(p);
+    },
     sleep: async () => {},
-    ps: async () =>
-      " 10 5 Wed Nov 19 10:00:00 2026\n 11 10 Wed Nov 19 10:00:01 2026\n 20 1 X\n 30 1 Y\n 31 30 Z\n",
+    ps: async () => `${rows.filter((r) => !gone.has(Number.parseInt(r, 10))).join("\n")}\n`,
   });
   const snap = await j.snapshot(10);
   expect(snap).toEqual({
@@ -48,7 +58,15 @@ test("the journal records and reaps the harness process under proc", async () =>
 test("reap never signals a pid whose start time changed", async () => {
   const kills: [number, string][] = [];
   const j = new ProcessJournal({
-    startOf: async (p) => (p === 11 ? "OTHER" : "S"),
+    ps: async () =>
+      psListing(
+        kills.length
+          ? [[11, "OTHER"]]
+          : [
+              [10, "S"],
+              [11, "OTHER"],
+            ],
+      ),
     kill: (p, s) => kills.push([p, s]),
     sleep: async () => {},
   });
@@ -59,17 +77,21 @@ test("reap never signals a pid whose start time changed", async () => {
 test("reap: SIGTERM, 3 s, then SIGKILL only the survivors that still match", async () => {
   const kills: [number, string][] = [];
   const sleeps: number[] = [];
-  let afterWait = false;
+  // 11 exits on SIGTERM; 12 survives it; 13 is gone after the wait and its pid reused
+  const running = new Map([
+    [11, "S"],
+    [12, "S"],
+    [13, "S"],
+  ]);
   const j = new ProcessJournal({
-    // 11 exits on SIGTERM; 12 survives; 13 is gone after the wait and its pid reused
-    startOf: async (p) => {
-      if (!afterWait) return "S";
-      return p === 12 ? "S" : p === 13 ? "REUSED" : undefined;
+    ps: async () => psListing(running),
+    kill: (p, s) => {
+      kills.push([p, s]);
+      if (p === 11 || s === "SIGKILL") running.delete(p);
     },
-    kill: (p, s) => kills.push([p, s]),
     sleep: async (ms) => {
       sleeps.push(ms);
-      afterWait = true;
+      running.set(13, "REUSED");
     },
   });
   const n = await j.reap({
@@ -89,11 +111,106 @@ test("reap: SIGTERM, 3 s, then SIGKILL only the survivors that still match", asy
   ]);
 });
 
+/** A reap of one journaled process (pid 10, started "S") over what each look lists, in order; the last one repeats. */
+function reapOver(
+  looks: (string | Error)[],
+  o: { kill?: (sig: NodeJS.Signals) => void; remote?: boolean } = {},
+) {
+  const kills: NodeJS.Signals[] = [];
+  let n = 0;
+  const j = new ProcessJournal({
+    ...(o.remote ? { remote: true } : {}),
+    ps: async () => {
+      const look = looks[Math.min(n++, looks.length - 1)] as string | Error;
+      if (look instanceof Error) throw look;
+      return look;
+    },
+    kill: (_p, sig) => {
+      kills.push(sig);
+      o.kill?.(sig);
+    },
+    sleep: async () => {},
+  });
+  const comm = o.remote ? { comm: "claude" } : {};
+  return { kills, reap: j.reap({ proc: { pid: 10, start: "S", ...comm }, descendants: [] }) };
+}
+const RUNNING = psListing([[10, "S"]]);
+const GONE = psListing([]);
+const FAILED = new Error("ps timed out");
+
+test.each([
+  ["ps fails", FAILED],
+  ["ps lists nothing", ""],
+  ["ps prints something else", "usage: ps [options]\n"],
+])(
+  "a reap that can't tell whether a process runs throws and signals nothing (%s)",
+  async (_, look) => {
+    const r = reapOver([look]);
+
+    await expect(r.reap).rejects.toThrow("couldn't check");
+    expect(r.kills).toEqual([]);
+  },
+);
+
+test("one failed listing is tried again before the reap gives up", async () => {
+  const r = reapOver([FAILED, RUNNING, GONE]);
+
+  await expect(r.reap).resolves.toBe(1);
+  expect(r.kills).toEqual(["SIGTERM"]);
+});
+
+test("a process that can't be checked after SIGTERM isn't counted as stopped", async () => {
+  const r = reapOver([RUNNING, FAILED]);
+
+  await expect(r.reap).rejects.toThrow("couldn't check");
+});
+
+test("a process still running after SIGKILL fails the reap", async () => {
+  const r = reapOver([RUNNING]);
+
+  await expect(r.reap).rejects.toThrow("still running");
+  expect(r.kills).toEqual(["SIGTERM", "SIGKILL"]);
+});
+
+test("a process that takes a moment to go after SIGKILL is waited for", async () => {
+  const r = reapOver([RUNNING, RUNNING, RUNNING, RUNNING, GONE]);
+
+  await expect(r.reap).resolves.toBe(1);
+});
+
+test("a zombie counts as gone", async () => {
+  const zombie = psListing([[10, { start: "S", state: "Z" }]]);
+
+  await expect(reapOver([zombie]).reap).resolves.toBe(0);
+  const killed = reapOver([RUNNING, zombie]);
+  await expect(killed.reap).resolves.toBe(1);
+  expect(killed.kills).toEqual(["SIGTERM"]);
+});
+
+test("a process that changed its name is no longer ours: never signalled, and no failure", async () => {
+  const r = reapOver([psListing([[10, { start: "S", comm: "sleep" }]])], { remote: true });
+
+  await expect(r.reap).resolves.toBe(0);
+  expect(r.kills).toEqual([]);
+});
+
+const refused = () => {
+  throw new Error("kill failed");
+};
+
+test("a signal that fails for a process that is gone by then is not a failure", async () => {
+  await expect(reapOver([RUNNING, GONE], { kill: refused }).reap).resolves.toBe(0);
+});
+
+test("a signal that fails for a process that keeps running fails the reap", async () => {
+  await expect(reapOver([RUNNING], { kill: refused }).reap).rejects.toThrow("still running");
+});
+
 test("reap fails closed: no start time, an unknown pid, init or the server itself are never signalled", async () => {
   const kills: number[] = [];
   const sleeps: number[] = [];
   const j = new ProcessJournal({
-    startOf: async (p) => (p === 50 ? undefined : "S"),
+    ps: async () => psListing([[60, "S"]]),
     kill: (p) => kills.push(p),
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -114,30 +231,16 @@ test("reap fails closed: no start time, an unknown pid, init or the server itsel
   expect(sleeps).toEqual([]); // nothing signalled: no wait
 });
 
-test("reap counts only pids the signal reached", async () => {
-  const j = new ProcessJournal({
-    startOf: async () => "S",
-    kill: (p) => {
-      if (p === 11) throw Object.assign(new Error("gone"), { code: "ESRCH" });
-    },
-    sleep: async () => {},
-  });
-  expect(
-    await j.reap({
-      descendants: [
-        { pid: 11, start: "S" },
-        { pid: 12, start: "S" },
-        { pid: 12, start: "S" },
-      ],
-    }),
-  ).toBe(1);
-});
-
 test("a remote reap never signals an entry without its name, however its start time matches", async () => {
   const kills: number[] = [];
   const j = new ProcessJournal({
     remote: true,
-    startOf: async () => "S",
+    ps: async () =>
+      psListing([
+        [5, { start: "S", comm: "x" }],
+        [10, { start: "S", comm: "x" }],
+        [11, { start: "S", comm: "x" }],
+      ]),
     kill: (p) => kills.push(p),
     sleep: async () => {},
   });
@@ -152,7 +255,12 @@ test("a malformed entry is never signalled, and the reap doesn't throw", async (
   const kills: number[] = [];
   const j = new ProcessJournal({
     remote: true,
-    startOf: async () => "S",
+    ps: async () =>
+      psListing([
+        [5, { start: "S", comm: "x" }],
+        [10, { start: "S", comm: "x" }],
+        [11, { start: "S", comm: "x" }],
+      ]),
     kill: (p) => kills.push(p),
     sleep: async () => {},
   });

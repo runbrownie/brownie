@@ -1,10 +1,83 @@
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
-import { DRIVE_TOO_LARGE, DriveError } from "../client.ts";
+import { DRIVE_TOO_LARGE, type DriveClient, DriveError } from "../client.ts";
 import { driveContract } from "./drive-contract.ts";
 import { createFakeDrive } from "./fake-drive.ts";
 
-driveContract(() => createFakeDrive());
+driveContract(() => createFakeDrive(), {
+  settingsOf: async (drive, path) => ({ list: drive.acl(path), history: drive.anchor(path) }),
+});
+
+describe("the fake's client for given folders", () => {
+  test("it uses the drive's own methods, also one replaced later or in a copy of the drive", async () => {
+    const drive = createFakeDrive();
+    const a = drive.within(["/t/a"]);
+    const calls: string[] = [];
+    drive.write = async (p) => {
+      calls.push(`write ${p}`);
+      return { etag: "replaced" };
+    };
+    drive.stat = async (p) => {
+      calls.push(`stat ${p}`);
+      return undefined;
+    };
+    expect(await a.write("/t/a/f", Buffer.from("x"))).toEqual({ etag: "replaced" });
+    await a.stat("/t/b/f");
+    await expect(a.write("/t/b/f", Buffer.from("x"))).rejects.toMatchObject({ status: 403 });
+
+    const copy = { ...drive, remove: async (p: string) => void calls.push(`remove ${p}`) };
+    await copy.within(["/t/a"]).remove("/t/a/f");
+    expect(calls).toEqual(["write /t/a/f", "stat /t/b/f", "remove /t/a/f"]);
+  });
+
+  test("a link made through a link in its folder is followed too", async () => {
+    const drive = createFakeDrive();
+    await drive.write("/t/b/f", Buffer.from("b"));
+    await drive.write("/t/a/sub/f", Buffer.from("a"));
+    await drive.link("/t/a/in", "/t/a/sub");
+    const a = drive.within(["/t/a"]);
+    await a.link("/t/a/in/file", "/t/b/f");
+    await a.link("/t/a/in/folder", "/t/b");
+    for (const p of ["/t/a/in/file", "/t/a/in/folder/f"])
+      await expect
+        .soft(a.write(p, Buffer.from("x")))
+        .rejects.toMatchObject({ code: "outside_folder" });
+    expect(drive.files().get("/t/b/f")?.toString()).toBe("b");
+  });
+
+  test("a path with a dot segment is refused", async () => {
+    const drive = createFakeDrive();
+    const a = drive.within(["/t/a"]);
+    await expect(a.read("/t/a/../b/f")).rejects.toMatchObject({ code: "name_refused" });
+  });
+});
+
+describe("the fake's client for given folders and a person", () => {
+  test.each<[string, (d: DriveClient) => DriveClient]>([
+    ["as, then within", (d) => d.as("person-1").within(["/t/a"])],
+    ["within, then as", (d) => d.within(["/t/a"]).as("person-1")],
+  ])("%s: its changes are the person's, and other folders are refused", async (_, client) => {
+    const drive = createFakeDrive();
+    const { id } = await drive.setAcl("/t/b", []);
+    await drive.link("/t/a/out", "/t/b");
+    const a = client(drive);
+    await a.write("/t/a/f", Buffer.from("x"));
+    expect(drive.changedBy("/t/a/f")).toBe("person-1");
+    for (const p of ["/t/b/f", "/t/a/out/f"])
+      await expect(a.write(p, Buffer.from("x"))).rejects.toMatchObject({ code: "outside_folder" });
+    expect((await a.find([id])).get(id)?.path).toBe("/t/b");
+    expect(await a.setAcl("/t/a", [])).toEqual({ id: (await drive.stat("/t/a"))?.id });
+  });
+
+  test("a call that is held fails with the drive's timeout", async () => {
+    const drive = createFakeDrive({ timeoutMs: 20 });
+    const release = drive.hold("setAcl");
+    await expect(drive.within(["/t/a"]).setAcl("/t/a", [])).rejects.toMatchObject({
+      code: "timeout",
+    });
+    release();
+  });
+});
 
 describe("the fake's size limit", () => {
   test("a body of 72 MiB plus one byte is rejected with the too-large error", async () => {
