@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { createClaudeAdapter } from "../harnesses/claude/index.ts";
 import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
@@ -10,6 +11,7 @@ import { testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, DriveError, httpDriveClient } from "./client.ts";
+import { removeEntry } from "./folders.ts";
 import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { input, skill } from "./testing/prepare-input.ts";
@@ -39,6 +41,7 @@ const harnesses = createHarnessRegistry([
     verifyDriver: new FakeDriver(),
   }),
   createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+  createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
 ]);
 
 /** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
@@ -181,6 +184,132 @@ test("a link in a generated file's place is replaced by the file, and its target
   expect((await drive.stat(`${claude}/settings.json`))?.kind).toBe("file");
   expect(JSON.parse((await text(`${claude}/settings.json`)) ?? "")).toBeTypeOf("object");
   expect(drive.acl(`${claude}/settings.json`)).toEqual([r]);
+});
+
+/**
+ * A start of `dev` with a link at `link` to a folder that isn't the agent's, or to `file` in it: what the link leads to
+ * is never read or listed through it, and is the same after the start.
+ */
+async function startLeavesTarget(
+  harness: "claude" | "codex" | "antigravity",
+  link: string,
+  file = "",
+) {
+  const folder = "/elsewhere/theirs";
+  const names = ["AGENTS.md", "brownie.rules", "config.toml", "hooks.json", "settings.json"];
+  await drive.setAnchor(folder, "on");
+  for (const f of names) await drive.write(`${folder}/${f}`, Buffer.from(`theirs: ${f}`));
+  await drive.link(link, `${folder}${file}`);
+  const now = () => ({
+    files: [...drive.files()]
+      .filter(([p]) => p.startsWith(`${folder}/`))
+      .map(([p, body]) => [p, String(body)]),
+    lists: ["", ...names.map((f) => `/${f}`)].map((f) => drive.acl(`${folder}${f}`)),
+    history: drive.anchor(folder),
+  });
+  const before = now();
+  const { list, read } = drive;
+  const through: string[] = [];
+  const watch = async (p: string) => {
+    const under = p === link || p.startsWith(`${link}/`);
+    if (under && (await drive.stat(link))?.kind === "link") through.push(p);
+  };
+  drive.list = async (p) => {
+    await watch(p);
+    return list(p);
+  };
+  drive.read = async (p) => {
+    await watch(p);
+    return read(p);
+  };
+  const i = input("dev", { skills: [skill("review", { kind: "library" })] });
+  i.effective.config.harness = harness;
+  await prepareOf().prepare(i);
+  Object.assign(drive, { list, read });
+  expect(through).toEqual([]);
+  expect(now()).toEqual(before);
+}
+
+test.each([
+  ["the config folder", "claude", ".claude-config", ""],
+  ["Claude's skills", "claude", ".claude-config/skills", ""],
+  ["a folder Claude's start empties", "claude", ".claude-config/agents", ""],
+  ["Codex's skills", "codex", ".codex-home/skills", ""],
+  ["a folder Codex's start empties", "codex", ".codex-home/rules", ""],
+  ["Codex's hooks file", "codex", ".codex-home/hooks.json", "/hooks.json"],
+  ["the folder above Antigravity's skills", "antigravity", ".agy-home/config", ""],
+  ["a folder Antigravity's start empties", "antigravity", ".agy-home/config/rules", ""],
+  ["Antigravity's MCP file", "antigravity", ".agy-home/config/mcp_config.json", "/settings.json"],
+  ["the folder of a generated file", "antigravity", ".agy-home/antigravity-cli", ""],
+] as const)(
+  "a start removes a link in the place of %s, and leaves its target unchanged and unread",
+  async (_, harness, at, file) => {
+    await startLeavesTarget(harness, `/agents/dev/${at}`, file);
+    expect((await drive.stat(`/agents/dev/${at}`))?.kind).not.toBe("link");
+  },
+);
+
+test.each([
+  ["claude", ".claude-config/CLAUDE.md"],
+  ["codex", ".codex-home/AGENTS.md"],
+  ["antigravity", ".agy-home/AGENTS.md"],
+] as const)(
+  "a link in the place of the notes counts as empty notes and stays, for %s",
+  async (harness, file) => {
+    await startLeavesTarget(harness, "/agents/dev/AGENTS.md", "/AGENTS.md");
+    expect((await drive.stat("/agents/dev/AGENTS.md"))?.kind).toBe("link");
+    const instructions = await text(`/agents/dev/${file}`);
+    expect(instructions).toContain("- Your notes: ");
+    expect(instructions).not.toContain("theirs");
+  },
+);
+
+test.each([
+  ["its folder", ".codex-home/rules", ""],
+  ["the file", ".codex-home/rules/brownie.rules", "/brownie.rules"],
+])(
+  "a link in the place of %s before a generated file's list is written fails the start, and its target keeps its content and list",
+  async (_, at, file) => {
+    const theirs = "/elsewhere/theirs/brownie.rules";
+    await drive.write(theirs, Buffer.from("theirs"));
+    const { write } = drive;
+    drive.write = async (p, body, o) => {
+      const written = await write(p, body, o);
+      if (p === "/agents/dev/.codex-home/rules/brownie.rules") {
+        drive.write = write;
+        const placed = await drive.stat(`/agents/dev/${at}`);
+        if (placed) await removeEntry(drive, placed);
+        await drive.link(`/agents/dev/${at}`, `/elsewhere/theirs${file}`);
+      }
+      return written;
+    };
+    const start = prepareOf(async () => [{ principal: "user:dev.g0", write: false }]).prepare(
+      input("dev", { harness: "codex" }),
+    );
+    await expect(start).rejects.toThrow(
+      ".codex-home/rules/brownie.rules isn't a file Brownie can write. Delete it and start again.",
+    );
+    expect(await text(theirs)).toBe("theirs");
+    expect(drive.acl(theirs)).toBeUndefined();
+  },
+);
+
+test("a link in the place of Codex's config folder before its sign-in link is synced is removed, and its target keeps its files", async () => {
+  const home = "/agents/dev/.codex-home";
+  await drive.write("/elsewhere/theirs/auth.json", Buffer.from("theirs"));
+  const { stat } = drive;
+  drive.stat = async (p) => {
+    const found = await stat(p);
+    if (p === `${home}/config.toml`) {
+      drive.stat = stat;
+      await drive.removeFolder(home);
+      await drive.link(home, "/elsewhere/theirs");
+    }
+    return found;
+  };
+  await prepareOf().prepare(input("dev", { harness: "codex" }));
+  expect(await text("/elsewhere/theirs/auth.json")).toBe("theirs");
+  expect((await drive.stat(home))?.kind).toBe("dir");
 });
 
 test("a folder in a generated file's place fails the start and is left alone", async () => {
@@ -432,13 +561,11 @@ describe("a shared folder in the config folder", () => {
     expect(drive.acl(theirs)).toBeUndefined();
   });
 
-  test("a link in the config folder's place fails the start, and nothing is written on what it links to", async () => {
-    await drive.setAnchor("/elsewhere", "on");
-    await drive.link("/agents/cfg1/.claude-config", "/elsewhere");
+  test("a file in the config folder's place fails the start and is left alone", async () => {
+    await drive.write("/agents/cfg1/.claude-config", Buffer.from("mine"));
     await expect(prepareOf().prepare(input("cfg1"))).rejects.toThrow(
       ".claude-config isn't a folder. Delete it and start again.",
     );
-    expect(drive.anchor("/elsewhere")).toBe("on");
-    expect(await drive.list("/elsewhere")).toEqual([]);
+    expect(await text("/agents/cfg1/.claude-config")).toBe("mine");
   });
 });

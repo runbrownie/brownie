@@ -18,7 +18,7 @@ import {
   type Writer,
 } from "../workspace/instructions.ts";
 import { type AclEntry, type DriveClient, noAnswer } from "./client.ts";
-import { onRunner } from "./folders.ts";
+import { onRunner, removeLinkedFolder } from "./folders.ts";
 import { agentFolder, kitSkillFolder } from "./layout.ts";
 
 export interface PrepareInput {
@@ -172,6 +172,7 @@ export class DrivePrepare {
     const adapter = this.d.harnesses.get(config.harness);
     const folder = agentFolder(i.ownerRef);
     const configFolder = adapter.processDir(folder, i.ref, i.owner);
+    await removeLinkedFolder(drive, configFolder, configFolder);
     const skills = await this.skills(i);
     const relative = (path: string) => path.slice(folder.length + 1);
     const refuseShared = async (path: string) => {
@@ -191,11 +192,13 @@ export class DrivePrepare {
     // A generated file is written where it is, never through a link the agent put in its place, and its read-only
     // carrier is on the file before its content is.
     const writeGenerated = async (path: string, text: string) => {
+      const inFolder = path.slice(0, path.lastIndexOf("/"));
       const taken = () =>
         new WorkspaceError(
           `${relative(path)} isn't a file Brownie can write. Delete it and start again.`,
         );
       await refuseShared(path);
+      await removeLinkedFolder(drive, configFolder, inFolder);
       const at = await drive.stat(path);
       if (at?.kind === "dir") throw taken();
       if (at?.kind === "link") await drive.unlink(path);
@@ -203,6 +206,9 @@ export class DrivePrepare {
         await drive.write(path, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });
+      // A list written on a link goes to what it links to.
+      await removeLinkedFolder(drive, configFolder, inFolder);
+      if ((await drive.stat(path))?.kind !== "file") throw taken();
       const { id } = await this.d.aclDrive.setAcl(path, acl).catch((err) => {
         // Also when the list is still right at the end of the start: access may change before the late write lands.
         if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
@@ -213,6 +219,7 @@ export class DrivePrepare {
         throw (await drive.stat(above))?.kind === "link" ? notFolder(above) : taken();
       }
       // Something put in its place meanwhile is never written through.
+      await removeLinkedFolder(drive, configFolder, inFolder);
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));
     };
@@ -237,8 +244,10 @@ export class DrivePrepare {
       const notesFile = `${folder}/AGENTS.md`;
       const notesPath = onRunner(i.driveRoot, notesFile);
       // The notes are the agent's own file: made empty when missing, never overwritten.
-      const notes = await drive.read(notesFile);
-      if (!notes)
+      // A link there is the agent's too: it stays, and is neither read nor written through.
+      const linked = (await drive.stat(notesFile))?.kind === "link";
+      const notes = linked ? undefined : await drive.read(notesFile);
+      if (!notes && !linked)
         await drive.write(notesFile, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
           if ((err as { code?: string }).code !== "stale") throw err;
         });

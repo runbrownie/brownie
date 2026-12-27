@@ -1,6 +1,12 @@
 import path from "node:path";
 import { codexPermissions } from "@brownie/shared";
-import { emptyFolder, onRunner, removeEntry, syncLinks } from "../../drive/folders.ts";
+import {
+  emptyFolder,
+  onRunner,
+  removeEntry,
+  removeLinkedFolder,
+  syncLinks,
+} from "../../drive/folders.ts";
 import { mirrorCodexPrefixes } from "../../workspace/bwn-rules.ts";
 import { WorkspaceError } from "../../workspace/errors.ts";
 import type { PreparedWorkspace, WorkspaceContext } from "../types.ts";
@@ -52,17 +58,20 @@ export async function prepareCodexWorkspace(
   // Skills are relinked every start, so an agent can't plant one Brownie never sees.
   await syncLinks(
     drive,
+    configFolder,
     `${configFolder}/skills`,
     ctx.skills.map((s) => ({ name: s.name, target: s.dir })),
     [CODEX_SYSTEM_SKILLS],
   );
-  await emptyFolder(drive, `${configFolder}/rules`, [RULES]);
+  await emptyFolder(drive, configFolder, `${configFolder}/rules`, [RULES]);
+  await removeLinkedFolder(drive, configFolder, configFolder);
   const hooks = await drive.stat(`${configFolder}/hooks.json`);
   if (hooks) await removeEntry(drive, hooks);
   // An earlier start wrote config.toml here: a link missing now was deleted by an agent's own refresh (check 4).
   const started = (await drive.stat(`${configFolder}/config.toml`)) !== undefined;
   const account = ctx.credential.kind === "chatgpt" ? ctx.credential.accountKey : undefined;
   const accountEtag = account === undefined ? undefined : await checkAccountFile(drive, account);
+  await removeLinkedFolder(drive, configFolder, configFolder);
   const link = await syncAccountLink(drive, configFolder, account, { started });
   if (link === "restored") ctx.log.info({ agent: ctx.handle, account }, "chatgpt.link_restored");
   await ctx.writeGenerated(
