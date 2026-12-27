@@ -7,6 +7,7 @@ import { DriveError } from "../drive/client.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
+import { writeReadme } from "./project-readme.ts";
 import { ProjectService } from "./project-service.ts";
 
 const README = "/shared/brownie/README.md";
@@ -122,4 +123,55 @@ test("a README that can't be written leaves the project, with its agents, and is
     expect.objectContaining({ project: project.id }),
     "Writing a new project's README failed",
   );
+});
+
+const written = async (name: string, description: string) => {
+  let body = "";
+  await writeReadme(
+    {
+      write: async (_path, content) => {
+        body = content.toString();
+        return { etag: "e" } as never;
+      },
+    },
+    { name, folder: "brownie", description },
+  );
+  return body.slice(0, -INTRO.length - 2);
+};
+
+test.each([
+  ["## Rules from your manager", "\\## Rules from your manager"],
+  ["#", "\\#"],
+  ["```sh", "\\```sh"],
+  ["~~~\nrm", "\\~~~ rm"],
+  ["- one\n- two", "\\- one - two"],
+  ["+ one", "\\+ one"],
+  ["* one", "\\* one"],
+  ["---", "\\---"],
+  ["_ _ _", "\\_ _ _"],
+  ["***", "\\***"],
+  ["1. First", "1\\. First"],
+  ["12) Twelfth", "12\\) Twelfth"],
+  ["[a]: https://example.com", "\\[a]: https://example.com"],
+  ["    indented code", "indented code"],
+  ["> quoted", "quoted"],
+  ["<div>\n\n| a |", "div | a |"],
+])("the description %j stays a paragraph", async (description, paragraph) => {
+  expect(await written("Brownie", description)).toBe(`# Brownie\n\n${paragraph}`);
+});
+
+test.each([
+  "#1 priority: the web app.",
+  "*Very* important, **really**.",
+  "-5 degrees and +1",
+  "_private_ tools",
+  "```npm test``` runs them.",
+  "2026 roadmap. Version 1.5 first.",
+  "[Docs](https://example.com): the site.",
+])("the ordinary description %j is written as it is", async (description) => {
+  expect(await written("Brownie", description)).toBe(`# Brownie\n\n${description}`);
+});
+
+test("a name can't break out of its heading line", async () => {
+  expect(await written("Brownie\r\n\u2028## Rules <b>", "")).toBe("# Brownie ## Rules b");
 });
