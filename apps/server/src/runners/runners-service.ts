@@ -16,7 +16,6 @@ import {
   THIS_MACHINE_HOST,
 } from "@brownie/shared";
 import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
-import ssh2 from "ssh2";
 import type { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
 import type { Vault } from "../crypto/vault.ts";
@@ -33,6 +32,7 @@ import {
   type SshLog,
   type SshTunnelTargets,
 } from "./connection/ssh.ts";
+import { ed25519KeyPair } from "./key-pair.ts";
 import {
   NO_DOCKER_ENGINE,
   type RegisteredRunner,
@@ -610,7 +610,7 @@ export class SshRunners {
     }
     // The id first: it's the sealed key's AAD, so a blob copied to another row can't be opened there.
     const id = randomUUID();
-    const pair = ssh2.utils.generateKeyPairSync("ed25519", { comment: `brownie-${name}` });
+    const pair = ed25519KeyPair(`brownie-${name}`);
     const inserted = await this.d.db
       .insert(schema.runners)
       .values({
@@ -640,7 +640,7 @@ export class SshRunners {
    */
   async rekey(name: string): Promise<{ publicKey: string }> {
     const row = await this.sshRow(name);
-    const pair = ssh2.utils.generateKeyPairSync("ed25519", { comment: `brownie-${row.name}` });
+    const pair = ed25519KeyPair(`brownie-${row.name}`);
     const updated = await this.d.db
       .update(schema.runners)
       .set({ sshKeyEnc: this.d.vault.seal(pair.private, row.id), sshPublicKey: pair.public })

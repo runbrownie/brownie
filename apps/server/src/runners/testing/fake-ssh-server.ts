@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
+import { ed25519KeyPair } from "../key-pair.ts";
 
 const { Server, utils } = ssh2;
 /** SSH_OPEN_ADMINISTRATIVELY_PROHIBITED (RFC 4254 §5.1): the reason OpenSSH gives a session past `MaxSessions`. */
@@ -14,7 +15,7 @@ export type FakeHostKeyType = "ed25519" | "ecdsa" | "ecdsa-p384";
 
 /** A fresh, clearly fake host key pair of that type (OpenSSH private key text), made at test time. */
 export function makeHostKey(type: FakeHostKeyType): string {
-  if (type === "ed25519") return utils.generateKeyPairSync("ed25519").private;
+  if (type === "ed25519") return ed25519KeyPair().private;
   return utils.generateKeyPairSync("ecdsa", { bits: type === "ecdsa" ? 256 : 384 }).private;
 }
 

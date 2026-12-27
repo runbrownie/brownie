@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
-import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
@@ -23,6 +22,7 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
 import { SshConnection, type SshTunnelTargets } from "../connection/ssh.ts";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { fakeFusermount, fakeMindmount } from "../testing/fake-mindmount.ts";
 import {
   type FakeSshServer,
@@ -38,7 +38,7 @@ import { AGENT_GITCONFIG, SshHostIsolation } from "./ssh-host.ts";
 // the isolation makes there is checked on disk.
 
 const USER = "ubuntu";
-const clientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const clientKey = ed25519KeyPair();
 const hostKey = makeHostKey("ed25519");
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
