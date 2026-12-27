@@ -16,7 +16,7 @@ import { DriveTokens, subjectOf } from "./tokens.ts";
  * Every refusal is checked with the drive's own reason, and has a control: the same request on an open folder (or a
  * file in it, for a route that only takes files) goes through.
  */
-const url = process.env.BROWNIE_DRIVE_URL as string;
+const url = process.env.BROWNIE_DRIVE_URL ?? "";
 const secret = process.env.BROWNIE_SECRET_KEY;
 const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
 
