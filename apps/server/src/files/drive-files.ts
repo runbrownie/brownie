@@ -212,6 +212,35 @@ export class DriveFiles {
   }
 
   /**
+   * What a link leads to in the end. Its target is walked one part at a time, because the drive itself follows a link
+   * in the middle of a path: each one is followed and checked here like the first. `hops` counts the links of the
+   * whole walk.
+   */
+  private async follow(
+    link: DriveEntry,
+    access: Access,
+    hops: { n: number },
+  ): Promise<{ abs: string; entry: DriveEntry | undefined }> {
+    if (++hops.n > MAX_LINK_HOPS) throw new ApiError(422, "fs_error", "Too many links");
+    const check = (p: string) => {
+      this.refuseCredential(p);
+      if (!this.reachable(p, access)) throw new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
+    };
+    const to = this.target(link);
+    check(to);
+    let abs = within(to, this.root) ? this.root : EVERYONE;
+    let entry = await this.drive.stat(abs);
+    for (const part of to.slice(abs.length).split("/").filter(Boolean)) {
+      abs = `${abs}/${part}`;
+      check(abs);
+      // Below a missing folder nothing exists; the path is still built.
+      if (entry) entry = await this.drive.stat(abs);
+      if (entry?.kind === "link") ({ abs, entry } = await this.follow(entry, access, hops));
+    }
+    return { abs, entry };
+  }
+
+  /**
    * Walks the segments from the root, following every link (a file's or a folder's) up to a bound, and checking each
    * step: a credential is refused at the path as asked and again at where a link leads, and a link may only lead where
    * the browsed folder reaches for `access`.
@@ -223,7 +252,7 @@ export class DriveFiles {
   ): Promise<Resolved> {
     const followLast = o.followLast ?? true;
     let cur = this.root;
-    let hops = 0;
+    const hops = { n: 0 };
     let linkTarget: string | undefined;
     let brokenLink = false;
     let missing = false;
@@ -244,13 +273,9 @@ export class DriveFiles {
         continue;
       }
       entry = await this.drive.stat(cur);
-      while (entry?.kind === "link" && (!last || followLast)) {
-        if (++hops > MAX_LINK_HOPS) throw new ApiError(422, "fs_error", "Too many links");
-        if (last && linkTarget === undefined) linkTarget = entry.linkTarget ?? undefined;
-        cur = this.target(entry);
-        this.refuseCredential(cur);
-        if (!this.reachable(cur, access)) throw new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
-        entry = await this.drive.stat(cur);
+      if (entry?.kind === "link" && (!last || followLast)) {
+        if (last) linkTarget = entry.linkTarget ?? undefined;
+        ({ abs: cur, entry } = await this.follow(entry, access, hops));
         if (!entry && last) brokenLink = true;
       }
       if (!entry) missing = true;
@@ -274,11 +299,13 @@ export class DriveFiles {
       const rows = await Promise.all(
         dirents.map(async (d): Promise<FileEntry & { sort: number }> => {
           if (d.kind === "link") {
-            const to = this.target(d);
-            const info =
-              this.reachable(to, "read") && !isCredentialPath(to)
-                ? await this.drive.stat(to).catch(() => undefined)
-                : { kind: "file" as const, size: null, modifiedAt: "" };
+            const info = await this.follow(d, "read", { n: 0 }).then(
+              (to) => to.entry,
+              (e) =>
+                e instanceof ApiError
+                  ? { kind: "file" as const, size: null, modifiedAt: "" }
+                  : undefined,
+            );
             const kind: FileEntry["kind"] = info
               ? info.kind === "dir"
                 ? "folder"

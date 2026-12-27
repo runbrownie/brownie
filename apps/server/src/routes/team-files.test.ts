@@ -4,6 +4,7 @@ import type { DeletedFile, FolderListing, OpenFile } from "@brownie/shared";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE } from "../drive/client.ts";
 import { EVERYONE, guardOf, projectFolder } from "../drive/layout.ts";
+import { linkThrough } from "../drive/testing/fake-drive.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -285,6 +286,41 @@ describe("Team files", () => {
     const res = await api("GET", "/to-project/plan.md");
     expect(res.statusCode).toBe(403);
     expect(res.json().error.code).toBe("link_outside");
+  });
+
+  test("a link whose target goes through another link is checked all the way", async () => {
+    const to = projectFolder("p2");
+    await t.drive.write(`${to}/plan.md`, Buffer.from("private\n"));
+    await linkThrough(t.drive, {
+      via: `${EVERYONE}/via`,
+      to,
+      link: `${EVERYONE}/two-links.md`,
+      below: "plan.md",
+    });
+    const save = `/two-links.md?ifMatch=${sha256("private\n")}`;
+    for (const res of [
+      await api("GET", "/two-links.md?as=list"),
+      await api("GET", "/two-links.md"),
+      await api("GET", "/two-links.md?as=raw"),
+      await api("PUT", save, { type: "text/plain", body: "x" }),
+      await upload("two-links.md", "x", "?replace=1"),
+      await api("DELETE", "/two-links.md/x"),
+    ]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("private");
+    }
+    const row = (await api("GET", "?as=list"))
+      .json<FolderListing>()
+      .entries.find((e) => e.name === "two-links.md");
+    expect(row).toEqual({
+      name: "two-links.md",
+      kind: "file",
+      isLink: true,
+      linkTarget: `${EVERYONE}/via/plan.md`,
+    });
+    expect((await api("DELETE", "/two-links.md")).json<DeletedFile>()).toEqual({ undo: null });
+    expect((await t.drive.read(`${to}/plan.md`))?.body.toString()).toBe("private\n");
   });
 
   test("a save, an upload, a new folder, a delete and its undo are made as the signed-in person", async () => {

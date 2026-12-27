@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { DRIVE_NAME_REFUSED } from "../drive/client.ts";
 import { EVERYONE, projectFolder } from "../drive/layout.ts";
+import { linkThrough } from "../drive/testing/fake-drive.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { UNKNOWN_REF } from "../test/principals.ts";
 import { seedFolder } from "./files.fixtures.ts";
@@ -431,6 +432,31 @@ describe("links that leave the agent's folder", () => {
     );
     expect(await t.drive.stat(`${folder("ada2")}/new.md`)).toBeUndefined();
     expect((await t.drive.read(`${EVERYONE}/shared/secret.txt`))?.body.toString()).toBe("secret\n");
+  });
+
+  test("a link whose target goes through another link is checked all the way", async () => {
+    const f = folder("ada");
+    const to = projectFolder("p1");
+    await linkThrough(t.drive, {
+      via: `${f}/via`,
+      to,
+      link: `${f}/two-links.md`,
+      below: "plan.md",
+    });
+    const saved = await save("two-links.md", "x", sha256("library skill\n"));
+    for (const res of [...(await read("two-links.md")), saved]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("library skill");
+    }
+    const rows = (await list("")).json<FolderListing>().entries;
+    expect(rows.find((e) => e.name === "two-links.md")).toEqual({
+      name: "two-links.md",
+      kind: "file",
+      isLink: true,
+      linkTarget: `${f}/via/plan.md`,
+    });
+    expect((await t.drive.read(`${to}/plan.md`))?.body.toString()).toBe("library skill\n");
   });
 
   test("a link into Everyone opens to read", async () => {

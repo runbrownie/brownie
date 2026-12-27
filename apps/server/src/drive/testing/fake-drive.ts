@@ -423,3 +423,17 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   } as ReturnType<typeof createFakeDrive>;
   return self;
 }
+
+/**
+ * Makes `link`, whose target `<via>/<below>` goes through the link `via` to `to`. A link's target must be there when
+ * the link is made, so `via` is a folder until then.
+ */
+export async function linkThrough(
+  drive: DriveClient,
+  o: { via: string; to: string; link: string; below: string },
+): Promise<void> {
+  await drive.write(`${o.via}/${o.below}`, Buffer.from(""));
+  await drive.link(o.link, `${o.via}/${o.below}`);
+  await drive.removeFolder(o.via);
+  await drive.link(o.via, o.to);
+}
