@@ -122,6 +122,8 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("chat_changed"), agent: z.string() }),
   /** S8: after any task commit (create, change, comment); the list and an open detail page refetch when their key is listed. */
   z.object({ type: z.literal("tasks_changed"), keys: z.array(z.string()) }),
+  /** After any change to a project, or to whether one is blocked; the id `everyone` stands for Everyone. */
+  z.object({ type: z.literal("projects_changed"), ids: z.array(z.string()) }),
   /** S9: after any schedule commit; the Schedules page, an open edit page and the strip's count refetch. */
   z.object({ type: z.literal("schedules_changed") }),
   /** S10: team settings, users and invites, and the images list changed. */
