@@ -21,6 +21,7 @@ import { thisMachineBrowser } from "../../browser/testing/storage.ts";
 import { FUSE_ALLOW_OTHER, hostMountPoint, MOUNT_FAILED } from "../../drive/mount-config.ts";
 import { FakeDockerClient } from "../../runtime/docker/testing/fake-docker.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
+import { psListing } from "../../runtime/local/testing/ps.ts";
 import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
@@ -66,14 +67,9 @@ test("a Host stop reaps the journaled processes whose start time still matches",
     crons: [],
     takenAt: new Date().toISOString(),
   });
-  // `ps -o lstart= -p <pid>` runs over the Connection: it answers from `alive`, and exits 1 for a pid that's gone.
+  // `ps -A` runs over the Connection: it lists what `alive` holds.
   const connection = new FakeConnection({
-    onRun: (cmd) => {
-      const start = alive.get(Number(cmd.at(-1)));
-      return start === undefined
-        ? { code: 1, stdout: "", stderr: "" }
-        : { code: 0, stdout: `${start}\n`, stderr: "" };
-    },
+    onRun: () => ({ code: 0, stdout: psListing(alive), stderr: "" }),
   });
   const kills: [number, string][] = [];
   const journal = new ProcessJournal({
@@ -81,7 +77,7 @@ test("a Host stop reaps the journaled processes whose start time still matches",
     kill: (pid, sig) => {
       if (!alive.has(pid)) throw new Error("ESRCH");
       kills.push([pid, sig]);
-      if (sig === "SIGTERM" && pid === 7000) alive.delete(pid); // the harness leaves on TERM; 7001 ignores it
+      if (sig === "SIGKILL" || pid === 7000) alive.delete(pid); // the harness leaves on TERM; 7001 ignores it
     },
     sleep: async () => {},
   });
@@ -104,6 +100,34 @@ test("a Host stop reaps the journaled processes whose start time still matches",
   // An empty journal reaps nothing.
   await store.setRuntimeJournal("agent-host", null);
   expect(await host.stop({ ownerId: "agent-host", ownerRef: ref }, "agent-host")).toBeUndefined();
+});
+
+test("a Host stop fails, signalling nothing, when this machine's processes can't be listed", async () => {
+  await insertAgent(t.sql, { id: "agent-nops", handle: "nopser" });
+  await store.setRuntimeJournal("agent-nops", {
+    proc: { pid: 7000, start: "Wed Nov 19 10:00:00 2026" },
+    descendants: [],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+  const connection = new FakeConnection({
+    onRun: () => ({ code: 1, stdout: "", stderr: "fork: Resource temporarily unavailable" }),
+  });
+  const kills: number[] = [];
+  const host = new HostIsolation({
+    connection,
+    store,
+    bwnDir: "/nonexistent/bin",
+    drive: NO_MOUNT,
+    journal: new ProcessJournal({ connection, kill: (pid) => kills.push(pid) }),
+  });
+  const ownerRef = await store.refOfAgent("agent-nops");
+
+  await expect(host.stop({ ownerId: "agent-nops", ownerRef }, "agent-nops")).rejects.toThrow(
+    "couldn't check",
+  );
+  expect(kills).toEqual([]);
 });
 
 test("a local snapshot of a process with no pid takes nothing, and asks no journal", async () => {

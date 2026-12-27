@@ -3,12 +3,13 @@ import { thisMachineRun } from "../../runners/connection/this-machine.ts";
 import type { RunnerConnection } from "../../runners/types.ts";
 
 /**
- * One row of `ps -A -o pid=,ppid=,lstart=` (or `pid=,ppid=,comm=,lstart=`). `start` is the start time,
+ * One row of `ps -A -o pid=,ppid=,state=,lstart=` (or `pid=,ppid=,state=,comm=,lstart=`). `start` is the start time,
  * whitespace-normalized; `comm` the process's name, when `ps` was asked for it.
  */
 export interface PsRow {
   pid: number;
   ppid: number;
+  state: string;
   start: string;
   comm?: string;
 }
@@ -18,6 +19,9 @@ type JournaledPid = { pid: number; start: string; comm?: string };
 
 /** The wait between SIGTERM and SIGKILL (spec §12). */
 const REAP_WAIT_MS = 3_000;
+/** After SIGKILL a process is looked for this often, this many times, before it counts as still running. */
+const KILL_LOOK_MS = 500;
+const KILL_LOOKS = 6;
 /**
  * `ps` in a clean env with a C locale, which keeps `lstart` in one format between the snapshot and the reap. `env -i`
  * because the Connection's `run` takes no env.
@@ -31,7 +35,7 @@ const PS_TIMEOUT_MS = 5_000;
 /** `lstart` pads single-digit days ("Nov  9"); collapse runs of whitespace so the comparison is exact. */
 const norm = (s: string) => s.trim().replace(/\s+/g, " ");
 
-const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/;
+const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S.*?)\s*$/;
 /** `lstart` in the C locale is five words ("Wed Nov 19 10:00:00 2026"): whatever comes before them is `comm`. */
 const LSTART_WORDS = 5;
 
@@ -50,7 +54,8 @@ export function parsePs(out: string): PsRow[] {
   for (const line of out.split("\n")) {
     const m = PS_LINE.exec(line);
     if (!m) continue;
-    rows.push({ pid: Number(m[1]), ppid: Number(m[2]), ...commAndStart(m[3] ?? "") });
+    const [, pid, ppid, state = "", rest = ""] = m;
+    rows.push({ pid: Number(pid), ppid: Number(ppid), state, ...commAndStart(rest) });
   }
   return rows;
 }
@@ -99,45 +104,12 @@ type Run = Pick<RunnerConnection, "run">;
 
 async function psOver(connection: Run, remote: boolean): Promise<string> {
   const cmd = remote
-    ? [...REMOTE_PS, "-A", "-o", "pid=,ppid=,comm=,lstart="]
-    : [...PS, "-A", "-o", "pid=,ppid=,lstart="];
+    ? [...REMOTE_PS, "-A", "-o", "pid=,ppid=,state=,comm=,lstart="]
+    : [...PS, "-A", "-o", "pid=,ppid=,state=,lstart="];
   const r = await connection.run(cmd, { timeoutMs: PS_TIMEOUT_MS });
   if (r.code !== 0)
     throw new Error(r.timedOut ? "ps timed out" : `ps failed: ${r.stderr.trim() || r.code}`);
   return r.stdout;
-}
-
-/** The pid's start time, or undefined when it is gone or `ps` failed (then nothing is signalled: fail closed). */
-async function startOver(connection: Run, pid: number): Promise<string | undefined> {
-  try {
-    // `ps -p` exits 1 for a pid that doesn't exist
-    const r = await connection.run([...PS, "-o", "lstart=", "-p", String(pid)], {
-      timeoutMs: PS_TIMEOUT_MS,
-    });
-    if (r.code !== 0) return undefined;
-    return norm(r.stdout) || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The pid's name and start time (`ps -o pid=,comm=,lstart=`), or undefined when it is gone or `ps` failed. */
-async function identityOver(
-  connection: Run,
-  pid: number,
-): Promise<{ start: string; comm?: string } | undefined> {
-  try {
-    const r = await connection.run([...REMOTE_PS, "-o", "pid=,comm=,lstart=", "-p", String(pid)], {
-      timeoutMs: PS_TIMEOUT_MS,
-    });
-    if (r.code !== 0) return undefined;
-    const m = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(r.stdout.split("\n")[0] ?? "");
-    if (!m || Number(m[1]) !== pid) return undefined;
-    const found = commAndStart(m[2] ?? "");
-    return found.comm === undefined ? undefined : found;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Signals one pid on another machine through its Connection (`/bin/kill`); throws when it wasn't signalled. */
@@ -158,14 +130,12 @@ const entry = (r: { pid: number; start: string; comm?: string }): JournaledPid =
 /**
  * The process journal (spec §12): snapshots the harness's process tree with start times, and reaps it, signalling a
  * journaled pid only while its start time (and its name, when the journal recorded one) still matches: a reused pid
- * is never ours. This machine's local runtime records pid and start time; an SSH Host's (`remote`) records the name
- * too, from `ps -o pid=,comm=,lstart=`, and signals through its Connection.
+ * is never ours. A process is running, gone, or (`ps` failed) unknown, and only a gone one counts as stopped. This
+ * machine's local runtime records pid and start time; an SSH Host's (`remote`) records the name too, and signals
+ * through its Connection.
  */
 export class ProcessJournal {
   private readonly ps: () => Promise<string>;
-  private readonly identityOf: (
-    pid: number,
-  ) => Promise<{ start: string; comm?: string } | undefined>;
   private readonly kill: (pid: number, sig: NodeJS.Signals) => unknown;
   private readonly sleep: (ms: number) => Promise<void>;
   /** The harness's expected parent; undefined (remote) when it has none to check. */
@@ -184,7 +154,6 @@ export class ProcessJournal {
        */
       remote?: boolean;
       ps?: () => Promise<string>;
-      startOf?: (pid: number) => Promise<string | undefined>;
       kill?: (pid: number, sig: NodeJS.Signals) => unknown;
       sleep?: (ms: number) => Promise<void>;
       /** The harness's expected parent: the server, which spawns it directly (the local transport). */
@@ -195,18 +164,6 @@ export class ProcessJournal {
     const remote = d.remote ?? false;
     this.remote = remote;
     this.ps = d.ps ?? (() => psOver(connection, remote));
-    const startOf = d.startOf;
-    this.identityOf = startOf
-      ? async (pid) => {
-          const start = await startOf(pid);
-          return start === undefined ? undefined : { start };
-        }
-      : remote
-        ? (pid) => identityOver(connection, pid)
-        : async (pid) => {
-            const start = await startOver(connection, pid);
-            return start === undefined ? undefined : { start };
-          };
     this.kill =
       d.kill ??
       (remote
@@ -237,7 +194,8 @@ export class ProcessJournal {
 
   /**
    * SIGTERM every journaled pid whose start time (and name, remote) still matches; 3 s; SIGKILL survivors that still
-   * match. Returns how many were signalled.
+   * match. Returns how many were signalled. Throws when it couldn't tell whether one still runs, or one outlived
+   * SIGKILL: the caller keeps the journal and tries again.
    */
   async reap(j: Pick<RuntimeJournal, "proc" | "descendants">): Promise<number> {
     const seen = new Set<number>();
@@ -246,23 +204,48 @@ export class ProcessJournal {
       seen.add(p.pid);
       return true;
     });
-    const signalled: JournaledPid[] = [];
-    for (const p of journaled)
-      if (await this.matches(p)) if (await this.signal(p.pid, "SIGTERM")) signalled.push(p);
-    if (!signalled.length) return 0;
+    if (!journaled.length) return 0;
+    let left = await this.running(journaled);
+    if (!left.length) return 0;
+    let signalled = 0;
+    for (const p of left) if (await this.signal(p.pid, "SIGTERM")) signalled++;
     await this.sleep(REAP_WAIT_MS);
-    for (const p of signalled) if (await this.matches(p)) await this.signal(p.pid, "SIGKILL");
-    return signalled.length;
+    left = await this.running(left);
+    for (const p of left) await this.signal(p.pid, "SIGKILL");
+    for (let look = 1; left.length; look++) {
+      left = await this.running(left);
+      if (!left.length) break;
+      if (look === KILL_LOOKS)
+        throw new Error(
+          `process ${left.map((p) => p.pid).join(", ")} is still running after SIGKILL`,
+        );
+      await this.sleep(KILL_LOOK_MS);
+    }
+    return signalled;
   }
 
-  /** The reap rule: the start time matches, and so does the name when the entry recorded one (a missing name fails). */
-  private async matches(p: JournaledPid): Promise<boolean> {
-    const now = await this.identityOf(p.pid);
-    if (now === undefined || norm(now.start) !== norm(p.start)) return false;
-    return p.comm === undefined || now.comm === p.comm;
+  /**
+   * Those of `journaled` still running: the start time matches, and so does the name when the entry recorded one. A
+   * zombie is gone (it runs nothing, and nobody may ever collect it). Throws when a listing tried twice told nothing.
+   */
+  private async running(journaled: JournaledPid[]): Promise<JournaledPid[]> {
+    const rows = (await this.look()) ?? (await this.look());
+    if (!rows) throw new Error("couldn't check which processes are still running");
+    const byPid = new Map(rows.map((r) => [r.pid, r]));
+    return journaled.filter((p) => {
+      const now = byPid.get(p.pid);
+      if (!now || now.state.startsWith("Z") || now.start !== norm(p.start)) return false;
+      return p.comm === undefined || now.comm === p.comm;
+    });
   }
 
-  /** False when the process is already gone (or not ours to signal). */
+  /** Every process there is, or undefined when `ps` failed or listed none (it always lists some). */
+  private async look(): Promise<PsRow[] | undefined> {
+    const rows = await this.ps().then(parsePs, () => []);
+    return rows.length ? rows : undefined;
+  }
+
+  /** False when the signal wasn't sent; the next look tells whether the process is still there. */
   private async signal(pid: number, sig: NodeJS.Signals): Promise<boolean> {
     try {
       await this.kill(pid, sig);
