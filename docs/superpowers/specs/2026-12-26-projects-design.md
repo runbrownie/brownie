@@ -178,6 +178,8 @@ Each PR ships its own part of the DESIGN.md changes. PR 3 also puts the approved
 
 `/projects`, a project's page and Everyone, replacing `/files`, Team files and `/api/team-files`. They follow sections 2, 3, 4 and 8 of the UI design, without archive, delete, History and Deleted files, which arrive with their own PRs.
 
+The file pages never show `.brownie`, and refuse it as a name at the top of a project or Everyone.
+
 **Routes and files**
 - A project's page is `/projects/<id>`, so an old link never opens a new project that reused the name (CPO). Everyone is `/projects/everyone`. Tab titles: "Projects", "Brownie · Projects", "plan.md · Brownie".
 - The file browser's server side stays `DriveFiles` (`apps/server/src/files/drive-files.ts`), rooted at the project's folder. Its Team files cases (`drive-files.ts:164`, `:181`) become "a shared root".
@@ -240,6 +242,8 @@ The Projects field in Configure and New agent, and the section in Agent details.
 - **A project archived while someone edits a file** (D): the save is refused with the code `project_archived`. The save bar says "Couldn't save. This project was archived." and the text stays, so it can be copied out. The page becomes the archived one. An upload or a drop there is refused the same way.
 - After archiving from a row, focus goes to the row in its new group.
 
+The file count leaves out `.brownie`, and a delete removes it with the folder.
+
 **When the project's folder is blocked** (§2.3), archiving, restoring and deleting fail as a removal does, and nothing changes. A delete that can't put the folder at its place isn't marked as started. A folder is deleted only when the id at its place is the stored one. If that call gets no answer, the project's row stays until the delete has been repeated and a late one can no longer land, so it can't hit a new project with the same name.
 
 **Proof on the drive** (CTO): on a running mount, archiving cuts an assigned agent, its spawned agent and a Chief of Staff, and restoring brings all three back.
@@ -293,6 +297,8 @@ The Projects field in Configure and New agent, and the section in Agent details.
 This is a workaround. A code comment links our mindmount request, that a replaced file should keep its history, so it can be removed later (P).
 
 **The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). Tests check that a reused name shows nothing of the old project in Deleted files, in a file's versions or after a late upload, file names included (CPO, CTO). *For Or: the alternative is never reusing a folder name.*
+
+Deleted files never lists `.brownie`, also when a whole folder was deleted.
 
 **Deleted files** come from the log's deletes within 30 days and after the cutoff, without replaced files and paths that exist now.
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
