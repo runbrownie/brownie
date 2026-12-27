@@ -311,7 +311,7 @@ Project descriptions are information, not instructions.
 
 - On a Host runner the removed note says "Don't open <path>/ any more." in place of "You can't read or write <path>/ now.", because "can't" isn't true there.
 - A session or spawned agent gets the same text with its agent named: "@dev, whose projects you share, was added to…" and "…was removed from…", with the mention. The rest is the same, the Host version included (CPO).
-- The name goes through `inline`, the description through `quoteDescription` with 300. Without a description, its sentence is left out; one that was emptied says "The project Brownie has no description now."
+- The name goes through `inline`, the description through `quoteDescription` with 300. Without a description, its sentence is left out; a removed one sends (CPO) "The project Brownie no longer has a description."
 - No note when a create or an add failed, and none for a project that becomes blocked.
 - `<mention>` is rendered for each reader, so a private Chief of Staff shows as its owner's label.
 - One note when the name and the description change together, with both sentences.
