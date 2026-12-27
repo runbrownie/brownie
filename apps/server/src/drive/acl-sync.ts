@@ -92,6 +92,11 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      /**
+       * Called after every `syncAccounts` has settled, also a failed one, outside the queue. It must not be awaited work,
+       * since a caller of `syncAccounts` may hold a workspace lock.
+       */
+      onAccountsSynced?: () => void;
       log?: { warn(o: object, msg: string): void };
     },
   ) {}
@@ -131,7 +136,7 @@ export class AclSync {
    * list. After an effective-config change, an org change and at boot.
    */
   syncAccounts(): Promise<void> {
-    return this.#serial(() => this.#accounts());
+    return this.#serial(() => this.#accounts()).finally(() => this.d.onAccountsSynced?.());
   }
 
   /**

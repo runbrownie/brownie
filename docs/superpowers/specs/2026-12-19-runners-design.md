@@ -560,6 +560,7 @@ Delivered as env, never as a file: no file may hold it now (credentials stay in 
   - It refreshes under a Postgres advisory lock per account, running Codex on a private copy, so Codex stays the OAuth client.
   - It writes the result into the account file in place with `If-Match`, which keeps the links. Agents pick up the new tokens from the file, because Codex re-reads it before any refresh of its own.
   - A missing link is re-created at each start and by the server's sweep, and each one is logged: it means an agent refreshed on its own.
+  - The sweep removes a link that doesn't lead to the account's own file. The server also checks the links right after it rewrites the accounts' lists and after someone signs in again.
   - People see nothing of this unless the sign-in fails.
 - **The race that's left:** an agent can still refresh on its own (a 401 mid-turn). If it races another agent, the loser adopts the winner's tokens from the file, unless OpenAI revokes the token family on reuse. That can't be checked without a live account; it would show as a lost sign-in (CPO clarification 28).
 - **A lost race** shows as the agent's notice and an Inbox item (**Or**). It's detected as a 401/`refresh_token_reused` in the Codex stream, or as an unparseable or emptied file.

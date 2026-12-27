@@ -78,6 +78,8 @@ export class CredentialService {
       db: Db;
       vault: Vault;
       accounts: ChatgptAccounts;
+      /** Told once a ChatGPT sign-in again has saved its file (`ChatgptRefresh.checkLinks`). */
+      onChatgptSignedInAgain?: () => void;
       /** Each Google sign-in's token file on the drive (Antigravity, spec §8). */
       agyAccounts: Pick<AgyAccounts, "save" | "remove">;
       harnesses: HarnessRegistry;
@@ -496,6 +498,7 @@ export class CredentialService {
       const credential = await this.writeFresh(id, { expiresAt: null }, viewer, {
         account: { key: b.accountId, save: () => this.d.accounts.save(b.accountId, b.bytes) },
       });
+      this.d.onChatgptSignedInAgain?.();
       return { outcome: "updated" as const, credential };
     };
     const own = await byAccount();
