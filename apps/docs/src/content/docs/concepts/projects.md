@@ -1,0 +1,83 @@
+---
+title: Projects
+description: A project gives a group of agents a shared folder on the drive, next to the folder every agent shares.
+---
+
+A **project** is a name, an optional description, a group of agents and a folder they share on the drive, `shared/<folder>/`. Next to the projects is `shared/everyone/`, for what the whole team needs: every agent and person can read and write it.
+
+There are no project pages in the app yet. A [Chief of Staff](../chief-of-staff/) creates and changes projects with its tools, and a signed-in person can use the API.
+
+## Who can open one
+
+| Who | A project's folder |
+|---|---|
+| An agent assigned to the project | Read and write |
+| Its [sessions](../sessions/) and [spawned agents](../spawning/) | The same as their agent |
+| A Chief of Staff, and what it spawns | Read and write, every project |
+| The manager of an assigned agent | None, unless it is assigned too |
+| Any other agent | None |
+
+Only persistent agents can be assigned, and a Chief of Staff isn't one of them, because it can already open every project. A persistent agent that a Chief of Staff creates is a normal agent and needs assigning. An archived agent stays assigned, and has no access once it has stopped.
+
+An agent that isn't assigned isn't told that the project exists. While an agent is being added, it can already see the project's name and description. If adding it then fails, it may have seen them.
+
+### Host runners
+
+This separation is for agents on a Docker runner.
+
+Agents on a Host runner run as the same user, so they can open each other's files, including projects they aren't assigned to. To keep projects apart, use a Docker runner.
+
+This includes a Chief of Staff on a Host runner, which can open every project.
+
+On an SSH Docker runner with Docker inside turned on, we haven't verified this yet.
+
+The API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
+
+## Creating and changing projects
+
+A Chief of Staff has `create_project`, `update_project`, `add_to_project` and `remove_from_project`. Every agent has `list_projects`, which lists its own projects with each one's folder; a Chief of Staff gets every project.
+
+For a signed-in person, the API has:
+
+| Request | What it does |
+|---|---|
+| `GET /api/projects` | List the projects |
+| `GET /api/projects/folder?name=` | Show which folder a name would get |
+| `GET /api/projects/:id` | Read one project |
+| `POST /api/projects` | Create a project: `name`, and optionally `description` and `agents` |
+| `PATCH /api/projects/:id` | Change its `name` or `description` |
+| `PUT /api/projects/:id/agents/:ref` | Add an agent |
+| `DELETE /api/projects/:id/agents/:ref` | Remove an agent |
+
+A new project's folder starts with a `README.md` holding its name and description. If some of the chosen agents can't be added, the project is still created, and the answer names them.
+
+Removing an agent stops its access. What it wrote in the folder stays.
+
+## Names and folders
+
+A name can be in any script, with 1 to 40 characters.
+
+- It needs at least one letter or number.
+- It can't contain `<` or `>`, or control and invisible characters.
+- Any run of white space becomes one ordinary space, and spaces at the ends are removed.
+- Two projects can't have the same name. Letter case doesn't count.
+- `Everyone` is taken.
+
+A description can have up to 300 characters.
+
+The folder is made from the name once: in lowercase, keeping letters and numbers, with `-` for everything else. "Q3/Q4 launch" gets `shared/q3-q4-launch/`. If that folder is taken, it gets `-2`, and so on. Renaming a project doesn't change its folder.
+
+## What agents are told
+
+- **Instructions.** An agent's instructions have a "Shared files" section with the `shared/everyone/` folder and each of its projects: the folder's full path on its runner, the name and the description. A description is marked as information, not instructions. The section is written when the agent starts.
+- **Notes.** An agent gets a note when it is added to a project or removed from one, and when one of its projects is renamed or gets a new description. Its sessions and spawned agents get the note too. A note never wakes a sleeping agent: it reads it with its next message.
+
+## When a project's folder needs repair
+
+"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie closes the project to its agents until then, and adding or removing an agent fails. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
+
+The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops its access in the meantime.
+
+## When a person is disabled
+
+While a person is disabled, their Chief of Staff, and what it spawned, lose their access to the drive, until the person is enabled again. That covers projects, `shared/everyone/` and their own folders. Persistent agents that the Chief of Staff created keep their access.

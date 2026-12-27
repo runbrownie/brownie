@@ -28,6 +28,7 @@ Your Chief of Staff can do anything you can do in your team, except manage users
 
 - create and configure agents, [profiles](../profiles/), [kits](../kits/) and skill sources;
 - assign [tasks](../tasks/), set up [schedules](../schedules/) and change settings;
+- create [projects](../projects/) and assign agents to them. It can open every project's folder;
 - message agents and hand them work.
 
 It asks you before risky or irreversible steps, such as running an agent directly on the machine, granting secrets, deleting things or changing settings. That is how it is instructed to work, not an enforced approval step.
@@ -44,3 +45,5 @@ When it needs a secret, such as an API token, it never types the value. It asks 
 - **It is pinned** above Inbox in your sidebar, with the same Chat, Session and Configure tabs as any other agent. You can change its name, model, effort, credential and kits. It can't be archived.
 
 The agents it builds are shared with everyone on your team, like any other agents. Only the Chief of Staff itself is private.
+
+If you're disabled, your Chief of Staff, and what it spawned, lose their access to the drive until you're enabled again.
