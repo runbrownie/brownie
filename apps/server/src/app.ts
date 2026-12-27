@@ -440,7 +440,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       deps.drive ??
       httpDriveClient({
         url: config.driveUrl,
-        token: () => driveTokens.admin(),
+        token: (act) => driveTokens.admin(act),
         timeoutMs: ACL_TIMEOUT_MS,
       }),
     log: app.log,

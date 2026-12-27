@@ -241,8 +241,26 @@ describe("a client acting for a person", () => {
     expect(sent).toEqual(["Bearer person-1", "Bearer server"]);
   });
 
+  test("acts for the last person named", async () => {
+    const sent: (string | null)[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async (act) => act ?? "server",
+      fetch: async (_input, init) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return jsonRes(meta("a"));
+      },
+    });
+    const first = drive.as("person-1");
+    await first.as("person-2").stat("/d/a");
+    await first.stat("/d/a");
+    expect(sent).toEqual(["Bearer person-2", "Bearer person-1"]);
+  });
+
   test("keeps the call timeout", async () => {
     const { drive } = await over(() => {}, 50);
-    await expect(drive.as("person-1").stat("/d")).rejects.toMatchObject({ code: "timeout" });
+    await expect(drive.as("person-1").as("person-2").stat("/d")).rejects.toMatchObject({
+      code: "timeout",
+    });
   });
 });

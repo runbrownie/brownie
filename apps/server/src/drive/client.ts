@@ -197,7 +197,7 @@ export function httpDriveClient(o: {
   const file = (p: string) => `/v1/files${encodePath(p)}`;
 
   return {
-    as: (principalId) => httpDriveClient({ ...o, token: () => o.token(principalId) }),
+    as: (principalId) => httpDriveClient({ ...o, token: (act) => o.token(act ?? principalId) }),
     async stat(p) {
       const res = await call("GET", `/v1/stat${query(p)}`);
       if (res.status === 404) {
