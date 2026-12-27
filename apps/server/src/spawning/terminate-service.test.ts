@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { type Db, schema } from "@brownie/db";
 import { mentionOf } from "@brownie/shared/mentions";
 import { and, eq } from "drizzle-orm";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { AgentTerminatedError } from "../agents/errors.ts";
 import { ev, FakeDriver, type FakeProcess } from "../agents/testing/fake-driver.ts";
+import { DriveError } from "../drive/client.ts";
+import { agentFolder, EVERYONE, projectFolder } from "../drive/layout.ts";
 import { callTool } from "../mcp/testing/mcp-client.ts";
 import { peerLeftOf } from "../messaging/peer-body.ts";
 import type { AgentRecord } from "../principals/principal-store.ts";
@@ -477,4 +479,137 @@ test("terminate_agent by its mention terminates silently; by a plain handle it w
   expect(JSON.parse(plain.content[0]?.text ?? "").warnings).toEqual([
     `Plain mention detected: @${b.handle} was resolved to <@${bRef?.ref}|${b.handle}>. Mention as <@ref|handle>.`,
   ]);
+});
+
+describe("the drive's lists when an agent ends", () => {
+  /** A started, idle spawned agent and a started, idle `pm`; each ends in its own way. */
+  async function ending() {
+    const s = await setup();
+    const { t: app, driver, lead, pm } = s;
+    const kid = await spawnIdle(app, driver, lead, "dl");
+    const or = await seedTestUser(app.db, "or");
+    await app.app.router.send({ agentId: lead.id }, ["@pm"], "Do it", false);
+    const rt = await app.app.runtimes.load(pm.id);
+    if (!rt) throw new Error("no runtime");
+    await rt.settled();
+    const proc = driver.starts.find((p) => p.spec.agentId === pm.id) as FakeProcess;
+    proc.emit(...ev.fullTurn("sess-pm"));
+    await rt.settled();
+    const { drive } = app;
+    return {
+      ...s,
+      drive,
+      kid,
+      /** Whether the list at `path` names the agent. */
+      has: (path: string, id: string) =>
+        (drive.acl(path) ?? []).some((e) => e.principal.startsWith(`user:${id}.`)),
+      ends: {
+        terminate: {
+          id: kid.id,
+          rt: kid.rt,
+          proc: kid.proc,
+          run: () => app.app.terminator.terminate(kid.id, or),
+        },
+        archive: {
+          id: pm.id,
+          rt,
+          proc,
+          run: async () =>
+            app.app.agents.archive(await app.refOf("pm"), {
+              kind: "human",
+              ref: or.ref,
+              handle: "or",
+            }),
+        },
+      },
+    };
+  }
+
+  test.each(["terminate", "archive"] as const)(
+    "%s doesn't wait for a drive that hangs; its lists are written once it answers",
+    async (how) => {
+      const { drive, has, ends } = await ending();
+      const { id, rt, proc, run } = ends[how];
+      const own = agentFolder(testRef(id));
+      // A seeded agent has no list of its own yet.
+      const before = [has(own, id), has(EVERYONE, id)];
+      expect(before).toEqual([how === "terminate", true]);
+      const release = drive.hold("setAcl");
+      try {
+        const late = new Promise((r) => setTimeout(r, 5000, "still waiting"));
+        expect(await Promise.race([run(), late])).not.toBe("still waiting");
+        await rt.settled();
+        expect(proc.stopped).toBe(true);
+        await vi.waitFor(() => expect(drive.waiting("setAcl")).toBe(1));
+        expect([has(own, id), has(EVERYONE, id)]).toEqual(before);
+      } finally {
+        release();
+      }
+      await vi.waitFor(() => expect([has(own, id), has(EVERYONE, id)]).toEqual([false, false]));
+    },
+  );
+
+  test("with a project's move back refused, both ends succeed at once, and the retry puts it back without them", async () => {
+    const { t, driver, lead, pm, drive, kid, has, ends } = await ending();
+    const project = randomUUID();
+    await t.sql`insert into projects (id, name, name_key, folder) values (${project}, 'P', 'p', 'p')`;
+    for (const id of [lead.id, pm.id, kid.id])
+      await t.sql`insert into project_agents (project_id, agent_id) values (${project}, ${id})`;
+    // A spawn writes every project's list.
+    await spawnIdle(t, driver, lead, "mk");
+    const place = projectFolder("p");
+    const on = (path: string) => [lead.id, pm.id, kid.id].map((id) => has(path, id));
+    expect(on(place)).toEqual([true, true, true]);
+    await drive.write(`${place}/plan.md`, Buffer.from("plan"));
+    const id = (await drive.stat(place))?.id;
+    await drive.move(place, "/else");
+    const move = drive.move;
+    let refused = 0;
+    drive.move = async (from, to) => {
+      if (to !== place) return move(from, to);
+      refused++;
+      throw new DriveError(500, "internal", "no");
+    };
+    try {
+      await ends.archive.run();
+      await ends.terminate.run();
+      for (const e of [ends.archive, ends.terminate]) {
+        await e.rt.settled();
+        expect(e.proc.stopped).toBe(true);
+      }
+      await vi.waitFor(() =>
+        expect([pm.id, kid.id].map((x) => has(EVERYONE, x))).toEqual([false, false]),
+      );
+      await vi.waitFor(() => expect(refused).toBeGreaterThan(0));
+      expect((await drive.stat("/else"))?.id).toBe(id);
+    } finally {
+      drive.move = move;
+    }
+    await vi.waitFor(() => expect(on(place)).toEqual([true, false, false]), { timeout: 15_000 });
+    expect((await drive.stat(place))?.id).toBe(id);
+    expect((await drive.read(`${place}/plan.md`))?.body.toString()).toBe("plan");
+    expect(await drive.stat("/else")).toBeUndefined();
+  }, 30_000);
+
+  test("a spawn waits for the drive, so the first start finds its folder", async () => {
+    const { t, lead } = await setup();
+    const release = t.drive.hold("setAcl");
+    let done = false;
+    const spawning = t.app.spawner
+      .spawn(lead.id, { profile: "dev", description: "d", prompt: "Do it", suffix: "wt" }, null)
+      .finally(() => {
+        done = true;
+      });
+    try {
+      await vi.waitFor(() => expect(t.drive.waiting("setAcl")).toBe(1));
+      await new Promise((r) => setTimeout(r, 100));
+      expect(done).toBe(false);
+    } finally {
+      release();
+    }
+    const r = await spawning;
+    if (!r.ok) throw new Error(r.message);
+    expect(t.drive.acl(agentFolder(testRef(r.agentId)))).toBeDefined();
+    await (await t.app.runtimes.load(r.agentId))?.settled();
+  });
 });

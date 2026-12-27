@@ -154,22 +154,21 @@ export function aclFor(row: AgentAclRow, chain: Subject[]): AclEntry[] {
 }
 
 /**
- * An org change's ACL writes, after its commit: the agent's folder, then (`reports`) every folder below it, then
- * (`team`) the shared folders, the skills and the accounts. Each is a job of its own, so one that fails skips no other.
- * The change is committed, so a drive failure never fails it: it is logged and retried.
+ * An org change's ACL writes, to `attempt` after its commit: the agent's folder, then (`reports`) every folder below it,
+ * then (`shared`) Everyone and every project, the skills and the accounts. Each is a job of its own, so one that fails
+ * skips no other.
  */
-export async function syncAfterOrgChange(
-  acl: Pick<AclSync, "attempt"> | undefined,
+export function orgChangeJobs(
   agentId: string,
-  o: { reports?: boolean; team?: boolean } = {},
-): Promise<void> {
-  await acl?.attempt([
+  o: { reports?: boolean; shared?: boolean } = {},
+): SyncJob[] {
+  return [
     { kind: "agent", agentId },
     ...(o.reports ? [{ kind: "reports", agentId } as const] : []),
-    ...(o.team ? [{ kind: "shared" } as const] : []),
+    ...(o.shared ? [{ kind: "shared" } as const] : []),
     { kind: "skills" },
     { kind: "accounts" },
-  ]);
+  ];
 }
 
 /**

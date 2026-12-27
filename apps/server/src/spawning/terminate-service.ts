@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import type { RuntimeLog } from "../agents/agent-runtime.ts";
 import type { EventStore, PendingRow } from "../agents/event-store.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
-import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import { ApiError } from "../errors.ts";
 import type { FormService } from "../forms/form-service.ts";
 import type { InboxStore } from "../inbox/inbox-store.ts";
@@ -144,7 +144,8 @@ export class TerminateService implements TerminatePort {
     rt.markTerminated({ committed: true });
     rt.chatChanged(rejectedFor);
     if (already) return { status: "terminated" };
-    await syncAfterOrgChange(this.d.acl, agentId, { reports: true, team: true });
+    // Not awaited: a drive that doesn't answer never holds up the stop. What fails is retried.
+    void this.d.acl?.attempt(orgChangeJobs(agentId, { reports: true, shared: true }));
     await this.d.publishPrincipal(agentId);
     // A row whose insert committed after the transaction's reject-pending update (its sender read the agent live, and
     // READ COMMITTED doesn't show the transaction that row) is pending still: reject it now. Any later hand-off finds

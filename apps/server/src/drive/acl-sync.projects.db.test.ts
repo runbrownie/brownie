@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
-import { AclSync, type SyncJob, syncAfterOrgChange } from "./acl-sync.ts";
+import { AclSync, orgChangeJobs, type SyncJob } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, DriveError } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
@@ -1362,20 +1362,52 @@ describe("Everyone's folder can't be put at its place", () => {
     await next.syncAll();
 
     await t.sql`update agents set drive_generation = 2 where id = ${a}`;
-    await syncAfterOrgChange(next, a, { reports: true, team: true });
+    await next.attempt(orgChangeJobs(a, { reports: true, shared: true }));
     const read = { ...rw(a, 2), write: false };
     expect(lists()).toEqual([[rw(a, 2)], [rw(a, 2)], [read], [rw(a, 2)]]);
 
     await t.sql`update agents set archived_at = now() where id = ${a}`;
-    await syncAfterOrgChange(next, a, { reports: true, team: true });
+    await next.attempt(orgChangeJobs(a, { reports: true, shared: true }));
     expect(lists()).toEqual([[], [], [], []]);
+  });
+
+  test("an org change's jobs: the agent, its reports and the shared folders when asked, the skills, the accounts", () => {
+    const kinds = (o?: Parameters<typeof orgChangeJobs>[1]) =>
+      orgChangeJobs("a", o).map((j) => j.kind);
+    expect(kinds()).toEqual(["agent", "skills", "accounts"]);
+    expect(kinds({ reports: true })).toEqual(["agent", "reports", "skills", "accounts"]);
+    expect(kinds({ reports: true, shared: true })).toEqual([
+      "agent",
+      "reports",
+      "shared",
+      "skills",
+      "accounts",
+    ]);
+  });
+
+  test("an ended agent whose own list is refused still leaves the shared lists, and the retry writes its own", async () => {
+    const { drive, acl, pass } = setup();
+    const a = await agent();
+    const p = await project(a);
+    await acl.syncAll();
+    const own = agentFolder(testRef(a));
+    let broken = true;
+    failing(drive, own, () => (broken ? refused() : undefined));
+    await t.sql`update agents set archived_at = now() where id = ${a}`;
+    await acl.attempt(orgChangeJobs(a, { reports: true, shared: true }));
+    expect(drive.acl(own)).toEqual([rw(a)]);
+    expect(drive.acl(p.path)).toEqual([]);
+    expect(drive.acl(EVERYONE)).not.toContainEqual(rw(a));
+    broken = false;
+    await pass(1000);
+    expect(drive.acl(own)).toEqual([]);
   });
 
   test("an org change on a drive that doesn't answer waits for one timeout, and the retry writes the rest", async () => {
     const { drive, next, a, p, lists, pass } = await away();
     await drive.move(AWAY, EVERYONE);
     drive.hold("setAcl");
-    expect(await timeouts(drive, syncAfterOrgChange(next, a, { team: true }))).toBe(1);
+    expect(await timeouts(drive, next.attempt(orgChangeJobs(a, { shared: true })))).toBe(1);
     expect(drive.acl(p.path)).toEqual([rw(a, 0)]);
     await pass(1000);
     await next.attempt([]);

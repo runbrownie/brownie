@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vi
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
-import { AclSync, type SyncJob, syncAfterOrgChange } from "./acl-sync.ts";
+import { AclSync, orgChangeJobs, type SyncJob } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, DriveError } from "./client.ts";
 import { ADMIN_ONLY_ROOTS, agentFolder, EVERYONE, SHARED } from "./layout.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
@@ -311,10 +311,10 @@ async function run(seed: number) {
         break;
       case 2:
         await t.sql`update agents set archived_at = now() where id = ${a}`;
-        await syncAfterOrgChange(acl, a, { team: true });
+        await acl.attempt(orgChangeJobs(a, { shared: true }));
         break;
       case 3:
-        await syncAfterOrgChange(acl, await addAgent(), { team: true });
+        await acl.attempt(orgChangeJobs(await addAgent(), { shared: true }));
         break;
       case 4:
         await t.sql`update projects set archived_at = case when archived_at is null then now() end

@@ -32,7 +32,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "d
 import type { OrgAction, OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { owningUserId } from "../credentials/google-owner.ts";
 import { withDeadlockRetry } from "../db-errors.ts";
-import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import type { Workspace } from "../drive/workspace.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG, noImageMessage } from "../field-messages.ts";
@@ -1531,7 +1531,7 @@ export class AgentService {
       throw made.stage === "folder" ? materializeFailure(err, actor) : err;
     }
     await this.peerEvents(id, { kind: "joined", ...this.byOf(actor) }, noPeers);
-    await syncAfterOrgChange(this.d.acl, id, { team: true });
+    await this.d.acl?.attempt(orgChangeJobs(id, { shared: true }));
     const ref = made.ref;
     if (!ref) throw new Error("create finished without a principal");
     await this.d.publishPrincipal(id);
@@ -1650,7 +1650,7 @@ export class AgentService {
             before,
           );
         // Spec §7.3: its managers read its folder and every folder below it, so the whole subtree is rewritten.
-        if (moved) await syncAfterOrgChange(this.d.acl, row.id, { reports: true });
+        if (moved) await this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true }));
         // I7 §9.5: an agent that edits itself is woken by the restart it asked for.
         const self = actor.kind === "agent" && actor.id === row.id;
         const restartSelf = changed.self || changed.reports;
@@ -2001,8 +2001,10 @@ export class AgentService {
       },
       before,
     );
-    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /team.
-    if (!isSession) await syncAfterOrgChange(this.d.acl, row.id, { reports: true, team: true });
+    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. Not awaited: a drive that
+    // doesn't answer never holds up the end. What fails is retried.
+    if (!isSession)
+      void this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
     await this.d.publishPrincipal(row.id);
     const ref = await this.refOfId(row.id);
     if (actor) await this.orgAction(actor, "agent_archived", ref);
@@ -2301,7 +2303,8 @@ export class AgentService {
       isSession ? { kind: "restored", restoredBy } : { kind: "joined", ...this.byOf(actor) },
       noPeers,
     );
-    if (!isSession) await syncAfterOrgChange(this.d.acl, row.id, { reports: true, team: true });
+    if (!isSession)
+      await this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
     await this.d.publishPrincipal(row.id);
     await this.orgAction(actor, "agent_unarchived", ref);
     const by = actor.kind === "agent" ? actor.id : viewer.kind === "human" ? viewer.userId : null;
