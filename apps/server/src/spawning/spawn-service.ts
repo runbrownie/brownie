@@ -99,7 +99,7 @@ export class SpawnService {
       /** Tells the browsers about the new agent once its transaction has committed. */
       publishPrincipal: PublishPrincipal;
       /** Runners spec §7.3: the spawned agent's folder and its /team entry, before its brief is handed off. */
-      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
+      acl?: Pick<AclSync, "attempt">;
       random?: () => string;
       now?: () => number;
     },
@@ -359,7 +359,7 @@ export class SpawnService {
       await this.discard({ id: newId, ref: refOf(newId) });
       return out;
     }
-    await syncAfterOrgChange(this.d.acl, this.d.log, out.child.id, { team: true });
+    await syncAfterOrgChange(this.d.acl, out.child.id, { team: true });
     await this.d.publishPrincipal(out.child.id);
     // §5.2 step 5: the status before the hand-off; both hand-offs are enqueued after boot, never awaited.
     const status = await router.handOffBrief(out.brief, out.child);

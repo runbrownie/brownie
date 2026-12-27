@@ -17,6 +17,7 @@ describe("project names", () => {
     ["❤️ Launch", "launch"],
     ["می\u200cخواهم", "میخواهم"],
     ["../../agents", "agents"],
+    [".hidden", "hidden"],
   ])("%j is accepted and gets the folder %j", (name, folder) => {
     expect(projectNameProblem(name)).toBeUndefined();
     expect(projectFolderOf(name)).toBe(folder);

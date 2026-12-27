@@ -7,7 +7,7 @@ import { AclSync } from "./acl-sync.ts";
 import { DriveError, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import { agentFolder, projectFolder, SHARED } from "./layout.ts";
-import { DriveTokens } from "./tokens.ts";
+import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
  * Projects against a real mindmount that trusts BROWNIE_SECRET_KEY's issuer key (as `client.int.test.ts`), with real
@@ -77,6 +77,8 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       // Controls: its token works in the project's folder and in its own.
       await mine.write(`${path}/work.md`, Buffer.from("work"));
       await mine.write(`${own}/a.md`, Buffer.from("a"));
+      // An agent's token makes no links at all.
+      expect(await status(mine.link(`${own}-link`, own))).toBe(403);
       const id = await stored();
       expect((await admin.stat(path))?.id).toBe(id);
 
@@ -86,6 +88,8 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
         "write a file in a new folder": await status(mine.write(`${free}/x.md`, Buffer.from("x"))),
         "move its own folder": await status(mine.move(own, free)),
         "link its own folder": await status(mine.link(free, own)),
+        "link the project's folder": await status(mine.link(free, path)),
+        "link at a hidden path": await status(mine.link(`${SHARED}/.${free.slice(8)}`, own)),
       };
       for (const [what, got] of Object.entries(tries))
         expect([403, 404], `${what}: ${got}`).toContain(got);
@@ -93,10 +97,82 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       expect((await admin.find([id])).get(id)?.path).toBe(path);
       expect(await admin.stat(free)).toBeUndefined();
       expect(await admin.stat(`${free}.md`)).toBeUndefined();
+      expect(await admin.stat(`${SHARED}/.${free.slice(8)}`)).toBeUndefined();
       expect((await admin.read(`${own}/a.md`))?.body.toString()).toBe("a");
     } finally {
       await admin.removeFolder(free);
       await admin.remove(`${free}.md`);
+      await clean();
+    }
+  });
+
+  test("two projects at each other's place go back, each with its own list and files", async () => {
+    const [p, q] = [await setup(), await setup()];
+    const aside = `/int-${randomUUID().slice(0, 8)}`;
+    try {
+      const ids = [await p.stored(), await q.stored()];
+      await admin.write(`${q.path}/theirs.md`, Buffer.from("theirs"));
+      await admin.move(p.path, `${aside}/x`);
+      await admin.move(q.path, p.path);
+      await admin.move(`${aside}/x`, q.path);
+      await p.acl.attempt([{ kind: "project", projectId: p.projectId }]);
+      // The other's own job, which this one queued.
+      await expect
+        .poll(async () => (await admin.stat(q.path))?.id, { timeout: 10_000 })
+        .toBe(ids[1]);
+      expect((await admin.stat(p.path))?.id).toBe(ids[0]);
+      await p.acl.attempt([]);
+      const reads = (who: typeof p, at: string) => async () =>
+        (await as(who.agent).read(at))?.body.toString();
+      await expect.poll(reads(p, `${p.path}/plan.md`), { timeout: 5000 }).toBe("plan");
+      await expect.poll(reads(q, `${q.path}/theirs.md`), { timeout: 5000 }).toBe("theirs");
+      await expect.poll(reads(p, `${q.path}/theirs.md`), { timeout: 5000 }).toBeUndefined();
+      await expect.poll(reads(q, `${p.path}/plan.md`), { timeout: 5000 }).toBeUndefined();
+    } finally {
+      await admin.removeFolder(aside);
+      await p.clean();
+      await q.clean();
+    }
+  });
+
+  test("what was at a project's place is set aside with its files, closed to agents, and still is after a restart", async () => {
+    const { acl, agent, path, projectId, stored, clean } = await setup();
+    const elsewhere = `/int-${randomUUID().slice(0, 8)}`;
+    let at = "";
+    try {
+      const id = await stored();
+      await admin.move(path, `${elsewhere}/x`);
+      const other = (
+        await admin.setAcl(path, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }])
+      ).id;
+      await admin.write(`${path}/other.md`, Buffer.from("other"));
+      await expect
+        .poll(() => status(as(agent).write(`${path}/mine.md`, Buffer.from("m"))), { timeout: 5000 })
+        .toBe(200);
+
+      await acl.attempt([{ kind: "project", projectId }]);
+      expect((await admin.stat(path))?.id).toBe(id);
+      at = (await admin.find([other])).get(other)?.path as string;
+      expect(at.startsWith(`${SHARED}/.`)).toBe(true);
+      const read = () => as(agent).read(`${at}/other.md`);
+      await expect.poll(read, { timeout: 5000 }).toBeUndefined();
+
+      // As if the server had stopped with a list still on it.
+      await admin.setAcl(at, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }]);
+      await expect.poll(async () => !!(await read()), { timeout: 5000 }).toBe(true);
+      acl.stop();
+      const next = new AclSync({
+        db: t.db,
+        drive: admin,
+        log: { warn: () => {}, error: () => {} },
+      });
+      await next.syncAll();
+      next.stop();
+      await expect.poll(read, { timeout: 5000 }).toBeUndefined();
+      expect((await admin.read(`${at}/other.md`))?.body.toString()).toBe("other");
+    } finally {
+      await admin.removeFolder(elsewhere);
+      if (at.startsWith(`${SHARED}/.`)) await admin.removeFolder(at);
       await clean();
     }
   });

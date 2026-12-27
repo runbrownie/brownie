@@ -36,7 +36,7 @@ export class TerminateService implements TerminatePort {
       /** A held loop's notice leaves the Inbox when its agent ends: clients refetch. */
       inbox?: Pick<InboxStore, "changedForHoldsOf">;
       /** Runners spec §7.3: a terminated agent keeps no drive entry (its folder, its reports' folders, /team). */
-      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
+      acl?: Pick<AclSync, "attempt">;
     },
   ) {}
 
@@ -144,7 +144,7 @@ export class TerminateService implements TerminatePort {
     rt.markTerminated({ committed: true });
     rt.chatChanged(rejectedFor);
     if (already) return { status: "terminated" };
-    await syncAfterOrgChange(this.d.acl, this.d.log, agentId, { reports: true, team: true });
+    await syncAfterOrgChange(this.d.acl, agentId, { reports: true, team: true });
     await this.d.publishPrincipal(agentId);
     // A row whose insert committed after the transaction's reject-pending update (its sender read the agent live, and
     // READ COMMITTED doesn't show the transaction that row) is pending still: reject it now. Any later hand-off finds
