@@ -66,7 +66,7 @@ Today a failed write after an org change is logged and left until the next boot 
 
 **Order**
 - **Taking access away** (remove an agent, archive): write the shorter list, then save. If the drive refuses, the action fails and nothing changes. If the save fails, the list is written again from the database.
-- **Giving access** (add, restore): save, then write the list. If the drive refuses, the action reports the failure and the save is undone.
+- **Giving access** (add, restore): save, then write the list. If the drive refuses, the action reports the failure and the save is undone. If the project is already known to be blocked (below), an add first writes the list without the new agents, and saves nothing if that fails.
 - **Creating:** make the folder with an empty list, its closed folder (below) and history on, save the project with the folder's id, then write its list. If the save fails, the empty folder stays, and the next project with that name can use it. A folder that holds anything besides its closed folder, or that belongs to another project, counts as taken.
 
 **One queue, and one lock order.** The drive write and the save run in one `AclSync` job, so another sync can't put a removed agent back between the two (P). Inside a job, rows are locked in the order project, then request. Nothing waits for the queue while it holds a row lock or an open transaction, because Postgres can't see that deadlock.
@@ -103,6 +103,7 @@ The app has no notice about a moved, deleted or blocked folder and keeps no reco
 - On the drive, a hidden folder and a missing one gave the same answer in every call we tried.
 - For an agent that isn't assigned, every tool answers exactly as it does for a project that doesn't exist.
 - `list_projects` returns only the agent's own projects. No list, count or note names another one.
+- While an agent is being added, it can already see the project's name and description. If adding it then fails, it may have seen them.
 
 ## 3. Data
 

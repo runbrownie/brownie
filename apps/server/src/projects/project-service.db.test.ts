@@ -663,6 +663,39 @@ describe("adding and removing agents", () => {
     ]);
   });
 
+  test("a project known to be blocked refuses a new agent before saving it, and takes it once the folder is repaired", async () => {
+    const { drive, acl, service, has } = setup();
+    const [dev, penny] = [await agent("dev"), await agent("penny")];
+    const { project } = await service.create(by, { name: "Brownie", agentIds: [dev] });
+    await block(drive, "brownie");
+    await acl.attempt([{ kind: "project", projectId: project.id }]);
+    expect(acl.blocked(project.id)).toBe(true);
+    await t.sql`create function no_insert() returns trigger language plpgsql as
+      $$ begin raise exception 'no insert'; end $$`;
+    await t.sql`create trigger no_insert before insert on project_agents
+      for each row execute function no_insert()`;
+    const drop = () => t.sql`drop function if exists no_insert cascade`;
+    onTestFinished(async () => {
+      await drop();
+    });
+
+    await expect(service.addAgents(by, project.id, [dev, penny])).rejects.toMatchObject({
+      status: 409,
+      code: "project_blocked",
+      message: `Couldn't add @penny. ${repair}`,
+      extra: { folder: "brownie", stillHasAccess: false },
+    });
+    // One that is on it already changes nothing, so nothing is refused.
+    expect((await service.addAgents(by, project.id, [dev])).blocked).toBe(true);
+
+    await drop();
+    await drive.remove("/shared/brownie/other.md");
+    await drive.removeFolder("/shared/brownie");
+    // At once, without waiting for the retry.
+    expect((await service.addAgents(by, project.id, [penny])).blocked).toBe(false);
+    expect(has("brownie")).toEqual(subjects(dev, penny));
+  });
+
   test("a drive that stops answering while a blocked folder is being closed: try again", async () => {
     const { drive, service } = setup();
     const dev = await agent("dev");

@@ -294,8 +294,23 @@ export class ProjectService {
     const { db, acl, log } = this.d;
     return acl.exclusive(async (lists) => {
       const project = await this.#live(id);
-      const wanted = await this.#assignable(agentIds);
+      const asked = await this.#assignable(agentIds);
+      const there = await db
+        .select({ id: projectAgents.agentId })
+        .from(projectAgents)
+        .where(eq(projectAgents.projectId, project.id));
+      const wanted = asked.filter((a) => !there.some((r) => r.id === a.id));
       if (wanted.length === 0) return;
+      // Once saved, an agent can see the project, so a known block is refused before that. Its list is written as it
+      // is, because the folder may have been repaired since, and only a write finds out.
+      if (acl.blocked(project.id)) {
+        try {
+          await lists.write(project.id);
+        } catch (err) {
+          const handles = wanted.map((a) => a.handle);
+          throw this.#told(err, accessFailed("add", handles, project.folder, err));
+        }
+      }
       const rows = await db
         .insert(projectAgents)
         .values(wanted.map((a) => ({ projectId: project.id, agentId: a.id, addedBy: idOf(by) })))
