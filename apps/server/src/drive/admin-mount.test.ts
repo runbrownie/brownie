@@ -20,10 +20,12 @@ function fakeMount(o: { exit?: number } = {}) {
 printf '%s\\n' "$@" > "${dir}/args"
 while [ $# -gt 0 ]; do [ "$1" = --token-file ] && f="$2"; shift; done
 ls -l "$f" | cut -c1-10 > "${dir}/mode"
-cat "$f" > "${dir}/token"
+# Renamed into place: the test reads "token" at any moment, and a redirect empties its target before cat writes.
+copy() { cat "$f" > "${dir}/token.tmp" && mv "${dir}/token.tmp" "${dir}/token"; }
+copy
 ps -o pgid= -p $$ > "${dir}/pgid"
 touch "${dir}/ready"
-${o.exit === undefined ? `trap 'exit 0' TERM\nwhile kill -0 $PPID 2>/dev/null; do cat "$f" > "${dir}/token"; sleep 0.05; done` : `exit ${o.exit}`}
+${o.exit === undefined ? `trap 'exit 0' TERM\nwhile kill -0 $PPID 2>/dev/null; do copy; sleep 0.05; done` : `exit ${o.exit}`}
 `,
     { mode: 0o755 },
   );
