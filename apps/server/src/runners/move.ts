@@ -70,8 +70,8 @@ export type MoveDeps = {
  * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation, and only then
  *    its agent.yaml names `to`. One that fails here is logged and stops no other: it stays on `from`, by its config
  *    too (when only that write failed, it has moved and its start is refused), and its tokens are revoked. One
- *    on another runner than `from` (an earlier move left it behind) isn't touched, and is logged unless `to` is where
- *    it is. A spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is
+ *    on another runner than `from` (an earlier move left it behind) isn't touched, and is logged; when it is already
+ *    on `to`, only its transcript folders are renamed (step 2), as that move may have renamed them. A spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is
  *    recorded.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
@@ -103,19 +103,8 @@ export async function moveWorkload(
     }
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
-  if (d.from) {
-    const oldCwd = d.from.isolation.paths(agent.ref).cwd;
-    const newCwd = d.to.isolation.paths(agent.ref).cwd;
-    if (oldCwd !== newCwd)
-      for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
-        const projects = `${claudeConfigFolder(agent.ref, session)}/projects`;
-        await moveFolder(
-          d.drive,
-          `${projects}/${claudeProjectDirName(oldCwd)}`,
-          `${projects}/${claudeProjectDirName(newCwd)}`,
-        );
-      }
-  } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
+  if (d.from) await moveTranscripts(d.drive, d.from, d.to, agent.ref, sessions);
+  else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
   const browserIds = [agent.id, ...sessions.map((s) => s.id)];
   // On the runner left (the agent's config may already name `to`): its browsers carry its runner label, and only its
@@ -145,14 +134,25 @@ export async function moveWorkload(
     "moved a workload",
   );
   const leftBehind = (child: AgentRecord, on: string) =>
-    `@${child.handle} couldn't move with its spawner: it keeps its config, generation and transcript on ${on}, and can't start until its spawner, now on ${d.to.name}, is back there or spawns it again`;
+    `@${child.handle} couldn't move with its spawner: it keeps its config and generation on ${on}, and can't start until its spawner, now on ${d.to.name}, is back there or spawns it again`;
   for (const child of spawned) {
     const about = { agent: child.id, handle: child.handle, spawnerRunner: d.to.name };
     const other = elsewhere(child);
+    if (d.from && other === d.to.id) {
+      // Its earlier move may have failed after its transcript folders were renamed.
+      try {
+        await moveTranscripts(d.drive, d.from, d.to, child.ref, await sessionsOf(d.db, child.id));
+      } catch (err) {
+        d.log?.error(
+          { err, ...about, runner: d.to.name },
+          `@${child.handle} is on the right runner, ${d.to.name}, but its conversation couldn't be brought back`,
+        );
+      }
+      continue;
+    }
     if (other) {
       // Only its id is known here.
-      if (other !== d.to.id)
-        d.log?.error({ ...about, runner: other }, leftBehind(child, `runner ${other}`));
+      d.log?.error({ ...about, runner: other }, leftBehind(child, `runner ${other}`));
       continue;
     }
     const old = d.from?.name ?? "its old runner";
@@ -173,6 +173,27 @@ export async function moveWorkload(
           : leftBehind(child, old),
       );
     }
+  }
+}
+
+/** Claude's transcript folders of an owner and its sessions, renamed from the cwd on `from` to the one on `to`. */
+async function moveTranscripts(
+  drive: DriveClient,
+  from: Runner,
+  to: Runner,
+  ref: string,
+  sessions: { ref: string }[],
+): Promise<void> {
+  const oldCwd = from.isolation.paths(ref).cwd;
+  const newCwd = to.isolation.paths(ref).cwd;
+  if (oldCwd === newCwd) return;
+  for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
+    const projects = `${claudeConfigFolder(ref, session)}/projects`;
+    await moveFolder(
+      drive,
+      `${projects}/${claudeProjectDirName(oldCwd)}`,
+      `${projects}/${claudeProjectDirName(newCwd)}`,
+    );
   }
 }
 
