@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
+import { insertAgent } from "../agents/testing/rows.ts";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
 import { type DriveClient, DriveError } from "../drive/client.ts";
 import { accountFile, accountFolder, codexHomeFolder } from "../drive/layout.ts";
@@ -16,10 +17,12 @@ import { chatgptModels } from "../harnesses/codex/models.ts";
 import {
   containerCodexCaller,
   containerRefreshRunner,
+  type RefreshRunner,
 } from "../harnesses/codex/sign-in/refresh-run.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { createTestDb } from "../test/helpers.ts";
+import { testRef } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ChatgptRefresh } from "./chatgpt-refresh.ts";
 
@@ -71,12 +74,15 @@ const writes: { path: string; ifMatch?: string }[] = [];
 /** What was read or changed, by path, on the drive itself, and the folders its limited clients were made for. */
 const direct: string[] = [];
 const folders: (readonly string[])[] = [];
+/** A path whose `stat` fails, as a drive error that isn't a refusal. */
+let broken: string | undefined;
 
 beforeEach(() => {
   drive = createFakeDrive();
   writes.length = 0;
   direct.length = 0;
   folders.length = 0;
+  broken = undefined;
   logs = [];
   codex = { mode: "refresh", runs: 0, live: 0, maxLive: 0, delayMs: 0 };
   docker = new FakeDockerClient();
@@ -128,6 +134,10 @@ beforeEach(() => {
 /** The drive, its limited clients' writes recorded with their `If-Match`, and what is done on the drive itself. */
 const recorded = (): DriveClient => ({
   ...drive,
+  stat: async (p) => {
+    if (p === broken) throw new DriveError(502, "drive_error", "The drive answered 502.");
+    return drive.stat(p);
+  },
   read: async (p) => {
     direct.push(p);
     return drive.read(p);
@@ -164,19 +174,24 @@ const recorded = (): DriveClient => ({
 const log = (level: string) => (o: object, msg: string) =>
   void logs.push({ level, o: o as Record<string, unknown>, msg });
 
-function refresher(carriers: AccountCarrier[] = [], o: { timeoutMs?: number } = {}) {
+function refresher(
+  carriers: AccountCarrier[] = [],
+  o: { timeoutMs?: number; runner?: () => RefreshRunner } = {},
+) {
   return new ChatgptRefresh({
     db: t.db,
     drive: recorded(),
     carriers: async () => carriers,
-    runner: () =>
-      containerRefreshRunner({
-        docker,
-        image: "brownie-base:test",
-        serverId: async () => "server-1",
-        bin: "/usr/local/bin/codex",
-        ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
-      }),
+    runner:
+      o.runner ??
+      (() =>
+        containerRefreshRunner({
+          docker,
+          image: "brownie-base:test",
+          serverId: async () => "server-1",
+          bin: "/usr/local/bin/codex",
+          ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
+        })),
     lock: new KeyedMutex(),
     now: () => NOW,
     log: { info: log("info"), warn: log("warn"), error: log("error") },
@@ -379,6 +394,123 @@ test("the sweep puts a link back with the token for that agent's folder", async 
   expect(logs.filter((l) => l.msg === "chatgpt.link_refused").map((l) => l.o)).toEqual([
     { agent: "ag2", account: a },
   ]);
+});
+
+/** An agent row with one session, and the Codex homes of both. */
+async function agentWithSession() {
+  const [id, sessionId] = [randomUUID(), randomUUID()];
+  await insertAgent(t.sql, { id, handle: `ag-${id.slice(0, 8)}` });
+  await insertAgent(t.sql, {
+    id: sessionId,
+    handle: `se-${sessionId.slice(0, 8)}`,
+    reportsTo: id,
+    kind: "session",
+  });
+  const ref = testRef(id);
+  return {
+    carrier: { id, ref, handle: `ag-${id.slice(0, 8)}` },
+    homes: [codexHomeFolder(ref), codexHomeFolder(ref, testRef(sessionId))],
+  };
+}
+
+/** Gives each home its `config.toml` and an `auth.json` link to a file that isn't the account's. */
+async function linkElsewhere(homes: string[]) {
+  await drive.write("/elsewhere/x/auth.json", Buffer.from("elsewhere"));
+  for (const home of homes) {
+    await drive.write(`${home}/config.toml`, Buffer.from(""));
+    await drive.link(`${home}/auth.json`, "/elsewhere/x/auth.json");
+  }
+}
+
+const linkOf = async (home: string) => (await drive.stat(`${home}/auth.json`))?.linkTarget;
+
+const freshFile = (a: string) =>
+  drive.write(
+    accountFile(a),
+    authFile(a, { expires: new Date(NOW.getTime() + DAY), lastRefresh: NOW }),
+  );
+
+test.each(["is there", "is missing"])(
+  "a link that doesn't lead to the account's own file is removed from a main and a session's Codex home, when that file %s",
+  async (file) => {
+    const a = account();
+    if (file === "is there") await freshFile(a);
+    const { carrier, homes } = await agentWithSession();
+    await linkElsewhere(homes);
+
+    await refresher([{ accountKey: a, credential: "ChatGPT", agents: [carrier] }]).run();
+
+    for (const home of homes)
+      expect(await linkOf(home)).toBe(file === "is there" ? accountFile(a) : undefined);
+    expect((await drive.read("/elsewhere/x/auth.json"))?.body.toString()).toBe("elsewhere");
+  },
+);
+
+test("a link to the account's own file is kept", async () => {
+  const a = account();
+  await freshFile(a);
+  // No `config.toml`, so nothing would put it back if it were removed.
+  await drive.link(`${codexHomeFolder("ag1")}/auth.json`, accountFile(a));
+
+  await refresher([
+    {
+      accountKey: a,
+      credential: "ChatGPT",
+      agents: [{ id: randomUUID(), ref: "ag1", handle: "ag1" }],
+    },
+  ]).run();
+
+  expect(await linkOf(codexHomeFolder("ag1"))).toBe(accountFile(a));
+});
+
+test("a refused account file still has a link that leads elsewhere removed", async () => {
+  const s = await signedIn();
+  await leadElsewhere(s.a);
+  const home = codexHomeFolder("ag1");
+  await linkElsewhere([home]);
+
+  await refresher([
+    { accountKey: s.a, credential: "A", agents: [{ id: randomUUID(), ref: "ag1", handle: "ag1" }] },
+  ]).run();
+
+  expect(await linkOf(home)).toBeUndefined();
+  // No new link was tried: the drive would have refused it.
+  expect(logs.filter((l) => l.msg === "chatgpt.link_refused")).toEqual([]);
+});
+
+test("a refresh that fails doesn't skip the account's links", async () => {
+  const s = await signedIn();
+  const home = codexHomeFolder("ag1");
+  await linkElsewhere([home]);
+
+  await refresher(
+    [
+      {
+        accountKey: s.a,
+        credential: "A",
+        agents: [{ id: randomUUID(), ref: "ag1", handle: "ag1" }],
+      },
+    ],
+    {
+      runner: () => {
+        throw new Error("no runner");
+      },
+    },
+  ).run();
+
+  expect(await linkOf(home)).toBe(accountFile(s.a));
+});
+
+test("one agent's link that fails doesn't stop the others'", async () => {
+  const a = account();
+  await freshFile(a);
+  const agents = ["ag1", "ag2"].map((ref) => ({ id: randomUUID(), ref, handle: ref }));
+  await linkElsewhere(agents.map((g) => codexHomeFolder(g.ref)));
+  broken = `${codexHomeFolder("ag1")}/auth.json`;
+
+  await refresher([{ accountKey: a, credential: "ChatGPT", agents }]).run();
+
+  expect(await linkOf(codexHomeFolder("ag2"))).toBe(accountFile(a));
 });
 
 test("a permanent refresh failure marks the account lost and shows nothing else", async () => {

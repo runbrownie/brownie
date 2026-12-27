@@ -430,12 +430,15 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
   let accounts: (() => Promise<AccountCarrier[]>) | undefined;
   let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
+  // Set once the ChatGPT refresh exists, further down; never in a test that leaves it off.
+  let checkAccountLinks: (() => void) | undefined;
   const acl = new AclSync({
     db: deps.db,
     drive,
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    onAccountsSynced: () => checkAccountLinks?.(),
     log: app.log,
   });
   await acl.syncAll();
@@ -1190,6 +1193,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     db: deps.db,
     vault,
     accounts: new ChatgptAccounts({ drive, log: app.log }),
+    onChatgptSignedInAgain: () => checkAccountLinks?.(),
     agyAccounts: new AgyAccounts({ drive, log: app.log }),
     harnesses,
     readModel,
@@ -1468,6 +1472,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     onLost: (accountKey) => signInLost.raise("chatgpt", accountKey),
   });
+  if (deps.chatgptRefresh !== false) checkAccountLinks = () => chatgptRefresh.checkLinks();
   const expiryCheck = new ExpiryCheck({
     db: deps.db,
     inbox,

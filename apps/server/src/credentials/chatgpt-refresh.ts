@@ -93,11 +93,14 @@ export async function markedLost(
  * refresh by renaming a new file over the account file, and the drive then deletes every agent's link to it. So the
  * server refreshes each account well before Codex would, on a private copy, and writes the result into the account
  * file in place (`If-Match`), which keeps the links; agents adopt the new tokens from the file. The same sweep
- * re-creates any link an agent's own refresh deleted. Visible to no one unless the sign-in is lost.
+ * removes any link that doesn't lead to the account's own file and re-creates any that is missing, as `checkLinks`
+ * does between sweeps. Visible to no one unless the sign-in is lost.
  */
 export class ChatgptRefresh {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running: Promise<void> | undefined;
+  private linking: Promise<void> | undefined;
+  private linksAsked = false;
   private stopped = false;
 
   constructor(
@@ -133,6 +136,7 @@ export class ChatgptRefresh {
 
   async idle(): Promise<void> {
     await this.running;
+    await this.linking;
   }
 
   /** One sweep; a sweep asked for while one runs joins it. Never rejects. */
@@ -147,16 +151,48 @@ export class ChatgptRefresh {
     return this.running;
   }
 
+  /**
+   * Checks the links of the agents on every account now, between sweeps and with no refresh: after the accounts' lists
+   * are rewritten, or someone signs in again. Returns at once; asked while it runs, it runs once more. It takes
+   * workspace locks, so nothing that may hold one waits for it.
+   */
+  checkLinks(): void {
+    if (this.stopped) return;
+    this.linksAsked = true;
+    this.linking ??= this.checkAskedLinks();
+  }
+
+  private async checkAskedLinks(): Promise<void> {
+    while (this.linksAsked && !this.stopped) {
+      this.linksAsked = false;
+      try {
+        for (const c of await this.d.carriers()) {
+          if (this.stopped) break;
+          await this.syncLinks(c, { restore: true });
+        }
+      } catch (err) {
+        this.d.log.error({ err }, "checking the ChatGPT links failed");
+      }
+    }
+    this.linking = undefined;
+  }
+
   private async sweep(): Promise<void> {
-    for (const c of await this.d.carriers()) {
+    const refused = new Set<string>();
+    for (const { accountKey } of await this.d.carriers()) {
       if (this.stopped) return;
       try {
-        if (!(await markedLost(this.d.db, c.accountKey)))
-          if ((await this.refresh(c.accountKey)) === "refused") continue;
-        await this.restoreLinks(c);
+        if (!(await markedLost(this.d.db, accountKey)))
+          if ((await this.refresh(accountKey)) === "refused") refused.add(accountKey);
       } catch (err) {
-        this.d.log.error({ err, account: c.accountKey }, "refreshing a ChatGPT sign-in failed");
+        this.d.log.error({ err, account: accountKey }, "refreshing a ChatGPT sign-in failed");
       }
+    }
+    // Whatever the refreshes came to, on who is on each account now: they take a while, and that can change meanwhile.
+    // A refused account file gets no new link.
+    for (const c of await this.d.carriers()) {
+      if (this.stopped) return;
+      await this.syncLinks(c, { restore: !refused.has(c.accountKey) });
     }
   }
 
@@ -320,43 +356,57 @@ export class ChatgptRefresh {
   }
 
   /**
-   * Re-creates the `auth.json` link in every Codex home of the account's agents that a start already prepared (it has
-   * its `config.toml`), each under its workspace's lock and with a token for that agent's folder. A link missing there
-   * means an agent refreshed on its own. A folder the drive refuses is left as it is, and the others are still done.
+   * The `auth.json` link in every Codex home of the account's agents, each under its workspace's lock. A link is kept
+   * only when it leads to the account's file and that file is there; any other is removed. Then, with `restore` and the
+   * file there, a home a start already prepared (it has its `config.toml`) gets its link back: one missing there means
+   * an agent refreshed on its own. Changes are made with a token for that agent's folder. A home that fails is logged
+   * and left as it is, and the others are still done. Never rejects.
    */
-  private async restoreLinks(c: AccountCarrier): Promise<void> {
+  private async syncLinks(c: AccountCarrier, o: { restore: boolean }): Promise<void> {
     const { drive, db, log } = this.d;
-    if ((await drive.stat(accountFile(c.accountKey)))?.kind !== "file") return;
     const target = accountFile(c.accountKey);
     for (const agent of c.agents) {
-      const sessions = await db
-        .select({ ref: schema.principals.ref })
-        .from(schema.agents)
-        .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
-        .where(
-          and(
-            eq(schema.agents.reportsTo, agent.id),
-            eq(schema.agents.kind, "session"),
-            isNull(schema.agents.deletedAt),
-          ),
-        )
-        .orderBy(asc(schema.principals.ref));
-      for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
-        const home = codexHomeFolder(agent.ref, session);
-        await this.d.lock.run(agent.ref, async () => {
-          if (!(await drive.stat(`${home}/config.toml`))) return;
-          const link = await drive.stat(`${home}/${AUTH_FILE}`);
-          if (link?.kind === "link" && link.linkTarget === target) return;
-          const inFolder = drive.within([agentFolder(agent.ref)]);
-          try {
-            await syncAccountLink(inFolder, home, c.accountKey, { started: true });
-          } catch (err) {
-            if ((err as { code?: string }).code !== "outside_folder") throw err;
-            log.warn({ agent: agent.handle, account: c.accountKey }, "chatgpt.link_refused");
-            return;
-          }
-          log.info({ agent: agent.handle, account: c.accountKey }, "chatgpt.link_restored");
-        });
+      const who = { agent: agent.handle, account: c.accountKey };
+      const failed = (err: unknown) => {
+        if (isOutsideFolder(err)) log.warn(who, "chatgpt.link_refused");
+        else log.error({ ...who, err }, "chatgpt.link_failed");
+      };
+      try {
+        const sessions = await db
+          .select({ ref: schema.principals.ref })
+          .from(schema.agents)
+          .innerJoin(schema.principals, eq(schema.principals.id, schema.agents.id))
+          .where(
+            and(
+              eq(schema.agents.reportsTo, agent.id),
+              eq(schema.agents.kind, "session"),
+              isNull(schema.agents.deletedAt),
+            ),
+          )
+          .orderBy(asc(schema.principals.ref));
+        for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
+          const home = codexHomeFolder(agent.ref, session);
+          await this.d.lock
+            .run(agent.ref, async () => {
+              const at = `${home}/${AUTH_FILE}`;
+              const link = await drive.stat(at);
+              const there = (await drive.stat(target))?.kind === "file";
+              const isLink = link?.kind === "link";
+              if (isLink && there && link.linkTarget === target) return;
+              const inFolder = drive.within([agentFolder(agent.ref)]);
+              if (o.restore && there && (await drive.stat(`${home}/config.toml`))) {
+                // Removes what is there and links in one go, so a running Codex sees the gap only briefly.
+                await syncAccountLink(inFolder, home, c.accountKey, { started: true });
+                log.info(who, "chatgpt.link_restored");
+              } else if (isLink) {
+                await inFolder.unlink(at);
+                log.info(who, "chatgpt.link_removed");
+              }
+            })
+            .catch(failed);
+        }
+      } catch (err) {
+        failed(err);
       }
     }
   }
