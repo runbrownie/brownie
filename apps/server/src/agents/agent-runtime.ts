@@ -2957,8 +2957,10 @@ export class AgentRuntime {
     return this.run(async () => {
       if (this.terminated || this.proc || this.starting || this.stopsInProgress > 0) return;
       if (this.attempting) return;
-      const j = (await this.d.store.agentByIdSystem(this.agent.id))?.runtimeJournal;
-      const failed = this.stopFailed();
+      const row = await this.d.store.agentByIdSystem(this.agent.id);
+      const j = row?.runtimeJournal;
+      // The row too: a failed removal of a moved agent's workload marks it without this runtime.
+      const failed = this.stopFailed() || row?.errorKind === "stop_failed";
       if (!failed && !j?.proc && !j?.descendants?.length) return;
       this.recordedRunnerId = runnerId;
       let done: CleanupResult | undefined;
@@ -5503,7 +5505,9 @@ export class AgentRuntime {
     // `setsid` task outlives Claude's exit, and its journal is cleared below (spec §12, §18.3: nothing survives close).
     const cutShort =
       intent?.kind === "hibernate" && (intent.lost.tasks.length > 0 || lost.tasks.length > 0);
-    const reap = forced || cutShort;
+    // Neither a code nor a signal: the channel to the process was lost, so it may run on.
+    const unseen = e.code === null && e.signal === null;
+    const reap = forced || cutShort || unseen;
     // A sandboxed workload outlives the harness (Docker: Claude's exit leaves `sleep infinity` and any background
     // process running in the container), so it is stopped at every exit, before the slot goes back (spec §5.2, §6.4,
     // §11.3). An unsandboxed one (Host) is the machine itself: only what the exit may have left is reaped.

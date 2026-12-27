@@ -658,6 +658,43 @@ test("a start goes on when an old mount's process is gone and only its unmount f
   closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
 });
 
+test("a start waits for a stop still reaping an old mount, so the stop never unmounts the new one", async () => {
+  const { c } = await connected();
+  const m = await orphanMount(c, "a-race", "race");
+  // The stop's reap is held between its SIGTERM and its next look, long enough for a start to come in.
+  let release = () => {};
+  let held = false;
+  const journal = new ProcessJournal({
+    connection: c,
+    remote: true,
+    sleep: () => {
+      if (held) return Promise.resolve();
+      held = true;
+      return new Promise<void>((r) => {
+        release = r;
+      });
+    },
+  });
+  const host = isolation(c, { journal });
+  const stopping = host.stop(m.owner, m.spec.agentId);
+  await expect.poll(() => held).toBe(true);
+  await expect.poll(() => running(m.pid)).toBe(false);
+  // A real mount's end leaves an empty folder; the fake one leaves its files.
+  rmSync(path.join(scratch, ".brownie", "drive", m.owner.ownerRef), { recursive: true });
+
+  const starting = host.ensure(m.spec, new AbortController().signal);
+  await new Promise((r) => setTimeout(r, 3000));
+  release();
+  await Promise.all([stopping, starting]);
+
+  const file = mountJournalOf(m.owner.ownerRef);
+  await expect.poll(() => existsSync(file), { timeout: 10_000 }).toBe(true);
+  const { pid } = JSON.parse(readFileSync(file, "utf8")) as { pid: number };
+  closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
+  expect(pid).not.toBe(m.pid);
+  expect(running(pid)).toBe(true);
+});
+
 /** Where this server's `bwn` lands on the host (sid6 `abc123`). */
 const remoteBwn = () => path.join(scratch, ".brownie", "bin", "abc123", "bwn");
 

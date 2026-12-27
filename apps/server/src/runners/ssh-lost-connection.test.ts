@@ -197,6 +197,8 @@ test("an agent's process left by a lost connection is stopped on reconnect, and 
   });
   expect(w.living()).toEqual([]);
   expect(w.mounts()).toEqual([]);
+  // A wake would be under way by now.
+  await new Promise((r) => setTimeout(r, 2000));
   expect(w.pids()).toHaveLength(1);
 
   await w.send();
@@ -247,6 +249,8 @@ test("an agent archived while its machine is offline is reaped on reconnect and 
   });
   expect(w.living()).toEqual([]);
   expect(w.mounts()).toEqual([]);
+  // A wake would be under way by now.
+  await new Promise((r) => setTimeout(r, 2000));
   expect(w.pids()).toHaveLength(1);
 });
 
@@ -292,4 +296,50 @@ test("a reap that fails after the reconnect leaves the agent as it was, reported
   expect((await w.row()).runtime_journal?.proc).toBeDefined();
   expect(await errors()).toBe(reported);
   expect(w.living()).toHaveLength(1);
+});
+
+test("a connection lost while the agent is being stopped still counts its process as left", async () => {
+  const w = await world();
+  await w.start();
+  const rt = await runtimeOf(w.t.app, "dev");
+  // The stop waits for the process to exit; the connection is lost first.
+  const archiving = w.call("POST", `/api/agents/${w.ref}/archive`, { confirm: true });
+  await w.until(async () => expect((await w.row()).archived_at).not.toBeNull());
+  expect(w.living()).toHaveLength(1);
+  await w.offline();
+  await archiving;
+  expect((await w.row()).runtime_journal?.proc).toBeDefined();
+  expect(rt).toBeDefined();
+
+  await w.online();
+
+  await w.until(() => expect(w.living()).toEqual([]));
+});
+
+test("a recovery settles an agent marked stop_failed behind its runtime, and wakes one left without error", async () => {
+  const w = await world();
+  const rt = await runtimeOf(w.t.app, "dev");
+  const [runner] = await w.t.sql`select id from runners where name = 'gpu-box'`;
+  if (!rt || !runner) throw new Error("no runtime or runner");
+  // As a failed removal of a moved agent records it: in the database only.
+  await w.t
+    .sql`update agents set status = 'errored', error_kind = 'stop_failed' where id = ${rt.agent.id}`;
+  const journal = {
+    runnerId: runner.id,
+    proc: { pid: 999_999_999, start: "Thu Jan 1 00:00:00 2026", comm: "claude" },
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  };
+  await w.t
+    .sql`update agents set runtime_journal = ${JSON.stringify(journal)}::text::jsonb where id = ${rt.agent.id}`;
+
+  await rt.recover(runner.id as string);
+
+  expect(await w.row()).toMatchObject({
+    status: "hibernated",
+    error_kind: null,
+    runtime_journal: null,
+  });
+  expect(w.pids()).toEqual([]);
 });

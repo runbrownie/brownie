@@ -439,7 +439,8 @@ export class SshHostIsolation implements RunnerIsolation {
 
   private async mountOnce(w: WorkloadSpec, mountPoint: string, signal: AbortSignal): Promise<void> {
     const ref = w.ownerRef;
-    for (let e = this.ending.get(ref); e; e = this.ending.get(ref)) await e;
+    // A reap that failed is tried again below, where its failure is this start's.
+    for (let e = this.ending.get(ref); e; e = this.ending.get(ref)) await e.catch(() => undefined);
     signal.throwIfAborted();
     const c = this.d.connection;
     const home = this.home();
@@ -454,7 +455,7 @@ export class SshHostIsolation implements RunnerIsolation {
     const journalFile = this.mountJournalFile(ref);
     // A mount a crashed server left (its journal entry is still on the host) is reaped before the next one starts, and
     // nothing is started beside one that may still run: the new mount's entry would replace its own.
-    await this.reapOrphanMount(ref).catch((err: unknown) => {
+    await this.endOrphanMount(ref).catch((err: unknown) => {
       const why = err instanceof Error ? err.message : String(err);
       throw new AgentStartError(MOUNT_FAILED, undefined, undefined, why);
     });
@@ -606,9 +607,20 @@ export class SshHostIsolation implements RunnerIsolation {
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
     if (m) return this.endMount(ownerRef, m);
-    const ending = this.ending.get(ownerRef);
-    if (ending) return ending;
-    await this.reapOrphanMount(ownerRef);
+    await this.endOrphanMount(ownerRef);
+  }
+
+  /**
+   * One reap of an owner's orphan mount at a time, held in `ending`: a second stop joins it and a start waits for it,
+   * so a reap still going never unmounts the mount that start makes.
+   */
+  private endOrphanMount(ownerRef: string): Promise<void> {
+    let ending = this.ending.get(ownerRef);
+    if (!ending) {
+      ending = this.reapOrphanMount(ownerRef).finally(() => this.ending.delete(ownerRef));
+      this.ending.set(ownerRef, ending);
+    }
+    return ending;
   }
 
   private endMount(ownerRef: string, m: SshMount): Promise<void> {
