@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { agyAccountTokenFile } from "../../../drive/layout.ts";
+import { DriveError } from "../../../drive/client.ts";
+import { agyAccountFolder, agyAccountTokenFile } from "../../../drive/layout.ts";
 import { createFakeDrive } from "../../../drive/testing/fake-drive.ts";
 import { AGY_LOGIN_ENV } from "./pty.ts";
 import {
@@ -212,6 +213,51 @@ describe("agyStatusCheck's write-back guard", () => {
       "lost",
     );
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("agyStatusCheck's token", () => {
+  /** Makes the account's folder lead elsewhere. */
+  const leadElsewhere = async (drive: ReturnType<typeof createFakeDrive>) => {
+    await drive.write("/elsewhere/x/f", Buffer.from("x"));
+    await drive.link(agyAccountFolder(KEY), "/elsewhere/x");
+  };
+  const REFUSED = [
+    { o: { err: expect.any(DriveError), account: KEY }, msg: "google.account_refused" },
+  ];
+
+  it("is for the account's folder", async () => {
+    const a = await setup(ROTATE);
+    const within = vi.spyOn(a.drive, "within");
+    await agyStatusCheck({ drive: a.drive, run: host, log: a.cap.log })(KEY);
+    expect((await a.drive.read(FILE))?.body.equals(ROTATED)).toBe(true);
+    expect(within.mock.calls).toEqual([[[agyAccountFolder(KEY)]]]);
+  });
+
+  it("a refused read is refused, never lost, with no run", async () => {
+    for (const bytes of [GOOD, undefined]) {
+      const a = await setup(bytes);
+      await leadElsewhere(a.drive);
+      const run = vi.fn();
+      expect(await agyStatusCheck({ drive: a.drive, run, log: a.cap.log })(KEY)).toEqual({
+        status: "refused",
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(a.cap.lines).toEqual(REFUSED);
+      expect(a.drive.files().get(FILE)).toEqual(bytes);
+    }
+  });
+
+  it.each([0, 1])("a refused write-back is refused, never lost (exit %s)", async (code) => {
+    const a = await setup(GOOD);
+    const run: AgyStatusRun = async () => {
+      await leadElsewhere(a.drive);
+      return { code, copy: ROTATED };
+    };
+    const r = await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY);
+    expect(r.status).toBe("refused");
+    expect(a.cap.lines).toEqual(REFUSED);
+    expect(a.drive.files().get(FILE)?.equals(GOOD)).toBe(true);
   });
 });
 

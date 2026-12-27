@@ -225,8 +225,8 @@ When the agent's own `Stop` hook fires while the prompt is open and Waiting task
   - Then `agy login --status` (same HOME and env) must exit 0. Its documented line `Signed in as <email> (Google OAuth).` gives the **account key** = `sha256(lowercased email)[:16]`, so the same account maps to the same folder. The email itself is shown once to the person and stored nowhere.
   - If the token file named in `AGY_TOKEN_FILE` isn't there after a status of 0, the sign-in fails with "Sign-in didn't complete. Try again."
 - **The token file** is `AGY_TOKEN_FILE = "antigravity-cli/antigravity-oauth-token-unified"`, one constant, pinned with the agy hash.
-  - Each agent's start makes `<gemini-dir>/antigravity-cli/antigravity-oauth-token-unified` a **server link** to the account's file, read-write, so agy's refreshes reach every agent on the account.
-  - A link that agy's atomic rewrite replaced is restored on the next start and logged as `google.link_restored` (Codex's `syncAccountLink` pattern).
+  - Each agent's start makes `<gemini-dir>/antigravity-cli/antigravity-oauth-token-unified` a **server link** to the account's file. The agents on the account can read that file and not write it, so a token agy refreshed gets back to it at that agent's next start.
+  - A link that agy's atomic rewrite replaced is restored on the next start and logged as `google.link_restored` (Codex's `syncAccountLink` pattern). The server writes the newer token into the account's file first; until then the other agents on the account read the previous one.
   - Any other credential leaves no such link.
 - **Consent note:** the muted hint under the "Sign in with Google" method in Add credential, and the sign-in row's second line in onboarding; not repeated in Sign in again. The text depends on **M3, which is pending with Or** (§16):
   - if a `google` credential is its adder's own: "Only your agents can use this account. Google's terms don't allow sharing one person's plan.";

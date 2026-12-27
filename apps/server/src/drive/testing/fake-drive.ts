@@ -3,6 +3,7 @@ import {
   type AclEntry,
   DRIVE_MAX_BYTES,
   DRIVE_NAME_REFUSED,
+  DRIVE_OUTSIDE_FOLDER,
   DRIVE_TOO_LARGE,
   type DriveClient,
   type DriveEntry,
@@ -14,8 +15,21 @@ const MAX_SEGMENT_BYTES = 255;
 type File = { id: string; version: number; body: Buffer; modifiedAt: string };
 type Version = { at: number; body: Buffer | null };
 
+/** A folder a token can name: from the root, without an empty or dot segment or a slash at the end. */
+const isFolderPath = (p: string) =>
+  p === "/" ||
+  (p.startsWith("/") &&
+    !p
+      .slice(1)
+      .split("/")
+      .some((s) => ["", ".", ".."].includes(s)));
+
 const notFound = () => new DriveError(404, "not_found", "not found");
+const outside = (folders: readonly string[]) =>
+  new DriveError(403, "outside_folder", DRIVE_OUTSIDE_FOLDER, { folders });
+const badFolder = () => new DriveError(401, "unauthenticated", "token has an invalid paths claim");
 const alreadyExists = () => new DriveError(409, "already_exists", "already exists");
+const invalid = (message: string) => new DriveError(400, "invalid_request", message);
 const parent = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
 const under = (p: string, dir: string) => p.startsWith(dir === "/" ? "/" : `${dir}/`);
 
@@ -175,8 +189,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   };
 
   const actors = new Map<string, string>();
-  // `as` is added below, over the finished drive.
-  const client: Omit<DriveClient, "as"> = {
+  // `as` and `within` are added below, over the finished drive.
+  const client: Omit<DriveClient, "as" | "within"> = {
     // As the real drive: the entry has the path that was asked for.
     async stat(p) {
       const e = entry(at(p));
@@ -332,9 +346,10 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       identify(p);
     },
     // A file comes back as it was at `at`; a folder with every file under it that existed then. A link has no history.
-    async restore(p, at) {
+    async restore(asked, when) {
+      const p = followed(at(asked));
       const then = (k: string) =>
-        (versions.get(k) ?? []).filter((v) => v.at <= at.getTime()).at(-1);
+        (versions.get(k) ?? []).filter((v) => v.at <= when.getTime()).at(-1);
       const paths = [...versions.keys()].filter((k) => k === p || under(k, p));
       const back = paths.flatMap((k) => {
         const body = then(k)?.body;
@@ -376,7 +391,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         return timeoutMs === undefined ? run() : timed(run(), timeoutMs);
       },
     ]),
-  ) as unknown as Omit<DriveClient, "as">;
+  ) as unknown as Omit<DriveClient, "as" | "within">;
 
   /** Which argument of a call that changes something is the path it changes. */
   const changes = {
@@ -407,9 +422,120 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     return client;
   };
 
+  /**
+   * `drive` with a token for `folders` only. As the real drive: a path is covered as it was asked for and as it is after
+   * its links.
+   */
+  const limit = (drive: DriveClient, folders: readonly string[]): DriveClient => {
+    if (folders.length === 0) throw new Error("no folders");
+    const own = [...folders];
+    /** `p` after every link on the way, and after the one at `p` itself unless `atLink`. */
+    const resolved = (p: string, atLink = false, hops = 0): string => {
+      if (p === "/") return p;
+      const dir = resolved(parent(p), false, hops);
+      const real = `${dir === "/" ? "" : dir}/${p.slice(p.lastIndexOf("/") + 1)}`;
+      const target = atLink ? undefined : links.get(real);
+      if (target === undefined) return real;
+      if (hops === 16) throw outside(own);
+      return resolved(target, false, hops + 1);
+    };
+    const covered = (p: string, paths: string[]) => {
+      if (!paths.every(isFolderPath)) throw badFolder();
+      if (!paths.some((f) => p === f || p.startsWith(`${f}/`))) throw outside(own);
+    };
+    const check = (p: string, paths = own) => {
+      checkName(p);
+      for (const path of [p, followed(at(p)), resolved(p)]) covered(path, paths);
+    };
+    /** For a call on the entry itself, which may be a link. */
+    const checkEntry = (p: string, paths = own) => {
+      checkName(p);
+      for (const path of [p, at(p), resolved(p, true)]) covered(path, paths);
+    };
+    const taken = (p: string) => entry(resolved(p, true)) !== undefined;
+    const refuseLink = (p: string) => {
+      if (links.has(resolved(p, true))) throw invalid("path is a link");
+    };
+    return {
+      as: (principalId) => limit(drive.as(principalId), own),
+      stat: (p) => drive.stat(p),
+      list: (p) => drive.list(p),
+      find: (ids) => drive.find(ids),
+      async read(p) {
+        check(p);
+        return drive.read(p);
+      },
+      async readStream(p) {
+        check(p);
+        return drive.readStream(p);
+      },
+      async write(p, body, o) {
+        check(p);
+        return drive.write(p, body, o);
+      },
+      async copy(from, to, o) {
+        check(from);
+        check(to);
+        return drive.copy(from, to, o);
+      },
+      async move(from, to) {
+        checkEntry(from);
+        checkEntry(to);
+        if (taken(to)) throw alreadyExists();
+        return drive.move(from, to);
+      },
+      async remove(p) {
+        checkEntry(p);
+        refuseLink(p);
+        return drive.remove(p);
+      },
+      async removeFolder(p) {
+        checkEntry(p);
+        refuseLink(p);
+        return drive.removeFolder(p);
+      },
+      async link(p, target) {
+        const paths = [...own, target];
+        checkEntry(p, paths);
+        check(target, paths);
+        if (taken(p)) throw alreadyExists();
+        if (under(resolved(p, true), resolved(target)))
+          throw invalid("a link cannot target one of its own ancestors");
+        return drive.link(p, target);
+      },
+      async unlink(p) {
+        checkEntry(p);
+        return drive.unlink(p);
+      },
+      async setAcl(p, entries) {
+        check(p);
+        return drive.setAcl(p, entries);
+      },
+      async removeAcl(p) {
+        check(p);
+        return drive.removeAcl(p);
+      },
+      async setAnchor(p, h) {
+        check(p);
+        return drive.setAnchor(p, h);
+      },
+      async restore(p, when) {
+        check(p);
+        return drive.restore(p, when);
+      },
+      within() {
+        throw new Error("already limited");
+      },
+    };
+  };
+
   const self = {
     ...held,
     as: (principalId: string) => calls(principalId),
+    // Over this object's methods, also when one was replaced.
+    within(folders: readonly string[]) {
+      return limit(this as DriveClient, folders);
+    },
     changedBy: (p: string) => actors.get(p),
     hold(method: keyof DriveClient, path?: string) {
       let release = () => {};

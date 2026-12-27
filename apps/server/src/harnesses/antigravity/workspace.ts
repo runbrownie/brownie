@@ -47,10 +47,16 @@ export async function prepareAgyWorkspace(
   for (const d of ["agents", "plugins", "rules"])
     await emptyFolder(drive, home, `${home}/config/${d}`);
   const account = ctx.credential.kind === "google" ? ctx.credential.accountKey : undefined;
-  if (account !== undefined) await checkAgyAccountFile(drive, account);
+  if (account !== undefined) await checkAgyAccountFile(drive, ctx.accountDrive, account);
   // The etag after the link's sync: a token it wrote back is the one the process starts on (`SignInLost.raise`).
   await removeLinkedFolder(drive, home, `${home}/antigravity-cli`);
-  const { etag: accountEtag } = await syncAgyTokenLink(drive, home, account, ctx.log);
+  const { etag: accountEtag } = await syncAgyTokenLink(
+    drive,
+    ctx.accountDrive,
+    home,
+    account,
+    ctx.log,
+  );
   const mcpConfig = `${home}/config/mcp_config.json`;
   await removeLinkedFolder(drive, home, `${home}/config`);
   // A write to a link would go to what it links to.

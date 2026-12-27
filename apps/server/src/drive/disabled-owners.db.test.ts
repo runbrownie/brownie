@@ -13,6 +13,7 @@ import type { AclEntry } from "./client.ts";
 import {
   accountFolder,
   agentFolder,
+  agyAccountFolder,
   agyHomeFolder,
   claudeConfigFolder,
   EVERYONE,
@@ -83,13 +84,14 @@ async function chiefOfStaff() {
 
 const SKILL = "/library/source/skill";
 const ACCOUNT = accountFolder("account");
+const GOOGLE = agyAccountFolder("google");
 const PROJECT = projectFolder("p");
 
 /**
- * Two people's Chiefs of Staff on one drive, with a project, a skill and an account that every agent has. `timeoutMs`:
- * the drive's limit for a call.
+ * Two people's Chiefs of Staff on one drive, with a project, a skill and an account of each kind that every agent has.
+ * `timeoutMs`: the drive's limit for a call. `onAccountsSynced`: as `AclSync` takes it.
  */
-async function world(o: { timeoutMs?: number } = {}) {
+async function world(o: { timeoutMs?: number; onAccountsSynced?: () => void } = {}) {
   const mine = await chiefOfStaff();
   const other = await chiefOfStaff();
   const everyone = [mine, other].flatMap((c) => [...c.its, c.report, c.reportSpawned]);
@@ -101,19 +103,22 @@ async function world(o: { timeoutMs?: number } = {}) {
   const drive = createFakeDrive(o);
   const generated = `${claudeConfigFolder(testRef(mine.chief))}/CLAUDE.md`;
   await drive.write(generated, Buffer.from("x"));
+  const carriers = (accountKey: string) => async () => [
+    {
+      accountKey,
+      credential: accountKey,
+      agents: everyone.map((id) => ({ id, ref: testRef(id), handle: id })),
+    },
+  ];
   const start = async () => {
     const acl = new AclSync({
       db: t.db,
       drive,
       log: { warn: () => {}, error: () => {} },
       skillCarriers: async () => [{ folder: SKILL, refs: everyone.map(testRef) }],
-      accountCarriers: async () => [
-        {
-          accountKey: "account",
-          credential: "work",
-          agents: everyone.map((id) => ({ id, ref: testRef(id), handle: id })),
-        },
-      ],
+      accountCarriers: carriers("account"),
+      googleCarriers: carriers("google"),
+      ...(o.onAccountsSynced ? { onAccountsSynced: o.onAccountsSynced } : {}),
     });
     syncs.push(acl);
     await acl.syncAll();
@@ -127,9 +132,9 @@ async function world(o: { timeoutMs?: number } = {}) {
       .map(([at]) => at)
       .sort();
   const own = (id: string) => agentFolder(testRef(id));
-  /** What an agent that has everything is on: its own folder, and the four that all have. */
+  /** What an agent that has everything is on: its own folder, and the five that all have. */
   const all = (id: string, ...more: string[]) =>
-    [own(id), EVERYONE, PROJECT, SKILL, ACCOUNT, ...more].sort();
+    [own(id), EVERYONE, PROJECT, SKILL, ACCOUNT, GOOGLE, ...more].sort();
   /** The owner's state changes and its lists are written, as `ownerDisabledChanged` queues them. */
   const setDisabled = async (disabled: boolean) => {
     await t.sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${mine.owner}`;
@@ -184,6 +189,27 @@ test("enabling puts them back", async () => {
   await setDisabled(false);
 
   expect(drive.acls()).toEqual(before);
+});
+
+test("the accounts' links are checked after a disable and after an enable, once both kinds' lists are written", async () => {
+  const onAccountsSynced = vi.fn();
+  const { mine, drive, setDisabled } = await world({ onAccountsSynced });
+  const seen: boolean[][] = [];
+  onAccountsSynced.mockImplementation(() => {
+    const on = (at: string, write: boolean) =>
+      (drive.acl(at) ?? []).some(
+        (e) => e.principal === rw(mine.chief).principal && e.write === write,
+      );
+    seen.push([on(ACCOUNT, true), on(GOOGLE, false)]);
+  });
+
+  await setDisabled(true);
+  expect(seen).toEqual([[false, false]]);
+  await setDisabled(false);
+  expect(seen).toEqual([
+    [false, false],
+    [true, true],
+  ]);
 });
 
 test("a start after a disable whose lists were never written gives no access", async () => {

@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
@@ -14,12 +14,13 @@ import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
 import { testRef } from "../test/principals.ts";
 import { accountCarriers } from "./account-carriers.ts";
 import { AclSync } from "./acl-sync.ts";
-import type { AclEntry } from "./client.ts";
+import { type AclEntry, DriveError } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
   accountFile,
   accountFolder,
   agentFolder,
+  agyAccountFolder,
   claudeConfigFolder,
   codexHomeFolder,
   EVERYONE,
@@ -72,7 +73,10 @@ const names = (entries: AclEntry[] | undefined, a: Agent) =>
 
 function setup() {
   const drive = createFakeDrive();
-  return { drive, acl: new AclSync({ db: t.db, drive }) };
+  const warnings: object[] = [];
+  // Everyone's folder is new on each test's drive, which has a warning of its own.
+  const log = { warn: (o: object) => void ("agent" in o && warnings.push(o)), error() {} };
+  return { drive, warnings, acl: new AclSync({ db: t.db, drive, log }) };
 }
 
 test("an agent's folder is rw for itself and r for every manager up the chain", async () => {
@@ -365,7 +369,7 @@ async function chatgptSetup() {
     drive,
     accountCarriers: accountCarriers({ db: t.db, readModel }),
   });
-  return { drive, acl, credential, onCredential };
+  return { drive, acl, credential, onCredential, configs };
 }
 
 test("only the agents on an account can read its file; managers can't", async () => {
@@ -407,3 +411,295 @@ test("changing an agent's credential moves its account ACL", async () => {
   expect(drive.acl(one.folder)).toEqual([]);
   expect(drive.acl(two.folder)).toEqual([rw(a)]);
 });
+
+/** Google credentials, and an AclSync whose carriers of both kinds read the agents' agent.yaml. */
+async function googleSetup() {
+  const chatgpt = await chatgptSetup();
+  const { configs } = chatgpt;
+  const readModel = new ConfigReadModel({ db: t.db, configs });
+  const suffix = randomUUID().slice(0, 8);
+  const google = async (name: string) => {
+    const account = randomUUID().replaceAll("-", "").slice(0, 16);
+    await t.db.insert(schema.credentials).values({
+      id: randomUUID(),
+      name: `${name}-${suffix}`,
+      harness: "antigravity",
+      kind: "google",
+      valueEnc: null,
+      accountKey: account,
+    });
+    return { name: `${name}-${suffix}`, folder: agyAccountFolder(account) };
+  };
+  const onGoogle = (a: Agent, name: string) =>
+    setAgentDocs(t.db, a.ref, {
+      "agent.yaml": `harness: antigravity\nrunner: this-machine-host\ncredential: ${name}\n`,
+    });
+  const carriers = {
+    accountCarriers: accountCarriers({ db: t.db, readModel }),
+    googleCarriers: accountCarriers({ db: t.db, readModel, kind: "google" }),
+  };
+  return { ...chatgpt, google, onGoogle, carriers };
+}
+
+test("the agents on a Google account can read its folder and not write it; managers, others and archived agents get nothing", async () => {
+  const { drive, google, onGoogle, carriers } = await googleSetup();
+  const acl = new AclSync({ db: t.db, drive, ...carriers });
+  const [work, unused] = [await google("work"), await google("unused")];
+  const mgr = await agent("mgr");
+  const a = await agent("on-acct", { reportsTo: mgr.id });
+  const b = await agent("also-on", { reportsTo: mgr.id });
+  const archived = await agent("archived", { archived: true });
+  for (const x of [a, b, archived]) await onGoogle(x, work.name);
+  // A folder left behind, which no credential names.
+  const left = "/accounts/antigravity/0123456789abcdef";
+  await drive.setAcl(left, [{ principal: `user:${subjectOf(a.id, 0)}`, write: false }]);
+
+  await acl.syncAll();
+
+  const sorted = (list: AclEntry[] | undefined) =>
+    [...(list ?? [])].sort((x, y) => x.principal.localeCompare(y.principal));
+  expect(sorted(drive.acl(work.folder))).toEqual(sorted([r(a), r(b)]));
+  expect(drive.acl(unused.folder)).toEqual([]);
+  expect(drive.acl(left)).toEqual([]);
+
+  // Taken off: moved to another credential.
+  await onGoogle(b, unused.name);
+  await acl.syncAccounts();
+  expect(drive.acl(work.folder)).toEqual([r(a)]);
+  expect(drive.acl(unused.folder)).toEqual([r(b)]);
+});
+
+test("while the Google carriers aren't known no Google list is written, and ChatGPT's still are", async () => {
+  const { drive, google, onGoogle, credential, onCredential, carriers } = await googleSetup();
+  const acl = new AclSync({ db: t.db, drive, ...carriers, googleCarriers: async () => null });
+  const [g, c] = [await google("g"), await credential("c")];
+  const [a, b] = [await agent("a"), await agent("b")];
+  await onGoogle(a, g.name);
+  await onCredential(b, c.name);
+  const left = "/accounts/antigravity/fedcba9876543210";
+  await drive.setAcl(left, [{ principal: "user:kept", write: false }]);
+
+  await acl.syncAccounts();
+
+  expect(drive.acl(g.folder)).toBeUndefined();
+  expect(drive.acl(left)).toEqual([{ principal: "user:kept", write: false }]);
+  expect(drive.acl(c.folder)).toEqual([rw(b)]);
+});
+
+const refusal = (a: Agent, path: string) => ({
+  agent: a.id,
+  path,
+  code: "outside_folder",
+  err: expect.objectContaining({ code: "outside_folder", folders: [agentFolder(a.ref)] }),
+});
+
+test("everything set in an agent's folder uses a token for that folder", async () => {
+  const { drive, acl } = setup();
+  const a = await agent("a");
+  const config = claudeConfigFolder(a.ref);
+  await drive.write(`${config}/CLAUDE.md`, Buffer.from("x"));
+  const within = vi.spyOn(drive, "within");
+
+  await acl.syncAgent(a.id);
+
+  expect(within.mock.calls).toEqual([[[agentFolder(a.ref)]]]);
+  expect(drive.acl(agentFolder(a.ref))).toEqual([rw(a)]);
+  expect(drive.acl(`${config}/CLAUDE.md`)).toEqual([r(a)]);
+  expect(drive.anchor(config)).toBe("off");
+});
+
+test("a config folder that is a plain file is skipped", async () => {
+  const { drive, warnings, acl } = setup();
+  const a = await agent("a");
+  const b = await agent("b", { reportsTo: a.id });
+  await drive.write(claudeConfigFolder(a.ref), Buffer.from("x"));
+
+  await acl.syncAll();
+
+  expect(drive.anchor(claudeConfigFolder(a.ref))).toBeUndefined();
+  expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b), r(a)]);
+  expect(warnings).toEqual([]);
+});
+
+/** Makes `folder` a link to `target`, which holds a generated file. */
+async function linkConfig(
+  drive: ReturnType<typeof createFakeDrive>,
+  folder: string,
+  target: string,
+) {
+  await drive.write(`${target}/CLAUDE.md`, Buffer.from("x"));
+  await drive.link(folder, target);
+}
+
+test("a config folder that is a link inside the agent's folder gets the new lists after a change of manager", async () => {
+  const { drive, warnings, acl } = setup();
+  const [one, two] = [await agent("one"), await agent("two")];
+  const a = await agent("a", { reportsTo: one.id });
+  const target = `${agentFolder(a.ref)}/mine`;
+  await linkConfig(drive, claudeConfigFolder(a.ref), target);
+  await acl.syncAgent(a.id);
+  expect(drive.acl(`${target}/CLAUDE.md`)).toEqual([r(a), r(one)]);
+
+  await t.sql`update agents set reports_to = ${two.id} where id = ${a.id}`;
+  await acl.syncAgent(a.id);
+
+  expect(drive.acl(`${target}/CLAUDE.md`)).toEqual([r(a), r(two)]);
+  expect(drive.anchor(target)).toBe("off");
+  expect(warnings).toEqual([]);
+});
+
+test("a config folder that is a link out of the agent's folder is logged and skipped, and the boot sync goes on", async () => {
+  const { drive, warnings, acl } = setup();
+  const a = await agent("a");
+  const b = await agent("b", { reportsTo: a.id });
+  const config = claudeConfigFolder(a.ref);
+  await linkConfig(drive, config, "/elsewhere");
+
+  await acl.syncAll();
+
+  expect(drive.anchor("/elsewhere")).toBeUndefined();
+  expect(drive.acl("/elsewhere/CLAUDE.md")).toBeUndefined();
+  expect(warnings).toEqual([refusal(a, config)]);
+  expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b), r(a)]);
+});
+
+test.each(["stat", "list"] as const)(
+  "a refused config folder is logged and skipped, and the boot sync goes on (%s)",
+  async (look) => {
+    const { drive, warnings, acl } = setup();
+    const a = await agent("a");
+    const b = await agent("b", { reportsTo: a.id });
+    const [config, codex] = [claudeConfigFolder(a.ref), codexHomeFolder(a.ref)];
+    for (const file of [`${config}/CLAUDE.md`, `${codex}/config.toml`, "/elsewhere/CLAUDE.md"])
+      await drive.write(file, Buffer.from("x"));
+    const arrange = async (p: string) => {
+      if (p !== config || (await stat(p))?.kind !== "dir") return;
+      await drive.removeFolder(config);
+      await drive.link(config, "/elsewhere");
+    };
+    const { stat, list } = drive;
+    if (look === "stat")
+      drive.stat = async (p) => {
+        const found = await stat(p);
+        await arrange(p);
+        return found;
+      };
+    else
+      drive.list = async (p) => {
+        const found = await list(p);
+        await arrange(p);
+        return found;
+      };
+
+    await acl.syncAll();
+
+    if (look === "stat") expect(drive.anchor("/elsewhere")).toBeUndefined();
+    expect(drive.acl("/elsewhere/CLAUDE.md")).toBeUndefined();
+    // Refused at the folder itself (`stat`), or at its file (`list`).
+    expect(warnings).toEqual([refusal(a, look === "stat" ? config : `${config}/CLAUDE.md`)]);
+    // The agent's other config folder and the next agent have theirs.
+    expect(drive.acl(`${codex}/config.toml`)).toEqual([r(a)]);
+    expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b), r(a)]);
+  },
+);
+
+test("an agent's folder that is refused is logged, and the other agents have their lists", async () => {
+  const { drive, warnings, acl } = setup();
+  const a = await agent("a");
+  const b = await agent("b", { reportsTo: a.id });
+  const c = await agent("c", { reportsTo: b.id });
+  await drive.write("/elsewhere/.claude-config/CLAUDE.md", Buffer.from("x"));
+  await drive.link(agentFolder(b.ref), "/elsewhere");
+
+  const refused = refusal(b, agentFolder(b.ref));
+  for (const sync of [() => acl.syncAll(), () => acl.syncReportsOf(a.id)]) {
+    await sync();
+    expect(warnings.splice(0)).toEqual([refused]);
+    expect(drive.acl(agentFolder(c.ref))).toEqual([rw(c), r(b), r(a)]);
+    await drive.removeFolder(agentFolder(c.ref));
+  }
+  await acl.syncAgent(b.id);
+  expect(warnings).toEqual([refused]);
+  expect(drive.acl(agentFolder(b.ref))).toBeUndefined();
+});
+
+test("another failure to write a list still fails the sync", async () => {
+  const { drive, warnings, acl } = setup();
+  const a = await agent("a");
+  drive.setAcl = async () => {
+    throw new DriveError(502, "drive_error", "The drive is down.");
+  };
+  await expect(acl.syncAgent(a.id)).rejects.toThrow("The drive is down.");
+  expect(warnings).toEqual([]);
+});
+
+describe("an answer of the drive on a config folder", () => {
+  const CALLS = ["stat", "setAnchor", "list", "setAcl"] as const;
+  /** `a`'s config folder or one file in it answers with `error`; `b` is the next agent. */
+  const failing = async (call: (typeof CALLS)[number], error: Error) => {
+    const { drive, warnings, acl } = setup();
+    const a = await agent("a");
+    const b = await agent("b", { reportsTo: a.id });
+    const [config, codex] = [claudeConfigFolder(a.ref), codexHomeFolder(a.ref)];
+    const [doc, settings] = [`${config}/CLAUDE.md`, `${config}/settings.json`];
+    for (const file of [doc, settings, `${codex}/config.toml`])
+      await drive.write(file, Buffer.from("x"));
+    const at = call === "setAcl" ? doc : config;
+    const own = drive[call] as (...args: unknown[]) => Promise<unknown>;
+    (drive as unknown as Record<string, unknown>)[call] = async (p: string, ...rest: unknown[]) => {
+      if (p === at) throw error;
+      return own(p, ...rest);
+    };
+    return { drive, warnings, acl, a, b, at, doc, settings, codex };
+  };
+
+  const answers = [
+    [400, "invalid_request"],
+    [404, "not_found"],
+    [409, "not_a_directory"],
+  ] as const;
+  test.each(CALLS.flatMap((call) => answers.map(([status, code]) => ({ call, status, code }))))(
+    "$status at $call is logged and skipped, and the boot sync goes on",
+    async ({ call, status, code }) => {
+      const err = new DriveError(status, code, "no");
+      const { drive, warnings, acl, a, b, at, doc, settings, codex } = await failing(call, err);
+
+      await acl.syncAll();
+
+      expect(warnings).toEqual([{ err, agent: a.id, path: at, code }]);
+      expect(drive.acl(doc)).toBeUndefined();
+      // One file's answer leaves the folder's other files their lists.
+      if (call === "setAcl") expect(drive.acl(settings)).toEqual([r(a)]);
+      expect(drive.acl(`${codex}/config.toml`)).toEqual([r(a)]);
+      expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b), r(a)]);
+    },
+  );
+
+  test.each(CALLS)(
+    "a drive that is down or can't be reached still fails the sync (%s)",
+    async (call) => {
+      for (const error of [
+        new DriveError(502, "drive_error", "The drive is down."),
+        new TypeError("fetch failed"),
+      ]) {
+        const { warnings, acl, a } = await failing(call, error);
+        await expect(acl.syncAgent(a.id)).rejects.toBe(error);
+        expect(warnings).toEqual([]);
+      }
+    },
+  );
+});
+
+test.each([400, 404, 409])(
+  "a %i for the agent's own folder still fails the sync",
+  async (status) => {
+    const { drive, warnings, acl } = setup();
+    const a = await agent("a");
+    const error = new DriveError(status, "drive_error", "no");
+    drive.setAcl = async () => {
+      throw error;
+    };
+    await expect(acl.syncAgent(a.id)).rejects.toBe(error);
+    expect(warnings).toEqual([]);
+  },
+);

@@ -382,7 +382,8 @@ async function stopLeftoverWorkloads(
 /**
  * Every runner turning `ready` again (its Connection back, its Docker Engine found) is reconciled as at boot: a
  * workload left behind while it was away is stopped or, when its agent moved or ended, removed. A workload whose agent
- * has a live process is never stopped. Returns the unsubscribe.
+ * has a live process is never stopped. Then each agent left on it is recovered (`recoverLeft`), which a runner already
+ * ready gets once at the start. Returns the unsubscribe.
  */
 export function reconcileOnReady(d: {
   runners: Pick<RunnerRegistry, "all" | "status" | "onChange">;
@@ -391,6 +392,8 @@ export function reconcileOnReady(d: {
   store: Pick<ReconcileDeps["store"], "listAgents" | "setErrored">;
   /** Whether the agent has a live process on its workload. */
   live: (agentId: string) => boolean;
+  /** `AgentRuntime.recover` for this agent: the cleanup its last process still needs on this runner. */
+  recover: (agentId: string, runnerId: string) => Promise<void>;
   /** The runner's browsers, reconciled after its workloads. */
   browsers?: (runner: Runner) => Promise<void>;
   log: ReconcileDeps["log"];
@@ -401,6 +404,30 @@ export function reconcileOnReady(d: {
       .filter((r) => d.runners.status(r.name).state === "ready")
       .map((r) => r.id),
   );
+  /**
+   * The agents left on this runner: those whose own journal names processes there, and those `stop_failed` there. By
+   * agent, so a session is covered and a live owner of the same workspace hides none. Terminated ones are the sweep's.
+   */
+  const recoverLeft = async (runner: Runner): Promise<void> => {
+    const rows = await d.store.listAgents(SYSTEM);
+    const byId = new Map(rows.map((a) => [a.id, a]));
+    const left = rows.filter((a) => {
+      if (a.terminatedAt) return false;
+      const j = a.runtimeJournal;
+      if (hasProcess(j)) return j?.runnerId === runner.id;
+      if (a.errorKind !== "stop_failed") return false;
+      return (j?.runnerId ?? byId.get(workspaceOwner(a))?.workloadRunnerId) === runner.id;
+    });
+    await Promise.all(
+      left.map((a) =>
+        d
+          .recover(a.id, runner.id)
+          .catch((err: unknown) =>
+            d.log.error({ err, agent: a.handle }, "recovering a left agent failed"),
+          ),
+      ),
+    );
+  };
   const run = async (runner: Runner): Promise<void> => {
     const r = await reconcileRunner({
       runner,
@@ -414,10 +441,19 @@ export function reconcileOnReady(d: {
       .catch((err: unknown) =>
         d.log.error({ err, runner: runner.name }, "reconciling a ready runner's browsers failed"),
       );
-    if (!r.removalFailed.length) return;
-    const rows = await d.store.listAgents(SYSTEM);
-    for (const a of rows.filter((x) => r.removalFailed.includes(x.id))) await markStopFailed(d, a);
+    if (r.removalFailed.length) {
+      const rows = await d.store.listAgents(SYSTEM);
+      for (const a of rows.filter((x) => r.removalFailed.includes(x.id)))
+        await markStopFailed(d, a);
+    }
+    await recoverLeft(runner);
   };
+  // One that turned ready between boot's reconcile and this subscription would otherwise be missed.
+  for (const runner of d.runners.all())
+    if (ready.has(runner.id))
+      recoverLeft(runner).catch((err: unknown) =>
+        d.log.error({ err, runner: runner.name }, "recovering a ready runner's agents failed"),
+      );
   return d.runners.onChange(() => {
     for (const runner of d.runners.all()) {
       const isReady = d.runners.status(runner.name).state === "ready";

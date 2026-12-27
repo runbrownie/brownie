@@ -70,7 +70,8 @@ export async function prepareCodexWorkspace(
   // An earlier start wrote config.toml here: a link missing now was deleted by an agent's own refresh (check 4).
   const started = (await drive.stat(`${configFolder}/config.toml`)) !== undefined;
   const account = ctx.credential.kind === "chatgpt" ? ctx.credential.accountKey : undefined;
-  const accountEtag = account === undefined ? undefined : await checkAccountFile(drive, account);
+  const accountEtag =
+    account === undefined ? undefined : await checkAccountFile(ctx.accountDrive, account);
   await removeLinkedFolder(drive, configFolder, configFolder);
   const link = await syncAccountLink(drive, configFolder, account, { started });
   if (link === "restored") ctx.log.info({ agent: ctx.handle, account }, "chatgpt.link_restored");

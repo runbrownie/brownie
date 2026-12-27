@@ -14,14 +14,14 @@ const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
 describe.skipIf(!enabled)("Brownie's tokens against mindmount", () => {
   test("the drive accepts the server's admin token", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const drive = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const drive = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     expect(await drive.stat("/")).toMatchObject({ kind: "dir" });
     await expect(checkDriveIssuer(drive, "http://drive.test")).resolves.toBeUndefined();
   });
 
   test("a token from another secret is refused, and the issuer check says how to fix it", async () => {
     const other = new DriveTokens(driveIssuer(`${secret}-another`));
-    const drive = httpDriveClient({ url: url as string, token: () => other.admin() });
+    const drive = httpDriveClient({ url: url as string, token: (o) => other.admin(o) });
     await expect(drive.stat("/")).rejects.toMatchObject({ status: 401 });
     await expect(checkDriveIssuer(drive, "http://drive.test")).rejects.toThrow(
       DRIVE_ISSUER_MISMATCH,

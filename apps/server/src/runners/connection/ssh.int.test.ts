@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import ssh2 from "ssh2";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { fetchHostKey, formatHostKey, SshConnection } from "./ssh.ts";
 
 /**
@@ -21,7 +21,7 @@ const AUTHORIZED_KEYS = "/home/ubuntu/.ssh/authorized_keys";
 describe.skipIf(!enabled)("SshConnection on the stand-in", () => {
   const marker = `brownie-ssh-int-${randomUUID()}`;
   // A key made for this run only, never written to disk; its public half is authorized under a unique comment.
-  const key = ssh2.utils.generateKeyPairSync("ed25519", { comment: marker });
+  const key = ed25519KeyPair(marker);
   let conn: SshConnection;
   const made: string[] = [];
 

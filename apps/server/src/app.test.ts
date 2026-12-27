@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
 import { DriveError } from "./drive/client.ts";
 import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
-import { ADMIN_ONLY_ROOTS, accountFolder, EVERYONE } from "./drive/layout.ts";
+import { ADMIN_ONLY_ROOTS, accountFolder, agentFolder, EVERYONE } from "./drive/layout.ts";
 import { createFakeDrive } from "./drive/testing/fake-drive.ts";
 import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
@@ -47,6 +47,25 @@ test.each([
   const boot = makeTestApp({ drive });
   if (!boots) return expect(boot).rejects.toBe(err);
   await (await boot).close();
+});
+
+test("boot goes on when the drive refuses an agent's folder, and logs it", async () => {
+  const lines: string[] = [];
+  const drive = createFakeDrive();
+  const t = await makeTestApp({ drive, logStream: { write: (l) => void lines.push(l) } });
+  try {
+    const a = await t.seedAgent({ handle: "dev" });
+    const b = await t.seedAgent({ handle: "other" });
+    await drive.removeFolder(agentFolder(a.ref));
+    await drive.write("/elsewhere/f", Buffer.from("f"));
+    await drive.link(agentFolder(a.ref), "/elsewhere");
+    await t.reopen();
+    expect(drive.acl(agentFolder(a.ref))).toBeUndefined();
+    expect(drive.acl(agentFolder(b.ref))).toBeDefined();
+    expect(lines.filter((l) => l.includes("outside_folder") && l.includes(a.id))).toHaveLength(1);
+  } finally {
+    await t.close();
+  }
 });
 
 test("the agent listener is up after buildApp, its port reaches the config, and close revokes tokens then closes it", async () => {

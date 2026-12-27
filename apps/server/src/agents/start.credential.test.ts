@@ -3,10 +3,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { loadConfig } from "../config.ts";
 import { Vault } from "../crypto/vault.ts";
-import type { DrivePrepare } from "../drive/prepare.ts";
+import { DRIVE_OUTSIDE_FOLDER } from "../drive/client.ts";
+import { accountFolder, agyAccountFolder, codexHomeFolder } from "../drive/layout.ts";
+import { DrivePrepare } from "../drive/prepare.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
+import { createCodexAdapter } from "../harnesses/codex/adapter.ts";
 import { createHarnessRegistry } from "../harnesses/registry.ts";
 import type { HarnessAdapter } from "../harnesses/types.ts";
 import { fakeKits } from "../kits/testing/fake-kits.ts";
@@ -15,7 +20,7 @@ import { type AgentRecord, agentRecords } from "../principals/principal-store.ts
 import { SYSTEM } from "../principals/viewer.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
-import { seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
+import { principalSql, seedTestPrincipal, testManagerUserId, testRef } from "../test/principals.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ConfigResolver } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -24,12 +29,14 @@ import { createPrepareStart, type PrepareStart } from "./start.ts";
 import { testConfigStore } from "./testing/config-agents.ts";
 import { FakeDriver } from "./testing/fake-driver.ts";
 import { testHarnesses } from "./testing/harnesses.ts";
+import { RuntimeHarness, silentLog } from "./testing/runtime-harness.ts";
 
 const KEY = "k".repeat(40);
 const vault = new Vault(KEY);
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let configs: AgentConfigStore;
 let prepareStart: PrepareStart;
+let deps: Parameters<typeof createPrepareStart>[0];
 let seq = 0;
 
 beforeAll(async () => {
@@ -109,7 +116,7 @@ beforeEach(async () => {
   const runners = thisMachineTestRunners({ allowHostRunners: () => config.allowHostRunners });
   // The Host runner's base env (the server's allowlisted names, as `HostIsolation.baseEnv` gives them).
   runners.fakes.host.isolation.base = { PATH: "/usr/bin", HOME: "/home/u" };
-  prepareStart = createPrepareStart({
+  deps = {
     db: t.db,
     config,
     runners,
@@ -125,7 +132,8 @@ beforeEach(async () => {
     }),
     lock,
     neighborhood: new Neighborhood(t.db),
-  });
+  };
+  prepareStart = createPrepareStart(deps);
 });
 
 async function seedAgent(
@@ -318,4 +326,125 @@ test("a start carries the generation of the credential row it read (the stale-ev
     .update(schema.credentials)
     .set({ generation: 0 })
     .where(eq(schema.credentials.id, "c-work"));
+});
+
+describe("a start refused by the drive", () => {
+  const h = new RuntimeHarness();
+  beforeAll(() => h.setup());
+  afterAll(() => h.close());
+
+  /** What a person sees of `a`'s refused start: the timeline's row, the live line and the caller's error. */
+  async function shown(a: AgentRecord, drive: ReturnType<typeof createFakeDrive>) {
+    const harnesses = createHarnessRegistry([
+      baseAdapter,
+      createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
+      createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
+    ]);
+    const lost: string[] = [];
+    const prepare = new DrivePrepare({
+      drive,
+      aclDrive: drive,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses,
+      generatedAcl: async () => [],
+      rewriteAcl: () => {},
+      onUnansweredAcl: () => {},
+      hasSharedFolder: async () => false,
+      listReachedShared: async () => false,
+      log: silentLog,
+      onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
+    });
+    const startError: Error = await createPrepareStart({ ...deps, harnesses, prepare })(a, {
+      agentToken: "tok",
+    }).then(
+      () => new Error("started"),
+      (e) => e,
+    );
+    const logged: object[] = [];
+    await h.makeRuntime({
+      startError,
+      log: { ...silentLog, error: (o: object) => void logged.push(o) },
+      seed: async (id) => {
+        if (a.kind !== "ephemeral") return;
+        await h.t.sql.unsafe(principalSql(`lead-${id}`, "agent", `lead-${id}`));
+        await h.t.sql`insert into agents (id, display_name, started_credential_id, reports_to)
+                      select ${`lead-${id}`}, 'Lead', started_credential_id, reports_to from agents where id = ${id}`;
+        await h.t
+          .sql`update agents set kind = 'ephemeral', reports_to = ${`lead-${id}`} where id = ${id}`;
+      },
+    });
+    await h.rt.reload();
+    const thrown = await h.send("hi").catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(AgentStartError);
+    const event = (await h.store.after(h.agentId, 0, 100)).at(-1)?.event;
+    expect(event).toEqual({ type: "error", source: "spawn", message: (thrown as Error).message });
+    expect(h.rt.live()).toMatchObject({ status: "errored", lastError: (thrown as Error).message });
+    return { message: (thrown as Error).message, startError, logged, lost };
+  }
+
+  /** A drive on which the start of `a` is refused in the agent's folder. */
+  async function refusing(a: AgentRecord) {
+    const drive = createFakeDrive();
+    const file = `${codexHomeFolder(testRef(a.id))}/config.toml`;
+    await drive.write("/elsewhere/x", Buffer.from("x"));
+    const { stat } = drive;
+    drive.stat = async (p) => {
+      const found = await stat(p);
+      if (p === file && drive.acl(file)) {
+        drive.stat = stat;
+        await drive.remove(file);
+        await drive.link(file, "/elsewhere/x");
+      }
+      return found;
+    };
+    return drive;
+  }
+
+  test("in the agent's folder, says so and what to do", async () => {
+    const a = await seedAgent("harness: codex\nrunner: this-machine-host\ncredential: openai\n");
+    const { message } = await shown(a, await refusing(a));
+    expect(message).toBe(`Couldn't start @${a.handle}. ${DRIVE_OUTSIDE_FOLDER}`);
+  });
+
+  test("in a spawned agent's folder, ends with the advice for a spawned agent", async () => {
+    const lead = await seedAgent("harness: claude\nrunner: this-machine-host\ncredential: work\n");
+    const a = await seedAgent("harness: codex\nrunner: this-machine-host\ncredential: openai\n", {
+      kind: "ephemeral",
+      reportsTo: lead.id,
+    });
+    const { message } = await shown(a, await refusing(a));
+    expect(message).toBe(
+      "A link in this path leads out of the agent's folder. Terminate the agent and spawn a new one.",
+    );
+  });
+
+  test.each([
+    ["codex", "chatgpt", accountFolder("k1")],
+    ["antigravity", "google", agyAccountFolder("k1")],
+  ] as const)(
+    "in the account's folder (%s), gives the general message and logs the error",
+    async (harness, kind, folder) => {
+      await t.db.insert(schema.credentials).values({
+        id: "c-account",
+        name: "account",
+        harness,
+        kind,
+        valueEnc: null,
+        accountKey: "k1",
+        // A Google sign-in runs the agents of the person who added it.
+        createdBy: await testManagerUserId(t.db),
+      });
+      const a = await seedAgent(
+        `harness: ${harness}\nrunner: this-machine-host\ncredential: account\n`,
+      );
+      const drive = createFakeDrive();
+      await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
+      await drive.link(folder, "/elsewhere/x");
+      const { message, startError, logged, lost } = await shown(a, drive);
+      expect(message).toBe("The agent couldn't be prepared to start.");
+      expect(startError).toMatchObject({ code: "outside_folder", folders: [folder] });
+      expect(lost).toEqual([]);
+      expect(logged).toEqual([expect.objectContaining({ err: startError })]);
+    },
+  );
 });

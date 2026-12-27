@@ -432,19 +432,21 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §7.2: the drive must accept this server's tokens before anything else boots.
   const driveTokens = new DriveTokens(driveIssuer(config.secretKey));
   const drive =
-    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: (act) => driveTokens.admin(act) });
+    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: (o) => driveTokens.admin(o) });
   await checkDriveIssuer(drive, config.driveUrl);
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
   // The skills' carriers read the config store, the kits and the Library, which exist further down.
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
   let accounts: (() => Promise<AccountCarrier[]>) | undefined;
   let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
+  // Set once the ChatGPT refresh exists, further down; never in a test that leaves it off.
+  let checkAccountLinks: (() => void) | undefined;
   // Its queue waits for every call, so a drive that hangs must fail one. Everyone else's calls may take long (a file).
   const aclDrive =
     deps.drive ??
     httpDriveClient({
       url: config.driveUrl,
-      token: (act) => driveTokens.admin(act),
+      token: (o) => driveTokens.admin(o),
       timeoutMs: ACL_TIMEOUT_MS,
     });
   const bus = new EventBus();
@@ -458,6 +460,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     accountCarriers: async () => (accounts ? accounts() : null),
     // A project's id, or `everyone`: every read says whether it is blocked.
     blockedChanged: (id) => projectsChanged([id]),
+    googleCarriers: async () => (googleAccounts ? googleAccounts() : null),
+    onAccountsSynced: () => checkAccountLinks?.(),
   });
   await acl.syncAll().catch((err) => {
     acl.stop();
@@ -831,7 +835,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
   const workspace = new Workspace({ drive, library, lock });
-  // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
+  // Runners spec §7.6: a start's files are written to the drive with a token for the agent's folder, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
     aclDrive,
@@ -1263,8 +1267,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ drive, aclDrive }),
-    agyAccounts: new AgyAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, aclDrive, log: app.log }),
+    onChatgptSignedInAgain: () => checkAccountLinks?.(),
+    agyAccounts: new AgyAccounts({ drive, log: app.log }),
+    onGoogleSignedIn: () => acl.syncAccounts(),
     harnesses,
     readModel,
     runtimes,
@@ -1542,6 +1548,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     log: app.log,
     onLost: (accountKey) => signInLost.raise("chatgpt", accountKey),
   });
+  if (deps.chatgptRefresh !== false) checkAccountLinks = () => chatgptRefresh.checkLinks();
   const expiryCheck = new ExpiryCheck({
     db: deps.db,
     inbox,
@@ -1788,6 +1795,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         const status = runtimes.byId(id)?.statusFrame().status;
         return status !== undefined && status !== "hibernated" && status !== "errored";
       },
+      recover: async (id, runnerId) => (await runtimes.load(id))?.recover(runnerId),
       // Its browsers too: a runner skipped while unreachable is never taken for empty (spec §11).
       browsers: async (runner) => {
         await reconcileBrowsers({

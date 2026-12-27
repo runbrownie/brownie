@@ -2,7 +2,13 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { signedInUser } from "../auth/scope.ts";
-import { DRIVE_NAME_REFUSED, DRIVE_TOO_LARGE, DriveError } from "../drive/client.ts";
+import {
+  DRIVE_NAME_REFUSED,
+  DRIVE_OUTSIDE_FOLDER,
+  DRIVE_TOO_LARGE,
+  DriveError,
+  isOutsideFolder,
+} from "../drive/client.ts";
 import { servedFileHeaders } from "../http/served-file.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { UploadAgentEndedError, UploadLimitError } from "../uploads/service.ts";
@@ -95,6 +101,11 @@ export const uploadsRoutes: FastifyPluginAsyncZod = async (app) => {
         return err(reply, 413, "too_large", TOO_LARGE);
       if (e instanceof DriveError && e.code === "name_refused")
         return err(reply, 422, "name_refused", DRIVE_NAME_REFUSED);
+      if (isOutsideFolder(e)) return err(reply, 422, "outside_folder", DRIVE_OUTSIDE_FOLDER);
+      if (e instanceof DriveError) {
+        req.log.warn({ err: e, agent: agent.id }, "upload.drive_error");
+        return err(reply, 502, "drive_error", "The drive couldn't save the file.");
+      }
       throw e;
     }
   });

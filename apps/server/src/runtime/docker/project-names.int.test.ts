@@ -145,7 +145,7 @@ describe.skipIf(!enabled)(
   () => {
     beforeAll(async () => {
       tokens = new DriveTokens(driveIssuer(secret as string));
-      drive = httpDriveClient({ url: url as string, token: (act) => tokens.admin(act) });
+      drive = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
       t = await createTestDb();
       await insertAgent(t.sql, { id: ownerId, handle: "assigned" });
       await insertAgent(t.sql, { id: otherId, handle: "unassigned" });

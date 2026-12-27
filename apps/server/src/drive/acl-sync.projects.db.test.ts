@@ -21,6 +21,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { inspectDrive, LibraryIndex } from "../library/library-index.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
+import type { AccountCarrier } from "./account-carriers.ts";
 import {
   AclSync,
   FolderBlockedError,
@@ -33,7 +34,7 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
-  agyAccountTokenFile,
+  agyAccountFolder,
   agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
@@ -1426,31 +1427,51 @@ describe("the guard of a ChatGPT account's folder", () => {
   async function accounts() {
     const [a, b, c] = [await agent(), await agent(), await agent()];
     const on: Record<string, string[]> = { one: [a, b], two: [a] };
-    const s = setup({
-      accountCarriers: async () =>
-        Object.entries(on).map(([accountKey, ids]) => ({
-          accountKey,
-          credential: accountKey,
-          agents: ids.map((id) => ({ id, ref: testRef(id), handle: "a" })),
-        })),
-    });
-    return { ...s, on, a, b, c, one: accountFolder("one"), two: accountFolder("two") };
+    /** The Google accounts, none at first. */
+    const google: Record<string, string[]> = {};
+    const carriers = (accounts: Record<string, string[]>) => async () =>
+      Object.entries(accounts).map(([accountKey, ids]) => ({
+        accountKey,
+        credential: accountKey,
+        agents: ids.map((id) => ({ id, ref: testRef(id), handle: "a" })),
+      }));
+    const s = setup({ accountCarriers: carriers(on), googleCarriers: carriers(google) });
+    return { ...s, on, google, a, b, c, one: accountFolder("one"), two: accountFolder("two") };
   }
   const write: SyncJob[] = [{ kind: "accounts" }];
 
-  test("is closed before the first list with agents on it, and an Antigravity account gets neither", async () => {
-    const { drive, acl, one, two } = await accounts();
-    await drive.write(agyAccountTokenFile("0123456789abcdef"), Buffer.from("{}"));
+  test("is closed before the first list with agents on it, and a Google account gets its list without one", async () => {
+    const { drive, acl, google, a, one, two } = await accounts();
+    google.g = [a];
     const { setAcl } = drive;
     drive.setAcl = async (at, entries) => {
-      if (entries.length > 0) expect(drive.acl(guardOf(at)), at).toEqual([]);
+      if (entries.some((e) => e.write)) expect(drive.acl(guardOf(at)), at).toEqual([]);
       return setAcl(at, entries);
     };
     await acl.syncAccounts();
     expect([drive.acl(one)?.length, drive.acl(two)?.length]).toEqual([2, 1]);
-    expect([...drive.acls().keys()].filter((at) => at.startsWith("/accounts/antigravity"))).toEqual(
-      [],
-    );
+    expect([...drive.acls()].filter(([at]) => at.startsWith("/accounts/antigravity"))).toEqual([
+      [agyAccountFolder("g"), [{ ...rw(a), write: false }]],
+    ]);
+  });
+
+  test("an account that is refused skips no other, of either kind, and each refused one is in the log", async () => {
+    const { drive, acl, log, pass, google, a, one, two } = await accounts();
+    Object.assign(google, { g1: [a], g2: [a] });
+    const [g1, g2] = [agyAccountFolder("g1"), agyAccountFolder("g2")];
+    let down = true;
+    const [first, second] = [refused(), refused()];
+    failing(drive, one, () => (down ? first : undefined));
+    failing(drive, g1, () => (down ? second : undefined));
+    await expect(acl.syncAccounts()).rejects.toBe(first);
+    expect(drive.acl(two)).toEqual([rw(a)]);
+    expect(drive.acl(g2)).toEqual([{ ...rw(a), write: false }]);
+    expect([drive.acl(one), drive.acl(g1)]).toEqual([undefined, undefined]);
+    expect(log.error.mock.calls.map(([o]) => (o as { err: unknown }).err)).toEqual([second, first]);
+    down = false;
+    await pass(1000);
+    expect(drive.acl(one)).toHaveLength(2);
+    expect(drive.acl(g1)).toEqual([{ ...rw(a), write: false }]);
   });
 
   test.each(["refused", "a link"])(
@@ -1593,7 +1614,7 @@ describe("a shared folder among an agent's files", () => {
   });
 
   test("a link in the place of a config folder: nothing is written on what it links to", async () => {
-    const { drive, acl } = setup();
+    const { drive, acl, log, warnings } = setup();
     const a = await agent();
     const p = await project(await agent());
     await acl.attempt([job(p)]);
@@ -1602,6 +1623,8 @@ describe("a shared folder among an agent's files", () => {
     await acl.attempt([{ kind: "agent", agentId: a }]);
     expect(drive.acl(`${p.path}/CLAUDE.md`)).toBeUndefined();
     expect(drive.anchor(p.path)).toBe("on");
+    expect(warnings()).toContainEqual(expect.objectContaining({ code: "outside_folder" }));
+    expect(log.error).not.toHaveBeenCalled();
   });
 });
 
@@ -1673,7 +1696,10 @@ describe("a generated file's list that was written in a shared folder", () => {
       await drive.removeFolder(at);
       await drive.move(p.path, at);
     });
+    const within = vi.spyOn(drive, "within");
     await acl.attempt([{ kind: "agent", agentId: a }]);
+    // The agent's lists, and the removal.
+    expect(within.mock.calls).toEqual([[[agentFolder(testRef(a))]], [[agentFolder(testRef(a))]]]);
     await acl.attempt([]);
     expect(await text(drive, `${p.path}/a.rules`)).toBe("theirs");
     expect([...drive.acls().keys()].filter((x) => x.startsWith(p.path))).toEqual(
@@ -3251,5 +3277,142 @@ describe("Everyone's folder can't be put at its place", () => {
         .flat()
         .map((e) => e.principal),
     ).toEqual(Array.from({ length: 4 }, () => rw(a, 1).principal));
+  });
+});
+
+describe("the token for an agent's folder", () => {
+  const folderOf = (a: string) => agentFolder(testRef(a));
+
+  test("only the work in an agent's folder uses it", async () => {
+    const { drive, acl } = setup({
+      accountCarriers: async () => [],
+      googleCarriers: async () => [],
+    });
+    const a = await agent();
+    await project(a);
+    await drive.write(`${claudeConfigFolder(testRef(a))}/CLAUDE.md`, Buffer.from("x"));
+    const within = vi.spyOn(drive, "within");
+    await acl.attempt([{ kind: "shared" }, { kind: "skills" }, { kind: "accounts" }]);
+    expect(within).not.toHaveBeenCalled();
+    await acl.attempt([{ kind: "agent", agentId: a }]);
+    expect(within.mock.calls).toEqual([[[folderOf(a)]]]);
+  });
+
+  test("a refusal is logged and skipped: it isn't tried again, and the other jobs go on", async () => {
+    const { drive, acl, log, warnings, pass } = setup();
+    const [a, b] = [await agent(), await agent()];
+    const p = await project(a);
+    await drive.write("/elsewhere/f", Buffer.from("x"));
+    await drive.link(folderOf(a), "/elsewhere");
+    listed.splice(0);
+    await acl.attempt([{ kind: "agent", agentId: a }, { kind: "agent", agentId: b }, job(p)]);
+    expect(warnings()).toEqual([
+      expect.objectContaining({ agent: a, path: folderOf(a), code: "outside_folder" }),
+    ]);
+    expect(log.error).not.toHaveBeenCalled();
+    expect(drive.acl(folderOf(b))).toEqual([rw(b)]);
+    expect(drive.acl(p.path)).toEqual([rw(a)]);
+    await pass(MINUTE);
+    await pass(MINUTE);
+    expect(warnings()).toHaveLength(1);
+    expect(listed).not.toContain(folderOf(a));
+    expect(listed).not.toContain("/elsewhere");
+  });
+
+  test("a call there that gets no answer is tried again until it works", async () => {
+    const { drive, acl, warnings, pass } = setup();
+    const a = await agent();
+    const config = claudeConfigFolder(testRef(a));
+    await drive.write(`${config}/CLAUDE.md`, Buffer.from("x"));
+    const release = drive.hold("setAcl", `${config}/CLAUDE.md`);
+    await timeouts(drive, acl.attempt([{ kind: "agent", agentId: a }]));
+    expect(drive.acl(`${config}/CLAUDE.md`)).toBeUndefined();
+    expect(warnings()).toEqual([]);
+    await pass(1000);
+    expect(drive.acl(`${config}/CLAUDE.md`)).toEqual([{ ...rw(a), write: false }]);
+    release();
+  });
+
+  test.each([
+    ["to a shared folder", ""],
+    ["to a folder in a shared folder", "/deep"],
+  ])(
+    "nothing is set on a config folder that is a link %s inside the agent's folder",
+    async (_, below) => {
+      const { drive, acl } = setup();
+      const a = await agent();
+      const p = await project(a);
+      await acl.syncAll();
+      await drive.write(`${p.path}/CLAUDE.md`, Buffer.from("x"));
+      await drive.write(`${p.path}/deep/CLAUDE.md`, Buffer.from("x"));
+      const inside = `${folderOf(a)}/mine`;
+      await drive.move(p.path, inside);
+      await drive.link(claudeConfigFolder(testRef(a)), `${inside}${below}`);
+
+      await acl.attempt([{ kind: "agent", agentId: a }]);
+      await acl.attempt([]);
+
+      // The folder is put back at its place, with the history and the files' lists it had.
+      expect(drive.anchor(p.path)).toBe("on");
+      expect(drive.anchor(`${p.path}/deep`)).toBeUndefined();
+      for (const file of [`${p.path}/CLAUDE.md`, `${p.path}/deep/CLAUDE.md`])
+        expect(drive.acl(file), file).toBeUndefined();
+      expect(drive.acl(p.path)).toEqual([rw(a)]);
+    },
+  );
+});
+
+describe("onAccountsSynced", () => {
+  const ACCOUNT = "/accounts/chatgpt/acct";
+  const withHook = () => {
+    const onAccountsSynced = vi.fn();
+    const carriers = [{ accountKey: "acct", agents: [] }] as unknown as AccountCarrier[];
+    return {
+      onAccountsSynced,
+      ...setup({ accountCarriers: async () => carriers, onAccountsSynced }),
+    };
+  };
+
+  test("it is called once the lists are written, whatever ran the job", async () => {
+    const { drive, acl, onAccountsSynced } = withHook();
+    const seen: unknown[] = [];
+    onAccountsSynced.mockImplementation(() => void seen.push(drive.acl(ACCOUNT)));
+    await acl.syncAll();
+    await acl.syncAccounts();
+    await acl.attempt([{ kind: "accounts" }]);
+    expect(seen).toEqual([[], [], []]);
+  });
+
+  test("it is called after a refused list too, and again by the retry", async () => {
+    const { drive, acl, onAccountsSynced, pass } = withHook();
+    let error: Error | undefined = refused();
+    failing(drive, ACCOUNT, () => error);
+    await expect(acl.syncAccounts()).rejects.toMatchObject({ code: "internal" });
+    expect(onAccountsSynced).toHaveBeenCalledTimes(1);
+    error = undefined;
+    await pass(1000);
+    expect(onAccountsSynced).toHaveBeenCalledTimes(2);
+  });
+
+  test("it isn't called when the drive doesn't answer: the retry calls it", async () => {
+    const { drive, acl, onAccountsSynced, pass } = withHook();
+    let error: Error | undefined = new DriveError(504, "timeout", "x");
+    failing(drive, ACCOUNT, () => error);
+    await acl.attempt([{ kind: "accounts" }]);
+    expect(onAccountsSynced).not.toHaveBeenCalled();
+    error = undefined;
+    await pass(1000);
+    expect(onAccountsSynced).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("a read's drive gives a client for given folders", async () => {
+  const drive = createFakeDrive();
+  const { drive: reading } = answeredReads(drive);
+  const own = reading.within(["/agents/a"]);
+  await own.write("/agents/a/f", Buffer.from("x"));
+  expect(await text(drive, "/agents/a/f")).toBe("x");
+  await expect(own.write("/agents/b/f", Buffer.from("x"))).rejects.toMatchObject({
+    code: "outside_folder",
   });
 });

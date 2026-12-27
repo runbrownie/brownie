@@ -11,27 +11,33 @@ export function subjectOf(principalId: string, generation: number): string {
 }
 
 export class DriveTokens {
-  #admin = new Map<string | undefined, { token: string; renewAt: number }>();
+  /** By the principal and the set of folders each token is for. */
+  readonly #admin = new Map<string, { token: string; renewAt: number }>();
 
   constructor(private readonly issuer: DriveIssuer) {}
 
   /**
    * The server's own token (ACLs, anchors, links, copies, the file browser), cached. With `act`, the same rights for
-   * that principal's action, cached for each.
+   * that principal's action. With `paths`, for those folders only.
    */
-  async admin(act?: string): Promise<string> {
+  async admin({ act, paths }: { act?: string; paths?: readonly string[] } = {}): Promise<string> {
     const now = Date.now();
-    const cached = this.#admin.get(act);
+    const folders = paths && [...paths].sort();
+    const key = JSON.stringify([act ?? null, folders ?? null]);
+    const cached = this.#admin.get(key);
     if (cached && now < cached.renewAt) return cached.token;
-    for (const [who, { renewAt }] of this.#admin) if (now >= renewAt) this.#admin.delete(who);
     const token = this.issuer.sign({
       sub: "brownie",
       scope: "fs:admin",
       ttlSeconds: ADMIN_TTL_SECONDS,
-      ...(act === undefined ? {} : { act }),
+      act,
+      paths: folders,
     });
-    const renewAt = now + ADMIN_TTL_SECONDS * 1000 - ADMIN_RENEW_BEFORE_MS;
-    this.#admin.set(act, { token, renewAt });
+    for (const [k, t] of this.#admin) if (now >= t.renewAt) this.#admin.delete(k);
+    this.#admin.set(key, {
+      token,
+      renewAt: now + ADMIN_TTL_SECONDS * 1000 - ADMIN_RENEW_BEFORE_MS,
+    });
     return token;
   }
 

@@ -108,7 +108,7 @@ const placeholder = (file: string) => {
 describe.skipIf(!enabled)("a Docker workload with its home volume and the drive", () => {
   beforeAll(async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    drive = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    drive = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     // The agent's own folder, readable and writable by its workload token (generation 0).
     await drive.setAcl(`/agents/${ref}`, [
       { principal: `user:${subjectOf(ownerId, 0)}`, write: true },

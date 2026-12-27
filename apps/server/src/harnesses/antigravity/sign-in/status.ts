@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import path from "node:path";
-import type { DriveClient } from "../../../drive/client.ts";
-import { AGY_TOKEN_FILE, agyAccountTokenFile } from "../../../drive/layout.ts";
+import { type DriveClient, isOutsideFolder } from "../../../drive/client.ts";
+import { AGY_TOKEN_FILE, agyAccountFolder, agyAccountTokenFile } from "../../../drive/layout.ts";
 import type { DockerClient } from "../../../runtime/docker/client.ts";
 import { findExecutable } from "../../../runtime/find-executable.ts";
 import { ensurePrivateDir, runtimeDir, writeSecretFile } from "../../../runtime-dir.ts";
@@ -16,8 +16,11 @@ import { AGY_LOGIN_ENV, agyBridgeEnv } from "./pty.ts";
 // opaque: compared for equality only, never parsed, logged, put in an error or returned. agy's output (it names the
 // email) is never read: only the exit code counts. Log lines carry the account key only.
 
-/** What one check came to: signed in (exit 0), not signed in (any other exit), or no answer (it never ran to an exit). */
-export type AgyStatus = "ok" | "lost" | "failed";
+/**
+ * What one check came to: signed in (exit 0), not signed in (any other exit), or no answer (it never ran to an exit).
+ * `refused`: the drive refused the account's file, which says nothing about the sign-in.
+ */
+export type AgyStatus = "ok" | "lost" | "failed" | "refused";
 
 /**
  * One check's verdict and the etag of the token file it is about (the one read, or the one its write-back left; unset:
@@ -44,21 +47,30 @@ type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): v
  * `(accountKey) => status`: the account's token file is read from the drive, checked on a copy (`run`), and when agy
  * left the copy with other bytes they are written back to the account file in place, under the etag the check read
  * (`ChatgptRefresh.writeBack`'s guard): a 412 means a newer file landed meanwhile (a sign-in again), which is kept.
+ * The file is read and written with a token for the account's folder.
  *
  * Live smoke (agy 1.6.4, PR 3): `agy login --status` does not rewrite the token file (mtime, size and inode unchanged),
  * so the write-back is a cheap guard against an agy that starts rotating refresh tokens there, never the common path.
  */
 export function agyStatusCheck(o: {
   /** The drive with the admin token. */
-  drive: Pick<DriveClient, "read" | "write">;
+  drive: Pick<DriveClient, "within">;
   /** Where agy runs now: a throwaway container when This machine (Docker) is ready, else the host binary. */
   run: () => AgyStatusRun;
   log: Log;
 }): (accountKey: string) => Promise<AgyStatusResult> {
+  /** A refusal of the account's file, logged; any other error is thrown on. */
+  const refused = (accountKey: string, err: unknown): "refused" => {
+    if (!isOutsideFolder(err)) throw err;
+    o.log.warn({ err, account: accountKey }, "google.account_refused");
+    return "refused";
+  };
   return async (accountKey) => {
     if (!isAgyAccountKey(accountKey)) return { status: "lost" };
     const file = agyAccountTokenFile(accountKey);
-    const cur = await o.drive.read(file);
+    const drive = o.drive.within([agyAccountFolder(accountKey)]);
+    const cur = await drive.read(file).catch((err: unknown) => refused(accountKey, err));
+    if (cur === "refused") return { status: cur };
     if (!cur) {
       o.log.info({ account: accountKey }, "google.account_file_missing");
       return { status: "lost" };
@@ -83,9 +95,10 @@ export function agyStatusCheck(o: {
     const copy = r.copy;
     if (copy && copy.length > 0 && copy.length <= MAX_TOKEN_BYTES && !copy.equals(cur.body)) {
       try {
-        etag = (await o.drive.write(file, copy, { ifMatch: cur.etag })).etag;
+        etag = (await drive.write(file, copy, { ifMatch: cur.etag })).etag;
         o.log.info({ account: accountKey }, "google.written_back");
       } catch (err) {
+        if (isOutsideFolder(err)) return { status: refused(accountKey, err), etag };
         if ((err as { code?: string }).code === "stale")
           o.log.info({ account: accountKey }, "google.status_raced");
         else o.log.warn({ account: accountKey }, "google.write_back_failed");

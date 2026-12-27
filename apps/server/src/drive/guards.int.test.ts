@@ -23,7 +23,7 @@ const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
 describe.skipIf(!enabled)("a subject no ACL names, against mindmount", () => {
   test("can't read an account's credentials or another owner's agent folder", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const stranger = httpDriveClient({
       url: url as string,
       token: async () => tokens.workload(randomUUID(), 0),
@@ -69,7 +69,7 @@ describe.skipIf(!enabled)("a ChatGPT account's folder, against mindmount", () =>
   /** Two agents on one account, on a drive of their own below `root`; `mine` and `other` are their own clients. */
   async function account() {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const whole = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const whole = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const root = `/int-account-${randomUUID().slice(0, 8)}`;
     const drive = driveInFolder(whole, root);
     const as = (id: string) =>

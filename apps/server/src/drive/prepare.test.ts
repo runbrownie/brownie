@@ -10,8 +10,22 @@ import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import { AclSync } from "./acl-sync.ts";
-import { type AclEntry, type DriveClient, DriveError, httpDriveClient } from "./client.ts";
+import {
+  type AclEntry,
+  DRIVE_OUTSIDE_FOLDER,
+  type DriveClient,
+  DriveError,
+  httpDriveClient,
+} from "./client.ts";
 import { removeEntry } from "./folders.ts";
+import {
+  AGY_TOKEN_ACCOUNT_FILE,
+  AGY_TOKEN_FILE,
+  accountFile,
+  accountFolder,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "./layout.ts";
 import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { input, skill } from "./testing/prepare-input.ts";
@@ -47,15 +61,19 @@ const harnesses = createHarnessRegistry([
 /** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
 const prepareOf = (
   generatedAcl?: (id: string) => Promise<AclEntry[]>,
-  hasSharedFolder?: (path: string) => Promise<boolean>,
-  rewriteAcl?: (id: string) => void,
-  onUnansweredAcl?: (id: string) => void,
-  aclDrive?: Pick<DriveClient, "setAcl">,
-  listReachedShared?: (id: string, file: string) => Promise<boolean>,
+  o: {
+    hasSharedFolder?: (path: string) => Promise<boolean>;
+    rewriteAcl?: (id: string) => void;
+    onUnansweredAcl?: (id: string) => void;
+    aclDrive?: Pick<DriveClient, "within">;
+    listReachedShared?: (id: string, file: string) => Promise<boolean>;
+    on?: DriveClient;
+    log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+  } = {},
 ) =>
   new DrivePrepare({
-    drive,
-    aclDrive: aclDrive ?? drive,
+    drive: o.on ?? drive,
+    aclDrive: o.aclDrive ?? o.on ?? drive,
     library: {
       resolveSkill: async (name) =>
         name === "review"
@@ -64,10 +82,11 @@ const prepareOf = (
     },
     harnesses,
     generatedAcl: generatedAcl ?? (async () => []),
-    rewriteAcl: rewriteAcl ?? (() => {}),
-    onUnansweredAcl: onUnansweredAcl ?? (() => {}),
-    hasSharedFolder: hasSharedFolder ?? (async () => false),
-    listReachedShared: listReachedShared ?? (async () => false),
+    rewriteAcl: o.rewriteAcl ?? (() => {}),
+    onUnansweredAcl: o.onUnansweredAcl ?? (() => {}),
+    hasSharedFolder: o.hasSharedFolder ?? (async () => false),
+    listReachedShared: o.listReachedShared ?? (async () => false),
+    ...(o.log ? { log: o.log } : {}),
   });
 
 const text = async (p: string) => (await drive.read(p))?.body.toString("utf8");
@@ -104,11 +123,9 @@ test("a start whose files' list changed while it wrote them has them written aga
   const rewritten = async (after: () => Promise<AclEntry[]>) => {
     const asked: string[] = [];
     let reads = 0;
-    const start = prepareOf(
-      async () => (reads++ === 0 ? [a, b] : after()),
-      undefined,
-      (id) => void asked.push(id),
-    ).prepare(input("chg1"));
+    const start = prepareOf(async () => (reads++ === 0 ? [a, b] : after()), {
+      rewriteAcl: (id) => void asked.push(id),
+    }).prepare(input("chg1"));
     await expect(start).resolves.toBeDefined();
     return asked;
   };
@@ -128,7 +145,7 @@ test.each([
   const failure = new DriveError(502, code, "no");
   drive.setAcl = () => Promise.reject(failure);
   const asked: string[] = [];
-  const start = prepareOf(undefined, undefined, undefined, (id) => void asked.push(id)).prepare(
+  const start = prepareOf(undefined, { onUnansweredAcl: (id) => void asked.push(id) }).prepare(
     input("una1", { session: "ses1" }),
   );
   await expect(start).rejects.toBe(failure);
@@ -150,13 +167,10 @@ test("a list write that hangs fails the start at its own limit, and the agent's 
       }),
   });
   const rewrites: Promise<void>[] = [];
-  const prepare = prepareOf(
-    (owner) => acl.generatedAcl(owner),
-    undefined,
-    undefined,
-    (owner) => void rewrites.push(acl.rewriteUnanswered(owner)),
-    hanging,
-  );
+  const prepare = prepareOf((owner) => acl.generatedAcl(owner), {
+    onUnansweredAcl: (owner) => void rewrites.push(acl.rewriteUnanswered(owner)),
+    aclDrive: hanging,
+  });
   const ref = testRef(id);
 
   await expect(prepare.prepare(input(ref, { ownerId: id }))).rejects.toMatchObject({
@@ -310,7 +324,7 @@ test.each([
   },
 );
 
-test("a link in the place of Codex's config folder before its sign-in link is synced is removed, and its target keeps its files", async () => {
+test("Codex's sign-in link is synced with a token for the agent's folder", async () => {
   const home = "/agents/dev/.codex-home";
   await drive.write("/elsewhere/theirs/auth.json", Buffer.from("theirs"));
   const { stat } = drive;
@@ -326,6 +340,127 @@ test("a link in the place of Codex's config folder before its sign-in link is sy
   await prepareOf().prepare(input("dev", { harness: "codex" }));
   expect(await text("/elsewhere/theirs/auth.json")).toBe("theirs");
   expect((await drive.stat(home))?.kind).toBe("dir");
+});
+
+/** The fake drive, with the calls made on it itself and the folders its limited clients were made for. */
+function watched() {
+  const calls = new Set<string>();
+  const folders: (readonly string[])[] = [];
+  const on = { ...drive } as Record<string, unknown>;
+  for (const [name, method] of Object.entries(drive))
+    on[name] = (...args: unknown[]) => {
+      calls.add(name);
+      return (method as (...a: unknown[]) => unknown)(...args);
+    };
+  on.within = (f: readonly string[]) => {
+    folders.push(f);
+    return drive.within(f);
+  };
+  return { on: on as unknown as DriveClient, calls, folders };
+}
+
+test.each([
+  ["claude", "api_key", ".claude-config", undefined],
+  ["codex", "api_key", ".codex-home", undefined],
+  ["codex", "chatgpt", ".codex-home", accountFolder("k1")],
+  ["antigravity", "api_key", ".agy-home", undefined],
+  ["antigravity", "google", ".agy-home", agyAccountFolder("k1")],
+] as const)(
+  "a start does everything in the agent's folder with its token, for %s on %s",
+  async (harness, kind, dir, account) => {
+    const home = `/agents/dev/${dir}`;
+    await drive.write(
+      accountFile("k1"),
+      Buffer.from(JSON.stringify({ tokens: { account_id: "k1", refresh_token: "rt" } })),
+    );
+    await drive.write(agyAccountTokenFile("k1"), Buffer.from("old"));
+    // What each part of a start finds to put right: its folders, its files and its sign-in.
+    for (const f of ["skills/placed/SKILL.md", "agents/a.md", "rules/a.md", "config/rules/a.md"])
+      await drive.write(`${home}/${f}`, Buffer.from("x"));
+    for (const f of ["auth.json", "hooks.json", AGY_TOKEN_FILE])
+      await drive.write(`${home}/${f}`, Buffer.from("new"));
+    await drive.write(`${home}/${AGY_TOKEN_ACCOUNT_FILE}`, Buffer.from("k1"));
+    await drive.write("/agents/dev/skills/mine/SKILL.md", Buffer.from("---\nname: mine\n---\n"));
+    const i = input("dev", {
+      skills: [
+        skill("review", { kind: "library" }),
+        skill("lint", { kind: "bundled", dir: KIT }, { kind: "kit", name: "tools" }),
+        skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" }),
+      ],
+    });
+    i.effective.config.harness = harness;
+    i.credential = account ? { kind, accountKey: "k1" } : { kind };
+    const { on, calls, folders } = watched();
+
+    await prepareOf(undefined, { on }).prepare(i);
+
+    expect([...calls].filter((c) => c !== "stat" && c !== "list")).toEqual([]);
+    // The start's calls, its list writes, and the account's.
+    expect(folders).toEqual([["/agents/dev"], ["/agents/dev"], ...(account ? [[account]] : [])]);
+    // The agent's newer token is the account's now.
+    expect(await text(agyAccountTokenFile("k1"))).toBe(kind === "google" ? "new" : "old");
+  },
+);
+
+test.each([
+  ["folder", "rules", ""],
+  ["file", "rules/brownie.rules", "/brownie.rules"],
+])("a start writes with the agent's folder's token, for a %s", async (_, at, file) => {
+  const rules = "/agents/dev/.codex-home/rules/brownie.rules";
+  await drive.write("/elsewhere/x/brownie.rules", Buffer.from("x"));
+  const { stat } = drive;
+  drive.stat = async (p) => {
+    const found = await stat(p);
+    if (p === rules && drive.acl(rules)) {
+      drive.stat = stat;
+      const placed = await stat(`/agents/dev/.codex-home/${at}`);
+      if (placed) await removeEntry(drive, placed);
+      await drive.link(`/agents/dev/.codex-home/${at}`, `/elsewhere/x${file}`);
+    }
+    return found;
+  };
+  const warned: [object, string][] = [];
+  const log = { info() {}, warn: (o: object, msg: string) => void warned.push([o, msg]) };
+  const err = await prepareOf(undefined, { log })
+    .prepare(input("dev", { harness: "codex" }))
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(WorkspaceError);
+  expect(err).toMatchObject({
+    message: `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}`,
+    diagnosis: "A link in this path leads out of the agent's folder.",
+    fix: undefined,
+  });
+  expect(warned).toEqual([[{ err: expect.any(DriveError), agent: "dev" }, "start.outside_folder"]]);
+  expect((await drive.list("/elsewhere/x")).map((e) => e.name)).toEqual(["brownie.rules"]);
+  expect(await text("/elsewhere/x/brownie.rules")).toBe("x");
+});
+
+test("a start whose skills folder leads elsewhere says so when the agent has a skill of its own", async () => {
+  await drive.write("/elsewhere/x/mine/SKILL.md", Buffer.from("x"));
+  await drive.link("/agents/dev/skills", "/elsewhere/x");
+  // As the real drive, which resolves a path below a link to a folder.
+  const { stat } = drive;
+  drive.stat = (p) => stat(p.replace("/agents/dev/skills/", "/elsewhere/x/"));
+  const skills = [skill("mine", { kind: "bundled", dir: "/agents/dev/skills/mine" })];
+  for (const harness of ["claude", "codex"] as const) {
+    const err = await prepareOf()
+      .prepare(input("dev", { skills, harness }))
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WorkspaceError);
+    expect(err).toMatchObject({ message: `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}` });
+  }
+});
+
+test("a refusal in the account's folder stays the drive's own error", async () => {
+  await drive.write("/elsewhere/x/auth.json", Buffer.from("x"));
+  await drive.link(accountFolder("k1"), "/elsewhere/x");
+  const i = input("dev", { harness: "codex" });
+  i.credential = { kind: "chatgpt", accountKey: "k1" };
+  const err = await prepareOf()
+    .prepare(i)
+    .catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(DriveError);
+  expect(err).toMatchObject({ code: "outside_folder", folders: [accountFolder("k1")] });
 });
 
 test("a folder in a generated file's place fails the start and is left alone", async () => {
@@ -492,13 +627,12 @@ describe("a shared folder in the config folder", () => {
       await drive.move(place, at);
     };
     let checks = 0;
-    const prepare = prepareOf(
-      (owner) => acl.generatedAcl(owner),
-      async (path) => {
+    const prepare = prepareOf((owner) => acl.generatedAcl(owner), {
+      hasSharedFolder: async (path) => {
         if (when === "late" && ++checks === 2) await stand();
         return acl.hasSharedFolder(path);
       },
-    );
+    });
     if (when !== "late") await stand();
     const start = prepare.prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
     await expect(start).rejects.toThrow(
@@ -520,8 +654,11 @@ describe("a shared folder in the config folder", () => {
     expect(await text(`${codex(testRef(a))}/config.toml`)).toBeDefined();
   });
 
-  /** A start that writes the list of `rules/brownie.rules` on a file in a project's folder. */
-  async function elsewhere() {
+  /**
+   * A start whose list of `rules/brownie.rules` goes to a file in a project's folder: one that is in the agent's own
+   * folder by then (`inside`), or at its place.
+   */
+  async function elsewhere(inside = true) {
     await t.sql`delete from projects`;
     const [a, id, folder] = [randomUUID(), randomUUID(), `p-${randomUUID().slice(0, 8)}`];
     await insertAgent(t.sql, { id: a, handle: `dev-${a.slice(0, 8)}` });
@@ -531,25 +668,32 @@ describe("a shared folder in the config folder", () => {
     const theirs = `/shared/${folder}/sub/brownie.rules`;
     await drive.write(theirs, Buffer.from("theirs"));
     const rules = `${codex(testRef(a))}/rules`;
-    const aclDrive: Pick<DriveClient, "setAcl"> = {
-      async setAcl(at, entries) {
-        if (at === `${rules}/brownie.rules`) {
-          await drive.removeFolder(rules);
-          await drive.link(rules, `/shared/${folder}/sub`);
-        }
-        return drive.setAcl(at, entries);
+    const limits: (readonly string[])[] = [];
+    const aclDrive: Pick<DriveClient, "within"> = {
+      within(folders) {
+        limits.push(folders);
+        const own = drive.within(folders);
+        return {
+          ...own,
+          async setAcl(at, entries) {
+            if (at === `${rules}/brownie.rules`) {
+              const now = inside ? `/agents/${testRef(a)}/p` : `/shared/${folder}`;
+              if (inside) await drive.move(`/shared/${folder}`, now);
+              await drive.removeFolder(rules);
+              await drive.link(rules, `${now}/sub`);
+            }
+            return own.setAcl(at, entries);
+          },
+        };
       },
     };
     const start = () =>
-      prepareOf(
-        (owner) => acl.generatedAcl(owner),
-        (path) => acl.hasSharedFolder(path),
-        undefined,
-        undefined,
+      prepareOf((owner) => acl.generatedAcl(owner), {
+        hasSharedFolder: (path) => acl.hasSharedFolder(path),
         aclDrive,
-        (owner, file) => acl.listReachedShared(owner, file),
-      ).prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
-    return { acl, theirs, start };
+        listReachedShared: (owner, file) => acl.listReachedShared(owner, file),
+      }).prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
+    return { a, acl, theirs, start, limits };
   }
 
   test("a file's list is written in one: the start fails, and the file there keeps its text and no list", async () => {
@@ -557,7 +701,18 @@ describe("a shared folder in the config folder", () => {
     await expect(start()).rejects.toThrow(
       ".codex-home/rules isn't a folder. Delete it and start again.",
     );
+    // The project's folder is put back.
+    await acl.attempt([]);
     acl.stop();
+    expect(await text(theirs)).toBe("theirs");
+    expect(drive.acl(theirs)).toBeUndefined();
+  });
+
+  test("a start writes its files' lists with a token for the agent's folder, so none is written in one at its place", async () => {
+    const { a, acl, theirs, start, limits } = await elsewhere(false);
+    await expect(start()).rejects.toThrow(DRIVE_OUTSIDE_FOLDER);
+    acl.stop();
+    expect(limits).toEqual([[`/agents/${testRef(a)}`]]);
     expect(await text(theirs)).toBe("theirs");
     expect(drive.acl(theirs)).toBeUndefined();
   });
@@ -571,6 +726,8 @@ describe("a shared folder in the config folder", () => {
       throw failure;
     };
     await expect(start()).rejects.toBe(failure);
+    await acl.attempt([]);
+    // The project's folder is put back.
     await acl.attempt([]);
     acl.stop();
     expect(await text(theirs)).toBe("theirs");

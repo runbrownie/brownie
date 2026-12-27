@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { type DriveClient, DriveError } from "../drive/client.ts";
-import { agentFolder } from "../drive/layout.ts";
+import { type DriveClient, DriveError, isOutsideFolder } from "../drive/client.ts";
+import { agentFolder, agentFolderOf } from "../drive/layout.ts";
 import { type Refusal, type Sniffed, Sniffer } from "./sniff.ts";
 
 /** The drive's per-file limit (runners spec §7.1): an upload is a file on the drive, so the drive's limit is its cap. */
@@ -34,12 +34,17 @@ function checkStored(name: string): void {
 export type Written = { path: string; bytes: number; sha256: string; sniffed: Sniffed };
 
 /**
- * Uploads on the drive (runners spec §7.7): `/agents/<owner ref>/uploads/<stored>`. The drive does what the workdir
- * checks used to: there are no links to walk, a name never clashes silently (`If-None-Match`), and the agent's ACL
- * keeps other agents out. The file is counted, hashed and sniffed as it streams in, and written once complete.
+ * Uploads on the drive (runners spec §7.7): `/agents/<owner ref>/uploads/<stored>`, written, read and deleted with a
+ * token for the agent's folder. A name never clashes silently (`If-None-Match`), and the agent's ACL keeps other agents
+ * out. The file is counted, hashed and sniffed as it streams in, and written once complete.
  */
 export class UploadStore {
   constructor(private readonly drive: DriveClient) {}
+
+  /** The drive with a token for the agent's folder that `path` is in. */
+  private inFolderOf(path: string): DriveClient {
+    return this.drive.within([agentFolderOf(path)]);
+  }
 
   /**
    * Streams `source` (over `limit` throws `UploadTooLargeError`), then writes it as `<owner's uploads>/<storedName>`. A
@@ -69,7 +74,7 @@ export class UploadStore {
     if ("status" in sniffed) return sniffed;
     const path = uploadPath(ownerRef, o.storedName);
     try {
-      await this.drive.write(path, Buffer.concat(chunks), { ifNoneMatch: "*" });
+      await this.inFolderOf(path).write(path, Buffer.concat(chunks), { ifNoneMatch: "*" });
     } catch (err) {
       if (err instanceof DriveError && err.status === 412) throw new UploadExistsError(path);
       throw err;
@@ -77,12 +82,17 @@ export class UploadStore {
     return { path, bytes, sha256: hash.digest("hex"), sniffed };
   }
 
-  /** The file's bytes if it is still of `expected` size and sha256; else undefined. */
+  /** The file's bytes if it is in the agent's folder and still of `expected` size and sha256; else undefined. */
   async read(
     path: string,
     expected: { bytes: number; sha256: string },
   ): Promise<Buffer | undefined> {
-    const f = await this.drive.read(path);
+    const f = await this.inFolderOf(path)
+      .read(path)
+      .catch((err: unknown) => {
+        if (isOutsideFolder(err)) return undefined;
+        throw err;
+      });
     if (!f || f.body.length !== expected.bytes) return undefined;
     if (createHash("sha256").update(f.body).digest("hex") !== expected.sha256) return undefined;
     return f.body;
@@ -90,7 +100,7 @@ export class UploadStore {
 
   /** Deletes the file; missing is fine. */
   async remove(path: string): Promise<void> {
-    await this.drive.remove(path);
+    await this.inFolderOf(path).remove(path);
   }
 
   /**
@@ -102,12 +112,14 @@ export class UploadStore {
     o: { known: Set<string>; orphanBefore: Date },
   ): Promise<number> {
     let n = 0;
-    for (const e of await this.drive.list(uploadsFolder(ownerRef))) {
+    const folder = uploadsFolder(ownerRef);
+    const drive = this.inFolderOf(folder);
+    for (const e of await drive.list(folder)) {
       if (e.kind !== "file") continue;
       const id = /^\d{8}-([0-9a-f-]{36})-/.exec(e.name)?.[1];
       if (!id || o.known.has(id)) continue;
       if (new Date(e.modifiedAt) >= o.orphanBefore) continue;
-      await this.drive.remove(e.path);
+      await drive.remove(e.path);
       n++;
     }
     return n;

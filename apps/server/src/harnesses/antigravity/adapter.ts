@@ -62,7 +62,8 @@ export const isResumeUnrecoverable: HarnessAdapter["isResumeUnrecoverable"] = (e
 /**
  * Spec §16 S3: Verify of a Google sign-in is `agy login --status` against its account's token file (`agyStatusCheck`):
  * exit 0 verified, any other exit lost (`GOOGLE_SIGN_IN_LOST`, with the etag of the file found lost: Verify marks it
- * through `SignInLost.raise`, only while the file is still that one). A check that never ran to an exit marks nothing.
+ * through `SignInLost.raise`, only while the file is still that one). A check that never ran to an exit marks nothing,
+ * and one whose file the drive refused changes nothing at all (`refused`).
  */
 async function verifyGoogle(
   accountKey: string,
@@ -78,7 +79,12 @@ async function verifyGoogle(
       message: GOOGLE_SIGN_IN_LOST,
       ...(etag !== undefined ? { accountEtag: etag } : {}),
     };
-  return { ok: false, kind: "unreachable", message: GEMINI_UNVERIFIED };
+  return {
+    ok: false,
+    kind: "unreachable",
+    message: GEMINI_UNVERIFIED,
+    ...(s === "refused" ? { refused: true } : {}),
+  };
 }
 
 /** Antigravity behind the adapter (spec §2): `agy acp` over the agent's transport, a Gemini API key as env. */

@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { type DriveClient, DriveError } from "../../../drive/client.ts";
+import {
+  accountFile,
+  accountFolder,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "../../../drive/layout.ts";
 import { createFakeDrive } from "../../../drive/testing/fake-drive.ts";
+import { AgyAccounts } from "../../antigravity/sign-in/accounts.ts";
 import { ChatgptAccounts } from "./accounts.ts";
 
 let drive: ReturnType<typeof createFakeDrive>;
@@ -196,4 +203,53 @@ describe("the closed folder in an account's folder", () => {
     expect(await drive.stat(FILE)).toBeUndefined();
     expect(drive.acl("/agents/x")).toEqual([agent]);
   });
+});
+
+test.each([
+  {
+    kind: "chatgpt",
+    Accounts: ChatgptAccounts,
+    key: "acct-1",
+    folderOf: accountFolder,
+    fileOf: accountFile,
+    message: "Could not store the ChatGPT sign-in.",
+  },
+  {
+    kind: "google",
+    Accounts: AgyAccounts,
+    key: "0123456789abcdef",
+    folderOf: agyAccountFolder,
+    fileOf: agyAccountTokenFile,
+    message: "Could not store the Google sign-in.",
+  },
+])("a $kind sign-in is saved with a token for the account's folder", async (c) => {
+  const { key } = c;
+  const [folder, file] = [c.folderOf(key), c.fileOf(key)];
+  const warned: unknown[] = [];
+  const on: DriveClient = {
+    ...drive,
+    within: (f) => {
+      expect(f).toEqual([folder]);
+      return drive.within(f);
+    },
+    write: async () => {
+      throw new Error("not with this client");
+    },
+  };
+  const log = { warn: (o: object, msg: string) => void warned.push([o, msg]) };
+  const store = new c.Accounts({ drive: on, aclDrive: drive, log });
+  await store.save(key, Buffer.from("one"));
+  await store.save(key, Buffer.from("two"));
+  expect((await drive.read(file))?.body.toString()).toBe("two");
+  expect(warned).toEqual([]);
+
+  // A refusal is the sign-in's general error, and changes nothing.
+  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.link(folder, "/elsewhere/x");
+  await expect(store.save(key, Buffer.from("three"))).rejects.toThrow(c.message);
+  expect(drive.files().get(file)?.toString()).toBe("two");
+  expect([...drive.files().keys()].sort()).toEqual([file, "/elsewhere/x/f"].sort());
+  expect(warned).toEqual([
+    [{ err: expect.any(DriveError), account: key }, `${c.kind}.account_refused`],
+  ]);
 });

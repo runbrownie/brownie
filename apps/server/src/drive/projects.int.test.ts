@@ -53,10 +53,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
   // `describe.skipIf` still runs this body, so nothing here may need the drive's settings.
   const tokens = enabled ? new DriveTokens(driveIssuer(secret as string)) : undefined;
-  const client = (token: () => Promise<string>) => httpDriveClient({ url: url as string, token });
+  const client = (token: Parameters<typeof httpDriveClient>[0]["token"]) =>
+    httpDriveClient({ url: url as string, token });
   let admin: DriveClient;
   beforeAll(() => {
-    admin = client(async () => (tokens as DriveTokens).admin());
+    admin = client((o) => (tokens as DriveTokens).admin(o));
   });
   const as = (id: string) => client(async () => (tokens as DriveTokens).workload(id, 0));
   const status = (p: Promise<unknown>) =>
@@ -266,23 +267,32 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   );
 
   test.each(["a sync", "a start"])(
-    "a generated file's list that %s wrote in a project's folder is removed: the file there has its folder's access again",
+    "a generated file's list that %s wrote in a project's folder among the agent's files is removed: the folder is put back, and the file there has its folder's access again",
     async (by) => {
       const { acl: whole, agent, path, clean } = await setup();
       const rules = `${codexHomeFolder(testRef(agent))}/rules`;
       const theirs = `${path}/sub/brownie.rules`;
+      const among = `${agentFolder(testRef(agent))}/theirs`;
       let landed: string | undefined;
       const drive: DriveClient = {
         ...admin,
-        async setAcl(at, entries) {
-          if (at !== `${rules}/brownie.rules`) return admin.setAcl(at, entries);
-          await admin.removeFolder(rules);
-          await admin.link(rules, `${path}/sub`);
-          const out = await admin.setAcl(at, entries);
-          landed = (await admin.find([out.id])).get(out.id)?.path;
-          // The agent has the project `rw`; the list makes it `r` for this one file.
-          await soon(() => status(as(agent).write(theirs, Buffer.from("x")))).toBe(403);
-          return out;
+        within(folders) {
+          const own = admin.within(folders);
+          return {
+            ...own,
+            async setAcl(at, entries) {
+              if (at !== `${rules}/brownie.rules`) return own.setAcl(at, entries);
+              await admin.move(path, among);
+              await admin.removeFolder(rules);
+              await admin.link(rules, `${among}/sub`);
+              const out = await own.setAcl(at, entries);
+              landed = (await admin.find([out.id])).get(out.id)?.path;
+              // The agent has the project `rw`; the list makes it `r` for this one file.
+              const file = `${among}/sub/brownie.rules`;
+              await soon(() => status(as(agent).write(file, Buffer.from("x")))).toBe(403);
+              return out;
+            },
+          };
         },
       };
       const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
@@ -294,9 +304,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
           await expect(start(acl, agent, "codex", drive)).rejects.toThrow(
             ".codex-home/rules isn't a folder. Delete it and start again.",
           );
+        // The folder is put back in a job of its own.
         await acl.attempt([]);
-        expect(landed).toBe(theirs);
-        expect(await reads(agent, theirs)()).toBe("theirs");
+        await acl.attempt([]);
+        expect(landed).toBe(`${among}/sub/brownie.rules`);
+        await soon(reads(agent, theirs)).toBe("theirs");
         await soon(() => status(as(agent).write(theirs, Buffer.from("more")))).toBe(200);
       } finally {
         acl.stop();
@@ -487,7 +499,7 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     const t = await createTestDb();
     const tokens = new DriveTokens(driveIssuer(secret as string));
     const root = `/int-${randomUUID().slice(0, 8)}`;
-    const real = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const real = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const drive = driveInFolder(real, root);
     const agent = async (kind: "persistent" | "ephemeral" | "session", reportsTo?: string) => {
       const id = randomUUID();

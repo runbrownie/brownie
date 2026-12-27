@@ -15,6 +15,14 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
   });
   return {
     as: (principalId) => driveInFolder(drive.as(principalId), root),
+    // `stat` and `list` stay this client's own.
+    within(folders) {
+      return {
+        ...driveInFolder(drive.within(folders.map(to)), root),
+        stat: (p) => this.stat(p),
+        list: (p) => this.list(p),
+      };
+    },
     async stat(p) {
       const e = await drive.stat(to(p));
       return e && entry(e);

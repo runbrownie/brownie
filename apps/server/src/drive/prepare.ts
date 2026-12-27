@@ -18,9 +18,16 @@ import {
   type OrgHuman,
   type Writer,
 } from "../workspace/instructions.ts";
-import { type AclEntry, type DriveClient, noAnswer } from "./client.ts";
+import {
+  type AclEntry,
+  DRIVE_LINK_LEADS_OUT,
+  DRIVE_OUTSIDE_FOLDER,
+  type DriveClient,
+  DriveError,
+  noAnswer,
+} from "./client.ts";
 import { onRunner, removeLinkedFolder } from "./folders.ts";
-import { agentFolder, kitSkillFolder } from "./layout.ts";
+import { accountFolder, agentFolder, agyAccountFolder, kitSkillFolder } from "./layout.ts";
 
 export interface PrepareInput {
   /** The workspace owner: its folder holds every config folder of the workspace, and its subject reads them. */
@@ -108,6 +115,14 @@ export async function resolveSkills(
   return out;
 }
 
+/** The folder of the account a sign-in runs on; undefined for any other credential. */
+function accountFolderOf({ kind, accountKey }: PrepareInput["credential"]): string | undefined {
+  if (accountKey === undefined) return undefined;
+  if (kind === "chatgpt") return accountFolder(accountKey);
+  if (kind === "google") return agyAccountFolder(accountKey);
+  return undefined;
+}
+
 /** A carried kit's bundled skill that isn't where the kit's scan found it: the start fails closed. */
 const KIT_SKILL_CHANGED = "A kit this agent carries has errors.";
 
@@ -118,7 +133,7 @@ const sameEntries = (a: AclEntry[], b: AclEntry[]): boolean => {
 };
 
 /**
- * Runners spec §7.6: what the server writes for a start, through the drive with the admin token, into the process's
+ * Runners spec §7.6: what the server writes for a start, with a token for the agent's folder, into the process's
  * config folder (`/agents/<owner>/.claude-config[-<session>]`, `.codex-home[-<session>]`): the harness's settings, MCP
  * config, rules and instruction file, each read-only for the agent (`generatedAcl`), its skills as server links, and
  * a ChatGPT agent's `auth.json` link to its account file, re-created when missing (spec §10.3).
@@ -131,7 +146,7 @@ export class DrivePrepare {
     private readonly d: {
       drive: DriveClient;
       /** The drive as `AclSync` calls it, each call with its time limit: for the start's list writes. */
-      aclDrive: Pick<DriveClient, "setAcl">;
+      aclDrive: Pick<DriveClient, "within">;
       /** Every listed Library skill resolves through the Library at a start (spec §6.4). */
       library: Pick<LibraryIndex, "resolveSkill">;
       harnesses: HarnessRegistry;
@@ -154,8 +169,11 @@ export class DrivePrepare {
        * again (`AclSync.listReachedShared`), and the start fails.
        */
       listReachedShared: (ownerId: string, id: string) => Promise<boolean>;
-      /** What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`). */
-      log?: { info(o: object, msg: string): void };
+      /**
+       * What a start repaired (a ChatGPT link an agent's own refresh deleted, `chatgpt.link_restored`), and the drive's
+       * error of a start refused in the agent's folder (`start.outside_folder`).
+       */
+      log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void };
       /**
        * A start found its account file unusable (runners spec §10.3, T-23 spec §8; `AccountLostError`):
        * `SignInLost.raise` marks the sign-in of `kind` lost while the file is still the one read (`etag`, undefined
@@ -169,11 +187,29 @@ export class DrivePrepare {
     },
   ) {}
 
+  /** A refusal in the agent's folder is told to people; one in the account's folder stays the drive's error. */
   async prepare(i: PrepareInput): Promise<Prepared> {
-    const { drive } = this.d;
+    try {
+      return await this.writeFiles(i);
+    } catch (err) {
+      const folders = err instanceof DriveError ? err.folders : undefined;
+      if (folders?.length !== 1 || folders[0] !== agentFolder(i.ownerRef)) throw err;
+      this.d.log?.warn({ err, agent: i.handle }, "start.outside_folder");
+      throw new WorkspaceError(
+        `Couldn't start @${i.handle}. ${DRIVE_OUTSIDE_FOLDER}`,
+        undefined,
+        DRIVE_LINK_LEADS_OUT,
+      );
+    }
+  }
+
+  private async writeFiles(i: PrepareInput): Promise<Prepared> {
     const { config } = i.effective;
     const adapter = this.d.harnesses.get(config.harness);
     const folder = agentFolder(i.ownerRef);
+    const drive = this.d.drive.within([folder]);
+    const aclDrive = this.d.aclDrive.within([folder]);
+    const account = accountFolderOf(i.credential);
     const configFolder = adapter.processDir(folder, i.ref, i.owner);
     await removeLinkedFolder(drive, configFolder, configFolder);
     const skills = await this.skills(i);
@@ -212,7 +248,7 @@ export class DrivePrepare {
       // A list written on a link goes to what it links to.
       await removeLinkedFolder(drive, configFolder, inFolder);
       if ((await drive.stat(path))?.kind !== "file") throw taken();
-      const { id } = await this.d.aclDrive.setAcl(path, acl).catch((err) => {
+      const { id } = await aclDrive.setAcl(path, acl).catch((err) => {
         // Also when the list is still right at the end of the start: access may change before the late write lands.
         if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
         throw err;
@@ -229,6 +265,7 @@ export class DrivePrepare {
     try {
       const prepared = await this.workspace(adapter, {
         drive,
+        ...(account ? { accountDrive: this.d.drive.within([account]) } : {}),
         agentFolder: folder,
         configFolder,
         driveRoot: i.driveRoot,

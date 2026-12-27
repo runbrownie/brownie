@@ -894,6 +894,24 @@ test("signing in again with the same account rewrites the file and updates the o
   expect(restarts).toEqual([a]);
 });
 
+test("a sign-in again whose account file the drive refuses fails and changes nothing", async () => {
+  await t.db
+    .update(schema.credentials)
+    .set({ rejectedAt: new Date(), lastError: "x" })
+    .where(eq(schema.credentials.name, "chat-a"));
+  const [before, file] = [await rowOf("chat-a"), await accountText("acct-a")];
+  restarts.length = 0;
+  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.link(accountFolder("acct-a"), "/elsewhere/x");
+  await expect(
+    svc.fromChatgptSignIn({ userId: "u-or", accountId: "acct-a", bytes: authBytes("refused") }),
+  ).rejects.toThrow("Could not store the ChatGPT sign-in.");
+  await drive.unlink(accountFolder("acct-a"));
+  expect(await rowOf("chat-a")).toEqual(before);
+  expect(await accountText("acct-a")).toBe(file);
+  expect(restarts).toEqual([]);
+});
+
 test("a shorter rewrite leaves no tail of the old bytes", async () => {
   await svc.fromChatgptSignIn({ userId: "u-or", accountId: "acct-a", bytes: authBytes("s") });
   expect(await accountText("acct-a")).toBe(authBytes("s").toString("utf8"));
