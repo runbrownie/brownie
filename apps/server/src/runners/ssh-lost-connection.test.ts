@@ -87,12 +87,12 @@ async function world() {
   writeFileSync(bundle, "#!/bin/sh\necho bwn\n");
   // The machine's checks (FUSE and its configuration) are this computer's, not the subject here.
   vi.spyOn(SshHostIsolation.prototype, "check").mockResolvedValue([]);
-  const t = await makeTestApp({
-    env: { BROWNIE_CLI_BUNDLE: bundle, BROWNIE_DRIVE_SOCKET: path.join(dir, "drive.sock") },
-  });
+  const env = { BROWNIE_CLI_BUNDLE: bundle, BROWNIE_DRIVE_SOCKET: path.join(dir, "drive.sock") };
+  const t = await makeTestApp({ env });
+  let app = t.app;
   closers.push(async () => {
     for (const pid of [...pids(), ...mounts()]) if (alive(pid)) process.kill(pid, "SIGKILL");
-    await t.app.close();
+    await app.close();
     await ssh.close();
     await t.close();
     rmSync(dir, { recursive: true, force: true });
@@ -100,7 +100,7 @@ async function world() {
 
   const { cookie } = await t.signUpUser();
   const call = async (method: "POST" | "GET" | "DELETE", url: string, payload?: object) => {
-    const r = await t.app.inject({
+    const r = await app.inject({
       method,
       url,
       headers: { cookie },
@@ -147,6 +147,12 @@ async function world() {
   return {
     ssh,
     t,
+    app: () => app,
+    /** Brownie stops and starts again on the same database. */
+    restart: async () => {
+      await app.close();
+      app = (await t.reopen({ env })).app;
+    },
     ref,
     call,
     row,
@@ -175,7 +181,7 @@ async function world() {
     },
     online: async () => {
       await ssh.listenAgain();
-      await until(() => expect(t.app.runners.status("gpu-box").state).toBe("ready"), 90_000);
+      await until(() => expect(app.runners.status("gpu-box").state).toBe("ready"), 90_000);
     },
   };
 }
@@ -258,12 +264,12 @@ test("an agent terminated while its machine is offline is reaped on reconnect", 
   const w = await world();
   await w.start();
   await w.offline();
-  const rt = await runtimeOf(w.t.app, "dev");
+  const rt = await runtimeOf(w.app(), "dev");
   if (!rt) throw new Error("no runtime");
   // A seeded agent is persistent, which the API refuses to terminate; spawned ones are what this covers.
   await w.t.sql`update agents set kind = 'ephemeral' where id = ${rt.agent.id}`;
   rt.agent = { ...rt.agent, kind: "ephemeral" };
-  await w.t.app.terminator.terminate(rt.agent.id, null);
+  await w.app().terminator.terminate(rt.agent.id, null);
 
   await w.online();
 
@@ -301,7 +307,7 @@ test("a reap that fails after the reconnect leaves the agent as it was, reported
 test("a connection lost while the agent is being stopped still counts its process as left", async () => {
   const w = await world();
   await w.start();
-  const rt = await runtimeOf(w.t.app, "dev");
+  const rt = await runtimeOf(w.app(), "dev");
   // The stop waits for the process to exit; the connection is lost first.
   const archiving = w.call("POST", `/api/agents/${w.ref}/archive`, { confirm: true });
   await w.until(async () => expect((await w.row()).archived_at).not.toBeNull());
@@ -318,7 +324,7 @@ test("a connection lost while the agent is being stopped still counts its proces
 
 test("a recovery settles an agent marked stop_failed behind its runtime, and wakes one left without error", async () => {
   const w = await world();
-  const rt = await runtimeOf(w.t.app, "dev");
+  const rt = await runtimeOf(w.app(), "dev");
   const [runner] = await w.t.sql`select id from runners where name = 'gpu-box'`;
   if (!rt || !runner) throw new Error("no runtime or runner");
   // As a failed removal of a moved agent records it: in the database only.
@@ -342,4 +348,48 @@ test("a recovery settles an agent marked stop_failed behind its runtime, and wak
     runtime_journal: null,
   });
   expect(w.pids()).toEqual([]);
+});
+
+test.each(["offline", "back"] as const)(
+  "Brownie restarted while the machine is offline stops the process once it can (machine %s at the start)",
+  async (machine) => {
+    const w = await world();
+    await w.start();
+    await w.offline();
+    if (machine === "back") await w.ssh.listenAgain();
+
+    await w.restart();
+    if (machine === "offline") {
+      expect(w.living()).toHaveLength(1);
+      await w.ssh.listenAgain();
+    }
+
+    await w.until(async () => {
+      expect(await w.row()).toMatchObject({
+        status: "hibernated",
+        error_kind: null,
+        runtime_journal: null,
+      });
+    }, 90_000);
+    expect(w.living()).toEqual([]);
+  },
+);
+
+test("an agent restored while its machine is offline keeps its new process and mount", async () => {
+  const w = await world();
+  await w.start();
+  await w.offline();
+  await w.call("POST", `/api/agents/${w.ref}/archive`, { confirm: true });
+  await w.until(async () => expect((await w.row()).archived_at).not.toBeNull());
+  expect((await w.call("POST", `/api/agents/${w.ref}/unarchive`)).code).toBeLessThan(300);
+
+  await w.online();
+  await w.until(() => expect(w.living()).toEqual([]));
+  await w.send();
+
+  await w.until(() => expect(w.pids()).toHaveLength(2));
+  await w.until(async () => expect((await w.row()).runtime_journal?.proc).toBeDefined());
+  await new Promise((r) => setTimeout(r, 3000));
+  expect(w.living()).toEqual([w.pids()[1]]);
+  expect(w.mounts()).toHaveLength(1);
 });
