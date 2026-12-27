@@ -184,19 +184,27 @@ export function othersLiveIn(
 }
 
 /**
- * A drive token for a workspace's owner, its row read at each call: an owner that is archived, terminated or gone gets
- * none (its mount's writes stop there, and a start of it fails).
+ * The drive generation of a workspace's owner, its row read at each call. Throws for an owner that is archived,
+ * terminated or gone: it gets no drive token (its mount's writes stop there, and a start of it fails).
  */
+export async function ownerDriveGeneration(
+  store: Pick<EventStore, "agentByIdSystem">,
+  ownerId: string,
+): Promise<number> {
+  const owner = await store.agentByIdSystem(ownerId);
+  if (!owner) throw new Error(`No agent ${ownerId}: it gets no drive token.`);
+  if (owner.terminatedAt) throw new AgentTerminatedError(owner.handle);
+  if (owner.archivedAt) throw new AgentArchivedError(owner.handle);
+  return owner.driveGeneration;
+}
+
+/** A drive token for a workspace's owner, only while it is live (`ownerDriveGeneration`). */
 export async function ownerDriveToken(
   store: Pick<EventStore, "agentByIdSystem">,
   tokens: Pick<DriveTokens, "workload">,
   ownerId: string,
 ): Promise<string> {
-  const owner = await store.agentByIdSystem(ownerId);
-  if (!owner) throw new Error(`No agent ${ownerId}: it gets no drive token.`);
-  if (owner.terminatedAt) throw new AgentTerminatedError(owner.handle);
-  if (owner.archivedAt) throw new AgentArchivedError(owner.handle);
-  return tokens.workload(ownerId, owner.driveGeneration);
+  return tokens.workload(ownerId, await ownerDriveGeneration(store, ownerId));
 }
 
 /** The agent's `runtime_journal`; a failed read throws (the process did exit, but nothing could be verified or reaped). */

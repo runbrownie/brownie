@@ -283,7 +283,9 @@ export class HostIsolation implements RunnerIsolation {
     });
     const rotate = setInterval(() => {
       this.tokenFor(w.ownerId, drive).then(
-        (t) => writeTokenFileSync(tokenFile, t),
+        (t) => {
+          if (this.mounts.get(w.ownerRef) === m) writeTokenFileSync(tokenFile, t); // else it ended, its file with it
+        },
         () => {}, // the next tick tries again (an ended owner is refused); the token there has the rest of its hour
       );
     }, TOKEN_ROTATE_MS);

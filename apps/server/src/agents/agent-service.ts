@@ -71,7 +71,12 @@ import { moveToParent } from "../sessions/redirect.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import type { AgentRuntime, RuntimeLog } from "./agent-runtime.ts";
+import {
+  type AgentRuntime,
+  type ArchiveStopLimit,
+  archiveStopLimit,
+  type RuntimeLog,
+} from "./agent-runtime.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { configRefs } from "./config-service.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -1858,9 +1863,11 @@ export class AgentService {
   private async archiveRow(
     row: AgentRow,
     by: Archiver,
-    o: { confirm: boolean; withParent: boolean; idle?: boolean },
+    o: { confirm: boolean; withParent: boolean; idle?: boolean; stopLimit?: ArchiveStopLimit },
   ): Promise<boolean> {
     const { db, runtimes } = this.d;
+    /** One for all its sessions: their workloads' stops hold up this agent's own archive no longer than one would. */
+    const sessionStops = archiveStopLimit();
     const isSession = row.kind === "session";
     let before: Awaited<ReturnType<AgentService["snapshot"]>> | undefined;
     /** What the confirm covered: the sessions and working spawned agents of the first read. */
@@ -1911,7 +1918,11 @@ export class AgentService {
           .from(schema.agents)
           .where(eq(schema.agents.id, b.id));
         if (sessionRow && !sessionRow.archivedAt)
-          await this.archiveRow(sessionRow, by, { confirm: true, withParent: true });
+          await this.archiveRow(sessionRow, by, {
+            confirm: true,
+            withParent: true,
+            stopLimit: sessionStops,
+          });
       }
       // A session's spawned agents end with it (§8.4), Brownie as the actor, before the session is archived. The idle
       // end reads their status once more right before: one that started working since is never ended unconfirmed.
@@ -1984,7 +1995,7 @@ export class AgentService {
     const actor = by?.actor;
     const rt = await runtimes.get(row.id);
     // Only this agent's process stops (B1): a session's parent shares its workspace and keeps running.
-    rt?.markArchived(actor ? actorMention(actor) : "@brownie");
+    rt?.markArchived(actor ? actorMention(actor) : "@brownie", o.stopLimit);
     // Before the stop (up to ~13 s): the rows moved to the parent must not be handed to this runtime meanwhile.
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
     await this.stopArchived(row.id, rt, "Stopping an archived agent failed");

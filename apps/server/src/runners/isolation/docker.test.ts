@@ -26,6 +26,7 @@ import type { WorkloadSpec } from "../types.ts";
 import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
 import { DockerIsolation, MOUNT_HEALTH_MS, TOKEN_ROTATE_MS } from "./docker.ts";
+import { ownerDriveGeneration } from "./host-shared.ts";
 
 /** This runner's id: the runner label of its browsers. */
 const TEST_RUNNER_ID = "00000000-0000-4000-8000-0000000000d1";
@@ -245,7 +246,7 @@ const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 function driveIsolation(
   o: {
     mountReadyMs?: number;
-    generationOf?: () => number;
+    generationOf?: () => number | Promise<number>;
     platform?: NodeJS.Platform;
     connection?: FakeConnection;
   } = {},
@@ -806,14 +807,55 @@ test("a stop that fails still ends the token writes", async () => {
   expect(tokenWrites()).toHaveLength(1);
 });
 
-test("an archive's stop of a workload its exit already stopped does nothing, and no token follows", async () => {
+test.each([
+  ["archived", { archivedAt: new Date() }],
+  ["terminated", { terminatedAt: new Date() }],
+  ["gone", undefined],
+] as const)(
+  "an owner that is %s gets no more tokens, also while its stop waits for its turn",
+  async (_, ended) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const live = { handle: "ada", driveGeneration: 3 };
+    let row: object | undefined = live;
+    const { iso, generations } = driveIsolation({
+      generationOf: () =>
+        ownerDriveGeneration({ agentByIdSystem: async () => row as never }, OWNER.ownerId),
+    });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+    expect(generations).toEqual([3, 3]);
+
+    let free = () => {};
+    const held = hosts.containerOp(OWNER.ownerId, () => new Promise<void>((r) => (free = r)));
+    row = ended && { ...live, ...ended };
+    const stopping = iso.stop(OWNER, OWNER.ownerId);
+    docker.restart(sidecarId()); // its mount has no token: each check would write one
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(generations).toEqual([3, 3]);
+    expect(tokenWrites()).toHaveLength(2);
+
+    free();
+    await held;
+    await stopping;
+    await expect(iso.ensure(SPEC, new AbortController().signal)).rejects.toThrow();
+    expect(generations).toEqual([3, 3]);
+  },
+);
+
+test("a workload moved away while its owner is read for a token gets none", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const { iso } = driveIsolation();
+  let read: Promise<number> | number = 3;
+  const { iso, generations } = driveIsolation({ generationOf: () => read });
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
   await iso.ensure(SPEC, new AbortController().signal);
-  await iso.stop(OWNER, OWNER.ownerId);
-  expect(await iso.stop(OWNER, OWNER.ownerId)).toBeUndefined();
-  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  let answer = (_: number) => {};
+  read = new Promise<number>((r) => (answer = r));
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  iso.forget(OWNER);
+  answer(4);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(generations).toEqual([3]);
   expect(tokenWrites()).toHaveLength(1);
 });
 

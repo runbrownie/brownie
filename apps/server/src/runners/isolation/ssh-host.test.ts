@@ -19,6 +19,7 @@ import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { ARCHIVED_STOP_MS } from "../../agents/agent-runtime.ts";
 import { EventStore } from "../../agents/event-store.ts";
+import { ev } from "../../agents/testing/fake-driver.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
 import { RuntimeHarness } from "../../agents/testing/runtime-harness.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
@@ -738,39 +739,51 @@ test.each(["running", "asleep"] as const)(
   60_000,
 );
 
-test("an archive doesn't wait for an SSH machine that stopped answering; a restore mounts again once it answers", async () => {
-  const { s, c } = await connected();
-  const a = await running(s, c, { mountStopMs: 200 });
-  const pid = a.mountPid();
-  await a.h.rt.hibernate("warm_window");
-  await a.h.rt.settled();
-  // Every command is taken and never answered.
-  const shell = s.exec;
-  s.exec = () => {};
-  // The archive's own limit, sooner.
-  const setTimeout_ = globalThis.setTimeout;
-  const timer = vi
-    .spyOn(globalThis, "setTimeout")
-    .mockImplementation(((fn: () => void, ms?: number) =>
-      setTimeout_(fn, ms === ARCHIVED_STOP_MS ? 300 : ms)) as typeof globalThis.setTimeout);
+test.each(["asleep", "with work cut short"] as const)(
+  "an archive of an agent %s doesn't wait for an SSH machine that stopped answering; a restore mounts again once it answers",
+  async (how) => {
+    const { s, c } = await connected();
+    const a = await running(s, c, { mountStopMs: 200 });
+    const pid = a.mountPid();
+    if (how === "asleep") await a.h.rt.hibernate("warm_window");
+    else
+      a.h.driver.last.emit(
+        ev.taskStarted("t1", { callId: "u1" }),
+        ev.background([{ taskId: "t1", description: "job" }]),
+      );
+    await a.h.rt.settled();
+    // Every command is taken and never answered.
+    const shell = s.exec;
+    s.exec = () => {};
+    // The archive's own limit, and what is left of it, sooner.
+    const setTimeout_ = globalThis.setTimeout;
+    const timer = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn: () => void, ms = 0) =>
+        setTimeout_(
+          fn,
+          ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS ? 300 : ms,
+        )) as typeof globalThis.setTimeout);
 
-  const began = Date.now();
-  await a.archive();
+    const began = Date.now();
+    await a.archive();
 
-  expect(Date.now() - began).toBeLessThan(3000);
-  timer.mockRestore();
-  expect(alive(pid)).toBe(true);
-  expect(await signedInAnHour(a.signed)).toBe(0);
+    expect(Date.now() - began).toBeLessThan(3000);
+    timer.mockRestore();
+    expect(alive(pid)).toBe(true);
+    expect(await signedInAnHour(a.signed)).toBe(0);
 
-  s.exec = shell;
-  const before = a.signed.length;
-  await a.restoreAndStart();
-  await vi.waitFor(() => expect(a.mountPid()).not.toBe(pid));
-  expect(alive(a.mountPid())).toBe(true);
-  expect(a.signed).toHaveLength(before + 1);
-  expect(a.token()).toBe(`token-${a.signed.length}`);
-  expect(await signedInAnHour(a.signed)).toBe(2);
-}, 60_000);
+    s.exec = shell;
+    const before = a.signed.length;
+    await a.restoreAndStart();
+    await vi.waitFor(() => expect(a.mountPid()).not.toBe(pid));
+    expect(alive(a.mountPid())).toBe(true);
+    expect(a.signed).toHaveLength(before + 1);
+    expect(a.token()).toBe(`token-${a.signed.length}`);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+  },
+  60_000,
+);
 
 test("an archive with the SSH connection lost succeeds, and nothing is signed after it", async () => {
   const { s, c } = await connected();
@@ -809,3 +822,51 @@ test("an SSH Host signs only for an owner that is live, read at each token", asy
   hosts.release(owner.ownerId, "session-2");
   await host.stop(owner, owner.ownerId);
 }, 60_000);
+
+test.each(["read", "written"] as const)(
+  "a token being %s when an SSH Host's mount ends leaves no token file",
+  async (step) => {
+    const { s, c } = await connected();
+    tokenClock();
+    let hold = false;
+    let reached = false;
+    let go = () => {};
+    const held = new Promise<void>((r) => {
+      go = r;
+    });
+    const wait = async () => {
+      hold = false;
+      reached = true;
+      await held;
+    };
+    const slowStore = {
+      agentByIdSystem: async (id: string) => {
+        if (hold && step === "read") await wait();
+        return store.agentByIdSystem(id);
+      },
+      listAgents: store.listAgents.bind(store),
+    };
+    const host = isolation(c, { store: slowStore as never });
+    const { owner, spec } = await agent(`a-late-${step}`, `late${step}`);
+    await host.ensure(spec, new AbortController().signal);
+    const file = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.token`);
+    expect(existsSync(file)).toBe(true);
+    const shell = s.exec;
+    s.exec = (command, channel, script) => {
+      if (hold && step === "written" && script.includes("/bin/mv -f") && script.includes(".token"))
+        void wait().then(() => shell(command, channel, script));
+      else shell(command, channel, script);
+    };
+
+    hold = true;
+    for (const tick of [...tokenTimers.values()]) tick();
+    await vi.waitFor(() => expect(reached).toBe(true));
+    const stopping = host.stop(owner, owner.ownerId);
+    setTimeout(go, 1000);
+    await stopping;
+    await held;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(existsSync(file)).toBe(false);
+  },
+  30_000,
+);

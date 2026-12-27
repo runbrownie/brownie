@@ -144,31 +144,147 @@ test("a stop that fails doesn't fail the archive: no more tokens, and a restore 
   expect(await signedInAnHour(cpo)).toBe(2);
 }, 30_000);
 
-test("a stop that never answers holds up neither the archive nor its lists", async () => {
-  // A seeded agent is on no list yet: a restore writes them.
-  await archive(cpo);
-  await t.app.agents.unarchive(cpo.ref, human());
-  await wake(cpo);
-  await sleep(cpo);
-  const lists = () => JSON.stringify(t.drive.acl(EVERYONE) ?? []);
-  expect(lists()).toContain(cpo.id);
-  // The limit's own timer, sooner.
-  const setTimeout_ = globalThis.setTimeout;
-  vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) =>
-    setTimeout_(fn, ms === ARCHIVED_STOP_MS ? 500 : ms)) as typeof globalThis.setTimeout);
+/**
+ * `HostIsolation.stop` never answers, and the archive's limit passes sooner: a wait of (nearly) `ARCHIVED_STOP_MS` takes
+ * 200 ms, with `Date.now` moved on by the whole of it. `waited` is the sum of those waits.
+ */
+function stopNeverAnswers() {
+  const { setTimeout } = globalThis;
+  const { now } = Date;
+  let waited = 0;
+  const spies = [
+    vi.spyOn(Date, "now").mockImplementation(() => now.call(Date) + waited),
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) =>
+      ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS
+        ? setTimeout(() => {
+            waited += ms;
+            fn();
+          }, 200)
+        : setTimeout(fn, ms)) as typeof globalThis.setTimeout),
+  ];
   const stop = vi
     .spyOn(HostIsolation.prototype, "stop")
     .mockImplementation(() => new Promise(() => {}));
+  return {
+    stop,
+    waited: () => waited,
+    restore: () => {
+      for (const s of [...spies, stop]) s.mockRestore();
+    },
+  };
+}
+/** A seeded agent is on no list yet: a restore writes them. */
+async function onLists() {
+  await archive(cpo);
+  await t.app.agents.unarchive(cpo.ref, human());
+}
+const lists = () => JSON.stringify(t.drive.acl(EVERYONE) ?? []);
+/** The process has a background task running: its stop cuts work short. */
+async function busy(a: { handle: string }, p: FakeProcess) {
+  p.emit(
+    ev.taskStarted("t1", { callId: "u1" }),
+    ev.background([{ taskId: "t1", description: "job" }]),
+  );
+  await (await runtimeOf(t.app, a.handle))?.settled();
+}
+
+test("a stop that never answers holds up neither the archive nor its lists", async () => {
+  await onLists();
+  await wake(cpo);
+  await sleep(cpo);
+  expect(lists()).toContain(cpo.id);
+  const slow = stopNeverAnswers();
   let done = false;
   const ended = archive(cpo).finally(() => {
     done = true;
   });
-  await vi.waitFor(() => expect(stop).toHaveBeenCalled());
+  await vi.waitFor(() => expect(slow.stop).toHaveBeenCalled());
   await vi.waitFor(() => expect(lists()).not.toContain(cpo.id));
   expect(done).toBe(false);
   await ended;
+  expect(slow.waited()).toBe(ARCHIVED_STOP_MS);
   expect(await signedInAnHour(cpo)).toBe(0);
-  stop.mockRestore();
+  slow.restore();
+}, 30_000);
+
+test("an agent archived with work cut short waits once for a stop that never answers, and can be restored", async () => {
+  const p = await wake(cpo);
+  await busy(cpo, p);
+  const slow = stopNeverAnswers();
+
+  await archive(cpo);
+
+  expect(p.stopped).toBe(true);
+  expect(slow.waited()).toBeLessThanOrEqual(ARCHIVED_STOP_MS);
+  expect((await agentRowOf(t.app, "cpo"))?.errorKind).toBeNull();
+  expect(await signedInAnHour(cpo)).toBe(0);
+  slow.restore();
+
+  await t.app.agents.unarchive(cpo.ref, human());
+  await wake(cpo);
+  expect(mounted(cpo)).toBe(true);
+  expect(await signedInAnHour(cpo)).toBe(2);
+}, 30_000);
+
+test.each(["asleep", "with work cut short"] as const)(
+  "two sessions %s whose stops never answer hold up their agent's archive for one limit in all",
+  async (how) => {
+    await onLists();
+    await wake(cpo);
+    const sessions = [await session("one"), await session("two")];
+    for (const s of sessions)
+      if (how === "asleep") await sleep(s.session);
+      else await busy(s.session, s.p);
+    await sleep(cpo);
+    expect(lists()).toContain(cpo.id);
+    const slow = stopNeverAnswers();
+
+    const ended = archive(cpo);
+    await vi.waitFor(() => expect(lists()).not.toContain(cpo.id), {
+      timeout: 10_000,
+      interval: 10,
+    });
+
+    expect(slow.waited()).toBeLessThanOrEqual(ARCHIVED_STOP_MS);
+    await ended;
+    for (const s of sessions) {
+      const row = await agentRowOf(t.app, s.session.handle);
+      expect(row?.archivedAt).not.toBeNull();
+      expect(row?.errorKind).toBeNull();
+    }
+    expect(await signedInAnHour(cpo)).toBe(0);
+    slow.restore();
+  },
+  30_000,
+);
+
+test("archiving a sleeping session beside a live one keeps the mount and its tokens", async () => {
+  await wake(cpo);
+  const one = await session("one");
+  const two = await session("two");
+  await sleep(one.session);
+  await sleep(cpo);
+
+  await archive(one.session);
+
+  expect(two.p.stopped).toBe(false);
+  expect(mounted(cpo)).toBe(true);
+  expect(await signedInAnHour(cpo)).toBe(2);
+}, 30_000);
+
+test("archiving a sleeping session with nothing else running ends the idle mount, and its agent's next start mounts again", async () => {
+  await wake(cpo);
+  const one = await session("one");
+  await sleep(one.session);
+  await sleep(cpo);
+
+  await archive(one.session);
+
+  expect(mounted(cpo)).toBe(false);
+  expect(await signedInAnHour(cpo)).toBe(0);
+  await wake(cpo);
+  expect(mounted(cpo)).toBe(true);
+  expect(await signedInAnHour(cpo)).toBe(2);
 }, 30_000);
 
 test("archiving one session keeps the mount and tokens of its agent and its other session", async () => {

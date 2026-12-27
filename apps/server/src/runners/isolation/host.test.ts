@@ -29,6 +29,7 @@ import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
 import type { Workload, WorkloadSpec } from "../types.ts";
 import { HostIsolation } from "./host.ts";
+import { TOKEN_ROTATE_MS } from "./host-shared.ts";
 
 /** A drive for a Host that never mounts in its test (a stop, the base env). */
 const NO_MOUNT = {
@@ -901,4 +902,33 @@ test("a slow stop never reaps what a later start journaled, and that start has i
   expect(pidAlive(first)).toBe(false);
   expect(mm.pid()).not.toBe(first);
   expect(pidAlive(mm.pid())).toBe(true);
+});
+
+test("a refresh under way when the mount ends leaves no token file", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const mm = fakeMindmount(SERVE);
+  const row = { handle: "ada", driveGeneration: 3 } as never;
+  let read: Promise<never> | undefined;
+  const { host, home } = hostWith(mm.bin, undefined, {
+    store: {
+      agentByIdSystem: async () => {
+        const held = read;
+        read = undefined;
+        return held ?? row;
+      },
+      listAgents: async () => [],
+    },
+  });
+  const file = path.join(home, ".brownie", "run", "ada.token");
+  await host.ensure(spec(), new AbortController().signal);
+  expect(existsSync(file)).toBe(true);
+  let answer = (_: never) => {};
+  read = new Promise<never>((r) => {
+    answer = r;
+  });
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  await host.stop({ ownerId: "o1", ownerRef: "ada" }, "o1");
+  answer(row);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(existsSync(file)).toBe(false);
 });

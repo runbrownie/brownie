@@ -181,6 +181,8 @@ type SshMount = {
   journalFile: string;
   /** The mount process's pid on the host, once journaled. */
   pid?: number;
+  /** The last refresh of its token file: the mount's end removes the file only after it. */
+  writing?: Promise<void>;
   /** Set once the mount is being ended: every end of it waits for the same one. */
   ending?: Promise<void>;
 };
@@ -481,7 +483,11 @@ export class SshHostIsolation implements RunnerIsolation {
     })();
     const rotate = setInterval(() => {
       this.tokenFor(w.ownerId)
-        .then((t) => this.writePrivate(tokenFile, t))
+        .then((t) => {
+          if (this.mounts.get(ref) !== m) return; // it ended, its file with it
+          m.writing = this.writePrivate(tokenFile, t);
+          return m.writing;
+        })
         .catch(() => {}); // the next tick tries again (an ended owner is refused); the token there has the rest of its hour
     }, TOKEN_ROTATE_MS);
     rotate.unref();
@@ -626,6 +632,7 @@ export class SshHostIsolation implements RunnerIsolation {
     }
     const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
     await this.step(MOUNT_POINT_UNMOUNT, [m.mountPoint, fusermount]).catch(() => undefined);
+    await m.writing?.catch(() => undefined);
     if (!this.mounts.has(ownerRef))
       await c
         .run(["/bin/rm", "-f", "--", m.tokenFile, m.configFile], { timeoutMs: STEP_MS })

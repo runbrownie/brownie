@@ -592,8 +592,11 @@ export const stopFailedMessage = (pid: number | undefined) =>
 const previousProcessMessage = (pid: number | undefined) =>
   `The agent's previous process couldn't be stopped. Check the host${pid ? ` (pid ${pid})` : ""}, then restart again.`;
 
-/** How long an archive waits for the workload to stop on its runner (`stopArchivedWorkload`). */
+/** How long an archive waits in all for workloads to stop on their runners (`ArchiveStopLimit`). */
 export const ARCHIVED_STOP_MS = 10_000;
+/** What is left of an archive's wait for workload stops. An agent's sessions, archived before it, share one. */
+export type ArchiveStopLimit = { leftMs: number };
+export const archiveStopLimit = (): ArchiveStopLimit => ({ leftMs: ARCHIVED_STOP_MS });
 /** A start refused because the agent was terminated (S7 §8 step 1): not recorded as a start failure. */
 const TERMINATED_START = "The agent was terminated.";
 
@@ -771,6 +774,8 @@ export class AgentRuntime {
   private archived: boolean;
   /** Who archived the agent (`markArchived`), for the hand-back that ends a takeover (viewport spec §5.6). */
   private archivedBy: string | undefined;
+  /** What this archive may still wait for its workload to stop. */
+  private archiveStop = archiveStopLimit();
   // S7 §8 step 1: the termination latch, separate from `archived` (which reload reassigns from the row). Only ever OR'd
   // in from `terminated_at` and cleared only by `unmarkTerminated()`. `terminationCommitted`: the row says so (the
   // status shows it, arriving rows are rejected); a provisional latch only holds everything still.
@@ -3013,9 +3018,10 @@ export class AgentRuntime {
    * Synchronous: the archive route calls it before it stops the process, so no new send gets in. `by` is who archived
    * it (a mention), for the hand-back that ends a takeover in `stop()` (viewport spec §5.6); `@brownie` when unnamed.
    */
-  markArchived(by?: string): void {
+  markArchived(by?: string, stop = archiveStopLimit()): void {
     this.archived = true;
     this.archivedBy = by;
+    this.archiveStop = stop;
   }
 
   /**
@@ -3498,28 +3504,38 @@ export class AgentRuntime {
   /**
    * After an archive's `stop()`, whether or not a process ran: the workload stops on its runner, its drive mount with it
    * (a clean exit on a Host runner leaves the mount). As a job, so no start slips in between; nothing to do once the
-   * agent is restored. Each runner has `ARCHIVED_STOP_MS`; a stop that fails or is slower is only logged: a Host gives
-   * an archived owner no new drive token either way.
+   * agent is restored. It waits what the archive's limit has left; a stop that fails or is slower is only logged: an
+   * archived owner gets no new drive token either way.
    */
   stopArchivedWorkload(): Promise<void> {
     return this.run(async () => {
       if (!this.archived) return;
       const owner = await this.workloadRef();
-      await Promise.all(
-        this.cleanupRunners().map((r) =>
-          withTimeout(
-            r.isolation.stop(owner, this.agent.id),
-            ARCHIVED_STOP_MS,
-            `It didn't finish within ${ARCHIVED_STOP_MS / 1000} s.`,
-          ).catch((err: unknown) =>
-            this.d.log.error(
-              { err, agent: this.agent.handle, runner: r.name },
-              "stopping an archived agent's workload failed",
-            ),
-          ),
-        ),
+      const failed = (err: unknown, runner?: string) =>
+        this.d.log.error(
+          { err, agent: this.agent.handle, runner },
+          "stopping an archived agent's workload failed",
+        );
+      const stops = this.cleanupRunners().map((r) =>
+        r.isolation.stop(owner, this.agent.id).catch((err: unknown) => failed(err, r.name)),
       );
+      await this.withinArchiveLimit(Promise.all(stops)).catch(failed);
     });
+  }
+
+  /** `stop`, or a rejection once the archive's limit has passed; the time it took comes off the limit. */
+  private async withinArchiveLimit<T>(stop: Promise<T>): Promise<T> {
+    const limit = this.archiveStop;
+    const from = Date.now();
+    try {
+      return await withTimeout(
+        stop,
+        limit.leftMs,
+        `It didn't finish within the archive's ${ARCHIVED_STOP_MS / 1000} s.`,
+      );
+    } finally {
+      limit.leftMs = Math.max(0, limit.leftMs - (Date.now() - from));
+    }
   }
 
   /**
@@ -5847,13 +5863,26 @@ export class AgentRuntime {
 
   /**
    * Spec §9.2 step 1 (and §9.6, §9.7): clean up leftovers first; a local reap clears the journal's pids. False when it
-   * failed (the agent is then `stop_failed`, §9.6, and the journal keeps its pids for a later try).
+   * failed (the agent is then `stop_failed`, §9.6, and the journal keeps its pids for a later try). An archive waits
+   * only its limit: a slower cleanup goes on by itself and is no failure, the journal kept for the next start's reap.
    */
   private async cleanUpLeftovers(crash: boolean, record = true): Promise<boolean> {
     let done: CleanupResult | undefined;
+    let settled = false;
+    const cleanup = this.cleanup().finally(() => {
+      settled = true;
+    });
     try {
-      done = await this.cleanup();
+      done = await (this.archived ? this.withinArchiveLimit(cleanup) : cleanup);
     } catch (err) {
+      if (!settled) {
+        const { log } = this.d;
+        log.error({ err, agent: this.agent.handle }, "cleanup after an archive is slow");
+        cleanup.catch((late: unknown) =>
+          log.error({ err: late, agent: this.agent.handle }, "cleanup after an archive failed"),
+        );
+        return true;
+      }
       const what = crash ? "cleanup after a crash failed" : "cleanup after a stop failed";
       // The cause names its source (e.g. the DB read of the journal, the Docker API), not only "the process".
       const why = err instanceof Error ? `: ${err.message}` : "";

@@ -177,6 +177,7 @@ import type { VolumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
+import { ownerDriveGeneration } from "./runners/isolation/host-shared.ts";
 import { SshHostIsolation } from "./runners/isolation/ssh-host.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
@@ -621,7 +622,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ? undefined
     : {
         tokens: driveTokens,
-        generationOf: async (id: string) => (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
+        generationOf: (id: string) => ownerDriveGeneration(store, id),
         mountImage: MOUNT_IMAGE,
       };
   const runners = await bootRunners({
