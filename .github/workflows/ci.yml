@@ -199,7 +199,7 @@ jobs:
           echo "the drive did not answer on :7070 within 60 s" >&2
           exit 1
       # One file at a time: they share the one drive's /shared/everyone, and each has its own database.
-      - run: pnpm vitest run --no-file-parallelism apps/server/src/drive/*.int.test.ts
+      - run: pnpm vitest run --no-file-parallelism apps/server/src/drive/*.int.test.ts apps/server/src/runners/move.int.test.ts
         env:
           BROWNIE_DRIVE_TESTS: "1"
       # The Docker workload against the real daemon and this drive. The images are built from this checkout's files; the
