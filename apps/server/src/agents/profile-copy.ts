@@ -45,7 +45,7 @@ export function readProfileCopy(p: Profile, name: string): ProfileCopy {
 /**
  * Creating from a profile (spec §7.6): `/profiles/<p>/files/*` goes to `/agents/<ref>/`, `/profiles/<p>/skills/*` to
  * `/agents/<ref>/skills/` and `/profiles/<p>/avatar.svg` to `/avatars/<ref>.svg`, one server-side copy per file. A
- * profile with none of them copies nothing.
+ * profile with none of them copies nothing. The trees are copied with a token for the profile's and the agent's folder.
  */
 export async function copyProfileTrees(
   drive: DriveClient,
@@ -54,8 +54,9 @@ export async function copyProfileTrees(
 ): Promise<void> {
   const from = profileFolder(profile);
   const to = agentFolder(ref);
-  await copyTree(drive, `${from}/files`, to);
-  await copyTree(drive, `${from}/skills`, `${to}/skills`);
+  const both = drive.within([from, to]);
+  await copyTree(both, `${from}/files`, to);
+  await copyTree(both, `${from}/skills`, `${to}/skills`);
   if ((await avatarStat(drive, `${from}/avatar.svg`)).version)
     await drive.copy(`${from}/avatar.svg`, avatarFile(ref));
 }

@@ -9,9 +9,9 @@ import { removeEntry } from "./folders.ts";
  * that folder. A read is `GET /v1/files`, a write `PUT`, a move `POST /v1/move` (server-side and atomic), and a tree
  * copy one server-side copy per file.
  *
- * As `SafeFs` does on a local disk, every folder between `root` and the target must be a real folder (a link throws
- * `UnsafePathError`), and a link at the target itself is never followed: it isn't read, written through, moved or
- * copied, and it is deleted as a link.
+ * The agent can write below `root` and can make links there. So, as `SafeFs` does on a local disk, every folder
+ * between `root` and the target must be a real folder (a link throws `UnsafePathError`), and a link at the target
+ * itself is never followed: it isn't read, written through, moved or copied, and it is deleted as a link.
  */
 export class DriveFs {
   /** The drive with a token for `root`: `stat` and `list` are the given drive's own. */

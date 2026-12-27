@@ -224,9 +224,12 @@ function SaveAsProfileForm({
         // A late failure has no form to land in: a toast says it, since the surface is gone.
         if (!stillOpen()) notify({ text: api?.message ?? FORM_MSG.saveFailed });
         else if (!f.server(fields))
-          // A 404 or 409 says why (the agent is gone, its files have errors); anything else is the generic line.
+          // A 404, a 409 or a path outside the agent's folder says why (the agent is gone, its files have errors, a
+          // link to delete); anything else is the generic line.
           o.fail(
-            api && (api.status === 404 || api.status === 409) ? api.message : FORM_MSG.saveFailed,
+            api && (api.status === 404 || api.status === 409 || api.code === "outside_folder")
+              ? api.message
+              : FORM_MSG.saveFailed,
           );
       } finally {
         setPending(false);

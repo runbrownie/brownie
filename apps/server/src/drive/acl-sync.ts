@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import { managerChain } from "../principals/manager-chain.ts";
 import type { AccountCarrier } from "./account-carriers.ts";
-import type { AclEntry, DriveClient } from "./client.ts";
+import { type AclEntry, type DriveClient, DriveError, isOutsideFolder } from "./client.ts";
 import {
   ACCOUNTS,
   ADMIN_ONLY_ROOTS,
@@ -70,9 +70,11 @@ export async function syncAfterOrgChange(
 }
 
 /**
- * The ACL writer (spec §7.3): it owns every entry on the drive and writes each carrier's whole list with the admin
- * token (`PUT /v1/acl` replaces it), with no diffing, so any call converges on the org chart as it is now. Calls run
- * one at a time: each reads the database and then writes, so a later call always writes last.
+ * The ACL writer (spec §7.3): it owns every entry on the drive and writes each carrier's whole list (`PUT /v1/acl`
+ * replaces it), with no diffing, so any call converges on the org chart as it is now. Calls run one at a time: each
+ * reads the database and then writes, so a later call always writes last. What it sets in an agent's folder uses a
+ * token for that folder; a refusal there, and some answers about its config folders (`#configAllowed`), are logged and
+ * skipped. The rest uses the admin token.
  *
  * Sessions have no folder of their own: a session works in its owner's folder under the owner's subject.
  */
@@ -90,6 +92,7 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
+      log?: { warn(o: object, msg: string): void };
     },
   ) {}
 
@@ -182,9 +185,11 @@ export class AclSync {
   }
 
   async #write(row: AgentAclRow & { ref: string } & Partial<Gone>): Promise<void> {
-    const { db, drive } = this.d;
+    const { db } = this.d;
+    const own = agentFolder(row.ref);
+    const drive = this.d.drive.within([own]);
     const entries = await this.#entries(row);
-    await drive.setAcl(agentFolder(row.ref), entries);
+    if (!(await this.#allowed(row.id, own, () => drive.setAcl(own, entries)))) return;
     const sessions = await db
       .select({ ref: principals.ref })
       .from(agents)
@@ -199,13 +204,52 @@ export class AclSync {
         claudeConfigFolder(row.ref, session),
         codexHomeFolder(row.ref, session),
       ]) {
-        // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
-        // `setAnchor` would create the other harness's folder as an empty one.
-        if (!(await drive.stat(folder))) continue;
-        await drive.setAnchor(folder, "off");
-        for (const file of await this.#generatedFiles(row.ref, folder))
-          await drive.setAcl(file, generated);
+        let files: string[] = [];
+        await this.#configAllowed(row.id, folder, async () => {
+          // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
+          // `setAnchor` would create the other harness's folder as an empty one. The token decides about a link: one
+          // that stays in the agent's folder is set as a folder is.
+          const kind = (await drive.stat(folder))?.kind;
+          if (kind !== "dir" && kind !== "link") return;
+          await drive.setAnchor(folder, "off");
+          files = await this.#generatedFiles(row.ref, folder);
+        });
+        for (const file of files)
+          await this.#configAllowed(row.id, file, () => drive.setAcl(file, generated));
       }
+  }
+
+  /**
+   * Runs `set` for one path in the agent's folder. False when the drive refused it (or answered with one of `skipped`):
+   * it's logged, and the next sync retries.
+   */
+  async #allowed(
+    agent: string,
+    path: string,
+    set: () => Promise<void>,
+    skipped: readonly number[] = [],
+  ): Promise<boolean> {
+    try {
+      await set();
+      return true;
+    } catch (err) {
+      if (!(err instanceof DriveError)) throw err;
+      if (!isOutsideFolder(err) && !skipped.includes(err.status)) throw err;
+      const { code } = err;
+      this.d.log?.warn(
+        { err, agent, path, code },
+        "the lists of an agent's folder weren't written",
+      );
+      return false;
+    }
+  }
+
+  /**
+   * `#allowed` for a config folder or a generated file in it: the drive's answers about the path itself (400, 404, 409)
+   * are skipped too.
+   */
+  #configAllowed(agent: string, path: string, set: () => Promise<void>): Promise<boolean> {
+    return this.#allowed(agent, path, set, [400, 404, 409]);
   }
 
   /**

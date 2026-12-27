@@ -436,6 +436,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    log: app.log,
   });
   await acl.syncAll();
 

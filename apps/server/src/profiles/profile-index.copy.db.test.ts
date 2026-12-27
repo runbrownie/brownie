@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { localRefusalFor } from "../agents/config-validate.ts";
 import { OrgRefusedError } from "../agents/errors.ts";
 import { agentDoc, docAt, seedConfigAgent, setAgentDocs } from "../agents/testing/config-agents.ts";
+import { DRIVE_OUTSIDE_FOLDER } from "../drive/client.ts";
 import { agentFolder, avatarFile, profileFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
 import { SYSTEM } from "../principals/viewer.ts";
@@ -287,6 +288,44 @@ test("fromAgent drops credential and may_spawn, keeps runtime, sets the descript
   const row = await idx.scanOne("saved");
   expect(row?.valid).toBe(true);
   expect(row?.config?.bundledSkills).toEqual(["mine"]);
+});
+
+test("fromAgent copies the skills with a token for the agent's folder and the profile's", async () => {
+  const a = await sourceAgent("tokened");
+  const within = vi.spyOn(h.drive, "within");
+  try {
+    await idx.fromAgent({ name: "saved-token", description: "D.", agentRef: a.ref }, human);
+    expect(within.mock.calls).toEqual([[[agentFolder(a.ref), dirOf("saved-token")]]]);
+  } finally {
+    within.mockRestore();
+  }
+  expect(await read("saved-token", "skills/mine/SKILL.md")).toContain("name: mine");
+  expect(await read("saved-token", "avatar.svg")).toContain("<svg");
+});
+
+test("fromAgent refused in the agent's folder fails and leaves no profile behind", async () => {
+  const a = await sourceAgent("refused");
+  const skills = `${agentFolder(a.ref)}/skills`;
+  await h.drive.write(`${skills}/other/SKILL.md`, Buffer.from("---\ndescription: d\n---\n"));
+  await h.drive.write("/elsewhere/SKILL.md", Buffer.from("elsewhere"));
+  const copy = h.drive.copy;
+  h.drive.copy = async (from, to, o) => {
+    await copy(from, to, o);
+    await h.drive.removeFolder(`${skills}/other`);
+    await h.drive.link(`${skills}/other`, "/elsewhere");
+  };
+  try {
+    await expect(
+      idx.fromAgent({ name: "saved-refused", description: "D.", agentRef: a.ref }, human),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "outside_folder",
+      message: DRIVE_OUTSIDE_FOLDER,
+    });
+  } finally {
+    h.drive.copy = copy;
+  }
+  expect(await exists("saved-refused")).toBe(false);
 });
 
 test("fromAgent takes a given display name", async () => {

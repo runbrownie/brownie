@@ -111,7 +111,8 @@ function setup(
   } = {},
 ) {
   const drive = createFakeDrive();
-  const acl = new AclSync({ db: t.db, drive });
+  const aclWarnings: object[] = [];
+  const acl = new AclSync({ db: t.db, drive, log: { warn: (o) => void aclWarnings.push(o) } });
   const tokens = new AgentTokens();
   const lock = new KeyedMutex();
   const configs = testConfigStore(t.db, mkdtempSync(path.join(tmpdir(), "move-")), lock, drive);
@@ -132,7 +133,7 @@ function setup(
   };
   const move = async (a: { id: string }, sessions: { id: string; ref: string }[] = []) =>
     moveWorkload({ ...deps, log: moveLog }, await record(a.id), sessions);
-  return { drive, acl, tokens, lock, configs, move, warnings };
+  return { drive, acl, tokens, lock, configs, move, warnings, aclWarnings };
 }
 
 const transcript = (ref: string, cwd: string, session?: string) =>
@@ -178,7 +179,6 @@ test.each(["missing", "there"])(
     await move(a, [s]);
 
     expect((await drive.read(from))?.body.toString()).toBe("main");
-    expect((await drive.read("/elsewhere/f"))?.body.toString()).toBe("f");
     expect((await drive.read(transcript(a.ref, DOCKER_CWD, s.ref)))?.body.toString()).toBe(
       "session",
     );
@@ -191,6 +191,30 @@ test.each(["missing", "there"])(
     expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
   },
 );
+
+test("a move finishes when the drive refuses the agent's list, and its reports have theirs", async () => {
+  const host = runner("host");
+  const docker = runner("docker");
+  const { drive, move, aclWarnings } = setup(host, docker);
+  const a = await agent({ on: host });
+  const b = await agent({ reportsTo: a.id });
+  await drive.write("/elsewhere/f", Buffer.from("f"));
+  await drive.link(agentFolder(a.ref), "/elsewhere");
+
+  await move(a);
+
+  expect(aclWarnings).toEqual([
+    {
+      agent: a.id,
+      path: agentFolder(a.ref),
+      code: "outside_folder",
+      err: expect.objectContaining({ code: "outside_folder" }),
+    },
+  ]);
+  expect(drive.acl(agentFolder(a.ref))).toBeUndefined();
+  expect(drive.acl(agentFolder(b.ref))).toHaveLength(2);
+  expect((await record(a.id)).workloadRunnerId).toBe(docker.id);
+});
 
 test("another failure to move a conversation folder fails the move", async () => {
   const host = runner("host");

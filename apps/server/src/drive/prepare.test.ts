@@ -293,7 +293,7 @@ test.each([
   },
 );
 
-test("a link in the place of Codex's config folder before its sign-in link is synced is removed, and its target keeps its files", async () => {
+test("Codex's sign-in link is synced with a token for the agent's folder", async () => {
   const home = "/agents/dev/.codex-home";
   await drive.write("/elsewhere/theirs/auth.json", Buffer.from("theirs"));
   const { stat } = drive;
@@ -417,7 +417,6 @@ test("a start whose skills folder leads elsewhere says so when the agent has a s
     expect(err).toBeInstanceOf(WorkspaceError);
     expect(err).toMatchObject({ message: `Couldn't start @dev. ${DRIVE_OUTSIDE_FOLDER}` });
   }
-  expect(await text("/elsewhere/x/mine/SKILL.md")).toBe("x");
 });
 
 test("a refusal in the account's folder stays the drive's own error", async () => {

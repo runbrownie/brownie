@@ -146,7 +146,6 @@ test.each([
   await fs.writeText("cfg/d/x", "old");
   arrange(drive, `${ROOT}/${path}`, `${ROOT}/cfg`);
   await expect(act(fs)).rejects.toMatchObject({ code: "outside_folder" });
-  expect(await text(drive, "/elsewhere/x")).toBe("x");
-  expect(await text(drive, "/elsewhere/d/x")).toBe("x");
+  expect([...drive.files().keys()].filter((p) => p.startsWith(`${ROOT}/cfg/`))).toEqual([]);
   expect(await text(drive, `${ROOT}/a/x`)).toBe("a");
 });

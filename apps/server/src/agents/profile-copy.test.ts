@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import type { ProfileIndex } from "../profiles/profile-index.ts";
 import { copyFiles, copyProfileTrees, readProfileCopy } from "./profile-copy.ts";
@@ -25,6 +25,30 @@ test("creating from a profile copies its files and skills into the agent's drive
   // Only the trees move: the profile's own files stay where they are, and the source is untouched.
   expect(await drive.stat("/agents/agent01/profile-only.txt")).toBeUndefined();
   expect(await text(drive, "/profiles/dev/files/notes.txt")).toBe("notes");
+});
+
+test("copying a profile's trees uses a token for the profile's folder and the agent's", async () => {
+  const drive = createFakeDrive();
+  await drive.write("/profiles/dev/files/a.txt", Buffer.from("a"));
+  await drive.write("/profiles/dev/skills/review/SKILL.md", Buffer.from("review skill"));
+  await drive.write("/profiles/dev/avatar.svg", Buffer.from("<svg/>"));
+  await drive.write("/elsewhere/f", Buffer.from("f"));
+  const within = vi.spyOn(drive, "within");
+
+  await copyProfileTrees(drive, "dev", "agent06");
+  for (const [folders] of within.mock.calls)
+    expect(folders).toEqual(["/profiles/dev", "/agents/agent06"]);
+  expect(within).toHaveBeenCalled();
+  expect(await text(drive, "/agents/agent06/a.txt")).toBe("a");
+  expect(await text(drive, "/agents/agent06/skills/review/SKILL.md")).toBe("review skill");
+  expect(await text(drive, "/avatars/agent06.svg")).toBe("<svg/>");
+
+  await drive.link("/agents/agent07/skills", "/elsewhere");
+  await expect(copyProfileTrees(drive, "dev", "agent07")).rejects.toMatchObject({
+    code: "outside_folder",
+  });
+  const skills = [...drive.files().keys()].filter((p) => p.startsWith("/agents/agent07/skills/"));
+  expect(skills).toEqual([]);
 });
 
 test("a profile with no trees copies nothing, and a second agent gets its own copy", async () => {

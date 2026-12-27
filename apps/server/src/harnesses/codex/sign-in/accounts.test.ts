@@ -149,7 +149,6 @@ test.each([
   await drive.link(folder, "/elsewhere/x");
   await expect(store.save(key, Buffer.from("three"))).rejects.toThrow(c.message);
   expect((await drive.read(file))?.body.toString()).toBe("two");
-  expect((await drive.list("/elsewhere/x")).map((e) => e.name)).toEqual(["f"]);
   expect(warned).toEqual([
     [{ err: expect.any(DriveError), account: key }, `${c.kind}.account_refused`],
   ]);

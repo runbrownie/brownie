@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import type { Effective } from "../agents/config-resolver.ts";
+import { copyProfileTrees } from "../agents/profile-copy.ts";
 import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { syncAgyTokenLink } from "../harnesses/antigravity/credential.ts";
 import { AgyAccounts } from "../harnesses/antigravity/sign-in/accounts.ts";
@@ -24,6 +25,8 @@ import {
   agentFolder,
   agyAccountFolder,
   agyAccountTokenFile,
+  avatarFile,
+  profileFolder,
 } from "./layout.ts";
 import { DrivePrepare, type PrepareInput } from "./prepare.ts";
 import { driveContract } from "./testing/drive-contract.ts";
@@ -359,6 +362,36 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
       for (const p of [uploadsFolder(ref), `${folder}/cfg`])
         if ((await drive.stat(p))?.kind === "link") await drive.unlink(p);
       for (const p of [folder, elsewhere]) await drive.removeFolder(p);
+    }
+  });
+
+  test("copying a profile's trees uses a token for the profile's folder and the agent's", async () => {
+    const drive = make();
+    const key = randomUUID().slice(0, 8);
+    const [profile, folder, elsewhere] = [profileFolder(key), agentFolder(key), `/int-copy-${key}`];
+    const text = async (p: string) => (await drive.read(p))?.body.toString();
+    try {
+      await drive.write(`${profile}/files/docs/a.txt`, Buffer.from("a"));
+      await drive.write(`${profile}/skills/review/SKILL.md`, Buffer.from("review"));
+      await drive.write(`${profile}/avatar.svg`, Buffer.from("<svg/>"));
+      await drive.write(`${elsewhere}/f`, Buffer.from("f"));
+      // The agent's folder isn't there yet.
+      await copyProfileTrees(drive, key, key);
+      expect(await text(`${folder}/docs/a.txt`)).toBe("a");
+      expect(await text(`${folder}/skills/review/SKILL.md`)).toBe("review");
+      expect(await text(avatarFile(key))).toBe("<svg/>");
+
+      await drive.removeFolder(`${folder}/skills`);
+      await drive.link(`${folder}/skills`, elsewhere);
+      await expect(copyProfileTrees(drive, key, key)).rejects.toMatchObject({
+        code: "outside_folder",
+      });
+      expect((await drive.list(elsewhere)).map((e) => e.name)).toEqual(["f"]);
+    } finally {
+      const skills = `${folder}/skills`;
+      if ((await drive.stat(skills))?.kind === "link") await drive.unlink(skills);
+      for (const p of [profile, folder, elsewhere]) await drive.removeFolder(p);
+      await drive.remove(avatarFile(key));
     }
   });
 

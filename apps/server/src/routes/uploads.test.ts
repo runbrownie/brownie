@@ -621,7 +621,7 @@ test("removing an upload whose folder leads out of the agent's folder deletes it
   expect([...t.drive.files().keys()]).toEqual(before);
 });
 
-test("another failure of the drive during an upload reaches the person as its message", async () => {
+test("another failure of the drive during an upload is logged, and answers that the file wasn't saved", async () => {
   const message = "The drive closed the connection during the write.";
   const write = vi
     .spyOn(t.drive, "write")
@@ -629,7 +629,10 @@ test("another failure of the drive during an upload reaches the person as its me
   try {
     const res = await upload("dev", Buffer.from("x\n"), "a.txt");
     expect(res.statusCode).toBe(502);
-    expect(res.json().error).toEqual({ code: "drive_error", message });
+    expect(res.json().error).toEqual({
+      code: "drive_error",
+      message: "The drive couldn't save the file.",
+    });
     expect(logged.map((l) => JSON.parse(l))).toContainEqual(
       expect.objectContaining({
         msg: "upload.drive_error",

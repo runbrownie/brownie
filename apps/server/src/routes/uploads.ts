@@ -104,7 +104,7 @@ export const uploadsRoutes: FastifyPluginAsyncZod = async (app) => {
       if (isOutsideFolder(e)) return err(reply, 422, "outside_folder", DRIVE_OUTSIDE_FOLDER);
       if (e instanceof DriveError) {
         req.log.warn({ err: e, agent: agent.id }, "upload.drive_error");
-        return err(reply, 502, "drive_error", e.message);
+        return err(reply, 502, "drive_error", "The drive couldn't save the file.");
       }
       throw e;
     }

@@ -380,6 +380,16 @@ test("another 409 or a 404 shows the server's message on the outcome line above 
   expect(notify).not.toHaveBeenCalled();
 });
 
+test("a path outside the agent's folder shows the server's message on the outcome line", async () => {
+  const message =
+    "A link in this path leads out of the agent's folder. Delete the link and try again.";
+  post = () => json({ error: { code: "outside_folder", message } }, 422);
+  const d = await openSheet();
+  await userEvent.click(submit(d));
+  expect(await within(d).findByText(message)).toBeInTheDocument();
+  expect(notify).not.toHaveBeenCalled();
+});
+
 test("any other failure says 'Couldn't save' on the outcome line, not a toast; the sheet stays", async () => {
   post = () => json({ error: { code: "internal", message: "boom" } }, 500);
   const d = await openSheet();
