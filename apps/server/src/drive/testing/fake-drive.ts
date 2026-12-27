@@ -426,7 +426,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
 
 /**
  * Makes `link`, whose target `<via>/<below>` goes through the link `via` to `to`. A link's target must be there when
- * the link is made, so `via` is a folder until then.
+ * the link is made, so `via` is a folder until then. Only the fake keeps such a target: mindmount stores the direct one.
  */
 export async function linkThrough(
   drive: DriveClient,

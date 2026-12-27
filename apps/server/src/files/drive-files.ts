@@ -214,7 +214,7 @@ export class DriveFiles {
   /**
    * What a link leads to in the end. Its target is walked one part at a time, because the drive itself follows a link
    * in the middle of a path: each one is followed and checked here like the first. `hops` counts the links of the
-   * whole walk.
+   * whole walk. Today the drive stores a link's direct target, not a path through another link; this doesn't rely on that.
    */
   private async follow(
     link: DriveEntry,
