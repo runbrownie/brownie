@@ -198,8 +198,8 @@ export function createOrgToasts(d: {
       (f.action === "task_assigned" || f.action === "schedule_created")
         ? [f.detail]
         : []),
-      // A project's added or removed agents.
-      ...(t.count === 1 ? (f.agents ?? []) : []),
+      // A project's added or removed agents: the two its toast names.
+      ...(t.count === 1 ? (f.agents?.slice(0, 2) ?? []) : []),
     ];
     whenNamed(refs, () => notifyTurn(t, chief));
   }

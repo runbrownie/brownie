@@ -1333,7 +1333,7 @@ describe("project tools", () => {
     ]);
     expect(await agentsOf("Borealis")).toEqual([(await row("dev-1")).ref]);
 
-    // A line links to its project while there is one by that name.
+    // A line's project reads as gone once there is none by that name.
     const lineOf = (subject: string) => ({ subjectKind: "project" as const, subject });
     const exists = await existingSubjects(t.db, SYSTEM, [lineOf("Borealis"), lineOf("Atlas")]);
     expect([exists(lineOf("Borealis")), exists(lineOf("Atlas"))]).toEqual([true, false]);
