@@ -75,7 +75,7 @@ describe("the app menu on the rail", () => {
     const about = menu.getByRole("menuitem", { name: /About/ });
     expect(about).toHaveTextContent(`Brownie app ${APP_VERSION} · contract 1`);
     expect(SHELL_CONTRACT_VERSION).toBe(1);
-    expect(about).toHaveAttribute("href", "https://usebrownie.co/docs");
+    expect(about).toHaveAttribute("href", "https://runbrownie.com/");
     expect(about).toHaveAttribute("target", "_blank");
     expect(about.getAttribute("rel")).toContain("noopener");
   });

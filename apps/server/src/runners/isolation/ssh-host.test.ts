@@ -512,7 +512,7 @@ function nodeSays(s: FakeSshServer, version: string | undefined) {
 
 const SUPPORTED_SYSTEMS = {
   text: "Supported systems",
-  url: "https://usebrownie.co/self-hosting/ssh-runners/#ssh-host-requirements",
+  url: "https://runbrownie.com/self-hosting/ssh-runners/#ssh-host-requirements",
 };
 
 test.each([
