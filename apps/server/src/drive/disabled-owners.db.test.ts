@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
@@ -8,6 +8,7 @@ import type { AclEntry } from "./client.ts";
 import {
   accountFolder,
   agentFolder,
+  agyHomeFolder,
   claudeConfigFolder,
   EVERYONE,
   projectFolder,
@@ -175,4 +176,42 @@ test("a start after a disable whose lists were never written gives no access", a
 
   for (const id of mine.its) expect(listsOf(id)).toEqual([]);
   expect(listsOf(mine.report)).toEqual(expect.arrayContaining(all(mine.report)));
+});
+
+test("the generated files of its Antigravity homes go too, its own and a session's, and come back", async () => {
+  const { mine, drive, listsOf, setDisabled } = await world();
+  const ref = testRef(mine.chief);
+  const homes = [
+    agyHomeFolder(ref),
+    agyHomeFolder(ref, testRef(await agent("session", mine.chief))),
+  ];
+  const generated = homes.flatMap((home) =>
+    ["AGENTS.md", "antigravity-cli/settings.json", "config/hooks.json"].map((f) => `${home}/${f}`),
+  );
+  const own = homes.flatMap((home) =>
+    ["config/mcp_config.json", "config/agents/a.md", "antigravity-cli/brain/config/hooks.json"].map(
+      (f) => `${home}/${f}`,
+    ),
+  );
+  for (const f of [...generated, ...own]) await drive.write(f, Buffer.from("x"));
+  const list = vi.spyOn(drive, "list");
+  await setDisabled(false);
+  expect(listsOf(mine.chief)).toEqual(expect.arrayContaining(generated));
+
+  await setDisabled(true);
+
+  expect(listsOf(mine.chief)).toEqual([]);
+  for (const f of generated) expect(drive.acl(f), f).toEqual([]);
+
+  await setDisabled(false);
+
+  for (const f of generated) expect(drive.acl(f), f).toEqual([{ ...rw(mine.chief), write: false }]);
+  for (const f of own) expect(drive.acl(f), f).toBeUndefined();
+  // Its transcripts and plugins aren't walked: only these two folders are.
+  const walked = new Set(
+    list.mock.calls.map(([at]) => at).filter((at) => at.includes("/.agy-home")),
+  );
+  expect([...walked].sort()).toEqual(
+    homes.flatMap((home) => [home, `${home}/antigravity-cli`, `${home}/config`]).sort(),
+  );
 });

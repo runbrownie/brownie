@@ -33,6 +33,7 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
   EVERYONE,
@@ -1425,6 +1426,8 @@ describe("a shared folder among an agent's files", () => {
     ["as its Codex home", (ref) => codexHomeFolder(ref)],
     ["as `rules`", (ref) => `${codexHomeFolder(ref)}/rules`],
     ["deeper in `rules`", (ref) => `${codexHomeFolder(ref)}/rules/a/b`],
+    ["as its Antigravity home", (ref) => agyHomeFolder(ref)],
+    ["as `config` in it", (ref) => `${agyHomeFolder(ref)}/config`],
   ];
   test.each(
     places.flatMap(([what, of]) => ["a project", "Everyone"].map((w) => [what, w, of] as const)),
@@ -1437,7 +1440,14 @@ describe("a shared folder among an agent's files", () => {
       const p = await project(a);
       await acl.attempt([{ kind: "shared" }]);
       const path = which === "Everyone" ? EVERYONE : p.path;
-      for (const f of ["CLAUDE.md", "config.toml", "x.rules", "rules/y.rules"])
+      for (const f of [
+        "CLAUDE.md",
+        "config.toml",
+        "x.rules",
+        "rules/y.rules",
+        "AGENTS.md",
+        "hooks.json",
+      ])
         await drive.write(`${path}/${f}`, Buffer.from("x"));
       const at = of(testRef(a));
       await drive

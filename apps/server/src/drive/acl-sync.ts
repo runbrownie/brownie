@@ -16,10 +16,12 @@ import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
   agentFolder,
+  agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
   EVERYONE,
   guardOf,
+  holdsGeneratedFiles,
   isGeneratedFile,
   KITS,
   LIBRARY,
@@ -788,9 +790,10 @@ export class AclSync {
       for (const folder of [
         claudeConfigFolder(row.ref, session),
         codexHomeFolder(row.ref, session),
+        agyHomeFolder(row.ref, session),
       ]) {
         // Only the folders a start made: `DrivePrepare` creates the harness's own with history off, and
-        // `setAnchor` would create the other harness's folder as an empty one. What is written on a link goes to what
+        // `setAnchor` would create the other harnesses' folders as empty ones. What is written on a link goes to what
         // it links to.
         const there = await drive.stat(folder);
         if (there?.kind !== "dir" || this.#isShared(there, shared)) continue;
@@ -802,20 +805,22 @@ export class AclSync {
 
   /**
    * The files Brownie generated in one config folder of the agent (`isGeneratedFile`): the folder's own files, and
-   * everything in a Codex home's `rules/`. A link never counts, and nothing else is walked (transcripts live here).
+   * those in the folders that hold some (`holdsGeneratedFiles`). A link never counts, and nothing else is walked
+   * (transcripts live here).
    * No file inside a shared folder counts: those get no list of their own (projects spec §2.3).
    */
   async #generatedFiles(ref: string, folder: string, shared: Set<string>): Promise<string[]> {
     const base = agentFolder(ref);
     const out: string[] = [];
-    const walk = async (dir: string, deep: boolean): Promise<void> => {
+    const walk = async (dir: string): Promise<void> => {
       for (const e of await this.d.drive.list(dir)) {
-        if (e.kind === "file" && isGeneratedFile(e.path.slice(base.length + 1))) out.push(e.path);
-        else if (e.kind === "dir" && (deep || e.name === "rules") && !this.#isShared(e, shared))
-          await walk(e.path, true);
+        const rel = e.path.slice(base.length + 1);
+        if (e.kind === "file" && isGeneratedFile(rel)) out.push(e.path);
+        else if (e.kind === "dir" && holdsGeneratedFiles(rel) && !this.#isShared(e, shared))
+          await walk(e.path);
       }
     };
-    await walk(folder, false);
+    await walk(folder);
     return out;
   }
 
