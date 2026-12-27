@@ -28,7 +28,6 @@ import {
   agentNotFound,
   createFailed,
   descriptionLong,
-  handleList,
   nameError,
   nameTaken,
   projectNotFound,
@@ -245,7 +244,7 @@ export class ProjectService {
     if (added) {
       this.#changed(added.project.id);
       await this.d.notes.added(by, added.project, added.ids);
-      await this.#acted(by, "project_agents_added", added.project.name, added.handles);
+      await this.#acted(by, "project_agents_added", added.project.name, added.refs);
     }
     return this.get(id);
   }
@@ -259,7 +258,7 @@ export class ProjectService {
         eq(projectAgents.agentId, agentId),
       );
       const [agent] = await db
-        .select({ handle: principals.handle })
+        .select({ ref: principals.ref, handle: principals.handle })
         .from(projectAgents)
         .innerJoin(principals, eq(principals.id, projectAgents.agentId))
         .where(assignment);
@@ -271,12 +270,12 @@ export class ProjectService {
       }
       // If this fails, `exclusive` puts the agent back on the list.
       await db.delete(projectAgents).where(assignment);
-      return { project, handles: [agent.handle] };
+      return { project, refs: [agent.ref] };
     });
     if (removed) {
       this.#changed(removed.project.id);
       await this.d.notes.removed(by, removed.project, [agentId]);
-      await this.#acted(by, "project_agents_removed", removed.project.name, removed.handles);
+      await this.#acted(by, "project_agents_removed", removed.project.name, removed.refs);
     }
     return this.get(id);
   }
@@ -290,7 +289,7 @@ export class ProjectService {
     id: string,
     agentIds: string[],
     stayed?: (project: string) => void,
-  ): Promise<{ project: ProjectTold; ids: string[]; handles: string[] } | undefined> {
+  ): Promise<{ project: ProjectTold; ids: string[]; refs: string[] } | undefined> {
     const { db, acl, log } = this.d;
     return acl.exclusive(async (lists) => {
       const project = await this.#live(id);
@@ -318,10 +317,10 @@ export class ProjectService {
         .returning({ id: projectAgents.agentId });
       if (rows.length === 0) return;
       const added = new Set(rows.map((r) => r.id));
-      const handles = wanted.filter((a) => added.has(a.id)).map((a) => a.handle);
+      const joined = wanted.filter((a) => added.has(a.id));
       try {
         await lists.write(project.id);
-        return { project, ids: [...added], handles };
+        return { project, ids: [...added], refs: joined.map((a) => a.ref) };
       } catch (err) {
         // Before `exclusive` writes the list again from the database.
         await db
@@ -337,6 +336,7 @@ export class ProjectService {
             stayed?.(project.id);
             throw undo;
           });
+        const handles = joined.map((a) => a.handle);
         throw this.#told(err, accessFailed("add", handles, project.folder, err));
       }
     });
@@ -516,13 +516,13 @@ export class ProjectService {
     return told;
   }
 
-  /** `handles`: the agents added or removed. Never throws (`OrgActions.emit`). */
-  async #acted(by: Actor, verb: ActionVerb, name: string, handles?: string[]): Promise<void> {
+  /** `agents`: the refs of those added or removed. Never throws (`OrgActions.emit`). */
+  async #acted(by: Actor, verb: ActionVerb, name: string, agents?: string[]): Promise<void> {
     await this.d.actions?.emit(by, {
       verb,
       subjectKind: "project",
       subject: name,
-      ...(handles ? { detail: handleList(handles) } : {}),
+      ...(agents ? { agents } : {}),
     });
   }
 

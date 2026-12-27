@@ -2,7 +2,7 @@ import type { ChatEntry, SensitiveVerb, TaskStatus } from "@brownie/shared";
 import { TASK_STATUSES } from "@brownie/shared";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, CircleAlert, type LucideIcon } from "lucide-react";
-import { memo, type ReactNode, useState } from "react";
+import { Fragment, memo, type ReactNode, useState } from "react";
 import { Mention } from "@/components/mention/mention";
 import { Button } from "@/components/ui/button";
 import { UntrustedReason, visibleControls } from "@/components/untrusted-text";
@@ -11,7 +11,8 @@ import { START_OVER } from "@/features/sessions/copy";
 import { STATUS } from "@/features/tasks/status-label";
 import {
   ACTION_COPY,
-  didOf,
+  AGENTS_COPY,
+  isAgentsVerb,
   isReviewKey,
   KEY_ICON,
   listPath,
@@ -106,7 +107,9 @@ const Arrow = () => (
 
 /** Whether the row's subject is a link (`Subject`), so its sentence ends with the arrow. */
 const subjectLinked = (entry: ActionEntry) =>
-  entry.subjectExists && Boolean(ACTION_COPY[entry.verb].shown ?? entry.subject);
+  entry.subjectExists &&
+  Boolean(ACTION_COPY[entry.verb].shown ?? entry.subject) &&
+  subjectPath(entry.subjectKind, entry.subject) !== undefined;
 
 /** A subject name as plain text: medium muted (a gone subject), isolated with its controls shown. */
 const GoneName = ({ text }: { text: string }) => (
@@ -122,13 +125,14 @@ const GoneName = ({ text }: { text: string }) => (
 function Subject({ entry, linked, lead }: { entry: ActionEntry; linked: boolean; lead?: string }) {
   const { shown, noun } = ACTION_COPY[entry.verb];
   const before = lead === undefined ? "" : `${lead} `;
+  const path = subjectPath(entry.subjectKind, entry.subject);
   if (noun !== undefined) {
     if (!entry.subject) return `${before}${noun}`;
     return (
       <>
         {before}
-        {linked ? (
-          <Link to={subjectPath(entry.subjectKind, entry.subject)} className={LINK}>
+        {linked && path !== undefined ? (
+          <Link to={path} className={LINK}>
             <UntrustedReason text={entry.subject} />
           </Link>
         ) : (
@@ -171,9 +175,41 @@ function Subject({ entry, linked, lead }: { entry: ActionEntry; linked: boolean;
   return (
     <>
       {before}
-      <Link to={subjectPath(entry.subjectKind, entry.subject)} className={LINK}>
-        <UntrustedReason text={text} />
-      </Link>
+      {path === undefined ? (
+        // It exists and has no page: a link's ink, without its underline.
+        <span className="font-medium text-foreground">
+          <UntrustedReason text={text} />
+        </span>
+      ) : (
+        <Link to={path} className={LINK}>
+          <UntrustedReason text={text} />
+        </Link>
+      )}
+    </>
+  );
+}
+
+/** A project's added or removed agents as their chips ("Added [@dev] to "): two are named, the rest counted. The
+ *  project follows (`Subject`). */
+function AgentsLead({
+  verb,
+  agents,
+}: {
+  verb: keyof typeof AGENTS_COPY;
+  agents: NonNullable<ActionEntry["agents"]>;
+}) {
+  const { did, joint } = AGENTS_COPY[verb];
+  const rest = agents.length - 2;
+  return (
+    <>
+      {did}
+      {agents.slice(0, 2).map((a, i) => (
+        <Fragment key={a.ref}>
+          {i > 0 && (rest > 0 ? "," : " and")}
+          <AgentChip principalRef={a.ref} linked snapshot={a.handle} before=" " />
+        </Fragment>
+      ))}
+      {rest > 0 && ` and ${rest} more`} {joint}{" "}
     </>
   );
 }
@@ -447,7 +483,8 @@ export const ActionRow = memo(function ActionRow({
   }
   // A kit's grant keeps its verb (`kit_updated`) but is about a secret: the key.
   const Icon = (entry.change || entry.effect) && entry.subjectKind === "kit" ? KEY_ICON : c.Icon;
-  const { lead, idle } = leadOf(entry, didOf(entry.verb, entry.detail));
+  const { lead, idle } = leadOf(entry, c.did);
+  const agents = isAgentsVerb(entry.verb) && entry.agents?.length ? entry.agents : null;
   return (
     <p {...marks} className={`${LINE} ${gap}`}>
       <Glyph Icon={Icon} />
@@ -459,7 +496,14 @@ export const ActionRow = memo(function ActionRow({
           <UntrustedReason text={entry.effect} />
         ) : (
           <>
-            <Subject entry={entry} linked={entry.subjectExists} lead={lead} />
+            {agents && isAgentsVerb(entry.verb) ? (
+              <>
+                <AgentsLead verb={entry.verb} agents={agents} />
+                <Subject entry={entry} linked={entry.subjectExists} />
+              </>
+            ) : (
+              <Subject entry={entry} linked={entry.subjectExists} lead={lead} />
+            )}
             {idle && " ended after 24 hours idle"}
             {tail(entry)}
             {subjectLinked(entry) && <Arrow />}
@@ -473,7 +517,7 @@ export const ActionRow = memo(function ActionRow({
 
 /** "and N more" at the end of a turn's group, for its plain rows past the first five (a sensitive or failed row is
  *  the trust surface: it always shows and never counts): a link to the list when they are one kind of thing (Agents,
- *  Profiles, Kits …), else it shows them in place. On touch its hit area is 40px wide, as tall as the row. */
+ *  Profiles, Kits …) that has a list, else it shows them in place. On touch its hit area is 40px wide, as tall as the row. */
 export function MoreActions({
   rest,
   onExpand,
@@ -485,14 +529,15 @@ export function MoreActions({
 }) {
   const kinds = new Set(rest.map((e) => e.subjectKind));
   const [only] = kinds.size === 1 ? [...kinds] : [];
+  const to = only && listPath(only);
   const label = `and ${rest.length} more`;
   const cls = `relative hit-row ${LINK}`;
   return (
     <p className={`${LINE} ${gap}`}>
       {/* On the text's edge, past the rows' glyph box. */}
       <span className="ml-5">
-        {only ? (
-          <Link to={listPath(only)} className={cls}>
+        {to ? (
+          <Link to={to} className={cls}>
             {label}
           </Link>
         ) : (

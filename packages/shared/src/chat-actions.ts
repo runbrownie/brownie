@@ -93,6 +93,13 @@ export const actionTargetSchema = z.discriminatedUnion("kind", [
 export type ActionTarget = z.infer<typeof actionTargetSchema>;
 
 /**
+ * One agent added to or removed from a project: its ref, and its handle when the row was written, kept only when the
+ * row's owner could see it then.
+ */
+export const actionAgentSchema = z.object({ ref: z.string(), handle: z.string().nullable() });
+export type ActionAgent = z.infer<typeof actionAgentSchema>;
+
+/**
  * A sensitive row's parts, so a client renders it from words and names rather than from the stored sentence:
  * `change` is the sensitive change (a config write's row has it as its verb too; a kit's keeps `kit_updated`),
  * `object` the secret's display name or the credential's name it names (null when it names none), `target` whom it
@@ -125,14 +132,13 @@ export type ChatActionActor = z.infer<typeof chatActionActorSchema>;
  * profile's, kit's or credential's name, a source's repo (or name), a secret's display name, a schedule's
  * or task's key. `effect` is a sensitive change's sentence. `detail` is the second name a sentence needs, never a
  * value: the assignee's ref for `task_assigned` (null when unassigned), the new status (`done`) for `task_status`, the
- * target's ref for `schedule_created`, the handles of the agents added to or removed from a project when the row was
- * written ("@dev, @penny and 3 more"), the Config section a loosening or granting row's Review opens (`secrets`; a
+ * target's ref for `schedule_created`, the Config section a loosening or granting row's Review opens (`secrets`; a
  * narrowing one, Browser turned off or a secret revoked, has none); null for every
  * other verb. `carrierRef` is a kit row's one carrier (the agent whose Config Review opens), absent or null when the
  * change reached several or the row isn't a kit's. `failed` with `reason` (the refusal sentence) is a refused
  * write. `turnId` is the Chief of Staff's turn the write happened in, null when it had none open. `change`, `object`,
  * `target` and `count` are a sensitive row's parts (`actionPartsSchema`); `effect` stays its plain sentence for logs
- * and accessible names.
+ * and accessible names. `agents` is who a successful row added to or removed from a project, absent on every other.
  */
 export const chatActionSchema = actionPartsSchema.extend({
   verb: z.enum(ACTION_VERBS),
@@ -140,6 +146,7 @@ export const chatActionSchema = actionPartsSchema.extend({
   subject: z.string(),
   effect: z.string().nullable(),
   detail: z.string().nullable(),
+  agents: z.array(actionAgentSchema).optional(),
   carrierRef: z.string().nullable().optional(),
   failed: z.boolean(),
   reason: z.string().nullable(),

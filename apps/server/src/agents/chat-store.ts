@@ -379,6 +379,7 @@ export class ChatStore {
         subjectExists: exists(r.action),
         effect: r.action.effect,
         detail: r.action.detail ?? null,
+        ...(r.action.agents ? { agents: r.action.agents } : {}),
         ...(r.action.carrierRef ? { carrierRef: r.action.carrierRef } : {}),
         ...(r.action.actor ? { actor: r.action.actor } : {}),
         // A row stored before the handle snapshots has none.

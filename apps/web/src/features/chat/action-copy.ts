@@ -12,6 +12,8 @@ import {
   RotateCw,
   SlidersHorizontal,
   Trash2,
+  UserMinus,
+  UserPlus,
 } from "lucide-react";
 
 /**
@@ -80,16 +82,22 @@ export const ACTION_COPY: Readonly<Record<ActionVerb, ActionCopy>> = {
   session_reset: copy(RotateCw, "Started over", "start over"),
   project_created: copy(Plus, "Created project", "create project"),
   project_updated: copy(Pencil, "Updated project", "update project"),
-  project_agents_added: copy(Plus, "Added agents to project", "add agents to project"),
-  project_agents_removed: copy(Trash2, "Removed agents from project", "remove agents from project"),
+  project_agents_added: copy(UserPlus, "Added agents to project", "add agents to project"),
+  project_agents_removed: copy(
+    UserMinus,
+    "Removed agents from project",
+    "remove agents from project",
+  ),
 };
 
-/** What a successful action did, before its subject. A project's added or removed agents are named: "Added @dev to". */
-export function didOf(verb: ActionVerb, detail: string | null | undefined): string {
-  if (detail && verb === "project_agents_added") return `Added ${detail} to`;
-  if (detail && verb === "project_agents_removed") return `Removed ${detail} from`;
-  return ACTION_COPY[verb].did;
-}
+/** The words around the agents a project change names: "Added" @dev "to" Brownie. */
+export const AGENTS_COPY = {
+  project_agents_added: { did: "Added", joint: "to" },
+  project_agents_removed: { did: "Removed", joint: "from" },
+} as const;
+
+export const isAgentsVerb = (verb: ActionVerb): verb is keyof typeof AGENTS_COPY =>
+  Object.hasOwn(AGENTS_COPY, verb);
 
 /** The glyph of a row that names a secret or a credential (a kit's grant keeps `kit_updated` but is a key). */
 export const KEY_ICON = KeyRound;
@@ -118,8 +126,8 @@ export type ReviewKey = keyof typeof REVIEW_SECTION;
 export const isReviewKey = (s: string | null): s is ReviewKey =>
   s !== null && Object.hasOwn(REVIEW_SECTION, s);
 
-/** Where a subject's link goes, as a path (a toast's Open). An agent opens its Chat. */
-export function subjectPath(kind: ActionSubjectKind, subject: string): string {
+/** Where a subject's link goes, as a path (a toast's Open). An agent opens its Chat. Undefined when there is nowhere. */
+export function subjectPath(kind: ActionSubjectKind, subject: string): string | undefined {
   const name = encodeURIComponent(subject);
   switch (kind) {
     case "agent":
@@ -136,7 +144,7 @@ export function subjectPath(kind: ActionSubjectKind, subject: string): string {
 }
 
 /** The list a kind of subject lives in ("and N more", and every subject without a page of its own). */
-export function listPath(kind: ActionSubjectKind): string {
+export function listPath(kind: ActionSubjectKind): string | undefined {
   switch (kind) {
     case "agent":
       return "/agents";
@@ -156,9 +164,9 @@ export function listPath(kind: ActionSubjectKind): string {
       return "/schedules";
     case "task":
       return "/tasks";
-    // Projects have no page of their own yet: their folders are under Files.
+    // Projects have no page yet, so nothing links one.
     case "project":
-      return "/files";
+      return undefined;
   }
 }
 

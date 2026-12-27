@@ -1267,7 +1267,7 @@ describe("project tools", () => {
       .filter((x) => !before.has(x.id))
       .map((x) => {
         const a = x.action as Record<string, unknown>;
-        return [a.verb, a.subjectKind, a.subject, a.failed, a.detail];
+        return [a.verb, a.subjectKind, a.subject, a.failed, a.agents ?? null];
       });
     return { ...r, lines };
   };
@@ -1301,7 +1301,8 @@ describe("project tools", () => {
     });
     expect(added.json.agents).toEqual([await mention("dev-1"), await mention("plain")]);
     expect(added.json).not.toHaveProperty("warnings");
-    expect(added.lines).toEqual([["project_agents_added", "project", "Atlas", false, "@plain"]]);
+    const plain = { ref: (await row("plain")).ref, handle: "plain" };
+    expect(added.lines).toEqual([["project_agents_added", "project", "Atlas", false, [plain]]]);
     // Nothing changes, so there is no line.
     const again = await acted("add_to_project", {
       project: "Atlas",
@@ -1328,7 +1329,7 @@ describe("project tools", () => {
     });
     expect(removed.json.agents).toEqual([await mention("dev-1")]);
     expect(removed.lines).toEqual([
-      ["project_agents_removed", "project", "Borealis", false, "@plain"],
+      ["project_agents_removed", "project", "Borealis", false, [plain]],
     ]);
     expect(await agentsOf("Borealis")).toEqual([(await row("dev-1")).ref]);
 
@@ -1455,7 +1456,7 @@ describe("project tools", () => {
     }
   });
 
-  test("the line of several agents names two and counts the rest, without one that was there", async () => {
+  test("the line of several agents keeps each one added, without one that was there", async () => {
     const handles = ["row-a", "row-b", "row-c", "row-d"];
     for (const handle of handles) await t.seedAgent({ handle });
     await call("chief-ok", "create_project", { name: "Juliet", agents: [await mention("row-a")] });
@@ -1464,7 +1465,15 @@ describe("project tools", () => {
       agents: await Promise.all(handles.map(mention)),
     });
     expect(r.lines).toEqual([
-      ["project_agents_added", "project", "Juliet", false, "@row-b, @row-c and 1 more"],
+      [
+        "project_agents_added",
+        "project",
+        "Juliet",
+        false,
+        await Promise.all(
+          handles.slice(1).map(async (handle) => ({ ref: (await row(handle)).ref, handle })),
+        ),
+      ],
     ]);
   });
 

@@ -1,7 +1,13 @@
-import { type ServerMessage, TASK_STATUSES, type TaskStatus } from "@brownie/shared";
+import { type ServerMessage, shortList, TASK_STATUSES, type TaskStatus } from "@brownie/shared";
 import type { notify } from "@/components/ui/toaster";
 import { visibleControls } from "@/components/untrusted-text";
-import { ACTION_COPY, didOf, lowerFirst, subjectPath } from "@/features/chat/action-copy";
+import {
+  ACTION_COPY,
+  AGENTS_COPY,
+  isAgentsVerb,
+  lowerFirst,
+  subjectPath,
+} from "@/features/chat/action-copy";
 import { STATUS } from "@/features/tasks/status-label";
 
 export type OrgActionFrame = Extract<ServerMessage, { type: "org_action" }>;
@@ -53,7 +59,8 @@ export type OwnChief = { displayName: string; turnKey: string | null };
  *   never its handle;
  * - your own Chief of Staff: one toast per turn with a stable id, updated in place: "<display name> created @dev",
  *   then "<display name> made 6 changes" with Open chat. None while its chat is open (its rows are the feedback).
- * Open goes to the subject, or to the list (to the chat for your own one's burst), never to another's Chief of Staff.
+ * Open goes to the subject, or to the list (to the chat for your own one's burst), never to another's Chief of Staff;
+ * none for a project, which has no page yet.
  * `dispose` clears every pending window.
  */
 const subjectName = (handle: string | undefined) => (handle ? `@${handle}` : "an agent");
@@ -152,12 +159,17 @@ export function createOrgToasts(d: {
    */
   function oneChange(f: OrgActionFrame): string {
     const c = ACTION_COPY[f.action];
-    const did = f.action === "agent_created" ? "created" : lowerFirst(didOf(f.action, f.detail));
+    const did = f.action === "agent_created" ? "created" : lowerFirst(c.did);
     // A name can be text an agent set (a secret's display name, a folder's name): its controls show as tokens.
     const subject =
       c.noun ??
       c.shown ??
       (f.subjectKind === "agent" ? subjectName(handleOf(f.subject)) : visibleControls(f.subject));
+    if (isAgentsVerb(f.action) && f.agents?.length) {
+      const { did: verb, joint } = AGENTS_COPY[f.action];
+      const names = shortList(f.agents.map((ref) => subjectName(handleOf(ref))));
+      return `${lowerFirst(verb)} ${names} ${joint} ${subject}`;
+    }
     const said = subject ? `${did} ${subject}` : did;
     return `${said}${toWhom(f)}`;
   }
@@ -186,21 +198,21 @@ export function createOrgToasts(d: {
       (f.action === "task_assigned" || f.action === "schedule_created")
         ? [f.detail]
         : []),
+      // A project's added or removed agents.
+      ...(t.count === 1 ? (f.agents ?? []) : []),
     ];
     whenNamed(refs, () => notifyTurn(t, chief));
   }
 
   function notifyTurn(t: Turn, chief: OwnChief) {
     const chat = `/agents/${t.first.by}/chat`;
+    const to = subjectPath(t.first.subjectKind, t.first.subject);
     d.notify(
       t.count === 1
         ? {
             id: t.id,
             text: `${visibleControls(chief.displayName)} ${oneChange(t.first)}`,
-            action: {
-              label: "Open",
-              run: () => d.navigate(subjectPath(t.first.subjectKind, t.first.subject)),
-            },
+            ...(to === undefined ? {} : { action: { label: "Open", run: () => d.navigate(to) } }),
           }
         : {
             id: t.id,

@@ -779,26 +779,6 @@ test.each([
   ["task_created", "task", "T-12", null, "Created task T-12", "T-12", "/tasks/T-12"],
   ["task_assigned", "task", "T-12", QA_REF, "Assigned T-12 to @qa", "T-12", "/tasks/T-12"],
   ["task_status", "task", "T-12", "done", "Moved T-12 to Done", "T-12", "/tasks/T-12"],
-  ["project_created", "project", "Brownie", null, "Created project Brownie", "Brownie", "/files"],
-  ["project_updated", "project", "Brownie", null, "Updated project Brownie", "Brownie", "/files"],
-  [
-    "project_agents_added",
-    "project",
-    "Brownie",
-    "@dev, @penny and 3 more",
-    "Added @dev, @penny and 3 more to Brownie",
-    "Brownie",
-    "/files",
-  ],
-  [
-    "project_agents_removed",
-    "project",
-    "Brownie",
-    "@dev",
-    "Removed @dev from Brownie",
-    "Brownie",
-    "/files",
-  ],
 ] as const)(
   "%s reads its sentence and links its subject",
   async (verb, subjectKind, subject, detail, line, name, href) => {
@@ -822,6 +802,80 @@ test.each([
   await waitFor(() => expect(actionLines()).toEqual([line]));
   const row = document.querySelector("[data-action-row]") as HTMLElement;
   expect(within(row).queryByRole("link")).toBeNull();
+});
+
+const PENNY = refFor("penny");
+const named = (...refs: string[]) => refs.map((ref) => ({ ref, handle: null }));
+const projectRow = (verb: ActionEntry["verb"], over: Partial<ActionEntry> = {}) =>
+  action("a", { verb, subjectKind: "project", subject: "Brownie", ...over });
+
+test.each([
+  ["project_created", undefined, "Created project Brownie"],
+  ["project_updated", undefined, "Updated project Brownie"],
+  ["project_agents_added", named(QA_REF), "Added @qa to Brownie"],
+  ["project_agents_removed", named(QA_REF), "Removed @qa from Brownie"],
+  ["project_agents_added", named(QA_REF, PENNY), "Added @qa and @penny to Brownie"],
+  [
+    "project_agents_added",
+    named(QA_REF, PENNY, refFor("a"), refFor("b"), refFor("c")),
+    "Added @qa, @penny and 3 more to Brownie",
+  ],
+] as const)(
+  "%s names agents as chips and doesn't link a project, which has no page yet: %#",
+  async (verb, agents, line) => {
+    await renderActions(
+      [projectRow(verb, agents ? { agents: [...agents] } : {})],
+      [principal(QA_REF, "qa"), principal(PENNY, "penny")],
+    );
+    await waitFor(() => expect(actionLines()).toEqual([line]));
+    const row = document.querySelector("[data-action-row]") as HTMLElement;
+    const chips = [...(agents ?? [])].slice(0, 2).map((a) => `/agents/${a.ref}/chat`);
+    expect(
+      within(row)
+        .queryAllByRole("link")
+        .map((l) => l.getAttribute("href")),
+    ).toEqual(chips);
+  },
+);
+
+test("a project row's renamed or ended agent is its chip, and a gone one reads as the handle the row kept", async () => {
+  const ghost = refFor("ghost");
+  await renderActions(
+    [
+      projectRow("project_agents_added", {
+        agents: [
+          { ref: QA_REF, handle: "old-qa" },
+          { ref: ghost, handle: "ghost" },
+        ],
+      }),
+    ],
+    [{ ...principal(QA_REF, "qa"), state: "archived" }],
+  );
+  await waitFor(() => expect(actionLines()).toEqual(["Added @qa and @ghost to Brownie"]));
+  const row = document.querySelector("[data-action-row]") as HTMLElement;
+  expect(row.querySelector(`[data-bwn-mention="${QA_REF}"]`)).toHaveTextContent(
+    "@qa, qa, archived",
+  );
+  goneName(row, "@ghost");
+  expect(document.body.textContent).not.toContain(ghost);
+});
+
+test("a row of a project that no longer exists still names its agents, and links no project", async () => {
+  await renderActions([
+    projectRow("project_agents_removed", { agents: named(QA_REF), subjectExists: false }),
+  ]);
+  await waitFor(() => expect(actionLines()).toEqual(["Removed @qa from Brownie"]));
+  goneName(document.querySelector("[data-action-row]") as HTMLElement, "Brownie");
+});
+
+test("project rows past five expand in place: there is no list of projects to link", async () => {
+  await renderActions(
+    Array.from({ length: 7 }, (_, i) =>
+      action(`a${i}`, { verb: "project_created", subjectKind: "project", subject: `P${i}` }),
+    ),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "and 2 more" }));
+  await waitFor(() => expect(actionLines()).toHaveLength(7));
 });
 
 test("a schedule with no key reads 'Scheduled a message', with nothing linked but its target", async () => {

@@ -220,10 +220,8 @@ test("a plain agent's frames are today's: the four kinds to everyone, nothing el
   expect(orgActions(theirs)).toEqual([frame]);
 });
 
-test("only the verbs of tasks, schedules and a project's agents may carry detail on a frame", () => {
+test("only the verbs of tasks and schedules may carry detail on a frame", () => {
   expect([...FRAME_DETAIL_VERBS].sort()).toEqual([
-    "project_agents_added",
-    "project_agents_removed",
     "schedule_created",
     "task_assigned",
     "task_status",
@@ -276,6 +274,57 @@ test.each([
     }
     expect(JSON.stringify([mine, theirs])).not.toContain("secret-detail");
     expect(orgActions(mine).some((f) => f.action === verb)).toBe(true);
+  },
+);
+
+test.each(["project_agents_added", "project_agents_removed"] as const)(
+  "%s names its agents by ref on the owner's frame, and its row keeps no hidden agent's handle",
+  async (verb) => {
+    const dev = await t.seedAgent({ handle: `dev-${verb.replaceAll("_", "-")}` });
+    const mine = await connect(owner.cookie);
+    const theirs = await connect(other.cookie);
+    await t.app.orgActions.emit(await agentActor(t.db, chiefId), {
+      verb,
+      subjectKind: "project",
+      subject: "Brownie",
+      agents: [dev.ref, otherChiefRef],
+    });
+    await settled(mine, theirs);
+    expect(orgActions(mine)).toEqual([
+      {
+        type: "org_action",
+        action: verb,
+        subjectKind: "project",
+        by: chiefRef,
+        subject: "Brownie",
+        agents: [dev.ref, otherChiefRef],
+      },
+    ]);
+    expect(orgActions(theirs)).toEqual([]);
+    const rows = await t.db
+      .select({ action: schema.messages.action })
+      .from(schema.messages)
+      .where(eq(schema.messages.notice, "chat_action"));
+    const stored = rows
+      .map((r) => r.action as { verb: string; agents?: unknown; detail: unknown })
+      .find((a) => a.verb === verb);
+    expect(stored).toMatchObject({
+      detail: null,
+      agents: [
+        { ref: dev.ref, handle: `dev-${verb.replaceAll("_", "-")}` },
+        { ref: otherChiefRef, handle: null },
+      ],
+    });
+    expect(JSON.stringify(stored)).not.toContain("bea-chief-of-staff");
+    const chat = await t.app.inject({
+      method: "GET",
+      url: `/api/agents/${chiefRef}/chat`,
+      headers: { cookie: owner.cookie },
+    });
+    const entry = chat
+      .json<{ entries: { verb?: string }[] }>()
+      .entries.find((e) => e.verb === verb);
+    expect(entry).toMatchObject({ agents: (stored as { agents: unknown }).agents });
   },
 );
 

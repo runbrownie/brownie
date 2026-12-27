@@ -37,8 +37,11 @@ export type OrgAction = {
   /** A sensitive change's sentence (spec §6.2). */
   effect?: string;
   /** The second name a sentence needs (`ChatAction.detail`): an assignee's or target's ref, a task's new
-   *  status, a project's added or removed agents. */
+   *  status. */
   detail?: string;
+  /** The refs of the agents added to or removed from a project. Their handles are snapshotted when the row is
+   *  stored (`record`). */
+  agents?: string[];
   /** A kit row's one visible carrier's ref (`ChatAction.carrierRef`). */
   carrierRef?: string;
   /** A sensitive row's parts (`ChatAction`'s `change`, `object`, `target`, `count`), so a client renders it from them.
@@ -90,15 +93,13 @@ const BROADCAST: ReadonlySet<ActionVerb> = new Set([
 
 /**
  * The only verbs whose `org_action` frame may carry `detail` (a task's status, an assignee's or a schedule target's
- * ref, the handles of a project's added or removed agents). Fail closed: every other verb, including one added later,
+ * ref). Fail closed: every other verb, including one added later,
  * and every frame of a broadcast kind, sends none; the stored row keeps its detail for every verb.
  */
 export const FRAME_DETAIL_VERBS: ReadonlySet<ActionVerb> = new Set([
   "task_assigned",
   "task_status",
   "schedule_created",
-  "project_agents_added",
-  "project_agents_removed",
 ]);
 
 /**
@@ -303,6 +304,8 @@ export class OrgActions {
           ...(action.detail && FRAME_DETAIL_VERBS.has(action.verb)
             ? { detail: action.detail }
             : {}),
+          // Only a project's changes have them, and those go to the owner alone.
+          ...(action.agents && !BROADCAST.has(action.verb) ? { agents: action.agents } : {}),
         }) as const;
       if (!chief) {
         if ("ref" in actor && BROADCAST.has(action.verb)) this.d.bus.publishAll(frame(actor.ref));
@@ -551,6 +554,7 @@ export class OrgActions {
     const handles = await this.handlesSeenBy(owner, [
       ...(agentSubject(action) ? [action.subject] : []),
       ...(given?.kind === "agent" ? [given.ref] : []),
+      ...(action.agents ?? []),
     ]);
     const payload: ChatAction = {
       verb: action.verb,
@@ -558,6 +562,9 @@ export class OrgActions {
       subject: action.subject,
       effect: action.effect ?? null,
       detail: action.detail ?? null,
+      ...(action.agents
+        ? { agents: action.agents.map((ref) => ({ ref, handle: handles.get(ref) ?? null })) }
+        : {}),
       ...(action.carrierRef ? { carrierRef: action.carrierRef } : {}),
       handle: agentSubject(action) ? (handles.get(action.subject) ?? null) : null,
       change: action.parts?.change ?? null,

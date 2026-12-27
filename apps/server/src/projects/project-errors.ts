@@ -45,7 +45,7 @@ export const agentArchived = (handle: string): ApiError =>
   new ApiError(409, "agent_archived", new AgentArchivedError(handle).message);
 
 /** "@dev, @penny and 3 more". */
-export const handleList = (handles: string[]): string => shortList(handles.map((h) => `@${h}`));
+const handleList = (handles: string[]): string => shortList(handles.map((h) => `@${h}`));
 
 /** What the caller gets when making a project's folder failed with `err`: an error that isn't the drive's stays as it is. */
 export const createFailed = (err: unknown): unknown =>
