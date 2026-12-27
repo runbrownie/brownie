@@ -1,8 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { agentYamlSchema } from "@brownie/shared";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { inspectDrive } from "../library/library-index.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
 import {
@@ -12,7 +25,7 @@ import {
   STOP_WAIT_MS,
   type SyncJob,
 } from "./acl-sync.ts";
-import { type AclEntry, type DriveClient, DriveError } from "./client.ts";
+import { type AclEntry, type DriveClient, DriveError, httpDriveClient } from "./client.ts";
 import {
   ADMIN_ONLY_ROOTS,
   accountFolder,
@@ -530,6 +543,66 @@ describe("retries", () => {
     await acl.attempt([{ kind: "skills" }]);
     expect(drive.acl(skillDir)).toEqual([]);
   }, 60_000);
+
+  test.each<[string, (res: ServerResponse) => void, string]>([
+    ["stalls", () => {}, "timeout"],
+    ["is cut off", (res) => res.destroy(), "connection_lost"],
+  ])(
+    "a SKILL.md whose body %s after the headers fails that read, and no list is written",
+    async (_, breakOff, code) => {
+      const md = "---\nname: old\n---\n";
+      let broken = true;
+      const server = createServer((req, res) => {
+        if (req.url?.startsWith("/v1/stat")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ path: `${skillDir}/SKILL.md`, name: "SKILL.md", kind: "file" }));
+          return;
+        }
+        res.writeHead(200, { "content-length": String(md.length) });
+        if (broken) res.write(md.slice(0, 5), () => breakOff(res));
+        else res.end(md);
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      onTestFinished(() => {
+        server.close();
+        server.closeAllConnections();
+      });
+      const reads = answeredReads(
+        httpDriveClient({
+          url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+          token: async () => "t",
+          timeoutMs: 500,
+        }),
+      );
+      const a = await agent();
+      const carriers = skillCarriers({
+        configs: {
+          all: async () => [{ ref: testRef(a), yaml: { ...agentYaml, skills: ["old"] } }],
+          bundledSkills: async () => [],
+        },
+        kits: { peekLayer: async () => ({ skills: [] }) as never },
+        library: {
+          resolveSkill: async (name) => {
+            const f = await inspectDrive(reads.drive, skillDir);
+            return f.state === "ok"
+              ? { ok: true, name, dir: f.dir, ref: "folder" }
+              : { ok: false, reason: f.state };
+          },
+        },
+      });
+      const { drive, acl, log, pass } = setup({ skillCarriers: () => reads.read(carriers) });
+      const before = [rw(a)];
+      await drive.setAcl(skillDir, before);
+      await acl.attempt([{ kind: "skills" }]);
+      expect(drive.acl(skillDir)).toEqual(before);
+      expect(log.error).toHaveBeenCalledTimes(1);
+      expect(log.error.mock.calls[0]?.[0]).toMatchObject({ err: { code } });
+      // The retry reads afresh.
+      broken = false;
+      await pass(1000);
+      expect(drive.acl(skillDir)).toEqual([{ ...rw(a), write: false }]);
+    },
+  );
 });
 
 describe("the lists of an archived agent", () => {

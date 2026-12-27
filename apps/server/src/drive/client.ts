@@ -123,7 +123,7 @@ async function failure(res: Response): Promise<DriveError> {
  * A call that failed before its answer was complete. A body's own error (a stream that refused to go on, e.g. over a
  * cap) is the failure; a timeout and a refused or dropped connection are drive errors (`noAnswer`), never a bare one.
  */
-function callFailure(e: unknown): unknown {
+export function callFailure(e: unknown): unknown {
   for (let c: unknown = e; c instanceof Error; c = c.cause) if (c instanceof DriveError) return c;
   if (e instanceof Error && e.name === "TimeoutError")
     return new DriveError(504, "timeout", "The drive didn't answer in time.", { cause: e });

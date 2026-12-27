@@ -3,12 +3,13 @@ import { DEFAULT_KIT } from "../kits/carries.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
 import type { SkillCarrier } from "./acl-sync.ts";
-import { type DriveClient, noAnswer } from "./client.ts";
+import { callFailure, type DriveClient, noAnswer } from "./client.ts";
 
 /**
  * `base`, whose calls each have a time limit, for one `read` at a time. Once a call gets no answer, that read's later
  * calls fail at once and the read fails with it: the stores take a failed call for "nothing there", so it would go on,
- * one limit per call, and answer something wrong.
+ * one limit per call, and answer something wrong. A `readStream` answers at the headers, so an error of its body later
+ * counts as well.
  */
 export function answeredReads(base: DriveClient): {
   drive: DriveClient;
@@ -22,7 +23,12 @@ export function answeredReads(base: DriveClient): {
       return async (...args: unknown[]) => {
         if (lost) throw lost.err;
         try {
-          return await value.apply(target, args);
+          const out = await value.apply(target, args);
+          if (prop === "readStream")
+            (out as Awaited<ReturnType<DriveClient["readStream"]>>)?.body.once("error", (err) => {
+              lost ??= { err: callFailure(err) };
+            });
+          return out;
         } catch (err) {
           if (noAnswer(err)) lost ??= { err };
           throw err;
