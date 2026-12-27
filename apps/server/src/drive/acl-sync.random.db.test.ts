@@ -22,6 +22,8 @@ vi.mock("node:crypto", async (original) => {
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const STEPS = 30;
 const MINUTE = 60_000;
+/** The removals that worked, in all seeds. */
+let removals = 0;
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 beforeAll(async () => {
@@ -91,6 +93,8 @@ async function run(seed: number) {
   const raw = { ...drive };
   /** Every path that a list was written at. */
   const listed = new Set<string>();
+  /** By path, the ids of the folders that a list with somebody on it reached there. */
+  const reached = new Map<string, Set<string>>();
   /** Calls that got no answer and that the drive has yet to carry out. */
   const late: (() => Promise<unknown>)[] = [];
   const uploaded: string[] = [];
@@ -130,7 +134,7 @@ async function run(seed: number) {
       r.pick(places),
       `${SHARED}/moved${n}`,
       `${SHARED}/.moved${n}`,
-      `${agentFolder(testRef(r.pick(agents)))}/moved${n}`,
+      `/else/moved${n}`,
     ]);
     if (from && from !== to && !(await raw.stat(to))) await raw.move(from, to);
   };
@@ -139,8 +143,12 @@ async function run(seed: number) {
     const real = raw[method] as (...a: unknown[]) => Promise<unknown>;
     drive[method] = (async (...args: unknown[]) => {
       const call = async () => {
-        if (method === "setAcl") listed.add(args[0] as string);
-        return real(...args);
+        if (method !== "setAcl") return real(...args);
+        const [at, entries] = args as [string, AclEntry[]];
+        listed.add(at);
+        const out = await raw.setAcl(at, entries);
+        if (entries.length > 0) reached.set(at, (reached.get(at) ?? new Set()).add(out.id));
+        return out;
       };
       if (unanswered && method === "setAcl") {
         late.push(() => call().catch(() => {}));
@@ -174,12 +182,39 @@ async function run(seed: number) {
   };
   const projectJob = (p: Project): SyncJob => ({ kind: "project", projectId: p.id });
 
+  /** After a removal that worked, the agent is on no list of the project's: not its folder's, nor one that reached another. */
+  const remove = async (p: Project, a: string) => {
+    // A write from before the removal may put the agent back for a minute.
+    await land(true);
+    const worked = await acl
+      .exclusive(async (lists) => {
+        await lists.write(p.id, { without: [a] });
+        await t.sql`delete from project_agents where project_id = ${p.id} and agent_id = ${a}`;
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!worked) return;
+    removals++;
+    const [row] = await t.sql`select folder_id as id from projects where id = ${p.id}`;
+    const others = new Set((await sharedIds()).filter((id) => id !== row?.id));
+    const mine = [...(reached.get(p.place) ?? []), row?.id as string].filter((x) => !others.has(x));
+    const on = [...(await raw.find(mine)).values()].filter((e) =>
+      drive.acl(e.path)?.some((x) => x.principal.startsWith(`user:${a}.`)),
+    );
+    expect(
+      on.map((e) => e.path),
+      `seed ${seed}: still on a list after a removal`,
+    ).toEqual([]);
+  };
+
   await acl.syncAll();
   troubled = true;
   for (let step = 0; step < STEPS; step++) {
     const p = r.pick(projects);
     const a = r.pick(agents);
-    switch (r.below(9)) {
+    switch (r.below(11)) {
       case 0:
         await t.sql`delete from project_agents where project_id = ${p.id} and agent_id = ${a}`;
         await acl.attempt([projectJob(p)]);
@@ -209,6 +244,10 @@ async function run(seed: number) {
         break;
       case 6:
         await pass(r.pick([1000, 5000, MINUTE]));
+        break;
+      case 7:
+      case 8:
+        await remove(p, a);
         break;
       default:
         await disturb();
@@ -275,3 +314,7 @@ async function run(seed: number) {
 }
 
 test.each(SEEDS)("after random changes, seed %i: the lists are right and no file is lost", run);
+
+test("the sequences have removals that worked", () => {
+  expect(removals).toBeGreaterThan(0);
+});

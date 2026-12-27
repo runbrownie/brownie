@@ -112,10 +112,12 @@ export interface ProjectLists {
  * What a job has left to finish. `ids`: folders that aren't its own and that a list of it reached, or that left its
  * place before their list was emptied. `asides`: by the path it was taken to, what was set aside, for which project, and
  * where it goes back to if it holds something (without `back` it stays). Those are looked at until the job settles,
- * because the move may land late.
+ * because the move may land late. `brought`: a move of its folder to its place may have brought something else there, so
+ * what is there isn't used as its folder (`#makeFolder`).
  */
 type Astray = {
   ids: Set<string>;
+  brought: boolean;
   asides: Map<string, { project: string; back?: string }>;
 };
 
@@ -843,12 +845,21 @@ export class AclSync {
     if (at && at.path !== f.place && (await this.#clearPlace(f))) at = await this.#where(f.id);
     if (!at) return this.#makeFolder(f);
     if (at.path !== f.place) {
-      await this.#placing(drive.move(at.path, f.place));
+      const left = this.#left(f.job);
+      const before = left.brought;
+      left.brought = true;
+      try {
+        await this.#placing(drive.move(at.path, f.place));
+      } catch (err) {
+        if (!noAnswer(err)) left.brought = before;
+        throw err;
+      }
       // The move went by path, so only the id says what is there now.
       if ((await drive.stat(f.place))?.id !== f.id) {
         await this.#clearPlace(f);
         throw new NotAtPlaceError("Something else was moved to the folder's place.");
       }
+      left.brought = before;
       this.#log.warn(
         { project: f.project, from: at.path, to: f.place },
         "A shared folder wasn't at its place: moved it back",
@@ -864,13 +875,18 @@ export class AclSync {
   /** Writes the list at the folder's place, where the folder was just seen. Fails when another folder got it. */
   async #writeList(f: SharedFolder): Promise<void> {
     const { id } = await this.d.drive.setAcl(f.place, f.entries);
-    if (id === f.id) return;
+    if (id === f.id) {
+      // The folder is at its place, so nothing else is. An earlier move without an answer may still land.
+      const left = this.#astray.get(keyOf(f.job));
+      if (left && !this.#unsettled.has(keyOf(f.job))) left.brought = false;
+      return;
+    }
     await this.#reached(f, id);
     throw new NotAtPlaceError("The folder wasn't there any more when its list was written.");
   }
 
   /** A move that a shared folder needs to be at its place. */
-  async #placing(move: Promise<void>): Promise<void> {
+  async #placing(move: Promise<unknown>): Promise<void> {
     try {
       await move;
     } catch (err) {
@@ -915,20 +931,30 @@ export class AclSync {
   }
 
   /**
-   * Makes the folder of a project that has none on the drive. One that is at its place already is used with all it holds,
-   * unless it is somebody else's: only the server can put anything there, so its files were written for this project.
+   * Makes the folder of a project that has none on the drive. One that is at its place already is used with all it holds:
+   * no agent can put anything there, so the server wrote its files for this project. Not so when it is somebody else's, or
+   * when a move of this job may have brought it (`brought`): then it is set aside.
    */
   async #makeFolder(f: SharedFolder): Promise<void> {
     const { drive } = this.d;
+    const { brought } = this.#left(f.job);
     let there = await drive.stat(f.place);
     // A folder without an id has never had a list, so it is nobody else's.
-    if (there && (there.kind !== "dir" || (there.id !== null && (await this.#ownerOf(there.id))))) {
+    if (
+      there &&
+      (brought || there.kind !== "dir" || (there.id !== null && (await this.#ownerOf(there.id))))
+    ) {
       await this.#clearPlace(f);
       there = undefined;
     }
     // Nobody gets in before it is known to be at the place and nobody else's, and stored.
     const { id } = await drive.setAcl(f.place, []);
-    if ((await this.#ownerOf(id)) || (await drive.stat(f.place))?.id !== id) {
+    if (
+      (await this.#ownerOf(id)) ||
+      (await drive.stat(f.place))?.id !== id ||
+      // A new folder holds nothing.
+      (brought && (await drive.list(f.place)).length > 0)
+    ) {
       await this.#reached(f, id);
       throw new NotAtPlaceError(
         "Something else came to the folder's place while it was being made.",
@@ -959,7 +985,7 @@ export class AclSync {
 
   #left(job: WriteJob): Astray {
     const key = keyOf(job);
-    const left = this.#astray.get(key) ?? { ids: new Set(), asides: new Map() };
+    const left = this.#astray.get(key) ?? { ids: new Set(), brought: false, asides: new Map() };
     this.#astray.set(key, left);
     return left;
   }
@@ -980,22 +1006,24 @@ export class AclSync {
   /**
    * Nobody keeps access to a folder that no project has. What it holds is left alone; with `remove`, one that holds
    * nothing is set aside, to be removed there. No list is written outside `/shared`, so from there it is set aside first,
-   * and closed there.
+   * and closed there. Fails unless its list is known to be empty, so that its id stays and the retry looks for it again.
    */
   async #close(job: WriteJob, project: string, id: string, remove = true): Promise<void> {
     const { drive } = this.d;
     const at = await this.#where(id);
     if (!at || at.kind === "link") return;
-    if (!at.path.startsWith(`${SHARED}/`) || at.path.lastIndexOf("/") !== SHARED.length)
-      return this.#setAside(job, at.path, { project });
-    const { id: got } = await drive.setAcl(at.path, []);
-    if (got !== id) {
-      this.#left(job).ids.add(got);
-      throw new Error("The folder wasn't there any more when its list was emptied.");
+    if (!at.path.startsWith(`${SHARED}/`) || at.path.lastIndexOf("/") !== SHARED.length) {
+      const aside = await this.#setAside(job, at.path, { project });
+      // The move went by path, so only the id says what was moved.
+      if ((await drive.stat(aside))?.id !== id)
+        throw new Error("Something else was set aside instead of the folder.");
+      return this.#empty(job, aside, id);
     }
+    await this.#empty(job, at.path, id);
     if (remove && at.kind === "dir" && (await drive.list(at.path)).length === 0) {
       try {
-        return await this.#setAside(job, at.path, { project, back: at.path });
+        await this.#setAside(job, at.path, { project, back: at.path });
+        return;
       } catch (err) {
         // Refused: its list is empty, which is what counts.
         if (noAnswer(err) || !(err instanceof DriveError)) throw err;
@@ -1007,6 +1035,14 @@ export class AclSync {
     );
   }
 
+  /** Empties the list of the folder with this id, which was just seen at the path. Fails when another folder got it. */
+  async #empty(job: WriteJob, at: string, id: string): Promise<void> {
+    const { id: got } = await this.d.drive.setAcl(at, []);
+    if (got === id) return;
+    this.#left(job).ids.add(got);
+    throw new Error("The folder wasn't there any more when its list was emptied.");
+  }
+
   #logKept(o: { project: string; folder: string; id: string | null }, msg: string): void {
     const key = `${o.folder} ${o.id}`;
     if (this.#kept.has(key)) return;
@@ -1016,13 +1052,13 @@ export class AclSync {
 
   /**
    * Moves what is at `from` to a path in `/shared` that nothing else ever has. The drive removes a folder by its path,
-   * with all it holds, and may do so late, so only there is anything removed (`#finishAside`).
+   * with all it holds, and may do so late, so only there is anything removed (`#finishAside`). Answers the path.
    */
   async #setAside(
     job: WriteJob,
     from: string,
     o: { project: string; back?: string },
-  ): Promise<void> {
+  ): Promise<string> {
     const { asides } = this.#left(job);
     const aside = `${SHARED}/.${randomUUID()}`;
     asides.set(aside, o);
@@ -1032,6 +1068,7 @@ export class AclSync {
       if (!noAnswer(err)) asides.delete(aside);
       throw err;
     }
+    return aside;
   }
 
   async #finishAsides(job: WriteJob): Promise<void> {
