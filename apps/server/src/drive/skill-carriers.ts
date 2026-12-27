@@ -3,9 +3,48 @@ import { DEFAULT_KIT } from "../kits/carries.ts";
 import type { KitIndex } from "../kits/kit-index.ts";
 import type { LibraryIndex } from "../library/library-index.ts";
 import type { SkillCarrier } from "./acl-sync.ts";
+import { type DriveClient, noAnswer } from "./client.ts";
 
 /**
- * Who has each shared skill (runners spec §7.3): for every agent with a config, the skills its effective config reads
+ * `base`, whose calls each have a time limit, for one `read` at a time. Once a call gets no answer, that read's later
+ * calls fail at once and the read fails with it: the stores take a failed call for "nothing there", so it would go on,
+ * one limit per call, and answer something wrong.
+ */
+export function answeredReads(base: DriveClient): {
+  drive: DriveClient;
+  read<T>(fn: () => Promise<T>): Promise<T>;
+} {
+  let lost: { err: unknown } | undefined;
+  const drive = new Proxy(base, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== "function" || prop === "as") return value;
+      return async (...args: unknown[]) => {
+        if (lost) throw lost.err;
+        try {
+          return await value.apply(target, args);
+        } catch (err) {
+          if (noAnswer(err)) lost ??= { err };
+          throw err;
+        }
+      };
+    },
+  });
+  return {
+    drive,
+    async read(fn) {
+      lost = undefined;
+      const out = await fn();
+      // Set by the calls in `fn`, which the compiler can't see.
+      const failed = lost as { err: unknown } | undefined;
+      if (failed) throw failed.err;
+      return out;
+    },
+  };
+}
+
+/**
+ * Who has each shared skill (runners spec §7.3): for every live agent with a config, the skills its effective config reads
  * from the drive. A Library skill (listed by the agent or by one of its kits, `default` first) resolves to its folder
  * under `/library/<source id>/`; a skill a kit bundles is its folder under `/kits/<kit>/skills/`. An agent's own
  * bundled skills are inside its own folder, so they need no entry here. A kit or skill that doesn't resolve is skipped:
@@ -36,7 +75,7 @@ export function skillCarriers(d: {
       }
       return resolved.get(skill) ?? null;
     };
-    for (const { ref, yaml } of await d.configs.all()) {
+    for (const { ref, yaml } of await d.configs.all({ live: true })) {
       if (!yaml) continue;
       // The last layer to define a name wins (spec §7.2): `default`, the kits as listed, then the agent's own.
       const winners = new Map<string, string | null>();

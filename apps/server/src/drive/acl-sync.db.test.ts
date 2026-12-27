@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { ConfigReadModel } from "../agents/config-read-model.ts";
 import { setAgentDocs, testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
@@ -276,6 +276,51 @@ test("a Library skill is readable only by the agents that have it", async () => 
   });
   await sync.syncSkills();
   expect(drive.acl(tdd.dir)).toEqual([r(b)]);
+});
+
+test("who has a skill or is on an account is read for live agents only", async () => {
+  const drive = createFakeDrive();
+  const configs = testConfigStore(
+    t.db,
+    mkdtempSync(path.join(tmpdir(), "acl-live-")),
+    undefined,
+    drive,
+  );
+  const live = await agent("live");
+  const ended = [
+    await agent("archived", { archived: true }),
+    await agent("over", { terminated: true, reportsTo: live.id }),
+  ];
+  for (const a of [live, ...ended])
+    await setAgentDocs(t.db, a.ref, {
+      "agent.yaml": "harness: claude\nrunner: this-machine-docker\n",
+    });
+  const parse = vi.spyOn(configs, "parse");
+  const list = vi.spyOn(drive, "list");
+
+  await skillCarriers({
+    configs,
+    kits: { peekLayer: async () => ({ skills: [] }) as never },
+    library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+  })();
+
+  const listed = list.mock.calls.map(([at]) => at);
+  expect(listed).toContain(`${agentFolder(live.ref)}/skills`);
+  for (const a of ended) expect(listed).not.toContain(`${agentFolder(a.ref)}/skills`);
+  const { length } = parse.mock.calls;
+  expect(length).toBe(listed.length);
+
+  parse.mockClear();
+  await t.db.insert(schema.credentials).values({
+    id: randomUUID(),
+    name: `live-only-${live.ref}`,
+    harness: "codex",
+    kind: "chatgpt",
+    valueEnc: null,
+    accountKey: `live-only-${live.ref}`,
+  });
+  await accountCarriers({ db: t.db, readModel: new ConfigReadModel({ db: t.db, configs }) })();
+  expect(parse).toHaveBeenCalledTimes(length);
 });
 
 test("the boot sync leaves an agent whose workspace is deleted out, so its folder isn't brought back", async () => {

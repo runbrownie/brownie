@@ -62,7 +62,7 @@ import { type DriveClient, httpDriveClient } from "./drive/client.ts";
 import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
 import { DrivePrepare } from "./drive/prepare.ts";
-import { skillCarriers } from "./drive/skill-carriers.ts";
+import { answeredReads, skillCarriers } from "./drive/skill-carriers.ts";
 import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
@@ -434,15 +434,16 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   let accounts: (() => Promise<AccountCarrier[]>) | undefined;
   let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
   // Its queue waits for every call, so a drive that hangs must fail one. Everyone else's calls may take long (a file).
+  const aclDrive =
+    deps.drive ??
+    httpDriveClient({
+      url: config.driveUrl,
+      token: (act) => driveTokens.admin(act),
+      timeoutMs: ACL_TIMEOUT_MS,
+    });
   const acl = new AclSync({
     db: deps.db,
-    drive:
-      deps.drive ??
-      httpDriveClient({
-        url: config.driveUrl,
-        token: (act) => driveTokens.admin(act),
-        timeoutMs: ACL_TIMEOUT_MS,
-      }),
+    drive: aclDrive,
     log: app.log,
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
@@ -1078,7 +1079,26 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     onCapabilityOn: (agentId, capability, actor) =>
       forms.resolveAlreadyOn(agentId, capability, actor),
   });
-  carriers = skillCarriers({ configs: configStore, kits, library });
+  // Read in the lists' queue, so through its drive client: each call has a limit, the read as a whole has none.
+  const reads = answeredReads(aclDrive);
+  const readLibrary = library.through(reads.drive);
+  const whoHasSkills = skillCarriers({
+    configs: new AgentConfigStore({
+      db: deps.db,
+      docs: new ConfigDocuments(deps.db),
+      drive: reads.drive,
+      lock,
+    }),
+    kits: new KitIndex({
+      db: deps.db,
+      drive: reads.drive,
+      library: readLibrary,
+      readModel,
+      policy,
+    }),
+    library: readLibrary,
+  });
+  carriers = () => reads.read(whoHasSkills);
   await acl.syncSkills();
   await acl.syncAccounts();
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.

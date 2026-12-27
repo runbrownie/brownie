@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { agentYamlSchema } from "@brownie/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { testConfigStore } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { testRef } from "../test/principals.ts";
@@ -16,6 +18,7 @@ import {
   libraryFolder,
   SHARED,
 } from "./layout.ts";
+import { answeredReads, skillCarriers } from "./skill-carriers.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
 import { subjectOf } from "./tokens.ts";
 
@@ -443,22 +446,84 @@ describe("retries", () => {
     await expect(removal).rejects.toMatchObject({ code: "timeout" });
   });
 
-  test.each<[string, SyncJob, "skillCarriers" | "accountCarriers"]>([
-    ["has which skill", { kind: "skills" }, "skillCarriers"],
-    ["is on which account", { kind: "accounts" }, "accountCarriers"],
-  ])("a hung read of who %s holds the queue no longer than a drive call", async (_, hung, who) => {
-    const carriers = vi.fn(() => new Promise<never>(() => {}));
-    const { drive, acl, log } = setup({ [who]: carriers });
-    const a = await agent();
-    const p = await project(a);
-    const read = acl.attempt([hung]);
-    await vi.waitFor(() => expect(carriers).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(TIMEOUT);
-    await read;
+  /** 4,000 agents' own skill folders, read by the real carriers, and one skill nobody has any more. */
+  function manyAgents() {
+    const drive = createFakeDrive({ timeoutMs: TIMEOUT });
+    const reads = answeredReads(drive);
+    const refs = Array.from({ length: 4000 }, (_, i) => `ref${i}`);
+    const configs = testConfigStore(t.db, "/unused", undefined, reads.drive);
+    const carriers = skillCarriers({
+      configs: {
+        all: async () => refs.map((ref) => ({ ref, yaml: agentYaml })),
+        bundledSkills: (ref) => configs.bundledSkills(ref),
+      },
+      kits: { peekLayer: async () => ({ skills: [] }) as never },
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+    });
+    const log = { warn: vi.fn(), error: vi.fn() };
+    const acl = new AclSync({
+      db: t.db,
+      drive,
+      log,
+      skillCarriers: () => reads.read(carriers),
+    });
+    syncs.push(acl);
+    return { drive, acl, log, refs };
+  }
+  const skillDir = libraryFolder("s", "old");
+  const agentYaml = agentYamlSchema.parse({ harness: "claude", runner: "this-machine-host" });
+
+  test("a read of 4,000 agents may take longer than one drive call, and succeeds", async () => {
+    const { drive, acl, log, refs } = manyAgents();
+    await drive.setAcl(skillDir, [rw(randomUUID())]);
+    const { list } = drive;
+    let reads = 0;
+    drive.list = async (at) => {
+      if (at.startsWith("/agents/")) reads++;
+      await new Promise((r) => setTimeout(r, 5));
+      return list(at);
+    };
+    let took = 0;
+    let over = false;
+    const synced = acl.attempt([{ kind: "skills" }]).finally(() => {
+      over = true;
+    });
+    while (!over) {
+      await vi.advanceTimersByTimeAsync(100);
+      took += 100;
+      await new Promise((r) => setImmediate(r));
+    }
+    await synced;
+    expect(took).toBeGreaterThan(TIMEOUT);
+    expect(reads).toBe(refs.length);
+    expect(log.error).not.toHaveBeenCalled();
+    expect(drive.acl(skillDir)).toEqual([]);
+  }, 60_000);
+
+  test("one call of that read that hangs fails it after its own limit, and no list is written", async () => {
+    const { drive, acl, log, refs } = manyAgents();
+    const before = [rw(randomUUID())];
+    await drive.setAcl(skillDir, before);
+    // The store takes a folder it can't list for one without skills.
+    const release = drive.hold("list", `${agentFolder(refs[2000] as string)}/skills`);
+    let over = false;
+    const synced = acl.attempt([{ kind: "skills" }]).finally(() => {
+      over = true;
+    });
+    await vi.waitFor(() => expect(drive.waiting("list")).toBe(1), { timeout: 10_000 });
+    await vi.advanceTimersByTimeAsync(TIMEOUT - 200);
+    await new Promise((r) => setImmediate(r));
+    expect(over).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await synced;
     expect(log.error).toHaveBeenCalledTimes(1);
-    await acl.attempt([job(p)]);
-    expect(drive.acl(p.path)).toEqual([rw(a)]);
-  });
+    expect(log.error.mock.calls[0]?.[0]).toMatchObject({ err: { code: "timeout" } });
+    expect(drive.acl(skillDir)).toEqual(before);
+    release();
+    // The next try reads afresh.
+    await acl.attempt([{ kind: "skills" }]);
+    expect(drive.acl(skillDir)).toEqual([]);
+  }, 60_000);
 });
 
 describe("a write that times out", () => {

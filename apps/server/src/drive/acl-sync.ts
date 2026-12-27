@@ -89,11 +89,6 @@ const FIRST_RETRY_MS = 1000;
 const LONGEST_RETRY_MS = 60_000;
 /** How long after a write that worked a list is written again, when an earlier write of it got no answer. */
 const SETTLE_MS = 60_000;
-/**
- * The longest a job waits for who carries what, as long as for one drive call: that is read through clients that have no
- * time limit of their own.
- */
-const CARRIERS_MS = 10_000;
 /** How often one job tries to have a shared folder at its place with its list, before it fails. */
 const TRIES = 3;
 
@@ -236,7 +231,10 @@ export class AclSync {
     private readonly d: {
       db: Db;
       drive: DriveClient;
-      /** Who has each shared skill (spec §7.3), read fresh at every `syncSkills`; without it no skill ACL is written. */
+      /**
+       * Who has each shared skill (spec §7.3), read fresh at every `syncSkills`; without it no skill ACL is written. The
+       * queue waits for it, however many agents it reads: each of its drive calls needs its own limit (`answeredReads`).
+       */
       skillCarriers?: () => Promise<SkillCarrier[]>;
       /**
        * Who is on each ChatGPT account (spec §7.3), read fresh at every `syncAccounts`; without it, or while it answers
@@ -1136,7 +1134,7 @@ export class AclSync {
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.ref, r]),
     );
     const byFolder = new Map<string, Set<string>>();
-    for (const c of await this.#limited(skillCarriers())) {
+    for (const c of await skillCarriers()) {
       const set = byFolder.get(c.folder) ?? new Set<string>();
       for (const ref of c.refs) set.add(ref);
       byFolder.set(c.folder, set);
@@ -1158,7 +1156,7 @@ export class AclSync {
   async #accounts(): Promise<void> {
     const { drive, accountCarriers } = this.d;
     if (!accountCarriers) return;
-    const carriers = await this.#limited(accountCarriers());
+    const carriers = await accountCarriers();
     if (!carriers) return;
     const live = new Map(
       (await this.#rows(and(liveAgent, ne(agents.kind, "session")) as SQL)).map((r) => [r.id, r]),
@@ -1178,18 +1176,6 @@ export class AclSync {
         subjects.sort((a, b) => (a.principal < b.principal ? -1 : 1)),
       );
     }
-  }
-
-  /** A read the queue must not wait for forever. Giving it up is safe: it writes nothing. */
-  #limited<T>(read: Promise<T>): Promise<T> {
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new DriveError(504, "timeout", "The drive didn't answer in time.")),
-        CARRIERS_MS,
-      );
-    });
-    return Promise.race([read, late]).finally(() => clearTimeout(timer));
   }
 
   /** Every skill folder on the drive: the Library's and the kits'. */

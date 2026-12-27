@@ -19,7 +19,7 @@ export type AccountCarrier = {
  * Who is on each ChatGPT account (runners spec §7.3, §10.3): for every ChatGPT credential, the live agents whose
  * effective credential it is, the way a restart finds them (`agentsUsing` with `ownCredential`): an agent whose
  * agent.yaml names it, and a spawned agent through its spawner unless its own file names another. Archived agents
- * are on no account. `kind: "google"`: the same for every Google sign-in (T-23 spec §16 M6: its lost-sign-in count).
+ * are on no account, and aren't read. `kind: "google"`: the same for every Google sign-in (T-23 spec §16 M6: its lost-sign-in count).
  */
 export function accountCarriers(d: {
   db: Db;
@@ -34,7 +34,7 @@ export function accountCarriers(d: {
       .from(credentials)
       .where(and(eq(credentials.kind, kind), isNotNull(credentials.accountKey)));
     if (!rows.length) return [];
-    const snapshot = await d.readModel.agents(SYSTEM);
+    const snapshot = await d.readModel.agents(SYSTEM, { live: true });
     const refOf = new Map(snapshot.map((a) => [a.id, a.ref]));
     const out: AccountCarrier[] = [];
     for (const row of rows) {
