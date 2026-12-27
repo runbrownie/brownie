@@ -12,7 +12,8 @@ export type ProjectNameProblem = "empty" | "long" | "invisible" | "no_letters" |
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 /** Persian, Indic and emoji text need the joiners, and emoji the variation selectors. */
 const ALLOWED_INVISIBLE = /\u200c|\u200d|\ufe0e|\ufe0f/g;
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+/** U+2800, the empty Braille cell, is a symbol to Unicode, but it looks like a space. */
+const INVISIBLE = /[\u2800\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 /** The name as it is stored: NFC, trimmed. */
 export function cleanProjectName(raw: string): string {

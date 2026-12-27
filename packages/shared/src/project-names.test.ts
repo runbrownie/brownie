@@ -34,6 +34,9 @@ describe("project names", () => {
     ["Brow\u200bnie", "invisible"],
     ["Brownie\u202e", "invisible"],
     ["\u3164", "invisible"],
+    // An empty Braille cell: a symbol, but it looks like a space.
+    ["\u2800", "invisible"],
+    ["Brow\u2800nie", "invisible"],
     ["a\u00adb", "invisible"],
     ["a\tb", "invisible"],
     ["EVERYONE", "everyone"],
@@ -47,6 +50,10 @@ describe("project names", () => {
     [`Everyone a${"\u0f77".repeat(30)}`, "everyone"],
   ])("%j is refused as %s", (name, problem) => {
     expect(projectNameProblem(name)).toBe(problem);
+  });
+
+  test("a character that isn't assigned yet is accepted", () => {
+    expect(projectNameProblem("Brownie \u0378")).toBeUndefined();
   });
 
   test("the length is 40 characters, not 40 UTF-16 units", () => {

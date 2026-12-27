@@ -118,7 +118,7 @@ Today a failed write after an org change is logged and left until the next boot 
 
 Any script works, for the name and the folder (CPO). Tested from the server, through a mount, to an agent in a Docker container (see the checks). The drive compares names byte by byte and changes nothing, so Brownie owns the one stored form. One module in `packages/shared` holds these rules, for REST, the tools and the app. It is built in PR 1 with its tests.
 
-- **Refused in a name:** control, direction-changing and invisible characters. The exceptions are the joiners that Persian, Indic and emoji text need, and the emoji variation selectors: they are kept as typed and ignored in every comparison.
+- **Refused in a name:** control, direction-changing and invisible characters, and the empty Braille cell (U+2800), which looks like a space. Characters that Unicode hasn't assigned yet are accepted. The exceptions are the joiners that Persian, Indic and emoji text need, and the emoji variation selectors: they are kept as typed and ignored in every comparison.
 - **At least one letter or number,** or "Use letters or numbers in the name." So a folder name is never empty, `.` or `..`.
 - **The comparison form,** `name_key`: without invisible characters, in NFKC, in lowercase. Code computes it, not Postgres, so letter case means the same everywhere. "Café" in either encoding, "CAFÉ" and "Ｃafé" are one name. "Everyone" is refused in this form.
 - **The folder:** from the comparison form, keeping letters, numbers and their marks (Hindi vowels, accents). Every run of anything else becomes `-`, with none at the ends. A clash adds `-2`.

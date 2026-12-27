@@ -36,7 +36,7 @@ The index's Global Constraints apply in full. Branch `spec/projects`.
 
 The rules (§3.1), which the signatures don't determine:
 - `projectNameKey`: `cleanProjectName`, then drop every `\p{Default_Ignorable_Code_Point}`, then NFKC, `toLowerCase()`, NFKC again, runs of white space to one space, trim.
-- `projectNameProblem`, in this order: `empty`; `long` (more than 40 code points); `invisible` (any `\p{Cc}`, `\p{Cf}`, `\p{Co}`, `\p{Cs}`, `\p{Zl}`, `\p{Zp}` or `\p{Default_Ignorable_Code_Point}`, after taking out U+200C, U+200D, U+FE0E and U+FE0F); `no_letters` (the key has no `\p{L}` or `\p{N}`); `everyone` (the key is `everyone`).
+- `projectNameProblem`, in this order: `empty`; `long` (more than 40 code points); `invisible` (any `\p{Cc}`, `\p{Cf}`, `\p{Co}`, `\p{Cs}`, `\p{Zl}`, `\p{Zp}`, `\p{Default_Ignorable_Code_Point}` or U+2800, after taking out U+200C, U+200D, U+FE0E and U+FE0F; an unassigned code point is accepted); `no_letters` (the key has no `\p{L}` or `\p{N}`); `everyone` (the key is `everyone`).
 - `projectFolderOf`: from the key; each run of characters other than `\p{L}\p{N}\p{M}` becomes `-`; none at the ends; cut between graphemes (`Intl.Segmenter`) at 200 bytes, then the suffix.
 - `typedNameMatches`: both sides in NFC, trimmed, without default-ignorable characters, compared exactly.
 
@@ -54,7 +54,7 @@ The rules (§3.1), which the signatures don't determine:
 | `"🚀"`, `"."`, `".."`, `"---"`, `"\u0301"` | `no_letters` | |
 | `""`, `"  "` | `empty` | |
 | `"x".repeat(41)` | `long` | |
-| `"Brow\u200bnie"`, `"Brownie\u202e"`, `"\u3164"`, `"a\u00adb"`, `"a\tb"` | `invisible` | |
+| `"Brow\u200bnie"`, `"Brownie\u202e"`, `"\u3164"`, `"a\u00adb"`, `"a\tb"`, `"\u2800"`, `"Brow\u2800nie"` | `invisible` | |
 | `"EVERYONE"`, `"Ｅveryone"` | `everyone` | |
 
   And:
