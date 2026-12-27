@@ -73,15 +73,16 @@ export type AgyTokenLink = "none" | "kept" | "linked" | "restored";
 /**
  * Makes `<geminiDir>/<AGY_TOKEN_FILE>` match the agent's credential (spec §8, Review Focus 4): Codex's
  * `syncAccountLink` for agy. `drive` has a token for the agent's folder, and `accountDrive` one for the account's, which
- * writes the account's file. A Google sign-in gets a read-write server link to its account's token file, so
- * agy's refreshes reach every agent on the account. agy saves a refresh by renaming a new file over the path, which
- * leaves a plain file where the link was. When that file is newer than the account's and was that same account's (the
- * gemini dir's `AGY_TOKEN_ACCOUNT_FILE` names the account its link was made for), its bytes are written into the
- * account's file in place (`If-Match`, keeping every other agent's link) before the link is put back; an account file
- * that is newer (a Sign in again, another agent's refresh) is kept as it is, and a plain file of another account (the
- * agent moved to this one) or of an unknown one is dropped unread. Any other credential leaves no token file at all.
- * The bytes are copied opaque, never parsed or logged; the log names the account key only. Returns the account file's
- * etag as the start leaves it (after any write-back): a later refusal is weighed by it.
+ * writes the account's file. A Google sign-in gets a server link to its account's token file, which the agent reads and
+ * can't write. agy saves a refresh by renaming a new file over the path, which leaves a plain file where the link was:
+ * the refreshed token gets back to the account's file only here, at that agent's next start. When that file is newer
+ * than the account's and was that same account's (the gemini dir's `AGY_TOKEN_ACCOUNT_FILE` names the account its link
+ * was made for), its bytes are written into the account's file in place (`If-Match`, keeping every other agent's link)
+ * before the link is put back; an account file that is newer (a Sign in again, another agent's refresh) is kept as it
+ * is, and a plain file of another account (the agent moved to this one) or of an unknown one is dropped unread. Any
+ * other credential leaves no token file at all. The bytes are copied opaque, never parsed or logged; the log names the
+ * account key only. Returns the account file's etag as the start leaves it (after any write-back): a later refusal is
+ * weighed by it.
  */
 export async function syncAgyTokenLink(
   drive: DriveClient,

@@ -56,6 +56,8 @@ const harnesses = createHarnessRegistry([
 ]);
 let svc: CredentialService;
 const restarts: string[] = [];
+/** What the server does once a Google sign-in is saved (writing the accounts' lists). */
+let signedIn: () => Promise<void> = async () => {};
 /** What Verify told `SignInLost` (spec §16 M6): a lost Google sign-in raises its per-kind notice. */
 const raised: [string, string][] = [];
 
@@ -83,6 +85,7 @@ beforeAll(async () => {
       publishToUser: () => {},
     }),
     now: () => new Date(),
+    onGoogleSignedIn: () => signedIn(),
     signInLost: {
       raise: async (kind, accountKey, found) => {
         raised.push([kind, accountKey]);
@@ -105,6 +108,7 @@ beforeEach(() => {
   status = "ok";
   during = undefined;
   checked.length = 0;
+  signedIn = async () => {};
 });
 
 async function rowOf(name: string) {
@@ -195,6 +199,57 @@ test("sign in again replaces the file, keeps the row and clears lost", async () 
   expect(after).toMatchObject({ rejectedAt: null, lastError: null, accountKey: KEY });
   expect((await fileOf(KEY))?.equals(token("three"))).toBe(true);
   expect(restarts).toEqual([agent.id]);
+});
+
+test.each(["a first sign-in", "a sign in again"])(
+  "%s is followed by writing the accounts' lists, outside the account's lock",
+  async (which) => {
+    const email = `lists-${randomUUID().slice(0, 8)}@example.com`;
+    const accountKey = agyAccountKey(email);
+    const signIn = (replace?: string) =>
+      svc.fromGoogleSignIn({
+        userId: "u-or",
+        accountKey,
+        email,
+        bytes: token("lists"),
+        ...(replace ? { replace } : {}),
+      });
+    const name = googleName(email);
+    if (which === "a sign in again") await signIn();
+    const seen: { saved: boolean; stored: boolean; lockFree: unknown }[] = [];
+    signedIn = async () => {
+      const [lock] =
+        await t.sql`select pg_try_advisory_xact_lock(hashtext(${`google:${accountKey}`})) as free`;
+      // The lists are read from the credential's row, so it has to be there by now.
+      const rows = await t.db
+        .select()
+        .from(schema.credentials)
+        .where(eq(schema.credentials.accountKey, accountKey));
+      seen.push({
+        saved: (await fileOf(accountKey)) !== undefined,
+        stored: rows.length === 1,
+        lockFree: lock?.free,
+      });
+    };
+
+    await signIn(which === "a sign in again" ? name : undefined);
+
+    expect(seen).toEqual([{ saved: true, stored: true, lockFree: true }]);
+  },
+);
+
+test("a sign-in whose lists can't be written still succeeds", async () => {
+  signedIn = async () => {
+    throw new Error("the drive is down");
+  };
+  const email = `down-${randomUUID().slice(0, 8)}@example.com`;
+  const r = await svc.fromGoogleSignIn({
+    userId: "u-or",
+    accountKey: agyAccountKey(email),
+    email,
+    bytes: token("down"),
+  });
+  expect(r).toMatchObject({ outcome: "added" });
 });
 
 test("sign in again as another Google account is refused and re-keys nothing", async () => {

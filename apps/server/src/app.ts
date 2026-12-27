@@ -438,6 +438,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    googleCarriers: async () => (googleAccounts ? googleAccounts() : null),
     onAccountsSynced: () => checkAccountLinks?.(),
     log: app.log,
   });
@@ -1195,6 +1196,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     accounts: new ChatgptAccounts({ drive, log: app.log }),
     onChatgptSignedInAgain: () => checkAccountLinks?.(),
     agyAccounts: new AgyAccounts({ drive, log: app.log }),
+    onGoogleSignedIn: () => acl.syncAccounts(),
     harnesses,
     readModel,
     runtimes,

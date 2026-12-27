@@ -110,9 +110,6 @@ describe("the token link", () => {
       kind: "link",
       linkTarget: agyAccountTokenFile(ACCOUNT_KEY),
     });
-    // agy's refresh through the link reaches the account's file.
-    await drive.write(LINK, tokenBytes("two"));
-    expect((await drive.read(agyAccountTokenFile(ACCOUNT_KEY)))?.body).toEqual(tokenBytes("two"));
     expect((await sync(ACCOUNT_KEY)).link).toBe("kept");
     expect(logged).toEqual([]);
   });
