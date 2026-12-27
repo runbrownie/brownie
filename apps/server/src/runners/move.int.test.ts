@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
+import { claudeProjectDirName } from "@brownie/harness";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { AclSync } from "../drive/acl-sync.ts";
 import { httpDriveClient } from "../drive/client.ts";
 import { driveIssuer } from "../drive/issuer.ts";
-import { agentFolder, TEAM } from "../drive/layout.ts";
+import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
 import { DriveTokens } from "../drive/tokens.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
@@ -35,9 +36,61 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
   });
   afterAll(() => t?.close());
 
+  test("a move leaves a conversation folder that leads out of the agent's folder, and finishes", async () => {
+    const tokens = new DriveTokens(driveIssuer(secret as string));
+    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const rows = await t.db.select().from(schema.runners);
+    const host = createFakeRunner({
+      isolation: "host",
+      id: rows.find((r) => r.name === "this-machine-host")?.id as string,
+    });
+    const docker = createFakeRunner({
+      isolation: "docker",
+      id: rows.find((r) => r.name === "this-machine-docker")?.id as string,
+    });
+    const agent = randomUUID();
+    await insertAgent(t.sql, { id: agent, handle: `ln-${agent.slice(0, 8)}` });
+    await t.db
+      .update(schema.agents)
+      .set({ workloadRunnerId: host.id })
+      .where(eq(schema.agents.id, agent));
+    const folder = agentFolder(testRef(agent));
+    const elsewhere = `/int-move-${agent.slice(0, 8)}`;
+    const from = claudeProjectDirName(host.isolation.paths(testRef(agent)).cwd);
+    const projects = `${claudeConfigFolder(testRef(agent))}/projects`;
+    await admin.write(`${elsewhere}/${from}/s1.jsonl`, Buffer.from("s"));
+    await admin.write(`${claudeConfigFolder(testRef(agent))}/f`, Buffer.from("f"));
+    await admin.link(projects, elsewhere);
+    const warnings: string[] = [];
+    const [row] = await agentRecords(t.db, SYSTEM, eq(schema.agents.id, agent));
+    if (!row) throw new Error("no agent");
+    try {
+      await moveWorkload(
+        {
+          from: host,
+          to: docker,
+          drive: admin,
+          db: t.db,
+          acl: new AclSync({ db: t.db, drive: admin }),
+          tokens: new AgentTokens(),
+          log: { info() {}, warn: (_, msg) => void warnings.push(msg) },
+        },
+        row,
+        [],
+      );
+      expect(warnings).toEqual(["a conversation folder wasn't moved"]);
+      expect((await admin.list(elsewhere)).map((e) => e.name)).toEqual([from]);
+      expect((await admin.read(`${elsewhere}/${from}/s1.jsonl`))?.body.toString()).toBe("s");
+    } finally {
+      await admin.unlink(projects);
+      await admin.removeFolder(folder);
+      await admin.removeFolder(elsewhere);
+    }
+  });
+
   test("a workload holding the old generation's token can no longer write or read anywhere it reached", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
     const as = (id: string, generation: number) => {
       const token = tokens.workload(id, generation);
       return httpDriveClient({ url: url as string, token: async () => token });

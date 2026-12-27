@@ -120,3 +120,32 @@ test("removeTree removes a folder with its contents and a link as a link; remove
   expect(await fs.readText("main/memory/kept.md")).toBeUndefined();
   await fs.removeTree("none");
 });
+
+function arrange(drive: ReturnType<typeof createFakeDrive>, path: string, folder: string) {
+  const stat = drive.stat;
+  drive.stat = async (p) => {
+    const found = await stat(p);
+    if (p === path) {
+      drive.stat = stat;
+      await drive.removeFolder(folder);
+      await drive.link(folder, "/elsewhere");
+    }
+    return found;
+  };
+}
+
+test.each([
+  ["writeText", "cfg/d/x", (fs: DriveFs) => fs.writeText("cfg/d/x", "new")],
+  ["move", "cfg", (fs: DriveFs) => fs.move("a/x", "cfg/x")],
+  ["removeTree", "cfg/d", (fs: DriveFs) => fs.removeTree("cfg/d")],
+])("%s uses a token for the agent's folder", async (_, path, act) => {
+  const { drive, fs } = setup();
+  await drive.write("/elsewhere/x", Buffer.from("x"));
+  await drive.write("/elsewhere/d/x", Buffer.from("x"));
+  await fs.writeText("a/x", "a");
+  await fs.writeText("cfg/d/x", "old");
+  arrange(drive, `${ROOT}/${path}`, `${ROOT}/cfg`);
+  await expect(act(fs)).rejects.toMatchObject({ code: "outside_folder" });
+  expect([...drive.files().keys()].filter((p) => p.startsWith(`${ROOT}/cfg/`))).toEqual([]);
+  expect(await text(drive, `${ROOT}/a/x`)).toBe("a");
+});

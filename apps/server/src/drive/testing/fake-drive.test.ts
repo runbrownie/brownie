@@ -4,7 +4,54 @@ import { DRIVE_TOO_LARGE, DriveError } from "../client.ts";
 import { driveContract } from "./drive-contract.ts";
 import { createFakeDrive } from "./fake-drive.ts";
 
-driveContract(() => createFakeDrive());
+driveContract(() => createFakeDrive(), {
+  settingsOf: async (drive, path) => ({ list: drive.acl(path), history: drive.anchor(path) }),
+  followsFolderLinks: false,
+});
+
+describe("the fake's client for given folders", () => {
+  test("it uses the drive's own methods, also one replaced later or in a copy of the drive", async () => {
+    const drive = createFakeDrive();
+    const a = drive.within(["/t/a"]);
+    const calls: string[] = [];
+    drive.write = async (p) => {
+      calls.push(`write ${p}`);
+      return { etag: "replaced" };
+    };
+    drive.stat = async (p) => {
+      calls.push(`stat ${p}`);
+      return undefined;
+    };
+    expect(await a.write("/t/a/f", Buffer.from("x"))).toEqual({ etag: "replaced" });
+    await a.stat("/t/b/f");
+    await expect(a.write("/t/b/f", Buffer.from("x"))).rejects.toMatchObject({ status: 403 });
+
+    const copy = { ...drive, remove: async (p: string) => void calls.push(`remove ${p}`) };
+    await copy.within(["/t/a"]).remove("/t/a/f");
+    expect(calls).toEqual(["write /t/a/f", "stat /t/b/f", "remove /t/a/f"]);
+  });
+
+  test("a link made through a link in its folder is followed too", async () => {
+    const drive = createFakeDrive();
+    await drive.write("/t/b/f", Buffer.from("b"));
+    await drive.write("/t/a/sub/f", Buffer.from("a"));
+    await drive.link("/t/a/in", "/t/a/sub");
+    const a = drive.within(["/t/a"]);
+    await a.link("/t/a/in/file", "/t/b/f");
+    await a.link("/t/a/in/folder", "/t/b");
+    for (const p of ["/t/a/in/file", "/t/a/in/folder/f"])
+      await expect
+        .soft(a.write(p, Buffer.from("x")))
+        .rejects.toMatchObject({ code: "outside_folder" });
+    expect(drive.files().get("/t/b/f")?.toString()).toBe("b");
+  });
+
+  test("a path with a dot segment is refused", async () => {
+    const drive = createFakeDrive();
+    const a = drive.within(["/t/a"]);
+    await expect(a.read("/t/a/../b/f")).rejects.toMatchObject({ code: "name_refused" });
+  });
+});
 
 describe("the fake's size limit", () => {
   test("a body of 72 MiB plus one byte is rejected with the too-large error", async () => {

@@ -5,20 +5,24 @@ import { removeEntry } from "./folders.ts";
 
 /**
  * The session code's files on the drive (runners spec §7.7), with `SafeFs`'s method names where they overlap: every
- * read, write, move, copy and delete under `root` (an agent's drive folder) goes through the drive API with the admin
- * token. A read is `GET /v1/files`, a write `PUT`, a move `POST /v1/move` (server-side and atomic), and a tree copy one
- * server-side copy per file.
+ * read, write, move, copy and delete under `root` (an agent's drive folder) goes through the drive API with a token for
+ * that folder. A read is `GET /v1/files`, a write `PUT`, a move `POST /v1/move` (server-side and atomic), and a tree
+ * copy one server-side copy per file.
  *
- * The agent can write below `root` and can make links there, and the admin token reads and writes anywhere. So, as
- * `SafeFs` does on a local disk, every folder between `root` and the target must be a real folder (a link throws
- * `UnsafePathError`), and a link at the target itself is never followed: it isn't read, written through, moved or
- * copied, and it is deleted as a link.
+ * The agent can write below `root` and can make links there. So, as `SafeFs` does on a local disk, every folder
+ * between `root` and the target must be a real folder (a link throws `UnsafePathError`), and a link at the target
+ * itself is never followed: it isn't read, written through, moved or copied, and it is deleted as a link.
  */
 export class DriveFs {
+  /** The drive with a token for `root`: `stat` and `list` are the given drive's own. */
+  readonly drive: DriveClient;
+
   constructor(
-    readonly drive: DriveClient,
+    drive: DriveClient,
     readonly root: string,
-  ) {}
+  ) {
+    this.drive = drive.within([root]);
+  }
 
   /** `rel` as a drive path under the root; one that leaves the root throws. */
   abs(rel: string): string {

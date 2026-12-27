@@ -422,7 +422,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §7.2: the drive must accept this server's tokens before anything else boots.
   const driveTokens = new DriveTokens(driveIssuer(config.secretKey));
   const drive =
-    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: () => driveTokens.admin() });
+    deps.drive ??
+    httpDriveClient({ url: config.driveUrl, token: (paths) => driveTokens.admin(paths) });
   await checkDriveIssuer(drive, config.driveUrl);
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
   // The skills' carriers read the config store, the kits and the Library, which exist further down.
@@ -435,6 +436,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    log: app.log,
   });
   await acl.syncAll();
 
@@ -806,7 +808,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       (await agentRecords(deps.db, SYSTEM, eq(schema.agents.id, session.reportsTo)))[0],
   });
   const workspace = new Workspace({ drive, library, lock });
-  // Runners spec §7.6: a start's files are written to the drive with the admin token, read-only for the agent.
+  // Runners spec §7.6: a start's files are written to the drive with a token for the agent's folder, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
     library,
@@ -1187,8 +1189,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ drive }),
-    agyAccounts: new AgyAccounts({ drive }),
+    accounts: new ChatgptAccounts({ drive, log: app.log }),
+    agyAccounts: new AgyAccounts({ drive, log: app.log }),
     harnesses,
     readModel,
     runtimes,

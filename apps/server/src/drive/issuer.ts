@@ -6,6 +6,8 @@ export type DriveClaims = {
   sub: string;
   scope: "fs:read fs:write" | "fs:admin";
   ttlSeconds: number;
+  /** The folders the token is for. Without them it is for the whole drive. */
+  paths?: readonly string[];
 };
 
 export interface DriveIssuer {
@@ -37,7 +39,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
   const publicPem = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
   return {
     publicPem,
-    sign({ sub, scope, ttlSeconds }) {
+    sign({ sub, scope, ttlSeconds, paths }) {
       const iat = Math.floor(Date.now() / 1000);
       const body = b64url({
         iss: "brownie",
@@ -48,6 +50,7 @@ export function driveIssuer(secretKey: string): DriveIssuer {
         sub,
         iat,
         exp: iat + ttlSeconds,
+        ...(paths && { paths }),
       });
       const signature = sign(null, Buffer.from(`${HEADER}.${body}`), privateKey);
       return `${HEADER}.${body}.${signature.toString("base64url")}`;

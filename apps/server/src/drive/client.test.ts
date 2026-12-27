@@ -1,5 +1,12 @@
+import Fastify from "fastify";
 import { describe, expect, test } from "vitest";
-import { DRIVE_TOO_LARGE, DriveError, httpDriveClient } from "./client.ts";
+import {
+  DRIVE_OUTSIDE_FOLDER,
+  DRIVE_TOO_LARGE,
+  type DriveClient,
+  DriveError,
+  httpDriveClient,
+} from "./client.ts";
 
 const meta = (name: string) => ({
   path: `/d/${name}`,
@@ -116,5 +123,164 @@ describe("httpDriveClient with an injected fetch", () => {
     expect(await drive.readStream("/d/x")).toBeUndefined();
     await drive.remove("/d/x");
     expect(cancelled).toBe(5);
+  });
+});
+
+describe("a client for given folders", () => {
+  /** Answers every call, and keeps the folders of each token sent (`undefined`: the whole drive). */
+  const recording = (answer = () => jsonRes({ ...meta("a"), entries: [] })) => {
+    const sent: unknown[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async (paths) => JSON.stringify({ paths }),
+      fetch: async (_input, init) => {
+        const bearer = new Headers(init?.headers).get("authorization") as string;
+        sent.push(JSON.parse(bearer.slice("Bearer ".length)).paths);
+        return answer();
+      },
+    });
+    return { drive, sent };
+  };
+  const body = Buffer.from("x");
+  const own = ["/a", "/b"];
+
+  test.each<[string, (d: DriveClient) => Promise<unknown>, string[] | undefined]>([
+    ["stat", (d) => d.stat("/a/f"), undefined],
+    ["list", (d) => d.list("/a"), undefined],
+    ["read", (d) => d.read("/a/f"), own],
+    ["readStream", (d) => d.readStream("/a/f"), own],
+    ["write", (d) => d.write("/a/f", body), own],
+    ["copy", (d) => d.copy("/a/f", "/a/g"), own],
+    ["move", (d) => d.move("/a/f", "/a/g"), own],
+    ["remove", (d) => d.remove("/a/f"), own],
+    ["removeFolder", (d) => d.removeFolder("/a/d"), own],
+    ["link", (d) => d.link("/a/l", "/library/x"), [...own, "/library/x"]],
+    ["unlink", (d) => d.unlink("/a/l"), own],
+    ["setAcl", (d) => d.setAcl("/a/d", []), own],
+    ["setAnchor", (d) => d.setAnchor("/a/d", "on"), own],
+    ["restore", (d) => d.restore("/a/f", new Date(0)), own],
+  ])("%s sends the token for its folders, or the drive's for a look", async (_, call, paths) => {
+    const { drive, sent } = recording();
+    await call(drive.within(own));
+    await call(drive);
+    expect(sent).toEqual([paths, undefined]);
+  });
+
+  test("a look uses the drive's own method, also one replaced later", async () => {
+    const { drive } = recording();
+    const a = drive.within(["/a"]);
+    drive.stat = async () => undefined;
+    drive.list = async () => [];
+    expect(await a.stat("/a/f")).toBeUndefined();
+    expect(await a.list("/a")).toEqual([]);
+  });
+
+  test("a 403 says that a link leads out, and stays the drive's own answer without folders", async () => {
+    const { drive } = recording(() => jsonRes({ code: "forbidden", message: "no" }, 403));
+    await expect(drive.within(["/a"]).write("/a/f", body)).rejects.toMatchObject({
+      status: 403,
+      code: "outside_folder",
+      message: DRIVE_OUTSIDE_FOLDER,
+      folders: ["/a"],
+    });
+    await expect(drive.write("/a/f", body)).rejects.toMatchObject({
+      status: 403,
+      code: "forbidden",
+      message: "no",
+      folders: undefined,
+    });
+  });
+
+  test("the drive's own answer to a refusal is the error's cause, for the log only", async () => {
+    const { drive } = recording(() => jsonRes({ code: "forbidden", message: "its own text" }, 403));
+    const err = await drive
+      .within(["/a"])
+      .write("/a/f", body)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message: DRIVE_OUTSIDE_FOLDER,
+      cause: { status: 403, code: "forbidden", message: "its own text" },
+    });
+    expect(JSON.stringify(err)).not.toContain("its own text");
+    // As the server's logger writes it.
+    const lines: string[] = [];
+    Fastify({ logger: { stream: { write: (l: string) => void lines.push(l) } } }).log.warn(
+      { err },
+      "start.outside_folder",
+    );
+    expect(lines.join("")).toContain("its own text");
+  });
+
+  describe("a write whose connection the drive closes", () => {
+    const CLOSED = {
+      status: 502,
+      code: "drive_error",
+      message: "The drive closed the connection during the write.",
+    };
+    const OUTSIDE = {
+      status: 403,
+      code: "outside_folder",
+      message: DRIVE_OUTSIDE_FOLDER,
+      folders: ["/a"],
+    };
+    /** Fails every write with `failure`, answers every other call with `read`, and keeps what was sent. */
+    const closing = (read: () => Response, failure: Error = new TypeError("fetch failed")) => {
+      const sent: string[] = [];
+      const drive = httpDriveClient({
+        url: "http://drive",
+        token: async (paths) => JSON.stringify(paths ?? "all"),
+        fetch: async (input, init) => {
+          const token = new Headers(init?.headers).get("authorization")?.slice("Bearer ".length);
+          sent.push(`${init?.method} ${new URL(String(input)).pathname} ${token}`);
+          if (init?.method === "PUT") throw failure;
+          return read();
+        },
+      });
+      return { drive, sent };
+    };
+    const forbidden = () => jsonRes({ code: "forbidden", message: "no" }, 403);
+
+    test.each<[string, () => Response, object]>([
+      ["refused: the path is outside the folder", forbidden, OUTSIDE],
+      ["a file: the connection closed", () => new Response("content"), CLOSED],
+      ["no file: the connection closed", () => jsonRes({ code: "not_found" }, 404), CLOSED],
+      ["a drive error: the connection closed", () => new Response("", { status: 500 }), CLOSED],
+      [
+        "a failure: the connection closed",
+        () => {
+          throw new TypeError("fetch failed");
+        },
+        CLOSED,
+      ],
+    ])("one read answers with %s, and the write isn't sent again", async (_, read, error) => {
+      const { drive, sent } = closing(read);
+      await expect(drive.within(["/a"]).write("/a/f", body)).rejects.toMatchObject(error);
+      expect(sent).toEqual(['PUT /v1/files/a/f ["/a"]', 'GET /v1/files/a/f ["/a"]']);
+    });
+
+    test("the read's content is dropped", async () => {
+      let cancelled = false;
+      const content = new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const { drive } = closing(() => new Response(content));
+      await expect(drive.within(["/a"]).write("/a/f", body)).rejects.toMatchObject(CLOSED);
+      await expect.poll(() => cancelled).toBe(true);
+    });
+
+    test("a client without folders makes no other call", async () => {
+      const { drive, sent } = closing(forbidden);
+      await expect(drive.write("/a/f", body)).rejects.toMatchObject(CLOSED);
+      expect(sent).toEqual(['PUT /v1/files/a/f "all"']);
+    });
+
+    test("a body that fails with its own error makes no other call", async () => {
+      const own = new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+      const { drive, sent } = closing(forbidden, new TypeError("fetch failed", { cause: own }));
+      await expect(drive.within(["/a"]).write("/a/f", body)).rejects.toBe(own);
+      expect(sent).toEqual(['PUT /v1/files/a/f ["/a"]']);
+    });
   });
 });

@@ -255,6 +255,46 @@ test("Verify runs the status check by account key: ok verifies, lost marks it, f
   expect(c).toMatchObject({ rejected: false, lastError: "Couldn't reach Google. Try again." });
 });
 
+test("Verify of an account file the drive refuses changes nothing, also of a sign-in marked lost", async () => {
+  const marks = [
+    { rejectedAt: new Date(), lastError: GOOGLE_SIGN_IN_LOST },
+    { rejectedAt: null, lastError: null },
+  ];
+  for (const mark of marks) {
+    await t.db.update(schema.credentials).set(mark).where(eq(schema.credentials.name, NAME));
+    const before = await rowOf(NAME);
+    raised.length = 0;
+    status = "refused";
+    await expect(svc.reverify(NAME, SYSTEM)).rejects.toMatchObject({
+      status: 422,
+      code: "credential_unverifiable",
+      message: "Couldn't reach Google. Try again.",
+    });
+    expect(await rowOf(NAME)).toEqual(before);
+    expect(raised).toEqual([]);
+  }
+});
+
+test("a sign-in again whose account file the drive refuses fails and changes nothing", async () => {
+  const [before, file] = [await rowOf(NAME), await fileOf(KEY)];
+  restarts.length = 0;
+  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.link(agyAccountFolder(KEY), "/elsewhere/x");
+  await expect(
+    svc.fromGoogleSignIn({
+      userId: "u-or",
+      accountKey: KEY,
+      email: EMAIL,
+      bytes: token("refused"),
+      replace: NAME,
+    }),
+  ).rejects.toThrow("Could not store the Google sign-in.");
+  await drive.unlink(agyAccountFolder(KEY));
+  expect(await rowOf(NAME)).toEqual(before);
+  expect(await fileOf(KEY)).toEqual(file);
+  expect(restarts).toEqual([]);
+});
+
 test("Verify's lost verdict on a file a sign-in again has replaced marks nothing", async () => {
   status = "lost";
   during = async () => {

@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { ConfigDocuments } from "../config-docs/documents.ts";
+import { DRIVE_OUTSIDE_FOLDER } from "../drive/client.ts";
+import { agentFolder, profileFolder } from "../drive/layout.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { profileDoc, writeProfileFiles } from "../profiles/testing/profile-files.ts";
 import { makeTestApp } from "../test/helpers.ts";
@@ -383,4 +385,30 @@ test("POST with from copies a profile; with fromAgent saves an agent as a profil
     fromAgent: agent.ref,
   });
   expect(both.statusCode).toBe(400);
+});
+
+test("saving an agent as a profile, refused in the agent's folder: a message, and nothing is left", async () => {
+  const agent = await h.seedAgent({ handle: "refused", yaml: { runner: "this-machine-docker" } });
+  const skills = `${agentFolder(agent.ref)}/skills`;
+  for (const p of [`${skills}/one`, `${skills}/two`, "/elsewhere"])
+    await h.drive.write(`${p}/SKILL.md`, Buffer.from("---\ndescription: d\n---\n"));
+  const copy = h.drive.copy;
+  h.drive.copy = async (from, to, o) => {
+    await copy(from, to, o);
+    await h.drive.removeFolder(`${skills}/two`);
+    await h.drive.link(`${skills}/two`, "/elsewhere");
+  };
+  try {
+    const r = await post("/api/profiles", {
+      name: "from-refused",
+      description: "D.",
+      fromAgent: agent.ref,
+    });
+    expect(r.statusCode).toBe(422);
+    expect(r.json().error).toEqual({ code: "outside_folder", message: DRIVE_OUTSIDE_FOLDER });
+  } finally {
+    h.drive.copy = copy;
+  }
+  expect(await h.drive.stat(profileFolder("from-refused"))).toBeUndefined();
+  expect((await get("/api/profiles/from-refused")).statusCode).toBe(404);
 });

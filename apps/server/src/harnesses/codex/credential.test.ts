@@ -42,7 +42,7 @@ const prepare = () =>
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses,
     generatedAcl: async () => [],
-    log: { info: (o, msg) => void logged.push({ o, msg }) },
+    log: { info: (o, msg) => void logged.push({ o, msg }), warn() {} },
     onSignInLost: async (_kind, accountKey, etag) => void lost.push([accountKey, etag]),
   });
 

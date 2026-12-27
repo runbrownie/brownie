@@ -12,12 +12,21 @@ import {
 import { desc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { AccountCarrier } from "../drive/account-carriers.ts";
-import { accountFile, agyAccountTokenFile } from "../drive/layout.ts";
+import {
+  accountFile,
+  accountFolder,
+  agyAccountFolder,
+  agyAccountTokenFile,
+} from "../drive/layout.ts";
+import { DrivePrepare, type PrepareInput } from "../drive/prepare.ts";
 import { createFakeDrive } from "../drive/testing/fake-drive.ts";
+import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
 import { containerRefreshRunner } from "../harnesses/codex/sign-in/refresh-run.ts";
+import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { FakePushSender } from "../push/sender.ts";
 import { FakeDockerClient } from "../runtime/docker/testing/fake-docker.ts";
 import { makeTestApp, signUp } from "../test/helpers.ts";
+import { AccountLostError } from "../workspace/errors.ts";
 import { KeyedMutex } from "../workspace/lock.ts";
 import { ChatgptRefresh } from "./chatgpt-refresh.ts";
 import { SignInLost } from "./sign-in-lost.ts";
@@ -346,6 +355,23 @@ test("a reused token on an unchanged file runs one server refresh, which succeed
   expect((await credentialOf(s.id))?.rejectedAt).toBeNull();
 });
 
+test("a reused token on an account file the drive refuses marks nothing and tells nobody", async () => {
+  const s = await signInWith(2);
+  const w = accountWorld(s);
+  await w.drive.write(accountFile(s.accountKey), authFile(s.accountKey));
+  w.codex.mode = "lost";
+  await w.drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await w.drive.link(accountFolder(s.accountKey), "/elsewhere/x");
+  const before = await credentialOf(s.id);
+
+  expect(await w.lost.confirm(s.accountKey, await w.etag())).toBe("good");
+
+  expect(w.logs).toContain("chatgpt.account_refused");
+  expect(w.codex.runs).toBe(0);
+  expect(await itemsAbout(s.name)).toEqual([]);
+  expect(await credentialOf(s.id)).toEqual(before);
+});
+
 test("a reused token on an unchanged file whose server refresh fails for good is lost, with one item", async () => {
   const s = await signInWith(2);
   const w = accountWorld(s);
@@ -599,6 +625,49 @@ test("the google notice uses the CPO copy and id google_sign_in_lost", async () 
   await h.db
     .delete(schema.pushSubscriptions)
     .where(eq(schema.pushSubscriptions.id, `sub-${g.accountKey}`));
+});
+
+test("a start refused in a google account's folder marks nothing and tells nobody", async () => {
+  const start = (accountKey: string) =>
+    new DrivePrepare({
+      drive: appDrive,
+      library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
+      harnesses: createHarnessRegistry([
+        createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
+      ]),
+      generatedAcl: async () => [],
+      onSignInLost: (kind, key, etag) => h.app.signInLost.raise(kind, key, { etag }),
+    }).prepare({
+      ownerId: "o1",
+      ownerRef: "o1",
+      ref: "o1",
+      owner: true,
+      handle: "dev",
+      cwd: "/home/agent",
+      driveRoot: "/home/agent/brownie",
+      effective: {
+        doc: { settings: {}, mcp: {} },
+        config: { harness: "antigravity", skills: [] },
+        capabilities: { skills: [], mcpServers: [], env: [] },
+      },
+      credential: { kind: "google", accountKey },
+    } as unknown as PrepareInput);
+  const g = await googleWith(1);
+  const before = await credentialOf(g.id);
+  await appDrive.removeFolder(agyAccountFolder(g.accountKey));
+  await appDrive.write("/elsewhere/x/f", Buffer.from("x"));
+  await appDrive.link(agyAccountFolder(g.accountKey), "/elsewhere/x");
+
+  await expect(start(g.accountKey)).rejects.toMatchObject({ code: "outside_folder" });
+
+  expect(await credentialOf(g.id)).toEqual(before);
+  expect(await itemsAbout(g.name)).toEqual([]);
+
+  // A file that is missing from the account's own folder is a lost sign-in.
+  await appDrive.unlink(agyAccountFolder(g.accountKey));
+  await expect(start(g.accountKey)).rejects.toBeInstanceOf(AccountLostError);
+  expect((await credentialOf(g.id))?.lastError).toBe(GOOGLE_SIGN_IN_LOST);
+  expect(await itemsAbout(g.name)).toHaveLength(1);
 });
 
 /** `userId`'s Inbox items about the credential. */

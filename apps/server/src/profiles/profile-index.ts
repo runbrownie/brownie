@@ -61,7 +61,7 @@ import {
   readExportTree,
   referencesOf,
 } from "../config-docs/export.ts";
-import type { DriveClient } from "../drive/client.ts";
+import { DRIVE_OUTSIDE_FOLDER, type DriveClient, isOutsideFolder } from "../drive/client.ts";
 import { agentFolder, avatarFile, PROFILES, profileFolder } from "../drive/layout.ts";
 import {
   driveTree,
@@ -1391,8 +1391,9 @@ export class ProfileIndex {
             : []),
         ]);
         if (issues.length) throw invalidConfig(issues);
+        const both = this.drive.within([srcDir, dir]);
         for (const rel of files) {
-          await this.drive.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
+          await both.copy(`${srcDir}/${rel}`, `${dir}/${rel}`, { ifNoneMatch: "*" });
           written.push(rel);
         }
         if (avatar) {
@@ -1401,7 +1402,10 @@ export class ProfileIndex {
         }
         return { issues: (await this.saveNewRaw(b.name, texts, ctx)).row.issues };
       } catch (e) {
-        return await this.undoCopy(e, dir, written);
+        const refused = isOutsideFolder(e)
+          ? new ApiError(422, "outside_folder", DRIVE_OUTSIDE_FOLDER)
+          : e;
+        return await this.undoCopy(refused, dir, written);
       }
     });
     await this.emit(actor, "profile_created", b.name);
