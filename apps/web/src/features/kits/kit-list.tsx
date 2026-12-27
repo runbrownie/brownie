@@ -55,7 +55,9 @@ function CarriedBy({ kit }: { kit: KitSummary }) {
 function EmptyKits() {
   return (
     <div className="grid justify-items-start gap-3">
-      <p className="text-sm text-muted-foreground">No other kits yet.</p>
+      <p className="text-sm text-muted-foreground">
+        No other kits yet. A kit is a set of tools, secrets and skills that agents share.
+      </p>
       <Button
         onClick={() => openSheet(NEW_KIT)}
         onPointerEnter={() => preloadSheet(NEW_KIT.kind)}
@@ -176,7 +178,7 @@ export function KitList({ kits }: { kits: KitSummary[] }) {
   return (
     <>
       {rows.length > 0 && (
-        <ul className="@container divide-y divide-border border-y border-border">
+        <ul className="@container divide-y divide-border border-b border-border">
           {rows.map((k) => (
             <li key={k.name} className="bwn-row relative">
               <KitRow kit={k} />

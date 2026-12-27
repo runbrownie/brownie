@@ -388,7 +388,8 @@ export function SkillList({
   if (isEmpty(data))
     return (
       <p className="text-sm text-muted-foreground">
-        No skills yet. Add some, or put a folder in{" "}
+        No skills yet. A skill is a folder with a SKILL.md that an agent can use. Add some, or put a
+        folder in{" "}
         <code className="font-mono text-[0.8125rem]">{data.hostDir.replace(/\/$/, "")}/skills</code>
         .
       </p>

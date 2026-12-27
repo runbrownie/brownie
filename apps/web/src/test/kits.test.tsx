@@ -68,10 +68,10 @@ const rowOf = async (name: string) =>
   ) as HTMLElement;
 const sheetOf = () => screen.findByRole("dialog", { name: "New kit" });
 
-test("list header: the Kits h1, then New kit, named and with a tooltip", async () => {
+test("list header: the Library h1, then New kit, named and with a tooltip", async () => {
   mockApi({ "GET /api/kits": () => json({ kits: [defaultKit] }) });
   renderApp("/kits", alice);
-  await screen.findByRole("heading", { level: 1, name: "Kits" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   const button = screen.getAllByRole("button", { name: "New kit" })[0] as HTMLElement;
   expect(button).toHaveAttribute("aria-label", "New kit");
   await userEvent.hover(button);
@@ -83,7 +83,9 @@ test("empty state: the default row, then one muted line and a primary New kit", 
   renderApp("/kits", alice);
   const row = await rowOf("default");
   expect(within(row).getByText("Always included")).toBeInTheDocument();
-  const line = await screen.findByText("No other kits yet.");
+  const line = await screen.findByText(
+    "No other kits yet. A kit is a set of tools, secrets and skills that agents share.",
+  );
   const empty = line.parentElement as HTMLElement;
   const create = within(empty).getByRole("button", { name: "New kit" });
   expect(create).toHaveAttribute("data-variant", "default");
@@ -121,7 +123,11 @@ test("rows: default pinned first with Always included and no Delete; others show
   expect(within(def).getByText("Always included")).toBeInTheDocument();
   expect(within(def).queryByRole("button", { name: /delete/i })).toBeNull();
   expect(within(def).queryByText(/agents ·/)).toBeNull();
-  expect(screen.queryByText("No other kits yet.")).toBeNull();
+  expect(
+    screen.queryByText(
+      "No other kits yet. A kit is a set of tools, secrets and skills that agents share.",
+    ),
+  ).toBeNull();
 
   // The permanent name in mono beneath the display name.
   const mono = within(acme).getByText("acme");

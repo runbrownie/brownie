@@ -7,13 +7,13 @@ import { preloadSheet } from "@/features/sheets/sheet-bodies";
 import { openSheet } from "@/features/sheets/sheet-store";
 import { useImportProfile } from "./api";
 
-/** The Profiles header: Import and New profile go icon-only below sm. */
-export function ProfilesHeader({ documentTitle }: { documentTitle?: string }) {
+/** The Library header on the Profiles tab: Import and New profile go icon-only below sm. */
+export function ProfilesHeader() {
   const imported = useImportProfile();
   return (
     <PageHeader
-      title="Profiles"
-      documentTitle={documentTitle}
+      title="Library"
+      documentTitle="Profiles · Library"
       actions={
         <>
           <ImportButton

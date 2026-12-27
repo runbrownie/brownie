@@ -79,15 +79,15 @@ test("a skill page has the skill's name as its heading and document title", asyn
   serve("host", "tdd");
   renderApp("/skills/host/tdd", alice);
   expect(await screen.findByRole("heading", { level: 1, name: "tdd" })).toBeInTheDocument();
-  await waitFor(() => expect(document.title).toBe("tdd · Skills · Brownie"));
+  await waitFor(() => expect(document.title).toBe("tdd · Skills · Library · Brownie"));
 });
 
-test("the sidebar keeps Skills current on a skill page", async () => {
+test("the sidebar keeps Library current on a skill page", async () => {
   serve("host", "tdd");
   renderApp("/skills/host/tdd", alice);
   await screen.findByRole("heading", { level: 1, name: "tdd" });
   const nav = screen
-    .getAllByRole("link", { name: "Skills" })
+    .getAllByRole("link", { name: "Library" })
     .find((a) => a.getAttribute("aria-current") === "page");
   expect(nav).toBeDefined();
 });
@@ -106,7 +106,7 @@ test("the document title names the open file, then the skill", async () => {
   serve("host", "tdd");
   renderApp("/skills/host/tdd/scripts/run.sh", alice);
   await screen.findByText("echo hi");
-  await waitFor(() => expect(document.title).toBe("run.sh · tdd · Skills · Brownie"));
+  await waitFor(() => expect(document.title).toBe("run.sh · tdd · Skills · Library · Brownie"));
 });
 
 test("Home lands on the root row; Enter opens the Overview; ArrowDown goes to the first entry", async () => {

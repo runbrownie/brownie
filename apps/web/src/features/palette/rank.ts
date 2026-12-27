@@ -121,6 +121,7 @@ export const GO_TO: readonly GoToItem[] = [
   { id: "agents", label: "Agents", to: "/agents" },
   { id: "tasks", label: "Tasks", to: "/tasks" },
   { id: "team-files", label: "Team files", to: "/files" },
+  { id: "library", label: "Library", to: "/library" },
   { id: "profiles", label: "Profiles", to: "/profiles" },
   { id: "kits", label: "Kits", to: "/kits" },
   { id: "skills", label: "Skills", to: "/skills" },

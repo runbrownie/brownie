@@ -4,7 +4,6 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AppWindow,
   Bell,
-  Blocks,
   Bot,
   CalendarClock,
   ChartColumn,
@@ -13,13 +12,12 @@ import {
   Download,
   Ellipsis,
   Folder,
-  IdCard,
   Inbox,
+  Library,
   ListTodo,
   LogOut,
   Monitor,
   Moon,
-  Package,
   Plus,
   Search,
   Settings,
@@ -61,6 +59,7 @@ import { useIsLiveAgent } from "@/features/agents/use-agent-index";
 import { useChiefOfStaff } from "@/features/chief-of-staff/chief";
 import { useUnreadCount } from "@/features/inbox/api";
 import { openAddToHome, promptInstall, useInstall } from "@/features/install/install-state";
+import { isLibraryList, LIBRARY_TABS } from "@/features/library/last-tab";
 import { type PushState, usePushState, useSyncSettled } from "@/features/notifications/push-state";
 import { openPalette, prefetchPaletteData } from "@/features/palette/command-palette";
 import { signOut as endSession } from "@/features/session/sign-out";
@@ -109,9 +108,7 @@ const primaryNav = [
 ] as const;
 
 const moreNav = [
-  { to: "/profiles", label: "Profiles", icon: IdCard },
-  { to: "/kits", label: "Kits", icon: Package },
-  { to: "/skills", label: "Skills", icon: Blocks },
+  { to: "/library", label: "Library", icon: Library },
   { to: "/schedules", label: "Schedules", icon: CalendarClock },
   { to: "/usage", label: "Usage", icon: ChartColumn },
   { to: "/settings", label: "Settings", icon: Settings },
@@ -119,8 +116,13 @@ const moreNav = [
 
 type NavItem = (typeof primaryNav)[number] | (typeof moreNav)[number];
 
-/** A section stays highlighted on its detail routes (/agents/foo). "/" redirects to the Inbox. */
-const isActive = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
+const isUnder = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
+
+/** A section stays highlighted on its detail routes (/agents/foo), and Library on its three tabs, which keep their
+ *  own addresses. "/" redirects to the Inbox. */
+const isActive = (pathname: string, to: string) =>
+  isUnder(pathname, to) ||
+  (to === "/library" && LIBRARY_TABS.some((tab) => isUnder(pathname, tab.to)));
 
 /** The ref of an agent's Chat, Session, Browser, Configuration, Sessions or Files page (its sidebar row is active on each, DA6), not of its
  *  Usage page. */
@@ -241,6 +243,7 @@ export function AppSidebar() {
         >
           <Link
             to={item.to}
+            replace={item.to === "/library" && isLibraryList(pathname)}
             onClick={closeMobile}
             aria-current={active ? "page" : undefined}
             {...(count ? { "aria-label": `${item.label}, ${count} unread` } : {})}

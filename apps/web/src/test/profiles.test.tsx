@@ -144,7 +144,9 @@ async function openProfile(path = "/profiles/lead") {
 test("list: the empty state is one muted line plus a primary New profile", async () => {
   mockApi({ "GET /api/profiles": () => json({ dir: "/h/of/profiles", profiles: [] }) });
   renderApp("/profiles", alice);
-  const line = await screen.findByText("No profiles yet.");
+  const line = await screen.findByText(
+    "No profiles yet. A profile is a saved starting point for new agents.",
+  );
   const empty = line.parentElement as HTMLElement;
   const create = within(empty).getByRole("button", { name: "New profile" });
   expect(create).toHaveAttribute("data-variant", "default");
@@ -726,10 +728,10 @@ test("Save reads 'Saving…' while the PUT is pending", async () => {
   expect(await screen.findByText("Saved.")).toBeInTheDocument();
 });
 
-test("list header: the Profiles h1, then New profile, named and with a tooltip", async () => {
+test("list header: the Library h1, then New profile, named and with a tooltip", async () => {
   mockApi({ "GET /api/profiles": () => json({ dir: "/d", profiles: [summary({})] }) });
   renderApp("/profiles", alice);
-  await screen.findByRole("heading", { level: 1, name: "Profiles" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   const link = screen.getByRole("button", { name: "New profile" });
   expect(link).toHaveAttribute("aria-label", "New profile");
   await userEvent.hover(link);

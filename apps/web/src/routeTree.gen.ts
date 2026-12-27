@@ -14,7 +14,9 @@ import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppLibraryPageRouteImport } from './routes/_app/_library-page'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppLibraryRouteImport } from './routes/_app/library'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppSkillsRouteImport } from './routes/_app/skills'
 import { Route as AppUsageRouteImport } from './routes/_app/usage'
@@ -23,9 +25,7 @@ import { Route as AppAgentsIndexRouteImport } from './routes/_app/agents.index'
 import { Route as AppAgentsRefRouteImport } from './routes/_app/agents.$ref'
 import { Route as AppFilesIndexRouteImport } from './routes/_app/files.index'
 import { Route as AppFilesSplatRouteImport } from './routes/_app/files.$'
-import { Route as AppKitsIndexRouteImport } from './routes/_app/kits.index'
 import { Route as AppKitsNameRouteImport } from './routes/_app/kits.$name'
-import { Route as AppProfilesIndexRouteImport } from './routes/_app/profiles.index'
 import { Route as AppProfilesNameRouteImport } from './routes/_app/profiles.$name'
 import { Route as AppSchedulesIndexRouteImport } from './routes/_app/schedules.index'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings.index'
@@ -34,9 +34,11 @@ import { Route as AppSettingsRunnersRouteImport } from './routes/_app/settings.r
 import { Route as AppSettingsSecretsRouteImport } from './routes/_app/settings.secrets'
 import { Route as AppSettingsTeamRouteImport } from './routes/_app/settings.team'
 import { Route as AppSettingsUsersRouteImport } from './routes/_app/settings.users'
-import { Route as AppSkillsIndexRouteImport } from './routes/_app/skills.index'
 import { Route as AppTasksIndexRouteImport } from './routes/_app/tasks.index'
 import { Route as AppTasksKeyRouteImport } from './routes/_app/tasks.$key'
+import { Route as AppLibraryPageKitsIndexRouteImport } from './routes/_app/_library-page/kits.index'
+import { Route as AppLibraryPageProfilesIndexRouteImport } from './routes/_app/_library-page/profiles.index'
+import { Route as AppLibraryPageSkillsIndexRouteImport } from './routes/_app/_library-page/skills.index'
 import { Route as AppAgentsRefIndexRouteImport } from './routes/_app/agents.$ref.index'
 import { Route as AppAgentsRefBrowserRouteImport } from './routes/_app/agents.$ref.browser'
 import { Route as AppAgentsRefChatRouteImport } from './routes/_app/agents.$ref.chat'
@@ -73,9 +75,18 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppLibraryPageRoute = AppLibraryPageRouteImport.update({
+  id: '/_library-page',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppInboxRoute = AppInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppLibraryRoute = AppLibraryRouteImport.update({
+  id: '/library',
+  path: '/library',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -118,19 +129,9 @@ const AppFilesSplatRoute = AppFilesSplatRouteImport.update({
   path: '/files/$',
   getParentRoute: () => AppRoute,
 } as any)
-const AppKitsIndexRoute = AppKitsIndexRouteImport.update({
-  id: '/kits/',
-  path: '/kits/',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppKitsNameRoute = AppKitsNameRouteImport.update({
   id: '/kits/$name',
   path: '/kits/$name',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppProfilesIndexRoute = AppProfilesIndexRouteImport.update({
-  id: '/profiles/',
-  path: '/profiles/',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProfilesNameRoute = AppProfilesNameRouteImport.update({
@@ -173,11 +174,6 @@ const AppSettingsUsersRoute = AppSettingsUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => AppSettingsRoute,
 } as any)
-const AppSkillsIndexRoute = AppSkillsIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => AppSkillsRoute,
-} as any)
 const AppTasksIndexRoute = AppTasksIndexRouteImport.update({
   id: '/tasks/',
   path: '/tasks/',
@@ -188,6 +184,23 @@ const AppTasksKeyRoute = AppTasksKeyRouteImport.update({
   path: '/tasks/$key',
   getParentRoute: () => AppRoute,
 } as any)
+const AppLibraryPageKitsIndexRoute = AppLibraryPageKitsIndexRouteImport.update({
+  id: '/kits/',
+  path: '/kits/',
+  getParentRoute: () => AppLibraryPageRoute,
+} as any)
+const AppLibraryPageProfilesIndexRoute =
+  AppLibraryPageProfilesIndexRouteImport.update({
+    id: '/profiles/',
+    path: '/profiles/',
+    getParentRoute: () => AppLibraryPageRoute,
+  } as any)
+const AppLibraryPageSkillsIndexRoute =
+  AppLibraryPageSkillsIndexRouteImport.update({
+    id: '/skills/',
+    path: '/skills/',
+    getParentRoute: () => AppLibraryPageRoute,
+  } as any)
 const AppAgentsRefIndexRoute = AppAgentsRefIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -250,6 +263,7 @@ export interface FileRoutesByFullPath {
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
   '/inbox': typeof AppInboxRoute
+  '/library': typeof AppLibraryRoute
   '/settings': typeof AppSettingsRouteWithChildren
   '/skills': typeof AppSkillsRouteWithChildren
   '/usage': typeof AppUsageRoute
@@ -266,11 +280,8 @@ export interface FileRoutesByFullPath {
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents/': typeof AppAgentsIndexRoute
   '/files/': typeof AppFilesIndexRoute
-  '/kits/': typeof AppKitsIndexRoute
-  '/profiles/': typeof AppProfilesIndexRoute
   '/schedules/': typeof AppSchedulesIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
-  '/skills/': typeof AppSkillsIndexRoute
   '/tasks/': typeof AppTasksIndexRoute
   '/agents/$ref/browser': typeof AppAgentsRefBrowserRoute
   '/agents/$ref/chat': typeof AppAgentsRefChatRoute
@@ -279,6 +290,9 @@ export interface FileRoutesByFullPath {
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
   '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
+  '/kits/': typeof AppLibraryPageKitsIndexRoute
+  '/profiles/': typeof AppLibraryPageProfilesIndexRoute
+  '/skills/': typeof AppLibraryPageSkillsIndexRoute
   '/agents/$ref/': typeof AppAgentsRefIndexRoute
   '/settings/runners/': typeof AppSettingsRunnersIndexRoute
   '/agents/$ref/files/$': typeof AppAgentsRefFilesSplatRoute
@@ -288,10 +302,12 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
+  '/': typeof AppIndexRoute
   '/inbox': typeof AppInboxRoute
+  '/library': typeof AppLibraryRoute
+  '/skills': typeof AppLibraryPageSkillsIndexRoute
   '/usage': typeof AppUsageRoute
   '/sign-up/app': typeof SignUpAppRoute
-  '/': typeof AppIndexRoute
   '/files/$': typeof AppFilesSplatRoute
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
@@ -302,11 +318,8 @@ export interface FileRoutesByTo {
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents': typeof AppAgentsIndexRoute
   '/files': typeof AppFilesIndexRoute
-  '/kits': typeof AppKitsIndexRoute
-  '/profiles': typeof AppProfilesIndexRoute
   '/schedules': typeof AppSchedulesIndexRoute
   '/settings': typeof AppSettingsIndexRoute
-  '/skills': typeof AppSkillsIndexRoute
   '/tasks': typeof AppTasksIndexRoute
   '/agents/$ref/browser': typeof AppAgentsRefBrowserRoute
   '/agents/$ref/chat': typeof AppAgentsRefChatRoute
@@ -315,6 +328,8 @@ export interface FileRoutesByTo {
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
   '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
+  '/kits': typeof AppLibraryPageKitsIndexRoute
+  '/profiles': typeof AppLibraryPageProfilesIndexRoute
   '/agents/$ref': typeof AppAgentsRefIndexRoute
   '/settings/runners': typeof AppSettingsRunnersIndexRoute
   '/agents/$ref/files/$': typeof AppAgentsRefFilesSplatRoute
@@ -326,7 +341,9 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/sign-in': typeof SignInRoute
   '/sign-up': typeof SignUpRoute
+  '/_app/_library-page': typeof AppLibraryPageRouteWithChildren
   '/_app/inbox': typeof AppInboxRoute
+  '/_app/library': typeof AppLibraryRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/_app/skills': typeof AppSkillsRouteWithChildren
   '/_app/usage': typeof AppUsageRoute
@@ -344,11 +361,8 @@ export interface FileRoutesById {
   '/_app/tasks/$key': typeof AppTasksKeyRoute
   '/_app/agents/': typeof AppAgentsIndexRoute
   '/_app/files/': typeof AppFilesIndexRoute
-  '/_app/kits/': typeof AppKitsIndexRoute
-  '/_app/profiles/': typeof AppProfilesIndexRoute
   '/_app/schedules/': typeof AppSchedulesIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
-  '/_app/skills/': typeof AppSkillsIndexRoute
   '/_app/tasks/': typeof AppTasksIndexRoute
   '/_app/agents/$ref/browser': typeof AppAgentsRefBrowserRoute
   '/_app/agents/$ref/chat': typeof AppAgentsRefChatRoute
@@ -357,6 +371,9 @@ export interface FileRoutesById {
   '/_app/agents/$ref_/sessions': typeof AppAgentsRefSessionsRoute
   '/_app/agents/$ref_/usage': typeof AppAgentsRefUsageRoute
   '/_app/settings/runners/$name': typeof AppSettingsRunnersNameRoute
+  '/_app/_library-page/kits/': typeof AppLibraryPageKitsIndexRoute
+  '/_app/_library-page/profiles/': typeof AppLibraryPageProfilesIndexRoute
+  '/_app/_library-page/skills/': typeof AppLibraryPageSkillsIndexRoute
   '/_app/agents/$ref/': typeof AppAgentsRefIndexRoute
   '/_app/settings/runners/': typeof AppSettingsRunnersIndexRoute
   '/_app/agents/$ref_/files/$': typeof AppAgentsRefFilesSplatRoute
@@ -370,6 +387,7 @@ export interface FileRouteTypes {
     | '/sign-in'
     | '/sign-up'
     | '/inbox'
+    | '/library'
     | '/settings'
     | '/skills'
     | '/usage'
@@ -386,11 +404,8 @@ export interface FileRouteTypes {
     | '/tasks/$key'
     | '/agents/'
     | '/files/'
-    | '/kits/'
-    | '/profiles/'
     | '/schedules/'
     | '/settings/'
-    | '/skills/'
     | '/tasks/'
     | '/agents/$ref/browser'
     | '/agents/$ref/chat'
@@ -399,6 +414,9 @@ export interface FileRouteTypes {
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
     | '/settings/runners/$name'
+    | '/kits/'
+    | '/profiles/'
+    | '/skills/'
     | '/agents/$ref/'
     | '/settings/runners/'
     | '/agents/$ref/files/$'
@@ -408,10 +426,12 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/sign-in'
     | '/sign-up'
+    | '/'
     | '/inbox'
+    | '/library'
+    | '/skills'
     | '/usage'
     | '/sign-up/app'
-    | '/'
     | '/files/$'
     | '/kits/$name'
     | '/profiles/$name'
@@ -422,11 +442,8 @@ export interface FileRouteTypes {
     | '/tasks/$key'
     | '/agents'
     | '/files'
-    | '/kits'
-    | '/profiles'
     | '/schedules'
     | '/settings'
-    | '/skills'
     | '/tasks'
     | '/agents/$ref/browser'
     | '/agents/$ref/chat'
@@ -435,6 +452,8 @@ export interface FileRouteTypes {
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
     | '/settings/runners/$name'
+    | '/kits'
+    | '/profiles'
     | '/agents/$ref'
     | '/settings/runners'
     | '/agents/$ref/files/$'
@@ -445,7 +464,9 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/sign-in'
     | '/sign-up'
+    | '/_app/_library-page'
     | '/_app/inbox'
+    | '/_app/library'
     | '/_app/settings'
     | '/_app/skills'
     | '/_app/usage'
@@ -463,11 +484,8 @@ export interface FileRouteTypes {
     | '/_app/tasks/$key'
     | '/_app/agents/'
     | '/_app/files/'
-    | '/_app/kits/'
-    | '/_app/profiles/'
     | '/_app/schedules/'
     | '/_app/settings/'
-    | '/_app/skills/'
     | '/_app/tasks/'
     | '/_app/agents/$ref/browser'
     | '/_app/agents/$ref/chat'
@@ -476,6 +494,9 @@ export interface FileRouteTypes {
     | '/_app/agents/$ref_/sessions'
     | '/_app/agents/$ref_/usage'
     | '/_app/settings/runners/$name'
+    | '/_app/_library-page/kits/'
+    | '/_app/_library-page/profiles/'
+    | '/_app/_library-page/skills/'
     | '/_app/agents/$ref/'
     | '/_app/settings/runners/'
     | '/_app/agents/$ref_/files/$'
@@ -527,11 +548,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/_library-page': {
+      id: '/_app/_library-page'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AppLibraryPageRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/inbox': {
       id: '/_app/inbox'
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/library': {
+      id: '/_app/library'
+      path: '/library'
+      fullPath: '/library'
+      preLoaderRoute: typeof AppLibraryRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/settings': {
@@ -590,25 +625,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppFilesSplatRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/kits/': {
-      id: '/_app/kits/'
-      path: '/kits'
-      fullPath: '/kits/'
-      preLoaderRoute: typeof AppKitsIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/kits/$name': {
       id: '/_app/kits/$name'
       path: '/kits/$name'
       fullPath: '/kits/$name'
       preLoaderRoute: typeof AppKitsNameRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/profiles/': {
-      id: '/_app/profiles/'
-      path: '/profiles'
-      fullPath: '/profiles/'
-      preLoaderRoute: typeof AppProfilesIndexRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/profiles/$name': {
@@ -667,13 +688,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsUsersRouteImport
       parentRoute: typeof AppSettingsRoute
     }
-    '/_app/skills/': {
-      id: '/_app/skills/'
-      path: '/'
-      fullPath: '/skills/'
-      preLoaderRoute: typeof AppSkillsIndexRouteImport
-      parentRoute: typeof AppSkillsRoute
-    }
     '/_app/tasks/': {
       id: '/_app/tasks/'
       path: '/tasks'
@@ -687,6 +701,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/tasks/$key'
       preLoaderRoute: typeof AppTasksKeyRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/_app/_library-page/kits/': {
+      id: '/_app/_library-page/kits/'
+      path: '/kits'
+      fullPath: '/kits/'
+      preLoaderRoute: typeof AppLibraryPageKitsIndexRouteImport
+      parentRoute: typeof AppLibraryPageRoute
+    }
+    '/_app/_library-page/profiles/': {
+      id: '/_app/_library-page/profiles/'
+      path: '/profiles'
+      fullPath: '/profiles/'
+      preLoaderRoute: typeof AppLibraryPageProfilesIndexRouteImport
+      parentRoute: typeof AppLibraryPageRoute
+    }
+    '/_app/_library-page/skills/': {
+      id: '/_app/_library-page/skills/'
+      path: '/skills'
+      fullPath: '/skills/'
+      preLoaderRoute: typeof AppLibraryPageSkillsIndexRouteImport
+      parentRoute: typeof AppLibraryPageRoute
     }
     '/_app/agents/$ref/': {
       id: '/_app/agents/$ref/'
@@ -768,6 +803,22 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AppLibraryPageRouteChildren {
+  AppLibraryPageKitsIndexRoute: typeof AppLibraryPageKitsIndexRoute
+  AppLibraryPageProfilesIndexRoute: typeof AppLibraryPageProfilesIndexRoute
+  AppLibraryPageSkillsIndexRoute: typeof AppLibraryPageSkillsIndexRoute
+}
+
+const AppLibraryPageRouteChildren: AppLibraryPageRouteChildren = {
+  AppLibraryPageKitsIndexRoute: AppLibraryPageKitsIndexRoute,
+  AppLibraryPageProfilesIndexRoute: AppLibraryPageProfilesIndexRoute,
+  AppLibraryPageSkillsIndexRoute: AppLibraryPageSkillsIndexRoute,
+}
+
+const AppLibraryPageRouteWithChildren = AppLibraryPageRoute._addFileChildren(
+  AppLibraryPageRouteChildren,
+)
+
 interface AppSettingsRunnersRouteChildren {
   AppSettingsRunnersNameRoute: typeof AppSettingsRunnersNameRoute
   AppSettingsRunnersIndexRoute: typeof AppSettingsRunnersIndexRoute
@@ -804,12 +855,10 @@ const AppSettingsRouteWithChildren = AppSettingsRoute._addFileChildren(
 )
 
 interface AppSkillsRouteChildren {
-  AppSkillsIndexRoute: typeof AppSkillsIndexRoute
   AppSkillsGroupNameSplatRoute: typeof AppSkillsGroupNameSplatRoute
 }
 
 const AppSkillsRouteChildren: AppSkillsRouteChildren = {
-  AppSkillsIndexRoute: AppSkillsIndexRoute,
   AppSkillsGroupNameSplatRoute: AppSkillsGroupNameSplatRoute,
 }
 
@@ -836,7 +885,9 @@ const AppAgentsRefRouteWithChildren = AppAgentsRefRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppLibraryPageRoute: typeof AppLibraryPageRouteWithChildren
   AppInboxRoute: typeof AppInboxRoute
+  AppLibraryRoute: typeof AppLibraryRoute
   AppSettingsRoute: typeof AppSettingsRouteWithChildren
   AppSkillsRoute: typeof AppSkillsRouteWithChildren
   AppUsageRoute: typeof AppUsageRoute
@@ -848,8 +899,6 @@ interface AppRouteChildren {
   AppTasksKeyRoute: typeof AppTasksKeyRoute
   AppAgentsIndexRoute: typeof AppAgentsIndexRoute
   AppFilesIndexRoute: typeof AppFilesIndexRoute
-  AppKitsIndexRoute: typeof AppKitsIndexRoute
-  AppProfilesIndexRoute: typeof AppProfilesIndexRoute
   AppSchedulesIndexRoute: typeof AppSchedulesIndexRoute
   AppTasksIndexRoute: typeof AppTasksIndexRoute
   AppAgentsRefConfigRoute: typeof AppAgentsRefConfigRoute
@@ -859,7 +908,9 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppLibraryPageRoute: AppLibraryPageRouteWithChildren,
   AppInboxRoute: AppInboxRoute,
+  AppLibraryRoute: AppLibraryRoute,
   AppSettingsRoute: AppSettingsRouteWithChildren,
   AppSkillsRoute: AppSkillsRouteWithChildren,
   AppUsageRoute: AppUsageRoute,
@@ -871,8 +922,6 @@ const AppRouteChildren: AppRouteChildren = {
   AppTasksKeyRoute: AppTasksKeyRoute,
   AppAgentsIndexRoute: AppAgentsIndexRoute,
   AppFilesIndexRoute: AppFilesIndexRoute,
-  AppKitsIndexRoute: AppKitsIndexRoute,
-  AppProfilesIndexRoute: AppProfilesIndexRoute,
   AppSchedulesIndexRoute: AppSchedulesIndexRoute,
   AppTasksIndexRoute: AppTasksIndexRoute,
   AppAgentsRefConfigRoute: AppAgentsRefConfigRoute,

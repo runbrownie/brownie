@@ -19,6 +19,7 @@ import {
   MEET_CHIEF,
   useChiefOfStaff,
 } from "@/features/chief-of-staff/chief";
+import { isLibraryList } from "@/features/library/last-tab";
 import {
   agentDetailQueryOptions,
   agentsListQueryOptions,
@@ -510,7 +511,16 @@ function PaletteBody({ afterClose }: { afterClose: RefObject<(() => void) | null
               <Command.Item
                 key={g.id}
                 value={`go:${g.id}`}
-                onSelect={() => leave(() => void navigate({ to: g.to }))}
+                onSelect={() =>
+                  leave(
+                    () =>
+                      void navigate({
+                        to: g.to,
+                        replace:
+                          g.to === "/library" && isLibraryList(router.state.location.pathname),
+                      }),
+                  )
+                }
                 className={itemClass}
               >
                 {g.label}

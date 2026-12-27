@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@brownie/shared";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakeMatchMedia } from "@/test/fake-match-media";
@@ -56,13 +56,14 @@ function serve(state: { data: unknown }) {
   });
 }
 
-/** The header's outcome line: the first live region (the reconnect strip is the other). */
+/** The header's outcome line: the first live region. The reconnect strip is another, and so is the line's copy for a
+ *  narrow header, which CSS hides here (jsdom shows both). */
 const line = () => screen.getAllByRole("status")[0] as HTMLElement;
 
 async function open(state: { data: unknown }) {
   const mocks = serve(state);
   renderApp("/skills", alice);
-  await screen.findByRole("heading", { level: 1, name: "Skills" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   return mocks;
 }
 
@@ -132,7 +133,7 @@ test("a failed check request says so in the line", async () => {
   const mocks = await open(state);
   mocks.on("POST /api/library/check", () => json({ error: { code: "x", message: "boom" } }, 500));
   await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-  expect(await screen.findByText("Couldn't check for updates.")).toBeInTheDocument();
+  await waitFor(() => expect(line()).toHaveTextContent("Couldn't check for updates."));
 });
 
 test("'2 updates' moves focus to the first source with an update", async () => {
@@ -143,6 +144,6 @@ test("'2 updates' moves focus to the first source with an update", async () => {
   await waitFor(() => expect(line()).toHaveTextContent("Checking…"));
   state.data = twelve({ updates: 2 });
   act(() => ws.push({ type: "library_changed" }));
-  await userEvent.click(await screen.findByRole("button", { name: /^2\s+updates$/ }));
+  await userEvent.click(await within(line()).findByRole("button", { name: /^2\s+updates$/ }));
   expect(screen.getByRole("button", { name: /^acme\/s0/ })).toHaveFocus();
 });

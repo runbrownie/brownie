@@ -40,7 +40,7 @@ const full = library([
 async function open(data: unknown = full) {
   const mocks = api(data);
   const r = renderApp("/skills", alice);
-  await screen.findByRole("heading", { level: 1, name: "Skills" });
+  await screen.findByRole("heading", { level: 1, name: "Library" });
   return { ...r, mocks };
 }
 
@@ -256,7 +256,9 @@ test("third-party text is shown with its control characters made visible", async
 test("the empty state names the host skills folder from the API", async () => {
   await open(library([hostGroup()], "/home/me/.claude/"));
   expect(
-    await screen.findByText(/No skills yet\. Add some, or put a folder in/),
+    await screen.findByText(
+      /No skills yet\. A skill is a folder with a SKILL\.md that an agent can use\. Add some, or put a folder in/,
+    ),
   ).toBeInTheDocument();
   expect(screen.getByText("/home/me/.claude/skills")).toBeInTheDocument();
 });

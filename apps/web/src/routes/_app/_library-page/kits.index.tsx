@@ -5,9 +5,8 @@ import { InlineOutcome } from "@/components/inline-outcome";
 import { PageBody } from "@/components/page-header";
 import { clearedKitState, deletedKitFrom, kitsQueryOptions } from "@/features/kits/api";
 import { KitList } from "@/features/kits/kit-list";
-import { KitsHeader } from "@/features/kits/kits-header";
 
-export const Route = createFileRoute("/_app/kits/")({
+export const Route = createFileRoute("/_app/_library-page/kits/")({
   component: KitsPage,
 });
 
@@ -25,21 +24,18 @@ function KitsPage() {
     void navigate({ to: "/kits", replace: true, state: clearedKitState() });
   }, [fromState]);
   return (
-    <>
-      <KitsHeader />
-      <PageBody>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
-          <div role="status" aria-live="polite" className="empty:hidden">
-            {deleted && <InlineOutcome tone="success">Deleted {deleted}.</InlineOutcome>}
-          </div>
-          {isError && !data && (
-            <p role="alert" className="text-sm text-muted-foreground">
-              Couldn't load kits.
-            </p>
-          )}
-          {data && <KitList kits={data.kits} />}
+    <PageBody>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        <div role="status" aria-live="polite" className="empty:hidden">
+          {deleted && <InlineOutcome tone="success">Deleted {deleted}.</InlineOutcome>}
         </div>
-      </PageBody>
-    </>
+        {isError && !data && (
+          <p role="alert" className="text-sm text-muted-foreground">
+            Couldn't load kits.
+          </p>
+        )}
+        {data && <KitList kits={data.kits} />}
+      </div>
+    </PageBody>
   );
 }

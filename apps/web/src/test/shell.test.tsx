@@ -302,7 +302,7 @@ const liveAgents = () =>
       }),
   });
 
-test("nav order: Inbox, Tasks, Team files, Profiles, Kits, Skills, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
+test("nav order: Inbox, Tasks, Team files, Library, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
   liveAgents();
   localStorage.clear();
   renderApp("/inbox", alice);
@@ -311,20 +311,9 @@ test("nav order: Inbox, Tasks, Team files, Profiles, Kits, Skills, Schedules, Us
     within(nav)
       .getAllByRole("link")
       .map((l) => l.getAttribute("href")),
-  ).toEqual([
-    "/inbox",
-    "/tasks",
-    "/files",
-    "/profiles",
-    "/kits",
-    "/skills",
-    "/schedules",
-    "/usage",
-    "/settings",
-  ]);
+  ).toEqual(["/inbox", "/tasks", "/files", "/library", "/schedules", "/usage", "/settings"]);
   expect(within(nav).getByRole("link", { name: "Team files" })).toHaveAttribute("href", "/files");
-  expect(within(nav).getByRole("link", { name: "Profiles" })).toHaveAttribute("href", "/profiles");
-  expect(within(nav).getByRole("link", { name: "Kits" })).toHaveAttribute("href", "/kits");
+  expect(within(nav).getByRole("link", { name: "Library" })).toHaveAttribute("href", "/library");
   const agents = screen.getByRole("link", { name: "Agents" });
   expect(nav.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const tree = await screen.findByRole("tree", { name: "Agents" });
