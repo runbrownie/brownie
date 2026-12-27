@@ -21,12 +21,12 @@ const ALLOWED_INVISIBLE = /\u200c|\u200d|\ufe0e|\ufe0f/g;
 /** U+2800, the empty Braille cell, is a symbol to Unicode, but it looks like a space. */
 const INVISIBLE = /[\u2800\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
-/** Unicode's white space, not `\s`, which also has U+FEFF: that one is invisible, and refused. */
+/** Unicode's white space, not `\s` or `trim`, which also have U+FEFF: that one is invisible, and refused. */
 const WHITE_SPACE = /\p{White_Space}+/gu;
 
 /** The name as it is stored: NFC, any run of white space one ordinary space, trimmed. Every rule reads this form. */
 export function cleanProjectName(raw: string): string {
-  return raw.normalize("NFC").replace(WHITE_SPACE, " ").trim();
+  return raw.normalize("NFC").replace(WHITE_SPACE, " ").replace(/^ | $/g, "");
 }
 
 /** The comparison form: two names with the same key are one name. */

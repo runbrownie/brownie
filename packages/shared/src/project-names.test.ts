@@ -45,6 +45,8 @@ describe("project names", () => {
     ["\t \u3000\n", "empty"],
     // Not white space to Unicode, though JavaScript's `\s` has it.
     ["a\ufeffb", "invisible"],
+    ["\ufeffBrownie", "invisible"],
+    ["Brownie \ufeff", "invisible"],
     // Cleaning a name for agents takes these out, so it would read as another name.
     ["R<D", "unlistable"],
     ["Brownie >", "unlistable"],
