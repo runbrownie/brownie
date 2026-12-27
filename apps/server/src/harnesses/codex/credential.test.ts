@@ -76,6 +76,7 @@ const input = (credential: PrepareInput["credential"]): PrepareInput => ({
   peers: [],
   reports: [],
   humans: [],
+  shared: { everyone: "/home/agent/brownie/shared/everyone", projects: [], all: false },
   mcpUrl: "http://relay/mcp",
   kind: "persistent",
   spawner: null,

@@ -13,7 +13,10 @@ import {
 import type { Config } from "../config.ts";
 import { googleOwnerIssue, owningUserId } from "../credentials/google-owner.ts";
 import { type Vault, VaultError } from "../crypto/vault.ts";
+import { onRunner } from "../drive/folders.ts";
+import { EVERYONE, projectFolder } from "../drive/layout.ts";
 import type { DrivePrepare, Prepared } from "../drive/prepare.ts";
+import { projectsOfAgent } from "../drive/project-subjects.ts";
 import { agySignInAgain } from "../harnesses/antigravity/credential.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { Neighborhood } from "../messaging/neighborhood.ts";
@@ -341,6 +344,8 @@ export function createPrepareStart(d: {
       // "Your org" is what the agent itself sees (vis §6.2): its own viewer, so no hidden Chief of Staff is a peer.
       const viewer = await viewerOfAgent(d.db, agent.id);
       const hood = await d.neighborhood.of(agent.id, viewer);
+      // Its own projects alone: a session's are its agent's, a Chief of Staff's are all of them.
+      const projects = await projectsOfAgent(d.db, agent.id);
       const humans = await d.neighborhood.humans();
       // Every principal this file names, in one query: mentions show the current handle.
       const spawnerId = spawned?.spawner.id;
@@ -486,6 +491,15 @@ export function createPrepareStart(d: {
           peers: hood.peers.map(entry),
           reports: hood.reports.map(entry),
           humans,
+          shared: {
+            everyone: onRunner(paths.driveRoot, EVERYONE),
+            projects: projects.map((p) => ({
+              name: p.name,
+              path: onRunner(paths.driveRoot, projectFolder(p.folder)),
+              description: p.description,
+            })),
+            all: agent.chiefOfStaff,
+          },
           kind: spawned ? "ephemeral" : agent.kind === "session" ? "session" : "persistent",
           spawner: spawned ? mentioned(spawned.spawner.id) : null,
           spawning: maySpawn(agent, config),

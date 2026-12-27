@@ -77,7 +77,7 @@ async function seedAgent(o: {
   handle?: string;
   yaml: string;
   files?: Record<string, string>;
-  kind?: "persistent" | "ephemeral";
+  kind?: "persistent" | "ephemeral" | "session";
   reportsTo?: string;
   displayName?: string;
   description?: string;
@@ -94,6 +94,7 @@ async function seedAgent(o: {
     reportsTo: o.reportsTo ?? (await testManagerUserId(t.db)),
     ...(o.description ? { description: o.description } : {}),
     ...(o.descriptionBy ? { descriptionBy: o.descriptionBy } : {}),
+    ...(o.kind === "session" ? { startedBy: await testManagerUserId(t.db) } : {}),
   });
   const ref = testRef(id);
   const yaml =
@@ -106,6 +107,7 @@ async function seedAgent(o: {
 }
 
 beforeEach(async () => {
+  await t.sql`delete from projects`;
   await t.sql`delete from agents`;
   await t.sql`delete from credentials`;
   await t.sql`delete from secrets`;
@@ -170,6 +172,7 @@ beforeEach(async () => {
     kits,
     serverImage: "img:default",
     warmWindowMinutes: () => 70,
+    parentOf: async (session) => reload(session.reportsTo),
   });
   const deps = {
     db: t.db,
@@ -594,6 +597,53 @@ test.each([
 );
 
 // ---------- CLAUDE.md ----------
+
+const sharedBlockOf = (text: string) => {
+  const at = text.indexOf("## Shared files");
+  return text.slice(at, text.indexOf("\n## ", at + 1));
+};
+
+async function seedProject(name: string, agentIds: string[]) {
+  const folder = name.toLowerCase();
+  const [p] = await t.db
+    .insert(schema.projects)
+    .values({ name, nameKey: folder, folder, description: "The product." })
+    .returning();
+  for (const agentId of agentIds)
+    await t.db.insert(schema.projectAgents).values({ projectId: p?.id ?? "", agentId });
+}
+
+test("an agent reads about its own projects by their paths on its runner; another agent reads of none", async () => {
+  const other = await seedAgent({ yaml: LEAD_YAML });
+  await seedProject("Brownie", [agent.id]);
+  await prepareStart(agent, { agentToken: "tok" });
+  await prepareStart(other, { agentToken: "tok" });
+  const block = sharedBlockOf(md(agent));
+  expect(block).toContain(`- ${hostRoot(agent)}/shared/everyone/: for what the whole team needs.`);
+  expect(block).toContain(
+    `- ${hostRoot(agent)}/shared/brownie/: the project Brownie: "The product."`,
+  );
+  expect(md(other)).not.toMatch(/project|brownie\/shared\/brownie/i);
+});
+
+test("a session reads about its agent's projects", async () => {
+  await seedProject("Brownie", [agent.id]);
+  const session = await seedAgent({ yaml: LEAD_YAML, reportsTo: agent.id, kind: "session" });
+  await prepareStart(agent, { agentToken: "tok" });
+  const mine = sharedBlockOf(md(agent));
+  await prepareStart(session, { agentToken: "tok" });
+  const its = sharedBlockOf(onDrive(agent, `.claude-config-${testRef(session.id)}/CLAUDE.md`));
+  expect(its).toContain("the project Brownie");
+  expect(its).toBe(mine);
+});
+
+test("a Chief of Staff reads about every project, assigned or not", async () => {
+  await t.sql`update agents set chief_of_staff = true where id = ${agent.id}`;
+  await seedProject("Brownie", []);
+  await prepareStart(await reload(agent.id), { agentToken: "tok" });
+  expect(sharedBlockOf(md(agent))).toContain("the project Brownie");
+  expect(sharedBlockOf(md(agent))).toContain("You can open every project.");
+});
 
 test("the manager is described in CLAUDE.md", async () => {
   const boss = await seedAgent({ handle: "boss", yaml: LEAD_YAML, displayName: "The Boss" });

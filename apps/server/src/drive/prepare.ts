@@ -11,6 +11,7 @@ import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
 import { AccountLostError, WorkspaceError } from "../workspace/errors.ts";
 import {
   buildInstructions,
+  type InstructionsInput,
   type ManagerRef,
   type Mentioned,
   type OrgEntry,
@@ -51,6 +52,8 @@ export interface PrepareInput {
   peers: OrgEntry[];
   reports: OrgEntry[];
   humans: OrgHuman[];
+  /** The shared folders the instructions name (`InstructionsInput.shared`). */
+  shared: InstructionsInput["shared"];
   /** The agent listener's MCP endpoint as this agent reaches it. */
   mcpUrl: string;
   kind: "persistent" | "ephemeral" | "session";
@@ -280,6 +283,7 @@ export class DrivePrepare {
             browser: i.browser === true,
             fromImage: i.fromImage,
             chiefOfStaff: i.chiefOfStaff,
+            shared: i.shared,
           },
           { label: adapter.label, caps: adapter.harnessCapabilities, ...adapter.instructions },
         ),
