@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import Docker from "dockerode";
@@ -16,11 +17,18 @@ import {
   LABEL_SERVER,
   ROOT_EXEC_ENV,
 } from "../../runners/isolation/docker/container-spec.ts";
+import {
+  AGENT_RELAY_URL,
+  DRIVE_RELAY_PORT,
+  driveNetworkName,
+  relayName,
+} from "../../runners/isolation/docker/relay.ts";
 import { DockerIsolation } from "../../runners/isolation/docker.ts";
 import {
   answersAgent,
   driveTokenHeader,
   driveTokensSeen,
+  plantDriveTokens,
 } from "../../runners/testing/drive-boundary.ts";
 import { memoryWorkloadSubnets } from "../../runners/testing/memory-subnets.ts";
 import type { Workload, WorkloadSpec } from "../../runners/types.ts";
@@ -56,6 +64,7 @@ const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
 
 let socket: DriveSocket | undefined;
 let socketDir = "";
+let agentServer: Server | undefined;
 let isolation: DockerIsolation;
 let tokens: DriveTokens;
 let drive: ReturnType<typeof httpDriveClient>;
@@ -90,11 +99,6 @@ const sidecarId = async () => {
   return c.Id;
 };
 
-const placeholder = (file: string) => {
-  writeFileSync(file, "");
-  return file;
-};
-
 describe.skipIf(!enabled)("a Docker agent and the drive's token, API and links", () => {
   beforeAll(async () => {
     tokens = new DriveTokens(driveIssuer(secret as string));
@@ -108,8 +112,10 @@ describe.skipIf(!enabled)("a Docker agent and the drive's token, API and links",
       socketPath: path.join(socketDir, "drive.sock"),
       driveUrl: url as string,
     });
-    // No agent listener in this test: the relay binds a placeholder, which nothing answers on.
-    const agentSocket = placeholder(path.join(socketDir, "agent.sock"));
+    // In place of the agent listener: it answers anything, at the one address the agent may reach.
+    const agentSocket = path.join(socketDir, "agent.sock");
+    agentServer = createServer((_req, res) => res.end("ok"));
+    await new Promise<void>((r) => agentServer?.listen(agentSocket, r));
     const driveSocket = socket.path;
     isolation = new DockerIsolation({
       runnerId: async () => "test-docker-runner",
@@ -196,10 +202,12 @@ describe.skipIf(!enabled)("a Docker agent and the drive's token, API and links",
       .catch(() => {});
     await drive?.removeFolder(`/agents/${ref}`).catch(() => {});
     await socket?.close();
+    agentServer?.closeAllConnections();
+    agentServer?.close();
     if (socketDir) rmSync(socketDir, { recursive: true, force: true });
   }, 180_000);
 
-  test("the agent can read no drive token, wherever it looks", async () => {
+  test("the agent finds no drive token in files, nor in the environment or command line of a process", async () => {
     hosts.acquire(ownerId, ownerId);
     workload = await isolation.ensure(spec, new AbortController().signal);
     const header = driveTokenHeader(tokens);
@@ -212,31 +220,66 @@ describe.skipIf(!enabled)("a Docker agent and the drive's token, API and links",
     expect(held.stdout.trim()).toBe("1");
 
     expect(await driveTokensSeen(asAgent, header)).toEqual([]);
-    // The search does find one that is there.
-    await asAgent(`echo ${header}.x.y > /home/agent/planted`);
-    expect(await driveTokensSeen(asAgent, header)).toEqual(["/home/agent/planted"]);
+    // The search does find one in each kind of place it looks.
+    const planted = await plantDriveTokens(asAgent, header);
+    expect((await driveTokensSeen(asAgent, header)).sort()).toEqual(planted.sort());
   }, 240_000);
 
-  test("the agent can't reach the drive's API at any address the drive, its relay or its mount has", async () => {
+  test("the agent can't reach the drive's API at any IPv4 address of the drive, its relay, its mount or this machine", async () => {
     const containers = await dk.listContainers({
       filters: { label: [`${LABEL_SERVER}=${serverId}`] },
     });
+    // The drive's own container: the one behind the port this machine reaches it on.
+    const urlPort = Number(new URL(url as string).port);
+    const driveContainers = (await dk.listContainers()).filter((c) =>
+      c.Ports.some((p) => p.PublicPort === urlPort),
+    );
+    const drivePorts = new Set(
+      driveContainers.flatMap((c) =>
+        c.Ports.filter((p) => p.PublicPort === urlPort).map((p) => p.PrivatePort),
+      ),
+    );
+    const addressesOf = (c: Docker.ContainerInfo) =>
+      Object.values(c.NetworkSettings.Networks)
+        .map((n) => n.IPAddress)
+        .filter(Boolean);
+    const driveIps = driveContainers.flatMap(addressesOf);
+    expect(driveIps).not.toEqual([]);
+    // The drive answers this machine at each of them.
+    for (const ip of driveIps)
+      for (const port of drivePorts)
+        expect((await fetch(`http://${ip}:${port}/ready`)).status, `${ip}:${port}`).toBe(200);
+
+    const others = containers.filter((c) => c.Id !== workload.containerId);
+    const driveNet = driveNetworkName(sid6(serverId), PREFIX);
+    const relay = others.find((c) => c.Names.includes(`/${relayName(sid6(serverId), PREFIX)}`));
+    const relayIp = relay?.NetworkSettings.Networks[driveNet]?.IPAddress;
+    expect(relayIp).toBeTruthy();
+    const sidecar = await sidecarId();
+    const mountIps = others.filter((c) => c.Id === sidecar).flatMap(addressesOf);
+    expect(mountIps).not.toEqual([]);
+
     const ips = new Set<string>();
-    for (const c of containers)
-      if (c.Id !== workload.containerId)
-        for (const n of Object.values(c.NetworkSettings.Networks)) {
-          if (n.IPAddress) ips.add(n.IPAddress);
-          if (n.Gateway) ips.add(n.Gateway);
-        }
+    for (const c of [...driveContainers, ...others])
+      for (const n of Object.values(c.NetworkSettings.Networks)) {
+        if (n.IPAddress) ips.add(n.IPAddress);
+        if (n.Gateway) ips.add(n.Gateway);
+      }
     for (const list of Object.values(networkInterfaces()))
       for (const i of list ?? []) if (i.family === "IPv4") ips.add(i.address);
-    expect(ips.size).toBeGreaterThan(3);
+    expect([...ips]).toEqual(expect.arrayContaining([relayIp, ...driveIps, ...mountIps]));
     const hostsTried = [...ips, "drive", "brownie", "host.docker.internal", "172.17.0.1"];
-    expect(await answersAgent(asAgent, hostsTried, [7070, new URL(url as string).port])).toEqual(
-      [],
-    );
+    // The relay's agent half answers the same probe, so these are refusals.
+    expect(
+      await answersAgent(
+        asAgent,
+        hostsTried,
+        [DRIVE_RELAY_PORT, urlPort, ...drivePorts],
+        `${AGENT_RELAY_URL}/ready`,
+      ),
+    ).toEqual([]);
     // The drive does answer its mount, and this machine: the refusals are the agent's.
-    const viaMount = await docker.execRun(await sidecarId(), {
+    const viaMount = await docker.execRun(sidecar, {
       cmd: ["/bin/grep", "-x", "reachable: yes", "/mnt/shared/fs/.mindmount/status"],
       user: "0:0",
       env: ROOT_EXEC_ENV,

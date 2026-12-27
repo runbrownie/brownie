@@ -898,11 +898,14 @@ test.each(["container", "mount"] as const)(
           )) as typeof globalThis.setTimeout);
 
       // What an archive does with the runtime, then a restore and a message.
-      await h.t.sql`update agents set archived_at = now() where id = ${h.agentId}`;
-      h.rt.markArchived();
-      await h.rt.stop();
-      await h.rt.stopArchivedWorkload();
-      limit.mockRestore();
+      try {
+        await h.t.sql`update agents set archived_at = now() where id = ${h.agentId}`;
+        h.rt.markArchived();
+        await h.rt.stop();
+        await h.rt.stopArchivedWorkload();
+      } finally {
+        limit.mockRestore();
+      }
       expect(ended).toBe(false);
       await h.t.sql`update agents set archived_at = null where id = ${h.agentId}`;
       await h.rt.reload();

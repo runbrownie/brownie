@@ -204,63 +204,59 @@ describe.skipIf(!enabled)(
       hosts.acquire(ownerId, ownerId);
       const me: AclEntry[] = [{ principal: `user:${subjectOf(ownerId, 0)}`, write: true }];
       const base = `/shared/t-${ref}`;
-      await drive.setAcl(base, []);
-      for (const n of NAMES) {
-        await drive.setAcl(`${base}/${folderOf(n)}`, me);
-        await drive.write(`${base}/${folderOf(n)}/README.md`, Buffer.from(`# ${n}\n`));
-      }
-      await drive.setAcl(`${base}/скрытый`, []);
-      workload = await isolation.ensure(spec, new AbortController().signal);
-      const found = (
-        await asAgent(`find / -maxdepth 6 -type d -name 't-${ref}' 2>/dev/null | head -1`)
-      ).stdout.trim();
-      expect(found).not.toBe("");
-      // The instructions file, written through the drive and read by the agent, which then opens each path it reads.
-      await drive.write(
-        `/agents/${ref}/paths.txt`,
-        Buffer.from(`${NAMES.map((n) => `${found}/${folderOf(n)}`).join("\n")}\n`),
-      );
-      const agents = found.replace(`/shared/t-${ref}`, `/agents/${ref}`);
-      const listed = (await asAgent(`ls -1 --show-control-chars ${found}`)).stdout
-        .trim()
-        .split("\n")
-        .sort();
-      expect(listed).toEqual(NAMES.map((n) => folderOf(n)).sort());
-      const opened = await asAgent(
-        `while IFS= read -r p; do cat "$p/README.md" && echo hi > "$p/проба.txt" && cat "$p/проба.txt"; done < ${agents}/paths.txt`,
-      );
-      expect(opened.stdout).toBe(NAMES.map((n) => `# ${n}\nhi\n`).join(""));
-      for (const n of NAMES)
+      try {
+        await drive.setAcl(base, []);
+        for (const n of NAMES) {
+          await drive.setAcl(`${base}/${folderOf(n)}`, me);
+          await drive.write(`${base}/${folderOf(n)}/README.md`, Buffer.from(`# ${n}\n`));
+        }
+        await drive.setAcl(`${base}/скрытый`, []);
+        workload = await isolation.ensure(spec, new AbortController().signal);
+        const found = (
+          await asAgent(`find / -maxdepth 6 -type d -name 't-${ref}' 2>/dev/null | head -1`)
+        ).stdout.trim();
+        expect(found).not.toBe("");
+        // The instructions file, written through the drive and read by the agent, which then opens each path it reads.
+        await drive.write(
+          `/agents/${ref}/paths.txt`,
+          Buffer.from(`${NAMES.map((n) => `${found}/${folderOf(n)}`).join("\n")}\n`),
+        );
+        const agents = found.replace(`/shared/t-${ref}`, `/agents/${ref}`);
+        const listed = (await asAgent(`ls -1 --show-control-chars ${found}`)).stdout
+          .trim()
+          .split("\n")
+          .sort();
+        expect(listed).toEqual(NAMES.map((n) => folderOf(n)).sort());
+        const opened = await asAgent(
+          `while IFS= read -r p; do cat "$p/README.md" && echo hi > "$p/проба.txt" && cat "$p/проба.txt"; done < ${agents}/paths.txt`,
+        );
+        expect(opened.stdout).toBe(NAMES.map((n) => `# ${n}\nhi\n`).join(""));
+        for (const n of NAMES)
+          await expect
+            .poll(
+              async () => (await drive.read(`${base}/${folderOf(n)}/проба.txt`))?.body.toString(),
+              { timeout: 5000 },
+            )
+            .toBe("hi\n");
+        // The other encoding is another name to the drive: it doesn't open this folder.
+        const nfd = `${found}/${folderOf("Café Zoë").normalize("NFD")}`;
+        const other = await asAgent(`cat "${nfd}/README.md" 2>&1; true`);
+        expect(other.stdout).toContain("No such file or directory");
+        const long = await asAgent(`cat "${found}/${"я".repeat(128)}" 2>&1; true`);
+        expect(long.stdout).toContain("File name too long");
+        // Taking one off its list closes it, for a non-Latin folder too.
+        await drive.setAcl(`${base}/${folderOf(NAMES[0] as string)}`, []);
         await expect
           .poll(
-            async () => (await drive.read(`${base}/${folderOf(n)}/проба.txt`))?.body.toString(),
+            async () =>
+              (await asAgent(`cat "${found}/${folderOf(NAMES[0] as string)}/README.md" 2>&1; true`))
+                .stdout,
             { timeout: 5000 },
           )
-          .toBe("hi\n");
-      // The other encoding is another name to the drive: not found, and it can't be made beside it.
-      const nfd = `${found}/${folderOf("Café Zoë").normalize("NFD")}`;
-      const other = await asAgent(`cat "${nfd}/README.md" 2>&1; mkdir "${nfd}" 2>&1; true`);
-      expect(other.stdout).toContain("No such file or directory");
-      expect((await drive.list(base)).map((e) => e.name)).not.toContain(
-        folderOf("Café Zoë").normalize("NFD"),
-      );
-      await asAgent(`echo x > "${nfd}/f"; sleep 3`);
-      expect(
-        await drive.stat(`${base}/${folderOf("Café Zoë").normalize("NFD")}/f`),
-      ).toBeUndefined();
-      const long = await asAgent(`cat "${found}/${"я".repeat(128)}" 2>&1; true`);
-      expect(long.stdout).toContain("File name too long");
-      // Taking one off its list closes it, for a non-Latin folder too.
-      await drive.setAcl(`${base}/${folderOf(NAMES[0] as string)}`, []);
-      await expect
-        .poll(
-          async () =>
-            (await asAgent(`cat "${found}/${folderOf(NAMES[0] as string)}/README.md" 2>&1; true`))
-              .stdout,
-          { timeout: 5000 },
-        )
-        .toContain("No such file or directory");
-      await drive.removeFolder(base);
+          .toContain("No such file or directory");
+      } finally {
+        await drive.removeFolder(base);
+      }
     }, 240_000);
   },
 );

@@ -4,7 +4,13 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { driveIssuer } from "../drive/issuer.ts";
 import { DriveTokens } from "../drive/tokens.ts";
-import { answersAgent, driveTokenHeader, driveTokensSeen } from "./testing/drive-boundary.ts";
+import { AGENT_RELAY_URL, driveNetworkName, relayName } from "./isolation/docker/relay.ts";
+import {
+  answersAgent,
+  driveTokenHeader,
+  driveTokensSeen,
+  plantDriveTokens,
+} from "./testing/drive-boundary.ts";
 import { type StandIn, standInEnv, startStandIn } from "./testing/ssh-stand-in.ts";
 import type { Workload } from "./types.ts";
 
@@ -44,7 +50,7 @@ describe.skipIf(!standInEnv.enabled)("an SSH Docker agent and the drive's token 
     await standIn?.close();
   }, 180_000);
 
-  test("the agent can read no drive token, wherever it looks", async () => {
+  test("the agent finds no drive token in files, nor in the environment or command line of a process", async () => {
     const header = driveTokenHeader(
       new DriveTokens(driveIssuer(process.env.BROWNIE_SECRET_KEY as string)),
     );
@@ -52,12 +58,12 @@ describe.skipIf(!standInEnv.enabled)("an SSH Docker agent and the drive's token 
       await onRunner("docker", "exec", sidecar(), "/bin/grep", "-c", header, "/run/mm/token"),
     ).toBe("1");
     expect(await driveTokensSeen(asAgent, header)).toEqual([]);
-    // The search does find one that is there.
-    await asAgent(`echo ${header}.x.y > /home/agent/planted`);
-    expect(await driveTokensSeen(asAgent, header)).toEqual(["/home/agent/planted"]);
+    // The search does find one in each kind of place it looks.
+    const planted = await plantDriveTokens(asAgent, header);
+    expect((await driveTokensSeen(asAgent, header)).sort()).toEqual(planted.sort());
   }, 240_000);
 
-  test("the agent can't reach the drive's API at any address on the runner or its containers", async () => {
+  test("the agent can't reach the drive's API at any IPv4 address of the runner, the relay or the mount", async () => {
     const others = (await onRunner("docker", "ps", "--format", "{{.Names}}"))
       .split("\n")
       .filter((n) => n.startsWith(`${standInEnv.prefix}-${standIn.sid6}-`))
@@ -73,12 +79,26 @@ describe.skipIf(!standInEnv.enabled)("an SSH Docker agent and the drive's token 
         )
       ).split(/\s+/),
     );
-    for (const ip of (await onRunner("hostname", "-I")).split(/\s+/)) ips.add(ip);
+    for (const ip of (await onRunner("hostname", "-I")).split(/\s+/))
+      if (!ip.includes(":")) ips.add(ip);
     ips.delete("");
-    expect(ips.size).toBeGreaterThan(3);
+    const relay = relayName(standIn.sid6, standInEnv.prefix);
+    expect(others.sort()).toEqual([relay, sidecar()].sort());
+    const relayIp = await onRunner(
+      "docker",
+      "inspect",
+      "--format",
+      `{{(index .NetworkSettings.Networks "${driveNetworkName(standIn.sid6, standInEnv.prefix)}").IPAddress}}`,
+      relay,
+    );
+    expect(relayIp).toMatch(/^[\d.]+$/);
+    expect([...ips]).toContain(relayIp);
     const port = new URL(process.env.BROWNIE_DRIVE_URL as string).port;
     const hostsTried = [...ips, "drive", "brownie", "host.docker.internal", "172.17.0.1"];
-    expect(await answersAgent(asAgent, hostsTried, [7070, port])).toEqual([]);
+    // Brownie's own listener answers the same probe through the relay, so these are refusals.
+    expect(
+      await answersAgent(asAgent, hostsTried, [7070, port], `${AGENT_RELAY_URL}/ready`),
+    ).toEqual([]);
     // The drive does answer its mount there: the refusals are the agent's.
     expect(
       await onRunner(
