@@ -139,14 +139,14 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
         () => 200,
         (e) => e.status as number,
       );
-    // rc.1 applies a rewritten ACL within about a second; a refused write is a 404 (it doesn't say the path exists).
+    // mindmount applies a rewritten ACL within about a second; a refused write is a 404 (it doesn't say the path exists).
     await expect
       .poll(() => status(old.write(own, Buffer.from("zombie"))), { timeout: 5000 })
       .toBe(404);
     expect(await status(old.write(team, Buffer.from("zombie")))).toBe(404);
     expect(await status(old.write(reports, Buffer.from("zombie")))).toBe(404);
     // A refused read, stat or list is a 404: the client resolves it to undefined (an empty list), it doesn't throw.
-    // rc.1 filters API reads by ACL, so the old generation sees none of what the move took from it.
+    // mindmount filters API reads by ACL, so the old generation sees none of what the move took from it.
     for (const p of [own, reports, team]) {
       await expect.poll(() => old.read(p), { timeout: 5000 }).toBeUndefined();
       expect(await old.stat(p)).toBeUndefined();

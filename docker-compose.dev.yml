@@ -42,7 +42,7 @@ services:
         condition: service_completed_successfully
 
   mindmount-migrate:
-    image: ghcr.io/mindmount-ai/mindmount-server:0.0.1-rc.1
+    image: ghcr.io/mindmount-ai/mindmount-server:0.0.2-rc.1
     command: ["migrate"]
     environment:
       MINDMOUNT_MIGRATE_DATABASE_URL: postgres://mindmount_owner:${MINDMOUNT_OWNER_PASSWORD:-owner}@postgres:5432/mindmount
@@ -52,7 +52,7 @@ services:
     restart: "no"
 
   mindmount-server:
-    image: ghcr.io/mindmount-ai/mindmount-server:0.0.1-rc.1
+    image: ghcr.io/mindmount-ai/mindmount-server:0.0.2-rc.1
     command: ["serve"]
     environment:
       MINDMOUNT_CONFIG: /etc/mindmount.toml

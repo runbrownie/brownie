@@ -2,7 +2,7 @@ import { DRIVE_NAME_REFUSED, DriveError } from "./client.ts";
 
 /**
  * The names the drive's mount rejects, so the API and the mounts agree. Copied from `DEFAULT_REJECTED_NAMES` in
- * crates/mindmount-mount/src/names.rs at mindmount tag 0.0.1-rc.1. Glob patterns matched against one name.
+ * crates/mindmount-mount/src/names.rs at mindmount tag 0.0.2-rc.1. Glob patterns matched against one name.
  */
 export const DRIVE_REJECTED_NAMES: readonly string[] = [
   "__pycache__",

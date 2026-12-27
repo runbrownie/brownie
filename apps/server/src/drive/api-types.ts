@@ -1,5 +1,5 @@
 /**
- * Generated from src/drive/openapi.json (mindmount 0.0.1-rc.1) by openapi-typescript.
+ * Generated from src/drive/openapi.json (mindmount 0.0.2-rc.1) by openapi-typescript.
  * Do not edit by hand. Regenerate with: pnpm --filter @brownie/server drive:types
  */
 
@@ -126,6 +126,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/executable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Sets whether a file is executable. Its version and ETag stay. */
+        patch: operations["executable_handler"];
         trace?: never;
     };
     "/v1/feed": {
@@ -505,6 +522,8 @@ export interface components {
         BatchPut: {
             /** @description The name of the `application/octet-stream` part that holds the content. */
             body: string;
+            /** @description As the `x-mindmount-executable` header. */
+            executable?: boolean | null;
             external_key?: string | null;
             if_match?: string | null;
             /** @description Only `*`: the file must not exist. Never with `if_match`. */
@@ -610,6 +629,11 @@ export interface components {
             created_at?: string | null;
             created_by?: string | null;
             etag?: string | null;
+            /**
+             * @description Whether a file is executable. `None` for a folder, a link and a point-in-time read, and
+             *     from a server that does not store it.
+             */
+            executable?: boolean | null;
             /** @description True for a folder that exists only because paths exist under it. */
             implicit: boolean;
             kind: components["schemas"]["NodeKind"];
@@ -733,7 +757,16 @@ export interface components {
             id: string;
         };
         MoveRequest: {
+            /**
+             * @description For a file moved onto a file: whether the destination is executable afterwards. Without
+             *     it the destination keeps its flag.
+             */
+            executable?: boolean | null;
             from: components["schemas"]["FsPath"];
+            /**
+             * @description A file moved onto a file is saved into it: the destination keeps its id, versions and
+             *     ACL, and the moved file is deleted.
+             */
             overwrite?: boolean;
             /** @description With `overwrite`, replace the destination only while its ETag is this one. */
             target_if_match?: string | null;
@@ -857,6 +890,16 @@ export interface components {
         };
         SetAclRequest: {
             entries: components["schemas"]["AclEntry"][];
+            path: components["schemas"]["FsPath"];
+        };
+        /** @description Sets whether a file is executable. The version, the ETag and the times stay. */
+        SetExecutableRequest: {
+            executable: boolean;
+            /**
+             * Format: uuid
+             * @description The file the path must still hold; `version_conflict` otherwise.
+             */
+            node_id?: string | null;
             path: components["schemas"]["FsPath"];
         };
         SetMetadataRequest: {
@@ -1497,6 +1540,53 @@ export interface operations {
             };
         };
     };
+    executable_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetExecutableRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntryMeta"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     feed_handler: {
         parameters: {
             query?: never;
@@ -1623,6 +1713,8 @@ export interface operations {
                 "x-mindmount-metadata"?: string | null;
                 /** @description Integrator key, unique per tenant */
                 "x-mindmount-external-key"?: string | null;
+                /** @description Whether the file is executable; without it a replaced file keeps its flag */
+                "x-mindmount-executable"?: boolean | null;
                 /** @description UUID naming this operation; a retry with the same key gets the first attempt's result */
                 "idempotency-key"?: string | null;
                 /** @description Only `*`: create only; never with `If-Match` */

@@ -45,8 +45,7 @@ export async function checkAccountFile(
 
 /**
  * What `syncAccountLink` did: `kept` an existing link, `linked` the first one in a folder no start used, `restored`
- * one an earlier start had made (an agent's own refresh renamed a file over the account file, which deletes every link
- * to it, check 4), `none` for an agent with no ChatGPT sign-in.
+ * one an earlier start had made and that is gone or replaced since, `none` for an agent with no ChatGPT sign-in.
  */
 export type AccountLink = "none" | "kept" | "linked" | "restored";
 

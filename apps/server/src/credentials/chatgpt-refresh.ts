@@ -89,12 +89,11 @@ export async function markedLost(
 }
 
 /**
- * The server's refresh of every ChatGPT sign-in (runners spec §10.3, CPO clarification 28, check 4). Codex saves a
- * refresh by renaming a new file over the account file, and the drive then deletes every agent's link to it. So the
- * server refreshes each account well before Codex would, on a private copy, and writes the result into the account
- * file in place (`If-Match`), which keeps the links; agents adopt the new tokens from the file. The same sweep
- * removes any link that doesn't lead to the account's own file and re-creates any that is missing, as `checkLinks`
- * does between sweeps. Visible to no one unless the sign-in is lost.
+ * The server's refresh of every ChatGPT sign-in (runners spec §10.3, CPO clarification 28, check 4). Every agent on an
+ * account shares one refresh token. So the server refreshes each account well before Codex would, on a private copy,
+ * and writes the result into the account file in place (`If-Match`); agents adopt the new tokens from the file. The
+ * same sweep removes any link that doesn't lead to the account's own file and re-creates any that is missing, as
+ * `checkLinks` does between sweeps. Visible to no one unless the sign-in is lost.
  */
 export class ChatgptRefresh {
   private timer: ReturnType<typeof setInterval> | undefined;

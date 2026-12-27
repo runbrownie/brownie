@@ -188,7 +188,7 @@ const FUSE_MOUNTS = "FUSE mounts";
 export const FUSE_CONF_COMMAND = "echo user_allow_other | sudo tee -a /etc/fuse.conf";
 
 /**
- * "FUSE mounts": `fusermount3` is there and /etc/fuse.conf allows `user_allow_other` (mindmount rc.1 always mounts
+ * "FUSE mounts": `fusermount3` is there and /etc/fuse.conf allows `user_allow_other` (mindmount always mounts
  * with `allow_other`), or the drive can't be mounted. The fuse.conf line names the machine (design C6).
  */
 export async function fuseMountsCheck(

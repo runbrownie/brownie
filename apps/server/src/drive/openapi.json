@@ -457,6 +457,43 @@
         }
       }
     },
+    "/v1/executable": {
+      "patch": {
+        "tags": ["tree"],
+        "summary": "Sets whether a file is executable. Its version and ETag stay.",
+        "operationId": "executable_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SetExecutableRequest" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EntryMeta" } }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } }
+            }
+          }
+        }
+      }
+    },
     "/v1/feed": {
       "get": {
         "tags": ["feed"],
@@ -582,6 +619,13 @@
             "description": "Integrator key, unique per tenant",
             "required": false,
             "schema": { "type": ["string", "null"] }
+          },
+          {
+            "name": "x-mindmount-executable",
+            "in": "header",
+            "description": "Whether the file is executable; without it a replaced file keeps its flag",
+            "required": false,
+            "schema": { "type": ["boolean", "null"] }
           },
           {
             "name": "idempotency-key",
@@ -1673,6 +1717,10 @@
             "type": "string",
             "description": "The name of the `application/octet-stream` part that holds the content."
           },
+          "executable": {
+            "type": ["boolean", "null"],
+            "description": "As the `x-mindmount-executable` header."
+          },
           "external_key": { "type": ["string", "null"] },
           "if_match": { "type": ["string", "null"] },
           "if_none_match": {
@@ -1840,6 +1888,10 @@
           "created_at": { "type": ["string", "null"], "format": "date-time" },
           "created_by": { "type": ["string", "null"] },
           "etag": { "type": ["string", "null"] },
+          "executable": {
+            "type": ["boolean", "null"],
+            "description": "Whether a file is executable. `None` for a folder, a link and a point-in-time read, and\nfrom a server that does not store it."
+          },
           "implicit": {
             "type": "boolean",
             "description": "True for a folder that exists only because paths exist under it."
@@ -2021,8 +2073,15 @@
         "type": "object",
         "required": ["from", "to"],
         "properties": {
+          "executable": {
+            "type": ["boolean", "null"],
+            "description": "For a file moved onto a file: whether the destination is executable afterwards. Without\nit the destination keeps its flag."
+          },
           "from": { "$ref": "#/components/schemas/FsPath" },
-          "overwrite": { "type": "boolean" },
+          "overwrite": {
+            "type": "boolean",
+            "description": "A file moved onto a file is saved into it: the destination keeps its id, versions and\nACL, and the moved file is deleted."
+          },
           "target_if_match": {
             "type": ["string", "null"],
             "description": "With `overwrite`, replace the destination only while its ETag is this one."
@@ -2201,6 +2260,21 @@
         "required": ["path", "entries"],
         "properties": {
           "entries": { "type": "array", "items": { "$ref": "#/components/schemas/AclEntry" } },
+          "path": { "$ref": "#/components/schemas/FsPath" }
+        },
+        "additionalProperties": false
+      },
+      "SetExecutableRequest": {
+        "type": "object",
+        "description": "Sets whether a file is executable. The version, the ETag and the times stay.",
+        "required": ["path", "executable"],
+        "properties": {
+          "executable": { "type": "boolean" },
+          "node_id": {
+            "type": ["string", "null"],
+            "format": "uuid",
+            "description": "The file the path must still hold; `version_conflict` otherwise."
+          },
           "path": { "$ref": "#/components/schemas/FsPath" }
         },
         "additionalProperties": false
