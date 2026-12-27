@@ -1480,6 +1480,16 @@ describe("project tools", () => {
     expect(await t.app.projects.list()).toEqual(before);
   });
 
+  test("a tool saves and finds a name with its white space as one space", async () => {
+    const made = await call("chief-ok", "create_project", { name: "Lima\u3000\tMike" });
+    expect(made.json).toMatchObject({ name: "Lima Mike" });
+    const found = await call("chief-ok", "update_project", {
+      project: "Lima\u3000Mike",
+      description: "d",
+    });
+    expect(found.json).toMatchObject({ name: "Lima Mike", description: expect.any(String) });
+  });
+
   test("an agent on a Host runner brings the warning, which names nobody", async () => {
     await t.seedAgent({ handle: "on-host" });
     const r = await call("chief-ok", "create_project", {

@@ -1,4 +1,4 @@
-import { projectNameProblem } from "@brownie/shared";
+import { cleanProjectName, projectNameProblem } from "@brownie/shared";
 import { expect, test } from "vitest";
 import { inline } from "./inline.ts";
 
@@ -20,7 +20,7 @@ test("inline gives every accepted project name back unchanged", () => {
   for (let point = 0; point <= 0xffff; point++) {
     const char = String.fromCodePoint(point);
     for (const name of [`a${char}b`, `a ${char} b`]) {
-      const stored = name.normalize("NFC");
+      const stored = cleanProjectName(name);
       if (inline(stored) !== stored && !projectNameProblem(name)) changed.push(point.toString(16));
     }
   }

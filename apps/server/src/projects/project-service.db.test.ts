@@ -338,6 +338,18 @@ describe("what is refused", () => {
     expect((await drive.list("/shared")).map((e) => e.name)).toEqual(["website"]);
   });
 
+  test("any run of white space in a name is one space, however it is typed", async () => {
+    const { service } = setup();
+    const { project } = await service.create(by, { name: "\u3000Alpha\u00a0\tBravo " });
+    expect([project.name, project.folder]).toEqual(["Alpha Bravo", "alpha-bravo"]);
+    const taken = { code: "project_name_taken" };
+    await expect(service.create(by, { name: "Alpha  Bravo" })).rejects.toMatchObject(taken);
+    await expect(service.previewFolder("Alpha\u3000Bravo")).rejects.toMatchObject(taken);
+    const renamed = await service.update(by, project.id, { name: "Charlie\u3000\u3000Delta" });
+    expect(renamed.name).toBe("Charlie Delta");
+    expect(await service.byName("charlie\u3000delta")).toEqual(renamed);
+  });
+
   test.each([
     [false, "There's already a project called Brownie."],
     [true, "There's already an archived project called Brownie."],

@@ -111,7 +111,7 @@ The app has no notice about a moved, deleted or blocked folder and keeps no reco
 | Column | Notes |
 |---|---|
 | `id` | uuid |
-| `name` | as typed, trimmed and in NFC, 1-40 characters. The rules are in §3.1 |
+| `name` | as typed, in NFC, with its white space as in §3.1, 1-40 characters. The rules are in §3.1 |
 | `name_key` | unique; the name in its comparison form (§3.1) |
 | `folder` | unique; made from the name once, never changed |
 | `folder_id` | unique; the folder's id on the drive (§2.3). Everyone's is kept in the team settings |
@@ -125,12 +125,13 @@ The app has no notice about a moved, deleted or blocked folder and keeps no reco
 Any script works, for the name and the folder (CPO). Tested from the server, through a mount, to an agent in a Docker container (see the checks). The drive compares names byte by byte and changes nothing, so Brownie owns the one stored form. One module in `packages/shared` holds these rules, for REST, the tools and the app. It is built in PR 1 with its tests.
 
 - **Refused in a name:** control, direction-changing and invisible characters, and the empty Braille cell (U+2800), which looks like a space. Characters that Unicode hasn't assigned yet are accepted. The exceptions are the joiners that Persian, Indic and emoji text need, and the emoji variation selectors: they are kept as typed and ignored in every comparison.
-- **A name reads the same to agents:** a name is refused if cleaning it for agents (`inline`) would change it, with "The name can't contain < or >." Besides < and >, that is only white space other than single ordinary spaces (CPO, TL).
+- **White space:** any run of it (double, no-break, full-width or other Unicode spaces, tabs, line breaks) is saved as one ordinary space, and the ends are trimmed, with no message (CPO, TL). This comes before every other rule, and also applies to a name given to find or confirm a project.
+- **A name reads the same to agents:** a name is refused if cleaning it for agents (`inline`) would change it, with "The name can't contain < or >." After the white space rule, that is only < and > (CPO, TL).
 - **At least one letter or number,** or "Use letters or numbers in the name." So a folder name is never empty, `.` or `..`.
 - **The comparison form,** `name_key`: without invisible characters, in NFKC, in lowercase. Code computes it, not Postgres, so letter case means the same everywhere. "Café" in either encoding, "CAFÉ" and "Ｃafé" are one name. "Everyone" is refused in this form.
 - **The folder:** from the comparison form, keeping letters, numbers and their marks (Hindi vowels, accents). Every run of anything else becomes `-`, with none at the ends. A clash adds `-2`.
 - **Length:** the drive and Linux allow 255 bytes in one part of a path. The folder is cut at 200 bytes, between whole characters, before the suffix. 40 characters can be more than that.
-- **The typed name** is compared in NFC without the invisible characters. Letter case and spaces must match.
+- **The typed name** is compared in NFC without the invisible characters. Letter case must match; white space is treated as above.
 - **A slash is allowed in a name** ("Q3/Q4 launch"): the folder gets `-` (TL).
 - **Not covered:** letters that look alike in two scripts, such as Latin and Cyrillic "a". The folder's path is shown on the project's page.
 

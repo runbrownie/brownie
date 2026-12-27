@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  cleanProjectName,
   projectFolderOf,
   projectNameKey,
   projectNameProblem,
@@ -41,14 +42,13 @@ describe("project names", () => {
     ["\u2800", "invisible"],
     ["Brow\u2800nie", "invisible"],
     ["a\u00adb", "invisible"],
-    ["a\tb", "invisible"],
+    ["\t \u3000\n", "empty"],
+    // Not white space to Unicode, though JavaScript's `\s` has it.
+    ["a\ufeffb", "invisible"],
     // Cleaning a name for agents takes these out, so it would read as another name.
     ["R<D", "unlistable"],
     ["Brownie >", "unlistable"],
     ["<@k7x2m9qd> notes", "unlistable"],
-    ["Brownie  launch", "unlistable"],
-    ["Brownie\u00a0launch", "unlistable"],
-    ["Brownie\u3000launch", "unlistable"],
     ["EVERYONE", "everyone"],
     ["Ｅveryone", "everyone"],
     // Another key, but the folder would be Everyone's.
@@ -60,6 +60,28 @@ describe("project names", () => {
     [`Everyone a${"\u0f77".repeat(30)}`, "everyone"],
   ])("%j is refused as %s", (name, problem) => {
     expect(projectNameProblem(name)).toBe(problem);
+  });
+
+  test.each([
+    "Brownie  launch",
+    "Brownie\u00a0launch",
+    "Brownie\u3000launch",
+    "Brownie\tlaunch",
+    "Brownie\r\nlaunch",
+    "Brownie\u2003\u2028 launch",
+    "\u3000Brownie launch\t ",
+  ])("any run of white space in %j is one space, and none is at the ends", (name) => {
+    expect(cleanProjectName(name)).toBe("Brownie launch");
+    expect(projectNameProblem(name)).toBeUndefined();
+    expect(projectNameKey(name)).toBe("brownie launch");
+  });
+
+  test("the length counts the name after its white space is one space", () => {
+    expect(projectNameProblem(`${"a".repeat(20)}     ${"b".repeat(19)}`)).toBeUndefined();
+  });
+
+  test("a joiner is kept beside the white space that is changed", () => {
+    expect(cleanProjectName("می\u200cخواهم\u3000 👩\u200d💻")).toBe("می\u200cخواهم 👩\u200d💻");
   });
 
   test("a character that isn't assigned yet is accepted", () => {
@@ -120,13 +142,16 @@ describe("the typed name", () => {
     ["Cafe\u0301", "Café"],
     ["❤ Launch", "❤️ Launch"],
     [" Brownie ", "Brownie"],
+    ["Brownie  launch", "Brownie launch"],
+    ["\u3000Brownie\u00a0\tlaunch ", "Brownie launch"],
+    ["Brownie launch", "Brownie \u200d launch"],
   ])("%j confirms %j", (typed, name) => {
     expect(typedNameMatches(typed, name)).toBe(true);
   });
 
   test.each([
     ["brownie", "Brownie"],
-    ["Brownie  launch", "Brownie launch"],
+    ["Brownielaunch", "Brownie launch"],
   ])("%j doesn't confirm %j", (typed, name) => {
     expect(typedNameMatches(typed, name)).toBe(false);
   });
