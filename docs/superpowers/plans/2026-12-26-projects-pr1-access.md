@@ -132,10 +132,10 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 
 **The `project` job:**
 1. Read the row. No row, or `delete_started_at` set while the folder is unsettled: nobody stays on the list of what is at the place, as when it is blocked (3). `delete_started_at` set and the folder settled: do nothing.
-2. Look at the place. If a folder (not a link) with the stored id is there, write the list. It counts only if the answer has the stored id. On any other id: log it, put the `shared` job into the queue at once, and fail the job.
+2. Look at the place. If a folder (not a link) with the stored id is there, write the list. A list with agents on it comes right after the empty list of the guard, `.brownie` in the folder (`guardOf` in `layout.ts`); if that write fails, or a link is there, the list isn't written and the job fails. It counts only if the answer has the stored id. On any other id: log it, put the `shared` job into the queue at once, and fail the job.
 3. If it isn't there, look the id up with `find([folder_id])`, then look at the place again.
-   - **Somewhere else, and nothing at its place:** move it back, check the id at its place, write the list.
-   - **Gone, and nothing or an empty folder of nobody's at its place:** write an empty list there, then look inside, hidden and nested entries included. Check that the id is nobody else's and at the place, turn history on, store the id, write the list. Only a lookup that answered counts as gone.
+   - **Somewhere else, and nothing at its place:** move it back, check the id at its place, turn history on (tried again until it works, also after a restart), write the list.
+   - **Gone, and nothing or an empty folder of nobody's at its place:** write an empty list there, then look inside, hidden and nested entries included; only an empty `.brownie` folder doesn't count. Write the guard, check that the id is nobody else's and at the place, turn history on, store the id, write the list. Only a lookup that answered counts as gone.
    - **Anything else at its place:** blocked. No list is written on a link. If the project's own list is unsettled while one is there, a late write may go to what it links to: until the list is settled, the `shared` job runs at each retry of this one, and what it writes doesn't shorten the wait for the next retry. Anything else has its list emptied, every time, another project's folder and Everyone's too. The job of such a folder goes into the retry set, so it gets its own list again once it is at its own place. All of it stays where it is, and the job is retried.
 4. A job that couldn't put the folder at its place empties that folder's list where it is, after its tries. It looks the id up again and writes only if a folder (not a link) with that id is at the path. If the answer has another id: log it, and put the `shared` job into the queue, as in 2. If the drive refuses, that is logged, the job fails as before and its retry tries again. If the drive doesn't answer, the job ends at once with that error; when the path is another shared folder's place, that one's list is unsettled and its job retried. The job that later has the folder at its place writes the right list.
 5. The list is empty for an archived project, else `projectSubjects`.
@@ -143,6 +143,10 @@ The query: the roots are the project's assigned agents (minus `without`) and eve
 A refused call is tried up to three times in one job. A blocked folder, a list that reached another folder, a timeout and a lost connection end the job at once. No list with agents on it is ever written outside `/shared` for a project or Everyone.
 
 **Blocked** has its own error type, `FolderBlockedError`, with `place` (the expected path) and `stillHasAccess` (true only if the project's folder was found and this job couldn't confirm that its list is empty). The log gets one error for each situation in each run of the server: the project's name and id (or Everyone), the expected path, what is there with its id and its owner's name and id, where the folder is with its id, and that agents can't be removed until this is sorted out. When the folder's list was emptied, it also says that Brownie did so on purpose, and that the agents get access again by themselves once the folder is at its place. A folder that the drive refuses to move back gets a line with this too.
+
+**No file inside a shared folder gets a list of its own.** The `agent` job compares the id of each config folder, and of each folder it walks into, with the stored ids of all projects and Everyone. On a match it writes nothing there, not even history, and puts the `shared` job into the queue. A start (`DrivePrepare`) asks `AclSync.hasSharedFolder` before it writes in the config folder, and before each generated file: on a match the start fails and `shared` is queued.
+
+**The file pages** (`DriveFiles`) don't list or count the guard. Opening it answers as for nothing there, and its name is refused for a save, an upload, a new folder, a delete and an undo.
 
 **`create`** uses an empty folder of nobody's, in the same order as a gone one. A folder that holds something, somebody's folder, a file or a link is `taken`, and its list isn't touched: it looks inside before it writes the empty list, and again after. A create or a save that fails leaves the empty folder.
 
@@ -182,6 +186,10 @@ A folder that was put back or made again is logged with `log.warn`, with the pro
   - gone, with an empty folder of nobody's at its place: that one is used, once nobody is on its list and its id is stored;
   - `create`: uses such a folder; anything else is taken, with its list untouched; a failed one leaves its empty folder;
   - in `projects.int.test.ts`, on the real drive: an assigned agent's token can't move its project's folder to a free path in `/shared`, nor write a file or make a link there;
+  - the guard: before any agent in each way a folder comes about (created, first boot, made again, put back), with a failure, no answer or a stop at every step and a restart after it; refused, the list isn't written; a folder with only the guard is empty, one with anything in or beside it isn't;
+  - history is on after every move back, also when turning it on failed at first;
+  - a project's folder or Everyone standing as an agent's config folder, as `rules` and deeper in it: no list on any file in it after a sync, a start and a removal, and it is put back (also in `projects.int.test.ts`, where the removed agent and its manager read nothing);
+  - `guard.int.test.ts`, on the real drive: what the guard makes the drive refuse;
   - missing folder: made again, new id, one log line; Everyone the same; first use of Everyone logs nothing;
   - a project with `delete_started_at` whose folder is missing isn't made again.
 - [ ] **Step 3: Run** the five files. Expected: FAIL.

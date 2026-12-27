@@ -49,7 +49,7 @@ Different agents work on different things. Today they all share one `/team` fold
 
 ### 2.2 On the drive
 
-- `/shared` has an empty list. It joins `ADMIN_ONLY_ROOTS` (`apps/server/src/drive/layout.ts:58`), so no agent can write in it.
+- `/shared` has an empty list. It joins `ADMIN_ONLY_ROOTS` (`apps/server/src/drive/layout.ts:58`). With an agent's own token, writing a file directly in it, moving a file or folder there and making a link there are all refused, and so is moving, renaming or deleting a project's folder or Everyone as a whole (tested on the real drive, §2.3).
 - `/shared/everyone` lists every live agent, as `/team` does now (`acl-sync.ts:231-238`).
 - `/shared/<folder>` lists the subjects of §2.1 by name. An archived project's list is empty.
 - History is on for Everyone and every project, for mindmount's default of 30 days.
@@ -66,7 +66,7 @@ Today a failed write after an org change is logged and left until the next boot 
 **Order**
 - **Taking access away** (remove an agent, archive): write the shorter list, then save. If the drive refuses, the action fails and nothing changes. If the save fails, the list is written again from the database.
 - **Giving access** (add, restore): save, then write the list. If the drive refuses, the action reports the failure and the save is undone.
-- **Creating:** make the folder with an empty list and history on, save the project with the folder's id, then write its list. If the save fails, the empty folder stays, and the next project with that name can use it. A folder that holds files, or that belongs to another project, counts as taken.
+- **Creating:** make the folder with an empty list, its closed folder (below) and history on, save the project with the folder's id, then write its list. If the save fails, the empty folder stays, and the next project with that name can use it. A folder that holds anything besides its closed folder, or that belongs to another project, counts as taken.
 
 **One queue, and one lock order.** The drive write and the save run in one `AclSync` job, so another sync can't put a removed agent back between the two (P). Inside a job, rows are locked in the order project, then request. Nothing waits for the queue while it holds a row lock or an open transaction, because Postgres can't see that deadlock.
 
@@ -82,9 +82,13 @@ Today a failed write after an org change is logged and left until the next boot 
 
 `syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
 
+**The folder stays where it is.** Each project's folder and Everyone hold a closed folder, `.brownie`, that only Brownie can open. With it, the drive refuses to let an agent move, rename or delete the folder as a whole. Brownie makes it before the first agent gets access. Agents don't see it, and the app doesn't show it. Brownie never gives a file inside a shared folder a list of its own.
+
+mindmount doesn't document this, so tests on the real drive in CI hold it: every route that changes something, the closed folder itself, the folder emptied first, and 200 rewrites of the lists while an agent keeps trying. Every list with agents on it is written right after the closed folder's empty one; if that one fails, so does the list.
+
 **When a folder isn't where it should be.** Brownie stores the drive id of each project's folder and of Everyone. It writes a list with agents on it only at the folder's place, directly in `/shared`, and the list counts only if the drive answers with the stored id.
-- **Moved:** Brownie puts the folder back, then writes the list.
-- **Gone:** Brownie makes it again, with history on. People can restore the files from Deleted files. An empty folder that belongs to no project is used.
+- **Moved:** Brownie puts the folder back, turns history on, then writes the list.
+- **Gone:** Brownie makes it again, with history on. People can restore the files from Deleted files. A folder that belongs to no project and holds nothing but its closed folder is used.
 - **Something else is at its place:** the repair is blocked. That folder's list is emptied, so nobody has access through it. If it belongs to another project or Everyone, Brownie puts it back at its own place, if that is free, and writes its list. Everything else stays where it is. The project's own folder is closed too, wherever it is, until Brownie can put it back. The log says what is where. Until a person with admin access to the drive sorts it out, removing an agent fails and says so.
 
 **A deleted project never comes back.** A list job reads the project's row when it runs, and does nothing for a project with no row or with `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts, except one that timed out: a delete waits until the folder is settled. PR 5 tests this race.
