@@ -9,6 +9,7 @@ import { SSH_NEEDS_LINUX } from "../runners/checks.ts";
 import { CANT_REACH, HOST_KEY_CHANGED } from "../runners/connection/ssh.ts";
 import { DockerIsolation } from "../runners/isolation/docker.ts";
 import { SshHostIsolation } from "../runners/isolation/ssh-host.ts";
+import { ed25519KeyPair } from "../runners/key-pair.ts";
 import { NO_DOCKER_ENGINE } from "../runners/registry.ts";
 import {
   HOST_KEY_ALREADY_TRUSTED,
@@ -561,7 +562,7 @@ async function sshHost(o: { hostKey?: string; moreHostKeys?: string[]; port?: nu
     ...(o.moreHostKeys ? { moreHostKeys: o.moreHostKeys } : {}),
     user: "ubuntu",
     // Authorizes nothing the runner holds until `authorize` with its public key.
-    authorizedKey: ssh2.utils.generateKeyPairSync("ed25519").public,
+    authorizedKey: ed25519KeyPair().public,
     home: sshHome,
     ...(o.port ? { port: o.port } : {}),
   });
@@ -1186,7 +1187,7 @@ test("connect with a pinned host key connects without a fingerprint step and a r
   expect(res.json()).toEqual({ state: "ready" });
   expect((await listed(cookie, "pin-box")).reason).not.toBe(RUNNER_NOT_CONNECTED);
   // A pinned runner whose host refuses the key reports why, as trust does.
-  s.authorize(ssh2.utils.generateKeyPairSync("ed25519").public);
+  s.authorize(ed25519KeyPair().public);
   await post(cookie, "/api/runners/pin-box/rekey");
   const refusedKey = await post(cookie, "/api/runners/pin-box/connect");
   expect(refusedKey.json()).toEqual({

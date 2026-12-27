@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { listenerUrlOf } from "../server-url.ts";
 import {
   type FakeSshServer,
@@ -76,8 +77,8 @@ const NAME = "gpu-box";
 const USER = "ubuntu";
 
 /** Clearly fake keys, made for this file's run only: never written to disk, never committed. */
-const clientKey = ssh2.utils.generateKeyPairSync("ed25519");
-const otherClientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const clientKey = ed25519KeyPair();
+const otherClientKey = ed25519KeyPair();
 const hostKey = makeHostKey("ed25519");
 
 /**

@@ -2948,6 +2948,57 @@ export class AgentRuntime {
     });
   }
 
+  /**
+   * The runner this agent's processes were left on is ready again (#495): the cleanup is tried again for an agent with
+   * no process that is `stop_failed`, or whose journal still names processes. A failure leaves it as it is, reported
+   * once already. A terminated agent is the sweep's.
+   */
+  recover(runnerId: string): Promise<void> {
+    return this.run(async () => {
+      if (this.terminated || this.proc || this.starting || this.stopsInProgress > 0) return;
+      if (this.attempting) return;
+      const runner = this.d.runners?.byId(runnerId);
+      if (!runner) return;
+      const row = await this.d.store.agentByIdSystem(this.agent.id);
+      const j = row?.runtimeJournal;
+      const journaled = Boolean(j?.proc || j?.descendants?.length);
+      // The journal may have moved on since this agent was picked: another runner's processes aren't this one's to drop.
+      if (journaled && j?.runnerId !== runnerId) return;
+      // The row too: a failed removal of a moved agent's workload marks it without this runtime.
+      const failed = this.stopFailed() || row?.errorKind === "stop_failed";
+      if (!failed && !journaled) return;
+      let done: CleanupResult | undefined;
+      try {
+        done = await this.cleanup([runner]);
+      } catch (err) {
+        this.d.log.error(
+          { err, agent: this.agent.handle },
+          `cleanup after the runner turned ready failed${err instanceof Error ? `: ${err.message}` : ""}`,
+        );
+        return;
+      }
+      this.journalProc = undefined;
+      this.carriedPids = [];
+      this.journalWork = { tasks: [], crons: [] };
+      await this.d.store.setRuntimeJournal(this.agent.id, null);
+      this.journalJson = "null";
+      if (done) await this.append(null, { type: "cleanup", ...done });
+      if (failed) {
+        const reported = this.erroredForwarded;
+        this.errored = false;
+        this.lastError = undefined;
+        this.errorKind = undefined;
+        this.erroredForwarded = false;
+        await this.d.store.clearErrored(this.agent.id);
+        this.slots.release(this.agent.id);
+        if (reported && !this.archived) await this.forwardRecovered();
+      }
+      if (!this.errored && !this.archived && this.hasDeliverable())
+        await this.beginAttempt("crash_recovery", false);
+      this.publishStatus();
+    });
+  }
+
   /** S7 §10.2: the in-memory activity time, persisted as its own statement; a failure is only logged. */
   private persistActivity() {
     this.activityRecorded = Math.max(this.activityRecorded ?? 0, this.lastActivityAt);
@@ -4785,8 +4836,7 @@ export class AgentRuntime {
    * Docker: this process leaves the workspace, and the last one out stops the container). Undefined when nothing was
    * done; a throw means the stop failed.
    */
-  private async cleanup(): Promise<CleanupResult | undefined> {
-    const runners = this.cleanupRunners();
+  private async cleanup(runners = this.cleanupRunners()): Promise<CleanupResult | undefined> {
     this.assertCleanable(runners);
     if (!runners.length) return undefined;
     const owner = await this.workloadRef();
@@ -5458,7 +5508,9 @@ export class AgentRuntime {
     // `setsid` task outlives Claude's exit, and its journal is cleared below (spec §12, §18.3: nothing survives close).
     const cutShort =
       intent?.kind === "hibernate" && (intent.lost.tasks.length > 0 || lost.tasks.length > 0);
-    const reap = forced || cutShort;
+    // Neither a code nor a signal: the channel to the process was lost, so it may run on.
+    const unseen = e.code === null && e.signal === null;
+    const reap = forced || cutShort || unseen;
     // A sandboxed workload outlives the harness (Docker: Claude's exit leaves `sleep infinity` and any background
     // process running in the container), so it is stopped at every exit, before the slot goes back (spec §5.2, §6.4,
     // §11.3). An unsandboxed one (Host) is the machine itself: only what the exit may have left is reaped.

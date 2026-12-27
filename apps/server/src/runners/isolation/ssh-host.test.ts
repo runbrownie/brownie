@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
-import ssh2 from "ssh2";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { EventStore } from "../../agents/event-store.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
@@ -23,6 +22,7 @@ import { ProcessJournal } from "../../runtime/local/journal.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
 import { SshConnection, type SshTunnelTargets } from "../connection/ssh.ts";
+import { ed25519KeyPair } from "../key-pair.ts";
 import { fakeFusermount, fakeMindmount } from "../testing/fake-mindmount.ts";
 import {
   type FakeSshServer,
@@ -38,7 +38,7 @@ import { AGENT_GITCONFIG, SshHostIsolation } from "./ssh-host.ts";
 // the isolation makes there is checked on disk.
 
 const USER = "ubuntu";
-const clientKey = ssh2.utils.generateKeyPairSync("ed25519");
+const clientKey = ed25519KeyPair();
 const hostKey = makeHostKey("ed25519");
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
@@ -282,10 +282,9 @@ const alive = (pid: number) => {
   }
 };
 
-/** The isolation's harness on the host (`/bin/sh` here), its ref the owner's: it lives until this test process ends. */
-function harnessOn(host: SshHostIsolation, owner: { ownerId: string; ownerRef: string }) {
-  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
-  const spec = {
+/** What a start would hand the transport for the owner's harness. */
+const shellSpec = (owner: { ownerId: string; ownerRef: string }) =>
+  ({
     agentId: owner.ownerId,
     ref: owner.ownerRef,
     cwd: scratch,
@@ -293,8 +292,12 @@ function harnessOn(host: SshHostIsolation, owner: { ownerId: string; ownerRef: s
     bin: "claude",
     harness: { id: "claude", permissionMode: "auto" },
     mounts: [],
-  } satisfies AgentRuntimeSpec;
-  const harness = host.transport(w, spec, [
+  }) satisfies AgentRuntimeSpec;
+
+/** The isolation's harness on the host (`/bin/sh` here), its ref the owner's: it lives until this test process ends. */
+function harnessOn(host: SshHostIsolation, owner: { ownerId: string; ownerRef: string }) {
+  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
+  const harness = host.transport(w, shellSpec(owner), [
     "-c",
     'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
     "sh",
@@ -398,6 +401,111 @@ test("a remote reap kills only processes whose start time matches", async () => 
   expect(alive(renamed)).toBe(true);
 });
 
+const running = (pid: number) => {
+  try {
+    return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return false;
+  }
+};
+
+/** The host from now on fails every command whose script has `part`, as a machine out of processes would. */
+function failing(s: FakeSshServer, part: string) {
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (!script.includes(part)) return shell(command, channel, script);
+    channel.stderr.write("fork: Resource temporarily unavailable");
+    channel.exit(2);
+    channel.end();
+  };
+  return () => {
+    s.exec = shell;
+  };
+}
+/** The listing the reap reads, and the read of a mount's journal entry. */
+const LISTING = "lstart=";
+const READ_ENTRY = "exit 3";
+
+test.each([
+  ["its processes can't be listed", "ps"],
+  ["the connection is lost and another session's process keeps the mount", "lost"],
+  ["the connection drops between SIGTERM and SIGKILL", "between"],
+] as const)("a stop or remove that can't see a process gone fails (%s)", async (_, how) => {
+  const { s, c } = await connected();
+  const drop = async () => {
+    await s.stopListening();
+    s.drop();
+    await expect.poll(() => c.state.state).not.toBe("ready");
+  };
+  const journal = new ProcessJournal({
+    connection: c,
+    remote: true,
+    sleep: how === "between" ? drop : async () => {},
+  });
+  const host = shellHarness(c, {
+    journal,
+    hosts: { live: () => new Set<string>(), othersLive: () => true },
+  });
+  const id = `a-see-${how}`;
+  const { owner } = await agent(id, `see${how}`);
+  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
+  // A harness that ignores SIGTERM and SIGHUP, and doesn't read its stdin.
+  host.transport(w, shellSpec(owner), [
+    "-c",
+    'trap "" TERM HUP; while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
+    "sh",
+    String(process.pid),
+  ]);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+  if (!snap) throw new Error("no snapshot");
+  closers.push(() => running(snap.proc.pid) && process.kill(snap.proc.pid, "SIGKILL"));
+  await store.setRuntimeJournal(id, {
+    runnerId: "r1",
+    proc: snap.proc,
+    descendants: [],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+  if (how === "ps") failing(s, LISTING);
+  if (how === "lost") await drop();
+
+  await expect(host.stop(owner, id)).rejects.toThrow();
+  await expect(host.remove(owner, { agentId: id })).rejects.toThrow();
+
+  expect(running(snap.proc.pid)).toBe(true);
+});
+
+test("a forced remove reaps what the journal names and removes no files", async () => {
+  const { c } = await connected();
+  const host = shellHarness(c, {
+    journal: new ProcessJournal({ connection: c, remote: true, sleep: async () => {} }),
+  });
+  const { owner } = await agent("a-force", "forced");
+  const w: Workload = { ...owner, cwd: scratch, driveRoot: scratch, home: scratch };
+  host.transport(w, shellSpec(owner), [
+    "-c",
+    'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done',
+    "sh",
+    String(process.pid),
+  ]);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+  if (!snap) throw new Error("no snapshot");
+  closers.push(() => running(snap.proc.pid) && process.kill(snap.proc.pid, "SIGKILL"));
+  await store.setRuntimeJournal("a-force", {
+    runnerId: "r1",
+    proc: snap.proc,
+    descendants: [],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+
+  expect(await host.remove(owner, { force: true })).toBeUndefined();
+
+  expect(running(snap.proc.pid)).toBe(false);
+});
+
 const mountJournalOf = (ref: string) => path.join(scratch, ".brownie", "run", `${ref}.mount.json`);
 
 test("a remove after a restart reaps the mount a journal names, and unmounts it before the journal goes", async () => {
@@ -437,6 +545,154 @@ test("a malformed mount journal is dropped, never reaped, and the start goes on"
   await expect
     .poll(() => readFileSync(mountJournalOf(owner.ownerRef), "utf8"), { timeout: 10_000 })
     .toContain('"comm"');
+});
+
+/** A mount left by a server that restarted: journaled on the host, still running, held by no isolation here. */
+async function orphanMount(c: SshConnection, id: string, handle: string) {
+  const { owner, spec } = await agent(id, handle);
+  await isolation(c).ensure(spec, new AbortController().signal);
+  await expect
+    .poll(() => existsSync(mountJournalOf(owner.ownerRef)), { timeout: 10_000 })
+    .toBe(true);
+  const journal = readFileSync(mountJournalOf(owner.ownerRef), "utf8");
+  const { pid } = JSON.parse(journal) as { pid: number };
+  closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
+  const kept = () => readFileSync(mountJournalOf(owner.ownerRef), "utf8") === journal;
+  return { owner, spec, pid, kept };
+}
+
+test.each([
+  ["its processes can't be listed", LISTING],
+  ["its journal entry can't be read", READ_ENTRY],
+])(
+  "a stop that can't check a mount left behind fails and keeps its entry (%s)",
+  async (_, part) => {
+    const { s, c } = await connected();
+    const m = await orphanMount(c, `a-keep-${part.length}`, `keep${part.length}`);
+    const host = isolation(c);
+    const repaired = failing(s, part);
+
+    await expect(host.stop(m.owner, m.spec.agentId)).rejects.toThrow("couldn't");
+
+    expect(running(m.pid)).toBe(true);
+    expect(m.kept()).toBe(true);
+    // Tried again once the machine answers.
+    repaired();
+    await host.stop(m.owner, m.spec.agentId);
+    await expect.poll(() => running(m.pid), { timeout: 10_000 }).toBe(false);
+    expect(existsSync(mountJournalOf(m.owner.ownerRef))).toBe(false);
+  },
+);
+
+test("a stop over a lost connection fails, though the home folder is still known", async () => {
+  const { s, c } = await connected();
+  const m = await orphanMount(c, "a-lost", "loser");
+  // The connection may go on answering for the home it read: the stop must not depend on that throwing.
+  vi.spyOn(c, "homeDir").mockReturnValue(scratch);
+  closers.push(() => vi.restoreAllMocks());
+  await s.stopListening();
+  s.drop();
+  await expect.poll(() => c.state.state).not.toBe("ready");
+
+  await expect(isolation(c).stop(m.owner, m.spec.agentId)).rejects.toThrow();
+
+  expect(m.kept()).toBe(true);
+});
+
+test("a stop that can't check the mount still reaps the agent's processes, then fails", async () => {
+  const { s, c } = await connected();
+  const journal = new ProcessJournal({ connection: c, remote: true, sleep: async () => {} });
+  const host = shellHarness(c, { journal });
+  const { owner } = await agent("a-both", "bother");
+  const harness = harnessOn(host, owner);
+  const snap = await host.snapshot?.(undefined, owner.ownerRef);
+  if (!snap) throw new Error("no snapshot");
+  await store.setRuntimeJournal("a-both", {
+    runnerId: "r1",
+    proc: snap.proc,
+    descendants: [],
+    tasks: [],
+    crons: [],
+    takenAt: new Date().toISOString(),
+  });
+  failing(s, READ_ENTRY);
+
+  await expect(host.stop(owner, "a-both")).rejects.toThrow("couldn't");
+
+  expect((await harness.exit).code).not.toBe(0);
+});
+
+test.each([
+  ["its processes can't be listed", LISTING],
+  ["its journal entry can't be read", READ_ENTRY],
+])("a start is refused while an old mount can't be checked (%s)", async (_, part) => {
+  const { s, c } = await connected();
+  const m = await orphanMount(c, `a-refuse-${part.length}`, `refuse${part.length}`);
+  failing(s, part);
+
+  await expect(isolation(c).ensure(m.spec, new AbortController().signal)).rejects.toThrow(
+    "The drive couldn't be mounted.",
+  );
+
+  expect(running(m.pid)).toBe(true);
+  expect(m.kept()).toBe(true);
+});
+
+test("a start goes on when an old mount's process is gone and only its unmount fails", async () => {
+  const { s, c } = await connected();
+  const m = await orphanMount(c, "a-nounmount", "nounmount");
+  process.kill(m.pid, "SIGKILL");
+  await expect.poll(() => running(m.pid)).toBe(false);
+  // A real mount's end leaves an empty folder; the fake one killed here leaves its files.
+  rmSync(path.join(scratch, ".brownie", "drive", m.owner.ownerRef), { recursive: true });
+  // The unmount of what's left there, not the mount point's preparation (which unmounts too).
+  failing(s, '  "$f" -uz "$m"\nfi');
+
+  await isolation(c).ensure(m.spec, new AbortController().signal);
+
+  await expect.poll(m.kept, { timeout: 10_000 }).toBe(false);
+  // The mount this start made.
+  const { pid } = JSON.parse(readFileSync(mountJournalOf(m.owner.ownerRef), "utf8")) as {
+    pid: number;
+  };
+  closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
+});
+
+test("a start waits for a stop still reaping an old mount, so the stop never unmounts the new one", async () => {
+  const { c } = await connected();
+  const m = await orphanMount(c, "a-race", "race");
+  // The stop's reap is held between its SIGTERM and its next look, long enough for a start to come in.
+  let release = () => {};
+  let held = false;
+  const journal = new ProcessJournal({
+    connection: c,
+    remote: true,
+    sleep: () => {
+      if (held) return Promise.resolve();
+      held = true;
+      return new Promise<void>((r) => {
+        release = r;
+      });
+    },
+  });
+  const host = isolation(c, { journal });
+  const stopping = host.stop(m.owner, m.spec.agentId);
+  await expect.poll(() => held).toBe(true);
+  await expect.poll(() => running(m.pid)).toBe(false);
+  // A real mount's end leaves an empty folder; the fake one leaves its files.
+  rmSync(path.join(scratch, ".brownie", "drive", m.owner.ownerRef), { recursive: true });
+
+  const starting = host.ensure(m.spec, new AbortController().signal);
+  await new Promise((r) => setTimeout(r, 3000));
+  release();
+  await Promise.all([stopping, starting]);
+
+  const file = mountJournalOf(m.owner.ownerRef);
+  await expect.poll(() => existsSync(file), { timeout: 10_000 }).toBe(true);
+  const { pid } = JSON.parse(readFileSync(file, "utf8")) as { pid: number };
+  closers.push(() => running(pid) && process.kill(pid, "SIGKILL"));
+  expect(pid).not.toBe(m.pid);
+  expect(running(pid)).toBe(true);
 });
 
 /** Where this server's `bwn` lands on the host (sid6 `abc123`). */
