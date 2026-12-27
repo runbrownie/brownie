@@ -68,7 +68,11 @@ export type MoveDeps = {
  *    old workload matches no entry. A list the drive refuses is retried (`AclSync`) and stops nothing here: the next
  *    start wouldn't repeat the move, since `to` is already recorded;
  * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation, and only then
- *    its agent.yaml names `to`. One that fails is logged and stops no other: it stays on `from`, by its config too.
+ *    its agent.yaml names `to`. One that fails here is logged and stops no other: it stays on `from`, by its config
+ *    too (when only that write failed, it has moved and its start is refused), and its tokens are revoked. One
+ *    on another runner than `from` (an earlier move left it behind) isn't touched, and is logged unless `to` is where
+ *    it is. A spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is
+ *    recorded.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
  */
@@ -80,11 +84,15 @@ export async function moveWorkload(
   const ready = d.from && (d.ready ? d.ready(d.from) : d.from.connection.state.state === "ready");
   const workload = { ownerId: agent.id, ownerRef: agent.ref };
   const spawned = await liveSpawnedOf(d.db, agent.id);
+  // An earlier move may have left a spawned agent behind on another runner: this one has nothing of it to move.
+  const elsewhere = (c: AgentRecord) =>
+    d.from && c.workloadRunnerId !== d.from.id ? c.workloadRunnerId : null;
   if (d.from && ready) {
     // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
     // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one). A
     // running one stops through its runtime, which records the exit as the move's; a stop under it would be a crash.
     for (const child of spawned) {
+      if (elsewhere(child)) continue;
       // Its spawner: the agent, or one of its sessions (a session spawns on its owner's runner).
       const spawner =
         child.reportsTo === agent.id ? agent : sessions.find((s) => s.id === child.reportsTo);
@@ -136,18 +144,33 @@ export async function moveWorkload(
     { agent: agent.id, from: d.from?.name, to: d.to.name, ready: Boolean(ready) },
     "moved a workload",
   );
+  const leftBehind = (child: AgentRecord, on: string) =>
+    `@${child.handle} couldn't move with its spawner: it keeps its config, generation and transcript on ${on}, and can't start until its spawner, now on ${d.to.name}, is back there or spawns it again`;
   for (const child of spawned) {
-    let on = d.from?.name;
+    const about = { agent: child.id, handle: child.handle, spawnerRunner: d.to.name };
+    const other = elsewhere(child);
+    if (other) {
+      // Only its id is known here.
+      if (other !== d.to.id)
+        d.log?.error({ ...about, runner: other }, leftBehind(child, `runner ${other}`));
+      continue;
+    }
+    const old = d.from?.name ?? "its old runner";
+    let childSessions: { id: string; ref: string }[] = [];
+    let moved = false;
     try {
-      await moveWorkload(d, child, await sessionsOf(d.db, child.id));
-      on = d.to.name;
+      childSessions = await sessionsOf(d.db, child.id);
+      await moveWorkload(d, child, childSessions);
+      moved = true;
       await d.setRunner?.(child, d.to.name);
     } catch (err) {
+      // Even when `from` can't be reached: its process may still run there.
+      for (const { id } of [child, ...childSessions]) d.tokens.revokeAgent(id);
       d.log?.error(
-        { err, agent: child.id, handle: child.handle, runner: on, spawnerRunner: d.to.name },
-        on === d.to.name
-          ? `@${child.handle} moved to ${on} with its spawner, but its agent.yaml couldn't be changed to name it`
-          : `@${child.handle} couldn't move with its spawner: it stays on ${on ?? "its old runner"}, and its spawner is on ${d.to.name}`,
+        { err, ...about, runner: moved ? d.to.name : d.from?.name },
+        moved
+          ? `@${child.handle} moved from ${old} to ${d.to.name} with its spawner, but its agent.yaml couldn't be changed to name ${d.to.name}, so its start is refused`
+          : leftBehind(child, old),
       );
     }
   }

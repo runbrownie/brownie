@@ -351,7 +351,32 @@ async function threeSpawned(
 }
 type Agent = Awaited<ReturnType<typeof agent>>;
 
-test("a spawned agent that can't be moved stays whole on its old runner, and the others move", async () => {
+/** The line for a spawned agent `on` a runner its spawner isn't on after the move. */
+const leftBehind = (handle: string, on: string, spawnerOn: string) =>
+  `@${handle} couldn't move with its spawner: it keeps its config, generation and transcript on ${on}, and can't start until its spawner, now on ${spawnerOn}, is back there or spawns it again`;
+
+/** A start's check that a spawned agent is on its spawner's runner, by both agents' configs. */
+async function startCheck(configs: ReturnType<typeof setup>["configs"], id: string) {
+  const resolver = {
+    effective: async (x: { ref: string }) => ({
+      config: { runner: await configs.runnerOf(x.ref) },
+    }),
+  } as unknown as ConfigResolver;
+  const child = await record(id);
+  return checkSpawner({ db: t.db, resolver }, child, await resolver.effective(child));
+}
+
+/** A third runner, on another Docker machine. */
+async function thirdRunner() {
+  const name = `third-${randomUUID().slice(0, 8)}`;
+  const [row] = await t.db
+    .insert(schema.runners)
+    .values({ name, connection: "ssh", isolation: "docker", sshHost: "127.0.0.1", sshUser: "u" })
+    .returning({ id: schema.runners.id });
+  return createFakeRunner({ isolation: "docker", id: row?.id as string, name });
+}
+
+test("a spawned agent that can't be moved keeps its config, generation and transcript on its old runner and can't start until its spawner is back, and the others move", async () => {
   const docker = runner("docker");
   const host = runner("host");
   const { drive, configs, deps, errors, move } = setup(docker, host);
@@ -385,33 +410,113 @@ test("a spawned agent that can't be moved stays whole on its old runner, and the
   expect(errors).toEqual([
     {
       o: { err: broken, agent: second.id, handle, runner: docker.name, spawnerRunner: host.name },
-      msg: `@${handle} couldn't move with its spawner: it stays on ${docker.name}, and its spawner is on ${host.name}`,
+      msg: leftBehind(handle, docker.name, host.name),
     },
   ]);
 
-  // A spawned agent starts only on its spawner's runner: this one is refused until its spawner is back there.
-  const start = async () => {
-    const resolver = {
-      effective: async (x: { ref: string }) => ({
-        config: { runner: await configs.runnerOf(x.ref) },
-      }),
-    } as unknown as ConfigResolver;
-    const child = await record(second.id);
-    return checkSpawner({ db: t.db, resolver }, child, await resolver.effective(child));
-  };
-  await expect(start()).rejects.toThrow(SPAWNER_MOVED);
+  // It can't start until its spawner is back there (or spawns it again, as a new agent).
+  await expect(startCheck(configs, second.id)).rejects.toThrow(SPAWNER_MOVED);
   drive.move = rename;
   await setAgentDocs(t.db, a.ref, { "agent.yaml": `harness: claude\nrunner: ${docker.name}\n` });
   await moveWorkload({ ...deps, from: host, to: docker }, await record(a.id), []);
-  await expect(start()).resolves.toMatchObject({ spawner: { id: a.id } });
+  await expect(startCheck(configs, second.id)).resolves.toMatchObject({ spawner: { id: a.id } });
   expect(await text(second, DOCKER_CWD)).toBe(second.ref);
+  // It was there already: nothing of it moved, and nothing more is logged.
+  expect(await record(second.id)).toMatchObject({
+    workloadRunnerId: docker.id,
+    driveGeneration: 0,
+  });
+  expect(host.isolation.stopCalls.map((c) => c.ownerId)).not.toContain(second.id);
+  expect(errors).toHaveLength(1);
 });
 
-test("a spawned agent that moved but whose agent.yaml can't be written is logged as such, and the others move", async () => {
+test("a later move of the spawner leaves a spawned agent that was left behind untouched and logs it once", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const third = await thirdRunner();
+  const { drive, configs, deps, errors, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  const yaml = `harness: claude\nrunner: ${docker.name}\n`;
+  await setAgentDocs(t.db, child.ref, { "agent.yaml": yaml });
+  await drive.write(transcript(child.ref, DOCKER_CWD), Buffer.from("child"));
+  const rename = drive.move;
+  drive.move = async () => {
+    throw new DriveError(500, "internal", "the drive is broken");
+  };
+  await move(a);
+  drive.move = rename;
+  expect(errors).toHaveLength(1);
+  errors.length = 0;
+  const stopped: string[] = [];
+  const stopForMove = async (id: string) => {
+    stopped.push(id);
+    return true;
+  };
+
+  await moveWorkload({ ...deps, from: host, to: third, stopForMove }, await record(a.id), []);
+
+  expect((await record(a.id)).workloadRunnerId).toBe(third.id);
+  expect(await record(child.id)).toMatchObject({ workloadRunnerId: docker.id, driveGeneration: 0 });
+  expect(await configs.runnerOf(child.ref)).toBe(docker.name);
+  expect((await drive.read(transcript(child.ref, DOCKER_CWD)))?.body.toString()).toBe("child");
+  expect(docker.isolation.workloads.has(child.id)).toBe(true);
+  expect(stopped).toEqual([]);
+  expect(host.isolation.stopCalls.map((c) => c.ownerId)).not.toContain(child.id);
+  const { handle } = await record(child.id);
+  // The move knows the runner it is on by its id only.
+  expect(errors).toEqual([
+    {
+      o: { agent: child.id, handle, runner: docker.id, spawnerRunner: third.name },
+      msg: leftBehind(handle, `runner ${docker.id}`, third.name),
+    },
+  ]);
+});
+
+test("a spawned agent that can't be moved off an unreachable runner still loses its and its sessions' tokens", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { drive, tokens, errors, move } = setup(docker, host);
+  const a = await agent({ on: docker });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  const s = await agent({ kind: "session", reportsTo: child.id });
+  await drive.write(transcript(child.ref, DOCKER_CWD), Buffer.from("child"));
+  const minted = [child, s].map((x) => tokens.mint(x.id).token);
+  docker.connection.setState({ state: "unreachable", reason: "connection refused" });
+  drive.move = async () => {
+    throw new DriveError(500, "internal", "the drive is broken");
+  };
+
+  await move(a);
+
+  expect(errors).toHaveLength(1);
+  expect((await record(child.id)).workloadRunnerId).toBe(docker.id);
+  expect(minted.map((x) => tokens.verify(x))).toEqual([undefined, undefined]);
+});
+
+test("a move from a runner that isn't live here takes the spawned agents along", async () => {
+  const docker = runner("docker");
+  const host = runner("host");
+  const { configs, errors, move } = setup(undefined, host);
+  const a = await agent({ on: docker });
+  const child = await agent({ on: docker, kind: "ephemeral", reportsTo: a.id });
+  await setAgentDocs(t.db, child.ref, {
+    "agent.yaml": `harness: claude\nrunner: ${docker.name}\n`,
+  });
+
+  await move(a);
+
+  expect((await record(child.id)).workloadRunnerId).toBe(host.id);
+  expect(await configs.runnerOf(child.ref)).toBe(host.name);
+  expect(errors).toEqual([]);
+});
+
+test("a spawned agent that moved but whose agent.yaml can't be written can't start, is logged as such, and moves with its spawner's next move", async () => {
   const docker = runner("docker");
   const host = runner("host");
   const { drive, configs, deps, errors } = setup(docker, host);
   const a = await agent({ on: docker });
+  await setAgentDocs(t.db, a.ref, { "agent.yaml": `harness: claude\nrunner: ${host.name}\n` });
   const [first, second, third] = await threeSpawned(a, docker, drive);
   const broken = new Error("the config can't be written");
   const setRunner: typeof deps.setRunner = async (child, name) => {
@@ -428,9 +533,18 @@ test("a spawned agent that moved but whose agent.yaml can't be written is logged
   expect(errors).toEqual([
     {
       o: { err: broken, agent: second.id, handle, runner: host.name, spawnerRunner: host.name },
-      msg: `@${handle} moved to ${host.name} with its spawner, but its agent.yaml couldn't be changed to name it`,
+      msg: `@${handle} moved from ${docker.name} to ${host.name} with its spawner, but its agent.yaml couldn't be changed to name ${host.name}, so its start is refused`,
     },
   ]);
+  await expect(startCheck(configs, second.id)).rejects.toThrow(SPAWNER_MOVED);
+
+  // Its workload is where its spawner's is, whatever its config names: the next move takes it, and its config follows.
+  const next = await thirdRunner();
+  await moveWorkload({ ...deps, from: host, to: next }, await record(a.id), []);
+  expect(await record(second.id)).toMatchObject({ workloadRunnerId: next.id, driveGeneration: 2 });
+  expect(await configs.runnerOf(second.ref)).toBe(next.name);
+  expect((await drive.read(transcript(second.ref, DOCKER_CWD)))?.body.toString()).toBe(second.ref);
+  expect(errors).toHaveLength(1);
 });
 
 test("a drive that fails from the first list write on stops no job of the move, the skills' included", async () => {
