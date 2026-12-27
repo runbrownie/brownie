@@ -153,6 +153,15 @@ export class FolderBlockedError extends NotAtPlaceError {
   }
 }
 
+/** A shared folder or an account's folder has a link in place of its guard. */
+class GuardLinkError extends Error {
+  override name = "GuardLinkError";
+}
+
+/** The change failed because of the drive or what is on it, not because of the database or a mistake in the code. */
+export const fromDrive = (err: unknown): boolean =>
+  err instanceof DriveError || err instanceof NotAtPlaceError || err instanceof GuardLinkError;
+
 type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): void };
 
 const isFolder = (e: DriveEntry | undefined, id: string | null): boolean =>
@@ -273,6 +282,21 @@ export class AclSync {
    */
   blocked(id: string): boolean {
     return [...this.#blockedIds.values()].includes(id);
+  }
+
+  /**
+   * Whether `ProjectLists.create` would refuse this folder now: something other than an empty folder of nobody's is
+   * there. It only reads, and doesn't wait for the queue.
+   */
+  async isTaken(folder: string): Promise<boolean> {
+    const place = projectFolder(folder);
+    const there = await this.d.drive.stat(place);
+    if (!there) return false;
+    return (
+      there.kind !== "dir" ||
+      (await this.#ownerOf(there.id)) !== undefined ||
+      (await this.#holdsSomething(place))
+    );
   }
 
   /**
@@ -779,17 +803,9 @@ export class AclSync {
   }
 
   async #create(folder: string): Promise<{ folderId: string }> {
-    const { drive } = this.d;
     const place = projectFolder(folder);
     const taken = () => new DriveError(409, "taken", "The drive already has this folder.");
-    const there = await drive.stat(place);
-    if (
-      there &&
-      (there.kind !== "dir" ||
-        (await this.#ownerOf(there.id)) ||
-        (await this.#holdsSomething(place)))
-    )
-      throw taken();
+    if (await this.isTaken(folder)) throw taken();
     const folderId = await this.#emptyFolder(place);
     if (folderId === undefined) throw taken();
     await this.#turnHistoryOn(place, folderId);
@@ -1107,7 +1123,7 @@ export class AclSync {
     const guard = guardOf(place);
     // A list written on a link would go to what it links to.
     if ((await drive.stat(guard))?.kind === "link") {
-      const err = new Error(`${guard} is a link.`);
+      const err = new GuardLinkError(`${guard} is a link.`);
       this.#guardErrors.set(err, { guard, link: true });
       throw err;
     }

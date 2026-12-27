@@ -1,0 +1,449 @@
+import { type Db, schema } from "@brownie/db";
+import {
+  type Actor,
+  type CreatedProject,
+  cleanProjectName,
+  PROJECT_DESCRIPTION_MAX,
+  type Project,
+  type Projects,
+  projectFolderOf,
+  projectNameKey,
+  projectNameProblem,
+} from "@brownie/shared";
+import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { z } from "zod";
+import { storedRunner } from "../agents/config-store.ts";
+import { pgCode } from "../db-errors.ts";
+import type { AclSync } from "../drive/acl-sync.ts";
+import { DriveError } from "../drive/client.ts";
+import { broughtAlong, projectsOfAgent, subjectsByProject } from "../drive/project-subjects.ts";
+import { liveAgent } from "../messaging/neighborhood.ts";
+import {
+  accessFailed,
+  agentArchived,
+  agentKind,
+  agentNotFound,
+  createFailed,
+  descriptionLong,
+  nameError,
+  nameTaken,
+  projectNotFound,
+} from "./project-errors.ts";
+
+const { agents, configDocuments, principals, projectAgents, projects, runners } = schema;
+
+type Named = { id: string; ref: string; handle: string };
+
+/** The actor's principal id: a person's actor has only the ref. */
+const idOf = (by: Actor) =>
+  sql<string>`(select ${principals.id} from ${principals} where ${principals.ref} = ${by.ref})`;
+
+const unique = (ids: string[]) => [...new Set(ids)];
+
+function checkedName(raw: string): string {
+  const problem = projectNameProblem(raw);
+  if (problem) throw nameError(problem);
+  return cleanProjectName(raw);
+}
+
+/** Trimmed, and without what Postgres can't store. The length is in code points, as the table's check counts. */
+function checkedDescription(raw: string): string {
+  const text = raw.replaceAll("\0", "").trim();
+  if ([...text].length > PROJECT_DESCRIPTION_MAX) throw descriptionLong();
+  return text;
+}
+
+/**
+ * The one place that changes a project (projects spec §2.3, §5). What changes who has access runs as one
+ * `AclSync.exclusive` job, so no other list is written between the drive and the save: access is taken away on the drive
+ * first and then saved, and given by the save first and then on the drive, with the save undone if that fails. A saved
+ * project is never undone. Every statement in a job commits by itself: nothing may hold a transaction or a row lock
+ * while it waits for the queue or the drive.
+ *
+ * An archived project is no project here: it isn't read or changed, and only its name still counts.
+ */
+export class ProjectService {
+  constructor(
+    private readonly d: {
+      db: Db;
+      acl: Pick<AclSync, "attempt" | "blocked" | "exclusive" | "isTaken">;
+      log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
+      /** These projects changed. After the job, and never for a change that did nothing. */
+      changed?: (ids: string[]) => void;
+    },
+  ) {}
+
+  async list(): Promise<Projects> {
+    return {
+      projects: await this.#read(),
+      everyone: { blocked: this.d.acl.blocked("everyone") },
+    };
+  }
+
+  async get(id: string): Promise<Project> {
+    const { id: known } = await this.#live(id);
+    const [project] = await this.#read(eq(projects.id, known));
+    if (!project) throw projectNotFound();
+    return project;
+  }
+
+  async byName(name: string): Promise<Project> {
+    const [project] = await this.#read(eq(projects.nameKey, projectNameKey(name)));
+    if (!project) throw projectNotFound(`No project called ${cleanProjectName(name)}.`);
+    return project;
+  }
+
+  /** The live projects an agent, a session included, can open. */
+  async ofAgent(
+    agentId: string,
+  ): Promise<
+    { id: string; name: string; folder: string; description: string; blocked: boolean }[]
+  > {
+    return (await projectsOfAgent(this.d.db, agentId)).map((p) => ({
+      ...p,
+      blocked: this.d.acl.blocked(p.id),
+    }));
+  }
+
+  /** The folder a project with this name would get now. Refuses what `create` refuses. */
+  async previewFolder(raw: string): Promise<string> {
+    const name = checkedName(raw);
+    await this.#checkNameFree(name);
+    const used = await this.#folders();
+    for (let n = 1; ; n++) {
+      const folder = projectFolderOf(name, n);
+      if (used.has(folder)) continue;
+      const taken = await this.d.acl.isTaken(folder).catch((err) => {
+        throw this.#told(err, createFailed(err));
+      });
+      if (!taken) return folder;
+    }
+  }
+
+  async create(
+    by: Actor,
+    i: { name: string; description?: string; agentIds?: string[] },
+  ): Promise<CreatedProject> {
+    const { db, acl } = this.d;
+    const name = checkedName(i.name);
+    const description = checkedDescription(i.description ?? "");
+    const picked = await this.#assignable(i.agentIds ?? []);
+    // Again in the queue; here it answers without waiting for the drive.
+    await this.#checkNameFree(name);
+
+    const { id, failed } = await acl.exclusive(async (lists) => {
+      // Before a folder is made for it.
+      await this.#checkNameFree(name);
+      const { folder, folderId } = await this.#makeFolder(name, lists.create);
+      const [row] = await this.#savingName(name, () =>
+        db
+          .insert(projects)
+          .values({
+            name,
+            nameKey: projectNameKey(name),
+            folder,
+            folderId,
+            description,
+            createdBy: idOf(by),
+          })
+          .returning({ id: projects.id }),
+      );
+      if (!row) throw new Error("The project wasn't saved.");
+      // Saved, so from here on nothing may throw.
+      try {
+        await lists.write(row.id);
+        return { id: row.id, failed: undefined };
+      } catch (err) {
+        return { id: row.id, failed: { err } };
+      }
+    });
+
+    let added = failed === undefined;
+    if (failed) {
+      this.d.log.warn({ err: failed.err, project: id }, "Writing a new project's list failed");
+      void acl.attempt([{ kind: "project", projectId: id }]);
+    } else if (picked.length > 0) {
+      try {
+        await this.#add(
+          by,
+          id,
+          picked.map((a) => a.id),
+        );
+      } catch (err) {
+        added = false;
+        this.d.log.warn({ err, project: id }, "Adding a new project's agents failed");
+      }
+    }
+    this.#changed(id);
+    return { project: await this.get(id), notAdded: added ? [] : picked.map((a) => a.ref) };
+  }
+
+  /** The folder never changes, so this needs neither the queue nor the drive. */
+  async update(
+    _by: Actor,
+    id: string,
+    i: { name?: string; description?: string },
+  ): Promise<Project> {
+    const name = i.name === undefined ? undefined : checkedName(i.name);
+    const description = i.description === undefined ? undefined : checkedDescription(i.description);
+    const { id: known } = await this.#live(id);
+    const save = () =>
+      this.d.db.transaction(async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(projects)
+          .where(and(eq(projects.id, known), isNull(projects.archivedAt)))
+          .for("update");
+        if (!row) throw projectNotFound();
+        const next = { name: name ?? row.name, description: description ?? row.description };
+        if (next.name === row.name && next.description === row.description) return false;
+        await tx
+          .update(projects)
+          .set({ ...next, nameKey: projectNameKey(next.name) })
+          .where(eq(projects.id, known));
+        return true;
+      });
+    if (name === undefined ? await save() : await this.#savingName(name, save))
+      this.#changed(known);
+    return this.get(known);
+  }
+
+  /** All of them or none. One that is assigned already stays as it is. */
+  async addAgents(by: Actor, id: string, agentIds: string[]): Promise<Project> {
+    if (await this.#add(by, id, agentIds)) this.#changed(id);
+    return this.get(id);
+  }
+
+  async removeAgent(_by: Actor, id: string, agentId: string): Promise<Project> {
+    const { db, acl } = this.d;
+    const removed = await acl.exclusive(async (lists) => {
+      const project = await this.#live(id);
+      const assignment = and(
+        eq(projectAgents.projectId, project.id),
+        eq(projectAgents.agentId, agentId),
+      );
+      const [agent] = await db
+        .select({ handle: principals.handle })
+        .from(projectAgents)
+        .innerJoin(principals, eq(principals.id, projectAgents.agentId))
+        .where(assignment);
+      if (!agent) return false;
+      try {
+        await lists.write(project.id, { without: [agentId] });
+      } catch (err) {
+        throw this.#told(err, accessFailed("remove", [agent.handle], project.folder, err));
+      }
+      // If this fails, `exclusive` puts the agent back on the list.
+      await db.delete(projectAgents).where(assignment);
+      return true;
+    });
+    if (removed) this.#changed(id);
+    return this.get(id);
+  }
+
+  /** Whether anybody was added. */
+  #add(by: Actor, id: string, agentIds: string[]): Promise<boolean> {
+    const { db, acl, log } = this.d;
+    return acl.exclusive(async (lists) => {
+      const project = await this.#live(id);
+      const wanted = await this.#assignable(agentIds);
+      if (wanted.length === 0) return false;
+      const rows = await db
+        .insert(projectAgents)
+        .values(wanted.map((a) => ({ projectId: project.id, agentId: a.id, addedBy: idOf(by) })))
+        .onConflictDoNothing()
+        .returning({ id: projectAgents.agentId });
+      if (rows.length === 0) return false;
+      const added = new Set(rows.map((r) => r.id));
+      try {
+        await lists.write(project.id);
+        return true;
+      } catch (err) {
+        // Before `exclusive` writes the list again from the database.
+        await db
+          .delete(projectAgents)
+          .where(
+            and(
+              eq(projectAgents.projectId, project.id),
+              inArray(projectAgents.agentId, [...added]),
+            ),
+          )
+          .catch((undo) => {
+            log.error({ err, project: project.id }, "Agents stay assigned, though adding failed");
+            throw undo;
+          });
+        const handles = wanted.filter((a) => added.has(a.id)).map((a) => a.handle);
+        throw this.#told(err, accessFailed("add", handles, project.folder, err));
+      }
+    });
+  }
+
+  /** The first folder for the name that no project has and that the drive has free. */
+  async #makeFolder(
+    name: string,
+    make: (folder: string) => Promise<{ folderId: string }>,
+  ): Promise<{ folder: string; folderId: string }> {
+    const used = await this.#folders();
+    for (let n = 1; ; n++) {
+      const folder = projectFolderOf(name, n);
+      if (used.has(folder)) continue;
+      try {
+        return { folder, ...(await make(folder)) };
+      } catch (err) {
+        if (err instanceof DriveError && err.code === "taken") continue;
+        throw this.#told(err, createFailed(err));
+      }
+    }
+  }
+
+  /** Every project's folder, the archived ones' included. */
+  async #folders(): Promise<Set<string>> {
+    const rows = await this.d.db.select({ folder: projects.folder }).from(projects);
+    return new Set(rows.map((r) => r.folder));
+  }
+
+  /** The live project's row. An id of another shape is no project, not a database error. */
+  async #live(id: string): Promise<typeof projects.$inferSelect> {
+    if (!z.guid().safeParse(id).success) throw projectNotFound();
+    const [row] = await this.d.db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, id), isNull(projects.archivedAt)));
+    if (!row) throw projectNotFound();
+    return row;
+  }
+
+  async #checkNameFree(name: string): Promise<void> {
+    const [row] = await this.d.db
+      .select({ id: projects.id, name: projects.name, archivedAt: projects.archivedAt })
+      .from(projects)
+      .where(eq(projects.nameKey, projectNameKey(name)));
+    if (row) throw nameTaken({ id: row.id, name: row.name, archived: row.archivedAt !== null });
+  }
+
+  /** `save` stores a project under this name. Somebody else may take it until then, which only the index can tell. */
+  async #savingName<T>(name: string, save: () => Promise<T>): Promise<T> {
+    try {
+      return await save();
+    } catch (err) {
+      if (pgCode(err, "23505")) await this.#checkNameFree(name);
+      throw err;
+    }
+  }
+
+  /** These agents, each once and in this order. Throws for the first one that can't be assigned. */
+  async #assignable(agentIds: string[]): Promise<Named[]> {
+    const ids = unique(agentIds);
+    if (ids.length === 0) return [];
+    const rows = await this.d.db
+      .select({
+        id: agents.id,
+        ref: principals.ref,
+        handle: principals.handle,
+        kind: agents.kind,
+        chiefOfStaff: agents.chiefOfStaff,
+        archivedAt: agents.archivedAt,
+      })
+      .from(agents)
+      .innerJoin(principals, eq(principals.id, agents.id))
+      .where(inArray(agents.id, ids));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.map((id) => {
+      const a = byId.get(id);
+      if (!a) throw agentNotFound();
+      if (a.chiefOfStaff || a.kind !== "persistent") throw agentKind(a.chiefOfStaff);
+      if (a.archivedAt) throw agentArchived(a.handle);
+      return { id: a.id, ref: a.ref, handle: a.handle };
+    });
+  }
+
+  /** The live projects by name, each as the app and the tools see it: the same queries for one as for all. */
+  async #read(where?: SQL): Promise<Project[]> {
+    const { db, acl } = this.d;
+    const rows = await db
+      .select({ project: projects, createdBy: principals.ref })
+      .from(projects)
+      .leftJoin(principals, eq(principals.id, projects.createdBy))
+      .where(and(isNull(projects.archivedAt), where))
+      .orderBy(asc(projects.nameKey));
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.project.id);
+    const assigned = await db
+      .select({ projectId: projectAgents.projectId, id: agents.id, ref: principals.ref })
+      .from(projectAgents)
+      .innerJoin(agents, eq(agents.id, projectAgents.agentId))
+      .innerJoin(principals, eq(principals.id, agents.id))
+      .where(
+        and(
+          inArray(projectAgents.projectId, ids),
+          liveAgent,
+          eq(agents.kind, "persistent"),
+          ne(agents.chiefOfStaff, true),
+        ),
+      )
+      .orderBy(asc(principals.handle));
+    const along = await broughtAlong(db, unique(assigned.map((a) => a.id)));
+    const subjects = await subjectsByProject(db, ids);
+    const onHost = await this.#onHost(unique([...subjects.values()].flat().map((s) => s.id)));
+    return rows.map(({ project: p, createdBy }) => ({
+      id: p.id,
+      name: p.name,
+      folder: p.folder,
+      description: p.description,
+      agents: assigned
+        .filter((a) => a.projectId === p.id)
+        .map((a) => ({
+          ref: a.ref,
+          ...(along.get(a.id) ?? { sessions: 0, spawned: 0 }),
+          host: onHost.has(a.id),
+        })),
+      hostAccess: (subjects.get(p.id) ?? []).some((s) => onHost.has(s.id)),
+      blocked: acl.blocked(p.id),
+      createdBy,
+      createdAt: p.createdAt.toISOString(),
+    }));
+  }
+
+  /** Those of the agents whose next start is on a Host runner, or whose workload is on one now. */
+  async #onHost(agentIds: string[]): Promise<Set<string>> {
+    if (agentIds.length === 0) return new Set();
+    const { db } = this.d;
+    const hosts = await db
+      .select({ id: runners.id, name: runners.name })
+      .from(runners)
+      .where(eq(runners.isolation, "host"));
+    const [ids, names] = [new Set(hosts.map((h) => h.id)), new Set(hosts.map((h) => h.name))];
+    const rows = await db
+      .select({ id: agents.id, now: agents.workloadRunnerId, yaml: configDocuments.content })
+      .from(agents)
+      .leftJoin(
+        configDocuments,
+        and(
+          eq(configDocuments.ownerKind, "agent"),
+          eq(configDocuments.ownerId, agents.id),
+          eq(configDocuments.name, "agent.yaml"),
+        ),
+      )
+      .where(inArray(agents.id, agentIds));
+    return new Set(
+      rows
+        .filter((r) => (r.now && ids.has(r.now)) || names.has(storedRunner(r.yaml) ?? ""))
+        .map((r) => r.id),
+    );
+  }
+
+  /** What the caller is told in place of `err`. The log keeps the drive's own error, which that leaves out. */
+  #told(err: unknown, told: unknown): unknown {
+    if (told !== err) this.d.log.warn({ err }, "A change of a project failed on the drive");
+    return told;
+  }
+
+  #changed(id: string): void {
+    // The change is made, whatever the listener does.
+    try {
+      this.d.changed?.([id]);
+    } catch (err) {
+      this.d.log.error({ err, project: id }, "Telling that a project changed failed");
+    }
+  }
+}

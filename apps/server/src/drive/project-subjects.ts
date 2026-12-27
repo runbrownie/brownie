@@ -84,3 +84,31 @@ export async function projectsOfAgent(
     ({ id, name, folder, description }) => ({ id, name, folder, description }),
   );
 }
+
+/**
+ * The live sessions and spawned agents that each of these agents brings along to its projects, by its id: the walk of
+ * `subjectsByProject`, with the sessions counted. An agent with none has no entry.
+ */
+export async function broughtAlong(
+  db: Pick<Db, "execute">,
+  agentIds: string[],
+): Promise<Map<string, { sessions: number; spawned: number }>> {
+  if (agentIds.length === 0) return new Map();
+  const r = await db.execute(sql`
+    with recursive down(root, id, depth) as (
+      select ${agents.id}, ${agents.id}, 0 from ${agents} where ${inArray(agents.id, agentIds)}
+      union
+      select down.root, ${agents.id}, down.depth + 1 from down join ${agents} on ${agents.reportsTo} = down.id
+        where ${agents.kind} <> 'persistent' and down.depth < 32)
+    select down.root as root,
+        (count(*) filter (where ${agents.kind} = 'session'))::int as sessions,
+        (count(*) filter (where ${agents.kind} = 'ephemeral'))::int as spawned
+      from down join ${agents} on ${agents.id} = down.id
+      where down.depth > 0 and ${liveAgent}
+      group by down.root`);
+  return new Map(
+    (r as unknown as { root: string; sessions: number; spawned: number }[]).map(
+      ({ root, sessions, spawned }) => [root, { sessions, spawned }],
+    ),
+  );
+}

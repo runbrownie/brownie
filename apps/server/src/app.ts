@@ -129,6 +129,7 @@ import { type PublishPrincipal, publishPrincipal } from "./principals/principal-
 import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
+import { ProjectService } from "./projects/project-service.ts";
 import { Presence } from "./push/presence.ts";
 import { PushService } from "./push/push-service.ts";
 import { type PushSender, vapidSubject, webPushSender } from "./push/sender.ts";
@@ -252,6 +253,8 @@ declare module "fastify" {
     /** The one change path for agent config changes: notice, image refresh, restart when idle. */
     configChanges: ConfigChanges;
     agents: AgentService;
+    /** The one place that changes a project (projects spec §5). */
+    projects: ProjectService;
     chiefOfStaff: ChiefOfStaffService;
     configs: ConfigService;
     /** Whether this host's Docker lists Sysbox (spec §4), read through a 60 s cache. */
@@ -453,6 +456,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     acl.stop();
     throw err;
   });
+  app.decorate("projects", new ProjectService({ db: deps.db, acl, log: app.log }));
 
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
