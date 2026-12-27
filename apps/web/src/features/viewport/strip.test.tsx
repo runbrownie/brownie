@@ -909,7 +909,7 @@ test.each([
 test("the help line says what the agent can read and links to the browser docs' limits (§8.8)", async () => {
   await setup(<Viewport.Help />);
   const help = screen.getByRole("link", { name: "Learn more about the built-in browser" });
-  expect(help).toHaveAttribute("href", "https://usebrownie.co/self-hosting/browser/#limits");
+  expect(help).toHaveAttribute("href", "https://runbrownie.com/self-hosting/browser/#limits");
   expect(help.parentElement).toHaveTextContent(
     "Dev can read everything in this browser, cookies included, and stays signed in to whatever you sign in to here. Only sign in for agents you trust. Learn more",
   );

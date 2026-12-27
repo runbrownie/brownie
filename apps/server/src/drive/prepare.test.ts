@@ -290,12 +290,21 @@ test.each([
       }
       return written;
     };
+    // The fake drive keeps a list on the path it is given, where the real one follows a link: none may be written then.
+    const { setAcl } = drive;
+    const through: string[] = [];
+    drive.setAcl = async (p, entries) => {
+      const under = p === `/agents/dev/${at}` || p.startsWith(`/agents/dev/${at}/`);
+      if (under && (await drive.stat(`/agents/dev/${at}`))?.kind === "link") through.push(p);
+      return setAcl(p, entries);
+    };
     const start = prepareOf(async () => [{ principal: "user:dev.g0", write: false }]).prepare(
       input("dev", { harness: "codex" }),
     );
     await expect(start).rejects.toThrow(
       ".codex-home/rules/brownie.rules isn't a file Brownie can write. Delete it and start again.",
     );
+    expect(through).toEqual([]);
     expect(await text(theirs)).toBe("theirs");
     expect(drive.acl(theirs)).toBeUndefined();
   },

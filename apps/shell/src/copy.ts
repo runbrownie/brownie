@@ -34,7 +34,7 @@ export const STORAGE_FAILED = "Can't open this app's storage. Reload and try aga
 export const RELOAD = "Reload";
 
 /** Where "Set one up" goes. */
-export const SETUP_DOCS_URL = "https://usebrownie.co/docs";
+export const SETUP_DOCS_URL = "https://runbrownie.com/";
 
 const openIn = (host: string) => `Open ${host}`;
 
