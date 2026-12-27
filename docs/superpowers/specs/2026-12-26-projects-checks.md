@@ -55,6 +55,7 @@ Run by the T-24 tech lead on 2026-12-26, before any design depended on them.
 
 - `GET /v1/changes?path=…&recursive=true&op=delete` lists every delete with its path, time and actor.
 - A deleted file came back with its history, and a deleted folder came back whole in one call.
+- **After the project's folder itself was deleted and made again,** all four of its files could be restored into the new folder: small ones, one of 400 KB, and one that was deleted earlier. An agent that isn't assigned still got 404. The log has no `purge` row then, so the cutoff for a reused name (check 3) doesn't hide them.
 - A taken name is refused with 409. `to` restores the file beside it.
 
 **A folder as one row** can't use mindmount's operation id:

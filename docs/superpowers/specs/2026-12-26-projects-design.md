@@ -44,6 +44,7 @@ Different agents work on different things. Today they all share one `/team` fold
 
 - Only persistent agents that aren't a Chief of Staff can be assigned. A persistent agent that a Chief of Staff creates is a normal agent and needs assigning (CPO).
 - An archived agent keeps its assignments, isn't counted, and has no access once it has stopped (§2.3). Only spawned agents can be terminated (`packages/db/src/schema/agents.ts:158-161`) and they are never assigned, so "a terminated agent is removed" needs no code.
+- **While a person is disabled** (CTO), their Chief of Staff and what it spawned, at any depth, are on no list on the drive: no project, not Everyone, not their own folders, no skill and no account. Persistent agents that it created keep theirs. Disabling always succeeds at once; the lists are written right after and retried if they fail, and a restart in between gives no access back. Enabling puts them back. PR 2 builds this.
 - **A spawned agent's agent** is the first persistent agent above it in `reports_to`, passing through sessions and other spawned agents. It is worked out each time, never stored.
 - Sessions use their owner's drive subject (`apps/server/src/drive/acl-sync.ts:80-81`), so they need no entry.
 
@@ -92,6 +93,8 @@ mindmount doesn't document this, so tests on the real drive in CI hold it: every
 - **Moved:** Brownie puts the folder back, turns history on, then writes the list.
 - **Gone:** Brownie makes it again, with history on. People can restore the files from Deleted files. A folder that belongs to no project and holds nothing but its closed folder is used.
 - **Something else is at its place:** the repair is blocked. That folder's list is emptied, so nobody has access through it. If it belongs to another project or Everyone, Brownie puts it back at its own place, if that is free, and writes its list. Everything else stays where it is. The project's own folder is closed too, wherever it is, until Brownie can put it back. The log says what is where. Until a person with admin access to the drive sorts it out, removing an agent fails and says so.
+
+The app has no notice about a moved, deleted or blocked folder and keeps no record of one; the server's log says what happened (CPO). While a project is blocked, the app says that its folder needs repair wherever that matters (§5, §6).
 
 **A deleted project never comes back.** A list job reads the project's row when it runs, and does nothing for a project with no row or with `delete_started_at` set. `delete_started_at` is set in a queue job too, so no earlier write is still on its way when the delete starts, except one that timed out: a delete waits until the folder is settled. PR 5 tests this race.
 
@@ -160,7 +163,11 @@ Any script works, for the name and the folder (CPO). Tested from the server, thr
 
 **Ships:** REST, the tools, instructions, notes and the starter README.
 
+- **A disabled person's Chief of Staff** loses the drive (§2.1), in a commit of its own.
 - **REST:** list, read, create, rename and describe, add and remove agents. Any signed-in person may use all of it.
+- **A new project whose agents couldn't be added stays** (P, CPO). It is saved first, without agents, and then gets them. The answer names who wasn't added: "Brownie was created, but @dev and @penny couldn't be added. Add them in Project details." With more than two: "@dev, @penny and 3 more". The Chief of Staff's tool says the same. If the project itself fails: "Couldn't create the project. Try again."
+- **A blocked project** (§2.3) has its own error code and one text everywhere (CPO): "The folder shared/brownie needs repair on the drive. The server log says what's wrong." It follows what failed: "Couldn't add @dev." or "Couldn't remove @dev." A removal says "Couldn't remove @dev, so it may still have access." only when Brownie couldn't confirm that the folder is closed. A drive that doesn't answer keeps "Try again."
+- **Every read of a project says whether it is blocked,** and so does the list for Everyone. `projects_changed` goes out when that starts and ends.
 - **The Host limit shows from the start:** the API and the Chief of Staff's tools say when an agent with access runs on a Host runner, so assigning before PR 3's screens isn't silent. Until PR 3, a Chief of Staff can create a project that people can't see in the app; PR 3 follows directly.
 - **Tools for every agent:** `list_projects`, with name, description and full path.
 - **Tools for a Chief of Staff:** create, update, add and remove agents. Its actions show as action lines through `TOOL_ACTIONS` (`apps/server/src/chief-of-staff/org-actions.ts:134`). A failure is returned as a failure (CPO). Its instructions say what these tools do, without the sentence about sizes (CPO).
@@ -170,6 +177,7 @@ Any script works, for the name and the folder (CPO). Tested from the server, thr
 - **Instructions:** a "Shared files" block in `buildInstructions` (`apps/server/src/workspace/instructions.ts:326`), after the org section. Paths are the agent's real ones, through `onRunner` (`apps/server/src/drive/folders.ts:4`). The list is capped at 25, like the org lists (`instructions.ts:31`). The text says "Don't open the folders of projects you aren't assigned to", because "can't" isn't true on a Host runner (CPO). Descriptions are quoted with `quoteDescription`, whose 200-character cut becomes an argument, 300 here.
 - **Notes:** added, removed, renamed and re-described. They name who made the change by mention, as other notices do, which already hides a private Chief of Staff from agents that can't see it.
 - **Notes never wake a sleeping agent** (CPO). They use the runtime's passive rule (`apps/server/src/agents/agent-runtime.ts:435`), so a sleeping agent reads the note with its next message.
+- **Names and descriptions are untrusted text** in notes, instructions, the README and tool answers: always one line, and never able to look like a message.
 - **README:** written once at creation with the creator's `act`. If that write fails, the project still exists, without a README.
 
 ## 6. PR 3 and PR 4: the screens
@@ -185,7 +193,8 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 **Routes and files**
 - A project's page is `/projects/<id>`, so an old link never opens a new project that reused the name (CPO). Everyone is `/projects/everyone`. Tab titles: "Projects", "Brownie · Projects", "plan.md · Brownie".
 - The file browser's server side stays `DriveFiles` (`apps/server/src/files/drive-files.ts`), rooted at the project's folder. Its Team files cases (`drive-files.ts:164`, `:181`) become "a shared root".
-- An agent's folder may still link into Everyone to read, and never into a project.
+- An agent's folder may still link into Everyone, and never into a project. What is opened through such a link is read-only (D, CPO): the viewer a skill uses, with a muted note, "This file is in Everyone. Open it there to change it." or "This folder is in Everyone. Open it there to change it." "Open it there" links to the same path on Everyone's page. Links that stay inside the agent's own folder stay editable.
+- People see one form of a path, without a leading slash: `shared/everyone/…`, also in a link's target.
 
 **The list never waits for the drive** (D). Rows come from the database. The last change of every project comes from one separate call and fills a reserved place, so nothing moves. The server reads each project's newest file change, a few at a time. An unknown time shows nothing.
 
@@ -210,7 +219,24 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 - The New project sheet, once a picked agent is on Host: "@dev runs on a Host runner: other agents on that machine can open this project's files too." With several: "Some of these agents run on a Host runner: other agents on those machines can open this project's files too."
 - Never on Everyone, which every agent can open anyway.
 
-**The folder notice** (§2.3, CPO's words): a line above the lead row with the warning icon, ink text and a ghost **Dismiss**, on a project's page and on Everyone's. The lead row and the archived notice keep their place. On the Projects list, "Its folder was deleted." starts the row's second line.
+**When the files can't be shown** (CPO, D). Two states of one component, on a project's page and on Everyone's. The reason comes from the server's code.
+
+| | Can't be reached: the folder isn't at its place, or the drive doesn't answer | Needs repair: the project is blocked (§2.3) |
+|---|---|---|
+| Heading | Can't show the files right now | the same, with the alert icon |
+| Line | "Brownie can't reach this folder and keeps trying. Try again in a few minutes.", muted | "The folder shared/brownie needs repair on the drive. The server log says what's wrong.", in ink |
+| A change that was refused | what failed, then "The files here can't be reached right now. Try again in a few minutes." | what failed, then the line above |
+
+- **The block** is centred in the listing pane, like the one for a deleted workspace, with an outline **Retry** and no tree beside it. It isn't crimson. The page never looks empty instead. Retry says "Retrying…" and keeps its width; one that fails leaves the block as it was and moves no focus.
+- **The header** keeps Refresh and ⋯, and drops Upload and New folder. Dropping files is refused.
+- **It checks again about once a minute,** without a spinner, and not while the tab is hidden. When the files are back, the listing replaces the block, focus on Retry moves to the first row, and a live region says "The files are back." once.
+- **Every change is refused in both states,** by the server too: save, upload, new folder, rename, delete, restore and undo. Without that, an upload would make a new folder at the project's place. The message shows where that action shows its result, and wraps: the save bar keeps the draft ("Couldn't save."), an upload uses its row ("Couldn't upload 3 files."), a new name its note line, and delete and rename a toast.
+- A request that finds the folder away from its place queues the project's list job, which puts it back.
+- **A failed removal** shows in the agent's row, crimson with the alert icon, and wraps. Without a row it is a toast that stays until closed. A long folder name breaks anywhere, so a phone never scrolls sideways.
+- **While a project is blocked,** the details panel says above the agents: "The folder shared/brownie needs repair on the drive. Until then, these agents may not have access." The Projects list shows nothing about either state.
+- The words "Your files are safe" and "restore" never appear here.
+
+**A new project without some of its agents** (CPO): its page opens with a toast that stays until closed, in the words of §5; "Project details" opens the panel.
 
 **Changes by someone else** (D): the list, the page and the panel refresh on `projects_changed`.
 
@@ -235,6 +261,8 @@ The Projects field in Configure and New agent, and the section in Agent details.
 - The save bar's consequence line is "@dev gets a note about its projects." (CPO).
 - New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. A Chief of Staff's tool returns the same: created, with the projects that failed (CPO). The message is a toast without a timeout, which DESIGN.md gains (D).
 - **On a Host runner,** with a project picked, the field's note says "@dev runs on a Host runner: other agents on that machine can open these projects' files too." It says "This agent" before there is a handle. In New agent it follows the chosen runner (CPO).
+- **A blocked project,** in the Projects field's note: "The folder shared/brownie needs repair on the drive. Until then, @dev may not have access." Two: "The folders shared/brownie and shared/mindmount need repair on the drive. Until then, …" More: "shared/brownie, shared/mindmount and 3 more". With the Host note, both show, this one first, each with its warning icon, and the help text gives way. DESIGN.md's rule of one note changes with it (D). Agent details shows nothing.
+- A list of failed projects is shortened the same way: "Brownie, mindmount and 3 more".
 - **New project… in New agent** would stack two sheets, which DESIGN.md rules out. It is offered in Configure only (CPO).
 
 ## 7. PR 5: archive, restore, delete
@@ -244,9 +272,11 @@ The Projects field in Configure and New agent, and the section in Agent details.
 - **A project archived while someone edits a file** (D): the save is refused with the code `project_archived`. The save bar says "Couldn't save. This project was archived." and the text stays, so it can be copied out. The page becomes the archived one. An upload or a drop there is refused the same way.
 - After archiving from a row, focus goes to the row in its new group.
 
-The file count leaves out `.brownie`, and a delete removes it with the folder.
+The file count leaves out `.brownie`, and a delete removes it with the folder. A folder that holds nothing else counts as empty.
 
-**When the project's folder is blocked** (§2.3), archiving, restoring and deleting fail as a removal does, and nothing changes. A delete that can't put the folder at its place isn't marked as started. A folder is deleted only when the id at its place is the stored one. If that call gets no answer, the project's row stays until the delete has been repeated and a late one can no longer land, so it can't hit a new project with the same name.
+**An empty archived project** has no buttons: "This project is archived. Restore it to change its files." (CPO)
+
+**When the project's folder is blocked** (§2.3), archiving, restoring and deleting fail as a removal does, and nothing changes: "Couldn't archive Brownie, so its agents may still have access." (without the second part when they have none, or when the folder is closed), "Couldn't restore Brownie." or "Couldn't delete Brownie.", and then the reason (§5). A delete that is waiting for the folder to settle fails too, instead of waiting for ever. A delete that can't put the folder at its place isn't marked as started. A folder is deleted only when the id at its place is the stored one. If that call gets no answer, the project's row stays until the delete has been repeated and a late one can no longer land, so it can't hit a new project with the same name.
 
 **Proof on the drive** (CTO): on a running mount, archiving cuts an assigned agent, its spawned agent and a Chief of Staff, and restoring brings all three back.
 
@@ -300,7 +330,11 @@ This is a workaround. A code comment links our mindmount request, that a replace
 
 **The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). Tests check that a reused name shows nothing of the old project in Deleted files, in a file's versions or after a late upload, file names included (CPO, CTO). *For Or: the alternative is never reusing a folder name.*
 
-Deleted files never lists `.brownie`, also when a whole folder was deleted.
+Deleted files never lists `.brownie`, also when a whole folder was deleted. It also leaves out the delete of the project's folder itself. After Brownie made a deleted folder again, its files can be restored into it (tested, see the checks); a test holds that.
+
+**From an empty project or Everyone** (D): beside **Upload files**, a ghost **Deleted files…** opens the same view as the item in ⋯. It is always there. At 390px the two sit side by side if they fit, else stacked, 40px high. Focus goes to the view's heading, and Back to files returns it to the button. DESIGN.md's Empty root changes with it.
+
+Restoring is refused while the files can't be reached or the project is blocked (§6.1).
 
 **Deleted files** come from the log's deletes within 30 days and after the cutoff, without replaced files and paths that exist now.
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
