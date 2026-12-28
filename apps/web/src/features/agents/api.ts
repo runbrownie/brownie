@@ -1,4 +1,4 @@
-import { agentResponseSchema, type CreateAgentBody } from "@brownie/shared";
+import { agentResponseSchema, type CreateAgentBody, createdAgentSchema } from "@brownie/shared";
 import { z } from "zod";
 import { apiFetch } from "@/lib/api-fetch";
 
@@ -14,9 +14,7 @@ const post = (ref: string, action: string, body: object = {}) =>
   }).then((r) => r.agent);
 
 export const createAgent = (body: CreateAgentBody) =>
-  apiFetch("/api/agents", { method: "POST", body, schema: agentResponseSchema }).then(
-    (r) => r.agent,
-  );
+  apiFetch("/api/agents", { method: "POST", body, schema: createdAgentSchema });
 
 export const archiveAgent = (ref: string, body?: { confirm: true }) => post(ref, "archive", body);
 export const unarchiveAgent = (ref: string) => post(ref, "unarchive");

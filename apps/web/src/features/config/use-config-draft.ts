@@ -9,10 +9,26 @@ import {
   type ProfileIssue,
   profileIssueSchema,
 } from "@brownie/shared";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
-import { agentConfigQueryOptions, cacheConfigured, configureAgentMutation } from "./api";
+import {
+  afterSave,
+  editTo,
+  NO_PROJECT_EDIT,
+  type ProjectChange,
+  type ProjectEdit,
+  projectsOf,
+  withChange,
+  withSent,
+} from "@/features/projects/agent-projects";
+import { projectsOptions } from "@/features/projects/api";
+import {
+  agentConfigQueryOptions,
+  cacheConfigured,
+  configureAgentMutation,
+  rereadProjects,
+} from "./api";
 import {
   changedKeys,
   IDENTITY_KEYS,
@@ -38,7 +54,12 @@ type FileEdits = Partial<Record<AgentConfigFile, FileEdit>>;
 type IdentityEdit = { values: IdentityValues; base: IdentityValues; version: string };
 type Refused = IdentityDraft["refused"];
 
+/** A save's projects, which count until the list is read again: `listAt` is the list's time when the save was answered. */
+type SentProjects = { change: ProjectChange; listAt?: number };
+
 const NO_EDITS: FileEdits = {};
+const NO_CHANGE: ProjectChange = { add: [], remove: [] };
+const NO_PROJECTS: string[] = [];
 const issuesBody = z.object({ issues: z.array(profileIssueSchema) });
 const read = (files: AgentConfigResponse["files"], f: AgentConfigFile): FileState => ({
   content: files[f].content ?? "",
@@ -93,13 +114,19 @@ export type ConfigDraft<R = unknown> = {
 };
 /** What a save sends beside the files: the id of the risk the human acknowledged (spec §17.1a). */
 export type SaveOptions = { acknowledgedRisk?: string };
-/** The agent's draft: its files, and its identity beside them (spec §13.3a), saved by one request. */
-export type AgentConfigDraft = ConfigDraft<ConfigureAgentResponse> & { identity: IdentityDraft };
+/** The agent's projects as edited, by id. Empty and never changed until the list has loaded. */
+export type ProjectsDraft = { value: string[]; changed: boolean; set(next: string[]): void };
+/** The agent's draft: its files, with its identity (spec §13.3a) and projects beside them, saved by one request. */
+export type AgentConfigDraft = ConfigDraft<ConfigureAgentResponse> & {
+  identity: IdentityDraft;
+  projects: ProjectsDraft;
+};
 
 /**
  * The Configure page's draft of an agent's config files and identity (spec §8.3, §13.3, §13.3a), shared by the form and
  * the raw tabs. Each edited file keeps the hash it was read at, and the identity the version, so a refetch while editing
- * never moves what a save is checked against; display state is derived in render. One save sends both. The page
+ * never moves what a save is checked against; display state is derived in render. The projects are kept as what was added
+ * and removed, over the list as it is now, so another person's change shows and isn't sent. One save sends all. The page
  * renders it once the GET is in the cache (the route loader puts it there).
  */
 export function useAgentConfigDraft(ref: string): AgentConfigDraft {
@@ -111,6 +138,12 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
   const [idRefused, setIdRefused] = useState<Refused>(null);
   const [stale, setStale] = useState(false);
   const [refused, setRefused] = useState<readonly ProfileIssue[] | null>(null);
+  const { data: list, dataUpdatedAt: listAt } = useQuery(projectsOptions);
+  const [projectEdit, setProjectEdit] = useState<ProjectEdit>(NO_PROJECT_EDIT);
+  // On their way (no `listAt` yet), or refused: only the next read tells whether an undo worked.
+  const [sentProjects, setSentProjects] = useState<SentProjects | null>(null);
+  // Saved: the list may not have them yet.
+  const [savedProjects, setSavedProjects] = useState<SentProjects | null>(null);
   const loaded = data.files;
   const loadedIdentity = useMemo(
     () => identityValues(data.identity.values),
@@ -171,8 +204,24 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
     [idEdit],
   );
 
+  const projects = useMemo(() => {
+    if (!list) return { had: NO_PROJECTS, value: NO_PROJECTS, change: NO_CHANGE };
+    const read = projectsOf(list, ref);
+    const had = savedProjects?.listAt === listAt ? withChange(read, savedProjects.change) : read;
+    const unknown =
+      sentProjects && (sentProjects.listAt === undefined || sentProjects.listAt === listAt);
+    return withSent(list, had, projectEdit, unknown ? sentProjects.change : NO_CHANGE);
+  }, [list, listAt, ref, projectEdit, sentProjects, savedProjects]);
+  const projectsChanged = projects.change.add.length + projects.change.remove.length > 0;
+  const setProjects = useCallback(
+    (next: string[]) => setProjectEdit((prev) => editTo(prev, projects.value, next, projects.had)),
+    [projects],
+  );
+
+  // `sentProjects` and `savedProjects` stay: they say what the agent has, not what is edited.
   const settle = useCallback(() => {
     setEdits(NO_EDITS);
+    setProjectEdit(NO_PROJECT_EDIT);
     setIdEdit(null);
     setIdRefused(null);
     setStale(false);
@@ -188,7 +237,7 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
       }
       const sendFiles = Object.keys(changes).length > 0;
       const sent = idEdit && idChanged.length > 0 ? idEdit : null;
-      if (!sendFiles && !sent) return null;
+      if (!sendFiles && !sent && !projectsChanged) return null;
       if (sent) {
         // The server's rules, checked before sending so the message lands on the field (the server stays the backstop).
         const fields: NonNullable<Refused>["fields"] = {};
@@ -204,14 +253,28 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
       const body: ConfigureAgentBody = {
         ...(sent ? { identity: identityBody(sent.values, idChanged, sent.version) } : {}),
         ...(sendFiles ? { files: changes } : {}),
+        ...(projectsChanged ? { projects: projects.change } : {}),
         ...(opts?.acknowledgedRisk ? { acknowledgedRisk: opts.acknowledgedRisk } : {}),
       };
+      const sentChange = projectsChanged ? projects.change : NO_CHANGE;
+      const listTime = () => qc.getQueryState(projectsOptions.queryKey)?.dataUpdatedAt ?? 0;
+      setSentProjects({ change: sentChange });
       try {
         const r = await mutateAsync(body);
         // Same tick: what saved lands in the cache as the edits that were sent leave the draft. An edit made while the
         // save was in flight stays: on a sent file it is based on the file as saved (its new hash), so the next save
         // isn't stale; on a file the save didn't send it keeps the base it was edited against.
+        const readAt = listTime();
         cacheConfigured(qc, ref, r);
+        // What was sent for the projects, and what the list had already, leaves the edit; a pick made meanwhile stays.
+        const savedAt = listTime();
+        setSentProjects(null);
+        setSavedProjects((prev) => ({
+          // An earlier save's projects that no read has shown yet still count.
+          change: prev?.listAt === readAt ? thenChange(prev.change, sentChange) : sentChange,
+          listAt: savedAt,
+        }));
+        setProjectEdit((prev) => afterSave(prev, projectEdit, sentChange));
         const savedFiles = r.files;
         if (savedFiles)
           setEdits((prev) => {
@@ -238,16 +301,19 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
           setIdEdit((prev) => {
             if (!prev || changedKeys(prev.values, sent.values).length === 0) return null;
             // Edited while saving: the edit stays, now against the server's values at their new version.
-            if (!savedIdentity) return prev;
-            const base = identityValues(savedIdentity.values);
+            // Saved but not read back: against what was sent, at the version it had, which a save refuses as stale.
+            const base = savedIdentity ? identityValues(savedIdentity.values) : sent.values;
             if (changedKeys(prev.values, base).length === 0) return null;
-            return { values: prev.values, base, version: savedIdentity.version };
+            return { values: prev.values, base, version: savedIdentity?.version ?? prev.version };
           });
         setIdRefused(null);
         setStale(false);
         setRefused(null);
         return r;
       } catch (e) {
+        // Also after a refusal: an undo that failed leaves the change standing.
+        setSentProjects({ change: sentChange, listAt: listTime() });
+        rereadProjects(qc);
         if (e instanceof ApiError && e.code === "config_stale") {
           setStale(true);
           return null;
@@ -268,7 +334,7 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
         throw e;
       }
     },
-    [edits, idEdit, idChanged, mutateAsync, qc, ref],
+    [edits, idEdit, idChanged, projectEdit, projects, projectsChanged, mutateAsync, qc, ref],
   );
 
   const reload = useCallback(async () => {
@@ -296,6 +362,7 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
 
   return {
     identity,
+    projects: { value: projects.value, changed: projectsChanged, set: setProjects },
     state: {
       files,
       saved: savedFiles,
@@ -312,6 +379,12 @@ export function useAgentConfigDraft(ref: string): AgentConfigDraft {
     meta: { saving: isPending, stale },
   };
 }
+
+/** Two saves' changes as one. */
+const thenChange = (a: ProjectChange, b: ProjectChange): ProjectChange => ({
+  add: withChange(a.add, b),
+  remove: withChange(a.remove, { add: b.remove, remove: b.add }),
+});
 
 const fieldsBody = z.object({ fields: z.record(z.string(), z.string()) });
 /** A refusal's messages for identity fields (`{ fields: { handle: "Handle taken." } }`); null when it names none. */

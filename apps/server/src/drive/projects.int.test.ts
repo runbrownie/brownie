@@ -552,7 +552,7 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       return row?.id as string;
     };
     const p = await project("p");
-    await project("q");
+    const q = await project("q");
     await t.sql`insert into project_agents (project_id, agent_id) values (${p}, ${a})`;
     const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
     await acl.syncAll();
@@ -612,6 +612,7 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       drive,
       acl,
       p,
+      q,
       chiefOwner,
       agents: { manager, a, spawned, bySession, chief, chiefSpawned, chiefCreated, unassigned },
       names,
@@ -678,6 +679,33 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     // Every list written again from the database changes nothing.
     await w.acl.attempt([{ kind: "shared" }]);
     for (const id of [a, spawned, bySession]) await opens(w, id, []);
+  });
+
+  test("one call takes an agent from one project to another: the tokens it and what it spawned have open the new one, and the old one no more", async () => {
+    const mine = [w.agents.a, w.agents.spawned, w.agents.bySession];
+    for (const id of mine) await opens(w, id, ["p"]);
+    const readers = mine.map((id) => w.reader(id));
+    const log = { warn: () => {}, error: () => {} };
+    const service = new ProjectService({
+      db: w.t.db,
+      acl: w.acl,
+      drive: w.drive,
+      notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+      log,
+    });
+    const creator = await seedTestUser(w.t.db, "or");
+    const by = { kind: "human", ref: creator.ref, handle: "or" } as const;
+    const changed = await service.changeForAgent(by, w.agents.a, { add: [w.q], remove: [w.p] });
+
+    expect(changed?.map((x) => [x.name, x.agents.map((a) => a.ref)])).toEqual([
+      ["p", []],
+      ["q", [testRef(w.agents.a)]],
+    ]);
+    for (const read of readers) {
+      await soon(() => read("/shared/q/plan.md")).toBe("plan");
+      await soon(() => read("/shared/p/plan.md")).toBeUndefined();
+    }
+    for (const id of mine) await opens(w, id, ["q"]);
   });
 
   test("a disabled person's Chief of Staff and its spawned agent read no project and not their own folder with the tokens they have, and do again once the person is enabled", async () => {

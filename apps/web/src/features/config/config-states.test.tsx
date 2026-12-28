@@ -74,7 +74,7 @@ const renameTo = (to: string, version: string) => () => {
   return json({
     agent: agentSummary({ ...agent, ref: ANA }),
     identity: config.identity,
-    saved: { identity: true, files: false },
+    saved: { projects: false, identity: true, files: false },
     restart: { self: true, reports: 0 },
   } satisfies ConfigureAgentResponse);
 };
@@ -246,7 +246,7 @@ test("while Undo's write is in flight the identity is read-only; an edit after i
         ...identity("ana", "v4"),
         values: { ...identity("ana", "v4").values, displayName: "Ana!" },
       },
-      saved: { identity: true, files: false },
+      saved: { projects: false, identity: true, files: false },
       restart: { self: true, reports: 0 },
     } satisfies ConfigureAgentResponse);
   await userEvent.type(displayName(), "!");
@@ -338,7 +338,7 @@ test("saving Docker inside off on a Host runner agent replaces the focused check
     return json({
       agent: agentSummary({ ...agent, ref: ANA }),
       identity: config.identity,
-      saved: { identity: false, files: true },
+      saved: { projects: false, identity: false, files: true },
       restart: { self: true, reports: 0 },
     } satisfies ConfigureAgentResponse);
   };

@@ -11,7 +11,7 @@ import {
   MSG,
   type ProfileConfig,
 } from "@brownie/shared";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useOutcome } from "@/components/forms/form-outcome";
 import { useFieldErrors } from "@/components/forms/use-field-errors";
@@ -45,6 +45,7 @@ import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
 import { kitsQueryOptions } from "@/features/kits/api";
 import { useHandleTaken } from "@/features/principals/use-handle-taken";
 import { profileQueryOptions, profilesQueryOptions } from "@/features/profiles/api";
+import { projectsOptions } from "@/features/projects/api";
 import { runnersQueryOptions } from "@/features/runners/api";
 import { RUNNER_COPY } from "@/features/runners/messages";
 import { runnerOptions } from "@/features/runners/runner-field";
@@ -73,6 +74,7 @@ export const FIELDS = [
   "displayName",
   "handle",
   "reportsTo",
+  "projects",
   "description",
   "credential",
   "runner",
@@ -137,6 +139,8 @@ const startFrom = (
   spec: { profile?: string; manager?: string },
 ): CreateDraft => ({
   ...start,
+  // A draft kept from before this field has none.
+  projects: start.projects ?? [],
   ...(spec.manager ? { managerRef: spec.manager } : {}),
   ...(spec.profile && start.profile !== spec.profile ? { profile: spec.profile } : {}),
 });
@@ -190,6 +194,9 @@ export function useCreateAgentState({
   const users = useQuery(usersQueryOptions);
   const me = useQuery(sessionQueryOptions).data?.user.ref;
   const secrets = useQuery(secretsQueryOptions);
+  const projectList = useQuery(projectsOptions);
+  const liveProjects = projectList.data?.projects;
+  const qc = useQueryClient();
   const kits = useQuery(kitsQueryOptions);
   const { options: harnessOptions, usable, preferred } = useHarnessOptions();
   const harnessList = useQuery(harnessesQueryOptions).data;
@@ -467,6 +474,7 @@ export function useCreateAgentState({
         setChoice(latest.current, harnessId, { credential: v === "" ? undefined : v }),
       );
     },
+    projects: (next: string[]) => patch("projects", { ...latest.current, projects: next }),
     kits: (next: string[]) => patch("kits", edit(latest.current, "kits", next)),
     maySpawn: (next: string[]) => patch("maySpawn", edit(latest.current, "maySpawn", next)),
   };
@@ -524,7 +532,9 @@ export function useCreateAgentState({
     // An open expansion holding input takes focus first: the agent isn't created behind it.
     if (guards.block()) return "nothing";
     // The no-credential error is raised below on every press; the last one's must not block this check.
-    if (!f.submit(undefined, noCredentials ? { credential: undefined } : {})) return "invalid";
+    // Nor may the server's last word on the projects: a project it didn't find has left the field.
+    const stale = { projects: undefined, ...(noCredentials ? { credential: undefined } : {}) };
+    if (!f.submit(undefined, stale)) return "invalid";
     if (noCredentials) {
       // Nothing to create with: Create says so and opens (or takes focus into) the inline Add credential.
       f.set("credential", CREATE_MSG.addCredential);
@@ -557,24 +567,44 @@ export function useCreateAgentState({
       o.fail(HARNESS_NOT_INSTALLED(HARNESSES[harnessId].label));
       return "nothing";
     }
+    // Only a live project is sent, so the list decides here too.
+    if (eff.projects.length > 0 && !liveProjects) {
+      o.fail("Still checking the projects. Try again in a moment.");
+      // A list that failed to load is read again here; one already loading is left to finish.
+      void projectList.refetch();
+      return "nothing";
+    }
+    const projects = eff.projects.filter((id) => liveProjects?.some((p) => p.id === id));
     inFlight.current = true;
     setPending(true);
     try {
       await send(
-        toCreateBody(eff, {
-          harness: harnessId,
-          handle: eff.handle,
-          localRisk,
-          runner,
-          defaultRunner: runners?.defaultRunner,
-        }),
+        toCreateBody(
+          { ...eff, projects },
+          {
+            harness: harnessId,
+            handle: eff.handle,
+            localRisk,
+            runner,
+            defaultRunner: runners?.defaultRunner,
+          },
+        ),
       );
     } catch (err) {
       inFlight.current = false;
       // Re-enabled in the commit that focuses the field.
       setPending(false);
       if (!(err instanceof ApiError)) o.fail(FORM_MSG.unreachable);
-      else if (!f.server(createFieldErrors(err.body, () => true))) o.fail(err.message);
+      else {
+        const fields = createFieldErrors(err.body, () => true);
+        // With no live project left (the list was refetched) there is no field: the outcome line says it.
+        if (
+          err.code === "project_not_found" &&
+          qc.getQueryData(projectsOptions.queryKey)?.projects.length
+        )
+          fields.projects = err.message;
+        if (!f.server(fields)) o.fail(err.message);
+      }
       return "failed";
     }
     inFlight.current = false;

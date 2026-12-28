@@ -185,6 +185,7 @@ beforeAll(async () => {
     configChanges,
     // Identity is configure's (config-service.configure.db.test.ts); these tests save files only.
     agents: {} as never,
+    projects: {} as never,
     log: { error: () => {} },
     secretValue: async (key: string) => secretValues.get(key),
     browserSupport: async (runner) => {

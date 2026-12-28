@@ -24,7 +24,7 @@ A person can open and edit the files of every project. On an agent's own Files p
 
 If a page says **Can't show the files right now**, Brownie can't reach the folder, or the folder [needs repair](#when-a-projects-folder-needs-repair). While it can't be reached, the page looks again about once a minute, and changes to the files are refused.
 
-The app has no way to archive or delete a project, to see earlier versions of a file, or to set projects on an agent's own pages.
+The app has no way to archive or delete a project, or to see earlier versions of a file.
 
 ## Who can open one
 
@@ -52,7 +52,7 @@ This includes a Chief of Staff on a Host runner, which can open every project.
 
 On an SSH Docker runner with Docker inside turned on, we haven't verified this yet.
 
-A project's details panel, the API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
+A project's details panel, the Projects field in Configure and New agent, the API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
 
 ## Creating and changing projects
 
@@ -73,6 +73,33 @@ For a signed-in person, the API has:
 A new project's folder starts with a `README.md` holding its name and description. An agent that can't be assigned refuses the whole request. If adding the agents fails after the project is saved, the project stays and the answer names them.
 
 Removing an agent stops its access. What it wrote in the folder stays.
+
+## An agent's projects
+
+Besides a project's own page, a person chooses an agent's projects in two places. Both show **Projects** only when there is a project.
+
+- **New agent:** nothing is picked to begin with.
+- The agent's **Configure**, under Identity: add and remove projects, or make one with **New project…** in the list. The change is saved with the page's **Save**. It doesn't restart the agent, which gets a note about its projects.
+
+A Chief of Staff's Configure has no such field, because it can open every project. A spawned agent's says that it has the same projects as its persistent agent.
+
+Agent details lists an agent's projects, 10 at most, then how many more. For a session or a spawned agent, it names the agent whose projects it has.
+
+### When a save fails
+
+Configure saves the projects first, as one step, then the files and the identity.
+
+- **The projects can't be saved.** The change is undone, and nothing else is stored. The save bar says why, for example "Couldn't save. Try again." or "Couldn't save. The folder shared/brownie needs repair on the drive. The server log says what's wrong." If undoing fails too, the agent can stay on a project it was being added to, or off one it was being removed from.
+- **The projects are saved and nothing after them is.** The save bar says "Couldn't save everything. The projects were saved; the rest wasn't." The other changes stay on the page, unsaved.
+- **The files are saved and the identity isn't.** The save bar says "Configuration saved; identity not saved. Try again." The projects in that save are saved too.
+
+New agent creates the agent first, then adds its projects. If some can't be added, the agent exists without them, and a message that stays until you close it names them: "`@dev` was created, but couldn't be added to Brownie. Add it in Configure." For more than one project, it ends "Add them in Configure."
+
+### In the API and tools
+
+- `POST /api/agents` takes `projects`, a list of project ids. An id that is no project creates nothing. The answer has `notAdded`: the `id` and `name` of each project the new agent couldn't be added to.
+- `PUT /api/agents/:ref/configure` takes `projects: { add, remove }`, two lists of project ids. Send only what changes; one id can't be in both. In the answer, `saved.projects` says that the projects were saved, and `projects` has those that changed, when they could be read. `failed: "rest"` means that nothing after the projects was saved.
+- A Chief of Staff's `create_agent` takes `projects`, a list of project names. A name that is no project creates nothing. The answer lists the projects the agent was added to, and warns about any it couldn't be added to.
 
 ## Names and folders
 
@@ -95,7 +122,7 @@ The folder is made from the name once: in lowercase, keeping letters, numbers an
 
 ## When a project's folder needs repair
 
-"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then. Adding or removing an agent fails, and so does any change to the files from the app. The project's page shows **Can't show the files right now** with that line, and Project details says "Until then, these agents may not have access." If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
+"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then. Adding or removing an agent fails, and so does any change to the files from the app. The project's page shows **Can't show the files right now** with that line, Project details says "Until then, these agents may not have access.", and the Projects field of an agent on the project warns that the agent may not have access. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
 
 The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops its access in the meantime.
 

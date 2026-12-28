@@ -346,3 +346,19 @@ test("moreSummary: description, kits and spawning; kits at most three then + N m
   expect(moreSummary({ ...base, maySpawn: ["x", "y"] })).toContain("may spawn 2 profiles");
   expect(moreSummary(base)).not.toMatch(/Docker|org/);
 });
+
+test("the body carries the picked projects, and nothing when there are none", () => {
+  const body = (projects: string[]) =>
+    toCreateBody(
+      { ...base, displayName: "Dev", projects },
+      { ...ctx, runner: dockerRunner, defaultRunner: DOCKER },
+    );
+  expect(body([])).not.toHaveProperty("projects");
+  expect(body(["a", "b"]).projects).toEqual(["a", "b"]);
+});
+
+test("picking and clearing a profile keeps the picked projects", () => {
+  const picked = pickProfile({ ...base, projects: ["a"] }, designer, ALLOW);
+  expect(picked.projects).toEqual(["a"]);
+  expect(pickProfile(picked, undefined, {}).projects).toEqual(["a"]);
+});

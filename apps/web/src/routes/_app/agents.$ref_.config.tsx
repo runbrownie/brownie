@@ -7,6 +7,7 @@ import { AgentConfigPage } from "@/features/config/config-page";
 import { NO_AGENT_LINE } from "@/features/config/messages";
 import { isSectionId, type SectionId } from "@/features/config/sections";
 import { profilesQueryOptions } from "@/features/profiles/api";
+import { projectsOptions } from "@/features/projects/api";
 import { agentDetailQueryOptions, summaryFromAgentsList } from "@/features/session/api";
 import {
   credentialsQueryOptions,
@@ -26,6 +27,8 @@ export const Route = createFileRoute("/_app/agents/$ref_/config")({
     // The file tabs' editor chunk loads with the data on a real visit; a hover elsewhere doesn't fetch it. A failed
     // load is the editor's to handle (it falls back to the textarea).
     if (!preload) import("@/components/code-editor/code-editor").catch(() => {});
+    // Never waited on, and a failure is the field's to show.
+    void qc.prefetchQuery(projectsOptions);
     try {
       // In parallel: the agent, its config and the team settings (a prefetch never
       // throws, so the settings failing to load never stops the page).

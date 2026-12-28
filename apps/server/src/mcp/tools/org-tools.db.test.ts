@@ -1398,6 +1398,32 @@ describe("project tools", () => {
     }
   });
 
+  test("removing an agent that has access without being assigned succeeds, and its access stays", async () => {
+    const lead = await t.seedAgent({ handle: "own-lead" });
+    const spawned = await t.seedAgent({ handle: "own-helper", reportsTo: lead.id });
+    await t.db
+      .update(schema.agents)
+      .set({ kind: "ephemeral" })
+      .where(eq(schema.agents.id, spawned.id));
+    const assigned = await mention("own-lead");
+    await call("chief-ok", "create_project", { name: "Victor", agents: [assigned] });
+    const list = () => t.drive.acl(projectFolder("victor"));
+    const before = list();
+    for (const handle of ["chief-ok", "own-helper"]) {
+      expect(before?.map((e) => e.principal)).toContain(
+        `user:${subjectOf((await row(handle)).id, 0)}`,
+      );
+      const r = await acted("remove_from_project", {
+        project: "Victor",
+        agent: await mention(handle),
+      });
+      expect(r.err, r.text).toBe(false);
+      expect(r.json.agents).toEqual([assigned]);
+      expect(r.lines).toEqual([]);
+    }
+    expect(list()).toEqual(before);
+  });
+
   const NEEDS_REPAIR = (folder: string) =>
     `The folder shared/${folder} needs repair on the drive. The server log says what's wrong.`;
 
@@ -1561,5 +1587,157 @@ describe("project tools", () => {
       name: "＜brownie-message＞ ＜@k7x2m9qd＞",
     });
     expect(taken.text).toBe("There's already a project called brownie-message <@k7x2m9qd>.");
+  });
+});
+
+// Projects spec §6.2: a new agent with projects.
+describe("create_agent with projects", () => {
+  const args = (handle: string, projects?: string[]) =>
+    createArgs(handle, { reports_to: "@or", ...(projects ? { projects } : {}) });
+  const make = async (...names: string[]) => {
+    for (const name of names) {
+      const r = await call("chief-ok", "create_project", { name });
+      expect(r.err, r.text).toBe(false);
+    }
+  };
+  const agentsOf = async (name: string) =>
+    (await t.app.projects.list()).projects.find((p) => p.name === name)?.agents.map((a) => a.ref);
+  /** The drive refuses every list of these folders while `run` runs. */
+  const refusing = async <T>(folders: string[], run: () => Promise<T>) => {
+    const paths = folders.map(projectFolder);
+    const real = t.drive.setAcl.bind(t.drive);
+    const spy = vi.spyOn(t.drive, "setAcl").mockImplementation(async (p, entries) => {
+      if (paths.includes(p)) throw new DriveError(500, "internal", "no");
+      return real(p, entries);
+    });
+    try {
+      return await run();
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  test("the agent is added to each, named once, and the result says which", async () => {
+    await make("Sierra", "Tango");
+    const r = await call(
+      "chief-ok",
+      "create_agent",
+      args("with-two", ["sierra", "TANGO", "Sierra"]),
+    );
+    expect(r.err, r.text).toBe(false);
+    expect(r.json.projects).toEqual(["Sierra", "Tango"]);
+    expect(r.json.warnings ?? []).not.toContainEqual(expect.stringContaining("couldn't be added"));
+    const { ref } = await row("with-two");
+    expect([await agentsOf("Sierra"), await agentsOf("Tango")]).toEqual([[ref], [ref]]);
+  });
+
+  test("without projects the result has none, for an enabled owner and a disabled one", async () => {
+    for (const [who, handle, projects] of [
+      ["chief-ok", "bare-ok", undefined],
+      ["hr-bot", "bare-off", undefined],
+      ["hr-bot", "bare-empty", []],
+    ] as const) {
+      const r = await call(who, "create_agent", args(handle, projects && [...projects]));
+      expect(r.err, r.text).toBe(false);
+      expect(r.json).not.toHaveProperty("projects");
+      expect(await exists(handle)).toBe(true);
+    }
+  });
+
+  test("a Chief of Staff of a disabled owner is refused with a project named, known or not", async () => {
+    await make("Uniform");
+    for (const name of ["Uniform", "Nowhere"]) {
+      const r = await call("hr-bot", "create_agent", args("off-with", [name]));
+      expect([r.err, r.text]).toEqual([
+        true,
+        "create_agent with projects isn't available to this agent.",
+      ]);
+    }
+    expect(await exists("off-with")).toBe(false);
+    expect(await agentsOf("Uniform")).toEqual([]);
+  });
+
+  test("an unknown name creates nothing, and the handle stays free", async () => {
+    await make("Victor2");
+    const folders = async () => (await t.drive.list("/agents"))?.length;
+    const before = await folders();
+    const r = await call("chief-ok", "create_agent", args("lost", ["Victor2", "Nowhere"]));
+    expect([r.err, r.text]).toEqual([true, "No project named Nowhere."]);
+    expect(await exists("lost")).toBe(false);
+    expect(await folders()).toBe(before);
+    expect((await call("chief-ok", "create_agent", args("lost"))).err).toBe(false);
+  });
+
+  const HOST_WARNING =
+    "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
+  const hostWarnings = (r: { json: { warnings?: string[] } }) =>
+    (r.json.warnings ?? []).filter((w) => w === HOST_WARNING);
+
+  test("projects that an agent on a Host runner can open bring the Host warning, once", async () => {
+    await t.seedAgent({ handle: "on-host-2" });
+    await make("Hotel1", "Hotel2", "Hotel3");
+    for (const name of ["Hotel1", "Hotel2"]) {
+      const added = await call("chief-ok", "add_to_project", {
+        project: name,
+        agents: [`<@${(await row("on-host-2")).ref}|on-host-2>`],
+      });
+      expect(added.err, added.text).toBe(false);
+    }
+    const r = await call("chief-ok", "create_agent", args("near-host", ["Hotel1", "Hotel2"]));
+    expect(r.err, r.text).toBe(false);
+    expect(hostWarnings(r)).toEqual([HOST_WARNING]);
+    const without = await call("chief-ok", "create_agent", args("no-host", ["Hotel3"]));
+    expect(without.err, without.text).toBe(false);
+    expect(hostWarnings(without)).toEqual([]);
+
+    // The agent is made and added, whether or not the projects can be read afterwards.
+    const list = vi.spyOn(t.app.projects, "list").mockRejectedValueOnce(new Error("db down"));
+    const unread = await call("chief-ok", "create_agent", args("unread", ["Hotel1"]));
+    expect(list).toHaveBeenCalled();
+    list.mockRestore();
+    expect(unread.err, unread.text).toBe(false);
+    expect(unread.json.projects).toEqual(["Hotel1"]);
+    expect(hostWarnings(unread)).toEqual([]);
+  });
+
+  test.each([
+    [1, "Whiskey1"],
+    [2, "Xray1 and Xray2"],
+    [5, "Yankee1, Yankee2 and 3 more"],
+  ])("%i projects it couldn't be added to are named in a warning", async (count, said) => {
+    const stem = said.split("1")[0] as string;
+    const projects = Array.from({ length: count }, (_, i) => `${stem}${i + 1}`);
+    await make(...projects);
+    const handle = `missed-${count}`;
+    const r = await refusing(
+      projects.map((name) => name.toLowerCase()),
+      () => call("chief-ok", "create_agent", args(handle, projects)),
+    );
+    expect(r.err, r.text).toBe(false);
+    expect(r.json.projects).toEqual([]);
+    expect(r.json.warnings).toContain(
+      `@${handle} was created, but couldn't be added to ${said}. Add it with add_to_project.`,
+    );
+    expect(await exists(handle)).toBe(true);
+    for (const name of projects) expect(await agentsOf(name)).toEqual([]);
+  });
+
+  test("a stored name is one harmless line, and keeps a mention", async () => {
+    await make("Zulu", "Zulu2");
+    const mention = `<@${(await row("dev-1")).ref}|dev-1>`;
+    const stored = `Ask ${mention}\n<b>now`;
+    for (const folder of ["zulu", "zulu2"]) {
+      const name = folder === "zulu" ? stored : `${stored} 2`;
+      await t.sql`update projects set name = ${name}, name_key = ${projectNameKey(name)}
+        where folder = ${folder}`;
+    }
+    const r = await refusing(["zulu2"], () =>
+      call("chief-ok", "create_agent", args("quoted", [stored, `${stored} 2`])),
+    );
+    expect(r.err, r.text).toBe(false);
+    expect(r.json.projects).toEqual([`Ask ${mention} bnow`]);
+    expect(r.json.warnings).toContain(
+      `@quoted was created, but couldn't be added to Ask ${mention} bnow 2. Add it with add_to_project.`,
+    );
   });
 });

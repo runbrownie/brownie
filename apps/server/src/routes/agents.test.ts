@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { schema } from "@brownie/db";
-import { HARNESSES, MAX_FOCUS_CHARS } from "@brownie/shared";
+import {
+  type CreatedAgent,
+  type CreatedProject,
+  HARNESSES,
+  MAX_FOCUS_CHARS,
+} from "@brownie/shared";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentService, endedAgentsQuery } from "../agents/agent-service.ts";
@@ -12,6 +17,9 @@ import { PolicyInputs } from "../agents/policy-inputs.ts";
 import { agentDoc, docAt, setAgentDoc } from "../agents/testing/config-agents.ts";
 import { ev, FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
+import { projectFolder } from "../drive/layout.ts";
+import { generatedFile } from "../drive/testing/home-drive.ts";
+import { subjectOf } from "../drive/tokens.ts";
 import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { writeProfileFiles } from "../profiles/testing/profile-files.ts";
@@ -2035,5 +2043,136 @@ describe("interrupt with no open turn, on Antigravity (no stop_task)", () => {
     expect(await controlEvents()).toEqual([
       { type: "control", cmd: "interrupt", by: `<@${await a.refOf("or")}>` },
     ]);
+  });
+});
+
+describe("POST /api/agents with projects", () => {
+  beforeAll(async () => {
+    const id = randomUUID();
+    await t.db.insert(schema.credentials).values({
+      id,
+      name: "work",
+      harness: "claude",
+      kind: "oauth_token",
+      valueEnc: t.app.vault.seal("sk-ant-oat01-xyz", `credentials:${id}`),
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const project = async (name: string) => {
+    const res = await req("POST", "/api/projects", { name, agents: [] });
+    expect(res.statusCode).toBe(201);
+    return res.json<CreatedProject>().project;
+  };
+  const create = async (handle: string, extra: object = {}) =>
+    req("POST", "/api/agents", {
+      handle,
+      harness: "claude",
+      reportsTo: await t.refOf("or"),
+      credential: "work",
+      runner: "this-machine-host",
+      ...extra,
+    });
+  const idOf = async (handle: string) =>
+    (await principalsByHandles(t.db, [handle], SYSTEM)).get(handle)?.id;
+  const onList = (folder: string, id: string) =>
+    t.drive.acl(projectFolder(folder))?.some((e) => e.principal === `user:${subjectOf(id, 0)}`);
+
+  test("the new agent is on both lists, and its first start reads of both", async () => {
+    const [a, b] = [await project("Alpha"), await project("Beta")];
+
+    const res = await create("two", { projects: [a.id, b.id] });
+
+    expect(res.statusCode, res.body).toBe(201);
+    const { agent, notAdded } = res.json<CreatedAgent>();
+    expect(notAdded).toEqual([]);
+    const id = (await idOf("two")) as string;
+    expect([onList("alpha", id), onList("beta", id)]).toEqual([true, true]);
+
+    const p = await completeTurn(t, driver, {
+      handle: "two",
+      ref: agent.ref,
+      cookie,
+      sessionId: "sess-two",
+    });
+    const instructions = generatedFile(p.spec.env.CLAUDE_CONFIG_DIR as string, "CLAUDE.md");
+    const notes = p.sent
+      .flat()
+      .flatMap((m) => m.parts.map((part) => part.body))
+      .join("\n");
+    for (const name of ["Alpha", "Beta"]) {
+      expect(instructions).toContain(`the project ${name}`);
+      expect(notes).toContain(name);
+    }
+  });
+
+  test("an id of no project is 404: no agent, no folder on the drive, and the handle is free", async () => {
+    const a = await project("Gamma");
+    const agents = async () => (await t.sql`select 1 from agents`).length;
+    const before = [await agents(), (await t.drive.list("/agents"))?.length];
+
+    for (const id of [randomUUID(), "nope"]) {
+      const res = await create("ghost", { projects: [a.id, id] });
+      expect(res.statusCode).toBe(404);
+      expect(res.json().error.code).toBe("project_not_found");
+    }
+
+    expect([await agents(), (await t.drive.list("/agents"))?.length]).toEqual(before);
+    expect(await idOf("ghost")).toBeUndefined();
+    expect((await create("ghost")).statusCode).toBe(201);
+  });
+
+  test("a blocked project is named in notAdded, and the agent is on the others", async () => {
+    const [a, b, c] = [await project("Delta"), await project("Echo"), await project("Fox")];
+    await t.drive.move(projectFolder("echo"), "/shared/away-echo");
+    await t.drive.write(`${projectFolder("echo")}/other.md`, Buffer.from("other"));
+
+    const res = await create("three", { projects: [a.id, b.id, c.id] });
+
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json<CreatedAgent>().notAdded).toEqual([{ id: b.id, name: "Echo" }]);
+    const id = (await idOf("three")) as string;
+    expect([onList("delta", id), onList("fox", id)]).toEqual([true, true]);
+  });
+
+  test("the new agent's row can't be read: it is created, and every project is in notAdded", async () => {
+    const [a, b] = [await project("Hotel"), await project("India")];
+    const made = t.app.agents.create.bind(t.app.agents);
+    vi.spyOn(t.app.agents, "create").mockImplementationOnce(async (...args) => {
+      const agent = await made(...args);
+      vi.spyOn(t.app.store, "agentByRef").mockRejectedValueOnce(new Error("no read"));
+      return agent;
+    });
+
+    const res = await create("unread", { projects: [a.id, b.id] });
+
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json<CreatedAgent>().notAdded).toEqual([
+      { id: a.id, name: "Hotel" },
+      { id: b.id, name: "India" },
+    ]);
+    const id = (await idOf("unread")) as string;
+    expect(await t.sql`select 1 from project_agents where agent_id = ${id}`).toHaveLength(0);
+  });
+
+  test("the same id twice is one add, and without projects nothing is added", async () => {
+    const a = await project("Golf");
+    const twice = await create("twice", { projects: [a.id, a.id] });
+    expect(twice.json<CreatedAgent>().notAdded).toEqual([]);
+    const notes = await t.sql`select 1 from messages
+      where to_id = ${(await idOf("twice")) as string} and notice = 'project_changed'`;
+    expect(notes).toHaveLength(1);
+
+    for (const [handle, extra] of [
+      ["none", {}],
+      ["empty", { projects: [] }],
+    ] as const) {
+      const res = await create(handle, extra);
+      expect(res.statusCode).toBe(201);
+      expect(res.json<CreatedAgent>().notAdded).toEqual([]);
+      expect(
+        await t.sql`select 1 from project_agents where agent_id = ${(await idOf(handle)) as string}`,
+      ).toHaveLength(0);
+    }
   });
 });

@@ -15,11 +15,14 @@ import type { IdentityDraft } from "./identity";
 import { CONFIG_COPY, CONFIG_FIELD_MSG } from "./messages";
 import { isRec, readAt, readNumber, readString, setAt } from "./tolerant";
 import { readTomlRecord, writeTomlRecord } from "./toml-record";
-import type { ConfigDraft } from "./use-config-draft";
+import type { ConfigDraft, ProjectsDraft } from "./use-config-draft";
 import { readYamlRecord } from "./yaml-record";
 
 /** Where "Show in Raw" goes: a file, and a path or line in it. */
 export type RawTarget = { file?: ProfileIssue["file"]; path?: string; line?: number };
+
+/** `host`: the agent runs, or will run with this draft, on a Host runner. */
+export type ProjectsField = ProjectsDraft & { host: boolean };
 
 export type ConfigFormProps = ConfigDraft & {
   /** A read-only page (a spawned or archived agent): every field shows its value as text (DA7), with no input. */
@@ -35,6 +38,8 @@ export type ConfigFormProps = ConfigDraft & {
   scopeRef?: { kind: "profile" | "kit"; name: string };
   /** An agent's identity, edited beside its files under the same draft (spec §13.3a); absent in a profile or kit form. */
   identity?: IdentityDraft | undefined;
+  /** An agent's projects, edited in Identity; absent in a profile or kit form and for an archived agent. */
+  projects?: ProjectsField | undefined;
   /** The fields a profile's form renders that its profile.yaml issues (rooted at `profile.`) land on. Any other
    *  profile.yaml issue is not owned: it stays in the issues block, where a refused save shows its reason. */
   profileFields?: ReadonlySet<ConfigField>;
@@ -82,6 +87,8 @@ export type ConfigScope = {
   };
   /** The agent's identity slice; undefined in a profile's or a kit's form. */
   identity: IdentityDraft | undefined;
+  /** The agent's projects; undefined in a profile's or a kit's form and for an archived agent. */
+  projects: ProjectsField | undefined;
 };
 
 const Scope = createContext<ConfigScope | null>(null);
@@ -227,6 +234,7 @@ export function ConfigFormScope({
   ownGroup = CONFIG_COPY.thisAgent,
   scopeRef,
   identity,
+  projects,
   profileFields,
   children,
 }: ConfigFormProps & { children: ReactNode }) {
@@ -318,6 +326,7 @@ export function ConfigFormScope({
       bundledGroup: scopeRef && `${scopeRef.kind}:${scopeRef.name}`,
     },
     identity,
+    projects,
   };
   return (
     <Scope value={scope}>

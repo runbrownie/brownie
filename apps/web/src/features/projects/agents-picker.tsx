@@ -132,6 +132,7 @@ export function AgentsPicker({
         { isPending, isError },
         allPicked ? "No agents to add." : "No agent matches.",
       )}
+      noMatchesText="No agent matches."
       renderOption={renderOption}
       picked={picked}
       {...(said === undefined ? {} : { said })}

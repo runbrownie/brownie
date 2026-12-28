@@ -199,3 +199,12 @@ test("write_kit_file takes kit.yaml or mcp.json, the whole content and a base ha
   expect(writeKitFileToolSchema.safeParse({ ...ok, base_hash: undefined }).success).toBe(false);
   expect(writeKitFileToolSchema.safeParse({ ...ok, new_name: "x" }).success).toBe(false);
 });
+
+test("create_agent takes up to 100 projects by name, as add_to_project takes one", () => {
+  const create = { handle: "dev-1", harness: "claude" };
+  expect(createAgentToolSchema.parse({ ...create, projects: [" Brownie "] }).projects).toEqual([
+    "Brownie",
+  ]);
+  for (const projects of [[""], ["x".repeat(201)], Array(101).fill("x"), "Brownie"])
+    expect(createAgentToolSchema.safeParse({ ...create, projects }).success).toBe(false);
+});

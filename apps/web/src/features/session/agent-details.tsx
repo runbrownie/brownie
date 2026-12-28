@@ -59,6 +59,7 @@ import { NoBreakHyphens, OpenRunnerLink, useRunnerNotice } from "../runners/runn
 import { sessionInfoQueryOptions } from "../sessions/api";
 import { ENDED_NOTICE, endedHow, SESSION_CONFIG, SESSION_DETAILS } from "../sessions/copy";
 import { startedByLine, wasMainLine } from "../sessions/started-by";
+import { AgentProjectsSection } from "./agent-projects-section";
 import { agentsListQueryOptions } from "./api";
 import { BackgroundTaskRow } from "./background-task-row";
 import { CronsSegment } from "./crons-popover";
@@ -399,7 +400,7 @@ function Org({ agent, canConfigure }: { agent: AgentSummary; canConfigure: boole
 }
 
 /**
- * A session's own facts (design §4.2), directly under Org: who started it and when, then its idle rule while it is live,
+ * A session's own facts (design §4.2), under Org and Projects: who started it and when, then its idle rule while it is live,
  * or how it ended once it has, in the notice's words ("Ended 10 Dec, 19:18 · handed back").
  */
 function SessionBlock({ agent }: { agent: AgentSummary }) {
@@ -996,6 +997,7 @@ export function AgentDetails({
         <Now agent={agent} stop={stop} onAgent={onAgent} />
         <SessionsSection agent={agent} />
         <Org agent={agent} canConfigure={canConfigure} />
+        <AgentProjectsSection agent={agent} canConfigure={canConfigure} />
         {session && <SessionBlock agent={agent} />}
         <Work agent={agent} onClose={onClose} />
         <Usage agent={agent} />

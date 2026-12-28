@@ -97,7 +97,7 @@ describe("PUT configure, files", () => {
     const r = await put(changes);
     expect(r.statusCode).toBe(200);
     const body = r.json();
-    expect(body.saved).toEqual({ identity: false, files: true });
+    expect(body.saved).toEqual({ projects: false, identity: false, files: true });
     expect(body.identity).toBeUndefined();
     expect(body.files["persona.md"]).toEqual({
       content: "# Dev\nShip it.\n",
@@ -312,7 +312,7 @@ describe("PUT configure", () => {
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({
       agent: { displayName: "Dev Configured" },
-      saved: { identity: true, files: true },
+      saved: { projects: false, identity: true, files: true },
       restart: { self: true, reports: expect.any(Number) },
     });
     const next = (await get()).json().identity;
@@ -324,6 +324,37 @@ describe("PUT configure", () => {
     const r = await configure({ identity: { displayName: "Nope", version: "0".repeat(64) } });
     expect(r.statusCode).toBe(409);
     expect(r.json().error).toMatchObject({ code: "config_stale", message: CONFIG_STALE });
+  });
+
+  const projectId = async (name: string) =>
+    (await call("POST", "/api/projects", { name })).json().project.id as string;
+
+  test("projects alone: saved, answered as they are now, and nothing restarts", async () => {
+    const id = await projectId("Brownie");
+    const r = await configure({ projects: { add: [id], remove: [] } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({
+      saved: { projects: true, identity: false, files: false },
+      projects: [{ id, agents: [{ ref: await t.refOf("dev") }] }],
+      restart: { self: false, reports: 0 },
+    });
+    expect(r.json().failed).toBeUndefined();
+    const removed = await configure({ projects: { add: [], remove: [id] } });
+    expect(removed.json().projects).toMatchObject([{ id, agents: [] }]);
+  });
+
+  test("empty lists and nothing else, an id in both, and 101 ids are 400", async () => {
+    const id = await projectId("Mindmount");
+    const many = Array.from({ length: 101 }, () => id);
+    for (const projects of [
+      { add: [], remove: [] },
+      { add: [id], remove: [id] },
+      { add: many, remove: [] },
+    ])
+      expect(
+        (await configure({ projects })).statusCode,
+        JSON.stringify(projects).slice(0, 80),
+      ).toBe(400);
   });
 
   test("a body with neither part, or an unknown key, is 400", async () => {

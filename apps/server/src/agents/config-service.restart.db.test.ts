@@ -112,6 +112,7 @@ beforeAll(async () => {
     runtimes,
     configChanges,
     agents: h.svc,
+    projects: { changeForAgent: async () => [] },
     log: { error: () => {} },
     sysbox: async () => "unknown" as const,
     defaultImage: "img:1",
@@ -163,7 +164,7 @@ test("a rename and a model change on a running agent: one pending restart, and i
     },
     human,
   );
-  expect(r.saved).toEqual({ identity: true, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: true });
   expect(r.restart.self).toBe(true);
   await rt.settled();
   // Every request joined the one pending restart: the process is still the first and only one.
@@ -213,7 +214,7 @@ test("a rename and a model change on an idle running agent: one restart, and its
     },
     human,
   );
-  expect(r.saved).toEqual({ identity: true, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: true });
   expect(r.restart.self).toBe(true);
   for (const res of publish.mock.results)
     if (res.type === "return" && res.value.restartPending) seen.push(res.value.restartChanges);
@@ -299,7 +300,7 @@ test("an agent actor's credential change (an agent actor through the config serv
     },
     actor,
   );
-  expect(r.saved).toEqual({ identity: false, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: false, files: true });
   await rt.settled();
   // A turn is open: the process isn't restarted until it ends.
   expect(rt.live().restartPending).toBe(true);

@@ -256,15 +256,15 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 ### 6.2 PR 4: projects on an agent
 
 The Projects field in Configure and New agent, and the section in Agent details.
-- The field sends only live projects. The server changes only live assignments, so archived ones are never dropped (CPO). Agent details lists live projects only, 10 at most, then "and N more" linking to Configure (D).
+- The field sends only live projects. The server changes only live assignments, so archived ones are never dropped (CPO). It sends what was added and removed, never the whole list, so a save doesn't undo what somebody else changed meanwhile. Agent details lists live projects only, 10 at most, then "and N more" linking to Configure (D).
 - **Projects are saved first, as one step.** Configure writes files, then identity, and can end half saved (`apps/server/src/agents/config-service.ts:704-784`). So after all checks, and before any file is written:
   1. shorten the list of every project removed;
   2. save the assignments;
   3. write the list of every project added.
 - If any of these fails, the assignments go back, every list is written from the database, and the whole save fails with nothing stored (CPO).
-- If files or identity fail afterwards, the save bar says "Couldn't save everything. The projects were saved; the rest wasn't." (D, CPO). The Projects field is no longer marked as changed; the rest is.
+- If files or identity fail afterwards, the save bar says "Couldn't save everything. The projects were saved; the rest wasn't." (D, CPO). The Projects field is no longer marked as changed; the rest is. If the files were saved too and only identity failed, it says what it says today: "Configuration saved; identity not saved. Try again."
 - The save bar's consequence line is "@dev gets a note about its projects." (CPO).
-- New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. A Chief of Staff's tool returns the same: created, with the projects that failed (CPO). The message is a toast without a timeout, which DESIGN.md gains (D).
+- New agent creates the agent, then adds its projects. If some fail, the agent exists without those, its page opens as usual, and a message that stays until dismissed names them: "@dev was created, but couldn't be added to Brownie and mindmount. Add them in Configure.", with Configure as a link. With one project it ends "Add it in Configure." (CPO). A Chief of Staff's tool returns the same: created, with the projects that failed (CPO). The message is a toast without a timeout, which DESIGN.md gains (D).
 - **On a Host runner,** with a project picked, the field's note says "@dev runs on a Host runner: other agents on that machine can open these projects' files too." It says "This agent" before there is a handle. In New agent it follows the chosen runner (CPO).
 - **A blocked project,** in the Projects field's note: "The folder shared/brownie needs repair on the drive. Until then, @dev may not have access." Two: "The folders shared/brownie and shared/mindmount need repair on the drive. Until then, …" More: "shared/brownie, shared/mindmount and 3 more". With the Host note, both show, this one first, each with its warning icon, and the help text gives way. DESIGN.md's rule of one note changes with it (D). Agent details shows nothing.
 - A list of failed projects is shortened the same way: "Brownie, mindmount and 3 more".

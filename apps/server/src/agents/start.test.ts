@@ -684,6 +684,27 @@ test("a session reads about its agent's projects", async () => {
   expect(its).toBe(mine);
 });
 
+test.each(["its agent", "its agent's session"])(
+  "a spawned agent reads about its agent's projects, spawned by %s; a persistent agent under the same agent reads of none",
+  async (spawner) => {
+    await seedProject("Brownie", [agent.id]);
+    const session = await seedAgent({ yaml: LEAD_YAML, reportsTo: agent.id, kind: "session" });
+    const spawned = await seedAgent({
+      yaml: LEAD_YAML,
+      kind: "ephemeral",
+      reportsTo: spawner === "its agent" ? agent.id : session.id,
+    });
+    const report = await seedAgent({ yaml: LEAD_YAML, reportsTo: agent.id });
+    for (const a of [agent, spawned, report]) await prepareStart(a, { agentToken: "tok" });
+
+    const its = sharedBlockOf(md(spawned));
+    expect(its).toContain(`${hostRoot(spawned)}/shared/brownie/: the project Brownie`);
+    expect(its.replaceAll(hostRoot(spawned), hostRoot(agent))).toBe(sharedBlockOf(md(agent)));
+    expect(sharedBlockOf(md(report))).toContain("/shared/everyone/");
+    expect(md(report)).not.toMatch(/project|shared\/brownie/i);
+  },
+);
+
 test("a Chief of Staff reads about every project, assigned or not", async () => {
   await t.sql`update agents set chief_of_staff = true where id = ${agent.id}`;
   await seedProject("Brownie", []);

@@ -62,7 +62,7 @@ let api: MockApi;
 
 const result = (over: Partial<ConfigureAgentResponse> = {}): ConfigureAgentResponse => ({
   agent: agentSummary({ ...agent, handle: "ana" }),
-  saved: { identity: true, files: false },
+  saved: { projects: false, identity: true, files: false },
   restart: { self: false, reports: 0 },
   ...over,
 });
@@ -159,7 +159,7 @@ test("Save sends one request: identity with its version, and only the changed fi
       result({
         agent: agentSummary({ ...agent, handle: "ana", displayName: "Ana B" }),
         files: all,
-        saved: { identity: true, files: true },
+        saved: { projects: false, identity: true, files: true },
       }),
     );
   };
@@ -210,7 +210,7 @@ test("a partial save: files are clean, identity stays dirty, the outcome says so
     return json(
       result({
         files: all,
-        saved: { identity: false, files: true },
+        saved: { projects: false, identity: false, files: true },
         failed: "identity",
         message: IDENTITY_NOT_SAVED,
       }),

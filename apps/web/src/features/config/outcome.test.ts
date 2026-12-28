@@ -9,6 +9,7 @@ const line = (
     filesChanged: boolean;
     runningReports: number;
     dockerChanged: boolean;
+    projectsChanged: boolean;
     tense: "before" | "after";
   }>,
 ) =>
@@ -105,4 +106,34 @@ test("after the save, the Docker inside line says the container is being recreat
   expect(line({ filesChanged: true, dockerChanged: true, tense: "after" })).toBe(
     "Recreating @dev's container when idle. Its Docker data is kept.",
   );
+});
+
+const NOTE = "@dev gets a note about its projects.";
+const COLOUR: IdentityKey[] = ["color"];
+const HANDLE: IdentityKey[] = ["handle"];
+test.each([
+  ["alone, running", {}, NOTE, NOTE],
+  ["alone, sleeping", { running: false }, NOTE, NOTE],
+  [
+    "with a file",
+    { filesChanged: true },
+    `Restarts @dev when idle. ${NOTE}`,
+    `Restarting @dev when idle. ${NOTE}`,
+  ],
+  [
+    "with a file, sleeping",
+    { filesChanged: true, running: false },
+    `Applies at next start. ${NOTE}`,
+    `Applies at next start. ${NOTE}`,
+  ],
+  ["with a colour alone", { changedIdentity: COLOUR }, `Saves without a restart. ${NOTE}`, NOTE],
+  [
+    "with a rename",
+    { changedIdentity: HANDLE },
+    `Restarts @dev when idle. ${NOTE}`,
+    `Restarting @dev when idle. ${NOTE}`,
+  ],
+])("changed projects say the agent gets a note: %s", (_case, over, before, after) => {
+  expect(line({ ...over, projectsChanged: true })).toBe(before);
+  expect(line({ ...over, projectsChanged: true, tense: "after" })).toBe(after);
 });

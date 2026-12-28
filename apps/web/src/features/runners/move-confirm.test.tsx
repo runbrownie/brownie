@@ -104,7 +104,7 @@ beforeEach(() => {
             Object.entries(files).map(([f, c]) => [f, file(c.content, `h-${f}-2`)]),
           ),
         },
-        saved: { identity: false, files: true },
+        saved: { projects: false, identity: false, files: true },
         restart: { self: false, reports: 0 },
       });
     },

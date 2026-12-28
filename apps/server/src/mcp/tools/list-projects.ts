@@ -16,7 +16,7 @@ import {
 } from "../server.ts";
 
 /** Projects spec §5: said of a project that someone on a Host runner can open. It never says who. */
-const HOST_WARNING =
+export const HOST_WARNING =
   "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
 
 /** What a Chief of Staff is told about a project's state with every answer that has the project. */

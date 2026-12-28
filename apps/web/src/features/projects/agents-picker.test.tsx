@@ -93,3 +93,10 @@ test("a failed add shows the server's words on its option, which can be picked a
   await userEvent.click(dev as HTMLElement);
   expect(onPick).toHaveBeenCalledWith(refFor("dev"));
 });
+
+test("a filter that matches nothing says so", async () => {
+  await open([agent("dev")]);
+  await userEvent.type(screen.getByRole("combobox"), "zzz");
+  expect(screen.queryByRole("option")).toBeNull();
+  expect(screen.getByText("No agent matches.")).toBeInTheDocument();
+});

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { schema } from "@brownie/db";
 import type { Actor } from "@brownie/shared";
+import { mentionOf } from "@brownie/shared/mentions";
 import { drizzle } from "drizzle-orm/postgres-js";
 import {
   afterAll,
@@ -13,6 +14,7 @@ import {
   test,
   vi,
 } from "vitest";
+import { notices } from "../agents/notices.ts";
 import { setAgentDocs } from "../agents/testing/config-agents.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { AclSync } from "../drive/acl-sync.ts";
@@ -22,6 +24,7 @@ import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
+import { ProjectNotes } from "./project-notes.ts";
 import { ProjectService } from "./project-service.ts";
 
 const TIMEOUT = 10_000;
@@ -52,23 +55,39 @@ afterEach(() => {
 });
 afterAll(() => t.close());
 
-/** Notes and the README have their own tests. */
+/** What a note says, and the README, have their own tests. */
 const notes = { added: async () => {}, removed: async () => {}, changed: async () => {} };
 
-function setup(o: { blockedChanged?: (id: string) => void } = {}) {
+function setup(
+  o: {
+    blockedChanged?: (id: string) => void;
+    /** Notes of its own, in place of those that only record who was asked for. */
+    notes?: (acl: AclSync) => Pick<ProjectNotes, "added" | "removed" | "changed">;
+  } = {},
+) {
   const drive = createFakeDrive({ timeoutMs: TIMEOUT });
   const log = { warn: vi.fn(), error: vi.fn() };
   const acl = new AclSync({ db: t.db, drive, log, ...o });
   syncs.push(acl);
   /** The ids of each `changed`. */
   const changes: string[][] = [];
+  /** The notes and actions asked for, in order. */
+  const told: unknown[][] = [];
   const service = new ProjectService({
     db: t.db,
     acl,
     drive,
-    notes,
+    notes: o.notes?.(acl) ?? {
+      ...notes,
+      added: async (_, project, ids) => void told.push(["added", project.name, ids]),
+      removed: async (_, project, ids) => void told.push(["removed", project.name, ids]),
+    },
     log,
     changed: (ids) => changes.push(ids),
+    actions: {
+      emit: async (_, a) => void told.push([a.verb, a.subject, a.agents]),
+      refused: async () => {},
+    },
   });
   /** The timers' next `ms`, then everything they put in the queue. */
   const pass = async (ms: number) => {
@@ -77,7 +96,7 @@ function setup(o: { blockedChanged?: (id: string) => void } = {}) {
   };
   /** The agents on the list of a project's folder. */
   const has = (folder: string) => drive.acl(projectFolder(folder))?.map((e) => e.principal);
-  return { drive, acl, service, changes, pass, has };
+  return { drive, acl, service, changes, told, log, pass, has };
 }
 type Fake = ReturnType<typeof createFakeDrive>;
 
@@ -141,15 +160,29 @@ async function timeouts<T>(drive: Fake, p: Promise<T>): Promise<T> {
   return p;
 }
 
-/** Until the test ends, no agent can be taken off a project in the database. */
-async function refuseDeletes() {
+/** Until the test ends, no agent can be taken off a project, or off this one, in the database. */
+async function refuseDeletes(project?: string) {
   await t.sql`create function no_delete() returns trigger language plpgsql as
     $$ begin raise exception 'no delete'; end $$`;
-  await t.sql`create trigger no_delete before delete on project_agents
-    for each row execute function no_delete()`;
+  const only = project ? `when (old.project_id = '${project}')` : "";
+  await t.sql.unsafe(`create trigger no_delete before delete on project_agents
+    for each row ${only} execute function no_delete()`);
   onTestFinished(async () => {
     await t.sql`drop function no_delete cascade`;
   });
+}
+
+/** Until the test ends or the answer is called, no agent can be put on a project in the database. */
+async function refuseInserts() {
+  await t.sql`create function no_insert() returns trigger language plpgsql as
+    $$ begin raise exception 'no insert'; end $$`;
+  await t.sql`create trigger no_insert before insert on project_agents
+    for each row execute function no_insert()`;
+  const drop = async () => {
+    await t.sql`drop function if exists no_insert cascade`;
+  };
+  onTestFinished(drop);
+  return drop;
 }
 
 /** The project's folder is away, and something else is at its place. */
@@ -710,14 +743,7 @@ describe("adding and removing agents", () => {
     await block(drive, "brownie");
     await acl.attempt([{ kind: "project", projectId: project.id }]);
     expect(acl.blocked(project.id)).toBe(true);
-    await t.sql`create function no_insert() returns trigger language plpgsql as
-      $$ begin raise exception 'no insert'; end $$`;
-    await t.sql`create trigger no_insert before insert on project_agents
-      for each row execute function no_insert()`;
-    const drop = () => t.sql`drop function if exists no_insert cascade`;
-    onTestFinished(async () => {
-      await drop();
-    });
+    const drop = await refuseInserts();
 
     await expect(service.addAgents(by, project.id, [dev, penny])).rejects.toMatchObject({
       status: 409,
@@ -791,6 +817,414 @@ describe("adding and removing agents", () => {
     expect(await assigned(project.id)).toEqual([dev, penny].sort());
   });
 });
+
+describe("changing an agent's projects in one step", () => {
+  /** Rose is on every project and `dev`, which has a spawned agent, on Old and Older. Nothing is told yet. */
+  async function world() {
+    const s = setup();
+    const [dev, rose] = [await agent("dev"), await agent("rose")];
+    const spawned = await agent(undefined, { kind: "ephemeral", reportsTo: dev });
+    const make = async (name: string, ...agentIds: string[]) =>
+      (await s.service.create(by, { name, agentIds })).project.id;
+    const ids = {
+      old: await make("Old", dev, rose),
+      older: await make("Older", dev, rose),
+      beta: await make("Beta", rose),
+      gamma: await make("Gamma", rose),
+    };
+    // Unlike what an insert gives now, and finer than a JavaScript date.
+    await t.sql`update project_agents set added_by = 'someone', added_at = '2026-01-02T03:04:05.123456Z'
+      where agent_id = ${dev}`;
+    s.changes.splice(0);
+    s.told.splice(0);
+    /** Dev's rows, whole. */
+    const rows = async () =>
+      (
+        await t.sql`select project_id, added_by, added_at::text as at from project_agents
+          where agent_id = ${dev} order by project_id`
+      ).map((r) => ({ ...r }));
+    /** The projects dev has a row in. */
+    const mine = async () => {
+      const on = new Set((await rows()).map((r) => r.project_id));
+      return Object.entries(ids).flatMap(([folder, id]) => (on.has(id) ? [folder] : []));
+    };
+    /** The folders whose lists have dev and its spawned agent. Rose is on each, and nobody else on any. */
+    const listed = () =>
+      Object.keys(ids).filter((folder) => {
+        const on = s.has(folder);
+        const withDev = on?.length !== 1;
+        expect(on, folder).toEqual(withDev ? subjects(dev, spawned, rose) : subjects(rose));
+        return withDev;
+      });
+    return { ...s, dev, rose, spawned, ids, rows, mine, listed };
+  }
+
+  test("two added and one removed: the rows and the lists follow, and each is told once, the removal first", async () => {
+    const { service, changes, told, dev, ids, mine, listed } = await world();
+    const projects = await service.changeForAgent(by, dev, {
+      add: [ids.gamma, ids.beta],
+      remove: [ids.old],
+    });
+
+    expect(await mine()).toEqual(["older", "beta", "gamma"]);
+    expect(listed()).toEqual(["older", "beta", "gamma"]);
+    expect(projects?.map((p) => [p.name, p.agents.some((a) => a.ref === testRef(dev))])).toEqual([
+      ["Beta", true],
+      ["Gamma", true],
+      ["Old", false],
+    ]);
+    expect(changes.map((c) => [...c].sort())).toEqual([[ids.old, ids.beta, ids.gamma].sort()]);
+    expect(told).toEqual([
+      ["removed", "Old", [dev]],
+      ["added", "Gamma", [dev]],
+      ["added", "Beta", [dev]],
+      ["project_agents_removed", "Old", [testRef(dev)]],
+      ["project_agents_added", "Gamma", [testRef(dev)]],
+      ["project_agents_added", "Beta", [testRef(dev)]],
+    ]);
+  });
+
+  test("a removed project's list is written before any row changes, and an added one's after", async () => {
+    const { drive, service, dev, ids, mine } = await world();
+    const seen: [string, string[]][] = [];
+    const { setAcl } = drive;
+    drive.setAcl = async (path, entries) => {
+      if (!path.endsWith(guardOf(""))) seen.push([path, await mine()]);
+      return setAcl(path, entries);
+    };
+    await service.changeForAgent(by, dev, { add: [ids.beta], remove: [ids.old] });
+    expect(seen).toEqual([
+      ["/shared/old", ["old", "older"]],
+      ["/shared/beta", ["older", "beta"]],
+    ]);
+  });
+
+  test.each([
+    ["the first removal's list", "old"],
+    ["the second removal's list", "older"],
+    ["the first add's list", "beta"],
+    ["the second add's list", "gamma"],
+    ["the transaction", undefined],
+  ])("%s fails: rows and lists are as before, with no note and no action", async (name, folder) => {
+    const { drive, service, changes, told, pass, dev, ids, rows, listed } = await world();
+    const rowsBefore = await rows();
+    // The rows as a page reads them when it is told.
+    let atChange: ReturnType<typeof rows> | undefined;
+    changes.push = (...told) => {
+      atChange = rows();
+      return Array.prototype.push.apply(changes, told);
+    };
+    let down = true;
+    if (folder)
+      before(
+        drive,
+        ["setAcl"],
+        (p) => down && p === projectFolder(folder),
+        () => {
+          throw refused();
+        },
+      );
+    else await refuseInserts();
+
+    const error = await service
+      .changeForAgent(by, dev, { add: [ids.beta, ids.gamma], remove: [ids.old, ids.older] })
+      .catch((err) => err);
+    if (folder)
+      expect(error).toMatchObject({
+        status: 503,
+        code: "project_drive_failed",
+        message: "Couldn't save. Try again.",
+      });
+    else expect(String(error.cause)).toContain("no insert");
+    expect(await rows()).toEqual(rowsBefore);
+    down = false;
+    await pass(MINUTE);
+    expect(listed()).toEqual(["old", "older"]);
+    // Once the save is in, a page may have read it, so an undone change is announced.
+    const all = [ids.old, ids.older, ids.beta, ids.gamma].sort();
+    expect(changes.map((c) => [...c].sort())).toEqual(name.includes("add's") ? [all] : []);
+    if (name.includes("add's")) expect(await atChange).toEqual(rowsBefore);
+    expect(told).toEqual([]);
+  });
+
+  test("the drive hangs at an add: the rows are as before, and the late write doesn't stay", async () => {
+    const { drive, service, pass, dev, ids, rows, listed } = await world();
+    const rowsBefore = await rows();
+    let release: (() => void) | undefined;
+    before(
+      drive,
+      ["setAcl"],
+      (p) => !release && p === "/shared/beta",
+      () => {
+        release = drive.holdAll();
+      },
+    );
+    await expect(
+      timeouts(drive, service.changeForAgent(by, dev, { add: [ids.beta], remove: [ids.old] })),
+    ).rejects.toMatchObject({ code: "project_drive_failed" });
+    expect(await rows()).toEqual(rowsBefore);
+    release?.();
+    for (let i = 0; i < 3; i++) await pass(MINUTE);
+    expect(listed()).toEqual(["old", "older"]);
+  });
+
+  test("the undo fails too: the change is announced, and the lists match the rows as they are", async () => {
+    const { drive, service, changes, told, log, pass, dev, ids, mine, listed } = await world();
+    let down = true;
+    before(
+      drive,
+      ["setAcl"],
+      (p) => down && p === "/shared/gamma",
+      () => {
+        throw refused();
+      },
+    );
+    await refuseDeletes(ids.beta);
+
+    const error = await service
+      .changeForAgent(by, dev, { add: [ids.beta, ids.gamma], remove: [ids.old] })
+      .catch((err) => err);
+    expect(String(error.cause)).toContain("no delete");
+    expect(log.error).toHaveBeenCalledWith(
+      {
+        err: error,
+        cause: expect.objectContaining({ code: "project_drive_failed" }),
+        projects: expect.any(Array),
+      },
+      "An agent's projects stay changed, though it failed",
+    );
+    expect(changes.map((c) => [...c].sort())).toEqual([[ids.old, ids.beta, ids.gamma].sort()]);
+    expect(told).toEqual([]);
+    expect(await mine()).toEqual(["older", "beta", "gamma"]);
+    down = false;
+    await pass(MINUTE);
+    expect(listed()).toEqual(["older", "beta", "gamma"]);
+  });
+
+  const blockedError = (stillHasAccess: boolean) => ({
+    status: 409,
+    code: "project_blocked",
+    message:
+      "Couldn't save. The folder shared/beta needs repair on the drive. The server log says what's wrong.",
+    extra: { folder: "beta", stillHasAccess },
+  });
+
+  test("an add of a blocked project is refused before any row changes, and goes through once its folder is repaired", async () => {
+    const { drive, acl, service, changes, dev, ids, rows, mine, listed } = await world();
+    const rowsBefore = await rows();
+    await block(drive, "beta");
+    await acl.attempt([{ kind: "project", projectId: ids.beta }]);
+    expect(acl.blocked(ids.beta)).toBe(true);
+    // A save would fail with an error of its own.
+    const drop = await refuseInserts();
+    const change = { add: [ids.gamma, ids.beta], remove: [ids.old] };
+    await expect(service.changeForAgent(by, dev, change)).rejects.toMatchObject(
+      blockedError(false),
+    );
+    expect(await rows()).toEqual(rowsBefore);
+    expect(changes).toEqual([]);
+
+    await drop();
+    await drive.remove("/shared/beta/other.md");
+    await drive.removeFolder("/shared/beta");
+    const projects = await service.changeForAgent(by, dev, change);
+    expect(projects?.map((p) => p.blocked)).toEqual([false, false, false]);
+    expect(await mine()).toEqual(["older", "beta", "gamma"]);
+    expect(listed()).toEqual(["older", "beta", "gamma"]);
+  });
+
+  test.each([false, true])(
+    "a removal from a blocked project is refused (somebody may still have access: %s)",
+    async (open) => {
+      const { drive, service, changes, told, dev, ids, mine } = await world();
+      await service.addAgents(by, ids.beta, [dev]);
+      changes.splice(0);
+      told.splice(0);
+      await block(drive, "beta");
+      if (open)
+        before(
+          drive,
+          ["setAcl"],
+          (p) => p === AWAY,
+          () => {
+            throw refused();
+          },
+        );
+      await expect(
+        service.changeForAgent(by, dev, { add: [ids.gamma], remove: [ids.beta] }),
+      ).rejects.toMatchObject(blockedError(open));
+      expect(await mine()).toEqual(["old", "older", "beta"]);
+      expect([changes, told]).toEqual([[], []]);
+    },
+  );
+
+  test("an add that is there already and a removal that isn't there: nothing is written or told", async () => {
+    const { drive, service, changes, told, dev, ids, rows } = await world();
+    const rowsBefore = await rows();
+    before(
+      drive,
+      ["stat", "setAcl"],
+      () => true,
+      () => {
+        throw refused();
+      },
+    );
+    expect(await service.changeForAgent(by, dev, { add: [ids.old], remove: [ids.beta] })).toEqual(
+      [],
+    );
+    expect(await rows()).toEqual(rowsBefore);
+    expect([changes, told]).toEqual([[], []]);
+  });
+
+  test("an id given twice, once in capitals, is one project, announced by its stored id", async () => {
+    const { service, changes, dev, ids, mine } = await world();
+    await service.changeForAgent(by, dev, {
+      add: [ids.beta.toUpperCase(), ids.beta],
+      remove: [ids.old, ids.old.toUpperCase()],
+    });
+    expect(await mine()).toEqual(["older", "beta"]);
+    expect(changes.map((c) => [...c].sort())).toEqual([[ids.old, ids.beta].sort()]);
+  });
+
+  test.each(["add", "remove"] as const)(
+    "an id of no live project in `%s` is not found, and nothing changes",
+    async (list) => {
+      const { service, changes, told, dev, ids, rows, listed } = await world();
+      const { project } = await service.create(by, { name: "Archived", agentIds: [dev] });
+      await t.sql`update projects set archived_at = now() where id = ${project.id}`;
+      const rowsBefore = await rows();
+      changes.splice(0);
+      told.splice(0);
+      for (const id of [randomUUID(), "nonsense", project.id]) {
+        const change = { add: [ids.beta], remove: [ids.old] };
+        change[list].push(id);
+        await expect(service.changeForAgent(by, dev, change), id).rejects.toMatchObject({
+          status: 404,
+          code: "project_not_found",
+          message: "Project not found.",
+        });
+      }
+      expect(await rows()).toEqual(rowsBefore);
+      expect(listed()).toEqual(["old", "older"]);
+      expect([changes, told]).toEqual([[], []]);
+    },
+  );
+
+  test("its notes are all asked for at once, so a later change's note comes after them", async () => {
+    const written: string[] = [];
+    let hold: Promise<void> | undefined;
+    let real: ProjectNotes | undefined;
+    const { service } = setup({
+      notes: (acl) => {
+        real = new ProjectNotes({
+          db: t.db,
+          acl,
+          store: {
+            createNotice: async (i) => {
+              await hold;
+              written.push(i.body);
+              return { id: randomUUID() } as never;
+            },
+          },
+          adopt: async () => {},
+          place: async () => ({ driveRoot: "/drive", host: false }),
+          log: { warn: vi.fn() },
+        });
+        return real;
+      },
+    });
+    const dev = await agent("dev");
+    const old = (await service.create(by, { name: "Old", agentIds: [dev] })).project.id;
+    const beta = (await service.create(by, { name: "Beta" })).project.id;
+    await real?.idle();
+    written.splice(0);
+    let release = () => {};
+    hold = new Promise<void>((r) => {
+      release = r;
+    });
+    const removals = vi.spyOn(real as ProjectNotes, "removed");
+
+    const change = service.changeForAgent(by, dev, { add: [beta], remove: [old] });
+    await vi.waitFor(() => expect(removals).toHaveBeenCalledTimes(1));
+    const removal = service.removeAgent(by, beta, dev);
+    await vi.waitFor(() => expect(removals).toHaveBeenCalledTimes(2));
+    release();
+    await Promise.all([change, removal]);
+
+    expect(written).toEqual([
+      expect.stringContaining("Old"),
+      expect.stringContaining("Beta"),
+      expect.stringContaining("Beta"),
+    ]);
+    const [, added, removed] = written;
+    expect(added).toBe(
+      notices.projectAdded({
+        folder: "/drive/shared/beta",
+        name: "Beta",
+        by: mentionOf(by.ref),
+        description: "",
+      }),
+    );
+    expect(removed).toBe(
+      notices.projectRemoved({
+        folder: "/drive/shared/beta",
+        host: false,
+        name: "Beta",
+        by: mentionOf(by.ref),
+      }),
+    );
+  });
+
+  test("a project that somebody else added the agent to since the page was read stays", async () => {
+    const { service, dev, ids, mine, listed } = await world();
+    await service.addAgents(by, ids.gamma, [dev]);
+    await service.changeForAgent(by, dev, { add: [ids.beta], remove: [ids.old] });
+    expect(await mine()).toEqual(["older", "beta", "gamma"]);
+    expect(listed()).toEqual(["older", "beta", "gamma"]);
+  });
+
+  test("the projects can't be read afterwards: the change is made and told, and the answer has none", async () => {
+    const { acl, service, changes, told, dev, ids, mine } = await world();
+    vi.spyOn(acl, "blocked").mockImplementation(() => {
+      if (changes.length > 0) throw new Error("no read");
+      return false;
+    });
+    expect(
+      await service.changeForAgent(by, dev, { add: [ids.beta], remove: [ids.old] }),
+    ).toBeUndefined();
+    expect(await mine()).toEqual(["older", "beta"]);
+    expect(told).toHaveLength(4);
+  });
+});
+
+test.each([
+  ["Chief of Staff", "Chiefs of Staff can open every project."],
+  ["spawned agent", "Only persistent agents can be assigned."],
+])(
+  "a %s has access without being assigned: removing it succeeds and changes nothing, and it can't be added",
+  async (kind, message) => {
+    const { service, changes, told, has } = setup();
+    const [dev, boss] = [await agent("dev"), await chief()];
+    const spawned = await agent(undefined, { kind: "ephemeral", reportsTo: dev });
+    const { project } = await service.create(by, { name: "Brownie", agentIds: [dev] });
+    changes.splice(0);
+    told.splice(0);
+    const id = kind === "Chief of Staff" ? boss : spawned;
+
+    expect(await service.removeAgent(by, project.id, id)).toEqual(project);
+    expect(await service.changeForAgent(by, id, { add: [], remove: [project.id] })).toEqual([]);
+    const refusal = { status: 422, code: "project_agent_kind", message };
+    await expect(service.addAgents(by, project.id, [id])).rejects.toMatchObject(refusal);
+    await expect(
+      service.changeForAgent(by, id, { add: [project.id], remove: [] }),
+    ).rejects.toMatchObject(refusal);
+
+    expect(has("brownie")).toEqual(subjects(dev, spawned, boss));
+    expect((await service.ofAgent(id)).map((p) => p.id)).toEqual([project.id]);
+    expect(await assigned(project.id)).toEqual([dev]);
+    expect([changes, told]).toEqual([[], []]);
+  },
+);
 
 describe("changing the name or the description", () => {
   test("it works at once while the drive hangs, and the folder stays", async () => {
@@ -912,5 +1346,137 @@ describe("reading projects", () => {
     await drive.write("/shared/everyone/other.md", Buffer.from("other"));
     await acl.attempt([{ kind: "shared" }]);
     expect((await service.list()).everyone).toEqual({ blocked: true });
+  });
+});
+
+describe("a new agent's projects", () => {
+  async function made(service: ProjectService, ...names: string[]) {
+    const to: { id: string; name: string }[] = [];
+    for (const name of names) {
+      const { id } = (await service.create(by, { name })).project;
+      to.push({ id, name });
+    }
+    return to;
+  }
+
+  test("named answers each once and in order, and refuses the first id of no live project", async () => {
+    const { service } = setup();
+    const [a, b, old] = await made(service, "Alpha", "Beta", "Old");
+    if (!a || !b || !old) throw new Error("not made");
+    await t.sql`update projects set archived_at = now() where id = ${old.id}`;
+
+    expect(await service.named([b.id, a.id, b.id.toUpperCase()])).toEqual([b, a]);
+    expect(await service.named([])).toEqual([]);
+    for (const id of [randomUUID(), "brownie", old.id])
+      await expect(service.named([a.id, id])).rejects.toMatchObject({
+        status: 404,
+        code: "project_not_found",
+      });
+  });
+
+  test("it is put on each project and on each list", async () => {
+    const { service, has, told } = setup();
+    const to = await made(service, "Alpha", "Beta");
+    const a = await agent();
+    told.splice(0);
+
+    expect(await service.addNewAgent(by, a, to)).toEqual([]);
+    for (const p of to) expect(await assigned(p.id)).toEqual([a]);
+    expect([has("alpha"), has("beta")]).toEqual([subjects(a), subjects(a)]);
+    expect(told.filter((x) => x[0] === "added")).toEqual([
+      ["added", "Alpha", [a]],
+      ["added", "Beta", [a]],
+    ]);
+  });
+
+  test("a blocked project is skipped: the others have the agent, and the answer names it", async () => {
+    const { drive, service, has, log } = setup();
+    const to = await made(service, "Alpha", "Beta", "Gamma");
+    const a = await agent();
+    await block(drive, "beta");
+
+    expect(await service.addNewAgent(by, a, to)).toEqual([to[1]]);
+    expect([has("alpha"), has("gamma")]).toEqual([subjects(a), subjects(a)]);
+    expect(await assigned(to[1]?.id ?? "")).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ project: to[1]?.id }),
+      "Adding a new agent to a project failed",
+    );
+  });
+
+  test("the drive stops answering at the first of five: one try, and all five aren't added", async () => {
+    const { drive, service } = setup();
+    const to = await made(service, "P1", "P2", "P3", "P4", "P5");
+    const a = await agent();
+    const tries = vi.spyOn(service, "addAgents");
+    const release = drive.holdAll();
+
+    expect(await timeouts(drive, service.addNewAgent(by, a, to))).toEqual(to);
+    release();
+    expect(tries).toHaveBeenCalledTimes(1);
+    for (const p of to) expect(await assigned(p.id)).toEqual([]);
+  });
+
+  test("an add that fails and can't be undone leaves the agent on it, so it isn't named", async () => {
+    const { drive, service } = setup();
+    const to = await made(service, "Alpha", "Beta");
+    const a = await agent();
+    await refuseDeletes(to[0]?.id);
+    before(
+      drive,
+      ["setAcl"],
+      (p) => p === projectFolder("alpha"),
+      () => {
+        throw refused();
+      },
+    );
+
+    // Not a drive failure to the caller: the undo's error is, so the next one is tried.
+    expect(await service.addNewAgent(by, a, to)).toEqual([]);
+    for (const p of to) expect(await assigned(p.id)).toEqual([a]);
+  });
+
+  test("a new agent with no row is on none, and all are named", async () => {
+    const { service } = setup();
+    const to = await made(service, "Alpha", "Beta");
+
+    expect(await service.addCreatedAgent(by, async () => undefined, to)).toEqual(to);
+    for (const p of to) expect(await assigned(p.id)).toEqual([]);
+  });
+
+  test("when what it is on can't be read at the end, every failed add is named", async () => {
+    const { service, log } = setup();
+    const to = await made(service, "Alpha", "Beta");
+    const a = await agent();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+    vi.spyOn(service, "addAgents").mockImplementation(async () => {
+      vi.spyOn(t.db, "select").mockImplementationOnce(() => {
+        throw new Error("no read");
+      });
+      throw new Error("no add");
+    });
+
+    expect(await service.addNewAgent(by, a, to)).toEqual(to);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.anything(),
+      "Reading a new agent's projects failed",
+    );
+  });
+
+  test("an add that worked and then failed to answer isn't named", async () => {
+    const { service, log } = setup();
+    const to = await made(service, "Alpha");
+    const a = await agent();
+    const answer = vi.spyOn(service, "get").mockRejectedValueOnce(new Error("no answer"));
+
+    expect(await service.addNewAgent(by, a, to)).toEqual([]);
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(await assigned(to[0]?.id ?? "")).toEqual([a]);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ project: to[0]?.id }),
+      "Adding a new agent to a project failed",
+    );
   });
 });

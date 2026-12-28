@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { AddressLine } from "@/features/agents/address-line";
 import { DescriptionField, DisplayNameField, ManagerField } from "@/features/agents/identity";
 import { MissingSecretLine, ProfileField, ProfileSummary } from "@/features/agents/profile-field";
-import { SandboxRiskBlock, useFullAccess } from "@/features/agents/sandbox-risk";
+import { SandboxRiskBlock, unsandboxed, useFullAccess } from "@/features/agents/sandbox-risk";
 import type { CreateAgentState } from "@/features/agents/use-create-agent-state";
 import { effortLabel } from "@/features/config/effort-field";
 import { KitPicker } from "@/features/config/kits-section";
@@ -33,6 +33,7 @@ import { KITS_COPY } from "@/features/config/messages";
 import { RefusalNote, refusalOf, SpawnPicker, validOf } from "@/features/config/spawning-section";
 import { HarnessPicker } from "@/features/harnesses/harness-picker";
 import { profilesQueryOptions } from "@/features/profiles/api";
+import { ProjectsField } from "@/features/projects/projects-field";
 import { RUNNER_COPY } from "@/features/runners/messages";
 import { RunnerField } from "@/features/runners/runner-field";
 import { GOOGLE_SIGN_IN_MSG } from "@/features/settings/agy-sign-in/google-sign-in";
@@ -73,7 +74,7 @@ const byId = (id: string) => () => document.getElementById(id);
 
 /**
  * The create form as one compound form (composition: explicit parts, no boolean variants): the root owns the <form>
- * and shares the state; `.StartFrom`, `.Harness`, `.ModelEffort`, `.Runner`, `.Credential`, `.Identity`, `.Manager` and `.More` are the pieces a
+ * and shares the state; `.StartFrom`, `.Harness`, `.ModelEffort`, `.Runner`, `.Credential`, `.Identity`, `.Manager`, `.Projects` and `.More` are the pieces a
  * sheet composes, in order.
  */
 function CreateAgentFormRoot({
@@ -164,6 +165,20 @@ function Manager() {
       onChange={s.set.manager}
       error={s.errors.reportsTo}
       help={s.notes.reportsTo}
+    />
+  );
+}
+
+/** The projects it is added to once created. Nothing is preselected. */
+function Projects() {
+  const s = useCreate();
+  return (
+    <ProjectsField
+      value={s.d.projects}
+      onChange={s.set.projects}
+      handle={s.d.handle.trim() || undefined}
+      host={unsandboxed(s.runner)}
+      error={s.errors.projects}
     />
   );
 }
@@ -629,5 +644,6 @@ export const CreateAgentForm = Object.assign(CreateAgentFormRoot, {
   Credential,
   Identity,
   Manager,
+  Projects,
   More,
 });

@@ -75,7 +75,7 @@ function issueSection(i: ProfileIssue): SectionId | undefined {
  * (Same inputs as the page's `dirty` and `errorFiles` in config-page.tsx: keep the three in step.)
  *
  * Which sections hold unsaved edits and which hold an error, from the page's one draft: the files as edited against
- * the files as saved (a yaml key by its value, a whole file by its text), the identity's changed fields, and the
+ * the files as saved (a yaml key by its value, a whole file by its text), the identity's changed fields and projects, and the
  * draft's error issues by the key or file they are on.
  */
 export function sectionMarks(input: {
@@ -83,10 +83,12 @@ export function sectionMarks(input: {
   saved: Readonly<Record<AgentConfigFile, string>>;
   issues: readonly ProfileIssue[];
   identityChanged: readonly IdentityKey[];
+  /** The agent's projects are in Identity. */
+  projectsChanged?: boolean;
 }): SectionMarks {
-  const { files, saved, issues, identityChanged } = input;
+  const { files, saved, issues, identityChanged, projectsChanged } = input;
   const dirty = new Set<SectionId>();
-  if (identityChanged.length > 0) dirty.add("identity");
+  if (identityChanged.length > 0 || projectsChanged) dirty.add("identity");
   for (const f of AGENT_CONFIG_FILES) {
     const section = FILE_SECTION[f];
     if (section && files[f] !== saved[f]) dirty.add(section);

@@ -71,7 +71,7 @@ import {
   type ToolRegistration,
   textResult,
 } from "../server.ts";
-import { mentionsOf, projectView, projectWarnings } from "./list-projects.ts";
+import { HOST_WARNING, mentionsOf, projectView, projectWarnings } from "./list-projects.ts";
 import { toolErrorOf } from "./org-errors.ts";
 
 export type OrgToolDeps = {
@@ -400,6 +400,24 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ...(shortPin(s.pin) ? { pin: shortPin(s.pin) } : {}),
   });
 
+  /** `err` as a project's refusal is said: a stored name it quotes is made one harmless line. */
+  const oneLine = (err: unknown): unknown =>
+    // The refusal of angle brackets has them in its own words, and quotes nothing.
+    !(err instanceof ApiError) || err.code === "project_name_unlistable"
+      ? err
+      : new ApiError(err.status, err.code, inline(err.message), err.extra);
+
+  /** Whether any of these projects has access from a Host runner. A failed read says no: the caller's change is made. */
+  const anyHostAccess = async (ids: string[]): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    try {
+      const { projects } = await d.projects.list();
+      return projects.some((p) => p.hostAccess && ids.includes(p.id));
+    } catch {
+      return false;
+    }
+  };
+
   /**
    * A project tool: what the answer's path needs is read before `run` changes anything, and a refusal that quotes a
    * stored name is made one harmless line.
@@ -425,9 +443,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
           ...warned(...warnings, ...projectWarnings(project)),
         };
       } catch (err) {
-        // The refusal of angle brackets has them in its own words, and quotes nothing.
-        if (!(err instanceof ApiError) || err.code === "project_name_unlistable") throw err;
-        throw new ApiError(err.status, err.code, inline(err.message), err.extra);
+        throw oneLine(err);
       }
     });
 
@@ -757,9 +773,20 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ),
     tool(
       "create_agent",
-      "Create a persistent agent. Only handle and harness are required; reports_to defaults to your owner; the credential is optional when the team has exactly one. Pass profile to copy one in. Pass runner (a runner's name) to choose where it runs; left out, it runs on the team's default runner (or the profile's). A Host runner means full access to that machine and needs a person's confirmation; ask your owner first before using one. When the runner is a Host runner and the harness asks for an acknowledgement, pass its risk id as acknowledged_risk, as a human would.",
+      "Create a persistent agent. Only handle and harness are required; reports_to defaults to your owner; the credential is optional when the team has exactly one. Pass profile to copy one in. Pass runner (a runner's name) to choose where it runs; left out, it runs on the team's default runner (or the profile's). A Host runner means full access to that machine and needs a person's confirmation; ask your owner first before using one. When the runner is a Host runner and the harness asks for an acknowledgement, pass its risk id as acknowledged_risk, as a human would. Pass projects (their names) to add it to projects, as add_to_project does.",
       createAgentToolSchema,
       async (a, actor) => {
+        const asked = a.projects ?? [];
+        // As `add_to_project`: assigning is for a Chief of Staff whose owner is enabled. Before anything is read.
+        if (asked.length > 0 && !actsAsHuman(actor))
+          throw new OrgRefusedError("create_agent with projects isn't available to this agent.");
+        const to: { id: string; name: string }[] = [];
+        for (const name of asked) {
+          const { id, name: stored } = await d.projects.byName(name).catch((err) => {
+            throw oneLine(err);
+          });
+          if (!to.some((p) => p.id === id)) to.push({ id, name: stored });
+        }
         const handle = a.handle.trim().replace(/^@/, "");
         // Left out, the new agent reports to the Chief of Staff's owner.
         const manager: { handle: string; warning?: string } =
@@ -767,7 +794,7 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
             ? await d.agents.managerHandleOf(a.reports_to, d.viewer)
             : { handle: await d.agents.ownerHandleOf(actor) };
         const mentionWarnings: string[] = [];
-        await d.agents.create(
+        const created = await d.agents.create(
           {
             ...(a.profile !== undefined ? { profile: a.profile.trim() } : {}),
             handle,
@@ -785,13 +812,29 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
           actor,
           mentionWarnings,
         );
+        const notAdded = await d.projects.addCreatedAgent(
+          actor,
+          () => d.agentByRef(created.ref),
+          to,
+        );
         const mention = (await d.facing({ handles: [handle] })).mention(handle);
+        const added = to.filter((p) => !notAdded.some((n) => n.id === p.id));
+        const missed = shortList(notAdded.map((p) => inline(p.name)));
+        const onHost = await anyHostAccess(added.map((p) => p.id));
         return {
           handle,
           mention,
           status: "created",
           note: `${mention} is created and starts when it gets its first message.`,
-          ...warned(manager.warning, ...mentionWarnings),
+          ...(to.length > 0 ? { projects: added.map((p) => inline(p.name)) } : {}),
+          ...warned(
+            manager.warning,
+            ...mentionWarnings,
+            notAdded.length > 0
+              ? `@${handle} was created, but couldn't be added to ${missed}. Add it with add_to_project.`
+              : undefined,
+            onHost ? HOST_WARNING : undefined,
+          ),
         };
       },
     ),

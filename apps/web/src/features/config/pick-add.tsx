@@ -17,6 +17,7 @@ export function PickAddMany({
   label,
   options,
   emptyText,
+  noMatchesText,
   renderOption,
   renderGroup,
   groupRows,
@@ -34,6 +35,8 @@ export function PickAddMany({
   label: string;
   options: ComboOption[];
   emptyText: string;
+  /** What a filter that matches nothing says, in place of "No matches.". */
+  noMatchesText?: string;
   renderOption?: (o: ComboOption) => ReactNode;
   renderGroup?: (group: string, match?: [number, number]) => ReactNode;
   /** Each group is a row, collapsed on opening, whose box adds or removes all of it; options show checkboxes. */
@@ -113,6 +116,7 @@ export function PickAddMany({
         onValueChange={(v) => add([v])}
         options={options}
         emptyText={emptyText}
+        noMatchesText={noMatchesText}
         aria-label={label}
         renderOption={renderOption}
         renderGroup={renderGroup}

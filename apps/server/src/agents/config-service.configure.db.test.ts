@@ -4,16 +4,20 @@ import {
   CHIEF_SANDBOXED_ONLY,
   type ConfigureAgentBody,
   HOST_RUNNERS_OFF,
+  needsRepair,
+  REST_NOT_SAVED,
   RUNNER_FIXED,
 } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { CONFIG_STALE } from "../config-docs/documents.ts";
+import { AclSync } from "../drive/acl-sync.ts";
 import { ApiError } from "../errors.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { ProjectService } from "../projects/project-service.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import { ConfigResolver } from "./config-resolver.ts";
@@ -27,6 +31,8 @@ import { insertAgent } from "./testing/rows.ts";
 
 let h: AgentServiceHarness;
 let cfg: ConfigService;
+let projects: ProjectService;
+let acl: AclSync;
 const human: Actor = { kind: "human", ref: "k7x2m9qd", handle: "or" };
 /** Whether the configured agent has a running process (what the file restart check needs). */
 let running = false;
@@ -113,7 +119,16 @@ beforeAll(async () => {
     kits: h.kits,
     profiles: { scan: async () => {} },
   });
+  acl = new AclSync({ db: h.db, drive: h.drive, log: { warn: () => {}, error: () => {} } });
+  projects = new ProjectService({
+    db: h.db,
+    acl,
+    drive: h.drive,
+    notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+    log: { warn: () => {}, error: () => {} },
+  });
   cfg = new ConfigService({
+    projects,
     db: h.db,
     store: h.configs,
     resolver,
@@ -141,6 +156,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await drainAppends();
+  acl.stop();
   await h.close();
 });
 beforeEach(async () => {
@@ -181,7 +197,7 @@ test("a turn ending mid-edit doesn't make the identity stale (activity, status a
     started_credential_id = ${credId ?? null} where id = ${(await rowOf("dev")).id}`;
   expect(await updated()).not.toBe(was);
   const r = await configure("dev", { identity: { displayName: "Dev One", version } });
-  expect(r.saved).toEqual({ identity: true, files: false });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: false });
   expect((await rowOf("dev")).displayName).toBe("Dev One");
 });
 
@@ -222,7 +238,7 @@ test("a valid identity and agent.yaml change save both and restart the agent", a
     identity: { description: "Builds things.", version: await versionOf("dev") },
     files: { "agent.yaml": { content: `${before}model: opus\n`, baseHash: await yamlHash("dev") } },
   });
-  expect(r.saved).toEqual({ identity: true, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: true });
   expect(r.failed).toBeUndefined();
   expect(r.restart.self).toBe(true);
   expect(r.files?.["agent.yaml"].content).toContain("model: opus");
@@ -233,7 +249,7 @@ test("a valid identity and agent.yaml change save both and restart the agent", a
 
 test("a colour alone saves without any restart", async () => {
   const r = await configure("dev", { identity: { color: 3, version: await versionOf("dev") } });
-  expect(r.saved).toEqual({ identity: true, files: false });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: false });
   expect(r.restart).toEqual({ self: false, reports: 0 });
   expect(h.runtimes.requestRestart).not.toHaveBeenCalled();
   expect((await rowOf("dev")).color).toBe(3);
@@ -293,7 +309,7 @@ test("an identity write that fails after the files are written: files saved, ide
       "agent.yaml": { content: `${before}effort: high\n`, baseHash: await yamlHash("boss") },
     },
   });
-  expect(r.saved).toEqual({ files: true, identity: false });
+  expect(r.saved).toEqual({ projects: false, files: true, identity: false });
   expect(r.failed).toBe("identity");
   expect(r.message).toBe("Configuration saved; identity not saved. Try again.");
   expect(r.identity).toBeUndefined();
@@ -323,7 +339,7 @@ test("a files+identity save asks the agent's restart from both halves, file chec
       "agent.yaml": { content: `${before}model: opus\n`, baseHash: await yamlHash("boss") },
     },
   });
-  expect(r.saved).toEqual({ identity: true, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: true });
   // Both join one pending restart in the runtime (config-service.restart.db.test.ts): the file check first, carried by
   // the identity's after-step once both writes committed (an idle agent's restart begins on the first request), then
   // the identity's own (no `current`). No second file check follows.
@@ -367,7 +383,7 @@ test("the after-save step failing once both writes committed: logged, and the sa
       "agent.yaml": { content: `${before}effort: low\n`, baseHash: await yamlHash("taken") },
     },
   });
-  expect(r.saved).toEqual({ identity: true, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: true, files: true });
   expect(r.failed).toBeUndefined();
   expect(r.agent.description).toBe("Still saved.");
   expect(await yamlOf("taken")).toContain("effort: low");
@@ -410,7 +426,7 @@ test("a files-only configure carries no identity", async () => {
       "agent.yaml": { content: `${before}model: opus\n`, baseHash: await yamlHash("taken") },
     },
   });
-  expect(r.saved).toEqual({ identity: false, files: true });
+  expect(r.saved).toEqual({ projects: false, identity: false, files: true });
   expect(r.identity).toBeUndefined();
 });
 
@@ -908,4 +924,321 @@ test.each([
     expect(await refusal(call)).toMatchObject({ status: 409, message: BUILT_IN("secrets") });
     expect(await yamlOf(chief.handle)).not.toContain("GH_TOKEN");
   }
+});
+
+describe("projects in a save", () => {
+  let or: Actor;
+  let alpha: string;
+  let beta: string;
+  beforeAll(async () => {
+    const [p] = await h.sql<{ ref: string }[]>`select ref from principals where handle = 'or'`;
+    or = { kind: "human", ref: p?.ref ?? "", handle: "or" };
+    alpha = (await projects.create(or, { name: "Alpha" })).project.id;
+    beta = (await projects.create(or, { name: "Beta" })).project.id;
+  });
+
+  const assignedTo = async (handle: string) =>
+    (
+      await h.sql<{ name: string }[]>`
+        select p.name from project_agents a join projects p on p.id = a.project_id
+        where a.agent_id = ${(await rowOf(handle)).id} order by p.name`
+    ).map((r) => r.name);
+  const fresh = async () => {
+    const handle = `p-${++runtimeTargets}`;
+    await create(handle);
+    return handle;
+  };
+  const yamlChange = async (handle: string, line = "model: opus") => ({
+    "agent.yaml": {
+      content: `${await yamlOf(handle)}${line}\n`,
+      baseHash: await yamlHash(handle),
+    },
+  });
+  const add = (...ids: string[]) => ({ add: ids, remove: [] });
+
+  test("projects, files and identity in one save: all stored, and the lists are written before the first file", async () => {
+    const target = await fresh();
+    await configure(target, { projects: add(alpha) }, or);
+    const order: string[] = [];
+    const setAcl = h.drive.setAcl.bind(h.drive);
+    vi.spyOn(h.drive, "setAcl").mockImplementation(async (path, entries) => {
+      order.push(path);
+      return setAcl(path, entries);
+    });
+    const write = h.configs.write.bind(h.configs);
+    vi.spyOn(h.configs, "write").mockImplementation(async (...args) => {
+      order.push("files");
+      return write(...args);
+    });
+    const r = await configure(
+      target,
+      {
+        projects: { add: [beta], remove: [alpha] },
+        files: await yamlChange(target),
+        identity: { description: "All three.", version: await versionOf(target) },
+      },
+      or,
+    );
+    expect(r.saved).toEqual({ projects: true, identity: true, files: true });
+    expect(r.failed).toBeUndefined();
+    expect(r.projects?.map((p) => p.name)).toEqual(["Alpha", "Beta"]);
+    expect(await assignedTo(target)).toEqual(["Beta"]);
+    expect(await yamlOf(target)).toContain("model: opus");
+    expect((await rowOf(target)).description).toBe("All three.");
+    expect(
+      order.filter((p) => p === "/shared/alpha" || p === "/shared/beta" || p === "files"),
+    ).toEqual(["/shared/alpha", "/shared/beta", "files"]);
+  });
+
+  test.each([
+    [
+      "a stale identity version",
+      async () => ({ identity: { displayName: "x", version: "stale" } }),
+    ],
+    [
+      "a taken handle",
+      async (h: string) => ({ identity: { handle: "taken", version: await versionOf(h) } }),
+    ],
+    [
+      "an invalid agent.yaml",
+      async (h: string) => ({ files: await yamlChange(h, "nonsense: true") }),
+    ],
+    [
+      "an old file hash",
+      async (h: string) => ({
+        files: { "agent.yaml": { content: await yamlOf(h), baseHash: "0".repeat(64) } },
+      }),
+    ],
+  ])("%s refuses the save before the projects", async (_n, part) => {
+    const target = await fresh();
+    const change = vi.spyOn(projects, "changeForAgent");
+    await refusal(configure(target, { projects: add(alpha), ...(await part(target)) }, or));
+    expect(change).not.toHaveBeenCalled();
+    expect(await assignedTo(target)).toEqual([]);
+  });
+
+  test("an archived, a spawned and a session's agent are refused before the projects", async () => {
+    const parent = await rowOf("taken");
+    await insertAgent(h.sql, {
+      id: "p-old",
+      handle: "p-old",
+      archived: true,
+      reportsTo: parent.id,
+    });
+    await insertAgent(h.sql, {
+      id: "p-kid",
+      handle: "p-kid",
+      kind: "ephemeral",
+      reportsTo: parent.id,
+    });
+    await insertAgent(h.sql, {
+      id: "p-ses",
+      handle: "p-ses",
+      kind: "session",
+      reportsTo: parent.id,
+    });
+    const change = vi.spyOn(projects, "changeForAgent");
+    for (const [handle, code] of [
+      ["p-old", "agent_archived"],
+      ["p-kid", "ephemeral_agent"],
+      ["p-ses", expect.any(String)],
+    ] as const) {
+      const err = await refusal(configure(handle, { projects: add(alpha) }, or));
+      expect(err.code, handle).toEqual(code);
+    }
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  test("the projects failing is the save's failure: files and identity are untouched", async () => {
+    const target = await fresh();
+    const blocked = new ApiError(409, "project_blocked", `Couldn't save. ${needsRepair("alpha")}`);
+    vi.spyOn(projects, "changeForAgent").mockRejectedValueOnce(blocked);
+    const before = await yamlOf(target);
+    const err = await refusal(
+      configure(
+        target,
+        {
+          projects: add(alpha),
+          files: await yamlChange(target),
+          identity: { displayName: "No", version: await versionOf(target) },
+        },
+        or,
+      ),
+    );
+    expect(err).toBe(blocked);
+    expect(await yamlOf(target)).toBe(before);
+    expect((await rowOf(target)).displayName).toBe(target);
+  });
+
+  test("the files failing after the projects: 200, the rest not saved", async () => {
+    const target = await fresh();
+    const before = await yamlOf(target);
+    const files = await yamlChange(target);
+    const identity = { displayName: "No", version: await versionOf(target) };
+    vi.spyOn(h.configs, "write").mockRejectedValueOnce(new Error("db down"));
+    const r = await configure(target, { projects: add(alpha), files, identity }, or);
+    expect(r).toMatchObject({ failed: "rest", message: REST_NOT_SAVED });
+    expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+    expect(r.projects?.map((p) => p.name)).toEqual(["Alpha"]);
+    expect(r.restart).toEqual({ self: false, reports: 0 });
+    expect(await assignedTo(target)).toEqual(["Alpha"]);
+    expect(await yamlOf(target)).toBe(before);
+    expect((await rowOf(target)).displayName).toBe(target);
+  });
+
+  test("identity failing with no files after the projects: the rest not saved", async () => {
+    const target = await fresh();
+    const identity = { displayName: "No", version: await versionOf(target) };
+    vi.spyOn(h.svc, "writePlan").mockRejectedValueOnce(new Error("db down"));
+    const r = await configure(target, { projects: add(alpha), identity }, or);
+    expect(r).toMatchObject({ failed: "rest", message: REST_NOT_SAVED });
+    expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+    expect(await assignedTo(target)).toEqual(["Alpha"]);
+  });
+
+  test("identity failing after the files still says so, with the projects saved", async () => {
+    const target = await fresh();
+    const identity = { displayName: "No", version: await versionOf(target) };
+    vi.spyOn(h.svc, "writePlan").mockRejectedValueOnce(new Error("db down"));
+    const r = await configure(
+      target,
+      { projects: add(alpha), files: await yamlChange(target), identity },
+      or,
+    );
+    expect(r.failed).toBe("identity");
+    expect(r.message).toBe("Configuration saved; identity not saved. Try again.");
+    expect(r.saved).toEqual({ projects: true, identity: false, files: true });
+  });
+
+  test("the agent archived while the projects are saved: its files and row are untouched", async () => {
+    const target = await fresh();
+    const before = await yamlOf(target);
+    const files = await yamlChange(target);
+    const identity = { displayName: "No", version: await versionOf(target) };
+    const real = projects.changeForAgent.bind(projects);
+    vi.spyOn(projects, "changeForAgent").mockImplementationOnce(async (...args) => {
+      const out = await real(...args);
+      await h.sql`update agents set archived_at = now() where id = ${args[1]}`;
+      return out;
+    });
+    const write = vi.spyOn(h.configs, "write");
+    const writePlan = vi.spyOn(h.svc, "writePlan");
+    const r = await configure(target, { projects: add(alpha), files, identity }, or);
+    expect(r).toMatchObject({ failed: "rest", message: REST_NOT_SAVED });
+    expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+    expect(write).not.toHaveBeenCalled();
+    expect(writePlan).not.toHaveBeenCalled();
+    expect(await yamlOf(target)).toBe(before);
+    expect((await rowOf(target)).displayName).toBe(target);
+  });
+
+  test.each([
+    [
+      "now reports to the agent",
+      async (manager: string, agentId: string) => {
+        await h.sql`update agents set reports_to = ${agentId} where id = ${(await rowOf(manager)).id}`;
+      },
+    ],
+    [
+      "is archived",
+      async (manager: string) => {
+        await h.sql`update agents set archived_at = now() where id = ${(await rowOf(manager)).id}`;
+      },
+    ],
+  ])(
+    "a new manager that %s while the projects are saved: the rest not saved",
+    async (_n, spoil) => {
+      const target = await fresh();
+      const manager = await fresh();
+      const before = await yamlOf(target);
+      const was = (await rowOf(target)).reportsTo;
+      const files = await yamlChange(target);
+      const identity = { reportsTo: manager, version: await versionOf(target) };
+      const real = projects.changeForAgent.bind(projects);
+      vi.spyOn(projects, "changeForAgent").mockImplementationOnce(async (...args) => {
+        const out = await real(...args);
+        await spoil(manager, args[1]);
+        return out;
+      });
+      const r = await configure(target, { projects: add(alpha), files, identity }, or);
+      expect(r).toMatchObject({ failed: "rest", message: REST_NOT_SAVED });
+      expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+      expect(await assignedTo(target)).toEqual(["Alpha"]);
+      expect(await yamlOf(target)).toBe(before);
+      expect((await rowOf(target)).reportsTo).toBe(was);
+    },
+  );
+
+  test("projects alone: no restart is requested, even for a running agent", async () => {
+    running = true;
+    const target = await fresh();
+    const r = await configure(target, { projects: add(alpha) }, or);
+    expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+    expect(r.restart).toEqual({ self: false, reports: 0 });
+    expect(h.runtimes.requestRestart).not.toHaveBeenCalled();
+  });
+
+  test("projects alone, the agent archived during the wait: saved, and nothing failed", async () => {
+    const target = await fresh();
+    const real = projects.changeForAgent.bind(projects);
+    vi.spyOn(projects, "changeForAgent").mockImplementationOnce(async (...args) => {
+      const out = await real(...args);
+      await h.sql`update agents set archived_at = now() where id = ${args[1]}`;
+      return out;
+    });
+    const r = await configure(target, { projects: add(alpha) }, or);
+    expect(r.failed).toBeUndefined();
+    expect(r.message).toBeUndefined();
+    expect(r.saved).toEqual({ projects: true, identity: false, files: false });
+    expect(r.projects?.map((p) => p.name)).toEqual(["Alpha"]);
+  });
+
+  test("the changed projects unread: saved all the same, and none are answered", async () => {
+    const target = await fresh();
+    vi.spyOn(projects, "changeForAgent").mockResolvedValueOnce(undefined);
+    const r = await configure(target, { projects: add(alpha) }, or);
+    expect(r.saved.projects).toBe(true);
+    expect(r.projects).toBeUndefined();
+  });
+
+  test("once the projects are saved, a failed read or restart check doesn't fail the answer", async () => {
+    running = true;
+    const target = await fresh();
+    const identity = { color: 4, version: await versionOf(target) };
+    const files = await yamlChange(target);
+    const check = vi
+      .spyOn(ConfigChanges.prototype, "checkRestart")
+      .mockRejectedValueOnce(new Error("db down"));
+    const real = h.svc.planUpdate.bind(h.svc);
+    vi.spyOn(h.svc, "planUpdate").mockImplementation(async (...args) => {
+      const plan = await real(...args);
+      return {
+        ...plan,
+        after: async () => {
+          throw new Error("bus down");
+        },
+      };
+    });
+    const summary = h.svc.summary.bind(h.svc);
+    let reads = 0;
+    vi.spyOn(h.svc, "summary").mockImplementation(async (...args) => {
+      if (++reads > 1) throw new Error("db down");
+      return summary(...args);
+    });
+    const writePlan = h.svc.writePlan.bind(h.svc);
+    vi.spyOn(h.svc, "writePlan").mockImplementationOnce(async (plan) => {
+      await writePlan(plan);
+      // The read back of what was written.
+      vi.spyOn(
+        cfg as unknown as { identityOf: () => Promise<unknown> },
+        "identityOf",
+      ).mockRejectedValueOnce(new Error("db down"));
+    });
+    const r = await configure(target, { projects: add(alpha), files, identity }, or);
+    expect(check).toHaveBeenCalled();
+    expect(r.saved).toEqual({ projects: true, identity: true, files: true });
+    expect(r.failed).toBeUndefined();
+    expect(r.identity).toBeUndefined();
+    expect(r.agent.handle).toBe(target);
+  });
 });

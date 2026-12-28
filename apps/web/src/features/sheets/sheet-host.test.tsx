@@ -1,13 +1,15 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { NO_OUTCOME } from "@/components/forms/form-outcome";
+import { projectsOptions } from "@/features/projects/api";
 import { createQueryClient } from "@/lib/query-client";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json, mockApi } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
 import { useSheetDraft } from "./drafts";
+import { useFocusOnOpen } from "./focus-on-open";
 import { SheetFormFooter } from "./form-footer";
 import { type BodyProps, sheetBodies } from "./sheet-bodies";
 import {
@@ -232,6 +234,14 @@ test("typing in a body's field re-renders neither SheetHost nor the shell above 
   expect(hostRenders).toBe(before);
 });
 
+test("new-agent prefetches the projects with its other lists", () => {
+  const prefetchQuery = vi.fn(() => Promise.resolve());
+  restoreBodies["new-agent"]?.prefetch({ prefetchQuery } as never, {});
+  expect(
+    prefetchQuery.mock.calls.map((c) => (c as unknown as [{ queryKey: unknown }])[0].queryKey),
+  ).toContainEqual(projectsOptions.queryKey);
+});
+
 test("edit-schedule prefetches the detail and the live agents only (edit mode never reads the ended list)", () => {
   const prefetchQuery = vi.fn(() => Promise.resolve());
   restoreBodies["edit-schedule"]?.prefetch({ prefetchQuery } as never, { key: "S-3" });
@@ -280,6 +290,41 @@ test("each open has its own opener: one started from the page body doesn't retur
     act(() => closeSheet());
     await waitFor(() => expect(dialog()).toBeNull());
     expect(document.activeElement).not.toBe(button);
+  } finally {
+    button.remove();
+  }
+});
+
+/** Focuses its field on mount, as every form does. */
+function FocusingStub() {
+  const form = useRef<HTMLFormElement>(null);
+  useFocusOnOpen(form);
+  return (
+    <form ref={form}>
+      <input aria-label="Name" />
+    </form>
+  );
+}
+
+test("a sheet returns focus to its opener also when its body was loaded before", async () => {
+  sheetBodies["new-kit"] = {
+    load: async () => ({ default: FocusingStub as never }),
+    prefetch: () => {},
+    title: "New kit",
+  };
+  await shell();
+  const button = document.createElement("button");
+  document.body.append(button);
+  try {
+    for (const _open of ["loads the body", "has it"]) {
+      button.focus();
+      act(() => openSheet({ kind: "new-kit" }));
+      const name = await screen.findByRole("textbox", { name: "Name" });
+      await waitFor(() => expect(name).toHaveFocus());
+      act(() => closeSheet());
+      await waitFor(() => expect(name).not.toBeInTheDocument());
+      await waitFor(() => expect(document.activeElement).toBe(button));
+    }
   } finally {
     button.remove();
   }
@@ -414,3 +459,49 @@ test.each([
     expect(heading).toHaveClass("flex-col", "flex-1", "min-w-0");
   },
 );
+
+test("a sheet that replaces an open one still returns focus to the first one's opener", async () => {
+  sheetBodies["new-kit"] = {
+    load: async () => ({ default: FocusingStub as never }),
+    prefetch: () => {},
+    title: "New kit",
+  };
+  await shell();
+  const button = document.createElement("button");
+  document.body.append(button);
+  try {
+    button.focus();
+    act(() => openSheet({ kind: "new-task" }));
+    await screen.findByRole("dialog", { name: "New task" });
+    act(() => openSheet({ kind: "new-kit" }));
+    const name = await screen.findByRole("textbox", { name: "Name" });
+    await waitFor(() => expect(name).toHaveFocus());
+    act(() => closeSheet());
+    await waitFor(() => expect(name).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  } finally {
+    button.remove();
+  }
+});
+
+test("a sheet doesn't take focus back from what took it while the sheet was closing", async () => {
+  await shell();
+  const button = document.createElement("button");
+  const composer = document.createElement("textarea");
+  document.body.append(button, composer);
+  try {
+    button.focus();
+    act(() => openSheet({ kind: "new-task" }));
+    const dialog = await screen.findByRole("dialog", { name: "New task" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    act(() => closeSheet());
+    composer.focus();
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    // The sheet's own focus return runs a tick after it has left.
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(composer).toHaveFocus();
+  } finally {
+    button.remove();
+    composer.remove();
+  }
+});

@@ -4,7 +4,7 @@ import {
   type AgentSummary,
   ApiError,
   agentConfigFilesFor,
-  IDENTITY_NOT_SAVED,
+  type ConfigureAgentResponse,
   type ProfileIssue,
   type RunnerView,
 } from "@brownie/shared";
@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { visibleControls } from "@/components/untrusted-text";
 import { isTerminated } from "@/features/agents/is-terminated";
 import { unsandboxed } from "@/features/agents/sandbox-risk";
 import { isRunning, useHandle, useRunningReports } from "@/features/agents/use-agent-index";
@@ -61,7 +62,13 @@ import { ConfigStatusLine, type RenameStatus, SpawnedNote, TerminatedNote } from
 import { setConfigDirty } from "./dirty-store";
 import { dockerSaveRecreates, runnerIn } from "./docker-section-state";
 import type { IdentityDraft } from "./identity";
-import { CONFIG_COPY, CONFIG_PAGE_COPY, CONFIG_PAGE_MSG, IDENTITY_COPY } from "./messages";
+import {
+  CONFIG_COPY,
+  CONFIG_PAGE_COPY,
+  CONFIG_PAGE_MSG,
+  IDENTITY_COPY,
+  projectsNote,
+} from "./messages";
 import { outcomeLine } from "./outcome";
 import {
   clearTransient,
@@ -336,14 +343,16 @@ function AgentConfigEditor({
     [agent.harness, agent.chiefOfStaff],
   );
 
-  // One draft: the files and the identity (spec §13.3a).
-  const dirty = state.dirty.size > 0 || draft.identity.changed.length > 0;
+  // One draft: the files, the identity (spec §13.3a) and the projects.
+  const inProfile = state.dirty.size > 0 || draft.identity.changed.length > 0;
+  const dirty = inProfile || draft.projects.changed;
   const running = isRunning(agent);
-  // Save as profile (a sheet over this page) says so when the page holds more than the saved files.
+  // Save as profile (a sheet over this page) says so when the page holds more than the saved files. A
+  // profile has no projects, so they don't count.
   useEffect(() => {
-    setConfigDirty(agentRef, dirty);
+    setConfigDirty(agentRef, inProfile);
     return () => setConfigDirty(agentRef, false);
-  }, [agentRef, dirty]);
+  }, [agentRef, inProfile]);
   // The saved files the marks compare against: what the config query holds.
   const saved = useQuery(agentConfigQueryOptions(agentRef)).data;
   const savedFiles = saved?.files;
@@ -356,8 +365,9 @@ function AgentConfigEditor({
         ) as Record<AgentConfigFile, string>,
         issues: state.issues,
         identityChanged: draft.identity.changed,
+        projectsChanged: draft.projects.changed,
       }),
-    [state.files, state.issues, savedFiles, draft.identity.changed],
+    [state.files, state.issues, savedFiles, draft.identity.changed, draft.projects.changed],
   );
   const jump = useSectionJump(section);
   const errorFiles = useMemo(
@@ -394,6 +404,23 @@ function AgentConfigEditor({
     }),
     [draftIdentity, setOutcome, undoPending, spawned],
   );
+  // The runner it is on, the saved one and the draft's: other agents there may read its projects before and after a move.
+  const onHost = [savedRunnerName, runnerIn(state.files["agent.yaml"])]
+    .map((name) =>
+      runnerNamed(runners.data?.runners, name, agent.runner, runners.data?.defaultRunner),
+    )
+    .concat(agent.runner ?? undefined)
+    .some(unsandboxed);
+  const projects = {
+    ...draft.projects,
+    host: onHost,
+    set: (next: string[]) => {
+      setOutcome(clearTransient);
+      setRename(null);
+      setRestored(null);
+      draft.projects.set(next);
+    },
+  };
   const formActions = useMemo(
     (): AgentConfigDraft["actions"] => ({
       ...actions,
@@ -451,12 +478,17 @@ function AgentConfigEditor({
     const before = draft.identity.saved.handle;
     const moveTo = knownMove(state.saved?.["agent.yaml"], files["agent.yaml"])?.to;
     // What the save is doing once it stands, from the draft as it was sent.
-    const doing = (handle: string, pendingMove?: AgentSummary["pendingMove"]) =>
-      moveTo
-        ? // A move waiting on other live sessions says so (CPO clarification 29).
-          pendingMove
-          ? MOVE_COPY.waitsForSessions(pendingMove.to)
-          : MOVE_COPY.movingWhenIdle(handle, moveTo.label)
+    const doing = ({ agent: { handle, pendingMove }, saved, projects }: ConfigureAgentResponse) => {
+      // An empty list: the agent had them all already, and gets no note.
+      const projectsChanged = saved.projects && projects?.length !== 0;
+      return moveTo
+        ? joinNotices(
+            // A move waiting on other live sessions says so (CPO clarification 29).
+            pendingMove
+              ? MOVE_COPY.waitsForSessions(pendingMove.to)
+              : MOVE_COPY.movingWhenIdle(handle, moveTo.label),
+            projectsChanged ? projectsNote(handle) : undefined,
+          )
         : outcomeLine({
             handle,
             running,
@@ -468,8 +500,10 @@ function AgentConfigEditor({
               files["agent.yaml"],
               sandboxedOf,
             ),
+            projectsChanged,
             tense: "after",
           });
+    };
     setRestored(null);
     // The harness's `localRisk` is the server's: a save is not judged until the list is in (an unloaded list reads as no
     // risk). A list that can't be had leaves the judgement to the server, which refuses an unacknowledged switch.
@@ -525,30 +559,31 @@ function AgentConfigEditor({
   /** The save itself, once nothing more is asked; `ack` is the acknowledgement the draft needs. */
   async function commit(
     ack: { acknowledgedRisk: string } | undefined,
-    doing: (handle: string, pendingMove?: AgentSummary["pendingMove"]) => string | undefined,
+    doing: (r: ConfigureAgentResponse) => string | undefined,
     before: string,
   ) {
     try {
       const r = await actions.save(ack);
-      if (r) risk.reset();
+      // With the rest not saved, a move is still an edit, and so is its acknowledgement.
+      if (r && r.failed !== "rest") risk.reset();
       // A rename says so in the status region (no toast: the page is still here), with its Undo.
       if (r?.saved.identity && r.agent.handle !== before)
         setRename({ from: before, to: r.agent.handle, pending: false });
       // Null: refused (the issues land on their fields and tabs) or stale (the stale line shows, from `meta`). A
-      // partial save (the files saved, the identity didn't) says so in the spec's words; only the identity stays dirty.
+      // partial save says so in the server's words; what it didn't save stays dirty.
       setOutcome(
         !r
           ? { kind: "error", text: CONFIG_PAGE_MSG.hasErrors }
           : r.failed
-            ? { kind: "error", text: IDENTITY_NOT_SAVED }
+            ? { kind: "error", text: r.message ?? CONFIG_PAGE_MSG.couldntSave }
             : {
                 kind: "saved",
                 text: CONFIG_PAGE_MSG.saved,
-                consequence: doing(r.agent.handle, r.agent.pendingMove),
+                consequence: doing(r),
               },
       );
-    } catch {
-      setOutcome({ kind: "error", text: CONFIG_PAGE_MSG.couldntSave });
+    } catch (e) {
+      setOutcome({ kind: "error", text: refusalText(e) });
     }
   }
 
@@ -610,7 +645,10 @@ function AgentConfigEditor({
   const consequence = dirty
     ? joinNotices(
         moveTarget
-          ? MOVE_COPY.whenIdle(draft.identity.saved.handle, moveTarget.label)
+          ? joinNotices(
+              MOVE_COPY.whenIdle(draft.identity.saved.handle, moveTarget.label),
+              draft.projects.changed ? projectsNote(draft.identity.saved.handle) : undefined,
+            )
           : outcomeLine({
               handle: draft.identity.saved.handle,
               running,
@@ -622,6 +660,7 @@ function AgentConfigEditor({
                 files["agent.yaml"],
                 sandboxedOf,
               ),
+              projectsChanged: draft.projects.changed,
             }),
         reorder,
       )
@@ -705,6 +744,7 @@ function AgentConfigEditor({
                     state={state}
                     actions={formActions}
                     identity={identity}
+                    projects={archived ? undefined : projects}
                     avatarVersion={agent.avatarVersion}
                     harness={agent.harness}
                     chief={chief}
@@ -762,6 +802,18 @@ function AgentConfigEditor({
       />
     </div>
   );
+}
+
+/** The refusals whose message already says that nothing was saved, and those it goes in front of. */
+const WHOLE_REFUSALS = new Set(["project_blocked", "project_drive_failed"]);
+const REFUSALS = new Set(["project_not_found", "project_agent_kind", "agent_archived"]);
+/** Why a save failed, in the server's words when they are for people. */
+function refusalText(e: unknown): string {
+  if (!(e instanceof ApiError)) return CONFIG_PAGE_MSG.couldntSave;
+  if (WHOLE_REFUSALS.has(e.code)) return visibleControls(e.message);
+  return REFUSALS.has(e.code)
+    ? `Couldn't save. ${visibleControls(e.message)}`
+    : CONFIG_PAGE_MSG.couldntSave;
 }
 
 /** Undo's failure, for the rename line: a field message ("Handle taken."), the stale copy, else Couldn't save. */
