@@ -2,7 +2,7 @@ import type { DeletedFile, FolderListing, OpenFile, SavedFile } from "@brownie/s
 import type { LinkOptions } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext } from "react";
 
-/** What a person can do to a root's contents besides edit a text: only Team files offers it. */
+/** What a person can do to a root's contents besides edit a text: only a project or Everyone offers it. */
 export interface RootChanges {
   /** Puts a file at `path`. A name that is taken rejects with an `ApiError` of code `exists` unless `replace`. */
   upload(

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   cleanProjectName,
+  folderMatchesName,
   projectFolderOf,
   projectNameKey,
   projectNameProblem,
@@ -135,6 +136,22 @@ describe("project names", () => {
 
   test("a cut that lands after a hyphen doesn't leave it at the end", () => {
     expect(projectFolderOf(`${"a".repeat(199)} b`)).toBe("a".repeat(199));
+  });
+});
+
+describe("a folder and the name", () => {
+  test.each([
+    ["brownie", "Brownie", true],
+    ["brownie", "BROWNIE", true],
+    ["brownie-2", "Brownie", true],
+    ["brownie-12", "Brownie", true],
+    ["q3-4", "Q3/4", true],
+    ["brownie", "Cocoa", false],
+    ["brownie-2", "Cocoa", false],
+    ["brownie-1", "Brownie", false],
+    ["brownie-launch", "Brownie", false],
+  ])("the folder %j for the name %j: %s", (folder, name, matches) => {
+    expect(folderMatchesName(folder, name)).toBe(matches);
   });
 });
 

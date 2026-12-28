@@ -42,6 +42,8 @@ export type OrgAction = {
   /** The refs of the agents added to or removed from a project. Their handles are snapshotted when the row is
    *  stored (`record`). */
   agents?: string[];
+  /** A project subject's id (`ChatAction.projectId`). A refused action is stored without it. */
+  projectId?: string;
   /** A kit row's one visible carrier's ref (`ChatAction.carrierRef`). */
   carrierRef?: string;
   /** A sensitive row's parts (`ChatAction`'s `change`, `object`, `target`, `count`), so a client renders it from them.
@@ -304,8 +306,11 @@ export class OrgActions {
           ...(action.detail && FRAME_DETAIL_VERBS.has(action.verb)
             ? { detail: action.detail }
             : {}),
-          // Only a project's changes have them, and those go to the owner alone.
+          // Only a project's changes have these two, and those go to the owner alone.
           ...(action.agents && !BROADCAST.has(action.verb) ? { agents: action.agents } : {}),
+          ...(action.projectId && !BROADCAST.has(action.verb)
+            ? { projectId: action.projectId }
+            : {}),
         }) as const;
       if (!chief) {
         if ("ref" in actor && BROADCAST.has(action.verb)) this.d.bus.publishAll(frame(actor.ref));
@@ -565,6 +570,7 @@ export class OrgActions {
       ...(action.agents
         ? { agents: action.agents.map((ref) => ({ ref, handle: handles.get(ref) ?? null })) }
         : {}),
+      ...(action.projectId && !action.failed ? { projectId: action.projectId } : {}),
       ...(action.carrierRef ? { carrierRef: action.carrierRef } : {}),
       handle: agentSubject(action) ? (handles.get(action.subject) ?? null) : null,
       change: action.parts?.change ?? null,

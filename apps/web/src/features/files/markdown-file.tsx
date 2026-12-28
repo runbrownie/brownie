@@ -56,9 +56,12 @@ export function MarkdownFile({
   source,
   strip,
   forceSource,
+  readOnly = false,
 }: {
   path: string;
   text: string;
+  /** Shown read-only: it opens as read-only files do, whatever the root can save. */
+  readOnly?: boolean;
   /** The Source body (ReadOnlyTextFile's CodeSurface or the editable one). */
   source: ReactNode;
   /** The file's FileStrip, given the toggle for its actions slot. */
@@ -66,7 +69,7 @@ export function MarkdownFile({
   /** Forces Source for this visit (an unusable SKILL.md) and shows these diagnostics. */
   forceSource?: { diagnostics: readonly Diag[] };
 }) {
-  const [view, setView] = useMarkdownView();
+  const [view, setView] = useMarkdownView(readOnly);
   const hidden = useMemo(() => countHidden(splitFrontmatter(text).body), [text]);
   if (forceSource) {
     return (

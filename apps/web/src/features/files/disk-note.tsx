@@ -4,6 +4,7 @@ import { type ReactNode, useId } from "react";
 import { ErrorLine } from "@/components/error-line";
 import { ConflictBlock } from "@/components/forms/conflict-block";
 import { Button } from "@/components/ui/button";
+import { filesUnavailable } from "@/features/files/files-unavailable";
 import { NOT_TEXT_ANY_MORE, WORKSPACE_GONE } from "@/features/files/messages";
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : undefined);
@@ -85,7 +86,8 @@ export function DiskNote({
     );
   }
   const { data, error } = query;
-  if (error && codeOf(error) !== "path_not_found") {
+  // While no file can be shown, the notice above the strip says it.
+  if (error && codeOf(error) !== "path_not_found" && !filesUnavailable(error)) {
     return (
       <ErrorLine
         text={
@@ -98,7 +100,7 @@ export function DiskNote({
     );
   }
   let note: ReactNode = null;
-  if (busy) note = null;
+  if (busy || filesUnavailable(error)) note = null;
   else if (error) note = "Deleted on disk. Your edits are kept.";
   else if (data && data.view.kind !== "text") note = NOT_TEXT_ANY_MORE;
   else if (data?.view.kind === "text" && data.view.hash !== baseHash)

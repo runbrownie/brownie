@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/adaptive-menu";
 import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
-import { joinPath, nameOf, parentOf, segmentsOf } from "@/features/files/paths";
+import { joinPath, nameOf, parentOf, segmentsOf, shownTarget } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
 
 const MAX_SEGMENTS = 3;
@@ -91,14 +91,17 @@ export function PathStrip({
       : [...ancestors.map(link), currentNode];
   const shown = parts.filter(Boolean);
   const parent = parentOf(path);
+  const parentLabel = parent === "" ? root.label : visibleControls(nameOf(parent));
   return (
     <div className="grid shrink-0 gap-1 border-b py-2 text-[0.8125rem] leading-[1.125rem]">
-      <div className="flex min-h-6 flex-wrap items-center gap-x-1.5 gap-y-1">
+      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
         {drill && current && (
-          <Button asChild variant="ghost" size="sm">
+          <Button asChild variant="ghost" size="sm" className="max-w-full min-w-0 shrink">
             <Link {...root.href(parent)}>
               <ArrowLeft aria-hidden="true" />
-              {parent === "" ? root.label : visibleControls(nameOf(parent))}
+              <span className="truncate" title={parentLabel}>
+                {parentLabel}
+              </span>
             </Link>
           </Button>
         )}
@@ -114,7 +117,7 @@ export function PathStrip({
       </div>
       {linkTarget !== undefined && (
         <p className="break-all font-mono text-xs text-muted-foreground">
-          → <code>{visibleControls(linkTarget)}</code>
+          → <code>{shownTarget(linkTarget)}</code>
         </p>
       )}
     </div>

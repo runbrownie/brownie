@@ -50,7 +50,7 @@ export function Section({
       className="-m-2 grid gap-3 rounded-lg p-2"
       {...(mine ? arrivalProps(arrived.arrival, arrived.onArrivedEnd) : {})}
     >
-      <div className="flex min-h-7 items-center justify-between gap-2">
+      <div className="flex min-h-7 items-center justify-between gap-2 max-[16rem]:flex-wrap">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
           {/* Focusable by script: a jump from the section nav lands on the heading. */}
           <h2 id={id} tabIndex={-1} className="text-[0.9375rem] font-medium">

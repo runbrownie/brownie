@@ -42,8 +42,9 @@ export const chatEntrySchema = z.discriminatedUnion("kind", [
   /**
    * Spec §6.2: one org write of a Chief of Staff, in its owner's chat (a `chat_action` row). It sits after the next
    * message the Chief of Staff sent in the same turn, or at the turn's end when none followed. `subjectExists` is
-   * false when the subject is gone or never existed (a failed create), so the web shows it as plain text. `detail`
-   * and `carrierRef` are `ChatAction`'s, as are a sensitive row's parts (`change`, `object`, `target`, `count`).
+   * false when the subject is gone or never existed (a failed create), so the web shows it as plain text. `detail`,
+   * `projectId` and `carrierRef` are `ChatAction`'s, as are a sensitive row's parts (`change`, `object`, `target`,
+   * `count`).
    */
   actionPartsSchema.extend({
     kind: z.literal("action"),
@@ -56,6 +57,7 @@ export const chatEntrySchema = z.discriminatedUnion("kind", [
     effect: z.string().nullable(),
     detail: z.string().nullable(),
     agents: z.array(actionAgentSchema).optional(),
+    projectId: z.string().optional(),
     carrierRef: z.string().nullable().optional(),
     /** Who acted, on a session's rows (`ChatAction.actor`); absent on every other row. */
     actor: chatActionActorSchema.optional(),

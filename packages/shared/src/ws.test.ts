@@ -95,6 +95,15 @@ test("org_action frames parse for every action verb with its subject kind and re
     detail: "done",
   };
   expect(serverMessageSchema.parse(moved)).toEqual(moved);
+  const project = {
+    type: "org_action",
+    action: "project_created",
+    subjectKind: "project",
+    by: "@hr",
+    subject: "Brownie",
+    projectId: "p1",
+  };
+  expect(serverMessageSchema.parse(project)).toEqual(project);
   expect(
     serverMessageSchema.safeParse({
       type: "org_action",

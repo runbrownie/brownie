@@ -19,6 +19,7 @@ test.each([
   ["400", new ApiError(400, "validation_error", "x"), false],
   ["ZodError", zodError, false],
   ["500", new ApiError(500, "internal_error", "x"), true],
+  ["503 files_unreachable", new ApiError(503, "files_unreachable", "x"), false],
   ["408", new ApiError(408, "http_408", "x"), true],
   ["429", new ApiError(429, "http_429", "x"), true],
   ["TypeError", new TypeError("Failed to fetch"), true],

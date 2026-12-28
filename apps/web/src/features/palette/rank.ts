@@ -120,7 +120,7 @@ export const GO_TO: readonly GoToItem[] = [
   { id: "inbox", label: "Inbox", to: "/inbox" },
   { id: "agents", label: "Agents", to: "/agents" },
   { id: "tasks", label: "Tasks", to: "/tasks" },
-  { id: "team-files", label: "Team files", to: "/files" },
+  { id: "projects", label: "Projects", to: "/projects" },
   { id: "library", label: "Library", to: "/library" },
   { id: "profiles", label: "Profiles", to: "/profiles" },
   { id: "kits", label: "Kits", to: "/kits" },
@@ -165,6 +165,7 @@ export const ACTIONS: readonly ActionItem[] = [
   { id: "new-agent", label: "New agent", kind: "open-sheet", sheet: "new-agent" },
   { id: "new-task", label: "New task", kind: "open-sheet", sheet: "new-task" },
   { id: "new-schedule", label: "New schedule", kind: "open-sheet", sheet: "new-schedule" },
+  { id: "new-project", label: "New project", kind: "open-sheet", sheet: "new-project" },
   { id: "agent-details", label: "Agent details", kind: "agent-details", on: "agent" },
   // Shown as "Configure @dev" (the page's agent); never for a terminated agent (its configuration is gone).
   { id: "configure", label: "Configure", kind: "configure", on: "agent" },

@@ -1,9 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { resetToasts } from "@/components/ui/toaster";
 import { closeSheet } from "@/features/sheets/sheet-store";
+import { clearToasts } from "@/test/clear-toasts";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { json, mockApi } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
@@ -16,9 +15,8 @@ vi.mock("@/lib/ws", () => ({
   connectWs: () => ({ close() {}, status: () => "open", send: () => true }),
 }));
 beforeEach(() => fakeMatchMedia.install(false));
-afterEach(() => {
-  resetToasts();
-  toast.dismiss();
+afterEach(async () => {
+  await clearToasts();
   act(() => closeSheet());
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

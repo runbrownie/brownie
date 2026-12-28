@@ -57,7 +57,7 @@ import { runSetupToken } from "./credentials/sign-in/setup-token.ts";
 import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
-import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
+import { ACL_TIMEOUT_MS, AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient, noAnswer } from "./drive/client.ts";
 import { checkDriveIssuer, checkDriveVersion, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
@@ -159,6 +159,7 @@ import { messagesRoutes } from "./routes/messages.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { principalsRoutes } from "./routes/principals.ts";
 import { profilesRoutes } from "./routes/profiles.ts";
+import { projectFilesRoutes } from "./routes/project-files.ts";
 import { projectsRoutes } from "./routes/projects.ts";
 import { pushRoutes } from "./routes/push.ts";
 import { runnerRoutes } from "./routes/runners.ts";
@@ -168,7 +169,6 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { shellRoutes } from "./routes/shell.ts";
 import { statusRoutes } from "./routes/status.ts";
 import { tasksRoutes } from "./routes/tasks.ts";
-import { teamFilesRoutes } from "./routes/team-files.ts";
 import { teamIconRoutes } from "./routes/team-icon.ts";
 import { uploadsRoutes } from "./routes/uploads.ts";
 import { usageRoutes } from "./routes/usage.ts";
@@ -256,6 +256,8 @@ declare module "fastify" {
     /** The one change path for agent config changes: notice, image refresh, restart when idle. */
     configChanges: ConfigChanges;
     agents: AgentService;
+    /** The one writer of the drive's lists, which also keeps the shared folders at their place (projects spec §2.3). */
+    acl: AclSync;
     /** The one place that changes a project (projects spec §5). */
     projects: ProjectService;
     chiefOfStaff: ChiefOfStaffService;
@@ -411,9 +413,6 @@ export function loggerOptions(config: Config) {
   };
 }
 
-/** The longest any one drive call in the lists' queue, or a start's or a sign-in's list write, may take (projects spec §2.3). */
-const ACL_TIMEOUT_MS = 10_000;
-
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: deps.logger ?? loggerOptions(config),
@@ -465,6 +464,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     googleCarriers: async () => (googleAccounts ? googleAccounts() : null),
     onAccountsSynced: () => checkAccountLinks?.(),
   });
+  app.decorate("acl", acl);
   await acl.syncAll().catch((err) => {
     acl.stop();
     throw err;
@@ -1691,8 +1691,9 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(messagesRoutes);
   await app.register(uploadsRoutes);
   await app.register(filesRoutes);
-  await app.register(teamFilesRoutes);
   await app.register(projectsRoutes);
+  // `aclDrive`'s calls have a time limit, so a listing of a project's files ends when the drive hangs.
+  await app.register(projectFilesRoutes, { looker: aclDrive });
   await registerStatic(app, deps.webRoot, frameAncestors(clientOrigins(config)));
   // The agent listener (spec §5.3) starts before boot reconciliation: step 6 can start agents, and Claude connects to
   // its MCP servers only at startup. A bind failure fails the boot.

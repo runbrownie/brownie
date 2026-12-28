@@ -168,7 +168,14 @@ export const fromDrive = (err: unknown): boolean =>
 
 type Log = { warn(o: object, msg: string): void; error(o: object, msg: string): void };
 
-const isFolder = (e: DriveEntry | undefined, id: string | null): boolean =>
+/**
+ * The longest any one drive call in the lists' queue, a start's or a sign-in's list write, or a look into a shared folder
+ * for its pages may take (projects spec §2.3), and the longest an undo there waits for the folder to be looked into.
+ */
+export const ACL_TIMEOUT_MS = 10_000;
+
+/** What is there is the folder with this id. */
+export const isFolder = (e: DriveEntry | undefined, id: string | null): boolean =>
   e?.kind === "dir" && id !== null && e.id === id;
 
 /** `p` is `dir` or below it. */
@@ -245,8 +252,12 @@ export class AclSync {
   readonly #awayLogged = new Set<string>();
   /** The blocked folders: by the key of each one's job, the id of its project or `everyone`. Boot finds them again. */
   readonly #blockedIds = new Map<string, string>();
+  /** While a callback of `exclusive` runs: whose `blocked` changed, to tell once the rows are settled. */
+  #untold: Set<string> | undefined;
   /** The `shared` job is in the queue because a shared folder isn't where it should be. */
   #sharedQueued = false;
+  /** The `putBack` jobs still in the queue: by a project's id or `everyone`. */
+  readonly #puttingBack = new Map<string, Promise<void>>();
   /** The ids of the shared folders whose history this run turned on, since each was last put back. */
   readonly #historyOn = new Set<string>();
   /**
@@ -276,7 +287,10 @@ export class AclSync {
        * null (not known yet), no account's list is written.
        */
       accountCarriers?: () => Promise<AccountCarrier[] | null>;
-      /** `blocked` changed for this id. Called inside the queue: it may not wait for this class. */
+      /**
+       * `blocked` changed for this id. Called inside the queue: it may not wait for this class. For a change during an
+       * `exclusive` callback it is called after that, when what the callback saved or undid can be read.
+       */
       blockedChanged?: (id: string) => void;
       /** The same for each Google account (Antigravity). */
       googleCarriers?: () => Promise<AccountCarrier[] | null>;
@@ -295,6 +309,26 @@ export class AclSync {
    */
   blocked(id: string): boolean {
     return [...this.#blockedIds.values()].includes(id);
+  }
+
+  /**
+   * A request found that this project's folder (its id), or Everyone's (`everyone`), isn't at its place: queues the job
+   * that puts it back, unless one is waiting already. Resolves once that job has run, whatever came of it: `blocked`
+   * says so then.
+   */
+  putBack(id: string): Promise<void> {
+    if (this.#stopped) return Promise.resolve();
+    const waiting = this.#puttingBack.get(id);
+    if (waiting) return waiting;
+    const run = this.#background(async () => {
+      this.#puttingBack.delete(id);
+      if (this.#stopped) return;
+      await this.#run(
+        id === EVERYONE_NAMED.id ? { kind: "everyone" } : { kind: "project", projectId: id },
+      );
+    });
+    this.#puttingBack.set(id, run);
+    return run;
   }
 
   /**
@@ -374,6 +408,8 @@ export class AclSync {
         const turn = this.#turn();
         let answer: () => void;
         let threw = false;
+        const untold = new Set<string>();
+        this.#untold = untold;
         try {
           const value = await fn(turn.lists);
           answer = () => resolve(value);
@@ -381,6 +417,8 @@ export class AclSync {
           threw = true;
           answer = () => reject(err);
         }
+        this.#untold = undefined;
+        for (const id of untold) this.#tellBlocked(id);
         const { folders, silent } = await turn.end(threw);
         // The repair would make the caller wait for a drive that doesn't answer once more.
         if (silent) answer();
@@ -676,7 +714,7 @@ export class AclSync {
     if (this.#stopped || this.#retrying || this.#retry || this.#failed.size === 0) return;
     this.#retry = setTimeout(() => {
       this.#retry = undefined;
-      this.#background(() => this.#retryPass());
+      void this.#background(() => this.#retryPass());
     }, this.#retryMs);
     this.#retry.unref();
   }
@@ -713,9 +751,13 @@ export class AclSync {
     }
   }
 
-  /** A timer's job: nobody waits for it, so nothing it throws may be left unhandled. */
-  #background(fn: () => Promise<unknown>): void {
-    this.#serial(fn).catch((err) => this.#log.error({ err }, "Writing the drive's lists failed"));
+  /** A job that never rejects: nobody has to wait for it, so nothing it throws may be left unhandled. */
+  async #background(fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await this.#serial(fn);
+    } catch (err) {
+      this.#log.error({ err }, "Writing the drive's lists failed");
+    }
   }
 
   /** Runs a write of the job's lists, and follows whether an earlier one may still land (`#unsettled`). */
@@ -741,7 +783,7 @@ export class AclSync {
       u.timer = undefined;
       u.last = true;
       this.#due.add(job);
-      this.#background(() => this.#second(job));
+      void this.#background(() => this.#second(job));
     }, SETTLE_MS);
     u.timer.unref();
     return out;
@@ -1150,15 +1192,17 @@ export class AclSync {
     else this.#blockedIds.set(key, id);
     for (const changed of [before, id]) {
       if (changed === undefined) continue;
-      // The job's outcome is the drive's, whatever the listener does.
-      try {
-        this.d.blockedChanged?.(changed);
-      } catch (err) {
-        this.#log.error(
-          { err, id: changed },
-          "Telling that a shared folder's state changed failed",
-        );
-      }
+      if (this.#untold) this.#untold.add(changed);
+      else this.#tellBlocked(changed);
+    }
+  }
+
+  #tellBlocked(id: string): void {
+    // The job's outcome is the drive's, whatever the listener does.
+    try {
+      this.d.blockedChanged?.(id);
+    } catch (err) {
+      this.#log.error({ err, id }, "Telling that a shared folder's state changed failed");
     }
   }
 
@@ -1392,7 +1436,7 @@ export class AclSync {
   #queueShared(): void {
     if (this.#sharedQueued) return;
     this.#sharedQueued = true;
-    this.#background(async () => {
+    void this.#background(async () => {
       this.#sharedQueued = false;
       if (!this.#stopped) await this.#run({ kind: "shared" });
     });

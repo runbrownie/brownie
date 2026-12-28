@@ -380,6 +380,7 @@ export class ChatStore {
         effect: r.action.effect,
         detail: r.action.detail ?? null,
         ...(r.action.agents ? { agents: r.action.agents } : {}),
+        ...(r.action.projectId ? { projectId: r.action.projectId } : {}),
         ...(r.action.carrierRef ? { carrierRef: r.action.carrierRef } : {}),
         ...(r.action.actor ? { actor: r.action.actor } : {}),
         // A row stored before the handle snapshots has none.
@@ -617,21 +618,25 @@ const targetOf = (t: ChatAction["target"] | undefined): ChatAction["target"] =>
 const UNSAFE_CLASS =
   "[\u0001-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u2028\u2029]";
 
+type ActionSubject = Pick<ChatAction, "subjectKind" | "subject" | "projectId">;
+
 /**
  * Spec §6.2 "a subject that no longer exists": which of `actions`' subjects exist now, as `viewer` sees them, in one
  * read per kind. An agent is its ref, and an agent the viewer can't see counts as gone (so its ref links nowhere).
  * Profiles, kits and credentials are names; a secret is its display name; a source its repo or folder name
- * (not removed); a schedule (not deleted) and a task are keys; a live project its name. The settings always exist (whatever the row names
- * them); any other empty subject never does.
+ * (not removed); a schedule (not deleted) and a task are keys; a live project is its id, or its name on a row stored
+ * without one. The settings always exist (whatever the row names them); any other empty subject never does.
  */
 export async function existingSubjects(
   db: Db,
   viewer: Viewer,
-  actions: ReadonlyArray<Pick<ChatAction, "subjectKind" | "subject">>,
-): Promise<(a: Pick<ChatAction, "subjectKind" | "subject">) => boolean> {
+  actions: ReadonlyArray<ActionSubject>,
+): Promise<(a: ActionSubject) => boolean> {
   const wanted = new Map<ActionSubjectKind, Set<string>>();
+  const projectIds = new Set<string>();
   for (const a of actions)
-    if (a.subject !== "")
+    if (a.projectId) projectIds.add(a.projectId);
+    else if (a.subject !== "")
       wanted.set(a.subjectKind, (wanted.get(a.subjectKind) ?? new Set()).add(a.subject));
   const list = (k: ActionSubjectKind) => [...(wanted.get(k) ?? [])];
   const names = async <C extends { name: string }>(rows: Promise<C[]>) =>
@@ -642,9 +647,18 @@ export async function existingSubjects(
       return n === null ? [] : [n];
     });
   const found = new Map<ActionSubjectKind, Set<string>>();
+  let liveProjects = new Set<string>();
   const put = (k: ActionSubjectKind, xs: Iterable<string>) => found.set(k, new Set(xs));
   const { profiles, projects, kits, credentials, secrets, skillSources, schedules, tasks } = schema;
   await Promise.all([
+    projectIds.size &&
+      db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(inArray(projects.id, [...projectIds]), isNull(projects.archivedAt)))
+        .then((rs) => {
+          liveProjects = new Set(rs.map((r) => r.id));
+        }),
     list("project").length &&
       names(
         db
@@ -734,5 +748,7 @@ export async function existingSubjects(
   ]);
   return (a) =>
     a.subjectKind === "settings" ||
-    (a.subject !== "" && (found.get(a.subjectKind)?.has(a.subject) ?? false));
+    (a.projectId
+      ? liveProjects.has(a.projectId)
+      : a.subject !== "" && (found.get(a.subjectKind)?.has(a.subject) ?? false));
 }

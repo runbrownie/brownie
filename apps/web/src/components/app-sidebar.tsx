@@ -11,7 +11,7 @@ import {
   ChevronsUpDown,
   Download,
   Ellipsis,
-  Folder,
+  Folders,
   Inbox,
   Library,
   ListTodo,
@@ -104,7 +104,7 @@ function pushStateLabel(push: PushState): string | undefined {
 const primaryNav = [
   { to: "/inbox", label: "Inbox", icon: Inbox },
   { to: "/tasks", label: "Tasks", icon: ListTodo },
-  { to: "/files", label: "Team files", icon: Folder },
+  { to: "/projects", label: "Projects", icon: Folders },
 ] as const;
 
 const moreNav = [

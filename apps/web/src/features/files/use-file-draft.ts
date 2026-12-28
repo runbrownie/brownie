@@ -1,9 +1,10 @@
 import { ApiError } from "@brownie/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { createElement, type ReactNode, useEffect, useRef, useState } from "react";
+import { createElement, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { SaveBarOutcome } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
 import { openFileQuery } from "@/features/files/api";
+import { filesUnavailable, RefusedChange } from "@/features/files/files-unavailable";
 import { WORKSPACE_GONE } from "@/features/files/messages";
 import type { EditableRoot } from "@/features/files/root";
 
@@ -18,7 +19,8 @@ type Status =
   | { kind: "saved" }
   | { kind: "discarded" }
   | { kind: "reloaded" }
-  | { kind: "error"; text: string };
+  /** `away`: the files couldn't be shown then, so it says nothing once they are back. */
+  | { kind: "error"; text: ReactNode; away?: boolean };
 
 type State = {
   /** The path this state is for: another path starts it afresh. */
@@ -35,9 +37,18 @@ type State = {
   status: Status;
   /** Bumped by every status change, so the same line set again is announced again. */
   key: number;
+  /** The save bar's line for this status has left the page. */
+  lineLeft: boolean;
 };
 
 const SLOW_MS = 10_000;
+
+/** What the save bar says of a save or a reload that failed. */
+const failureLine = (what: string, e: unknown): ReactNode => {
+  const refused = filesUnavailable(e);
+  if (refused) return createElement(RefusedChange, { what, error: refused });
+  return e instanceof Error ? e.message : what;
+};
 
 /** The opened text, its edits and its save. The draft is seeded once per path, from the first `file` it gets
  *  (undefined while there is none): refetches of the open file are "the disk" and never replace it. */
@@ -45,6 +56,8 @@ export function useFileDraft(
   root: EditableRoot,
   path: string,
   file: { content: string; hash: string } | undefined,
+  /** The page finds that none of the root's files can be shown. */
+  away: boolean,
 ) {
   const qc = useQueryClient();
   const seed = (generation: number): State => ({
@@ -61,6 +74,7 @@ export function useFileDraft(
     undone: 0,
     status: { kind: "idle" },
     key: 0,
+    lineLeft: false,
   });
   const [kept, setS] = useState<State>(() => seed(0));
   // Another path, or the first text of this one: the state starts from it.
@@ -83,10 +97,28 @@ export function useFileDraft(
   }, [since]);
 
   const set = (p: Partial<State>) => {
-    const next = { ...latest.current, ...p, key: latest.current.key + 1 };
+    const next = { ...latest.current, ...p, key: latest.current.key + 1, lineLeft: false };
     latest.current = next;
     setS(next);
   };
+
+  // Once the files are back, a save that was refused for that reason is just unsaved again.
+  const wasAway = useRef(away);
+  useEffect(() => {
+    const back = wasAway.current && !away;
+    wasAway.current = away;
+    const { status, key } = latest.current;
+    if (!back || status.kind !== "error" || !status.away) return;
+    latest.current = { ...latest.current, status: { kind: "idle" }, key: key + 1 };
+    setS(latest.current);
+  }, [away]);
+
+  const lineLeft = useCallback((key: number) => {
+    const cur = latest.current;
+    if (cur.key !== key || cur.lineLeft) return;
+    latest.current = { ...cur, lineLeft: true };
+    setS(latest.current);
+  }, []);
 
   const edit = (content: string) => {
     const cur = latest.current;
@@ -129,7 +161,7 @@ export function useFileDraft(
       void qc.invalidateQueries({ queryKey: [...root.key, "list"] });
     } catch (e) {
       if (latest.current.generation !== generation) return;
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && e.status === 409 && !filesUnavailable(e)) {
         const h = e.body.currentHash;
         set({
           conflict: {
@@ -143,9 +175,10 @@ export function useFileDraft(
         // The disk check now finds it too: the page shows its line.
         void qc.invalidateQueries({ queryKey: openFileQuery(root, path).queryKey });
       } else {
-        set({
-          status: { kind: "error", text: e instanceof Error ? e.message : "Couldn't save." },
-        });
+        const off = filesUnavailable(e) !== undefined;
+        set({ status: { kind: "error", text: failureLine("Couldn't save.", e), away: off } });
+        // The page looks again, so it says so too.
+        if (off) void qc.invalidateQueries({ queryKey: openFileQuery(root, path).queryKey });
       }
     }
   }
@@ -215,7 +248,8 @@ export function useFileDraft(
       });
     } catch (e) {
       if (latest.current.generation !== generation) return;
-      set({ status: { kind: "error", text: e instanceof Error ? e.message : "Couldn't reload." } });
+      const off = filesUnavailable(e) !== undefined;
+      set({ status: { kind: "error", text: failureLine("Couldn't reload.", e), away: off } });
     }
   }
 
@@ -226,6 +260,13 @@ export function useFileDraft(
     dirty: s.draft.content !== s.draft.saved,
     /** Discard or Reload replaced text that Undo can still bring back. */
     hasUndo: s.undo !== undefined,
+    /** The save bar's line still offers that Undo. */
+    offersUndo:
+      s.undo !== undefined &&
+      !s.lineLeft &&
+      (s.status.kind === "discarded" || s.status.kind === "reloaded"),
+    /** For the save bar: the line with this key has left the page. */
+    lineLeft,
     /** Changes with every Undo that restored text. */
     undone: s.undone,
     saving,

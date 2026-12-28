@@ -8,6 +8,8 @@ import { SaveBar } from "@/components/save-bar";
 import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { DiskNote } from "@/features/files/disk-note";
 import { FileStrip } from "@/features/files/file-strip";
+import { filesUnavailable, UnavailableNotice } from "@/features/files/files-unavailable";
+import { EveryoneNote } from "@/features/files/generated-note";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -89,6 +91,7 @@ export function EditableTextFile({
     focusEditor();
     return d.overwrite();
   };
+  const unavailable = filesUnavailable(query.error);
   // The strip and the disk note stay above the body in either view.
   const strip = (actions: ReactNode) => (
     <>
@@ -102,6 +105,10 @@ export function EditableTextFile({
         runsCode={file.executable === true}
         actions={actions}
       />
+      {/* From the disk's answer, not the held text: the path can turn into a link while edits are held. */}
+      {query.data?.readOnly === "link" && (
+        <EveryoneNote what="file" path={query.data.everyonePath ?? ""} />
+      )}
       <DiskNote
         query={query}
         baseHash={d.draft.baseHash}
@@ -137,6 +144,9 @@ export function EditableTextFile({
   return (
     <Pane>
       <PathStrip path={path} linkTarget={file.linkTarget} drill={drill} />
+      <div role="status" className="shrink-0">
+        {unavailable && <UnavailableNotice error={unavailable} />}
+      </div>
       {isMarkdownPath(path) ? (
         <MarkdownFile path={path} text={d.draft.content} strip={strip} source={source} />
       ) : (
@@ -147,6 +157,8 @@ export function EditableTextFile({
       )}
       {/* Pinned to the pane's bottom, shown only with changes or an outcome (DESIGN.md → Page forms). */}
       <SaveBar
+        // Each file has its own bar: which line has left is never carried over to another file.
+        key={path}
         layout="pane"
         dirty={d.dirty}
         saving={d.saving}
@@ -160,6 +172,7 @@ export function EditableTextFile({
           focusEditor();
         }}
         returnFocus={editorRef}
+        onLingered={d.lineLeft}
       />
     </Pane>
   );

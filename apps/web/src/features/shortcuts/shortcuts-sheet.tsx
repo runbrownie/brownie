@@ -14,7 +14,7 @@ const GROUPS: { title: string; rows: { label: string; keys: string[] }[] }[] = [
       { label: "Go to Chief of Staff", keys: ["g", "c"] },
       { label: "Go to Inbox", keys: ["g", "i"] },
       { label: "Go to Tasks", keys: ["g", "t"] },
-      { label: "Go to Team files", keys: ["g", "f"] },
+      { label: "Go to Projects", keys: ["g", "f"] },
       { label: "Go to Library", keys: ["g", "l"] },
       { label: "Go to Profiles", keys: ["g", "p"] },
       { label: "Go to Kits", keys: ["g", "x"] },
@@ -36,6 +36,7 @@ const GROUPS: { title: string; rows: { label: string; keys: string[] }[] }[] = [
     ],
   },
   { title: "Session", rows: [{ label: "Agent details", keys: ["]"] }] },
+  { title: "Project", rows: [{ label: "Project details", keys: ["]"] }] },
 ];
 
 /** Only in the Brownie app, which owns them (spec §8). */

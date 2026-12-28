@@ -302,7 +302,7 @@ export function ConfigList({
           <div data-list={name} className="grid gap-2">
             {group ? (
               <div className="grid gap-1">
-                <div className="flex min-h-7 items-center justify-between gap-2">
+                <div className="flex min-h-7 items-center justify-between gap-2 max-[16rem]:flex-wrap">
                   <p id={`${groupId}-own`} className="text-[0.8125rem] text-muted-foreground">
                     {group} · {own.length + leadCount}
                   </p>

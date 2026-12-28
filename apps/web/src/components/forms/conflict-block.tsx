@@ -31,7 +31,7 @@ export function ConflictBlock({
           {detail}
         </p>
       )}
-      <div className="flex gap-2">{children}</div>
+      <div className="flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }

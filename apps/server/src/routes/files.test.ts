@@ -465,6 +465,53 @@ describe("links that leave the agent's folder", () => {
     expect(res.json<OpenFile>().view).toMatchObject({ kind: "text", content: "secret\n" });
   });
 
+  const FILE_IN_EVERYONE = { readOnly: "link", everyonePath: "shared/secret.txt" };
+
+  test("a file through a link into Everyone is read-only, with its path there", async () => {
+    expect((await open("team-notes.md")).json()).toMatchObject({
+      ...FILE_IN_EVERYONE,
+      linkTarget: `${EVERYONE}/shared/secret.txt`,
+    });
+  });
+
+  test("a folder through a link into Everyone is read-only, listed and opened", async () => {
+    const at = { readOnly: "link", everyonePath: "shared" };
+    expect((await list("shared")).json()).toMatchObject(at);
+    expect((await open("shared")).json()).toMatchObject(at);
+  });
+
+  test("what is below a linked folder is read-only too", async () => {
+    expect((await open("shared/secret.txt")).json()).toMatchObject(FILE_IN_EVERYONE);
+  });
+
+  test("a link to Everyone itself has the empty path there", async () => {
+    await t.drive.link(`${folder("ada")}/team`, EVERYONE);
+    try {
+      const at = { readOnly: "link", everyonePath: "" };
+      expect((await list("team")).json()).toMatchObject(at);
+    } finally {
+      await t.drive.remove(`${folder("ada")}/team`);
+    }
+  });
+
+  test("what a link reaches inside the agent's folder stays editable", async () => {
+    for (const res of [await open("todo-link.md"), await list("notes"), await list("")]) {
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).not.toHaveProperty("readOnly");
+      expect(res.json()).not.toHaveProperty("everyonePath");
+    }
+  });
+
+  test("a link into a project shows nothing of its target, also in the listing", async () => {
+    for (const res of await read("project-plan.md")) expect(res.body).not.toContain("p1");
+    const rows = (await list("")).json<FolderListing>().entries;
+    expect(rows.find((e) => e.name === "project-plan.md")).toEqual({
+      name: "project-plan.md",
+      kind: "file",
+      isLink: true,
+    });
+  });
+
   test("a link that leaves the folder lists as a file with nothing of its target", async () => {
     const rows = (await list("")).json<FolderListing>().entries;
     for (const name of ["other-agent", "other-notes.md", "library-skill"])

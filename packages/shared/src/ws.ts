@@ -152,7 +152,8 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
    * verb, and to everyone else for those four only, unless its subject is a Chief of Staff (itself included).
    * `detail` is the action's second name when it has one (`ChatAction.detail`: a task's new status, an assignee's or a
    * schedule's target's ref), so a toast can say "moved T-12 to Done"; absent otherwise. Never a value. `agents` is the
-   * refs of the agents added to or removed from a project, so a toast can name them.
+   * refs of the agents added to or removed from a project, so a toast can name them. `projectId` is a project's id, so
+   * a toast can open its page.
    */
   z.object({
     type: z.literal("org_action"),
@@ -162,6 +163,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
     subject: z.string(),
     detail: z.string().optional(),
     agents: z.array(z.string()).optional(),
+    projectId: z.string().optional(),
   }),
 ]);
 export type ServerMessage = z.infer<typeof serverMessageSchema>;

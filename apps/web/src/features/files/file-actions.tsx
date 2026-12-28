@@ -4,9 +4,9 @@ import { useChanges } from "@/features/files/changes";
 import { UploadButton } from "@/features/files/upload-button";
 
 /** New folder and Upload, for the page header beside Refresh. */
-export function TeamFilesActions() {
+export function FileActions() {
   const changes = useChanges();
-  if (!changes) return null;
+  if (!changes?.state.canAdd) return null;
   return (
     <>
       <Button

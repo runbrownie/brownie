@@ -1,11 +1,10 @@
 import { ApiError, type OpenFile } from "@brownie/shared";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakeRoot, renderBrowser } from "@/features/files/browser-harness";
-import { EmptyRoot } from "@/features/files/empty-root";
+import { FileActions } from "@/features/files/file-actions";
 import type { RootChanges } from "@/features/files/root";
-import { TeamFilesActions } from "@/features/files/team-files-actions";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { entry, folderFile, listing, textFile } from "@/test/files-fixtures";
 import { mockApi } from "@/test/mock-api";
@@ -26,7 +25,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const UNDO = { at: "2026-12-20T10:00:00.000Z", undoUntil: "2099-01-01T00:00:00.000Z" };
+// Undo is open for the next 30 s: the toast lasts that long, so the time has to be a near one.
+const UNDO = {
+  at: "2026-12-20T10:00:00.000Z",
+  get undoUntil() {
+    return new Date(Date.now() + 30_000).toISOString();
+  },
+};
 
 function changes(over: Partial<RootChanges> = {}): RootChanges {
   return {
@@ -46,61 +51,22 @@ function mount(
 ) {
   const root = fakeRoot(
     { tree: { "": listing("", entries) }, files: { "": folderFile(""), ...files } },
-    { label: "Team files", changes: c },
+    { label: "Everyone", changes: c },
   );
   return renderBrowser(root, at, {
     header: (refresh) => (
       <div>
-        <h1>Team files</h1>
-        <TeamFilesActions />
+        <h1>Everyone</h1>
+        <FileActions />
         {refresh}
       </div>
     ),
-    emptyRoot: <EmptyRoot />,
   });
 }
 
-/** A line whose text is split by inline code: matched on the whole paragraph. */
-const textOf = (line: string) => (_: string, el: Element | null) =>
-  el?.tagName === "P" && el.textContent === line;
-
 const pdf = (n = 1) => new File([new Uint8Array(n)], "report.pdf", { type: "application/pdf" });
 
-test("the empty Team files root offers Upload files with the agent path line", async () => {
-  mount([], changes());
-  expect(await screen.findByRole("heading", { name: "No team files yet" })).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      textOf(
-        "Drop files here to share them with every agent. Agents find this folder at shared/everyone in their drive.",
-      ),
-    ),
-  ).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Upload files" })).toBeInTheDocument();
-});
-
-test("the empty Team files root shows no tree, and the tree comes with the first file", async () => {
-  mount([], changes());
-  await screen.findByRole("heading", { name: "No team files yet" });
-  expect(screen.queryByRole("tree")).toBeNull();
-  cleanup();
-  mount([entry("report.pdf", "file")], changes());
-  expect(await screen.findByRole("tree")).toBeInTheDocument();
-});
-
-test("on a coarse pointer the empty state says Upload files to share", async () => {
-  fakeMatchMedia.install(false, { coarse: true });
-  mount([], changes());
-  expect(
-    await screen.findByText(
-      textOf(
-        "Upload files to share them with every agent. Agents find this folder at shared/everyone in their drive.",
-      ),
-    ),
-  ).toBeInTheDocument();
-});
-
-test("deleting a team file shows Deleted <name> · Undo, and Undo brings it back", async () => {
+test("deleting a file shows Deleted <name> · Undo, and Undo brings it back", async () => {
   const c = changes();
   mount([entry("report.pdf", "file"), entry("specs", "folder")], c);
   await userEvent.click(await screen.findByRole("button", { name: "Actions for report.pdf" }));

@@ -1,0 +1,886 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createServer, type RequestListener, request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import { schema } from "@brownie/db";
+import {
+  type CreatedProject,
+  type DeletedFile,
+  type FolderListing,
+  needsRepair,
+  type OpenFile,
+} from "@brownie/shared";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  DRIVE_NAME_REFUSED,
+  DRIVE_TOO_LARGE,
+  DriveError,
+  httpDriveClient,
+} from "../drive/client.ts";
+import { EVERYONE, guardOf, projectFolder } from "../drive/layout.ts";
+import { createFakeDrive, linkThrough } from "../drive/testing/fake-drive.ts";
+import { makeTestApp } from "../test/helpers.ts";
+import { UPLOAD_IDLE_MS } from "../uploads/body-stream.ts";
+
+type App = Awaited<ReturnType<typeof makeTestApp>>;
+type Asked = { cookie?: string; type?: string; body?: string | Buffer };
+
+let t: App;
+let cookie: string;
+let kim: string;
+let kimId: string;
+let projectId: string;
+const MiB = 1024 * 1024;
+
+/** A new project's id. */
+async function makeProject(app: App, session: string, name: string): Promise<string> {
+  const res = await app.app.inject({
+    method: "POST",
+    url: "/api/projects",
+    headers: { cookie: session },
+    payload: { name },
+  });
+  expect(res.statusCode).toBe(201);
+  return res.json<CreatedProject>().project.id;
+}
+
+beforeAll(async () => {
+  t = await makeTestApp();
+  cookie = (await t.signUpUser({ handle: "or" })).cookie;
+  const signedUp = await t.signUpUser({ handle: "kim", email: "kim@example.com" });
+  kim = signedUp.cookie;
+  kimId = signedUp.user.id;
+  projectId = await makeProject(t, cookie, "Brownie");
+});
+afterAll(() => t.close());
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const call = (method: string, id: string, tail: string, o: Asked = {}) =>
+  t.app.inject({
+    method: method as "GET",
+    url: `/api/projects/${id}${tail}`,
+    headers: {
+      cookie: o.cookie ?? cookie,
+      ...(o.type ? { "content-type": o.type } : {}),
+    },
+    ...(o.body !== undefined ? { payload: o.body } : {}),
+  });
+
+describe.each<[string, string, () => string]>([
+  ["a project", projectFolder("brownie"), () => projectId],
+  ["Everyone", EVERYONE, () => "everyone"],
+])("the files of %s", (_, folder, id) => {
+  const api = (method: string, tail: string, o: Asked = {}) => call(method, id(), tail, o);
+  const upload = (name: string, body: string | Buffer, query = "", c = cookie) =>
+    api("PUT", `/files/${name}${query}`, { cookie: c, type: "application/octet-stream", body });
+
+  test("an upload lands in its folder on the drive and lists, opens and downloads", async () => {
+    const res = await upload("report.txt", "q3 numbers\n");
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ path: "report.txt", size: 11 });
+    expect((await t.drive.read(`${folder}/report.txt`))?.body.toString()).toBe("q3 numbers\n");
+
+    const listing = (await api("GET", "/files?as=list")).json<FolderListing>();
+    expect(listing.entries.map((e) => e.name)).toContain("report.txt");
+    const opened = (await api("GET", "/files/report.txt")).json<OpenFile>();
+    expect(opened.view).toEqual({
+      kind: "text",
+      content: "q3 numbers\n",
+      hash: sha256("q3 numbers\n"),
+    });
+    const raw = await api("GET", "/files/report.txt?as=raw");
+    expect(raw.statusCode).toBe(200);
+    expect(raw.body).toBe("q3 numbers\n");
+    expect(String(raw.headers["content-disposition"])).toMatch(/^attachment/);
+  });
+
+  test("any signed-in human can change what another put there", async () => {
+    await upload("shared.txt", "one", "", cookie);
+    const res = await api("PUT", `/files/shared.txt?ifMatch=${sha256("one")}`, {
+      cookie: kim,
+      type: "text/plain",
+      body: "two",
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await t.drive.read(`${folder}/shared.txt`))?.body.toString()).toBe("two");
+  });
+
+  test("a name that is taken is refused unless the person says replace", async () => {
+    await upload("dup.txt", "a");
+    const clash = await upload("dup.txt", "b");
+    expect(clash.statusCode).toBe(409);
+    expect(clash.json().error.code).toBe("exists");
+    expect((await t.drive.read(`${folder}/dup.txt`))?.body.toString()).toBe("a");
+    expect((await upload("dup.txt", "b", "?replace=1")).statusCode).toBe(201);
+    expect((await t.drive.read(`${folder}/dup.txt`))?.body.toString()).toBe("b");
+  });
+
+  test("a save against a stale hash is changed_on_disk", async () => {
+    await upload("edit.txt", "v1");
+    const res = await api("PUT", `/files/edit.txt?ifMatch=${sha256("old")}`, {
+      type: "text/plain",
+      body: "v2",
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: "changed_on_disk", currentHash: sha256("v1") });
+  });
+
+  test("a new folder takes files, and is anchored with history on", async () => {
+    const res = await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "specs" }),
+    });
+    expect(res.statusCode).toBe(201);
+    expect(t.drive.anchor(`${folder}/specs`)).toBe("on");
+    expect((await upload("specs/a.txt", "a")).statusCode).toBe(201);
+  });
+
+  test("a new folder with a name the drive refuses answers with the name message", async () => {
+    const res = await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: ".cache" }),
+    });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error).toMatchObject({ code: "name_refused", message: DRIVE_NAME_REFUSED });
+    expect(await t.drive.stat(`${folder}/.cache`)).toBeUndefined();
+  });
+
+  test("an upload over 72 MiB answers with the size message", async () => {
+    const res = await upload("huge.bin", Buffer.alloc(73 * MiB, 1));
+    expect(res.statusCode).toBe(413);
+    expect(res.json().error).toMatchObject({ code: "too_large", message: DRIVE_TOO_LARGE });
+    expect(await t.drive.stat(`${folder}/huge.bin`)).toBeUndefined();
+  });
+
+  test("a chunked upload over 72 MiB is cut off by the server with the size message, whatever the drive takes", async () => {
+    // A drive that takes any size: the server's own count must refuse it.
+    const write = vi.spyOn(t.drive, "write").mockImplementation(async (_p, body) => {
+      for await (const _ of body as AsyncIterable<Buffer>);
+      return { etag: '"e"' };
+    });
+    try {
+      async function* chunks() {
+        for (let i = 0; i < 73; i++) yield Buffer.alloc(MiB, 1);
+      }
+      const res = await t.app.inject({
+        method: "PUT",
+        url: `/api/projects/${id()}/files/huge-chunked.bin`,
+        headers: { cookie, "content-type": "application/octet-stream" },
+        payload: Readable.from(chunks()),
+      });
+      expect(res.statusCode).toBe(413);
+      expect(res.json().error).toMatchObject({ code: "too_large", message: DRIVE_TOO_LARGE });
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  describe("over a connection to the drive", () => {
+    let close: () => Promise<void>;
+    /** Every write goes to this drive with the real client. */
+    async function writesTo(handle: RequestListener) {
+      const server = createServer(handle);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      close = () =>
+        new Promise((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections();
+        });
+      const { port } = server.address() as AddressInfo;
+      const http = httpDriveClient({ url: `http://127.0.0.1:${port}`, token: async () => "t" });
+      vi.spyOn(t.drive, "write").mockImplementation((...args) => http.write(...args));
+    }
+    afterEach(async () => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      await close();
+    });
+    /** An upload whose body stops after its first bytes. */
+    const stopping = () => {
+      async function* body() {
+        yield Buffer.from("partial");
+        await new Promise(() => {});
+      }
+      return t.app.inject({
+        method: "PUT",
+        url: `/api/projects/${id()}/files/stopped.txt`,
+        headers: { cookie, "content-type": "application/octet-stream" },
+        payload: Readable.from(body()),
+      });
+    };
+
+    test("an upload whose body stops arriving is upload_stalled", async () => {
+      let arrived = false;
+      await writesTo((req) => {
+        req.on("data", () => {
+          arrived = true;
+        });
+        req.on("error", () => {});
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const asked = stopping();
+      while (!arrived) await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(UPLOAD_IDLE_MS);
+      const res = await asked;
+      expect(res.json().error).toEqual({
+        code: "upload_stalled",
+        message: "The upload stalled; try again.",
+      });
+      expect(res.statusCode).toBe(408);
+      expect(res.headers.connection).toBe("close");
+    });
+
+    test.each<[string, () => ReturnType<typeof upload>]>([
+      ["a whole body", () => upload("lost.txt", "whole")],
+      ["a body still arriving", stopping],
+    ])("a drive that drops the connection during %s is files_unreachable", async (_, send) => {
+      await writesTo((req) => {
+        req.on("data", () => req.socket.destroy());
+        req.on("error", () => {});
+      });
+      const res = await send();
+      expect(res.json().error.code).toBe("files_unreachable");
+      expect(res.statusCode).toBe(503);
+    });
+  });
+
+  test("a deleted file is back after undo", async () => {
+    await upload("undo-me.txt", "precious");
+    await wait(10);
+    const del = await api("DELETE", "/files/undo-me.txt");
+    expect(del.statusCode).toBe(200);
+    const gone = del.json<DeletedFile>().undo;
+    if (!gone) throw new Error("a file's delete has an undo");
+    expect(new Date(gone.undoUntil).getTime()).toBeGreaterThan(Date.now());
+    expect(await t.drive.stat(`${folder}/undo-me.txt`)).toBeUndefined();
+    expect((await api("GET", "/files/undo-me.txt")).statusCode).toBe(404);
+
+    const undo = await api("POST", "/undo", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-me.txt", at: gone.at }),
+    });
+    expect(undo.statusCode).toBe(204);
+    expect((await t.drive.read(`${folder}/undo-me.txt`))?.body.toString()).toBe("precious");
+  });
+
+  test("a deleted folder is back with everything in it after undo", async () => {
+    await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir" }),
+    });
+    await upload("undo-dir/a.txt", "A");
+    await api("POST", "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir/sub" }),
+    });
+    await upload("undo-dir/sub/b.txt", "B");
+    await wait(10);
+    const gone = (await api("DELETE", "/files/undo-dir")).json<DeletedFile>().undo;
+    if (!gone) throw new Error("a folder's delete has an undo");
+    expect(await t.drive.stat(`${folder}/undo-dir/a.txt`)).toBeUndefined();
+    const undo = await api("POST", "/undo", {
+      type: "application/json",
+      body: JSON.stringify({ path: "undo-dir", at: gone.at }),
+    });
+    expect(undo.statusCode).toBe(204);
+    expect((await t.drive.read(`${folder}/undo-dir/a.txt`))?.body.toString()).toBe("A");
+    expect((await t.drive.read(`${folder}/undo-dir/sub/b.txt`))?.body.toString()).toBe("B");
+  });
+
+  test("a link's delete removes only the link and offers no undo", async () => {
+    await upload("link-target.txt", "kept");
+    await t.drive.link(`${folder}/a-link`, `${folder}/link-target.txt`);
+    const del = await api("DELETE", "/files/a-link");
+    expect(del.statusCode).toBe(200);
+    expect(del.json<DeletedFile>()).toEqual({ undo: null });
+    expect(await t.drive.stat(`${folder}/a-link`)).toBeUndefined();
+    expect((await t.drive.read(`${folder}/link-target.txt`))?.body.toString()).toBe("kept");
+  });
+
+  test("an undo for a moment long past is refused", async () => {
+    const res = await api("POST", "/undo", {
+      type: "application/json",
+      body: JSON.stringify({
+        path: "undo-me.txt",
+        at: new Date(Date.now() - 10 * 60_000).toISOString(),
+      }),
+    });
+    expect(res.statusCode).toBe(410);
+  });
+
+  test("a path never leaves the folder", async () => {
+    for (const p of ["..%2Fagents", "a%2F..%2F..%2Fagents"]) {
+      const res = await api("GET", `/files/${p}?as=list`);
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  describe("a link out of it into an agent's folder", () => {
+    const other = "/agents/someone-else";
+    beforeAll(async () => {
+      await t.drive.write(`${other}/transcript.md`, Buffer.from("private\n"));
+      await t.drive.link(`${folder}/to-agent`, other);
+      await t.drive.link(`${folder}/to-agent-file.md`, `${other}/transcript.md`);
+      await t.drive.link(`${folder}/to-accounts`, "/accounts");
+    });
+    const untouched = async () => {
+      expect((await t.drive.read(`${other}/transcript.md`))?.body.toString()).toBe("private\n");
+      expect((await t.drive.list(other)).map((e) => e.name)).toEqual(["transcript.md"]);
+    };
+
+    test.each([
+      "to-agent?as=list",
+      "to-agent/transcript.md",
+      "to-agent-file.md",
+      "to-agent-file.md?as=raw",
+    ])("%s is refused to read and sends nothing of it", async (tail) => {
+      const res = await api("GET", `/files/${tail}`);
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("private");
+    });
+
+    test("a save through it is refused", async () => {
+      for (const p of ["to-agent-file.md", "to-agent/transcript.md", "to-agent/new.md"]) {
+        const res = await api(
+          "PUT",
+          `/files/${p}?ifMatch=${p.endsWith("new.md") ? "none" : sha256("private\n")}`,
+          {
+            type: "text/plain",
+            body: "overwritten",
+          },
+        );
+        expect(res.statusCode, p).toBe(403);
+        expect(res.json().error.code).toBe("link_outside");
+      }
+      await untouched();
+    });
+
+    test("an upload that replaces through it is refused", async () => {
+      for (const p of ["to-agent-file.md", "to-agent/transcript.md"]) {
+        const res = await upload(p, "overwritten", "?replace=1");
+        expect(res.statusCode, p).toBe(403);
+        expect(res.json().error.code).toBe("link_outside");
+      }
+      await untouched();
+    });
+
+    test("a delete through it is refused; deleting the link itself leaves its target", async () => {
+      const res = await api("DELETE", "/files/to-agent/transcript.md");
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      await untouched();
+      expect((await api("DELETE", "/files/to-agent")).statusCode).toBe(200);
+      expect(await t.drive.stat(`${folder}/to-agent`)).toBeUndefined();
+      await untouched();
+    });
+
+    test("a link to a server-only root is refused too", async () => {
+      const res = await api("GET", "/files/to-accounts?as=list");
+      expect(res.statusCode).toBe(403);
+    });
+  });
+
+  test("a link into another project's folder is refused like any other link out", async () => {
+    await t.drive.write(`${projectFolder("p1")}/plan.md`, Buffer.from("private\n"));
+    await t.drive.link(`${folder}/to-project`, projectFolder("p1"));
+    const res = await api("GET", "/files/to-project/plan.md");
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe("link_outside");
+  });
+
+  test("a link whose target goes through another link is checked all the way", async () => {
+    const to = projectFolder("p2");
+    await t.drive.write(`${to}/plan.md`, Buffer.from("private\n"));
+    await linkThrough(t.drive, {
+      via: `${folder}/via`,
+      to,
+      link: `${folder}/two-links.md`,
+      below: "plan.md",
+    });
+    const save = `/files/two-links.md?ifMatch=${sha256("private\n")}`;
+    for (const res of [
+      await api("GET", "/files/two-links.md?as=list"),
+      await api("GET", "/files/two-links.md"),
+      await api("GET", "/files/two-links.md?as=raw"),
+      await api("PUT", save, { type: "text/plain", body: "x" }),
+      await upload("two-links.md", "x", "?replace=1"),
+      await api("DELETE", "/files/two-links.md/x"),
+    ]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("private");
+    }
+    const row = (await api("GET", "/files?as=list"))
+      .json<FolderListing>()
+      .entries.find((e) => e.name === "two-links.md");
+    expect(row).toEqual({
+      name: "two-links.md",
+      kind: "file",
+      isLink: true,
+      linkTarget: `${folder}/via/plan.md`,
+    });
+    expect((await api("DELETE", "/files/two-links.md")).json<DeletedFile>()).toEqual({
+      undo: null,
+    });
+    expect((await t.drive.read(`${to}/plan.md`))?.body.toString()).toBe("private\n");
+  });
+
+  test("a save, an upload, a new folder, a delete and its undo are made as the signed-in person", async () => {
+    const as = (method: string, tail: string, type?: string, body?: string) =>
+      api(method, tail, { cookie: kim, type, body });
+    expect((await upload("by-kim.txt", "one", "", kim)).statusCode).toBe(201);
+    expect(t.drive.changedBy(`${folder}/by-kim.txt`)).toBe(kimId);
+
+    await upload("saved-by-kim.txt", "one");
+    expect(t.drive.changedBy(`${folder}/saved-by-kim.txt`)).not.toBe(kimId);
+    await as("PUT", `/files/saved-by-kim.txt?ifMatch=${sha256("one")}`, "text/plain", "two");
+    expect(t.drive.changedBy(`${folder}/saved-by-kim.txt`)).toBe(kimId);
+
+    await as("POST", "/folders", "application/json", JSON.stringify({ path: "kims" }));
+    expect(t.drive.changedBy(`${folder}/kims`)).toBe(kimId);
+
+    await upload("kim-deletes.txt", "x");
+    await wait(10);
+    const gone = (await as("DELETE", "/files/kim-deletes.txt")).json<DeletedFile>().undo;
+    if (!gone) throw new Error("a file's delete has an undo");
+    expect(t.drive.changedBy(`${folder}/kim-deletes.txt`)).toBe(kimId);
+    await upload("or-deletes.txt", "x");
+    await wait(10);
+    const orGone = (await api("DELETE", "/files/or-deletes.txt")).json<DeletedFile>().undo;
+    if (!orGone) throw new Error("a file's delete has an undo");
+    const body = JSON.stringify({ path: "or-deletes.txt", at: orGone.at });
+    expect((await as("POST", "/undo", "application/json", body)).statusCode).toBe(204);
+    expect(t.drive.changedBy(`${folder}/or-deletes.txt`)).toBe(kimId);
+  });
+
+  describe("the folder Brownie keeps in it (.brownie)", () => {
+    const json = (path: string) => ({ type: "application/json", body: JSON.stringify({ path }) });
+
+    test("isn't listed or counted", async () => {
+      expect((await t.drive.stat(guardOf(folder)))?.kind).toBe("dir");
+      const listing = (await api("GET", "/files?as=list")).json<FolderListing>();
+      expect(listing.entries.map((e) => e.name)).not.toContain(".brownie");
+      expect(listing.total).toBe((await t.drive.list(folder)).length - 1);
+    });
+
+    test.each(["?as=list", "?as=file", "?as=raw"])(
+      "opening it, or anything in it, answers like a path that doesn't exist (%s)",
+      async (as) => {
+        const missing = await api("GET", `/files/nothing-here${as}`);
+        expect(missing.statusCode).toBe(404);
+        for (const p of [".brownie", ".brownie/x"]) {
+          const res = await api("GET", `/files/${p}${as}`);
+          expect(res.statusCode, p).toBe(404);
+          expect(res.json(), p).toEqual(missing.json());
+        }
+      },
+    );
+
+    test("its name takes no save, upload or new folder", async () => {
+      for (const p of [".brownie", ".brownie/x"]) {
+        for (const res of [
+          await api("PUT", `/files/${p}?ifMatch=none`, { type: "text/plain", body: "x" }),
+          await upload(p, "x"),
+          await upload(p, "x", "?replace=1"),
+          await api("POST", "/folders", json(p)),
+        ]) {
+          expect(res.statusCode, p).toBe(422);
+          expect(res.json().error).toMatchObject({
+            code: "name_refused",
+            message: DRIVE_NAME_REFUSED,
+          });
+        }
+      }
+      expect(await t.drive.list(guardOf(folder))).toEqual([]);
+    });
+
+    test("deeper down the name is an ordinary one", async () => {
+      await api("POST", "/folders", json("deep"));
+      expect((await api("POST", "/folders", json("deep/.brownie"))).statusCode).toBe(201);
+      expect((await upload("deep/.brownie/mine.txt", "mine")).statusCode).toBe(201);
+      const listing = (await api("GET", "/files/deep?as=list")).json<FolderListing>();
+      expect(listing.entries.map((e) => e.name)).toEqual([".brownie"]);
+      expect((await api("GET", "/files/deep/.brownie/mine.txt?as=raw")).body).toBe("mine");
+    });
+
+    test("an undo after a delete leaves it as it was, and unseen", async () => {
+      const before = await t.drive.stat(guardOf(folder));
+      await upload("beside-guard.txt", "kept");
+      await wait(10);
+      const gone = (await api("DELETE", "/files/beside-guard.txt")).json<DeletedFile>().undo;
+      if (!gone) throw new Error("a file's delete has an undo");
+      const undo = await api("POST", "/undo", {
+        type: "application/json",
+        body: JSON.stringify({ path: "beside-guard.txt", at: gone.at }),
+      });
+      expect(undo.statusCode).toBe(204);
+      expect(await t.drive.stat(guardOf(folder))).toEqual(before);
+      expect(t.drive.acl(guardOf(folder))).toEqual([]);
+      const listing = (await api("GET", "/files?as=list")).json<FolderListing>();
+      expect(listing.entries.map((e) => e.name)).not.toContain(".brownie");
+    });
+  });
+});
+
+const ROUTES = (id: string) =>
+  [
+    ["GET", `/api/projects/${id}/files?as=list`],
+    ["GET", `/api/projects/${id}/files/a.md`],
+    ["PUT", `/api/projects/${id}/files/a.md?ifMatch=none`],
+    ["DELETE", `/api/projects/${id}/files/a.md`],
+    ["POST", `/api/projects/${id}/folders`],
+    ["POST", `/api/projects/${id}/undo`],
+  ] as const;
+
+test.each([...ROUTES("everyone"), ["GET", "/api/projects/last-changes"] as const])(
+  "%s %s answers 401 without a session and to an agent's token",
+  async (method, url) => {
+    const { id } = await t.seedAgent({ handle: `a-${randomUUID().slice(0, 8)}` });
+    const { token } = t.app.agentTokens.mint(id);
+    for (const headers of [{}, { authorization: `Bearer ${token}` }])
+      expect((await t.app.inject({ method, url, headers })).statusCode).toBe(401);
+  },
+);
+
+test("a project that doesn't exist, or is archived, is 404 on every route, and the drive isn't asked", async () => {
+  const archived = await makeProject(t, cookie, "Archived");
+  await t.sql`update projects set archived_at = now() where id = ${archived}`;
+  const looks = [vi.spyOn(t.drive, "stat"), vi.spyOn(t.drive, "list")];
+  try {
+    for (const id of [randomUUID(), "nonsense", archived])
+      for (const [method, url] of ROUTES(id)) {
+        const at = new Date().toISOString();
+        const res = await t.app.inject({
+          method,
+          url,
+          headers: { cookie, ...(method === "PUT" ? { "content-type": "text/plain" } : {}) },
+          ...(method === "PUT" ? { payload: "x" } : {}),
+          ...(method === "POST" ? { payload: { path: "a.md", at } } : {}),
+        });
+        expect(res.statusCode, `${method} ${url}`).toBe(404);
+        expect(res.json().error).toEqual({
+          code: "project_not_found",
+          message: "Project not found.",
+        });
+      }
+    for (const look of looks) expect(look).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+describe.each([
+  ["a project", projectFolder("brownie")],
+  ["Everyone", EVERYONE],
+])("the files of %s while its folder can't be used", (which, folder) => {
+  const TIMEOUT = 10_000;
+  let own: App;
+  let drive: ReturnType<typeof createFakeDrive>;
+  let session: string;
+  let id: string;
+
+  // Each test moves or replaces the folder, so it has an app of its own.
+  beforeEach(async () => {
+    drive = createFakeDrive({ timeoutMs: TIMEOUT });
+    own = await makeTestApp({ drive });
+    session = (await own.signUpUser({ handle: "or" })).cookie;
+    id = which === "Everyone" ? "everyone" : await makeProject(own, session, "Brownie");
+    // Only its README, which not every folder has.
+    await drive.remove(`${folder}/README.md`);
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    await own.close();
+  });
+
+  const list = () =>
+    own.app.inject({
+      method: "GET",
+      url: `/api/projects/${id}/files?as=list`,
+      headers: { cookie: session },
+    });
+  const names = async () => {
+    const res = await list();
+    expect(res.statusCode).toBe(200);
+    return res.json<FolderListing>().entries.map((e) => e.name);
+  };
+  const forgetId = () =>
+    which === "Everyone"
+      ? own.db.update(schema.teamSettings).set({ everyoneFolderId: null })
+      : own.db.update(schema.projects).set({ folderId: null });
+
+  /** The first request finds the folder away; the same one works once the job it queued has run. */
+  async function refusedThenWorks() {
+    const first = await list();
+    expect(first.statusCode).toBe(503);
+    expect(first.json().error.code).toBe("files_unreachable");
+    await own.app.acl.attempt([]);
+    return names();
+  }
+
+  test.each([
+    ["empty", async () => {}],
+    ["gone", () => drive.removeFolder(folder)],
+  ])("with no stored id and the folder %s, the next request works", async (_, leave) => {
+    await forgetId();
+    await leave();
+    expect(await refusedThenWorks()).toEqual([]);
+  });
+
+  test("a folder that was moved away is put back, and the next request works", async () => {
+    await drive.write(`${folder}/kept.txt`, Buffer.from("kept"));
+    await drive.move(folder, "/agents/someone/moved");
+    expect(await refusedThenWorks()).toEqual(["kept.txt"]);
+  });
+
+  test("a blocked folder is 409 for a read and a change, until it is repaired", async () => {
+    await drive.write(`${folder}/kept.txt`, Buffer.from("kept"));
+    await drive.move(folder, "/agents/someone/moved");
+    await drive.write(`${folder}/other.md`, Buffer.from("other"));
+    await own.app.acl.attempt([{ kind: "shared" }]);
+
+    const upload = await own.app.inject({
+      method: "PUT",
+      url: `/api/projects/${id}/files/new.txt`,
+      headers: { cookie: session, "content-type": "application/octet-stream" },
+      payload: "new",
+    });
+    const undo = await own.app.inject({
+      method: "POST",
+      url: `/api/projects/${id}/undo`,
+      headers: { cookie: session },
+      payload: { path: "gone.txt", at: new Date().toISOString() },
+    });
+    for (const res of [await list(), upload, undo]) {
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toEqual({
+        code: "files_blocked",
+        message: needsRepair(folder.slice("/shared/".length)),
+      });
+    }
+    expect((await drive.list(folder)).map((e) => e.name)).toEqual(["other.md"]);
+
+    await drive.removeFolder(folder);
+    await own.app.acl.attempt([{ kind: "shared" }]);
+    expect(await names()).toEqual(["kept.txt"]);
+  });
+
+  test("an undo that is the first to find another folder in its place says that it needs repair", async () => {
+    await drive.write(`${folder}/kept.txt`, Buffer.from("kept"));
+    const deleted = await own.app.inject({
+      method: "DELETE",
+      url: `/api/projects/${id}/files/kept.txt`,
+      headers: { cookie: session },
+    });
+    expect(deleted.statusCode).toBe(200);
+    const at = deleted.json<DeletedFile>().undo?.at;
+    await drive.move(folder, "/agents/someone/moved");
+    await drive.write(`${folder}/other.md`, Buffer.from("other"));
+
+    const res = await own.app.inject({
+      method: "POST",
+      url: `/api/projects/${id}/undo`,
+      headers: { cookie: session },
+      payload: { path: "kept.txt", at },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toEqual({
+      code: "files_blocked",
+      message: needsRepair(folder.slice("/shared/".length)),
+    });
+    expect((await drive.list(folder)).map((e) => e.name)).toEqual(["other.md"]);
+  });
+
+  test("an undo held up behind the lists' queue is unreachable after 10 s, and the folder is still put back", async () => {
+    await drive.write(`${folder}/kept.txt`, Buffer.from("kept"));
+    await drive.move(folder, "/agents/someone/moved");
+    let release = () => {};
+    const held = own.app.acl.exclusive(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const putBack = vi.spyOn(own.app.acl, "putBack");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const answered = vi.fn();
+    const asked = own.app
+      .inject({
+        method: "POST",
+        url: `/api/projects/${id}/undo`,
+        headers: { cookie: session },
+        payload: { path: "gone.txt", at: new Date().toISOString() },
+      })
+      .then((res) => {
+        answered();
+        return res;
+      });
+    while (putBack.mock.calls.length === 0) await new Promise((r) => setImmediate(r));
+    await vi.advanceTimersByTimeAsync(TIMEOUT - 1);
+    expect(answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(answered).toHaveBeenCalled());
+    const res = await asked;
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error.code).toBe("files_unreachable");
+
+    vi.useRealTimers();
+    release();
+    await held;
+    await own.app.acl.attempt([]);
+    expect(await names()).toEqual(["kept.txt"]);
+  });
+
+  test.each(["stat", "list"] as const)(
+    "a drive that takes the %s of the folder and never answers is unreachable, and the folder isn't put back",
+    async (look) => {
+      const putBack = vi.spyOn(own.app.acl, "putBack");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      drive.hold(look, folder);
+      const asked = list();
+      while (drive.waiting(look) === 0) await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(TIMEOUT);
+      const res = await asked;
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe("files_unreachable");
+      expect(putBack).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("a client that leaves mid-upload", () => {
+  test("is not logged as a server error", async () => {
+    const lines: string[] = [];
+    const app = await makeTestApp({ logStream: { write: (l: string) => void lines.push(l) } });
+    try {
+      const session = (await app.signUpUser({ handle: "lee", email: "lee@example.com" })).cookie;
+      const id = await makeProject(app, session, "Leaving");
+      let arrived = false;
+      let cut = false;
+      vi.spyOn(app.drive, "write").mockImplementation(async (_path, body) => {
+        try {
+          for await (const _chunk of body as Readable) arrived = true;
+        } catch (e) {
+          cut = true;
+          throw e;
+        }
+        return { etag: '"e"' };
+      });
+      const url = await app.app.listen({ port: 0, host: "127.0.0.1" });
+      const client = request(`${url}/api/projects/${id}/files/left.txt`, {
+        method: "PUT",
+        headers: {
+          cookie: session,
+          "content-type": "application/octet-stream",
+          "content-length": "100",
+        },
+      });
+      client.on("error", () => {});
+      client.write("partial");
+      await vi.waitFor(() => expect(arrived).toBe(true));
+      client.destroy();
+
+      await vi.waitFor(() => expect(cut).toBe(true));
+      // The request is answered in the same turn as the write fails.
+      await new Promise((r) => setImmediate(r));
+      const errors = lines.map((l) => JSON.parse(l)).filter((l) => l.level >= 50);
+      expect(errors).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      await app.close();
+    }
+  });
+});
+
+describe("the last changes", () => {
+  let own: App;
+  let session: string;
+  beforeEach(async () => {
+    own = await makeTestApp();
+    session = (await own.signUpUser({ handle: "or" })).cookie;
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    await own.close();
+  });
+  const ask = () =>
+    own.app.inject({
+      method: "GET",
+      url: "/api/projects/last-changes",
+      headers: { cookie: session },
+    });
+  const changes = async () => {
+    const res = await ask();
+    expect(res.statusCode).toBe(200);
+    return res.json<{ changes: Record<string, string> }>().changes;
+  };
+  /** Puts a file in the folder, and answers the time it has there. */
+  const put = async (folder: string) => {
+    await wait(5);
+    await own.drive.write(`${folder}/sub/a.md`, Buffer.from("a"));
+    return (await own.drive.stat(`${folder}/sub/a.md`))?.modifiedAt as string;
+  };
+  const waiting = async (n: number) => {
+    while (own.drive.waiting("lastChange") < n) await new Promise((r) => setImmediate(r));
+  };
+
+  test("each project and Everyone has its newest file change, and one without any is left out", async () => {
+    const [a, b] = [await makeProject(own, session, "A"), await makeProject(own, session, "B")];
+    const archived = await makeProject(own, session, "C");
+    await own.sql`update projects set archived_at = now() where id = ${archived}`;
+    const [inA, inB] = [await put(projectFolder("a")), await put(projectFolder("b"))];
+    expect(await changes()).toEqual({ [a]: inA, [b]: inB });
+
+    const inEveryone = await put(EVERYONE);
+    expect(await changes()).toEqual({ [a]: inA, [b]: inB, everyone: inEveryone });
+  });
+
+  test("a list that is written again is no change", async () => {
+    const id = await makeProject(own, session, "A");
+    await put(projectFolder("a"));
+    const before = await changes();
+    await wait(5);
+    const written = vi.spyOn(own.drive, "setAcl");
+    await own.app.acl.attempt([{ kind: "project", projectId: id }]);
+    expect(written).toHaveBeenCalled();
+    expect(await changes()).toEqual(before);
+  });
+
+  test("one that is slow or fails is left out, and the others are answered", async () => {
+    const [a, b, c] = [
+      await makeProject(own, session, "A"),
+      await makeProject(own, session, "B"),
+      await makeProject(own, session, "C"),
+    ];
+    const all = await changes();
+    expect(Object.keys(all).sort()).toEqual([a, b, c].sort());
+    const { lastChange } = own.drive;
+    own.drive.lastChange = async (path, ops) => {
+      if (path === projectFolder("b")) throw new DriveError(500, "internal", "no");
+      return lastChange(path, ops);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    own.drive.hold("lastChange", projectFolder("a"));
+    const asked = ask();
+    await waiting(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    const res = await asked;
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ changes: { [c]: all[c] } });
+  });
+
+  test("the drive is asked for four at a time", async () => {
+    for (let i = 0; i < 5; i++) await makeProject(own, session, `P${i}`);
+    const release = own.drive.holdAll();
+    const asked = ask();
+    await waiting(4);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(own.drive.waiting("lastChange")).toBe(4);
+    release();
+    expect(Object.keys((await asked).json().changes)).toHaveLength(5);
+  });
+});

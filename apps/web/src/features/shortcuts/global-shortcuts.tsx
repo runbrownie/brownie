@@ -49,7 +49,7 @@ export function GlobalShortcuts() {
   useWorkspaceKeys();
   useShortcut("g i", () => void navigate({ to: "/inbox" }));
   useShortcut("g t", () => void navigate({ to: "/tasks" }));
-  useShortcut("g f", () => void navigate({ to: "/files" }));
+  useShortcut("g f", () => void navigate({ to: "/projects" }));
   useShortcut(
     "g l",
     () =>

@@ -302,7 +302,7 @@ const liveAgents = () =>
       }),
   });
 
-test("nav order: Inbox, Tasks, Team files, Library, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
+test("nav order: Inbox, Tasks, Projects, Library, Schedules, Usage, Settings, then the Agents row heading the tree", async () => {
   liveAgents();
   localStorage.clear();
   renderApp("/inbox", alice);
@@ -311,8 +311,11 @@ test("nav order: Inbox, Tasks, Team files, Library, Schedules, Usage, Settings, 
     within(nav)
       .getAllByRole("link")
       .map((l) => l.getAttribute("href")),
-  ).toEqual(["/inbox", "/tasks", "/files", "/library", "/schedules", "/usage", "/settings"]);
-  expect(within(nav).getByRole("link", { name: "Team files" })).toHaveAttribute("href", "/files");
+  ).toEqual(["/inbox", "/tasks", "/projects", "/library", "/schedules", "/usage", "/settings"]);
+  expect(within(nav).getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
+  expect(
+    within(nav).getByRole("link", { name: "Projects" }).querySelector("svg.lucide-folders"),
+  ).not.toBeNull();
   expect(within(nav).getByRole("link", { name: "Library" })).toHaveAttribute("href", "/library");
   const agents = screen.getByRole("link", { name: "Agents" });
   expect(nav.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

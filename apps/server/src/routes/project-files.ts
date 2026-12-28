@@ -1,6 +1,8 @@
+import { schema } from "@brownie/db";
 import {
   deletedFileSchema,
   folderListingSchema,
+  lastChangesSchema,
   MAX_TEXT_BYTES,
   newFolderSchema,
   openFileSchema,
@@ -12,27 +14,66 @@ import type { FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { signedInUser } from "../auth/scope.ts";
-import { DRIVE_TOO_LARGE } from "../drive/client.ts";
-import { EVERYONE } from "../drive/layout.ts";
+import { DRIVE_TOO_LARGE, type DriveClient } from "../drive/client.ts";
+import { EVERYONE, projectFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
-import { DriveFiles, parseDrivePath } from "../files/drive-files.ts";
+import { DriveFiles, type FileRootSpec, parseDrivePath } from "../files/drive-files.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
+import { lastChanges } from "../projects/last-changes.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { FILE_MIME } from "../uploads/sniff.ts";
 import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
 
-const wildcard = z.object({ "*": z.string().default("") });
+/** Everyone's folder has no project; this stands in for a project's id. */
+const EVERYONE_ID = "everyone";
+
+const idParams = z.object({ id: z.string() });
+const fileParams = idParams.extend({ "*": z.string().default("") });
 
 /**
- * Team files: Everyone's folder, which every live agent reads and writes and which keeps history. Any signed-in human
- * browses and changes it, as they do an agent's files, and the drive records each change as theirs. A delete happens
- * at once and can be undone for a short while, because the history lets the drive bring the file back.
+ * The files of a project, or of Everyone (`everyone` as the id). Any signed-in human browses and changes them, as they do
+ * an agent's files, and the drive records each change as theirs. A delete happens at once and can be undone for a short
+ * while, because these folders keep history. `looker`: the drive with a limit on each call, for what only looks.
  */
-export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
+export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> = async (
+  app,
+  { looker },
+) => {
   const { drive } = app.library;
-  const files = new DriveFiles(drive, EVERYONE);
-  const filesAs = (req: FastifyRequest) =>
-    new DriveFiles(drive, EVERYONE, drive.as(signedInUser(req).id));
+  /** The folder with its id as stored now, read for each request: the job that puts a folder back can store another. */
+  const root = async (id: string): Promise<FileRootSpec> => {
+    if (id !== EVERYONE_ID) {
+      const project = await app.projects.folder(id);
+      return shared(project.id, projectFolder(project.folder), project.folderId);
+    }
+    const [row] = await app.db
+      .select({ folderId: schema.teamSettings.everyoneFolderId })
+      .from(schema.teamSettings);
+    return shared(id, EVERYONE, row?.folderId ?? null);
+  };
+  const shared = (id: string, path: string, folderId: string | null): FileRootSpec => ({
+    kind: "shared",
+    path,
+    folderId,
+    blocked: () => app.acl.blocked(id),
+    away: () => app.acl.putBack(id),
+  });
+  /** The files at the request's id, changed as the signed-in person. */
+  const filesOf = async (req: FastifyRequest<{ Params: { id: string } }>) =>
+    new DriveFiles(drive, await root(req.params.id), drive.as(signedInUser(req).id), looker);
+
+  app.get(
+    "/api/projects/last-changes",
+    { schema: { response: { 200: lastChangesSchema } } },
+    async (req) => {
+      const projects = (await app.projects.folders()).map(({ id, folder }) => ({
+        id,
+        path: projectFolder(folder),
+      }));
+      const folders = [{ id: EVERYONE_ID, path: EVERYONE }, ...projects];
+      return { changes: await lastChanges({ drive: looker, log: req.log }, folders) };
+    },
+  );
 
   // Scoped to this plugin: the editor sends a file's text as text/plain; an upload is a raw octet-stream body that the
   // route streams to the drive itself (a stream parser bypasses Fastify's bodyLimit: `DriveFiles.upload` counts).
@@ -44,14 +85,14 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   /** `as=list` a folder's rows, `as=file` (the default) what the browser shows, `as=raw` the bytes. */
-  for (const url of ["/api/team-files", "/api/team-files/*"])
+  for (const url of ["/api/projects/:id/files", "/api/projects/:id/files/*"])
     app.get(
       url,
       {
         // No automatic HEAD: it would stream the whole file.
         exposeHeadRoute: false,
         schema: {
-          params: wildcard,
+          params: fileParams,
           querystring: z.object({
             as: z.enum(["list", "file", "raw"]).default("file"),
             download: z.string().optional(),
@@ -60,6 +101,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
       },
       async (req, reply) => {
         const segments = parseDrivePath(req.params["*"]);
+        const files = await filesOf(req);
         if (req.query.as === "list") return folderListingSchema.parse(await files.list(segments));
         if (req.query.as === "file") return openFileSchema.parse(await files.open(segments));
         const file = await files.raw(segments);
@@ -80,11 +122,11 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
    * a new file); an octet-stream body is an upload, which refuses a name that is taken unless `replace=1`.
    */
   app.put(
-    "/api/team-files/*",
+    "/api/projects/:id/files/*",
     {
       bodyLimit: MAX_TEXT_BYTES,
       schema: {
-        params: wildcard,
+        params: fileParams,
         querystring: z.object({
           ifMatch: z
             .string()
@@ -104,7 +146,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
         if (!Buffer.isBuffer(req.body))
           throw new ApiError(415, "unsupported_media_type", "Send the file as text/plain.");
         return savedFileSchema.parse(
-          await filesAs(req).save(segments, req.body, ifMatch === "none" ? null : ifMatch),
+          await (await filesOf(req)).save(segments, req.body, ifMatch === "none" ? null : ifMatch),
         );
       }
       if (!type.startsWith("application/octet-stream"))
@@ -119,7 +161,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
         throw new ApiError(413, "too_large", DRIVE_TOO_LARGE);
       }
       try {
-        const out = await filesAs(req).upload(segments, bodyStream(req.raw), {
+        const out = await (await filesOf(req)).upload(segments, bodyStream(req.raw), {
           replace: req.query.replace === "1",
         });
         return reply.code(201).send(uploadedFileSchema.parse(out));
@@ -127,26 +169,37 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
         // The rest of the body may be unread: close the connection after answering.
         reply.header("connection", "close");
         if (e instanceof UploadIdleError) throw new ApiError(408, "upload_stalled", e.message);
+        // The client left before the body was whole: not the server's error.
+        if (req.raw.aborted && !(e instanceof ApiError))
+          throw new ApiError(400, "upload_aborted", "The upload was cut off.");
         throw e;
       }
     },
   );
 
-  app.post("/api/team-files/folders", { schema: { body: newFolderSchema } }, async (req, reply) => {
-    const out = await filesAs(req).mkdir(parseDrivePath(req.body.path));
-    return reply.code(201).send(out);
-  });
+  app.post(
+    "/api/projects/:id/folders",
+    { schema: { params: idParams, body: newFolderSchema } },
+    async (req, reply) => {
+      const out = await (await filesOf(req)).mkdir(parseDrivePath(req.body.path));
+      return reply.code(201).send(out);
+    },
+  );
 
   /** Deletes at once; the answer carries what the undo needs, or no undo for a link. */
-  app.delete("/api/team-files/*", { schema: { params: wildcard } }, async (req) => {
-    const { undo } = await filesAs(req).remove(parseDrivePath(req.params["*"]));
+  app.delete("/api/projects/:id/files/*", { schema: { params: fileParams } }, async (req) => {
+    const { undo } = await (await filesOf(req)).remove(parseDrivePath(req.params["*"]));
     return deletedFileSchema.parse({
       undo: undo && { at: undo.at.toISOString(), undoUntil: undo.undoUntil.toISOString() },
     });
   });
 
-  app.post("/api/team-files/undo", { schema: { body: undoDeleteSchema } }, async (req, reply) => {
-    await filesAs(req).undoRemove(parseDrivePath(req.body.path), new Date(req.body.at));
-    return reply.code(204).send();
-  });
+  app.post(
+    "/api/projects/:id/undo",
+    { schema: { params: idParams, body: undoDeleteSchema } },
+    async (req, reply) => {
+      await (await filesOf(req)).undoRemove(parseDrivePath(req.body.path), new Date(req.body.at));
+      return reply.code(204).send();
+    },
+  );
 };

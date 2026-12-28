@@ -26,6 +26,7 @@ import {
   requestPrincipal,
 } from "@/features/principals/api";
 import { profilesQueryOptions } from "@/features/profiles/api";
+import { projectFilesKey, projectsKey } from "@/features/projects/api";
 import { summaryFromAgentsList } from "@/features/session/api";
 import { invalidateCommands } from "@/features/session/commands";
 import { dropUploadsExcept } from "@/features/session/uploads";
@@ -167,6 +168,11 @@ function AppLayout() {
           void qc.invalidateQueries({ queryKey: ["tasks"] });
           void qc.invalidateQueries({ queryKey: ["agents"] });
           void qc.invalidateQueries({ queryKey: ["agent"] });
+        }
+        // The list, an open page and its files, which may be reachable again, refetch (only mounted ones fetch).
+        if (m.type === "projects_changed") {
+          void qc.invalidateQueries({ queryKey: projectsKey });
+          for (const id of m.ids) void qc.invalidateQueries({ queryKey: projectFilesKey(id) });
         }
         // I5: the Skills views refetch once per 250 ms window (only mounted ones fetch).
         if (m.type === "library_changed") onLibraryChanged(qc, m);

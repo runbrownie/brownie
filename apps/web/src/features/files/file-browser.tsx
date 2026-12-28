@@ -1,9 +1,15 @@
 import { ApiError, type OpenFile as Opened } from "@brownie/shared";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import {
+  type UseQueryResult,
+  useIsFetching,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ComponentProps,
   createContext,
   type ReactNode,
+  type Ref,
   use,
   useContext,
   useEffect,
@@ -18,7 +24,15 @@ import { ChangesProvider, useChanges } from "@/features/files/changes";
 import { DropZone } from "@/features/files/drop-zone";
 import { EditableTextFile, type TextView } from "@/features/files/editable-text-file";
 import { FileTree } from "@/features/files/file-tree";
+import {
+  CHECK_AGAIN_MS,
+  FilesBack,
+  FilesUnavailable,
+  filesUnavailable,
+  serverAnswered,
+} from "@/features/files/files-unavailable";
 import { FolderListing } from "@/features/files/folder-listing";
+import { EveryoneNote } from "@/features/files/generated-note";
 import { NewFolderRow } from "@/features/files/new-folder-row";
 import { OpenFile } from "@/features/files/open-file";
 import {
@@ -54,8 +68,13 @@ type Gone = {
   hideLead?: boolean;
 };
 
-/** The editable pane tells the browser whether it holds edits (or an Undo): a gone root doesn't replace those. */
-const HeldDraftContext = createContext<(held: boolean) => void>(() => {});
+/** What the editable pane holds: edits, or only the text that Discard or Reload replaced: `offered` while the save
+ *  bar's line has its Undo, `undo` once that line has left. */
+type Held = "nothing" | "undo" | "offered" | "edits";
+
+/** The editable pane tells the browser what it holds: a gone root doesn't replace that, and files that can't be shown
+ *  don't replace edits or an Undo on offer. */
+const HeldDraftContext = createContext<(held: Held) => void>(() => {});
 
 /** What the root's folder shows while it holds nothing: set by the page, read by the folder pane. */
 const EmptyRootContext = createContext<ReactNode>(null);
@@ -71,6 +90,8 @@ export function FileBrowser({
   emptyRoot,
   gone,
   forceSource,
+  area,
+  aside,
 }: {
   path: string;
   /** The page's header row(s) above the body (PageHeader with its actions slot). */
@@ -81,78 +102,161 @@ export function FileBrowser({
   overview?: ReactNode;
   /** A muted note ending the tree. */
   treeFooter?: ReactNode;
-  /** Shown in place of the root folder's listing while it holds nothing (Team files' invitation to upload). */
+  /** Shown in place of the root folder's listing while it holds nothing (an invitation to upload). */
   emptyRoot?: ReactNode;
   /** Replaces the body when the root itself is gone (WorkspaceDeleted, SkillGone). */
   gone?: Gone;
   /** Read-only roots: a path shown as Source only, with diagnostics. */
   forceSource?: ForceSource;
+  /** The box that holds the files and `aside`, and the page's side padding. */
+  area?: Ref<HTMLDivElement>;
+  /** Beside the files (a project's details), while the root exists. */
+  aside?: ReactNode;
 }) {
   const root = useFileRoot();
-  const file = useQuery(openFileQuery(root, path));
+  const file = useQuery({
+    ...openFileQuery(root, path),
+    // Only while the page is visible: the query also runs whenever it becomes visible again.
+    refetchInterval: (q) => (filesUnavailable(q.state.error) ? CHECK_AGAIN_MS : false),
+  });
+  const unavailable = useUnavailable(path, file);
   const body = useRef<HTMLDivElement>(null);
   const drill = useDrill(body);
   useDrillFocus(body, path, drill);
-  const [held, setHeld] = useState(false);
+  const [held, setHeld] = useState<Held>("nothing");
   // The tree skeleton is for the first load only: after that the tree stays mounted, keeping its expanded folders.
   const [treeSeen, setTreeSeen] = useState(false);
   if (!treeSeen && !file.isPending) setTreeSeen(true);
-  const isGone = file.isError && gone?.when(file.error) === true && !held;
+  const isGone = file.isError && gone?.when(file.error) === true && held === "nothing";
+  const blocked = unavailable !== undefined && held !== "edits" && held !== "offered";
   const folder = file.data?.view.kind === "folder" ? path : parentOf(path);
   return (
-    <ChangesProvider folder={folder} openPath={path}>
+    <ChangesProvider folder={folder} openPath={path} canAdd={!unavailable}>
       <EmptyRootContext value={emptyRoot}>
         {/* As the Inbox: the page is one screen tall, so the tree and the pane each scroll inside it and the header stays put. */}
         <div className="flex h-svh min-h-0 flex-col">
           {header(isGone || root.pinned ? null : <RefreshButton />)}
-          <div
-            ref={body}
-            className="@container flex min-h-0 flex-1 flex-col gap-3 px-4 pt-6 pb-[calc(1rem+var(--safe-bottom))] md:px-6"
-          >
-            {isGone && gone?.hideLead ? null : lead}
-            {isGone ? (
-              gone?.render
-            ) : (
-              <div className="flex min-h-0 flex-1 gap-4">
-                {!drill &&
-                  (!treeSeen ? (
-                    <TreeSkeleton />
-                  ) : (
-                    <TreeColumn
-                      openPath={path}
-                      leadsWithRoot={overview !== undefined}
-                      footer={treeFooter}
-                    />
-                  ))}
-                <HeldDraftContext value={setHeld}>
-                  {root.save ? (
-                    <EditablePane
-                      root={root as EditableRoot}
-                      path={path}
-                      file={file}
-                      drill={drill}
-                      overview={overview}
-                      footer={treeFooter}
-                      gone={gone}
-                    />
-                  ) : (
-                    <ViewerPane
-                      path={path}
-                      file={file}
-                      drill={drill}
-                      overview={overview}
-                      footer={treeFooter}
-                      gone={gone}
-                      forceSource={forceSource}
-                    />
-                  )}
-                </HeldDraftContext>
-              </div>
-            )}
+          <div ref={area} className="flex min-h-0 flex-1 px-4 md:px-6">
+            <div
+              ref={body}
+              className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3 pt-6 pb-[calc(1rem+var(--safe-bottom))]"
+            >
+              {isGone && gone?.hideLead ? null : lead}
+              {isGone ? (
+                gone?.render
+              ) : blocked ? (
+                <FilesUnavailable
+                  error={unavailable}
+                  replaces={body}
+                  onRetry={() => file.refetch()}
+                >
+                  <ChangesLeft folder={folder} />
+                </FilesUnavailable>
+              ) : (
+                <div className="flex min-h-0 flex-1 gap-4">
+                  {!drill &&
+                    (!treeSeen ? (
+                      <TreeSkeleton />
+                    ) : (
+                      <TreeColumn
+                        openPath={path}
+                        leadsWithRoot={overview !== undefined}
+                        footer={treeFooter}
+                      />
+                    ))}
+                  <HeldDraftContext value={setHeld}>
+                    {root.save ? (
+                      <EditablePane
+                        root={root as EditableRoot}
+                        path={path}
+                        file={file}
+                        drill={drill}
+                        overview={overview}
+                        footer={treeFooter}
+                        gone={gone}
+                      />
+                    ) : (
+                      <ViewerPane
+                        path={path}
+                        file={file}
+                        drill={drill}
+                        overview={overview}
+                        footer={treeFooter}
+                        gone={gone}
+                        forceSource={forceSource}
+                      />
+                    )}
+                  </HeldDraftContext>
+                </div>
+              )}
+              <FilesBack
+                blocked={blocked}
+                back={!blocked && !isGone && !file.isPending}
+                answered={serverAnswered(file)}
+                path={path}
+                body={body}
+              />
+            </div>
+            {!isGone && aside}
           </div>
         </div>
       </EmptyRootContext>
     </ChangesProvider>
+  );
+}
+
+/** Why none of the root's files can be shown, by the page's own query: kept while that query runs again, until it
+ *  answers something else. A folder that couldn't be listed for this reason makes the page look again, and the other
+ *  way round; so does a folder listed while the page still says it. Once the files are back, such folders are read
+ *  again. */
+function useUnavailable(path: string, file: UseQueryResult<Opened>) {
+  const root = useFileRoot();
+  const qc = useQueryClient();
+  const [kept, setKept] = useState<ApiError>();
+  const error = filesUnavailable(file.error) ?? (file.isPending ? kept : undefined);
+  if (error !== kept) setKept(error);
+  useEffect(
+    () =>
+      qc.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated" || event.query.state.fetchStatus !== "idle") return;
+        const { query } = event;
+        const failed = filesUnavailable(query.state.error) !== undefined;
+        if (!failed && event.action.type !== "success") return;
+        const list = [...root.key, "list"];
+        if (!list.every((part, i) => query.queryKey[i] === part)) return;
+        const page = qc.getQueryState(openFileQuery(root, path).queryKey);
+        // Only when the listing and the page disagree.
+        if (failed === (filesUnavailable(page?.error) !== undefined)) return;
+        void qc.refetchQueries(
+          { queryKey: openFileQuery(root, path).queryKey, exact: true, type: "active" },
+          { cancelRefetch: false },
+        );
+      }),
+    [qc, root, path],
+  );
+  const off = error !== undefined;
+  useEffect(() => {
+    if (!off) return;
+    const lists = { queryKey: [...root.key, "list"], type: "active" } as const;
+    // A tree still beside held edits says so too.
+    void qc.refetchQueries(lists);
+    return () =>
+      void qc.refetchQueries({
+        ...lists,
+        predicate: (q) => filesUnavailable(q.state.error) !== undefined,
+      });
+  }, [off, qc, root]);
+  return error;
+}
+
+/** Above the block: the uploads into the folder, and a new folder's name that was refused. */
+function ChangesLeft({ folder }: { folder: string }) {
+  const naming = useChanges()?.state.naming;
+  return (
+    <>
+      {naming?.error && <NewFolderRow />}
+      <PendingRows folder={folder} />
+    </>
   );
 }
 
@@ -213,20 +317,21 @@ function EditablePane({
 }: PaneProps & { root: EditableRoot }) {
   const [shown, setShown] = useState<Shown>();
   const view = file.data?.view;
-  if (file.data && view?.kind === "text" && (shown?.path !== path || shown.view !== view)) {
-    setShown({ path, file: file.data, view });
-  }
+  // What a link into Everyone opens is read-only: no draft starts from it.
+  const linked = file.data?.readOnly === "link";
   // The freshest text of this path: a draft seeded on a return to a path never starts from an older answer.
-  const fresh = file.data && view?.kind === "text" ? { path, file: file.data, view } : undefined;
+  const fresh =
+    file.data && !linked && view?.kind === "text" ? { path, file: file.data, view } : undefined;
+  if (fresh && (shown?.path !== path || shown.view !== fresh.view)) setShown(fresh);
   const protectedFile = file.data?.readOnly === "credential";
   const text = protectedFile ? undefined : (fresh ?? (shown?.path === path ? shown : undefined));
-  const d = useFileDraft(root, path, text?.view);
-  const held = d.dirty || d.hasUndo;
+  const d = useFileDraft(root, path, text?.view, filesUnavailable(file.error) !== undefined);
+  const held: Held = d.dirty ? "edits" : d.offersUndo ? "offered" : d.hasUndo ? "undo" : "nothing";
   // Mirrored up by effect, not derived in FileBrowser: the draft hook needs root.save, so only this pane can call it.
   const setHeld = useContext(HeldDraftContext);
   useEffect(() => {
     setHeld(held);
-    return () => setHeld(false);
+    return () => setHeld("nothing");
   }, [held, setHeld]);
   const rest = (
     <QueryPane
@@ -238,8 +343,13 @@ function EditablePane({
       gone={gone}
     />
   );
-  // Brownie rewrites a generated file: it is shown, never edited, and holds no draft.
-  if (file.data?.readOnly === "generated" && view?.kind === "text") {
+  // Brownie rewrites a generated file: it is shown, never edited, and holds no draft. A file in Everyone is shown the
+  // same way; edits made before the path became a link stay in their editor.
+  if (
+    file.data &&
+    (file.data.readOnly === "generated" || (linked && held === "nothing" && !file.isError)) &&
+    view?.kind === "text"
+  ) {
     return <ReadOnlyTextFile path={path} file={file.data} view={view} drill={drill} />;
   }
   return text ? (
@@ -254,6 +364,11 @@ const errorCode = (e: unknown) => (e instanceof ApiError ? e.code : undefined);
 /** What the open-file query's current answer shows, for everything but a text. Knows no root's kind. */
 function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
   if (file.isPending) return <PaneSkeleton />;
+  // The browser's block is about to take this pane's place.
+  if (filesUnavailable(file.error)) return null;
+  if (file.isError && errorCode(file.error) === "link_outside" && !gone?.when(file.error)) {
+    return <RefusedLink path={path} drill={drill} />;
+  }
   if (file.isError) {
     return (
       <Pane>
@@ -262,8 +377,6 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
           gone.render
         ) : errorCode(file.error) === "path_not_found" ? (
           <Missing path={path} />
-        ) : errorCode(file.error) === "link_outside" ? (
-          <OnlyTheAgent name={nameOf(path)} />
         ) : errorCode(file.error) === "credential_protected" ? (
           <CredentialProtected name={nameOf(path)} message={file.error.message} />
         ) : (
@@ -314,6 +427,19 @@ function QueryPane({ path, file, drill, overview, footer, gone }: PaneProps) {
   );
 }
 
+/** A link the browser doesn't follow, with its target when the parent's listing has one. */
+function RefusedLink({ path, drill }: { path: string; drill: boolean }) {
+  const root = useFileRoot();
+  const parent = useQuery({ ...folderQuery(root, parentOf(path)), retry: false });
+  const target = parent.data?.entries.find((e) => e.name === nameOf(path))?.linkTarget;
+  return (
+    <Pane>
+      <PathStrip path={path} linkTarget={target} drill={drill} />
+      <OnlyTheAgent name={nameOf(path)} />
+    </Pane>
+  );
+}
+
 /** The open-file query 404s for a broken link: the parent's listing says whether this name is one. */
 function Missing({ path }: { path: string }) {
   const root = useFileRoot();
@@ -360,6 +486,9 @@ function TreeColumn(props: ComponentProps<typeof FileTree>) {
 function FolderPane({ path, drill, footer }: { path: string; drill: boolean; footer: ReactNode }) {
   const root = useFileRoot();
   const list = useQuery(folderQuery(root, path));
+  // A listing that failed because no file can be shown: the page is looking again, and says which it is.
+  const reading = useIsFetching({ queryKey: root.key }) > 0;
+  const waiting = list.isPending || (reading && filesUnavailable(list.error) !== undefined);
   const emptyRoot = use(EmptyRootContext);
   const uploading = (useChanges()?.state.pending.length ?? 0) > 0;
   const bare = path === "" && emptyRoot && list.data?.total === 0 && !uploading;
@@ -378,10 +507,13 @@ function FolderPane({ path, drill, footer }: { path: string; drill: boolean; foo
             </h2>
           </div>
         )}
+        {list.data?.readOnly === "link" && (
+          <EveryoneNote what="folder" path={list.data.everyonePath ?? ""} />
+        )}
         <PaneScroll>
           <NewFolderRow />
           <PendingRows folder={path} />
-          {list.isPending ? (
+          {waiting ? (
             <PaneSkeleton />
           ) : list.isError ? (
             <OpenError

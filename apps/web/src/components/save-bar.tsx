@@ -88,6 +88,24 @@ const GUTTER: Record<SaveBarLayout, string> = {
   pane: "",
 };
 
+/** Between a field and the bar, so the field's focus ring shows. */
+const CLEAR_PX = 8;
+
+/**
+ * The page's bottom bar went from `was` to `now` pixels high: the focused field it now covers is scrolled above it. One
+ * that was out of view stays there. One with no room above the bar isn't scrolled: from the next keystroke the line
+ * being typed stays clear (a textarea by styles.css, a code editor by `scrollMarginBottom`), so the edit that brings the
+ * bar up can land under it.
+ */
+function keepFocusClear(page: HTMLElement | null, was: number, now: number) {
+  const at = document.activeElement;
+  if (now <= was || !at || at === page || !page?.contains(at)) return;
+  const { top, bottom, height } = at.getBoundingClientRect();
+  const room = window.innerHeight - now - CLEAR_PX;
+  if (bottom > room && top < window.innerHeight - was && height <= room)
+    at.scrollIntoView({ block: "nearest" });
+}
+
 /** True while the pointer or focus is inside `el`, from its own events. */
 function useInside() {
   const [pointer, setPointer] = useState(false);
@@ -133,6 +151,7 @@ export function SaveBar({
   active = true,
   saveId,
   onHeight,
+  onLingered,
 }: {
   /** The draft differs from what is saved. */
   dirty: boolean;
@@ -158,6 +177,9 @@ export function SaveBar({
   saveId?: string;
   /** Hears the shown bar's height, for an editor's bottom scroll margin; it must be stable. */
   onHeight?: (px: number) => void;
+  /** Hears the key of a Saved or note once its line has left, its exit included, or once the bar is
+   *  unmounted with it; it must be stable. */
+  onLingered?: (outcomeKey: number) => void;
 }) {
   const slot = useContext(SlotContext);
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -193,6 +215,14 @@ export function SaveBar({
     const id = setTimeout(() => setMounted(false), EXIT_MS);
     return () => clearTimeout(id);
   }, [leaving]);
+  const lingered = quiet && dismissed === outcomeKey && !mounted;
+  useEffect(() => {
+    if (lingered) onLingered?.(outcomeKey);
+  }, [lingered, outcomeKey, onLingered]);
+  // A Saved or note whose whole bar is taken off the page has left too.
+  const onPage = useRef<() => void>(undefined);
+  onPage.current = quiet ? () => onLingered?.(outcomeKey) : undefined;
+  useEffect(() => () => onPage.current?.(), []);
 
   // When the bar, or the button holding focus, goes, focus goes to the form column rather than the page's body.
   const barRef = useRef<HTMLElement | null>(null);
@@ -242,8 +272,8 @@ export function SaveBar({
     return () => window.removeEventListener("keydown", onKey);
   }, [active, showsSave]);
 
-  // The shown bar's height is the bottom scroll margin of the page's controls (styles.css), so one scrolled into view
-  // or focused clears it. Only a bar in the shell's slot covers the page.
+  // The shown bar's height, and a little more, is the bottom scroll margin of the page's controls (styles.css), so one
+  // scrolled into view or focused clears it. Only a bar in the shell's slot covers the page.
   const docked = slot !== null && layout !== "pane";
   const measure = useCallback(
     (el: HTMLElement | null) => {
@@ -254,10 +284,16 @@ export function SaveBar({
       };
       const root = document.documentElement.style;
       let mine = "";
+      let height = 0;
       const report = () => {
-        mine = `${el.offsetHeight}px`;
-        if (docked) root.setProperty("--page-footer-height", mine);
-        onHeight?.(el.offsetHeight);
+        const was = height;
+        height = el.offsetHeight;
+        mine = `${height + CLEAR_PX}px`;
+        if (docked) root.setProperty("--page-footer-clearance", mine);
+        onHeight?.(height);
+        // The first change to a field brings the bar up, after the focus has scrolled.
+        if (docked && !el.contains(document.activeElement))
+          keepFocusClear(slot.parentElement, was, height);
       };
       report();
       const ro = new ResizeObserver(report);
@@ -266,12 +302,12 @@ export function SaveBar({
         ro.disconnect();
         detach();
         // Another bar may have taken the slot already: only this bar's own value goes.
-        if (docked && root.getPropertyValue("--page-footer-height") === mine)
-          root.removeProperty("--page-footer-height");
+        if (docked && root.getPropertyValue("--page-footer-clearance") === mine)
+          root.removeProperty("--page-footer-clearance");
         onHeight?.(0);
       };
     },
-    [docked, onHeight],
+    [docked, slot, onHeight],
   );
 
   const noteId = useId();
@@ -321,12 +357,13 @@ export function SaveBar({
               </Button>
             </div>
           ) : buttons ? (
-            <div className="ml-auto flex shrink-0 items-center gap-2 @max-[40rem]:ml-0 @max-[40rem]:grid @max-[40rem]:grid-cols-2">
+            // Below 40rem they share one row; when large text leaves no room for that, Save goes above Discard.
+            <div className="ml-auto flex shrink-0 items-center gap-2 @max-[40rem]:ml-0 @max-[40rem]:flex-wrap-reverse">
               <Button
                 type="button"
                 variant="ghost"
                 aria-disabled={saving || !dirty || undefined}
-                className="h-10 min-w-32"
+                className="h-10 min-w-32 @max-[40rem]:min-w-fit! @max-[40rem]:flex-1"
                 onClick={() => {
                   if (!saving && dirty) run(onDiscard);
                 }}
@@ -343,11 +380,25 @@ export function SaveBar({
                       aria-busy={saving || undefined}
                       aria-describedby={describes ? noteId : undefined}
                       aria-keyshortcuts={shortcut}
-                      className="h-10 min-w-32"
+                      className="h-10 min-w-32 @max-[40rem]:min-w-fit! @max-[40rem]:flex-1"
                       onClick={trySave}
                     >
-                      {saving ? <Spinner /> : null}
-                      {saving ? SAVE_BAR_COPY.saving : SAVE_BAR_COPY.save}
+                      {/* Both labels share one cell, so Save keeps the wider one's width while saving. */}
+                      <span className="grid justify-items-center *:col-start-1 *:row-start-1">
+                        <span
+                          aria-hidden={saving || undefined}
+                          className={cn(saving && "invisible")}
+                        >
+                          {SAVE_BAR_COPY.save}
+                        </span>
+                        <span
+                          aria-hidden={!saving || undefined}
+                          className={cn("flex items-center gap-1.5", !saving && "invisible")}
+                        >
+                          <Spinner />
+                          {SAVE_BAR_COPY.saving}
+                        </span>
+                      </span>
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>

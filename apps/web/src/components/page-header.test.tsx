@@ -53,6 +53,16 @@ test("a static title never shrinks and has no title attribute", () => {
   expect(h1).not.toHaveAttribute("title");
 });
 
+test("the title takes its direction from its own words, so a cut Arabic name keeps its start", () => {
+  render(
+    <SidebarProvider>
+      <PageHeader title="مشروع إطلاق المنتج الجديد" titleFromData />
+    </SidebarProvider>,
+    { wrapper },
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveAttribute("dir", "auto");
+});
+
 test("a truncating custom heading keeps its full value in title", () => {
   render(
     <SidebarProvider>

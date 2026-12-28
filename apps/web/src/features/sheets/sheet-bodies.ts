@@ -111,6 +111,13 @@ export const sheetBodies: { [K in SheetKind]?: Entry } = {
     },
     title: "New kit",
   },
+  "new-project": {
+    load: () => import("@/features/projects/new-project-sheet"),
+    prefetch(qc) {
+      warm(qc, agentsListQueryOptions("exclude"));
+    },
+    title: "New project",
+  },
   "add-credential": {
     load: () => import("./setup-sheets").then((m) => ({ default: m.AddCredentialSheet })),
     prefetch(qc) {

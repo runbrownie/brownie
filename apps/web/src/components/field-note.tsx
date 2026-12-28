@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import { CodeText } from "@/components/code-text";
 import { cn } from "@/lib/utils";
 
-type Note = { help?: string; error?: string; warning?: string };
+type Note = { help?: ReactNode; error?: ReactNode; warning?: string };
 /** A link at the end of the help line: a page outside the app opens in a new tab, with the external glyph. */
 export type HelpLink = { href: string; label: string };
 
@@ -16,7 +16,8 @@ export function noteDescribedBy(id: string, n: Note): string | undefined {
 /** A phrase inside the warning that is an in-app link: `render` makes the link from the phrase. */
 export type InlineLink = { label: string; render: (label: string) => ReactNode };
 
-function WarningText({ text, inline }: { text: string; inline?: InlineLink | undefined }) {
+function WarningText({ text, inline }: { text: ReactNode; inline?: InlineLink | undefined }) {
+  if (typeof text !== "string") return text;
   const at = inline ? text.indexOf(inline.label) : -1;
   if (!inline || at < 0) return <CodeText text={text} />;
   return (
@@ -47,7 +48,10 @@ export function FieldNote({
   const message = error ?? warning;
   const tone = error ? "error" : "warning";
   // The hidden layer keeps the last message, so a fixed two-line error keeps the slot's height (D2).
-  const [last, setLast] = useState({ text: message ?? "", tone });
+  const [last, setLast] = useState<{ text: ReactNode; tone: string }>({
+    text: message ?? "",
+    tone,
+  });
   if (message && (message !== last.text || tone !== last.tone)) setLast({ text: message, tone });
   const Icon = last.tone === "error" ? CircleAlert : TriangleAlert;
   return (
@@ -57,7 +61,7 @@ export function FieldNote({
         data-shown={!message && help ? "" : undefined}
         className="text-muted-foreground"
       >
-        {help ? <CodeText text={help} /> : null}
+        {typeof help === "string" ? <CodeText text={help} /> : help}
         {help && helpLink ? (
           <>
             {" "}

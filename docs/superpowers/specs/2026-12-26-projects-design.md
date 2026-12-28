@@ -54,7 +54,7 @@ Different agents work on different things. Today they all share one `/team` fold
 - `/shared/everyone` lists every live agent, as `/team` does now (`acl-sync.ts:231-238`).
 - `/shared/<folder>` lists the subjects of §2.1 by name. An archived project's list is empty.
 - History is on for Everyone and every project, for mindmount's default of 30 days.
-- Permissions go on folders only, never on a single file, because a save-by-replace drops a file's own.
+- Permissions go on folders only, never on a single file, so one list decides who can open a project's files.
 
 Lists name agents, rather than putting project groups in tokens, because a token lasts an hour (`apps/server/src/drive/tokens.ts:6`) and removal must be immediate (P).
 
@@ -197,14 +197,15 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 **Routes and files**
 - A project's page is `/projects/<id>`, so an old link never opens a new project that reused the name (CPO). Everyone is `/projects/everyone`. Tab titles: "Projects", "Brownie · Projects", "plan.md · Brownie".
 - The file browser's server side stays `DriveFiles` (`apps/server/src/files/drive-files.ts`), rooted at the project's folder. Its Team files cases (`drive-files.ts:164`, `:181`) become "a shared root".
+- Opening and saving in an agent's folder uses a token for that folder.
 - An agent's folder may still link into Everyone, and never into a project. What is opened through such a link is read-only (D, CPO): the viewer a skill uses, with a muted note, "This file is in Everyone. Open it there to change it." or "This folder is in Everyone. Open it there to change it." "Open it there" links to the same path on Everyone's page. Links that stay inside the agent's own folder stay editable.
 - People see one form of a path, without a leading slash: `shared/everyone/…`, also in a link's target.
 
 **The list never waits for the drive** (D). Rows come from the database. The last change of every project comes from one separate call and fills a reserved place, so nothing moves. The server reads each project's newest file change, a few at a time. An unknown time shows nothing.
 
 **Adding and removing agents waits for the server** (D, CTO, CPO; it replaces the instant change in the approved design). The drive can take up to 10 s and can refuse, and the screen mustn't say that access is gone before it is.
-- **Remove:** a spinner in place of the ✕, and the row stays. Then the row leaves, with the toast and its Undo. On failure the row stays, with "Couldn't remove @dev. Try again." in it.
-- **Add:** the picked option shows that it is being added. On failure, "Couldn't add @dev. Try again." in the field's note.
+- **Remove:** a spinner in place of the ✕, and the row stays. Then the row leaves, with the toast and its Undo. On failure the row stays, with "Couldn't remove @dev. Try again." in it. The ✕ says "Stops its access now. What it wrote stays."; on a Host runner, "Tells it not to open these files any more. What it wrote stays."
+- **Add:** the picked option shows that it is being added. On failure, "Couldn't add @dev. Try again." on that option, and picking it again retries. Once the picker is closed, it's a line under "Agents · 6" until the next add.
 - An Undo that fails uses the words of the action it tried.
 - After 10 s, a pending control shows the time that has passed.
 - After a removal, focus goes to the next row's ✕, else the previous one, else Add.
@@ -238,7 +239,7 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 - A request that finds the folder away from its place queues the project's list job, which puts it back.
 - **A failed removal** shows in the agent's row, crimson with the alert icon, and wraps. Without a row it is a toast that stays until closed. A long folder name breaks anywhere, so a phone never scrolls sideways.
 - **While a project is blocked,** the details panel says above the agents: "The folder shared/brownie needs repair on the drive. Until then, these agents may not have access." The Projects list shows nothing about either state.
-- The words "Your files are safe" and "restore" never appear here.
+- The words "Your files are safe" and "restore" never appear here, but for a failed Undo of a delete: "Couldn't restore plan.md." and the reason.
 
 **A new project without some of its agents** (CPO): its page opens with a toast that stays until closed, in the words of §5; "Project details" opens the panel.
 
@@ -311,7 +312,7 @@ The file count leaves out `.brownie`, and a delete removes it with the folder. A
 | Project page | the notice says "Deleting…", with "Its files are being deleted." in place of the tree and the files | "Brownie was partly deleted, so it can't be restored. Delete it again to finish." and **Delete project…**; no tree and no files |
 | Dialog | "Deleting…", with the time after 10 s; closing it leaves the delete running, and the outcome comes as a toast | the error above the buttons |
 | A second person | "Brownie is already being deleted." | can delete it again |
-| Afterwards | an open page says "This project was deleted", with **Back to Projects**, through the browser's `gone` (`apps/web/src/features/files/file-browser.tsx:50`) | |
+| Afterwards | an open page says "This project was deleted", with **Back to projects**, through the browser's `gone` (`apps/web/src/features/files/file-browser.tsx:50`) | |
 
 **The typed name** (D): no autocapitalize, autocorrect, spellcheck or autocomplete, or iOS changes the first letter. It is compared as in §3.1 with the project's current name, by the server too. The name to type is in curly quotes and medium weight; people type it without the quotes (CPO). Focus goes to the field in the dialog; Enter submits only when it matches.
 
@@ -326,11 +327,7 @@ The file count leaves out `.brownie`, and a delete removes it with the folder. A
 
 ## 8. PR 6: earlier versions and deleted files
 
-**A file's history** follows file ids, because a save-by-replace starts a new one:
-1. the version list of the file now at the path (mindmount follows renames, merges saves and drops expired versions);
-2. the file it replaced, found where one operation in the path's log both deleted that file and moved this one in; then its versions, and so on.
-
-This is a workaround. A code comment links our mindmount request, that a replaced file should keep its history, so it can be removed later (P).
+**A file's history** is the version list of the file now at the path. mindmount follows renames, merges saves and drops expired versions. A file that a program saves by renaming a new one over it keeps its id, its versions and its own list, and the change log has one `write` for it (tested through agents' mounts on mindmount 0.0.2-rc.1).
 
 **The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). Tests check that a reused name shows nothing of the old project in Deleted files, in a file's versions or after a late upload, file names included (CPO, CTO). *For Or: the alternative is never reusing a folder name.*
 
@@ -340,14 +337,14 @@ Deleted files never lists `.brownie`, also when a whole folder was deleted. It a
 
 Restoring is refused while the files can't be reached or the project is blocked (§6.1).
 
-**Deleted files** come from the log's deletes within 30 days and after the cutoff, without replaced files and paths that exist now.
+**Deleted files** come from the log's deletes within 30 days and after the cutoff, without paths that exist now and without the temporary file of a save (a program writes one beside the file, then renames it over).
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
 - **Restoring a folder** restores each of its files as it was just before its own delete, since they may have gone at different times.
 - **A taken name** is restored beside it as "plan (restored).md".
-- **Long logs.** Every save-by-replace adds a delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows at a time, newest first, and returns mindmount's cursor when there is more.
+- **Long logs.** Such a temporary file adds its own delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows at a time, newest first, and returns mindmount's cursor when there is more.
   - Until the list covers all 30 days, it ends with "Showing files deleted since 14 Dec." and a ghost button **Look further back**, in place of "Deleted files are kept for 30 days." The date is how far back the view really got. A search with no match says "No matches since 14 Dec." (CPO).
   - While it looks: "Looking…" with a spinner, and the list stays usable. The first load keeps the skeleton. A batch with nothing in it still moves the date back. If it fails: "Couldn't look further back. Try again.", with the list and date unchanged (CPO).
-  - A batch never ends inside an operation, or a replaced file would look deleted.
+  - A batch never ends inside an operation, or a save's temporary file would look deleted.
   - A folder whose deletes span two batches stays one row.
 - Restoring a folder reads that folder's own log to its end, so it never brings back only part of it.
 
@@ -372,7 +369,7 @@ People only: agents' tokens can't read history. An archived project's versions c
 | A delete that stops halfway | stays archived, restore refused, delete again | allow restore: it returns a project with files missing |
 | Folder names in other scripts | kept, in one stored form | folders in plain a-z: a project named "Проект" would need a made-up folder name |
 | Reused folder names | allowed, with a cutoff | never reuse: keeps every dead name, and people get `brownie-2` for no visible reason |
-| History after a save-by-replace | follow replaced files ourselves | wait for a mindmount change: PR 6 would wait for a release |
+| History after a save by rename | rely on mindmount 0.0.2-rc.1, which keeps the file's id and versions | follow replaced files ourselves: a workaround the drive no longer needs |
 
 ## 10. Docs
 
@@ -382,9 +379,10 @@ People only: agents' tokens can't read history. An archived project's versions c
 
 ## 11. Requests for mindmount
 
-Neither blocks this work. The CTO passes them to Or.
-1. A file replaced by a rename keeps its history and its own permissions.
-2. A way to remove a deleted folder's rows from the change log.
+It doesn't block this work. The CTO passes it to Or.
+- A way to remove a deleted folder's rows from the change log.
+
+A file replaced by a rename now keeps its history and its own permissions (mindmount 0.0.2-rc.1).
 
 ## 12. Open questions
 

@@ -1,3 +1,5 @@
+import { visibleControls } from "@/components/untrusted-text";
+
 /** "a/b" → ["a", "b"]; "" → []. */
 export const segmentsOf = (path: string): string[] => path.split("/").filter((s) => s !== "");
 
@@ -48,3 +50,6 @@ export function resolveRelative(
   const path = joinPath(out);
   return hash ? { path, hash } : { path };
 }
+
+/** A link's target as a person sees it: a drive path without its leading slash. */
+export const shownTarget = (target: string): string => visibleControls(target.replace(/^\//, ""));

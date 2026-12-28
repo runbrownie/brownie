@@ -60,7 +60,7 @@ export type OwnChief = { displayName: string; turnKey: string | null };
  * - your own Chief of Staff: one toast per turn with a stable id, updated in place: "<display name> created @dev",
  *   then "<display name> made 6 changes" with Open chat. None while its chat is open (its rows are the feedback).
  * Open goes to the subject, or to the list (to the chat for your own one's burst), never to another's Chief of Staff;
- * none for a project, which has no page yet.
+ * a project opens by the id its frame has.
  * `dispose` clears every pending window.
  */
 const subjectName = (handle: string | undefined) => (handle ? `@${handle}` : "an agent");
@@ -206,7 +206,7 @@ export function createOrgToasts(d: {
 
   function notifyTurn(t: Turn, chief: OwnChief) {
     const chat = `/agents/${t.first.by}/chat`;
-    const to = subjectPath(t.first.subjectKind, t.first.subject);
+    const to = subjectPath(t.first);
     d.notify(
       t.count === 1
         ? {

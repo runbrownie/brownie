@@ -34,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => closeSheet());
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -841,4 +842,18 @@ test("CodeMirror: AGENTS.md's Write uses the editor; Preview still renders markd
   await userEvent.click(screen.getByRole("tab", { name: "Preview" }));
   const preview = screen.getByRole("tabpanel", { name: "Preview" });
   expect(within(preview).getByRole("heading", { name: "Lead" })).toBeInTheDocument();
+});
+
+test("a file's editor keeps its cursor clear of the save bar, while the bar shows", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(88);
+  mockApi({ "GET /api/profiles/lead": () => json(detail()) });
+  await openProfile();
+  const el = await editorFor("profile.yaml");
+  const bottoms = () =>
+    viewOf(el)
+      .state.facet(EditorView.scrollMargins)
+      .map((f) => f(viewOf(el))?.bottom);
+  expect(bottoms()).not.toContain(88);
+  typeInto(el, "x");
+  await waitFor(() => expect(bottoms()).toContain(88));
 });

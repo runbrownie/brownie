@@ -1,4 +1,5 @@
 import { ApiError } from "@brownie/shared";
+import { X } from "lucide-react";
 import type { CSSProperties } from "react";
 import { Toaster as Sonner, toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -10,7 +11,8 @@ export type Notification = {
   text: string;
   action?: { label: string; run(): void };
   undo?: () => Promise<void>;
-  /** How long it stays, when it must match a window the server enforces (an Undo window); otherwise by text length. */
+  /** How long it stays, when it must match a window the server enforces (an Undo window); otherwise by text length.
+   *  `Infinity`: until it is closed or its action runs; it has a Close button. */
   durationMs?: number;
 };
 
@@ -30,10 +32,27 @@ const CLASS_NAMES = {
   toast:
     "flex min-h-[2.875rem] w-full items-center gap-2 rounded-md border border-float-edge bg-popover px-3 py-2 text-[0.8125rem] leading-[1.125rem] text-popover-foreground",
   content: "min-w-0 flex-1",
-  title: "text-[0.8125rem] leading-[1.125rem]",
+  title: "text-[0.8125rem] leading-[1.125rem] [overflow-wrap:anywhere]",
   actionButton: BUTTON,
+  // Sonner puts it first; it reads last, after the action.
+  closeButton:
+    "order-last inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:size-10",
 };
-const TOAST_OPTIONS = { unstyled: true, classNames: CLASS_NAMES };
+const TOAST_OPTIONS = {
+  unstyled: true,
+  classNames: CLASS_NAMES,
+  closeButtonAriaLabel: "Close",
+};
+/** A toast that stays has two buttons: they go under its text when large text leaves no room beside it. */
+const STAYS = {
+  toast: "flex-wrap gap-x-1!",
+  content: "min-w-[min(10rem,100%)]!",
+  actionButton: "ml-0!",
+  closeButton: "ml-auto",
+};
+const ICONS = { close: <X aria-hidden="true" className="size-4" /> };
+/** Sonner sets the system's font on its list. */
+const PHONE_STYLE: CSSProperties = { fontFamily: "var(--font-sans)" };
 const DESKTOP_OFFSET = {
   bottom: "calc(16px + var(--composer-h, 0px))",
   left: "calc(var(--sidebar-current-width) + 16px)",
@@ -41,6 +60,7 @@ const DESKTOP_OFFSET = {
 /** Sonner's 356px, but never past the content column: 16px gutters each side of the area right of the sidebar, less
  *  what sits right of a docked composer (Agent details beside the session). Phones: Sonner's own full-width rule. */
 const DESKTOP_STYLE = {
+  ...PHONE_STYLE,
   "--width":
     "min(356px, calc(100vw - var(--sidebar-current-width, 0px) - 32px - var(--composer-inset-right, 0px)))",
 } as CSSProperties;
@@ -60,8 +80,9 @@ export function Toaster() {
       visibleToasts={3}
       gap={8}
       expand
-      style={mobile ? undefined : DESKTOP_STYLE}
+      style={mobile ? PHONE_STYLE : DESKTOP_STYLE}
       toastOptions={TOAST_OPTIONS}
+      icons={ICONS}
     />
   );
 }
@@ -104,9 +125,12 @@ function hold(n: Notification) {
 function show({ id, text, action, undo, durationMs }: Notification) {
   let undone = false;
   const label = undo ? "Undo" : action?.label;
+  const stays = durationMs === Number.POSITIVE_INFINITY;
   toast(text, {
     ...(id !== undefined ? { id } : {}),
     duration: durationMs ?? toastDuration(text),
+    closeButton: stays,
+    classNames: stays ? STAYS : {},
     action:
       label === undefined
         ? undefined
@@ -137,8 +161,9 @@ export function notify(n: Notification): void {
   else show(n);
 }
 
-/** Sign-out: drop held toasts (they belong to the previous user) and stop watching for the modal to close. */
+/** Sign-out: drop every toast, held or shown (they belong to the previous user), and stop watching for the modal to close. */
 export function resetToasts() {
+  toast.dismiss();
   held.length = 0;
   observer?.disconnect();
   observer = undefined;

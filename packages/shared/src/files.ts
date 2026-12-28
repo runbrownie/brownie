@@ -19,6 +19,10 @@ export type FileEntry = z.infer<typeof fileEntrySchema>;
 export const folderListingSchema = z.object({
   path: z.string(),
   linkTarget: z.string().optional(),
+  /** Set on a folder an agent reaches through a link into Everyone. */
+  readOnly: z.literal("link").optional(),
+  /** With `readOnly: "link"`: the path inside Everyone. */
+  everyonePath: z.string().optional(),
   entries: z.array(fileEntrySchema),
   total: z.number().int().nonnegative(),
 });
@@ -46,8 +50,13 @@ export const openFileSchema = z.object({
   size: z.number().int().nonnegative(),
   modifiedAt: z.iso.datetime(),
   executable: z.boolean().optional(),
-  /** Set when Brownie writes the file ("generated": shown, never saved) or it holds a credential ("credential": never opened). */
-  readOnly: z.enum(["generated", "credential"]).optional(),
+  /**
+   * Set when Brownie writes the file ("generated": shown, never saved), it holds a credential ("credential": never
+   * opened) or an agent reaches it through a link into Everyone ("link": shown, never saved).
+   */
+  readOnly: z.enum(["generated", "credential", "link"]).optional(),
+  /** With `readOnly: "link"`: the path inside Everyone. */
+  everyonePath: z.string().optional(),
   view: fileViewSchema,
 });
 export type OpenFile = z.infer<typeof openFileSchema>;
@@ -59,7 +68,7 @@ export const savedFileSchema = z.object({
 });
 export type SavedFile = z.infer<typeof savedFileSchema>;
 
-/** A file put into Team files: where it is and what it came to. */
+/** A file put into a project or Everyone: where it is and what it came to. */
 export const uploadedFileSchema = z.object({
   path: z.string(),
   size: z.number().int().nonnegative(),
@@ -67,13 +76,13 @@ export const uploadedFileSchema = z.object({
 });
 export type UploadedFile = z.infer<typeof uploadedFileSchema>;
 
-/** A new folder in Team files. */
+/** A new folder in a project or Everyone. */
 export const newFolderSchema = z.object({ path: z.string().min(1) });
 export type NewFolder = z.infer<typeof newFolderSchema>;
 
 /**
- * A delete in Team files, answered at once. `undo.at` is the moment before it, what the undo restores to; the undo is
- * accepted until `undo.undoUntil`. A link's delete has no undo (null): the drive keeps no history of links.
+ * A delete in a project or Everyone, answered at once. `undo.at` is the moment before it, what the undo restores to;
+ * the undo is accepted until `undo.undoUntil`. A link's delete has no undo (null): the drive keeps no history of links.
  */
 export const deletedFileSchema = z.object({
   undo: z.object({ undoUntil: z.iso.datetime(), at: z.iso.datetime() }).nullable(),

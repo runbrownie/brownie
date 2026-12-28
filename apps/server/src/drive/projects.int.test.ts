@@ -11,6 +11,7 @@ import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { lastChanges } from "../projects/last-changes.ts";
 import { ProjectService } from "../projects/project-service.ts";
 import { moveWorkload } from "../runners/move.ts";
 import { upsertThisMachineRunners } from "../runners/runners-service.ts";
@@ -174,6 +175,35 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
     } finally {
       await admin.removeFolder(free);
       await admin.remove(`${free}.md`);
+      await clean();
+    }
+  });
+
+  test("a save, a move and a delete change the time of a project's last change, and writing its list doesn't", async () => {
+    const { acl, agent, path, projectId, clean } = await setup();
+    const last = async () =>
+      (await lastChanges({ drive: admin, log: { warn: () => {} } }, [{ id: projectId, path }]))[
+        projectId
+      ] as string;
+    try {
+      const times = [await last()];
+      for (const change of [
+        () => as(agent).write(`${path}/sub/a.md`, Buffer.from("a")),
+        () => admin.move(`${path}/sub/a.md`, `${path}/b.md`),
+        () => admin.remove(`${path}/b.md`),
+      ]) {
+        await new Promise((r) => setTimeout(r, 20));
+        await change();
+        times.push(await last());
+      }
+      expect(new Set(times).size).toBe(4);
+      expect(times).toEqual([...times].sort());
+
+      await new Promise((r) => setTimeout(r, 20));
+      await acl.exclusive((lists) => lists.write(projectId));
+      await acl.exclusive((lists) => lists.write(projectId, { without: [agent] }));
+      expect(await last()).toBe(times[3]);
+    } finally {
       await clean();
     }
   });

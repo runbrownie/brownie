@@ -65,11 +65,11 @@ test.each([
   await waitFor(() => expect(router.state.location.pathname).toBe(path));
 });
 
-test("g f opens Team files", async () => {
+test("g f opens Projects", async () => {
   const { router } = await shell();
   press("g");
   press("f");
-  await waitFor(() => expect(router.state.location.pathname).toBe("/files"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/projects"));
 });
 
 const cos = refFor("alice-cos");
@@ -117,6 +117,18 @@ test("the shortcuts sheet lists g c as Go to Chief of Staff", async () => {
   await waitFor(() => expect(sheet()).toBeNull());
 });
 
+test("the shortcuts sheet lists g f as Go to Projects", async () => {
+  await shell();
+  press("?", { shiftKey: true });
+  const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+  const row = within(dialog).getByText("Go to Projects").closest("li") as HTMLElement;
+  expect(
+    within(row)
+      .getAllByText(/^[gf]$/)
+      .map((k) => k.textContent),
+  ).toEqual(["g", "f"]);
+});
+
 test("c opens the New task sheet over the current page", async () => {
   const { router } = await shell();
   press("c");
@@ -149,6 +161,16 @@ test("? (typed with Shift) opens a non-modal Keyboard shortcuts sheet with Globa
   expect(fired).toHaveBeenCalledTimes(1);
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(sheet()).toBeNull());
+});
+
+test("the Keyboard shortcuts sheet lists ] for Project details", async () => {
+  await shell();
+  press("?", { shiftKey: true });
+  const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+  const group = within(dialog).getByRole("region", { name: "Project" });
+  const row = within(group).getByRole("listitem");
+  expect(row).toHaveTextContent("Project details");
+  expect(within(row).getByText("]")).toBeInTheDocument();
 });
 
 test("the palette's Keyboard shortcuts action opens the sheet", async () => {

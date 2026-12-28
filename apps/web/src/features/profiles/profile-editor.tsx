@@ -165,6 +165,8 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const del = useDeleteProfile();
   const [jumpN, setJumpN] = useState(0);
+  // The save bar's height: the editor keeps its cursor above it.
+  const [footerHeight, setFooterHeight] = useState(0);
   // The live team default, for the warm_window_minutes hint (Settings → Team changes it).
   const warmDefault = useQuery(teamSettingsQueryOptions).data?.warmWindowMinutes;
   const refs = useRef<Partial<Record<ProfileFile, HTMLTextAreaElement | null>>>({});
@@ -618,6 +620,7 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
                 diagnostics: diagsByFile.get(f) ?? NO_DIAGS,
                 textareaRef: attach(f),
                 editorRef: attachEditor(f),
+                scrollMarginBottom: footerHeight,
               };
               return (
                 <TabsContent
@@ -722,6 +725,7 @@ export function ProfileEditor({ profile }: { profile: ProfileDetail }) {
                       onSave={save$}
                       onDiscard={() => discard(f)}
                       returnFocus={column}
+                      onHeight={setFooterHeight}
                     />
                   )}
                 </TabsContent>
@@ -802,6 +806,8 @@ const ProfileHeader = memo(function ProfileHeader({
         title={profile.config?.displayName ?? name}
         documentTitle={`${profile.config?.displayName ?? name} · Library`}
         titleFromData
+        wrap="large-text"
+        wrapActions
         meta={<HeaderName value={name} />}
         actions={
           <>

@@ -4,16 +4,20 @@ import {
   type FileEntry,
   type FolderListing,
   MAX_TEXT_BYTES,
+  needsRepair,
   type OpenFile,
   type SavedFile,
   type UploadedFile,
 } from "@brownie/shared";
+import { ACL_TIMEOUT_MS, isFolder } from "../drive/acl-sync.ts";
 import {
+  callFailure,
   DRIVE_NAME_REFUSED,
   DRIVE_TOO_LARGE,
   type DriveClient,
   type DriveEntry,
   DriveError,
+  noAnswer,
 } from "../drive/client.ts";
 import { removeEntry } from "../drive/folders.ts";
 import {
@@ -22,6 +26,7 @@ import {
   EVERYONE,
   isGeneratedFile,
   isGuardPath,
+  SHARED,
 } from "../drive/layout.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
@@ -82,6 +87,8 @@ export function driveFailure(e: unknown): unknown {
       return new ApiError(422, "name_refused", DRIVE_NAME_REFUSED);
     case "too_large":
       return new ApiError(413, "too_large", DRIVE_TOO_LARGE);
+    case "outside_folder":
+      return linkOutside();
     case "forbidden":
       return new ApiError(403, "forbidden", e.message);
     case "not_found":
@@ -93,12 +100,17 @@ export function driveFailure(e: unknown): unknown {
 
 /**
  * The body as it streams, refused with the drive's own too-large error once it passes the drive's limit: the server
- * counts itself rather than trusting the drive to refuse mid-stream.
+ * counts itself rather than trusting the drive to refuse mid-stream. `count` hears the bytes so far.
  */
-async function* capped(body: AsyncIterable<Buffer>, limit: number): AsyncIterable<Buffer> {
+async function* capped(
+  body: AsyncIterable<Buffer>,
+  limit: number,
+  count: (bytes: number) => void,
+): AsyncIterable<Buffer> {
   let n = 0;
   for await (const chunk of body) {
     n += chunk.length;
+    count(n);
     if (n > limit) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
     yield chunk;
   }
@@ -111,19 +123,42 @@ async function readHead(drive: DriveClient, file: string, bytes: number): Promis
   if (!s) throw notFound();
   const chunks: Buffer[] = [];
   let n = 0;
-  for await (const c of s.body as AsyncIterable<Buffer | string>) {
-    const b = Buffer.from(c);
-    chunks.push(b);
-    n += b.length;
-    if (n >= bytes) {
-      (s.body as { destroy?: () => void }).destroy?.();
-      break;
+  try {
+    for await (const c of s.body as AsyncIterable<Buffer | string>) {
+      const b = Buffer.from(c);
+      chunks.push(b);
+      n += b.length;
+      if (n >= bytes) {
+        (s.body as { destroy?: () => void }).destroy?.();
+        break;
+      }
     }
+  } catch (e) {
+    throw callFailure(e);
   }
   return Buffer.concat(chunks).subarray(0, bytes);
 }
 
 const notFound = () => new ApiError(404, "path_not_found", "Nothing at this path.");
+const linkOutside = () => new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
+const unreachable = () =>
+  new ApiError(
+    503,
+    "files_unreachable",
+    "The files here can't be reached right now. Try again in a few minutes.",
+  );
+/** Resolves when `job` does, or after the limit on a look, whichever is first; `job` goes on either way. */
+async function awaitBriefly(job: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ACL_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([job, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const notRegularFile = () =>
   new ApiError(422, "not_a_regular_file", "Only regular files can be saved.");
 
@@ -135,6 +170,20 @@ export interface RawFile {
   name: string;
   image?: ImageMime;
 }
+
+/** The folder that is browsed: an agent's own, or a shared one (a project's or Everyone's). */
+export type FileRootSpec =
+  | { kind: "agent"; path: string }
+  | {
+      kind: "shared";
+      path: string;
+      /** The folder's stored id on the drive; null: not known yet. */
+      folderId: string | null;
+      /** Something else is at the folder's place (`AclSync.blocked`). */
+      blocked(): boolean;
+      /** Told that the folder isn't at its place; resolves once that was looked into (`AclSync.putBack`). */
+      away(): Promise<void>;
+    };
 
 /** What a path is resolved for: a write or a delete never goes through a link that leaves the browsed folder. */
 type Access = "read" | "write";
@@ -151,32 +200,91 @@ type Resolved = {
 };
 
 /**
- * A folder of the drive as the file browser sees it: an agent's own folder, or Team files (Everyone's folder). Every path is
- * read and written through the drive's API with the admin token, so the folder itself is the boundary. Unlike every
- * other reader it follows links (the browser is for signed-in humans only), but only where the browsed folder may
- * lead: anywhere inside it, and from an agent's folder into Everyone's to read. A link to anywhere else (another
- * agent's folder, a project's, the server's own roots) is refused, and a write or a delete never goes through a link that leaves
- * the folder. A ChatGPT sign-in is never shown, however it is reached. A home volume has no drive path, so it can't
- * be browsed.
+ * A folder of the drive as the file browser sees it: an agent's own folder, or a shared one (a project's or Everyone's).
+ * Paths are looked up and listed with the admin token. What is opened uses a token for the folder (and Everyone's, from
+ * an agent's), and what is changed uses one for the folder only. A shared folder is used only while the one at its path
+ * has the stored id (projects spec §2.3): otherwise, or without an answer from the drive, every call is
+ * `files_unreachable`, and `files_blocked` while something else is known to be at its place.
+ *
+ * Unlike every other reader it follows links (the browser is for signed-in humans only), but only where the browsed
+ * folder may lead: anywhere inside it, and from an agent's folder into Everyone's to read. A link to anywhere else
+ * (another agent's folder, a project's, the server's own roots) is refused, and a write or a delete never goes through a
+ * link that leaves the folder. A ChatGPT sign-in is never shown, however it is reached. A home volume has no drive path,
+ * so it can't be browsed.
  */
 export class DriveFiles {
-  constructor(
-    private readonly drive: DriveClient,
-    /** An agent's folder (`/agents/<ref>`) or `EVERYONE`. */
-    readonly root: string,
-    /** What changes go through: `drive.as(<person>)` where the drive should name who made them. */
-    private readonly writer: DriveClient = drive,
-  ) {}
+  private readonly root: string;
+  /** What files are opened with. */
+  private readonly reader: DriveClient;
+  /** What changes go through, and the read that a save compares with. */
+  private readonly writer: DriveClient;
 
-  private get isEveryone(): boolean {
-    return this.root === EVERYONE;
+  constructor(
+    drive: DriveClient,
+    private readonly spec: FileRootSpec,
+    /** `drive.as(<person>)` where the drive should name who made the changes. */
+    writer: DriveClient = drive,
+    /** What paths are looked up and listed with: for a shared folder, a client whose calls each have a limit. */
+    private readonly looker: DriveClient = drive,
+  ) {
+    this.root = spec.path;
+    this.reader = drive.within(this.isShared ? [this.root] : [this.root, EVERYONE]);
+    this.writer = writer.within([this.root]);
   }
 
-  /** Throws 404 workspace_deleted when an agent's folder isn't there. Everyone's exists from boot. */
-  private async checkRoot(): Promise<void> {
-    if (this.isEveryone) return;
-    if ((await this.drive.stat(this.root))?.kind !== "dir")
+  private get isShared(): boolean {
+    return this.spec.kind === "shared";
+  }
+
+  /** Set on what an agent's folder reaches through a link into Everyone's: read-only, with its path in Everyone. */
+  private linked(abs: string): { readOnly: "link"; everyonePath: string } | undefined {
+    if (this.isShared || within(abs, this.root)) return undefined;
+    return { readOnly: "link", everyonePath: abs.slice(EVERYONE.length + 1) };
+  }
+
+  /** `p` is in a project's folder other than the browsed one: nothing about it is answered. */
+  private inOtherProject(p: string): boolean {
+    return p !== SHARED && within(p, SHARED) && !within(p, EVERYONE) && !within(p, this.root);
+  }
+
+  /**
+   * Runs before every read and every change. Throws 404 workspace_deleted when an agent's folder isn't there. A shared
+   * folder that isn't at its place is told to `away`; a drive that doesn't answer says nothing about the folder. `sure`:
+   * waits up to 10 s to know whether that folder needs repair, for a change that isn't offered a second time.
+   */
+  private async checkRoot(o: { sure?: boolean } = {}): Promise<void> {
+    const { spec } = this;
+    if (spec.kind === "shared") {
+      const refuseBlocked = () => {
+        if (spec.blocked())
+          throw new ApiError(409, "files_blocked", needsRepair(path.posix.basename(spec.path)));
+      };
+      refuseBlocked();
+      if (isFolder(await this.looker.stat(spec.path), spec.folderId)) return;
+      const looked = spec.away();
+      if (o.sure) {
+        await awaitBriefly(looked);
+        refuseBlocked();
+      }
+      throw unreachable();
+    }
+    if ((await this.looker.stat(this.root))?.kind !== "dir")
       throw new ApiError(404, "workspace_deleted", "This agent's workspace no longer exists.");
+  }
+
+  /** What was just written. In a shared folder it is saved, whatever becomes of this look. */
+  private async written(abs: string): Promise<DriveEntry | undefined> {
+    try {
+      return await this.looker.stat(abs);
+    } catch (e) {
+      if (this.isShared && e instanceof DriveError) return undefined;
+      throw e;
+    }
+  }
+
+  /** `driveFailure`, and in a shared folder a drive that didn't answer is `files_unreachable`. */
+  private failure(e: unknown): unknown {
+    return this.isShared && noAnswer(e) ? unreachable() : driveFailure(e);
   }
 
   private refuseCredential(p: string): void {
@@ -187,7 +295,7 @@ export class DriveFiles {
   private reachable(p: string, access: Access): boolean {
     if (isGuardPath(p)) return false;
     if (within(p, this.root)) return true;
-    return access === "read" && !this.isEveryone && within(p, EVERYONE);
+    return access === "read" && !this.isShared && within(p, EVERYONE);
   }
 
   /**
@@ -196,7 +304,7 @@ export class DriveFiles {
    */
   private isGenerated(abs: string): boolean {
     return (
-      !this.isEveryone && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
+      !this.isShared && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
     );
   }
 
@@ -224,17 +332,17 @@ export class DriveFiles {
     if (++hops.n > MAX_LINK_HOPS) throw new ApiError(422, "fs_error", "Too many links");
     const check = (p: string) => {
       this.refuseCredential(p);
-      if (!this.reachable(p, access)) throw new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
+      if (!this.reachable(p, access)) throw linkOutside();
     };
     const to = this.target(link);
     check(to);
     let abs = within(to, this.root) ? this.root : EVERYONE;
-    let entry = await this.drive.stat(abs);
+    let entry = await this.looker.stat(abs);
     for (const part of to.slice(abs.length).split("/").filter(Boolean)) {
       abs = `${abs}/${part}`;
       check(abs);
       // Below a missing folder nothing exists; the path is still built.
-      if (entry) entry = await this.drive.stat(abs);
+      if (entry) entry = await this.looker.stat(abs);
       if (entry?.kind === "link") ({ abs, entry } = await this.follow(entry, access, hops));
     }
     return { abs, entry };
@@ -257,7 +365,7 @@ export class DriveFiles {
     let brokenLink = false;
     let missing = false;
     let entry: DriveEntry | undefined =
-      segments.length === 0 ? await this.drive.stat(cur) : undefined;
+      segments.length === 0 ? await this.looker.stat(cur) : undefined;
     for (const [i, seg] of segments.entries()) {
       const last = i === segments.length - 1;
       cur = `${cur === "/" ? "" : cur}/${seg}`;
@@ -272,7 +380,7 @@ export class DriveFiles {
         entry = undefined;
         continue;
       }
-      entry = await this.drive.stat(cur);
+      entry = await this.looker.stat(cur);
       if (entry?.kind === "link" && (!last || followLast)) {
         if (last) linkTarget = entry.linkTarget ?? undefined;
         ({ abs: cur, entry } = await this.follow(entry, access, hops));
@@ -295,16 +403,21 @@ export class DriveFiles {
         if (!r.entry) throw notFound();
         if (r.entry.kind !== "dir") throw new ApiError(422, "not_a_folder", "That isn't a folder.");
       }
-      const dirents = (await this.drive.list(r.abs)).filter((e) => !isGuardPath(e.path));
+      const found = await this.looker.list(r.abs);
+      // In a shared folder that left its place since the check, every folder lists as empty too.
+      if (this.isShared && found.length === 0) await this.checkRoot();
+      const dirents = found.filter((e) => !isGuardPath(e.path));
       const rows = await Promise.all(
         dirents.map(async (d): Promise<FileEntry & { sort: number }> => {
           if (d.kind === "link") {
             const info = await this.follow(d, "read", { n: 0 }).then(
               (to) => to.entry,
-              (e) =>
-                e instanceof ApiError
+              (e) => {
+                if (this.isShared && noAnswer(e)) throw e;
+                return e instanceof ApiError
                   ? { kind: "file" as const, size: null, modifiedAt: "" }
-                  : undefined,
+                  : undefined;
+              },
             );
             const kind: FileEntry["kind"] = info
               ? info.kind === "dir"
@@ -315,7 +428,9 @@ export class DriveFiles {
               name: d.name,
               kind,
               isLink: true,
-              ...(d.linkTarget !== null ? { linkTarget: d.linkTarget } : {}),
+              ...(d.linkTarget !== null && !this.inOtherProject(this.target(d))
+                ? { linkTarget: d.linkTarget }
+                : {}),
               ...(info && info.kind !== "dir" && info.size !== null ? { size: info.size } : {}),
               ...(info?.modifiedAt ? { modifiedAt: info.modifiedAt } : {}),
               sort: Number(kind === "folder"),
@@ -336,11 +451,12 @@ export class DriveFiles {
       return {
         path: segments.join("/"),
         ...(r.linkTarget !== undefined ? { linkTarget: r.linkTarget } : {}),
+        ...this.linked(r.abs),
         entries: rows.slice(0, MAX_LIST_ENTRIES).map(({ sort: _sort, ...e }) => e),
         total: rows.length,
       };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
@@ -356,6 +472,8 @@ export class DriveFiles {
         ...(r.linkTarget !== undefined ? { linkTarget: r.linkTarget } : {}),
         size,
         modifiedAt: r.entry.modifiedAt || epoch(),
+        ...this.linked(r.abs),
+        // A generated file is in the agent's own folder, so never a linked one.
         ...(this.isGenerated(r.abs) ? { readOnly: "generated" as const } : {}),
       };
       const download = { kind: "file" as const, tooLarge: false };
@@ -363,7 +481,7 @@ export class DriveFiles {
       if (r.entry.kind !== "file") return { ...base, view: download };
       if (size === 0)
         return { ...base, view: { kind: "text", content: "", hash: fileHash(Buffer.alloc(0)) } };
-      const head = await readHead(this.drive, r.abs, Math.min(size, MAX_TEXT_BYTES));
+      const head = await readHead(this.reader, r.abs, Math.min(size, MAX_TEXT_BYTES));
       const sniffed = sniffType(head);
       if (!("kind" in sniffed)) return { ...base, view: download };
       if (sniffed.kind === "image")
@@ -379,7 +497,7 @@ export class DriveFiles {
         };
       return { ...base, view: download };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
@@ -395,15 +513,15 @@ export class DriveFiles {
         throw new ApiError(422, "not_a_regular_file", "Only regular files can be downloaded.");
       const name = segments.at(-1) ?? "";
       const size = r.entry.size ?? 0;
-      const sniffed = sniffType(await readHead(this.drive, r.abs, Math.min(size, MAX_TEXT_BYTES)));
+      const sniffed = sniffType(await readHead(this.reader, r.abs, Math.min(size, MAX_TEXT_BYTES)));
       const image = "kind" in sniffed && sniffed.kind === "image" ? sniffed.mime : undefined;
       const meta = { size, name, ...(image ? { image } : {}) };
       if (size === 0) return meta;
-      const s = await this.drive.readStream(r.abs);
+      const s = await this.reader.readStream(r.abs);
       if (!s) throw notFound();
       return { ...meta, stream: s.body as Readable };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
@@ -411,7 +529,7 @@ export class DriveFiles {
   private async requireFolder(abs: string): Promise<void> {
     const folder = path.posix.dirname(abs);
     if (folder === this.root) return;
-    if ((await this.drive.stat(folder))?.kind !== "dir")
+    if ((await this.looker.stat(folder))?.kind !== "dir")
       throw new ApiError(422, "fs_error", "That folder doesn't exist.");
   }
 
@@ -432,7 +550,7 @@ export class DriveFiles {
       checkDriveName(r.abs);
       if (!r.entry) await this.requireFolder(r.abs);
       // The conditional write is the lock: a writer that got in since the read makes it fail with 412.
-      const cur = await this.drive.read(r.abs);
+      const cur = await this.writer.read(r.abs);
       const current = cur ? fileHash(cur.body) : null;
       if (current !== baseHash) throw this.changed(current);
       try {
@@ -442,14 +560,14 @@ export class DriveFiles {
           throw this.changed(await this.currentHash(r.abs));
         throw e;
       }
-      const written = await this.drive.stat(r.abs);
+      const written = await this.written(r.abs);
       return {
         hash: fileHash(content),
         size: content.length,
         modifiedAt: written?.modifiedAt || new Date().toISOString(),
       };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
@@ -460,14 +578,14 @@ export class DriveFiles {
   }
 
   private async currentHash(abs: string): Promise<string | null> {
-    const cur = await this.drive.read(abs);
+    const cur = await this.writer.read(abs);
     return cur ? fileHash(cur.body) : null;
   }
 
   /**
    * Puts a file's bytes (a stream, so a big one is never held) at the path. One already there is an `exists`
    * answer unless `replace` says so. A stream over the drive's limit is cut off here with the drive's too-large
-   * answer; the drive's name rules answer for themselves.
+   * answer; the drive's name rules answer for themselves. A body that fails is the failure, not the drive's.
    */
   async upload(
     segments: string[],
@@ -486,31 +604,51 @@ export class DriveFiles {
       if (r.entry && !o.replace) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       checkDriveName(r.abs);
       if (!r.entry) await this.requireFolder(r.abs);
+      let sent = Buffer.isBuffer(body) ? body.length : 0;
+      const count = (bytes: number) => {
+        sent = bytes;
+      };
+      let broken: { error: unknown } | undefined;
+      // By hand: a `try` around a `for await` would also catch what a lost drive throws into the stream.
+      async function* heard(from: AsyncIterable<Buffer>): AsyncIterable<Buffer> {
+        const it = from[Symbol.asyncIterator]();
+        for (;;) {
+          const next = await it.next().catch((error: unknown) => {
+            broken = { error };
+            throw error;
+          });
+          if (next.done) return;
+          yield next.value;
+        }
+      }
       await this.writer
         .write(
           r.abs,
-          Buffer.isBuffer(body) ? body : Readable.from(capped(body, MAX_UPLOAD_BYTES)),
+          Buffer.isBuffer(body)
+            ? body
+            : Readable.from(capped(heard(body), MAX_UPLOAD_BYTES, count)),
           r.entry && o.replace ? {} : { ifNoneMatch: "*" },
         )
         .catch((e) => {
+          if (broken) throw broken.error;
           if (e instanceof DriveError && e.status === 412)
             throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
           throw e;
         });
-      const written = await this.drive.stat(r.abs);
+      const written = await this.written(r.abs);
       return {
         path: segments.join("/"),
-        size: written?.size ?? 0,
+        size: written?.size ?? sent,
         modifiedAt: written?.modifiedAt || new Date().toISOString(),
       };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
   /**
    * Makes a folder. The drive has no plain folder create, so the folder is made as an anchor that keeps the history
-   * of the place it is in: on in Team files, off in an agent's folder.
+   * of the place it is in: on in a shared folder, off in an agent's folder.
    */
   async mkdir(segments: string[]): Promise<{ path: string }> {
     try {
@@ -521,10 +659,10 @@ export class DriveFiles {
       checkDriveName(r.abs);
       if (r.entry || r.brokenLink) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       await this.requireFolder(r.abs);
-      await this.writer.setAnchor(r.abs, this.isEveryone ? "on" : "off");
+      await this.writer.setAnchor(r.abs, this.isShared ? "on" : "off");
       return { path: segments.join("/") };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
@@ -546,14 +684,14 @@ export class DriveFiles {
       if (r.entry.kind === "link") return { undo: null };
       return { undo: { at: new Date(now - 1), undoUntil: new Date(now + UNDO_WINDOW_MS) } };
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 
-  /** Brings back a file or a folder `remove` deleted, as it was at `at` (only where the drive keeps history: Team files). */
+  /** Brings back what `remove` deleted, as it was at `at`: only where the drive keeps history, in a shared folder. */
   async undoRemove(segments: string[], at: Date): Promise<void> {
     try {
-      await this.checkRoot();
+      await this.checkRoot({ sure: true });
       if (segments.length === 0) throw new ApiError(400, "invalid_path", INVALID_PATH);
       const now = Date.now();
       if (at.getTime() > now || now - at.getTime() > UNDO_WINDOW_MS)
@@ -562,7 +700,7 @@ export class DriveFiles {
       if (r.entry) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       await this.writer.restore(r.abs, at);
     } catch (e) {
-      throw driveFailure(e);
+      throw this.failure(e);
     }
   }
 }

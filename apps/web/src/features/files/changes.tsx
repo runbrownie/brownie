@@ -1,9 +1,11 @@
 import { ApiError } from "@brownie/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { createContext, type ReactNode, use, useRef, useState } from "react";
+import { createContext, type ReactNode, type RefObject, use, useRef, useState } from "react";
 import { NETWORK_ERROR } from "@/components/composer/composer";
 import { notify } from "@/components/ui/toaster";
+import { visibleControls } from "@/components/untrusted-text";
+import { filesUnavailable, RefusedChange } from "@/features/files/files-unavailable";
 import { MAX_UPLOAD_BYTES, NAME_REFUSED, TOO_LARGE } from "@/features/files/messages";
 import { joinPath, nameOf, parentOf, segmentsOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
@@ -11,17 +13,32 @@ import { useFileRoot } from "@/features/files/root";
 type Status =
   | { kind: "sending"; sent: number }
   | { kind: "clash" }
-  | { kind: "failed"; reason: string };
+  | { kind: "failed"; reason: string }
+  /** None of the root's files can be changed for now: files added together and refused so share one row. */
+  | { kind: "refused"; error: ApiError };
 
 /** A file on its way into a folder: a row at the top of that folder's listing until it lands. */
-export type Pending = { id: number; folder: string; file: File; name: string; status: Status };
+export type Pending = {
+  id: number;
+  /** The same for files added together. */
+  batch: number;
+  folder: string;
+  file: File;
+  name: string;
+  status: Status;
+};
 
 export interface ChangesState {
   /** The folder the page shows: where Upload and New folder put things. */
   folder: string;
   pending: readonly Pending[];
-  /** The inline name row of New folder is open, with the drive's last refusal of its name. */
-  naming: { error: string | undefined } | null;
+  /** The inline name row of New folder is open, with the name typed so far and what the last try failed on.
+   *  `asked` counts the presses of New folder on it. */
+  naming: { name: string; error: ReactNode; asked: number } | null;
+  /** Why the name field is to take focus when it next shows: New folder was pressed, or it held focus until now. */
+  nameFocus: RefObject<"asked" | "held" | null>;
+  /** Upload and New folder are offered: not while the files can't be reached. */
+  canAdd: boolean;
 }
 
 export interface ChangesActions {
@@ -30,8 +47,9 @@ export interface ChangesActions {
   add(files: Iterable<File>): void;
   replace(id: number): void;
   keepBoth(id: number): void;
-  dismiss(id: number): void;
+  dismiss(...ids: number[]): void;
   startNaming(): void;
+  typeName(name: string): void;
   cancelNaming(): void;
   createFolder(name: string): Promise<void>;
   remove(path: string): Promise<void>;
@@ -57,11 +75,13 @@ export function copyName(name: string, n: number): string {
 export function ChangesProvider({
   folder,
   openPath,
+  canAdd,
   children,
 }: {
   folder: string;
   /** The path the page shows, so deleting it (or a folder above it) leaves for the parent. */
   openPath: string;
+  canAdd: boolean;
   children: ReactNode;
 }) {
   const root = useFileRoot();
@@ -70,14 +90,22 @@ export function ChangesProvider({
   const navigate = useNavigate();
   const picker = useRef<HTMLInputElement>(null);
   const ids = useRef(0);
+  const batches = useRef(0);
   const [pending, setPending] = useState<readonly Pending[]>([]);
   const [naming, setNaming] = useState<ChangesState["naming"]>(null);
+  const nameFocus = useRef<"asked" | "held" | null>(null);
   if (!changes) return children;
 
   const refresh = () => qc.invalidateQueries({ queryKey: root.key });
+  /** The error when none of the files can be changed for now. The page then looks again, so it says so too. */
+  const refusal = (e: unknown): ApiError | undefined => {
+    const refused = filesUnavailable(e);
+    if (refused) void qc.invalidateQueries({ queryKey: [...root.key, "file"] });
+    return refused;
+  };
   const patch = (id: number, p: Partial<Pending>) =>
     setPending((all) => all.map((x) => (x.id === id ? { ...x, ...p } : x)));
-  const drop = (id: number) => setPending((all) => all.filter((x) => x.id !== id));
+  const drop = (...gone: number[]) => setPending((all) => all.filter((x) => !gone.includes(x.id)));
   const find = (id: number) => pending.find((x) => x.id === id);
   // Upload's rows and New folder's row live in the folder's listing: with a file open, the pane shows that folder.
   const showFolder = () => {
@@ -104,7 +132,12 @@ export function ChangesProvider({
         patch(row.id, { name, status: { kind: "clash" } });
         return "exists";
       }
-      patch(row.id, { status: { kind: "failed", reason: failureText(e) } });
+      const refused = refusal(e);
+      patch(row.id, {
+        status: refused
+          ? { kind: "refused", error: refused }
+          : { kind: "failed", reason: failureText(e) },
+      });
       return "failed";
     }
   }
@@ -114,9 +147,11 @@ export function ChangesProvider({
     add(files) {
       const all = [...files];
       if (all.length > 0) showFolder();
+      const batch = ++batches.current;
       for (const file of all) {
         const row: Pending = {
           id: ++ids.current,
+          batch,
           folder,
           file,
           name: file.name,
@@ -146,9 +181,16 @@ export function ChangesProvider({
     dismiss: drop,
     startNaming: () => {
       showFolder();
-      setNaming({ error: undefined });
+      nameFocus.current = "asked";
+      setNaming((n) =>
+        n ? { ...n, asked: n.asked + 1 } : { name: "", error: undefined, asked: 1 },
+      );
     },
-    cancelNaming: () => setNaming(null),
+    typeName: (name) => setNaming((n) => n && { ...n, name }),
+    cancelNaming: () => {
+      nameFocus.current = null;
+      setNaming(null);
+    },
     async createFolder(name) {
       const trimmed = name.trim();
       if (!trimmed) return;
@@ -157,9 +199,15 @@ export function ChangesProvider({
         setNaming(null);
         void refresh();
       } catch (e) {
-        setNaming({
-          error: e instanceof ApiError && e.code === "name_refused" ? NAME_REFUSED : failureText(e),
-        });
+        const refused = refusal(e);
+        const error = refused ? (
+          <RefusedChange what="Couldn't create the folder." error={refused} />
+        ) : e instanceof ApiError && e.code === "name_refused" ? (
+          NAME_REFUSED
+        ) : (
+          failureText(e)
+        );
+        setNaming((n) => n && { ...n, error });
       }
     },
     async remove(path) {
@@ -176,18 +224,34 @@ export function ChangesProvider({
             text: `Deleted ${name}`,
             durationMs: Math.max(0, Date.parse(undo.undoUntil) - Date.now()),
             undo: async () => {
-              await changes.undo(path, undo.at);
+              try {
+                await changes.undo(path, undo.at);
+              } catch (e) {
+                const refused = refusal(e);
+                if (!refused) throw e;
+                // The toast shows what an `ApiError` says.
+                throw new ApiError(
+                  refused.status,
+                  refused.code,
+                  `Couldn't restore ${visibleControls(name)}. ${refused.message}`,
+                );
+              }
               await refresh();
             },
           });
       } catch (e) {
-        notify({ text: failureText(e) });
+        const refused = refusal(e);
+        notify({
+          text: refused
+            ? `Couldn't delete ${visibleControls(nameOf(path))}. ${refused.message}`
+            : failureText(e),
+        });
       }
     },
   };
 
   return (
-    <Ctx value={{ state: { folder, pending, naming }, actions }}>
+    <Ctx value={{ state: { folder, pending, naming, nameFocus, canAdd }, actions }}>
       <input
         ref={picker}
         hidden
