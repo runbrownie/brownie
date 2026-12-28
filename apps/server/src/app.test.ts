@@ -1,10 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
+import { buildApp } from "./app.ts";
 import { DriveError } from "./drive/client.ts";
 import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
-import { ADMIN_ONLY_ROOTS, agentFolder, TEAM } from "./drive/layout.ts";
+import { ADMIN_ONLY_ROOTS, agentFolder, EVERYONE } from "./drive/layout.ts";
 import { createFakeDrive } from "./drive/testing/fake-drive.ts";
 import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
@@ -21,11 +24,56 @@ test("boot fails with the issuer message when the drive refuses the token", asyn
   await expect(makeTestApp({ drive })).rejects.toThrow(DRIVE_ISSUER_MISMATCH);
 });
 
-test("boot writes the drive's ACLs: /team keeps history and the shared roots are admin only", async () => {
+test("boot fails on a drive server that is too old, before it changes anything there", async () => {
+  const calls: string[] = [];
+  const server = createServer((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    const root = { path: "/", name: "", kind: "dir", can_write: true };
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.url === "/v1/openapi.json" ? { paths: {} } : root));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const driveUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const t = await makeTestApp();
+  try {
+    await expect(
+      buildApp({ ...t.config, driveUrl }, { db: t.db, sql: t.sql, logger: false }),
+    ).rejects.toThrow(`The drive server at ${driveUrl} is too old.`);
+    expect(calls).toEqual(["GET /v1/stat?path=%2F", "GET /v1/openapi.json"]);
+  } finally {
+    await t.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("boot fails when the drive doesn't answer from the start, 10 seconds after it asked", async () => {
+  const calls: string[] = [];
+  const server = createServer((req) => void calls.push(`${req.method} ${req.url}`));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const driveUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const t = await makeTestApp();
+  const wait = AbortSignal.timeout;
+  const limit = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => wait(50));
+  try {
+    await expect(
+      buildApp({ ...t.config, driveUrl }, { db: t.db, sql: t.sql, logger: false }),
+    ).rejects.toThrow(`Can't reach the drive at ${driveUrl}: The drive didn't answer in time.`);
+    expect(limit.mock.calls).toEqual([[10_000]]);
+    expect(calls).toEqual(["GET /v1/stat?path=%2F"]);
+  } finally {
+    limit.mockRestore();
+    await t.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("boot writes the drive's ACLs: Everyone keeps history and the shared roots are admin only", async () => {
   const drive = createFakeDrive();
   const t = await makeTestApp({ drive });
   try {
-    expect(drive.anchor(TEAM)).toBe("on");
+    expect(drive.anchor(EVERYONE)).toBe("on");
     for (const root of ADMIN_ONLY_ROOTS) expect(drive.acl(root)).toEqual([]);
   } finally {
     await t.close();

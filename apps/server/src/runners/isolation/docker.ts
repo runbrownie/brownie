@@ -95,7 +95,10 @@ export const DRIVE_LINK_CMD = ["/bin/ln", "-sfn", ".drive/fs", DRIVE_ROOT];
 /** What a Docker runner needs to mount the drive in its workloads (spec §7.5, §9.2). */
 export interface DockerDrive {
   tokens: Pick<DriveTokens, "workload">;
-  /** The owner's drive generation, the subject of its workload token (spec §6.6). */
+  /**
+   * The owner's drive generation, the subject of its workload token (spec §6.6), from its row at each call. Throws for
+   * an owner that gets no token: archived, terminated or gone (`ownerDriveGeneration`).
+   */
   generationOf: (ownerId: string) => Promise<number>;
   /** The mount image (`ghcr.io/mindmount-ai/mindmount:<pinned>`): the sidecar and the cleanup helper. */
   mountImage: string;
@@ -526,7 +529,7 @@ export class DockerIsolation implements RunnerIsolation {
   /**
    * While the workload is awake: the token is rewritten every 30 min, and the mount is checked every few seconds. A
    * failed check (a restarted sidecar has an empty tmpfs, so its mount has no token) gets the token written again.
-   * Every token is minted for `generation`, the one the workload started with.
+   * Every token is minted for `generation`, the one the workload started with, and only while its owner is live.
    */
   private keepAwake(
     drive: DockerDrive,
@@ -537,12 +540,16 @@ export class DockerIsolation implements RunnerIsolation {
     this.sleep(w.ownerRef);
     // The Connection's client at each tick (an SSH runner's reconnect replaces it); none while it is unreachable, and
     // the tick is skipped: the reconnect's relay and the next check take over.
-    const write = (docker: DockerClient) =>
-      writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation)).catch(
-        (err: unknown) =>
-          // The next check tries again; the token in the sidecar still has the rest of its hour.
-          this.d.log?.warn({ err, ref: w.ownerRef }, "writing the drive token failed"),
-      );
+    const write = async (docker: DockerClient) => {
+      try {
+        await drive.generationOf(w.ownerId); // only whether the owner still gets one: it may have moved on since
+        if (this.awake.get(w.ownerRef) !== awake) return; // stopped or moved away meanwhile
+        await writeMountToken(docker, sidecarId, drive.tokens.workload(w.ownerId, generation));
+      } catch (err) {
+        // The next check tries again; the token in the sidecar still has the rest of its hour.
+        this.d.log?.warn({ err, ref: w.ownerRef }, "writing the drive token failed");
+      }
+    };
     let checking = false;
     const rotate = setInterval(() => {
       const docker = this.d.connection.docker();
@@ -560,7 +567,8 @@ export class DockerIsolation implements RunnerIsolation {
     }, MOUNT_HEALTH_MS);
     rotate.unref();
     health.unref();
-    this.awake.set(w.ownerRef, { ownerId: w.ownerId, sidecarId, rotate, health });
+    const awake: Awake = { ownerId: w.ownerId, sidecarId, rotate, health };
+    this.awake.set(w.ownerRef, awake);
   }
 
   /**

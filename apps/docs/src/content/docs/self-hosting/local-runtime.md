@@ -11,7 +11,7 @@ title: Host runners
 
 ## Install mindmount
 
-A Host agent's drive is mounted on this machine by `mindmount` 0.0.2-rc.1, the same version as the drive server. Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
+A Host agent's drive is mounted on this machine by `mindmount` 0.0.2-rc.1, the same version as the drive server. With an older drive server, Brownie refuses to start: "The drive server at … is too old. Brownie needs mindmount 0.0.2-rc.1 or later." Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
 
 ```sh
 v=0.0.2-rc.1

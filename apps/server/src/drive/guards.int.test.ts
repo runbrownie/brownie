@@ -18,7 +18,7 @@ const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
 describe.skipIf(!enabled)("a subject no ACL names, against mindmount", () => {
   test("can't read an account's credentials or another owner's agent folder", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const stranger = httpDriveClient({
       url: url as string,
       token: async () => tokens.workload(randomUUID(), 0),

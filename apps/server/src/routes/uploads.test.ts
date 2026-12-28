@@ -591,7 +591,8 @@ test("an uploads folder that leads out of the agent's folder: a message, nothing
   const other = `/agents/${ref("beside")}/uploads/20261101-00000000-0000-4000-8000-000000000008-y.txt`;
   await t.drive.write(stray, Buffer.from("x"));
   await t.drive.write(other, Buffer.from("y"));
-  await t.drive.write("/elsewhere/f", Buffer.from("f"));
+  const elsewhere = `/elsewhere/${stray.slice(dir.length + 1)}`;
+  await t.drive.write(elsewhere, Buffer.from("f"));
   await t.drive.link(dir, "/elsewhere");
   const before = [...t.drive.files().keys()];
 
@@ -604,8 +605,7 @@ test("an uploads folder that leads out of the agent's folder: a message, nothing
   expect(download.json().error.code).toBe("upload_changed");
   // The sweep leaves the linked folder alone and goes on with the other agents.
   await t.app.uploads.sweepUnsent(new Date(Date.now() + 36 * 3_600_000));
-  expect(await t.drive.stat(stray)).toBeDefined();
-  expect(await t.drive.stat(onDrive(row))).toBeDefined();
+  for (const path of [stray, elsewhere, onDrive(row)]) expect(t.drive.files().has(path)).toBe(true);
   expect(await t.drive.stat(other)).toBeUndefined();
 });
 

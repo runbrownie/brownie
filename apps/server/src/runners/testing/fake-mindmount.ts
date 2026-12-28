@@ -5,8 +5,10 @@ import path from "node:path";
 
 /**
  * A fake `mindmount` for a Host runner in tests (no FUSE here): `mindmount mount <point> …` makes the mount point's
- * `.mindmount/status`, as a ready mount does, then serves until SIGTERM, or until the process that started it is gone
- * (a test app closed without stopping its agents). The mount point stays a plain folder.
+ * `.mindmount/status`, as a ready mount does, then serves until SIGTERM, or until its test is over: the test process or
+ * the process that started it is gone, or this binary is (the test removed its scratch folder). The parent alone isn't
+ * enough: over SSH it is a shell on the host that waits for the mount, so each would keep the other alive. The mount
+ * point stays a plain folder.
  */
 export function fakeMindmount(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -21,8 +23,8 @@ state="$(dirname "$0")/$(printf %s "$mp" | sha1sum | cut -c1-40).state"
 echo mounted > "$state"
 parent=$PPID
 trap 'echo unmounted > "$state"; exit 0' TERM
-while kill -0 "$parent" 2>/dev/null; do sleep 0.2; done
-echo unmounted > "$state"
+while kill -0 "$parent" 2>/dev/null && kill -0 ${process.pid} 2>/dev/null && [ -e "$0" ]; do sleep 0.2; done
+[ ! -e "$0" ] || echo unmounted > "$state"
 `,
     { mode: 0o755 },
   );

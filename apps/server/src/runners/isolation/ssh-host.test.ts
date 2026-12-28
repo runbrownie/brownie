@@ -16,9 +16,13 @@ import path from "node:path";
 import type { AgentRuntimeSpec } from "@brownie/harness";
 import { HARNESSES } from "@brownie/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { ARCHIVED_STOP_MS } from "../../agents/agent-runtime.ts";
 import { EventStore } from "../../agents/event-store.ts";
+import { ev } from "../../agents/testing/fake-driver.ts";
 import { insertAgent } from "../../agents/testing/rows.ts";
+import { RuntimeHarness } from "../../agents/testing/runtime-harness.ts";
 import { ProcessJournal } from "../../runtime/local/journal.ts";
+import { WorkspaceHosts } from "../../runtime/workspace-host.ts";
 import { createTestDb } from "../../test/helpers.ts";
 import { principalSql } from "../../test/principals.ts";
 import { SshConnection, type SshTunnelTargets } from "../connection/ssh.ts";
@@ -57,8 +61,16 @@ beforeEach(() => {
   scratch = mkdtempSync(path.join(tmpdir(), "ssh-host-test-"));
 });
 afterEach(async () => {
-  for (const f of closers.splice(0).reverse()) await f();
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    for (const f of closers.splice(0).reverse()) await f();
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  // A mount the test left running (a server gone, a machine that stopped answering) ends with the test's folder.
+  const processes = () => execFileSync("ps", ["-eo", "args="], { encoding: "utf8" });
+  await vi.waitFor(() => expect(processes()).not.toContain(`${scratch}/bin/mindmount mount`), {
+    timeout: 5000,
+  });
 });
 
 /** The server's ends of the loopback forwards: an agent listener and a drive that echoes, each on a unix socket. */
@@ -695,6 +707,27 @@ test("a start waits for a stop still reaping an old mount, so the stop never unm
   expect(running(pid)).toBe(true);
 });
 
+test.each([
+  ["its processes can't be listed", LISTING],
+  ["its journal entry can't be read", READ_ENTRY],
+])("a mount that couldn't be checked isn't reported as ended (%s)", async (_, part) => {
+  const { s, c } = await connected();
+  const m = await orphanMount(c, `a-ended-${part.length}`, `ended${part.length}`);
+  const host = isolation(c);
+  const repaired = failing(s, part);
+
+  const stopping = host.stop(m.owner, m.spec.agentId).catch((err: unknown) => err);
+  // Asked while the stop still runs, and after it.
+  expect(await host.mountEnded(m.owner)).toBe(false);
+  expect(await stopping).toBeInstanceOf(Error);
+  expect(c.state.state).toBe("ready");
+  expect(await host.mountEnded(m.owner)).toBe(false);
+
+  repaired();
+  await host.stop(m.owner, m.spec.agentId);
+  expect(await host.mountEnded(m.owner)).toBe(true);
+});
+
 /** Where this server's `bwn` lands on the host (sid6 `abc123`). */
 const remoteBwn = () => path.join(scratch, ".brownie", "bin", "abc123", "bwn");
 
@@ -872,3 +905,256 @@ test("an SSH Host's paths home is the agent's own home, the HOME its processes r
   expect(host.paths(spec.ownerRef).realHome).toBe(scratch);
   expect(w.home).toBe(host.paths(spec.ownerRef).home);
 });
+
+/** The token timers that run, by handle (`tokenClock`): the SSH client's own keepalive keeps the real clock. */
+const tokenTimers = new Map<unknown, () => void>();
+
+/** Token timers tick only by `signedInAnHour` from here on, and every token signed is in the list this returns. */
+function tokenClock() {
+  const { setInterval, clearInterval } = globalThis;
+  vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms: number) => {
+    const timer = setInterval(fn, ms);
+    if (ms === TOKEN_ROTATE_MS) tokenTimers.set(timer, fn);
+    return timer;
+  }) as typeof globalThis.setInterval);
+  vi.spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
+    tokenTimers.delete(timer);
+    clearInterval(timer);
+  });
+  closers.push(() => {
+    vi.restoreAllMocks();
+    tokenTimers.clear();
+  });
+  const signed: string[] = [];
+  const tokens = {
+    workload: (id: string) => {
+      signed.push(id);
+      return `token-${signed.length}`;
+    },
+  };
+  return { signed, tokens };
+}
+
+/** 60 minutes pass for the token timers that run; how many of `signed` they added. */
+async function signedInAnHour(signed: string[]) {
+  const before = signed.length;
+  for (let i = 0; i < (60 * 60_000) / TOKEN_ROTATE_MS; i++) {
+    for (const tick of [...tokenTimers.values()]) tick();
+    await new Promise((r) => setTimeout(r, 300)); // the owner's row is read, and the file written on the host
+  }
+  return signed.length - before;
+}
+
+/** An agent's runtime over the real SSH Host isolation, started and idle. */
+async function runningAgent(
+  s: FakeSshServer,
+  c: SshConnection,
+  o: Parameters<typeof isolation>[1] = {},
+) {
+  const { signed, tokens } = tokenClock();
+  const h = new RuntimeHarness();
+  await h.setup();
+  closers.push(() => h.close());
+  const host = isolation(c, { store: h.store, tokens, trackProcesses: false, ...o });
+  await h.makeRuntime({
+    runner: { id: "r1", name: "gpu-box", connection: c, isolation: host },
+  });
+  await h.send("hi");
+  await h.answeredTurn("sess-1");
+  const ref = await h.store.refOfAgent(h.agentId);
+  // The fake mount leaves its files in the folder; a real one's end leaves it empty for the next mount.
+  const shell = s.exec;
+  s.exec = (command, channel, script) => {
+    if (script.includes("not empty and not a mount"))
+      for (const name of readdirSync(host.paths(ref).driveRoot))
+        rmSync(path.join(host.paths(ref).driveRoot, name), { recursive: true });
+    shell(command, channel, script);
+  };
+  const file = (name: string) => path.join(scratch, ".brownie", "run", `${ref}.${name}`);
+  return {
+    h,
+    signed,
+    mountPid: () => Number(readFileSync(path.join(scratch, ".brownie", "run", `${ref}-mount.pid`))),
+    token: () => (existsSync(file("token")) ? readFileSync(file("token"), "utf8") : undefined),
+    /** What the archive does with the runtime once its row is written. */
+    archive: async () => {
+      await h.t.sql`update agents set archived_at = now() where id = ${h.agentId}`;
+      h.rt.markArchived();
+      await h.rt.stop();
+      await h.rt.stopArchivedWorkload();
+    },
+    restoreAndStart: async () => {
+      await h.t.sql`update agents set archived_at = null where id = ${h.agentId}`;
+      await h.rt.reload();
+      const starts = h.driver.starts.length;
+      await h.send("again");
+      await vi.waitFor(() => expect(h.driver.starts).toHaveLength(starts + 1), { timeout: 40_000 });
+      await h.rt.settled();
+    },
+  };
+}
+
+test.each(["running", "asleep"] as const)(
+  "archived while %s, an SSH Host agent's mount and tokens end, and a restore brings both back",
+  async (how) => {
+    const { s, c } = await connected();
+    const a = await runningAgent(s, c);
+    const pid = a.mountPid();
+    expect(alive(pid)).toBe(true);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+    if (how === "asleep") {
+      await a.h.rt.hibernate("warm_window");
+      await a.h.rt.settled();
+      expect(alive(pid)).toBe(true);
+    }
+
+    await a.archive();
+
+    expect(await a.h.rt.archivedAndStopped()).toBe(true);
+    expect(alive(pid)).toBe(false);
+    expect(a.token()).toBeUndefined();
+    expect(await signedInAnHour(a.signed)).toBe(0);
+
+    const before = a.signed.length;
+    await a.restoreAndStart();
+    expect(alive(a.mountPid())).toBe(true);
+    expect(a.signed).toHaveLength(before + 1);
+    expect(a.token()).toBe(`token-${a.signed.length}`);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+  },
+  60_000,
+);
+
+test.each(["asleep", "with work cut short"] as const)(
+  "an archive of an agent %s doesn't wait for an SSH machine that stopped answering; a restore mounts again once it answers",
+  async (how) => {
+    const { s, c } = await connected();
+    const a = await runningAgent(s, c, { mountStopMs: 200 });
+    const pid = a.mountPid();
+    if (how === "asleep") await a.h.rt.hibernate("warm_window");
+    else
+      a.h.driver.last.emit(
+        ev.taskStarted("t1", { callId: "u1" }),
+        ev.background([{ taskId: "t1", description: "job" }]),
+      );
+    await a.h.rt.settled();
+    // Every command is taken and never answered.
+    const shell = s.exec;
+    s.exec = () => {};
+    // The archive's own limit, and what is left of it, sooner.
+    const setTimeout_ = globalThis.setTimeout;
+    const timer = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn: () => void, ms = 0) =>
+        setTimeout_(
+          fn,
+          ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS ? 300 : ms,
+        )) as typeof globalThis.setTimeout);
+
+    const began = Date.now();
+    await a.archive();
+
+    expect(Date.now() - began).toBeLessThan(3000);
+    timer.mockRestore();
+    expect(alive(pid)).toBe(true);
+    expect(await signedInAnHour(a.signed)).toBe(0);
+
+    s.exec = shell;
+    const before = a.signed.length;
+    await a.restoreAndStart();
+    await vi.waitFor(() => expect(a.mountPid()).not.toBe(pid));
+    expect(alive(a.mountPid())).toBe(true);
+    expect(a.signed).toHaveLength(before + 1);
+    expect(a.token()).toBe(`token-${a.signed.length}`);
+    expect(await signedInAnHour(a.signed)).toBe(2);
+  },
+  60_000,
+);
+
+test("an archive with the SSH connection lost succeeds, and nothing is signed after it", async () => {
+  const { s, c } = await connected();
+  const a = await runningAgent(s, c);
+  await c.close();
+  await a.archive();
+  // Its mount may still run there and save, so its lists wait their 15 s.
+  expect(await a.h.rt.archivedAndStopped()).toBe(false);
+  expect(await signedInAnHour(a.signed)).toBe(0);
+}, 60_000);
+
+test("an SSH Host signs only for an owner that is live, read at each token", async () => {
+  const { c } = await connected();
+  const { signed, tokens } = tokenClock();
+  const hosts = new WorkspaceHosts();
+  const host = isolation(c, { tokens, hosts });
+  const { owner, spec } = await agent("a-live", "liver");
+  hosts.acquire(owner.ownerId, owner.ownerId);
+  hosts.acquire(owner.ownerId, "session-1");
+  hosts.acquire(owner.ownerId, "session-2");
+  await host.ensure(spec, new AbortController().signal);
+
+  // One session is archived: the mount and its tokens stay for the others.
+  await host.stop(owner, "session-1");
+  hosts.release(owner.ownerId, "session-1");
+  expect(await signedInAnHour(signed)).toBe(2);
+
+  await t.sql`update agents set archived_at = now() where id = 'a-live'`;
+  expect(await signedInAnHour(signed)).toBe(0);
+  await expect(host.ensure(spec, new AbortController().signal)).rejects.toThrow("is archived");
+  await t.sql`update agents set archived_at = null where id = 'a-live'`;
+  expect(await signedInAnHour(signed)).toBe(2);
+  const before = signed.length;
+  await expect(
+    host.ensure({ ...spec, ownerId: "nobody" }, new AbortController().signal),
+  ).rejects.toThrow("No agent nobody");
+  expect(signed).toHaveLength(before);
+  hosts.release(owner.ownerId, "session-2");
+  await host.stop(owner, owner.ownerId);
+}, 60_000);
+
+test.each(["read", "written"] as const)(
+  "a token being %s when an SSH Host's mount ends leaves no token file",
+  async (step) => {
+    const { s, c } = await connected();
+    tokenClock();
+    let hold = false;
+    let reached = false;
+    let go = () => {};
+    const held = new Promise<void>((r) => {
+      go = r;
+    });
+    const wait = async () => {
+      hold = false;
+      reached = true;
+      await held;
+    };
+    const slowStore = {
+      agentByIdSystem: async (id: string) => {
+        if (hold && step === "read") await wait();
+        return store.agentByIdSystem(id);
+      },
+      listAgents: store.listAgents.bind(store),
+    };
+    const host = isolation(c, { store: slowStore as never });
+    const { owner, spec } = await agent(`a-late-${step}`, `late${step}`);
+    await host.ensure(spec, new AbortController().signal);
+    const file = path.join(scratch, ".brownie", "run", `${owner.ownerRef}.token`);
+    expect(existsSync(file)).toBe(true);
+    const shell = s.exec;
+    s.exec = (command, channel, script) => {
+      if (hold && step === "written" && script.includes("/bin/mv -f") && script.includes(".token"))
+        void wait().then(() => shell(command, channel, script));
+      else shell(command, channel, script);
+    };
+
+    hold = true;
+    for (const tick of [...tokenTimers.values()]) tick();
+    await vi.waitFor(() => expect(reached).toBe(true));
+    const stopping = host.stop(owner, owner.ownerId);
+    setTimeout(go, 1000);
+    await stopping;
+    await held;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(existsSync(file)).toBe(false);
+  },
+  30_000,
+);

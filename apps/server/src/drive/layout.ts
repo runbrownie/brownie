@@ -52,8 +52,24 @@ const GENERATED =
 /** `rel` (a path relative to an agent's folder) is a file Brownie generates. */
 export const isGeneratedFile = (rel: string): boolean => GENERATED.test(rel);
 
-/** Team files: every live agent reads and writes here, and it keeps history. */
-export const TEAM = "/team";
+/** Everyone's folder and one folder per project (projects spec §2.2). No agent reads or writes in `/shared` itself. */
+export const SHARED = "/shared";
+/** Every live agent reads and writes here, and it keeps history. */
+export const EVERYONE = `${SHARED}/everyone`;
+/** `folder` is the project's own, never the word `everyone` (`projectFolderOf`). */
+export const projectFolder = (folder: string): string => `${SHARED}/${folder}`;
+
+const GUARD = ".brownie";
+/**
+ * The closed folder in every shared folder (projects spec §2.3): with it, the drive lets no agent move, rename or delete
+ * the shared folder as a whole. Its list is always empty.
+ */
+export const guardOf = (sharedFolder: string): string => `${sharedFolder}/${GUARD}`;
+/** `p` is a shared folder's guard, or below it: the file pages never show it. */
+export const isGuardPath = (p: string): boolean => {
+  const [, root, folder, name] = p.split("/");
+  return `/${root}` === SHARED && !!folder && name === GUARD;
+};
 
 export const LIBRARY = "/library";
 export const KITS = "/kits";
@@ -68,7 +84,16 @@ export const AGENTS = "/agents";
  * The folders whose own list is empty: only the server creates or changes what is directly in them, and narrower
  * carriers below grant per item.
  */
-export const ADMIN_ONLY_ROOTS = ["/", AGENTS, LIBRARY, KITS, PROFILES, AVATARS, ACCOUNTS] as const;
+export const ADMIN_ONLY_ROOTS = [
+  "/",
+  AGENTS,
+  LIBRARY,
+  KITS,
+  PROFILES,
+  AVATARS,
+  ACCOUNTS,
+  SHARED,
+] as const;
 
 export function libraryFolder(sourceId: string, skill: string): string {
   return `${LIBRARY}/${sourceId}/${skill}`;

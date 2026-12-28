@@ -92,7 +92,7 @@ describe.skipIf(!enabled)("SshHostIsolation on the stand-in", () => {
     tokens = issued;
     drive = httpDriveClient({
       url: process.env.BROWNIE_DRIVE_URL as string,
-      token: (paths) => issued.admin(paths),
+      token: (o) => issued.admin(o),
     });
     execFileSync("docker", ["exec", "-i", container, "sh", "-c", `cat >> ${AUTHORIZED_KEYS}`], {
       input: `${key.public}\n`,

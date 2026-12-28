@@ -346,6 +346,7 @@ describe("a start refused by the drive", () => {
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses,
       generatedAcl: async () => [],
+      hasSharedFolder: async () => false,
       log: silentLog,
       onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
     });

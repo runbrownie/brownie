@@ -2,6 +2,7 @@ import { type Db, schema } from "@brownie/db";
 import type { AgentYaml } from "@brownie/shared";
 import { and, eq, isNull, ne } from "drizzle-orm";
 import { parse as parseYaml } from "yaml";
+import { liveAgent } from "../messaging/neighborhood.ts";
 import { SYSTEM, type Viewer, visibleAgents } from "../principals/viewer.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 
@@ -49,8 +50,8 @@ const byHandle = (a: { handle: string }, b: { handle: string }) => a.handle.loca
 export class ConfigReadModel {
   constructor(private readonly d: { db: Db; configs: Pick<AgentConfigStore, "all"> }) {}
 
-  /** The agents `viewer` may see (vis §4.4: the used-by lists). */
-  async agents(viewer: Viewer): Promise<ConfigAgent[]> {
+  /** The agents `viewer` may see (vis §4.4: the used-by lists). `live`: none that is archived is read. */
+  async agents(viewer: Viewer, o: { live?: boolean } = {}): Promise<ConfigAgent[]> {
     const rows = await this.d.db
       .select({
         id: schema.agents.id,
@@ -66,11 +67,11 @@ export class ConfigReadModel {
       .where(
         and(
           visibleAgents(viewer),
-          isNull(schema.agents.terminatedAt),
+          o.live ? liveAgent : isNull(schema.agents.terminatedAt),
           ne(schema.agents.kind, "session"),
         ),
       );
-    const yamls = new Map((await this.d.configs.all()).map((c) => [c.ref, c.yaml]));
+    const yamls = new Map((await this.d.configs.all(o)).map((c) => [c.ref, c.yaml]));
     return rows.map((r) => ({
       id: r.id,
       ref: r.ref,

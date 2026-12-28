@@ -636,6 +636,7 @@ test("a start refused in a google account's folder marks nothing and tells nobod
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: async () => [],
+      hasSharedFolder: async () => false,
       onSignInLost: (kind, key, etag) => h.app.signInLost.raise(kind, key, { etag }),
     }).prepare({
       ownerId: "o1",

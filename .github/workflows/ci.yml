@@ -198,7 +198,8 @@ jobs:
           done
           echo "the drive did not answer on :7070 within 60 s" >&2
           exit 1
-      - run: pnpm vitest run apps/server/src/drive/*.int.test.ts
+      # One file at a time: they share the one drive's /shared/everyone, and each has its own database.
+      - run: pnpm vitest run --no-file-parallelism apps/server/src/drive/*.int.test.ts apps/server/src/runners/move.int.test.ts
         env:
           BROWNIE_DRIVE_TESTS: "1"
       # The Docker workload against the real daemon and this drive. The images are built from this checkout's files; the
@@ -224,7 +225,13 @@ jobs:
           sudo mount --bind /var/lib/docker/brownie-share /var/lib/docker/brownie-share
           sudo mount --make-rshared /var/lib/docker/brownie-share
           sudo findmnt -o TARGET,PROPAGATION --target /var/lib/docker/brownie-share
-      - run: pnpm vitest run apps/server/src/runtime/docker/docker.int.test.ts
+      # One file at a time: each starts whole workloads, and picks their subnets without knowing of the others.
+      - run: >-
+          pnpm vitest run --no-file-parallelism
+          apps/server/src/runtime/docker/archive-saves.int.test.ts
+          apps/server/src/runtime/docker/docker.int.test.ts
+          apps/server/src/runtime/docker/drive-boundary.int.test.ts
+          apps/server/src/runtime/docker/project-names.int.test.ts
         env:
           BROWNIE_DOCKER_TESTS: "1"
           BROWNIE_DRIVE_TESTS: "1"

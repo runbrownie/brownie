@@ -7,7 +7,7 @@ import { FileRootProvider } from "@/features/files/root";
 import { TeamFilesActions } from "@/features/files/team-files-actions";
 import { teamRoot } from "@/features/files/team-root";
 
-/** Team files: the drive's /team as a file browser of its own, which a person also changes (G1). */
+/** Team files: Everyone's folder on the drive as a file browser of its own, which a person also changes (G1). */
 export function TeamFilesPage({ path }: { path: string }) {
   const title = path === "" ? "Team files" : `${visibleControls(nameOf(path))} · Team files`;
   return (

@@ -4,6 +4,8 @@ import { type FolderListing, MAX_TEXT_BYTES, type OpenFile } from "@brownie/shar
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { DRIVE_NAME_REFUSED } from "../drive/client.ts";
+import { EVERYONE, projectFolder } from "../drive/layout.ts";
+import { linkThrough } from "../drive/testing/fake-drive.ts";
 import { makeTestApp } from "../test/helpers.ts";
 import { UNKNOWN_REF } from "../test/principals.ts";
 import { seedFolder } from "./files.fixtures.ts";
@@ -64,7 +66,7 @@ describe("GET /files/list", () => {
     expect(body.entries.find((e) => e.name === "shared")).toMatchObject({
       isLink: true,
       kind: "folder",
-      linkTarget: "/team/shared",
+      linkTarget: `${EVERYONE}/shared`,
     });
     expect(body.entries.find((e) => e.name === "gone")).toMatchObject({ kind: "broken" });
     const agents = body.entries.find((e) => e.name === "AGENTS.md");
@@ -88,7 +90,7 @@ describe("GET /files/list", () => {
   test("a link to a folder elsewhere on the drive is followed", async () => {
     const body = (await list("shared")).json<FolderListing>();
     expect(body.entries.map((e) => e.name)).toEqual(["secret.txt"]);
-    expect(body.linkTarget).toBe("/team/shared");
+    expect(body.linkTarget).toBe(`${EVERYONE}/shared`);
   });
 
   test("walking a link cycle ends in fs_error, never a hang", async () => {
@@ -390,18 +392,21 @@ describe("links that leave the agent's folder", () => {
     await t.drive.link(`${f}/other-agent`, folder("ada2"));
     await t.drive.link(`${f}/other-notes.md`, `${folder("ada2")}/notes/todo.md`);
     await t.drive.link(`${f}/library-skill`, "/library/src1/skill-a");
-    // A link into Team files, and a Team files link that leads on into another agent's folder.
-    await t.drive.link(`${f}/team-notes.md`, "/team/shared/secret.txt");
-    await t.drive.link("/team/shared/to-ada2", folder("ada2"));
+    await t.drive.write(`${projectFolder("p1")}/plan.md`, Buffer.from("library skill\n"));
+    await t.drive.link(`${f}/project-plan.md`, `${projectFolder("p1")}/plan.md`);
+    // A link into Everyone, and a link there that leads on into another agent's folder.
+    await t.drive.link(`${f}/team-notes.md`, `${EVERYONE}/shared/secret.txt`);
+    await t.drive.link(`${EVERYONE}/shared/to-ada2`, folder("ada2"));
   });
 
   test.each([
+    ["a project's folder", "project-plan.md"],
     ["another agent's folder", "other-agent"],
     ["a file in another agent's folder", "other-notes.md"],
     ["through it", "other-agent/notes/todo.md"],
     ["a server-only root", "library-skill"],
     ["a server-only root's file", "library-skill/SKILL.md"],
-    ["a Team files link onward", "shared/to-ada2/notes/todo.md"],
+    ["an Everyone link onward", "shared/to-ada2/notes/todo.md"],
   ])("a link to %s is refused for every read, and nothing of it is sent", async (_, p) => {
     for (const [i, res] of (await read(p)).entries()) {
       expect(res.statusCode, ["list", "file", "raw"][i]).toBe(403);
@@ -426,10 +431,35 @@ describe("links that leave the agent's folder", () => {
       "- one\n",
     );
     expect(await t.drive.stat(`${folder("ada2")}/new.md`)).toBeUndefined();
-    expect((await t.drive.read("/team/shared/secret.txt"))?.body.toString()).toBe("secret\n");
+    expect((await t.drive.read(`${EVERYONE}/shared/secret.txt`))?.body.toString()).toBe("secret\n");
   });
 
-  test("a link into Team files opens to read", async () => {
+  test("a link whose target goes through another link is checked all the way", async () => {
+    const f = folder("ada");
+    const to = projectFolder("p1");
+    await linkThrough(t.drive, {
+      via: `${f}/via`,
+      to,
+      link: `${f}/two-links.md`,
+      below: "plan.md",
+    });
+    const saved = await save("two-links.md", "x", sha256("library skill\n"));
+    for (const res of [...(await read("two-links.md")), saved]) {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error.code).toBe("link_outside");
+      expect(res.body).not.toContain("library skill");
+    }
+    const rows = (await list("")).json<FolderListing>().entries;
+    expect(rows.find((e) => e.name === "two-links.md")).toEqual({
+      name: "two-links.md",
+      kind: "file",
+      isLink: true,
+      linkTarget: `${f}/via/plan.md`,
+    });
+    expect((await t.drive.read(`${to}/plan.md`))?.body.toString()).toBe("library skill\n");
+  });
+
+  test("a link into Everyone opens to read", async () => {
     const res = await open("team-notes.md");
     expect(res.statusCode).toBe(200);
     expect(res.json<OpenFile>().view).toMatchObject({ kind: "text", content: "secret\n" });

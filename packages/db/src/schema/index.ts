@@ -3,6 +3,7 @@ export * from "./auth.ts";
 export * from "./config.ts";
 export * from "./library.ts";
 export * from "./principals.ts";
+export * from "./projects.ts";
 export * from "./push.ts";
 export * from "./runners.ts";
 export * from "./schedules.ts";

@@ -141,6 +141,11 @@ export class DrivePrepare {
       /** A generated file's ACL: the owner and every manager up its chain, all read-only (`AclSync.generatedAcl`). */
       generatedAcl: (ownerId: string) => Promise<AclEntry[]>;
       /**
+       * A project's or Everyone's folder is at this path, above it or below it (`AclSync.hasSharedFolder`): a start writes
+       * nothing there.
+       */
+      hasSharedFolder: (path: string) => Promise<boolean>;
+      /**
        * What a start repaired (a ChatGPT link that went missing, `chatgpt.link_restored`), and the drive's
        * error of a start refused in the agent's folder (`start.outside_folder`).
        */
@@ -183,6 +188,19 @@ export class DrivePrepare {
     const configFolder = adapter.processDir(folder, i.ref, i.owner);
     await removeLinkedFolder(drive, configFolder, configFolder);
     const skills = await this.skills(i);
+    const relative = (path: string) => path.slice(folder.length + 1);
+    const refuseShared = async (path: string) => {
+      if (await this.d.hasSharedFolder(path))
+        throw new WorkspaceError(
+          `Something in ${relative(configFolder)} doesn't belong there. Brownie is moving it. Start again in a minute.`,
+        );
+    };
+    await refuseShared(configFolder);
+    // What is written on a link goes to what it links to.
+    if (((await drive.stat(configFolder))?.kind ?? "dir") !== "dir")
+      throw new WorkspaceError(
+        `${relative(configFolder)} isn't a folder. Delete it and start again.`,
+      );
     // Carried from PR1: a new session's config folder triggers no ACL sync, so its anchor is written here, every start.
     await drive.setAnchor(configFolder, "off");
     const acl = await this.d.generatedAcl(i.ownerId);
@@ -192,8 +210,9 @@ export class DrivePrepare {
       const inFolder = path.slice(0, path.lastIndexOf("/"));
       const taken = () =>
         new WorkspaceError(
-          `${path.slice(folder.length + 1)} isn't a file Brownie can write. Delete it and start again.`,
+          `${relative(path)} isn't a file Brownie can write. Delete it and start again.`,
         );
+      await refuseShared(path);
       await removeLinkedFolder(drive, configFolder, inFolder);
       const at = await drive.stat(path);
       if (at?.kind === "dir") throw taken();

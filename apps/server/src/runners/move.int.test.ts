@@ -7,7 +7,7 @@ import { insertAgent } from "../agents/testing/rows.ts";
 import { AclSync } from "../drive/acl-sync.ts";
 import { httpDriveClient } from "../drive/client.ts";
 import { driveIssuer } from "../drive/issuer.ts";
-import { agentFolder, claudeConfigFolder, TEAM } from "../drive/layout.ts";
+import { agentFolder, claudeConfigFolder, EVERYONE } from "../drive/layout.ts";
 import { DriveTokens } from "../drive/tokens.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
@@ -21,7 +21,7 @@ import { createFakeRunner } from "./testing/fake-runner.ts";
 /**
  * Review focus 6 against a real mindmount that trusts BROWNIE_SECRET_KEY's issuer key (as `client.int.test.ts`): a
  * workload still holding a token of the generation before a move can't write or read the agent's own folder, its report's folder
- * (a manager's view) or `/team`, while the new generation's token works. Run with BROWNIE_DRIVE_TESTS=1
+ * (a manager's view) or Everyone's, while the new generation's token works. Run with BROWNIE_DRIVE_TESTS=1
  * BROWNIE_DRIVE_URL=http://127.0.0.1:<port> BROWNIE_SECRET_KEY=<test secret> and a pinned DATABASE_URL.
  */
 const url = process.env.BROWNIE_DRIVE_URL;
@@ -38,7 +38,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
 
   test("a move leaves a conversation folder that leads out of the agent's folder, and finishes", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const rows = await t.db.select().from(schema.runners);
     const host = createFakeRunner({
       isolation: "host",
@@ -73,7 +73,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
           db: t.db,
           acl: new AclSync({ db: t.db, drive: admin }),
           tokens: new AgentTokens(),
-          log: { info() {}, warn: (_, msg) => void warnings.push(msg) },
+          log: { info() {}, warn: (_, msg) => void warnings.push(msg), error() {} },
         },
         row,
         [],
@@ -90,7 +90,7 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
 
   test("a workload holding the old generation's token can no longer write or read anywhere it reached", async () => {
     const tokens = new DriveTokens(driveIssuer(secret as string));
-    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const as = (id: string, generation: number) => {
       const token = tokens.workload(id, generation);
       return httpDriveClient({ url: url as string, token: async () => token });
@@ -115,10 +115,10 @@ describe.skipIf(!enabled)("a move against mindmount", () => {
     const acl = new AclSync({ db: t.db, drive: admin });
     await acl.syncAgent(agent);
     await acl.syncAgent(report);
-    await acl.syncTeam();
+    await acl.attempt([{ kind: "shared" }]);
     const own = `${agentFolder(testRef(agent))}/notes.md`;
     const reports = `${agentFolder(testRef(report))}/notes.md`;
-    const team = `${TEAM}/mv-${agent.slice(0, 8)}.md`;
+    const team = `${EVERYONE}/mv-${agent.slice(0, 8)}.md`;
     await admin.write(reports, Buffer.from("report"));
     await admin.write(team, Buffer.from("team"));
     const old = as(agent, 0);

@@ -30,6 +30,7 @@ import { ThisMachineConnection } from "../connection/this-machine.ts";
 import { FakeConnection } from "../testing/fake-runner.ts";
 import type { Workload, WorkloadSpec } from "../types.ts";
 import { HostIsolation } from "./host.ts";
+import { TOKEN_ROTATE_MS } from "./host-shared.ts";
 
 /** A drive for a Host that never mounts in its test (a stop, the base env). */
 const NO_MOUNT = {
@@ -313,7 +314,7 @@ const SERVE = `mkdir -p "$mp/.mindmount"
 sleep 0.3
 echo ok > "$mp/.mindmount/status"
 trap 'exit 0' TERM
-while true; do sleep 0.05; done`;
+while kill -0 "$PPID" 2>/dev/null; do sleep 0.05; done`;
 
 function hostWith(
   bin: string,
@@ -586,7 +587,7 @@ echo "start $$" >> "${log}"
 mkdir -p "$mp/.mindmount"
 echo ok > "$mp/.mindmount/status"
 trap 'sleep 0.4; echo "exit $$" >> "${log}"; exit 0' TERM
-while true; do sleep 0.05; done
+while kill -0 "$PPID" 2>/dev/null; do sleep 0.05; done
 `,
     { mode: 0o755 },
   );
@@ -830,4 +831,128 @@ test("a Host's paths home is the host user's home, and the harness runs with tha
     [],
   );
   expect(spawn.mock.calls[0]?.[1]).toMatchObject({ env: { HOME: home } });
+});
+
+test.each([
+  ["archived", { archivedAt: new Date() }, "@ada is archived"],
+  ["terminated", { terminatedAt: new Date() }, "@ada was terminated"],
+  ["gone", undefined, "No agent o1"],
+] as const)(
+  "a Host signs no drive token for an owner that is %s, read at each token",
+  async (_, ended, why) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mm = fakeMindmount(SERVE);
+    const live = { handle: "ada", driveGeneration: 3 };
+    let row: object | undefined = live;
+    let issued = 0;
+    const { host, home } = hostWith(
+      mm.bin,
+      { workload: () => `tok${++issued}` },
+      { store: { agentByIdSystem: async () => row as never, listAgents: async () => [] } },
+    );
+    const start = () => host.ensure(spec(), new AbortController().signal);
+    row = ended && { ...live, ...ended };
+    await expect(start()).rejects.toThrow(why);
+    expect(issued).toBe(0);
+    expect(existsSync(path.join(mm.dir, "pid"))).toBe(false);
+
+    row = live;
+    await start();
+    expect(issued).toBe(1);
+    row = ended && { ...live, ...ended };
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await expect(start()).rejects.toThrow(why);
+    expect(issued).toBe(1);
+
+    // Live again while its mount still runs: the mount stays, with a new token.
+    row = live;
+    const pid = mm.pid();
+    await start();
+    expect(mm.pid()).toBe(pid);
+    expect(readFileSync(path.join(home, ".brownie", "run", "ada.token"), "utf8")).toBe("tok2");
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(issued).toBe(4);
+  },
+);
+
+test("a stop ends the mount even when the journal can't be read", async () => {
+  const mm = fakeMindmount(SERVE);
+  let down = false;
+  const { host } = hostWith(mm.bin, undefined, {
+    store: {
+      agentByIdSystem: async () => {
+        if (down) throw new Error("db down");
+        return { driveGeneration: 3 } as never;
+      },
+      listAgents: async () => [],
+    },
+  });
+  await host.ensure(spec(), new AbortController().signal);
+  down = true;
+  await expect(host.stop({ ownerId: "o1", ownerRef: "ada" }, "o1")).rejects.toThrow(
+    "nothing was reaped",
+  );
+  expect(pidAlive(mm.pid())).toBe(false);
+  down = false;
+});
+
+test("a slow stop never reaps what a later start journaled, and that start has its own mount", async () => {
+  // The mount ignores SIGTERM, so it is killed once `mountStopMs` passed.
+  const mm = fakeMindmount(SERVE.replace("trap 'exit 0' TERM", "trap '' TERM"));
+  const old = { proc: { pid: 7000, start: "old" }, descendants: [] };
+  let journal = old;
+  const reaped: unknown[] = [];
+  const { host, hosts } = hostWith(mm.bin, undefined, {
+    mountStopMs: 300,
+    mountState: async () => "unmounted",
+    store: {
+      agentByIdSystem: async () => ({ driveGeneration: 3, runtimeJournal: journal }) as never,
+      listAgents: async () => [],
+    },
+    journal: {
+      snapshot: (pid) => new ProcessJournal({}).snapshot(pid),
+      reap: async (j) => reaped.push(j) && 1,
+    },
+  });
+  await host.ensure(spec(), new AbortController().signal);
+  const first = mm.pid();
+  const stopping = host.stop({ ownerId: "o1", ownerRef: "ada" }, "o1");
+  await new Promise((r) => setTimeout(r, 50));
+  journal = { proc: { pid: 8000, start: "new" }, descendants: [] };
+  hosts.acquire("o1", "o1");
+  await host.ensure(spec(), new AbortController().signal);
+  await stopping;
+  expect(reaped).toEqual([old]);
+  expect(pidAlive(first)).toBe(false);
+  expect(mm.pid()).not.toBe(first);
+  expect(pidAlive(mm.pid())).toBe(true);
+});
+
+test("a refresh under way when the mount ends leaves no token file", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const mm = fakeMindmount(SERVE);
+  const row = { handle: "ada", driveGeneration: 3 } as never;
+  let read: Promise<never> | undefined;
+  const { host, home } = hostWith(mm.bin, undefined, {
+    store: {
+      agentByIdSystem: async () => {
+        const held = read;
+        read = undefined;
+        return held ?? row;
+      },
+      listAgents: async () => [],
+    },
+  });
+  const file = path.join(home, ".brownie", "run", "ada.token");
+  await host.ensure(spec(), new AbortController().signal);
+  expect(existsSync(file)).toBe(true);
+  let answer = (_: never) => {};
+  read = new Promise<never>((r) => {
+    answer = r;
+  });
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  await host.stop({ ownerId: "o1", ownerRef: "ada" }, "o1");
+  answer(row);
+  await new Promise((r) => setTimeout(r, 50));
+  expect(existsSync(file)).toBe(false);
 });

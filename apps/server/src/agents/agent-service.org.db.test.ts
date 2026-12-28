@@ -3,9 +3,9 @@ import path from "node:path";
 import { schema } from "@brownie/db";
 import { type Actor, KIT_LOCAL_REFUSAL, LOCAL_RUNTIME_REFUSAL } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { parse } from "yaml";
-import { agentFolder } from "../drive/layout.ts";
+import { agentFolder, EVERYONE } from "../drive/layout.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { FIELD_MSG } from "../field-messages.ts";
 import { writeKitFiles } from "../kits/testing/kit-files.ts";
@@ -423,6 +423,37 @@ test("changing a manager re-syncs the drive ACLs of the moved subtree", async ()
     await user("acl-mover", false),
     await user("acl-lead-b", false),
   ]);
+});
+
+test("a create, a manager change and an unarchive wait for the drive", async () => {
+  const waits = async (run: () => Promise<unknown>) => {
+    const before = h.drive.waiting("setAcl");
+    const release = h.drive.hold("setAcl");
+    let done = false;
+    const change = run().finally(() => {
+      done = true;
+    });
+    try {
+      await vi.waitFor(() => expect(h.drive.waiting("setAcl")).toBe(before + 1));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(done).toBe(false);
+    } finally {
+      release();
+    }
+    await change;
+  };
+  await waits(() => h.svc.create({ ...body("wait-a"), reportsTo: "or" }, human));
+  await h.svc.create({ ...body("wait-b"), reportsTo: "or" }, human);
+  const ref = await refOf("wait-a");
+  const id = (await rowOf("wait-a"))?.id ?? "";
+  await waits(() => updateIdentity(h.svc, ref, { reportsTo: "wait-b" }, human));
+  await h.svc.archive(ref, human);
+  await vi.waitFor(() =>
+    expect(h.drive.acl(EVERYONE)?.map((e) => e.principal)).not.toContain(
+      `user:${subjectOf(id, 0)}`,
+    ),
+  );
+  await waits(() => h.svc.unarchive(ref, human));
 });
 
 test("an agent's create stores its id as description_by; a human's create stores null", async () => {

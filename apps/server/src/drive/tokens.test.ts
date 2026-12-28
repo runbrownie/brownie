@@ -35,31 +35,82 @@ test("the admin token is reused until 60 s before it expires, then a fresh one i
   expect(await tokens.admin()).toBe(next);
 });
 
+test("a token for a person's action is still the server's admin token, and names them", async () => {
+  const c = claimsOf(await new DriveTokens(driveIssuer(SECRET)).admin({ act: "person-1" }));
+  expect(c).toMatchObject({ sub: "brownie", scope: "fs:admin", act: { sub: "person-1" } });
+});
+
+test("each person has their own cached token, apart from the server's, renewed like it", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  const server = await tokens.admin();
+  const a = await tokens.admin({ act: "a" });
+  const b = await tokens.admin({ act: "b" });
+  expect(claimsOf(a).act).toEqual({ sub: "a" });
+  expect(claimsOf(b).act).toEqual({ sub: "b" });
+  expect(claimsOf(server).act).toBeUndefined();
+  vi.advanceTimersByTime(60_000);
+  expect([
+    await tokens.admin(),
+    await tokens.admin({ act: "a" }),
+    await tokens.admin({ act: "b" }),
+  ]).toEqual([server, a, b]);
+  vi.advanceTimersByTime(8 * 60_000);
+  const next = await tokens.admin({ act: "a" });
+  expect(next).not.toBe(a);
+  expect(claimsOf(next).act).toEqual({ sub: "a" });
+});
+
 test("an admin token for folders names them, and one without folders names none", async () => {
   const tokens = new DriveTokens(driveIssuer(SECRET));
-  expect(claimsOf(await tokens.admin(["/a"]))).toMatchObject({ scope: "fs:admin", paths: ["/a"] });
+  expect(claimsOf(await tokens.admin({ paths: ["/a"] }))).toMatchObject({
+    scope: "fs:admin",
+    paths: ["/a"],
+  });
   expect(claimsOf(await tokens.admin())).not.toHaveProperty("paths");
 });
 
 test("the same folders in another order reuse the token, and other folders get their own", async () => {
   const tokens = new DriveTokens(driveIssuer(SECRET));
-  const both = await tokens.admin(["/b", "/a"]);
+  const both = await tokens.admin({ paths: ["/b", "/a"] });
   vi.advanceTimersByTime(1_000);
-  expect(await tokens.admin(["/a", "/b"])).toBe(both);
-  expect(claimsOf(await tokens.admin(["/a"])).paths).toEqual(["/a"]);
-  expect(claimsOf(await tokens.admin(["/a,/b"])).paths).toEqual(["/a,/b"]);
+  expect(await tokens.admin({ paths: ["/a", "/b"] })).toBe(both);
+  expect(claimsOf(await tokens.admin({ paths: ["/a"] })).paths).toEqual(["/a"]);
+  expect(claimsOf(await tokens.admin({ paths: ["/a,/b"] })).paths).toEqual(["/a,/b"]);
   vi.advanceTimersByTime(9 * 60_000);
-  expect(await tokens.admin(["/a", "/b"])).not.toBe(both);
+  expect(await tokens.admin({ paths: ["/a", "/b"] })).not.toBe(both);
+});
+
+test("a token is cached by the person and the folders together", async () => {
+  const tokens = new DriveTokens(driveIssuer(SECRET));
+  const asked = [
+    {},
+    { act: "a" },
+    { paths: ["/a"] },
+    { act: "a", paths: ["/a"] },
+    { act: "b", paths: ["/a"] },
+    { act: "a", paths: ["/b"] },
+  ];
+  const minted: string[] = [];
+  for (const o of asked) minted.push(await tokens.admin(o));
+  expect(new Set(minted).size).toBe(asked.length);
+  for (const [i, o] of asked.entries()) {
+    const c = claimsOf(minted[i] as string);
+    expect({ act: c.act, paths: c.paths }).toEqual({
+      act: o.act && { sub: o.act },
+      paths: o.paths,
+    });
+    expect(await tokens.admin(o)).toBe(minted[i]);
+  }
 });
 
 test("an expired token is dropped when another one is minted", async () => {
   const tokens = new DriveTokens(driveIssuer(SECRET));
   const start = Date.now();
-  const first = await tokens.admin(["/a"]);
+  const first = await tokens.admin({ paths: ["/a"] });
   vi.advanceTimersByTime(9 * 60_000);
-  await tokens.admin(["/b"]);
+  await tokens.admin({ paths: ["/b"] });
   vi.setSystemTime(start + 1_000);
-  expect(await tokens.admin(["/a"])).not.toBe(first);
+  expect(await tokens.admin({ paths: ["/a"] })).not.toBe(first);
 });
 
 test("a workload token names the principal's generation, can read and write, and lasts an hour", () => {
@@ -90,15 +141,16 @@ test("the issuer check passes a drive that accepts the token and rethrows other 
 });
 
 test("an unreachable drive fails the issuer check naming its URL and keeping the cause", async () => {
-  const cause = new TypeError("fetch failed");
+  const lost = new DriveError(502, "connection_lost", "The connection to the drive failed.");
   const unreachable = {
     ...createFakeDrive(),
     stat: async () => {
-      throw cause;
+      throw lost;
     },
   };
   const err = await checkDriveIssuer(unreachable, "http://drive.test:9").catch((e) => e);
-  expect(err.message).toBe("Can't reach the drive at http://drive.test:9: fetch failed");
-  expect(err.message).not.toBe(DRIVE_ISSUER_MISMATCH);
-  expect(err.cause).toBe(cause);
+  expect(err.message).toBe(
+    "Can't reach the drive at http://drive.test:9: The connection to the drive failed.",
+  );
+  expect(err.cause).toBe(lost);
 });

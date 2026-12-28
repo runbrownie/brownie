@@ -1,12 +1,11 @@
 import { Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
-import { DRIVE_TOO_LARGE, DriveError } from "../client.ts";
+import { DRIVE_TOO_LARGE, type DriveClient, DriveError } from "../client.ts";
 import { driveContract } from "./drive-contract.ts";
 import { createFakeDrive } from "./fake-drive.ts";
 
 driveContract(() => createFakeDrive(), {
   settingsOf: async (drive, path) => ({ list: drive.acl(path), history: drive.anchor(path) }),
-  followsFolderLinks: false,
 });
 
 describe("the fake's client for given folders", () => {
@@ -50,6 +49,33 @@ describe("the fake's client for given folders", () => {
     const drive = createFakeDrive();
     const a = drive.within(["/t/a"]);
     await expect(a.read("/t/a/../b/f")).rejects.toMatchObject({ code: "name_refused" });
+  });
+});
+
+describe("the fake's client for given folders and a person", () => {
+  test.each<[string, (d: DriveClient) => DriveClient]>([
+    ["as, then within", (d) => d.as("person-1").within(["/t/a"])],
+    ["within, then as", (d) => d.within(["/t/a"]).as("person-1")],
+  ])("%s: its changes are the person's, and other folders are refused", async (_, client) => {
+    const drive = createFakeDrive();
+    const { id } = await drive.setAcl("/t/b", []);
+    await drive.link("/t/a/out", "/t/b");
+    const a = client(drive);
+    await a.write("/t/a/f", Buffer.from("x"));
+    expect(drive.changedBy("/t/a/f")).toBe("person-1");
+    for (const p of ["/t/b/f", "/t/a/out/f"])
+      await expect(a.write(p, Buffer.from("x"))).rejects.toMatchObject({ code: "outside_folder" });
+    expect((await a.find([id])).get(id)?.path).toBe("/t/b");
+    expect(await a.setAcl("/t/a", [])).toEqual({ id: (await drive.stat("/t/a"))?.id });
+  });
+
+  test("a call that is held fails with the drive's timeout", async () => {
+    const drive = createFakeDrive({ timeoutMs: 20 });
+    const release = drive.hold("setAcl");
+    await expect(drive.within(["/t/a"]).setAcl("/t/a", [])).rejects.toMatchObject({
+      code: "timeout",
+    });
+    release();
   });
 });
 

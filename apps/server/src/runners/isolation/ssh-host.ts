@@ -53,6 +53,7 @@ import {
   mountFailure,
   mountStatusFile,
   othersLiveIn,
+  ownerDriveToken,
   probeServerOver,
   TOKEN_ROTATE_MS,
   tokenTempFile,
@@ -184,6 +185,8 @@ type SshMount = {
   journalFile: string;
   /** The mount process's pid on the host, once journaled. */
   pid?: number;
+  /** The last refresh of its token file: the mount's end removes the file only after it. */
+  writing?: Promise<void>;
   /** Set once the mount is being ended: every end of it waits for the same one. */
   ending?: Promise<void>;
 };
@@ -248,6 +251,8 @@ export class SshHostIsolation implements RunnerIsolation {
       fusermountBin?: string;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /** How long a mount being ended has to leave on SIGTERM before SIGKILL; default 30 s. */
+      mountStopMs?: number;
       /** How long a snapshot waits for a spawned process's pid file; default 10 s. */
       pidWaitMs?: number;
     },
@@ -423,8 +428,7 @@ export class SshHostIsolation implements RunnerIsolation {
   }
 
   private async tokenFor(ownerId: string): Promise<string> {
-    const generation = (await this.d.store.agentByIdSystem(ownerId))?.driveGeneration ?? 0;
-    return this.d.tokens.workload(ownerId, generation);
+    return ownerDriveToken(this.d.store, this.d.tokens, ownerId);
   }
 
   private async mount(w: WorkloadSpec, mountPoint: string, signal: AbortSignal): Promise<void> {
@@ -490,8 +494,12 @@ export class SshHostIsolation implements RunnerIsolation {
     })();
     const rotate = setInterval(() => {
       this.tokenFor(w.ownerId)
-        .then((t) => this.writePrivate(tokenFile, t))
-        .catch(() => {}); // the next tick tries again; the token in the file still has the rest of its hour
+        .then((t) => {
+          if (this.mounts.get(ref) !== m) return; // it ended, its file with it
+          m.writing = this.writePrivate(tokenFile, t);
+          return m.writing;
+        })
+        .catch(() => {}); // the next tick tries again (an ended owner is refused); the token there has the rest of its hour
     }, TOKEN_ROTATE_MS);
     rotate.unref();
     const m: SshMount = {
@@ -603,6 +611,20 @@ export class SshHostIsolation implements RunnerIsolation {
     await c.run(["/bin/rmdir", "--", mountPoint], { timeoutMs: STEP_MS }).catch(() => undefined);
   }
 
+  /**
+   * Not known while the machine can't be reached (a dropped connection leaves the mount running there), nor for a mount
+   * that couldn't be checked.
+   */
+  async mountEnded({ ownerRef }: WorkloadRef): Promise<boolean> {
+    // An end that failed is in `uncheckedMounts`.
+    await this.ending.get(ownerRef)?.catch(() => undefined);
+    return (
+      !this.mounts.has(ownerRef) &&
+      !this.uncheckedMounts.has(ownerRef) &&
+      this.d.connection.state.state === "ready"
+    );
+  }
+
   /** Ends the owner's mount: the live one this isolation holds, else one being ended, else an orphan's journal entry. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
@@ -615,22 +637,20 @@ export class SshHostIsolation implements RunnerIsolation {
    * so a reap still going never unmounts the mount that start makes.
    */
   private endOrphanMount(ownerRef: string): Promise<void> {
-    let ending = this.ending.get(ownerRef);
-    if (!ending) {
-      ending = this.reapOrphanMount(ownerRef).finally(() => this.ending.delete(ownerRef));
-      this.ending.set(ownerRef, ending);
-    }
+    return this.ending.get(ownerRef) ?? this.track(ownerRef, this.reapOrphanMount(ownerRef));
+  }
+
+  /** `end` as the owner's mount being ended, until it settles: a start for the owner waits for it. */
+  private track(ownerRef: string, end: Promise<void>): Promise<void> {
+    const ending = end.finally(() => {
+      if (this.ending.get(ownerRef) === ending) this.ending.delete(ownerRef);
+    });
+    this.ending.set(ownerRef, ending);
     return ending;
   }
 
   private endMount(ownerRef: string, m: SshMount): Promise<void> {
-    if (!m.ending) {
-      const ending = this.endOnce(ownerRef, m).finally(() => {
-        if (this.ending.get(ownerRef) === ending) this.ending.delete(ownerRef);
-      });
-      m.ending = ending;
-      this.ending.set(ownerRef, ending);
-    }
+    m.ending ??= this.track(ownerRef, this.endOnce(ownerRef, m));
     return m.ending;
   }
 
@@ -646,7 +666,7 @@ export class SshHostIsolation implements RunnerIsolation {
       await m.transport.terminate().catch(() => false);
       const done = await Promise.race([
         m.exited.then(() => true),
-        sleep(MOUNT_STOP_MS).then(() => false),
+        sleep(this.d.mountStopMs ?? MOUNT_STOP_MS).then(() => false),
       ]);
       if (!done) {
         await m.transport.forceKill().catch(() => undefined);
@@ -655,6 +675,7 @@ export class SshHostIsolation implements RunnerIsolation {
     }
     const fusermount = this.d.fusermountBin ?? FUSERMOUNT3;
     await this.step(MOUNT_POINT_UNMOUNT, [m.mountPoint, fusermount]).catch(() => undefined);
+    await m.writing?.catch(() => undefined);
     if (!this.mounts.has(ownerRef))
       await c
         .run(["/bin/rm", "-f", "--", m.tokenFile, m.configFile], { timeoutMs: STEP_MS })
@@ -684,13 +705,16 @@ export class SshHostIsolation implements RunnerIsolation {
    * time and name match. `agentId` is the process that left; the mount ends with the last process of the workspace.
    */
   async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
+    // Read first, as This machine's Host does: a later start's process is never reaped by a slow stop.
+    const journal = journalOf(this.d.store, agentId ?? owner.ownerId);
+    journal.catch(() => {}); // thrown below, once the mount has ended
     // A mount that can't be checked fails the stop, once the agent's processes are reaped all the same.
     let unchecked: { err: unknown } | undefined;
     if (!othersLiveIn(this.d.hosts, owner, agentId))
       await this.stopMount(owner.ownerRef).catch((err: unknown) => {
         unchecked = { err };
       });
-    const j = await journalOf(this.d.store, agentId ?? owner.ownerId);
+    const j = await journal;
     const killedProcesses =
       j && hasProcess(j) && j.runnerId === this.d.runnerId ? await this.journal.reap(j) : 0;
     if (unchecked) throw unchecked.err;
