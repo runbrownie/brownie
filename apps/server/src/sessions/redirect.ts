@@ -1,5 +1,5 @@
 import { schema } from "@brownie/db";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, not, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Exec } from "../agents/event-store.ts";
 
@@ -110,6 +110,21 @@ export async function moveToParent(
     .from(agents)
     .where(eq(agents.id, parentId));
   if (!parent || parent.archivedAt || parent.terminatedAt) return { moved: [], cancelled: [] };
+  // Written to the session's process already (before session_started the row stays pending): the session read it.
+  const waiting = and(
+    eq(messages.toId, sessionId),
+    eq(messages.state, "pending"),
+    isNull(messages.deliveredEventSeq),
+  );
+  // What the move takes of those. The cancel takes only the rest: a process exiting meanwhile can hand a row back
+  // between the two statements, and that row has to stay pending for the sweep after the stop to move it.
+  const movable = sql`(${and(
+    isNull(messages.redirectedFrom),
+    inArray(messages.kind, MOVED_KINDS),
+    // A firing of a schedule the parent already has pending (one per schedule and agent) is cancelled below.
+    sql`not exists (select 1 from messages p where p.to_id = ${parentId} and p.state = 'pending'
+      and p.schedule_id is not null and p.schedule_id = ${messages.scheduleId})`,
+  )})`;
   const moved = await tx
     .update(messages)
     .set({
@@ -120,30 +135,12 @@ export async function moveToParent(
         then array_remove(${messages.recipientIds}, ${sessionId})
         else array_replace(${messages.recipientIds}, ${sessionId}, ${parentId}) end`,
     })
-    .where(
-      and(
-        eq(messages.toId, sessionId),
-        eq(messages.state, "pending"),
-        // Written to the session's process already (before session_started the row stays pending): the session read it.
-        isNull(messages.deliveredEventSeq),
-        isNull(messages.redirectedFrom),
-        inArray(messages.kind, MOVED_KINDS),
-        // A firing of a schedule the parent already has pending (one per schedule and agent) is cancelled below.
-        sql`not exists (select 1 from messages p where p.to_id = ${parentId} and p.state = 'pending'
-          and p.schedule_id is not null and p.schedule_id = ${messages.scheduleId})`,
-      ),
-    )
+    .where(and(waiting, movable))
     .returning({ id: messages.id, fromId: messages.fromId });
   const cancelled = await tx
     .update(messages)
     .set({ state: "cancelled" })
-    .where(
-      and(
-        eq(messages.toId, sessionId),
-        eq(messages.state, "pending"),
-        isNull(messages.deliveredEventSeq),
-      ),
-    )
+    .where(and(waiting, not(movable)))
     .returning({ id: messages.id });
   return { moved, cancelled: cancelled.map((c) => c.id) };
 }

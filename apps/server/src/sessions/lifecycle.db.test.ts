@@ -679,6 +679,10 @@ test("when the parent is archived too, a message to the session is refused as ar
   expect(n?.n).toBe(0);
 });
 
+/** Waits for the latest start's reason: it is saved after the process is started, which `procOf` doesn't wait for. */
+const startedAs = (agentId: string, reason: string) =>
+  vi.waitFor(async () => expect((await wakeReasons(agentId)).at(-1)).toBe(reason));
+
 // B3 §8.2: restoring a session (unarchive).
 const restoredRows = () =>
   t.sql<{ from_id: string; to_id: string; action: Record<string, unknown> }[]>`
@@ -1350,6 +1354,86 @@ test("a message already written to the session's process (delivered_event_seq se
   expect((await stateOf("w-agent"))?.state).toBe("pending");
 });
 
+// These waits span a process exit and a database transaction: more than the default 1 s on a loaded machine.
+const LOADED = { timeout: 10_000 };
+
+/**
+ * Holds a session's end between its two statements on the messages: the move, which passes over a written row, and
+ * the cancel. `reached` waits for the end to get there, `release` lets it go on and `undo` removes the trigger (pooled
+ * test databases keep functions).
+ */
+async function holdAfterMove() {
+  await t.sql`create or replace function hold_end() returns trigger language plpgsql as $$ begin
+    perform pg_advisory_xact_lock(1); return null; end $$`;
+  await t.sql`create or replace trigger hold_end after update of to_id on messages
+    for each statement execute function hold_end()`;
+  const lock = await t.sql.reserve();
+  await lock`select pg_advisory_lock(1)`;
+  let held = true;
+  const release = async () => {
+    if (!held) return;
+    held = false;
+    await lock`select pg_advisory_unlock(1)`;
+    lock.release();
+  };
+  return {
+    reached: () =>
+      vi.waitFor(async () => {
+        const waiting =
+          await t.sql`select 1 from pg_locks l join pg_database d on d.oid = l.database
+          where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`;
+        expect(waiting).toHaveLength(1);
+      }, LOADED),
+    release,
+    undo: async () => {
+      await release();
+      await t.sql`drop function hold_end() cascade`;
+    },
+  };
+}
+
+test("a message handed back while its session is being ended moves to main, not cancelled", async () => {
+  const { session } = await startSession("pricing");
+  await t.sql`insert into messages (id, kind, from_id, to_id, recipient_ids, body, delivered_event_seq)
+    values ('w-back', 'message', ${or.id}, ${session.id}, ${[session.id]}, 'handed back', 5)`;
+  vi.spyOn(t.app.runtimes, "deliver").mockResolvedValue(undefined);
+  const hold = await holdAfterMove();
+  try {
+    const ended = t.app.agents.archive(session.ref, human());
+    await hold.reached();
+    await t.app.store.markPending(["w-back"]); // what a process's exit does to a row written before session_started
+    await hold.release();
+    await ended;
+    expect(await stateOf("w-back")).toMatchObject({
+      to_id: cpo.id,
+      redirected_from: session.id,
+      state: "pending",
+    });
+  } finally {
+    await hold.undo();
+  }
+});
+
+test("ending a session cancels a firing its parent already has pending", async () => {
+  const { session } = await startSession("pricing");
+  const { item } = await t.app.schedules.create(
+    { kind: "human", id: or.id },
+    { target: session.ref, cron: "0 9 * * *", timezone: "UTC", body: "Daily price check." },
+  );
+  const [s] = await t.sql<{ id: string }[]>`
+    select id from schedules where number = ${Number(item.key.slice(2))}`;
+  for (const [id, to] of [
+    ["w-own", session.id],
+    ["w-parents", cpo.id],
+  ] as const)
+    await t.sql`insert into messages (id, kind, to_id, schedule_id, author_id, due_at, firings, late, body)
+      values (${id}, 'scheduled', ${to}, ${s?.id ?? ""}, ${or.id}, now(), 1, false, 'Daily price check.')`;
+  vi.spyOn(t.app.runtimes, "deliver").mockResolvedValue(undefined);
+  await t.app.agents.archive(session.ref, human());
+  expect(await stateOf("w-own")).toMatchObject({ to_id: session.id, state: "cancelled" });
+  expect(await stateOf("w-parents")).toMatchObject({ to_id: cpo.id, state: "pending" });
+});
+
 test("the parent cascade moves nothing", async () => {
   const { session } = await startSession("pricing");
   await waitingFor(session);
@@ -1695,7 +1779,7 @@ test("an ex-main whose resume succeeds is live and its idle clock restarts", asy
   await restoreRoute(ex.ref);
   const p = await procOf(ex.handle);
   expect(p.opts.resumeSessionId).toBe("sess-p");
-  expect((await wakeReasons(ex.id)).at(-1)).toBe("ex_main_restore");
+  await startedAs(ex.id, "ex_main_restore");
   await vi.waitFor(() => expect(p.sent.length).toBeGreaterThan(0));
   p.emit(ev.session("sess-p"), ev.turn(), ev.usage(), ev.end());
   await (await runtimeOf(t.app, ex.handle))?.settled();
@@ -1747,7 +1831,7 @@ test("restoring an ex-main with no pending message starts a resume", async () =>
   const starts = driver.startsOf(ex.handle).length;
   await restoreRoute(ex.ref);
   await vi.waitFor(() => expect(driver.startsOf(ex.handle).length).toBe(starts + 1));
-  expect((await wakeReasons(ex.id)).at(-1)).toBe("ex_main_restore");
+  await startedAs(ex.id, "ex_main_restore");
   await failResume(ex.handle);
   await vi.waitFor(async () => expect((await archivedOf(ex.id))?.archived_at).not.toBeNull());
 });
@@ -1790,6 +1874,46 @@ test("a message sent to an ex-main while it restores moves to main when the resu
     expect(r).toEqual({ to_id: cpo.id, redirected_from: ex.id });
   });
   expect(p).toBeDefined();
+});
+
+test("a message the failed restore's exit hands back while the ex-main is being ended again moves to main", async () => {
+  const { ex } = await exMain();
+  await restoreRoute(ex.ref);
+  const p = await procOf(ex.handle);
+  await t.app.router.send({ userId: or.id, handle: "or" }, [`<@${ex.ref}>`], "too soon", false);
+  const row = async () =>
+    (
+      await t.sql<
+        {
+          to_id: string;
+          redirected_from: string | null;
+          state: string;
+          delivered_event_seq: number | null;
+        }[]
+      >`select to_id, redirected_from, state, delivered_event_seq from messages where body = 'too soon'`
+    )[0];
+  expect((await row())?.delivered_event_seq).not.toBeNull(); // written to the process
+  const hold = await holdAfterMove();
+  try {
+    p.holdStop = true; // the process's exit waits until the end is between its two statements
+    await failResume(ex.handle);
+    await hold.reached();
+    p.releaseStop();
+    // Handed back by the exit.
+    await vi.waitFor(async () => expect((await row())?.delivered_event_seq).toBeNull(), LOADED);
+    await hold.release();
+    await vi.waitFor(
+      async () =>
+        expect(await row()).toMatchObject({
+          to_id: cpo.id,
+          redirected_from: ex.id,
+          state: "pending",
+        }),
+      LOADED,
+    );
+  } finally {
+    await hold.undo();
+  }
 });
 
 test("a person's message moved to an errored main wakes it as a human message and makes a resume attempt", async () => {
