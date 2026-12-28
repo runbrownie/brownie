@@ -23,6 +23,7 @@ import {
 } from "@/features/projects/agent-changes";
 import { AgentsPicker, SHOW_TIME_MS, useAssignable } from "@/features/projects/agents-picker";
 import { projectOptions } from "@/features/projects/api";
+import { agentCount } from "@/features/projects/project-row";
 import { sectionId } from "@/features/projects/use-project-panel";
 import { IN_BLOCK, OWN_BLOCK, useStickyBlock } from "@/features/projects/use-sticky-block";
 import { instantOnKeyboard } from "@/features/session/quiet-line";
@@ -32,6 +33,7 @@ import { cn } from "@/lib/utils";
 const HOST =
   "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
 const NOBODY = "No agents yet. Only people and Chiefs of Staff can open the files.";
+const AFTER_RESTORE = "Will have access again when it's restored.";
 const HOW_ACCESS_WORKS = [
   "People and Chiefs of Staff can open and edit every project.",
   "An assigned agent's spawned agents and sessions have the same access as it does, and follow it.",
@@ -43,13 +45,15 @@ const REMOVES_ON_HOST = "Tells it not to open these files any more. What it wrot
 
 /**
  * The agents that have access to a project, and the controls that change it. A row comes or goes only once the server has
- * answered. `shown`: the panel is open, so a change that fails is told here.
+ * answered. `shown`: the panel is open, so a change that fails is told here. An archived project's can't be changed, and
+ * what the section says of access isn't true of it.
  */
 export function ProjectAgents({ project: given, shown }: { project: Project; shown: boolean }) {
   const { id } = given;
   // Read here too: a change that lands ends its spinner and moves its row in one render.
   const { data: project = given } = useQuery({ ...projectOptions(id), refetchOnMount: false });
   const agents = useAnsweredAgents(project);
+  const archived = project.archived !== null;
   const qc = useQueryClient();
   const heading = useId();
   const addButton = useRef<HTMLButtonElement>(null);
@@ -57,6 +61,8 @@ export function ProjectAgents({ project: given, shown }: { project: Project; sho
   useChangesOnScreen(id, shown);
   const { agents: assignable } = useAssignable();
   const [picking, setPicking] = useState(false);
+  // The list goes with its button when somebody archives the project.
+  if (archived && picking) setPicking(false);
   /** What had failed when the list was opened: the next add takes it away. */
   const old = useRef<string[]>([]);
 
@@ -128,33 +134,35 @@ export function ProjectAgents({ project: given, shown }: { project: Project; sho
           <h3 id={heading} tabIndex={-1} className="text-xs font-medium text-muted-foreground">
             Agents · {agents.length}
           </h3>
-          <AgentsPicker
-            picked={picked}
-            adding={adding}
-            failed={failedAdds}
-            onPick={add}
-            said={said}
-            onOpenChange={(open) => {
-              setPicking(open);
-              if (!open) return;
-              old.current = [...failedAdds.keys()];
-              clearSaid(id);
-            }}
-            label="Add agents"
-            trigger={
-              <Button
-                ref={addButton}
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="-mr-2.5 shrink-0"
-                aria-label="Add agents"
-              >
-                <Plus aria-hidden="true" data-icon="inline-start" />
-                Add
-              </Button>
-            }
-          />
+          {!archived && (
+            <AgentsPicker
+              picked={picked}
+              adding={adding}
+              failed={failedAdds}
+              onPick={add}
+              said={said}
+              onOpenChange={(open) => {
+                setPicking(open);
+                if (!open) return;
+                old.current = [...failedAdds.keys()];
+                clearSaid(id);
+              }}
+              label="Add agents"
+              trigger={
+                <Button
+                  ref={addButton}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="-mr-2.5 shrink-0"
+                  aria-label="Add agents"
+                >
+                  <Plus aria-hidden="true" data-icon="inline-start" />
+                  Add
+                </Button>
+              }
+            />
+          )}
         </div>
         <FailedLine ref={failedLine} failures={told} />
       </div>
@@ -174,18 +182,21 @@ export function ProjectAgents({ project: given, shown }: { project: Project; sho
             </span>
           </p>
         ))}
-        {project.blocked && (
+        {archived && !project.deletion && agents.length > 0 && (
+          <p className="text-muted-foreground">{AFTER_RESTORE}</p>
+        )}
+        {project.blocked && !archived && (
           <AccessWarning>
             {`The folder shared/${visibleControls(project.folder)} needs repair on the drive. Until then, these agents may not have access.`}
           </AccessWarning>
         )}
-        {project.hostAccess && <AccessWarning>{HOST}</AccessWarning>}
+        {project.hostAccess && !archived && <AccessWarning>{HOST}</AccessWarning>}
         {agents.length === 0 ? (
-          <p className="text-muted-foreground">{NOBODY}</p>
+          <p className="text-muted-foreground">{archived ? `${agentCount(0)}.` : NOBODY}</p>
         ) : (
           <Rows project={project} agents={agents} focusAdd={() => addButton.current?.focus()} />
         )}
-        <HowAccessWorks />
+        {!archived && <HowAccessWorks />}
       </div>
     </section>
   );
@@ -383,34 +394,36 @@ function AgentRow({
             <Elapsed since={removing.since} hideUnderMs={SHOW_TIME_MS} />
           </span>
         )}
-        <Tooltip>
-          <TooltipTrigger
-            asChild
-            onFocus={(e) => {
-              // Prevented, the focus doesn't open the tooltip.
-              if (focusByApp() || isCoarsePointer()) e.preventDefault();
-            }}
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="-mr-1.5 shrink-0 text-muted-foreground"
-              aria-label={`Remove @${handle} from ${visibleControls(project.name)}`}
-              // It keeps the focus while its change runs, so it is never `disabled`. The toast carries the handle, so
-              // it waits for that too.
-              aria-disabled={change !== undefined || known === undefined}
-              aria-busy={removing !== undefined}
-              onClick={() => {
-                if (change || known === undefined) return;
-                void changeAgent(qc, project.id, "remove", { ref, handle: known, name });
+        {!project.archived && (
+          <Tooltip>
+            <TooltipTrigger
+              asChild
+              onFocus={(e) => {
+                // Prevented, the focus doesn't open the tooltip.
+                if (focusByApp() || isCoarsePointer()) e.preventDefault();
               }}
             >
-              {removing ? <Spinner /> : <X aria-hidden="true" />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{agent.host ? REMOVES_ON_HOST : REMOVES}</TooltipContent>
-        </Tooltip>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="-mr-1.5 shrink-0 text-muted-foreground"
+                aria-label={`Remove @${handle} from ${visibleControls(project.name)}`}
+                // It keeps the focus while its change runs, so it is never `disabled`. The toast carries the handle, so
+                // it waits for that too.
+                aria-disabled={change !== undefined || known === undefined}
+                aria-busy={removing !== undefined}
+                onClick={() => {
+                  if (change || known === undefined) return;
+                  void changeAgent(qc, project.id, "remove", { ref, handle: known, name });
+                }}
+              >
+                {removing ? <Spinner /> : <X aria-hidden="true" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{agent.host ? REMOVES_ON_HOST : REMOVES}</TooltipContent>
+          </Tooltip>
+        )}
       </div>
       <div className="[overflow-wrap:anywhere]">
         <InlineOutcome tone={failure?.kind === "remove" ? "error" : undefined} multiline>

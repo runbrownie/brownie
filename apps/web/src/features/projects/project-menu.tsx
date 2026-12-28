@@ -1,4 +1,14 @@
-import { Copy, FolderPlus, MoreHorizontal, PanelRight, Pencil, Upload } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  Copy,
+  FolderPlus,
+  MoreHorizontal,
+  PanelRight,
+  Pencil,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { useRef } from "react";
 import { CopyFailed, CopyIcon, useCopy } from "@/components/copy-feedback";
 import {
@@ -41,7 +51,18 @@ export function ProjectDetailsToggle({
   );
 }
 
-/** The header's ⋯ on a project's page and on Everyone's. */
+/** The ⋯ item that archives a live project, or restores an archived one. */
+export type ArchiveItem = {
+  archived: boolean;
+  /** The server is being asked. */
+  held: boolean;
+  run(): void;
+};
+
+/** The ⋯ item that opens the delete dialog of an archived project. */
+export type DeleteItem = Omit<ArchiveItem, "archived">;
+
+/** The header's ⋯ on a project's page and on Everyone's. Nothing while there is nothing to offer. */
 export function ProjectMenu({
   name,
   folder,
@@ -49,11 +70,13 @@ export function ProjectMenu({
   refresh,
   onToggleDetails,
   onEditDetails,
+  archive,
+  remove,
 }: {
   /** As shown. */
   name: string;
   /** The folder's path, as people and agents know it. */
-  folder: string;
+  folder: string | undefined;
   /** The header has no room for Upload and New folder: they are here. */
   narrow: boolean;
   /** Given while the header has no room for Refresh: it is here. */
@@ -61,6 +84,9 @@ export function ProjectMenu({
   /** Given while the header has no room for the Project details toggle: it is here. */
   onToggleDetails: ((from: HTMLElement | null) => void) | undefined;
   onEditDetails?: ((from: HTMLElement | null) => void) | undefined;
+  /** Everyone has none, nor has a project whose delete has been sent. */
+  archive?: ArchiveItem | undefined;
+  remove?: DeleteItem | undefined;
 }) {
   const changes = useChanges();
   const { state, instant, copy } = useCopy();
@@ -68,6 +94,9 @@ export function ProjectMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const face = refresh && refreshFace(refresh.refreshing);
   const handoff = useRef<(() => void) | null>(null);
+  const adds = narrow && changes?.state.canAdd === true;
+  if (!adds && !refresh && !onToggleDetails && !onEditDetails && !archive && !remove && !folder)
+    return null;
   return (
     <>
       {state === "failed" && <CopyFailed />}
@@ -103,7 +132,7 @@ export function ProjectMenu({
               {face.label}
             </AdaptiveMenuItem>
           )}
-          {narrow && changes?.state.canAdd && (
+          {adds && (
             <>
               <AdaptiveMenuItem onSelect={changes.actions.pick}>
                 <Upload aria-hidden="true" />
@@ -142,10 +171,46 @@ export function ProjectMenu({
               Edit details…
             </AdaptiveMenuItem>
           )}
-          <AdaptiveMenuItem onSelect={() => void copy(folder, false)}>
-            <Copy aria-hidden="true" />
-            Copy folder path
-          </AdaptiveMenuItem>
+          {folder && (
+            <AdaptiveMenuItem onSelect={() => void copy(folder, false)}>
+              <Copy aria-hidden="true" />
+              Copy folder path
+            </AdaptiveMenuItem>
+          )}
+          {archive && (
+            <AdaptiveMenuItem
+              disabled={archive.held}
+              onSelect={() => {
+                handoff.current = () => {
+                  trigger.current?.focus();
+                  archive.run();
+                };
+              }}
+            >
+              {archive.archived ? (
+                <ArchiveRestore aria-hidden="true" />
+              ) : (
+                <Archive aria-hidden="true" />
+              )}
+              {archive.archived ? "Restore" : "Archive project"}
+            </AdaptiveMenuItem>
+          )}
+          {remove && (
+            <AdaptiveMenuItem
+              variant="destructive"
+              opensOverlay
+              disabled={remove.held}
+              onSelect={() => {
+                handoff.current = () => {
+                  trigger.current?.focus();
+                  remove.run();
+                };
+              }}
+            >
+              <Trash2 aria-hidden="true" />
+              Delete project…
+            </AdaptiveMenuItem>
+          )}
         </AdaptiveMenuContent>
       </AdaptiveMenu>
     </>

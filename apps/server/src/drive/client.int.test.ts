@@ -70,6 +70,51 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
     },
   });
 
+  const folder = () => `/t-${randomUUID().slice(0, 8)}/p`;
+
+  test("find leaves out a deleted folder's id", async () => {
+    const drive = make();
+    const at = folder();
+    const { id } = await drive.setAcl(at, []);
+    expect((await drive.find([id])).get(id)?.path).toBe(at);
+    await drive.removeFolder(at);
+    expect((await drive.find([id])).size).toBe(0);
+  });
+
+  test("a purge of a deleted folder, and of a path that never was, answers without an error", async () => {
+    const drive = make();
+    const at = folder();
+    await drive.setAnchor(at, "on");
+    await drive.write(`${at}/a.md`, Buffer.from("a"));
+    await new Promise((r) => setTimeout(r, 100));
+    const then = new Date();
+    await new Promise((r) => setTimeout(r, 100));
+    await drive.removeFolder(at);
+    await drive.purge(at);
+    await drive.purge(at);
+    await drive.purge(at, { before: await drive.lastChangeId(at) });
+    await drive.purge(folder());
+    await expect(drive.restore(`${at}/a.md`, then)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("a token for one folder deletes and purges that folder itself, and no other", async () => {
+    const drive = make();
+    const [at, other] = [folder(), folder()];
+    for (const f of [at, other]) {
+      await drive.setAnchor(f, "on");
+      await drive.write(`${f}/a.md`, Buffer.from("a"));
+    }
+    const then = new Date();
+    const limited = drive.within([at]);
+    await expect(limited.removeFolder(other)).rejects.toMatchObject({ code: "outside_folder" });
+    await expect(limited.purge(other)).rejects.toMatchObject({ code: "outside_folder" });
+    await limited.removeFolder(at);
+    await limited.purge(at);
+    await expect(drive.restore(`${at}/a.md`, then)).rejects.toMatchObject({ status: 404 });
+    expect((await drive.read(`${other}/a.md`))?.body.toString()).toBe("a");
+    await drive.removeFolder(other);
+  });
+
   test("a token the drive doesn't trust rejects with 401", async () => {
     const drive = httpDriveClient({ url: url as string, token: async () => "x.y.z" });
     await expect(drive.stat("/anything")).rejects.toMatchObject({ status: 401 });

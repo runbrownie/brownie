@@ -86,7 +86,11 @@ function setupAgent(data = loaded()) {
   qc.setQueryData(agentConfigQueryOptions(ANA).queryKey, data);
   // No refetch on mount: each test says when the GET runs (a save, a reload).
   qc.setQueryDefaults(agentConfigQueryOptions(ANA).queryKey, { refetchOnMount: false });
-  qc.setQueryData(projectsOptions.queryKey, { projects: [], everyone: { blocked: false } });
+  qc.setQueryData(projectsOptions.queryKey, {
+    projects: [],
+    archived: [],
+    everyone: { blocked: false },
+  });
   qc.setQueryDefaults(projectsOptions.queryKey, { refetchOnMount: false });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>{children}</QueryClientProvider>

@@ -5,7 +5,7 @@ import type { Diag } from "@/components/code-editor/code-editor-setup";
 import { CodeSurface } from "@/components/code-editor/code-surface";
 import type { TextView } from "@/features/files/editable-text-file";
 import { FileStrip } from "@/features/files/file-strip";
-import { EveryoneNote, GeneratedNote } from "@/features/files/generated-note";
+import { ArchivedNote, EveryoneNote, GeneratedNote } from "@/features/files/generated-note";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -15,8 +15,9 @@ import { useFileRoot } from "@/features/files/root";
 const NO_DIAGNOSTICS: [] = [];
 const NOOP = () => {};
 
-/** A text that can't be saved (a skill's, a generated file, a file in Everyone): the strips and the text in a
- *  read-only editor. The text is untrusted: it is shown only through CodeSurface, as text, never as markup. */
+/** A text that can't be saved (a skill's, an archived project's, a generated file, a file in Everyone): the strips and
+ *  the text in a read-only editor. The text is untrusted: it is shown only through CodeSurface, as text, never as
+ *  markup. */
 export function ReadOnlyTextFile({
   path,
   file,
@@ -50,6 +51,7 @@ export function ReadOnlyTextFile({
       />
       {file.readOnly === "generated" && <GeneratedNote />}
       {file.readOnly === "link" && <EveryoneNote what="file" path={file.everyonePath ?? ""} />}
+      {!file.readOnly && <ArchivedNote />}
     </>
   );
   const source = (
@@ -81,7 +83,7 @@ export function ReadOnlyTextFile({
           strip={strip}
           source={source}
           forceSource={forceSource}
-          readOnly={file.readOnly === "link"}
+          readOnly={file.readOnly === "link" || root.readOnly !== undefined}
         />
       ) : (
         <>

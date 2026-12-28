@@ -309,6 +309,7 @@ test("a request makes one unread Inbox item for the addressee and no unread chat
         fieldCount: 2,
         secretFieldCount: 1,
         resolvedAt: null,
+        projectName: null,
       },
     }),
   ]);

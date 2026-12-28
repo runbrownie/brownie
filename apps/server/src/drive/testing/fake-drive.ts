@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type AclEntry,
+  type CallOptions,
   DRIVE_MAX_BYTES,
   DRIVE_NAME_REFUSED,
   DRIVE_OUTSIDE_FOLDER,
@@ -12,9 +13,12 @@ import {
 } from "../client.ts";
 
 const MAX_SEGMENT_BYTES = 255;
+/** The most paths one `glob` answers. */
+const GLOB_MAX = 1000;
 
 type File = { id: string; version: number; body: Buffer; modifiedAt: string; executable: boolean };
-type Version = { at: number; body: Buffer | null };
+/** `change`: the id of the change that made it. `body`: null for the version that a delete adds. */
+type Version = { change: number; at: number; body: Buffer | null };
 
 /** A folder a token can name: from the root, without an empty or dot segment or a slash at the end. */
 const isFolderPath = (p: string) =>
@@ -61,14 +65,17 @@ const readAll = async (body: Buffer | NodeJS.ReadableStream) => {
 
 /**
  * An in-memory drive that holds the same contract as the real one (see drive-contract.ts). With `timeoutMs` (or a
- * write's own), a call that takes longer fails as the real client's does, and the drive still carries it out later.
+ * call's own), a call that takes longer fails as the real client's does, and the drive still carries it out later; so
+ * does one whose signal aborts. `limit`: the most entries or versions that one `removeFolder` or `purge` removes.
  */
-export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
+export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}): DriveClient & {
   acl(path: string): AclEntry[] | undefined;
   /** Every list, by the path that carries it. */
   acls(): Map<string, AclEntry[]>;
   anchor(path: string): "on" | "off" | undefined;
   files(): Map<string, Buffer>;
+  /** How many past versions the files that are or were at this path or below it have, with those that deletes added. */
+  pastVersions(path: string): number;
   /** Who the last change at `path` was made as (`as`); undefined for the server's own. */
   changedBy(path: string): string | undefined;
   /** Makes the next call of `method` (on `path`, if given) that isn't held yet wait; the answer lets it go on. */
@@ -125,16 +132,33 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       if (d === "/") return "off";
     }
   };
-  const record = (p: string, body: Buffer | null) => {
+  const most = o.limit ?? Number.POSITIVE_INFINITY;
+  const tooLarge = () => new DriveError(413, "too_large", DRIVE_TOO_LARGE);
+  /** Every version at the path or below it that isn't a file's present one, those that deletes added included. */
+  const past = (p: string, before = Number.POSITIVE_INFINITY) =>
+    [...versions].flatMap(([k, list]) =>
+      k === p || under(k, p)
+        ? (files.has(k) ? list.slice(0, -1) : list).filter((v) => v.change < before)
+        : [],
+    );
+  /** The id of the newest change. As on the real drive, no two versions have the same one. */
+  let lastId = 0;
+  const record = (p: string, body: Buffer | null, change = ++lastId) => {
     if (history(p) === "off") return;
     const list = versions.get(p) ?? [];
-    list.push({ at: Date.now(), body });
+    list.push({ change, at: Date.now(), body });
     versions.set(p, list);
   };
   /** Every change of a file, oldest first; a move has both its paths. */
-  const log: { op: FileChange; paths: string[]; at: string }[] = [];
-  const logged = (op: FileChange, ...paths: string[]) =>
-    log.push({ op, paths, at: new Date().toISOString() });
+  const log: { id: number; op: FileChange; paths: string[]; at: string }[] = [];
+  /** `id`: the one of its version. A move, which can have many, is logged after them, so its id is above theirs. */
+  const logged = (op: FileChange, paths: string[], id = ++lastId, at = new Date().toISOString()) =>
+    log.push({ id, op, paths, at });
+  /** The newest change of these kinds, or of any, at the path or below it. */
+  const newest = (p: string, ops?: FileChange[]) =>
+    log.findLast(
+      (c) => (!ops || ops.includes(c.op)) && c.paths.some((path) => path === p || under(path, p)),
+    );
   const entry = (p: string): DriveEntry | undefined => {
     const f = files.get(p);
     if (f)
@@ -192,16 +216,18 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     if (o?.ifNoneMatch === "*" && cur) throw new DriveError(412, "stale", "file already exists");
     if (o?.ifMatch && (!cur || etagOf(cur) !== o.ifMatch))
       throw new DriveError(412, "stale", "version conflict");
+    const now = new Date().toISOString();
     const f: File = {
       ...(cur ? { id: cur.id, version: cur.version + 1 } : { id: randomUUID(), version: 1 }),
       body,
-      modifiedAt: new Date().toISOString(),
+      modifiedAt: now,
       executable: o?.executable ?? cur?.executable ?? false,
     };
     files.set(p, f);
     mkdirs(p);
-    record(p, body);
-    logged(op ?? (cur ? "write" : "create"), p);
+    const change = ++lastId;
+    record(p, body, change);
+    logged(op ?? (cur ? "write" : "create"), [p], change, now);
     return etagOf(f);
   };
 
@@ -234,10 +260,11 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       return out;
     },
     async lastChange(asked, ops) {
-      const p = at(asked);
-      return log.findLast(
-        (c) => ops.includes(c.op) && c.paths.some((path) => path === p || under(path, p)),
-      )?.at;
+      return newest(at(asked), ops)?.at;
+    },
+    // Only files' changes are logged here; the drive also has rows for lists and links. All versions are of files.
+    async lastChangeId(asked) {
+      return newest(at(asked))?.id;
     },
     async read(p) {
       const f = files.get(at(p));
@@ -264,7 +291,6 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       const [from, to] = [at(askedFrom), at(askedTo)];
       if (!entry(from)) throw notFound();
       if (entry(to)) throw alreadyExists();
-      logged("move", from, to);
       const f = files.get(from);
       if (f) {
         files.delete(from);
@@ -275,6 +301,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         // The file's own list goes with it.
         const list = acls.get(from);
         if (acls.delete(from) && list) acls.set(to, list);
+        logged("move", [from, to]);
         return;
       }
       const isDir = !links.has(from);
@@ -301,22 +328,27 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         }
       if (isDir) dirs.add(to);
       mkdirs(to);
+      logged("move", [from, to]);
     },
     async remove(asked) {
       const p = at(asked);
       if (!files.delete(p)) return;
-      record(p, null);
-      logged("delete", p);
+      const change = ++lastId;
+      record(p, null, change);
+      logged("delete", [p], change);
       // The file's own list goes with it.
       acls.delete(p);
     },
     async removeFolder(asked) {
       const p = at(asked);
+      const all = new Set([...files.keys(), ...links.keys(), ...dirs, ...ids.keys()]);
+      if ([...all].filter((k) => k === p || under(k, p)).length > most) throw tooLarge();
       for (const k of [...files.keys()]) {
         if (under(k, p)) {
           files.delete(k);
-          record(k, null);
-          logged("delete", k);
+          const change = ++lastId;
+          record(k, null, change);
+          logged("delete", [k], change);
         }
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
@@ -325,6 +357,25 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       // The folder's own anchors and ACLs go with it.
       for (const m of [acls, anchors] as Map<string, unknown>[])
         for (const k of [...m.keys()]) if (k === p || under(k, p)) m.delete(k);
+    },
+    // As the real drive: all of it or nothing, and never a file's present version.
+    async purge(asked, { before } = {}) {
+      const gone = new Set(past(at(asked), before));
+      if (gone.size > most) throw tooLarge();
+      for (const [k, list] of [...versions]) {
+        const left = list.filter((v) => !gone.has(v));
+        if (left.length > 0) versions.set(k, left);
+        else versions.delete(k);
+      }
+    },
+    async glob(asked, pattern) {
+      if (pattern !== "**") throw invalid("the fake only knows **");
+      const p = at(asked);
+      const all = [...files.keys()].filter((k) => under(k, p)).sort();
+      return {
+        paths: all.slice(0, GLOB_MAX).map((k) => `${asked}${k.slice(p.length)}`),
+        complete: all.length <= GLOB_MAX,
+      };
     },
     async link(asked, target) {
       checkName(asked);
@@ -390,14 +441,31 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
   const holds = new Map<string, { path?: string; released: Promise<void> }[]>();
   const waiting = new Map<string, number>();
   let down: Promise<void> | undefined;
-  const timed = <T>(call: Promise<T>, ms: number): Promise<T> =>
+  const ended = <T>(call: Promise<T>, { timeoutMs, signal }: CallOptions): Promise<T> =>
     new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new DriveError(504, "timeout", "The drive didn't answer in time.")),
-        ms,
-      );
-      call.then(resolve, reject).finally(() => clearTimeout(timer));
+      const abort = () => reject(signal?.reason);
+      const timer =
+        timeoutMs === undefined
+          ? undefined
+          : setTimeout(
+              () => reject(new DriveError(504, "timeout", "The drive didn't answer in time.")),
+              timeoutMs,
+            );
+      signal?.addEventListener("abort", abort);
+      call.then(resolve, reject).finally(() => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      });
     });
+  /** Which argument of a call has its own limit and signal. */
+  const options: Partial<Record<string, number>> = {
+    write: 2,
+    move: 2,
+    remove: 1,
+    removeFolder: 1,
+    unlink: 1,
+    purge: 1,
+  };
   const held = Object.fromEntries(
     Object.entries(client).map(([method, fn]) => [
       method,
@@ -413,9 +481,10 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
           }
           return (fn as (...a: unknown[]) => Promise<unknown>)(...args);
         };
-        const own = method === "write" ? (args[2] as { timeoutMs?: number })?.timeoutMs : undefined;
-        const timeoutMs = own ?? o.timeoutMs;
-        return timeoutMs === undefined ? run() : timed(run(), timeoutMs);
+        const own = args[options[method] ?? args.length] as CallOptions | undefined;
+        if (own?.signal?.aborted) return Promise.reject(own.signal.reason);
+        const timeoutMs = own?.timeoutMs ?? o.timeoutMs;
+        return ended(run(), { timeoutMs, signal: own?.signal });
       },
     ]),
   ) as unknown as Omit<DriveClient, "as" | "within">;
@@ -427,6 +496,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     move: 1,
     remove: 0,
     removeFolder: 0,
+    purge: 0,
     link: 0,
     unlink: 0,
     setAcl: 0,
@@ -489,6 +559,8 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       list: (p) => drive.list(p),
       find: (ids) => drive.find(ids),
       lastChange: (p, ops, o) => drive.lastChange(p, ops, o),
+      lastChangeId: (p, o) => drive.lastChangeId(p, o),
+      glob: (p, pattern) => drive.glob(p, pattern),
       async read(p) {
         check(p);
         return drive.read(p);
@@ -506,21 +578,25 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         check(to);
         return drive.copy(from, to, o);
       },
-      async move(from, to) {
+      async move(from, to, o) {
         checkEntry(from);
         checkEntry(to);
         if (taken(to)) throw alreadyExists();
-        return drive.move(from, to);
+        return drive.move(from, to, o);
       },
-      async remove(p) {
+      async remove(p, o) {
         checkEntry(p);
         refuseLink(p);
-        return drive.remove(p);
+        return drive.remove(p, o);
       },
-      async removeFolder(p) {
+      async removeFolder(p, o) {
         checkEntry(p);
         refuseLink(p);
-        return drive.removeFolder(p);
+        return drive.removeFolder(p, o);
+      },
+      async purge(p, o) {
+        check(p);
+        return drive.purge(p, o);
       },
       async link(p, target) {
         const paths = [...own, target];
@@ -531,9 +607,9 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
           throw invalid("a link cannot target one of its own ancestors");
         return drive.link(p, target);
       },
-      async unlink(p) {
+      async unlink(p, o) {
         checkEntry(p);
-        return drive.unlink(p);
+        return drive.unlink(p, o);
       },
       async setAcl(p, entries) {
         check(p);
@@ -587,6 +663,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     acl: (p) => acls.get(p),
     acls: () => new Map(acls),
     anchor: (p) => anchors.get(p),
+    pastVersions: (p) => past(p).length,
     files: () => new Map([...files].map(([k, v]) => [k, v.body])),
   } as ReturnType<typeof createFakeDrive>;
   return self;

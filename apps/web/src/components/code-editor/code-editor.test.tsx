@@ -355,6 +355,57 @@ describe("CodeEditor by file name", () => {
     await waitFor(() => expect(languageOf(v)).toBe("python"));
   });
 
+  test("a read-only Markdown file takes no edit from any key, and can be edited again after", async () => {
+    const text = "- one\n- two";
+    const { view, props, rerender, ref } = setup({
+      language: { fileName: "list.md" },
+      value: text,
+    });
+    await waitFor(() => expect(languageOf(view())).toBe("markdown"));
+    type(view(), " more");
+    const typed = `${text} more`;
+    expect(view().state.doc.toString()).toBe(typed);
+    rerender(<CodeEditor ref={ref} {...props} value={typed} readOnly />);
+    vi.mocked(props.onChange).mockClear();
+    const press = (key: string, keyCode: number, at: number, mods: KeyboardEventInit = {}) => {
+      act(() => view().dispatch({ selection: { anchor: at } }));
+      fireEvent.keyDown(view().contentDOM, { key, keyCode, ...mods });
+    };
+    const end = typed.length;
+    const marker = text.indexOf("two");
+    const mod = /Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+    const keys: [string, number, number, KeyboardEventInit?][] = [
+      ["Enter", 13, end],
+      ["Enter", 13, end, { shiftKey: true }],
+      ["Enter", 13, end, mod],
+      ["Backspace", 8, marker],
+      ["Backspace", 8, end],
+      ["Backspace", 8, end, mod],
+      ["Delete", 46, marker],
+      ["Tab", 9, marker],
+      ["Tab", 9, marker, { shiftKey: true }],
+      ["ArrowUp", 38, end, { altKey: true }],
+      ["K", 75, end, { ...mod, shiftKey: true }],
+      ["z", 90, end, mod],
+      ["y", 89, end, mod],
+      ["u", 85, end, mod],
+    ];
+    for (const [key, code, at, mods] of keys) {
+      press(key, code, at, mods);
+      expect(view().state.doc.toString(), `${JSON.stringify(mods ?? {})} ${key}`).toBe(typed);
+    }
+    expect(props.onChange).not.toHaveBeenCalled();
+
+    // A value from outside still arrives.
+    rerender(<CodeEditor ref={ref} {...props} value={text} readOnly />);
+    expect(view().state.doc.toString()).toBe(text);
+
+    rerender(<CodeEditor ref={ref} {...props} value={text} readOnly={false} />);
+    press("Enter", 13, text.length);
+    expect(view().state.doc.toString()).toBe(`${text}\n- `);
+    expect(props.onChange).toHaveBeenLastCalledWith(`${text}\n- `);
+  });
+
   test("a file name with no language stays plain", async () => {
     const { container } = setup({ language: { fileName: "notes.zzz" }, value: "hi\n" });
     const v = EditorView.findFromDOM(container.querySelector(".cm-content") as HTMLElement);

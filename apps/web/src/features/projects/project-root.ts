@@ -10,15 +10,23 @@ import { visibleControls } from "@/components/untrusted-text";
 import { segmentsOf } from "@/features/files/paths";
 import type { EditableRoot } from "@/features/files/root";
 import { uploadFile } from "@/features/files/upload";
-import { projectFilesKey } from "@/features/projects/api";
+import { projectFilesKey, projectOptions } from "@/features/projects/api";
 import { apiFetch } from "@/lib/api-fetch";
 
 const roots = new Map<string, EditableRoot>();
 
 /** A project's folder, or Everyone's, as a root, with the changes a person makes there (upload, new folder, delete with
- *  undo). One object per id and label, so the context value is stable across renders. */
-export function projectRoot({ id, label }: { id: string; label: string }): EditableRoot {
-  const cacheKey = JSON.stringify([id, label]);
+ *  undo). One object per id, label and state, so the context value is stable across renders. */
+export function projectRoot({
+  id,
+  label,
+  archived = false,
+}: {
+  id: string;
+  label: string;
+  archived?: boolean;
+}): EditableRoot {
+  const cacheKey = JSON.stringify([id, label, archived]);
   const cached = roots.get(cacheKey);
   if (cached) return cached;
   const api = `/api/projects/${encodeURIComponent(id)}`;
@@ -31,7 +39,15 @@ export function projectRoot({ id, label }: { id: string; label: string }): Edita
     open: (path) => apiFetch(`${at(path)}?as=file`, { schema: openFileSchema }),
     rawPath: (path, download = false) => `${at(path)}?as=raw${download ? "&download=1" : ""}`,
     href: (path) => ({ to: "/projects/$id/$", params: { id, _splat: path } }),
+    alsoRefresh: [projectOptions(id).queryKey],
+    rereadProject: async (qc) => {
+      const { queryKey } = projectOptions(id);
+      await qc.invalidateQueries({ queryKey });
+      const now = qc.getQueryState(queryKey);
+      return now?.status === "success" && now.data?.deletion === null;
+    },
     pinned: false,
+    ...(archived ? { readOnly: "archived" as const } : {}),
     textCap: MAX_TEXT_BYTES,
     save: (path, content, baseHash) =>
       apiFetch(`${at(path)}?ifMatch=${baseHash ?? "none"}`, {

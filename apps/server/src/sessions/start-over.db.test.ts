@@ -187,7 +187,7 @@ test("Start over moves main's transcript to the ended session atomically", async
     file.replace(/^\.claude-config\//, ""),
   );
   // One server-side move each for the transcript and its sidecar folder, never a copy and a delete.
-  expect(move.mock.calls).toEqual([
+  expect(move.mock.calls.map(([from, to]) => [from, to])).toEqual([
     [path.join(folder, file), moved],
     [path.join(folder, file.replace(/\.jsonl$/, "")), moved.replace(/\.jsonl$/, "")],
   ]);

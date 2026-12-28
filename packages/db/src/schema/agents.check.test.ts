@@ -141,12 +141,24 @@ type FormRequestRowInput = {
   fields?: unknown[];
   state?: string;
   resolved?: boolean;
+  projectId?: string;
+  projectName?: string;
+  approving?: boolean;
 };
 const formRequestRow = (id: string, row: FormRequestRowInput = {}) =>
-  sql`insert into form_requests (id, agent_id, user_id, title, reason, fields, state, created_at, resolved_at, kind, capability)
+  sql`insert into form_requests (id, agent_id, user_id, title, reason, fields, state, created_at, resolved_at, kind, capability,
+                                 project_id, project_name, approving_since)
       values (${id}, 'lead', 'u1', ${row.title === undefined ? "T" : row.title}, 'R', ${sql.json(row.fields ?? [])},
               ${row.state ?? "open"}, now(), ${row.resolved ? new Date() : null},
-              ${row.kind ?? "form"}, ${row.capability ?? null})`;
+              ${row.kind ?? "form"}, ${row.capability ?? null}, ${row.projectId ?? null},
+              ${row.projectName ?? null}, ${row.approving ? new Date() : null})`;
+const deletion = (row: FormRequestRowInput = {}): FormRequestRowInput => ({
+  kind: "delete_project",
+  title: null,
+  projectName: "Brownie",
+  ...row,
+});
+const SOME_PROJECT = "11111111-1111-4111-8111-111111111111";
 
 test.each([
   [
@@ -171,6 +183,35 @@ test.each([
     "form_requests_kind_shape",
   ],
   ["a form request without a title", { title: null }, "form_requests_kind_shape"],
+  [
+    "a request to delete without the project's name",
+    { kind: "delete_project", title: null },
+    "form_requests_kind_shape",
+  ],
+  [
+    "a request to delete with a capability too",
+    deletion({ capability: "browser" }),
+    "form_requests_kind_shape",
+  ],
+  ["a request to delete that has a title", deletion({ title: "T" }), "form_requests_kind_shape"],
+  [
+    "a request to delete that has some fields",
+    deletion({ fields: [{ name: "x" }] }),
+    "form_requests_kind_shape",
+  ],
+  [
+    "a request to delete in the state provided",
+    deletion({ state: "provided", resolved: true }),
+    "form_requests_kind_shape",
+  ],
+  ["a form with a project's name", { projectName: "Brownie" }, "form_requests_kind_shape"],
+  ["a form with a project", { projectId: SOME_PROJECT }, "form_requests_kind_shape"],
+  ["a form that is being approved", { approving: true }, "form_requests_approving"],
+  [
+    "a resolved request that is still being approved",
+    deletion({ state: "answered", resolved: true, approving: true }),
+    "form_requests_approving",
+  ],
 ])("%s is refused", async (_case, row, constraint) => {
   await expect(formRequestRow(`bad-${constraint}-${_case.length}`, row)).rejects.toMatchObject({
     code: "23514",
@@ -191,4 +232,22 @@ test("a declined access request doesn't block a new open one for the same capabi
   await expect(
     formRequestRow("open-browser-2", { kind: "access", capability: "browser", title: null }),
   ).resolves.toBeDefined();
+});
+
+test("one open request to delete per agent and project, and it outlives the project", async () => {
+  await sql`insert into projects (id, name, name_key, folder) values (${SOME_PROJECT}, 'Brownie', 'brownie', 'brownie')`;
+  const row = deletion({ projectId: SOME_PROJECT });
+  await formRequestRow("delete-1", { ...row, state: "declined", resolved: true });
+  await formRequestRow("delete-2", { ...row, approving: true });
+  await expect(formRequestRow("delete-3", row)).rejects.toMatchObject({
+    code: "23505",
+    constraint_name: "form_requests_open_deletion_idx",
+  });
+  await sql`delete from projects where id = ${SOME_PROJECT}`;
+  expect(
+    await sql`select id, project_id, project_name from form_requests where kind = 'delete_project' order by id`,
+  ).toEqual([
+    { id: "delete-1", project_id: null, project_name: "Brownie" },
+    { id: "delete-2", project_id: null, project_name: "Brownie" },
+  ]);
 });

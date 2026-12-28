@@ -6,6 +6,7 @@ import { HARNESSES, harnessIdSchema } from "./harnesses/index.ts";
 import { KIT_FILES } from "./kits.ts";
 import { nameSchema } from "./names.ts";
 import { acknowledgedRiskSchema, createProfileBodySchema, profileFileSchema } from "./profiles.ts";
+import { projectArg } from "./projects.ts";
 import { secretDisplayNameSchema } from "./settings.ts";
 
 /**
@@ -19,7 +20,6 @@ const principalRef = z
   .min(1)
   .max(80)
   .describe("An agent or person: their mention <@ref|handle>, ref, or @handle");
-const projectArg = z.string().trim().min(1).max(200).describe("The project's name");
 
 /**
  * The human path's `acknowledgedRisk` (spec §13.1): the harness's own local-risk id, asked for only by a harness that
@@ -338,3 +338,5 @@ export const removeFromProjectToolSchema = z.strictObject({
   project: projectArg,
   agent: principalRef,
 });
+/** `archive_project` and `restore_project`. */
+export const namedProjectToolSchema = z.strictObject({ project: projectArg });

@@ -12,8 +12,10 @@ import {
   FORM_REQUEST_KINDS,
   UNSUPPORTED_REASONS,
 } from "./access-requests.ts";
+import { deleteOutcomeSchema } from "./delete-requests.ts";
 import { ENV_NAME, isReservedEnvName } from "./env-names.ts";
 import { secretKeySchema } from "./names.ts";
+import { fileCountSchema } from "./projects.ts";
 
 export const FORM_MAX_FIELDS = 8;
 export const FORM_CHOICE_MIN_OPTIONS = 2;
@@ -158,9 +160,12 @@ export const formAnswerViewSchema = z.union([
  */
 export const formRequestViewSchema = z.object({
   id: z.string(),
-  /** `access` for a request_access ask (spec §5.6); its fields are empty and its title and reason are the agent's. */
+  /**
+   * `access` for a request_access ask (spec §5.6), `delete_project` for one to delete a project: neither has fields or a
+   * title, and the reason is the agent's.
+   */
   kind: z.enum(FORM_REQUEST_KINDS),
-  /** A form's heading; null for an access request, whose heading comes from its capability. */
+  /** A form's heading; null for the other kinds. */
   title: z.string().nullable(),
   reason: z.string(),
   fields: z.array(formFieldViewSchema),
@@ -180,8 +185,22 @@ export const formRequestViewSchema = z.object({
   unsupported: z.enum(UNSUPPORTED_REASONS).optional(),
   /** The agent's runner as people read it, for the line that names it (CPO clarification 55). */
   unsupportedRunner: z.string().optional(),
-  /** Who turned the setting on for an `already_on` access request: a principal, or null for Brownie (a file edit). */
+  /**
+   * Who turned the setting on for an `already_on` access request, or resolved a request to delete a project: a principal,
+   * or null for Brownie (a file edit). Null on a form.
+   */
   resolvedBy: z.object({ ref: z.string(), handle: z.string(), name: z.string() }).nullable(),
+  /** What a request to delete a project is about; null for the other kinds. How its delete goes is the project's to say. */
+  deleting: z
+    .object({
+      /** Null once the project is gone. */
+      projectId: z.string().nullable(),
+      name: z.string(),
+      outcome: deleteOutcomeSchema.nullable(),
+      /** How many files were deleted, with `approved`, when it is known. */
+      files: fileCountSchema.nullable(),
+    })
+    .nullable(),
 });
 export type FormRequestView = z.infer<typeof formRequestViewSchema>;
 
@@ -309,6 +328,12 @@ export const answerBodySchema = z
   })
   .strict();
 export type AnswerBody = z.infer<typeof answerBodySchema>;
+
+/**
+ * `POST /api/form-requests/:id/approve`. `name`: the project's name, typed to confirm, for a request to delete one. An
+ * access request needs no body.
+ */
+export const approveBodySchema = z.strictObject({ name: z.string().optional() }).nullish();
 
 /** A decline's note, at most this many characters (spec §9.4). */
 export const DECLINE_NOTE_MAX = 500;

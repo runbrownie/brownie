@@ -82,7 +82,7 @@ export const chatEntrySchema = z.discriminatedUnion("kind", [
    */
   formRequestViewSchema.omit({ kind: true }).extend({
     kind: z.literal("form_request"),
-    /** The view's own kind: a `form` or an `access` request (spec §5.6). */
+    /** The view's own kind: a `form`, or an `access` (spec §5.6) or `delete_project` request. */
     requestKind: formRequestViewSchema.shape.kind,
   }),
 ]);

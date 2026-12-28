@@ -2,14 +2,17 @@ import type { FileEntry, Project } from "@brownie/shared";
 import { EditorView } from "@codemirror/view";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import type { WsOptions } from "@/lib/ws";
+import { toastTimersDone } from "@/test/clear-toasts";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { installFakeXhr, lastXhr } from "@/test/fake-xhr";
 import { entry, folderFile, listing, textFile } from "@/test/files-fixtures";
 import { json, mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 import { alice, renderApp } from "@/test/render-app";
+
+afterAll(toastTimersDone);
 
 const ws = vi.hoisted(() => ({ onMessage: undefined as WsOptions["onMessage"] | undefined }));
 vi.mock("@/lib/ws", () => ({
@@ -49,6 +52,8 @@ const project = (over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 
@@ -60,7 +65,7 @@ function serve(over: Partial<Project> = {}, entries: FileEntry[] = [entry("plan.
   const state = { project: project(over) as Project | undefined, entries };
   const read = (answer: () => Response) => () => (state.project ? answer() : notFound());
   const api = mockApi({
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/p1": () => (state.project ? json(state.project) : notFound()),
     [`GET ${FILES}?as=list`]: read(() => json(listing("", state.entries))),
     [`GET ${FILES}?as=file`]: read(() => json(folderFile(""))),
@@ -103,11 +108,16 @@ test("a project's page is headed by its name, over a lead row and its files", as
   }
   expect((await screen.findAllByText("plan.md")).length).toBeGreaterThan(0);
   await openMenu("Brownie");
-  expect(menuItems()).toEqual(["Edit details…", "Copy folder path"]);
+  expect(menuItems()).toEqual(["Edit details…", "Copy folder path", "Archive project"]);
 });
 
 test.each([
-  ["/projects/p1", "Brownie", "shared/brownie", ["Edit details…", "Copy folder path"]],
+  [
+    "/projects/p1",
+    "Brownie",
+    "shared/brownie",
+    ["Edit details…", "Copy folder path", "Archive project"],
+  ],
   ["/projects/everyone", "Everyone", "shared/everyone", ["Copy folder path"]],
 ])("%s: Copy folder path copies the folder's path", async (path, name, folder, items) => {
   serve();
@@ -125,10 +135,10 @@ test.each([
     "/projects/p1",
     "Brownie",
     35,
-    ["Upload", "New folder", "Edit details…", "Copy folder path"],
+    ["Upload", "New folder", "Edit details…", "Copy folder path", "Archive project"],
     false,
   ],
-  ["/projects/p1", "Brownie", 37, ["Edit details…", "Copy folder path"], true],
+  ["/projects/p1", "Brownie", 37, ["Edit details…", "Copy folder path", "Archive project"], true],
   ["/projects/everyone", "Everyone", 35, ["Upload", "New folder", "Copy folder path"], false],
   ["/projects/everyone", "Everyone", 37, ["Copy folder path"], true],
 ])("%s (%s) in a header of %irem: the menu holds %j", async (path, name, rem, items, buttons) => {
@@ -152,7 +162,15 @@ test.each([
   [
     "/projects/p1",
     "Brownie",
-    ["Refresh", "Upload", "New folder", "Project details", "Edit details…", "Copy folder path"],
+    [
+      "Refresh",
+      "Upload",
+      "New folder",
+      "Project details",
+      "Edit details…",
+      "Copy folder path",
+      "Archive project",
+    ],
   ],
   ["/projects/everyone", "Everyone", ["Refresh", "Upload", "New folder", "Copy folder path"]],
 ])("%s in a header under 12rem has Refresh first in its menu", async (path, name, items) => {
@@ -348,7 +366,9 @@ test("a project deleted while its page is open says so, and offers no changes", 
   await screen.findByRole("button", { name: "Upload" });
   state.project = undefined;
   act(() => ws.onMessage?.({ type: "projects_changed", ids: ["p1"] }));
-  expect(await screen.findByRole("heading", { name: "Project not found." })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "This project was deleted." }),
+  ).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Back to projects" })).toBeInTheDocument();
   for (const name of ["Upload", "New folder", "Actions for Brownie"]) {
     expect(screen.queryByRole("button", { name })).toBeNull();

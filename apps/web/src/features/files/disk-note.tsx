@@ -6,6 +6,7 @@ import { ConflictBlock } from "@/components/forms/conflict-block";
 import { Button } from "@/components/ui/button";
 import { filesUnavailable } from "@/features/files/files-unavailable";
 import { NOT_TEXT_ANY_MORE, WORKSPACE_GONE } from "@/features/files/messages";
+import { useFileRoot } from "@/features/files/root";
 
 const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : undefined);
 
@@ -31,9 +32,11 @@ export function DiskNote({
   onOverwrite(): void;
 }) {
   const detailId = useId();
+  /** An archived project's files can be read again, and not written. */
+  const canWrite = useFileRoot().readOnly === undefined;
   if (conflict) {
     // Overwrite replaces the disk's newer text with the draft: with nothing edited there is nothing to write.
-    const overwrite = (
+    const overwrite = canWrite && (
       <Button
         type="button"
         variant="ghost"
@@ -50,24 +53,26 @@ export function DiskNote({
           <ConflictBlock
             key={conflict.id}
             message="This file was deleted on disk."
-            detail="Recreate file writes your version as a new file."
+            {...(canWrite ? { detail: "Recreate file writes your version as a new file." } : {})}
             detailId={detailId}
           >
-            <Button
-              type="button"
-              variant="ghost"
-              aria-describedby={detailId}
-              aria-disabled={busy || undefined}
-              onClick={() => !busy && onOverwrite()}
-            >
-              Recreate file
-            </Button>
+            {canWrite && (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-describedby={detailId}
+                aria-disabled={busy || undefined}
+                onClick={() => !busy && onOverwrite()}
+              >
+                Recreate file
+              </Button>
+            )}
           </ConflictBlock>
         ) : (
           <ConflictBlock
             key={conflict.id}
             message="This file changed on disk since you opened it."
-            detail="Reload discards your edits and shows the file as it is on disk. Overwrite replaces the file on disk with your version."
+            detail={`Reload discards your edits and shows the file as it is on disk.${canWrite ? " Overwrite replaces the file on disk with your version." : ""}`}
             detailId={detailId}
           >
             <Button

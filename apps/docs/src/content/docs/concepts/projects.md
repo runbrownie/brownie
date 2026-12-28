@@ -5,7 +5,7 @@ description: A project gives a group of agents a shared folder on the drive, nex
 
 A **project** is a name, an optional description, a group of agents and a folder they share on the drive, `shared/<folder>/`. Next to the projects is `shared/everyone/`, for what the whole team needs: every agent and person can read and write it.
 
-You create and change projects on the app's **Projects** page. A [Chief of Staff](../chief-of-staff/) can do the same with its tools, and a signed-in person can use the API.
+You create, change, archive and delete projects on the app's **Projects** page. A [Chief of Staff](../chief-of-staff/) has tools for this too, but it can only ask you to delete one. A signed-in person can also use the API.
 
 ## In the app
 
@@ -20,11 +20,11 @@ A project's page shows its files. You can open and edit them, upload (or drop) f
 - **About:** the description, **Edit details** to change the name or the description, and the folder's path to copy.
 - **Agents:** **Add** adds agents. The ✕ on an agent removes it, and the message that follows has **Undo**. Both wait for the drive, so an agent shows as added or removed only once it is. **How access works** sums up who can open the files.
 
-A person can open and edit the files of every project. On an agent's own Files page, a link into `Everyone` opens read-only, with a link to the same place on Everyone's page.
+A person can open and edit the files of every project that isn't [archived](#archive-and-restore). On an agent's own Files page, a link into `Everyone` opens read-only, with a link to the same place on Everyone's page.
 
 If a page says **Can't show the files right now**, Brownie can't reach the folder, or the folder [needs repair](#when-a-projects-folder-needs-repair). While it can't be reached, the page looks again about once a minute, and changes to the files are refused.
 
-The app has no way to archive or delete a project, or to see earlier versions of a file.
+The app has no way to see earlier versions of a file.
 
 ## Who can open one
 
@@ -32,9 +32,11 @@ The app has no way to archive or delete a project, or to see earlier versions of
 |---|---|
 | An agent assigned to the project | Read and write |
 | Its [sessions](../sessions/) and [spawned agents](../spawning/) | The same as their agent |
-| A Chief of Staff | Read and write, every project |
+| A Chief of Staff | Read and write, every project that isn't archived |
 | The manager of an assigned agent | None, unless it is assigned too |
 | Any other agent | None |
+
+While a project is [archived](#archive-and-restore), no agent can open its folder, Chiefs of Staff included. People can only read it.
 
 Only persistent agents can be assigned, and a Chief of Staff isn't one of them, because it can already open every project. A persistent agent that a Chief of Staff creates is a normal agent and needs assigning. An archived agent stays assigned, and has no access once it has stopped.
 
@@ -50,13 +52,56 @@ Agents on a Host runner run as the same user, so they can open each other's file
 
 This includes a Chief of Staff on a Host runner, which can open every project.
 
+When a project is [archived](#archive-and-restore), the note to an assigned agent on a Host runner tells it not to open the folder while it's archived.
+
 On an SSH Docker runner with Docker inside turned on, we haven't verified this yet.
 
 A project's details panel, the Projects field in Configure and New agent, the API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
 
+## Archive and restore
+
+Archive a project when its work is done. In the app, it's **Archive** in the project's ⋯ menu in the list, or **Archive project** in the ⋯ menu on its page. Neither archiving nor restoring asks you to confirm, and the message that follows has **Undo**. `Everyone` can't be archived.
+
+Archiving stops access to the folder for every agent: the assigned agents, their sessions and spawned agents, and every Chief of Staff. Nothing is deleted. On Host runners, see [Host runners](#host-runners).
+
+People can still open and download the files. Nobody can change them, and the project's details and agents can't be changed either. The project moves to **Archived**, at the bottom of the list, and keeps its name and folder.
+
+**Restore** (on the project's row, its page, or in the ⋯ menu) gives the same agents access again, and Chiefs of Staff too. Agents get a note when a project of theirs is archived or restored.
+
+## Delete a project
+
+Only an archived project can be deleted. Deleting removes its folder, its files and their earlier versions, and it can't be undone.
+
+Choose **Delete project…** in the project's ⋯ menu, type its name exactly as shown and choose **Delete project**. The delete runs on the server, so you can close the dialog or the tab while it goes on. Meanwhile the project says **Deleting…**, and it can't be restored.
+
+A Chief of Staff can't delete a project. It can only ask, with a reason. The request shows in your chat with it and in your Inbox, and says what approving deletes. To approve, type the project's name. You can also decline, with a note. A request you don't answer expires after 24 hours, and restoring the project withdraws it.
+
+### What stays after a delete
+
+- The drive's log keeps the files' names, sizes, times and who changed them. Only the drive's admin can read it.
+- Large files leave the drive's storage about an hour later.
+- If the drive's storage has backups, they keep what they had.
+
+### If a delete stops halfway
+
+A delete can stop before it finishes, for example when the server restarts. The project then stays under **Archived**, marked **Couldn't finish deleting**. It can't be restored, because some of its files may be gone. Choose **Delete again…** to finish. If it stops again, look in the server log.
+
+If a project's first delete can't start, nothing changes and you can still restore it.
+
 ## Creating and changing projects
 
-A Chief of Staff has `create_project`, `update_project`, `add_to_project` and `remove_from_project`. Every agent has `list_projects`, which lists its own projects with each one's folder; a Chief of Staff gets every project.
+Agents have these tools:
+
+| Tool | Who has it | What it does |
+|---|---|---|
+| `list_projects` | Every agent | Lists its own projects, with each one's folder. A Chief of Staff gets every live project, and the names of the archived ones with the day each was archived |
+| `create_project` | A Chief of Staff | Creates a project |
+| `update_project` | A Chief of Staff | Renames a project or changes its description |
+| `add_to_project` | A Chief of Staff | Assigns agents to a project |
+| `remove_from_project` | A Chief of Staff | Removes an agent from a project |
+| `archive_project` | A Chief of Staff | Archives a project |
+| `restore_project` | A Chief of Staff | Restores an archived project |
+| `request_project_deletion` | A Chief of Staff | Asks its person to delete an archived project, with a reason |
 
 For a signed-in person, the API has:
 
@@ -69,6 +114,10 @@ For a signed-in person, the API has:
 | `PATCH /api/projects/:id` | Change its `name` or `description` |
 | `PUT /api/projects/:id/agents/:ref` | Add an agent |
 | `DELETE /api/projects/:id/agents/:ref` | Remove an agent |
+| `POST /api/projects/:id/archive` | Archive it |
+| `POST /api/projects/:id/restore` | Restore it |
+| `GET /api/projects/:id/file-count` | Count an archived project's files, exactly up to 1,000 |
+| `POST /api/projects/:id/delete` | Start deleting an archived project: `name`, its name. It answers once the delete runs |
 
 A new project's folder starts with a `README.md` holding its name and description. An agent that can't be assigned refuses the whole request. If adding the agents fails after the project is saved, the project stays and the answer names them.
 
@@ -80,6 +129,8 @@ Besides a project's own page, a person chooses an agent's projects in two places
 
 - **New agent:** nothing is picked to begin with.
 - The agent's **Configure**, under Identity: add and remove projects, or make one with **New project…** in the list. The change is saved with the page's **Save**. It doesn't restart the agent, which gets a note about its projects.
+
+Only projects that aren't archived are offered and listed. An agent stays assigned to an archived one.
 
 A Chief of Staff's Configure has no such field, because it can open every project. A spawned agent's says that it has the same projects as its persistent agent.
 
@@ -108,7 +159,7 @@ A name can be in any script, with 1 to 40 characters.
 - It needs at least one letter or number.
 - It can't contain `<` or `>`, control characters or invisible characters, except the joiners and variation selectors that Persian, Indic and emoji text need.
 - Any run of white space becomes one ordinary space, and spaces at the ends are removed.
-- Two projects can't have the same name. Letter case doesn't count.
+- Two projects can't have the same name, archived ones included. Letter case doesn't count.
 - `Everyone` is taken.
 
 A description can have up to 300 characters.
@@ -118,13 +169,13 @@ The folder is made from the name once: in lowercase, keeping letters, numbers an
 ## What agents are told
 
 - **Instructions.** An agent's instructions have a "Shared files" section with the `shared/everyone/` folder and its projects: the folder's full path on its runner, the name and the description. It lists at most 25 projects, then points to `list_projects` for the rest. A description is marked as information, not instructions. The section is written when the agent starts.
-- **Notes.** An agent gets a note when it is added to a project or removed from one, and when one of its projects is renamed or gets a new description. Its sessions and spawned agents get the note too. A note never wakes a sleeping agent: it reads it with its next message.
+- **Notes.** An agent gets a note when it is added to a project or removed from one, and when one of its projects is renamed, gets a new description, or is archived or restored. Its sessions and spawned agents get the note too. A note never wakes a sleeping agent: it reads it with its next message.
 
 ## When a project's folder needs repair
 
-"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then. Adding or removing an agent fails, and so does any change to the files from the app. The project's page shows **Can't show the files right now** with that line, Project details says "Until then, these agents may not have access.", and the Projects field of an agent on the project warns that the agent may not have access. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
+"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then. Adding or removing an agent fails, and so does any change to the files from the app. Archiving, restoring and deleting the project fail too, and nothing changes. The project's page shows **Can't show the files right now** with that line, Project details says "Until then, these agents may not have access.", and the Projects field of an agent on the project warns that the agent may not have access. If a removal or an archive says that access may still be there, Brownie couldn't confirm that the folder is closed.
 
-The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops its access in the meantime.
+The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops that agent's access in the meantime.
 
 ## When a person is disabled
 

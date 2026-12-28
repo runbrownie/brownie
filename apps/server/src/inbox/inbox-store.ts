@@ -638,6 +638,7 @@ export class InboxStore {
         reason: formRequests.reason,
         answers: formRequests.answers,
         resolvedAt: effective.resolvedAt,
+        projectName: formRequests.projectName,
       })
       .from(formRequests)
       .where(and(inArray(formRequests.id, ids), eq(formRequests.userId, userId)));
@@ -657,6 +658,7 @@ export class InboxStore {
             ? (accessOutcomeSchema.safeParse(r.answers?.outcome).data ?? null)
             : null,
         reason: r.kind === "access" ? r.reason : null,
+        projectName: r.projectName,
       });
     return out;
   }

@@ -5,6 +5,7 @@ import {
   formStateWord,
   secretsAsked,
 } from "@brownie/shared";
+import { visibleControls } from "@/components/untrusted-text";
 import { formatClockTime } from "@/features/session/format";
 import type { InboxItem } from "./api";
 
@@ -16,6 +17,12 @@ type FormInfo = NonNullable<InboxItem["form"]>;
  * (`secretsAsked`), else "Asked for some details"; once resolved, "Answered · 11:53", "Provided · 11:53", "Declined · 11:54", "Withdrawn · 12:10" or "Expired · 10:22" (call 2: a time on every state); an access request's names its capability, "Approved · Browser · 11:53".
  */
 export function formLine(form: FormInfo, now: Date): string {
+  const at = form.resolvedAt ? ` · ${formatClockTime(form.resolvedAt, now)}` : "";
+  // A request to delete a project names it only once it is resolved: "Approved · Delete Brownie · 11:53".
+  if (form.kind === "delete_project")
+    return form.state === "open"
+      ? "Asked to delete a project"
+      : `${accessOutcomeWord(form.state, null)} · Delete ${visibleControls(form.projectName ?? "")}${at}`;
   const access = form.kind === "access" && form.capability ? capabilityName(form.capability) : null;
   if (form.state === "open")
     return `Asked for ${access ?? secretsAsked(form.fieldCount, form.secretFieldCount) ?? "some details"}`;
@@ -24,8 +31,7 @@ export function formLine(form: FormInfo, now: Date): string {
   // An expired request's time is when it expired (created_at + 24h, the server's resolvedAt for it).
   // An access request names its capability, as its history entry does: "Approved · Browser · 11:53".
   const head = access && form.capability ? `${word} · ${capabilityHeading(form.capability)}` : word;
-  if (!form.resolvedAt) return head;
-  return `${head} · ${formatClockTime(form.resolvedAt, now)}`;
+  return `${head}${at}`;
 }
 
 /** The requester of a `form_requested` item: its ref (the item's link) and, for a Chief of Staff the viewer can't

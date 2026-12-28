@@ -2,6 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import { resetToasts } from "@/components/ui/toaster";
 import { resetPushWithin } from "@/features/notifications/push-state";
 import { resetAgentChanges } from "@/features/projects/agent-changes";
+import { resetArchive } from "@/features/projects/archive";
+import { resetDeletes } from "@/features/projects/deletes";
 import { resetUploads } from "@/features/session/uploads";
 import { resetSignIn } from "@/features/settings/sign-in/use-sign-in";
 import { resetDrafts } from "@/features/sheets/drafts";
@@ -27,6 +29,8 @@ export async function signOut(qc: QueryClient): Promise<boolean> {
   await resetPushWithin(PUSH_RESET_WAIT_MS);
   resetDrafts();
   resetAgentChanges();
+  resetArchive();
+  resetDeletes();
   // Every sign-in wait loop stops and this tab forgets which attempts it submitted (I3 §8.3, R3).
   resetSignIn();
   resetToasts();

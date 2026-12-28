@@ -24,14 +24,15 @@ No agents or profiles are created in advance. The agents it creates report to yo
 
 ## What it can do
 
-Your Chief of Staff can do anything you can do in your team, except manage users. For example, it can:
+Your Chief of Staff can do what you can do in your team, except manage users and [delete a project](../projects/#delete-a-project), which it has to ask you for. For example, it can:
 
 - create and configure agents, [profiles](../profiles/), [kits](../kits/) and skill sources;
 - assign [tasks](../tasks/), set up [schedules](../schedules/) and change settings;
-- create [projects](../projects/) and assign agents to them, also [as it creates an agent](../projects/#in-the-api-and-tools). It can open every project's folder;
+- create [projects](../projects/) and assign agents to them, also [as it creates an agent](../projects/#in-the-api-and-tools). It can open the folder of every project that isn't archived;
+- [archive and restore projects](../projects/#archive-and-restore), and ask you to delete an archived one;
 - message agents and hand them work.
 
-It asks you before risky or irreversible steps, such as running an agent directly on the machine, granting secrets, deleting things or changing settings. That is how it is instructed to work, not an enforced approval step.
+It asks you before risky or irreversible steps, such as running an agent directly on the machine, granting secrets, deleting things or changing settings. That is how it is instructed to work, not an enforced approval step. Deleting a project is different: it has no way to do it, and the delete starts only once you approve its request and type the project's name.
 
 Every action it takes appears as a row in its chat, so you can see what it changed.
 

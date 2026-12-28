@@ -207,6 +207,8 @@ export const formInfoSchema = z.object({
   /** An access request's outcome and the agent's reason, for the row (spec §5.6). */
   outcome: accessOutcomeSchema.nullable(),
   reason: z.string().nullable(),
+  /** The project a request to delete one is about, for its resolved row; null for the other kinds. Never in a push. */
+  projectName: z.string().nullable(),
 });
 
 export const inboxItemSchema = z.object({

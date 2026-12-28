@@ -1,6 +1,7 @@
 import type { ReactNode, Ref } from "react";
 import { useEffect, useId, useState } from "react";
 import { StatusMark } from "@/components/agent-avatar";
+import { DelayedSpinner } from "@/components/delayed-spinner";
 import { HumanAvatar } from "@/components/human-avatar";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -20,7 +21,7 @@ import { handBackId, keysHintId } from "./desktop-input";
 import { KeyboardToggle } from "./keyboard-toggle";
 import { PasteButton, PasteProvider } from "./paste-button";
 import { PasteRow } from "./paste-row";
-import { DelayedSpinner, useStartingText } from "./starting";
+import { useStartingText } from "./starting";
 import { useLiveTasks } from "./stop-confirm";
 import {
   agentName,

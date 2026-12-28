@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
 import { describe, expect, onTestFinished, test } from "vitest";
 import {
+  type CallOptions,
   DRIVE_OUTSIDE_FOLDER,
   DRIVE_TOO_LARGE,
   type DriveClient,
@@ -107,6 +108,56 @@ describe("httpDriveClient with an injected fetch", () => {
     await expect(drive.removeFolder("/d/theirs")).rejects.toMatchObject({ status: 403 });
   });
 
+  /** Answers every call with `answer()`, and keeps what was asked. */
+  const asking = (answer: () => Response) => {
+    const asked: unknown[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async (input, init) => {
+        asked.push([init?.method, String(input), JSON.parse(String(init?.body))]);
+        return answer();
+      },
+    });
+    return { drive, asked };
+  };
+
+  test("a purge asks for everything at the path, or for what came before a change", async () => {
+    const { drive, asked } = asking(() => jsonRes({ versions: 2, bytes: 10 }));
+    await drive.purge("/d/a");
+    await drive.purge("/d/a", { before: 1234 });
+    const url = "http://drive/v1/history/purge";
+    expect(asked).toEqual([
+      ["POST", url, { path: "/d/a" }],
+      ["POST", url, { path: "/d/a", before: "1234" }],
+    ]);
+  });
+
+  test("a purge or a folder's removal over the drive's limit is `too_large`", async () => {
+    const { drive } = asking(() => jsonRes({ code: "too_large", message: "too many" }, 413));
+    await expect(drive.purge("/d/a")).rejects.toMatchObject({ code: "too_large" });
+    await expect(drive.removeFolder("/d/a")).rejects.toMatchObject({ code: "too_large" });
+  });
+
+  test("a purge of a path the drive doesn't know is success, and any other refusal rejects", async () => {
+    let answer = jsonRes({ code: "not_found", message: "not found" }, 404);
+    const { drive } = asking(() => answer);
+    await expect(drive.purge("/d/gone")).resolves.toBeUndefined();
+    answer = jsonRes({ code: "forbidden", message: "no" }, 403);
+    await expect(drive.purge("/d/theirs")).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("a glob asks for up to 1,000 files, and says whether these are all", async () => {
+    let answer = jsonRes({ paths: ["/d/a", "/d/b/c"], complete: false, truncated_reason: "limit" });
+    const { drive, asked } = asking(() => answer);
+    expect(await drive.glob("/d", "**")).toEqual({ paths: ["/d/a", "/d/b/c"], complete: false });
+    expect(asked).toEqual([
+      ["POST", "http://drive/v1/glob", { path: "/d", pattern: "**", limit: 1000 }],
+    ]);
+    answer = jsonRes({ code: "not_found", message: "not found" }, 404);
+    expect(await drive.glob("/d/gone", "**")).toEqual({ paths: [], complete: true });
+  });
+
   test("a 404 on stat and list cancels the response body", async () => {
     let cancelled = 0;
     const notFound = () =>
@@ -173,6 +224,24 @@ describe("a drive that doesn't answer", () => {
     const body = Buffer.from("x");
     await expect(drive.write("/d/f", body)).rejects.toMatchObject({ code: "timeout" });
     await expect(drive.write("/d/f", body, { timeoutMs: 5000 })).resolves.toBeDefined();
+  });
+
+  test("a removal ends at its own limit, and with the signal's reason once that aborts", async () => {
+    const { drive } = await over(() => {});
+    const calls: ((o: CallOptions) => Promise<void>)[] = [
+      (o) => drive.purge("/d", o),
+      (o) => drive.removeFolder("/d", o),
+      (o) => drive.remove("/d/f", o),
+      (o) => drive.unlink("/d/l", o),
+      (o) => drive.move("/d", "/e", o),
+    ];
+    for (const call of calls) {
+      await expect(call({ timeoutMs: 20 })).rejects.toMatchObject({ code: "timeout" });
+      const stop = new AbortController();
+      const ended = call({ signal: stop.signal });
+      stop.abort(new Error("stopping"));
+      await expect(ended).rejects.toThrow("stopping");
+    }
   });
 
   test.each<[string, RequestListener]>([
@@ -257,7 +326,7 @@ describe("the last change", () => {
         const url = new URL(String(input));
         const query = Object.fromEntries(url.searchParams);
         asked.push({ route: url.pathname, ...query });
-        return jsonRes(pages[query.op as string]?.shift() ?? { changes: [], next_cursor: null });
+        return jsonRes(pages[query.op ?? "any"]?.shift() ?? { changes: [], next_cursor: null });
       },
     });
     return { drive, asked };
@@ -290,6 +359,19 @@ describe("the last change", () => {
       ],
     });
     expect(await drive.lastChange("/a", ["write"])).toBe("2026-01-01T09:00:00.000Z");
+  });
+
+  test("its id is that of the newest one of any kind, past an empty page too", async () => {
+    const { drive, asked } = withChanges({
+      any: [
+        { changes: [], next_cursor: 7 },
+        { changes: [{ id: 5 }], next_cursor: 5 },
+      ],
+    });
+    expect(await drive.lastChangeId("/a b")).toBe(5);
+    const query = { route: "/v1/changes", path: "/a b", recursive: "true", limit: "1" };
+    expect(asked).toEqual([query, { ...query, cursor: "7" }]);
+    expect(await drive.lastChangeId("/a b")).toBeUndefined();
   });
 
   test("is a drive error when one kind's answer is one", async () => {
@@ -371,6 +453,8 @@ describe("a client for given folders", () => {
     ["list", (d) => d.list("/a"), undefined],
     ["find", (d) => d.find(["x"]), undefined],
     ["lastChange", (d) => d.lastChange("/a", ["write"]), undefined],
+    ["lastChangeId", (d) => d.lastChangeId("/a"), undefined],
+    ["glob", (d) => d.glob("/a", "**"), undefined],
     ["read", (d) => d.read("/a/f"), own],
     ["readStream", (d) => d.readStream("/a/f"), own],
     ["write", (d) => d.write("/a/f", body), own],
@@ -378,6 +462,7 @@ describe("a client for given folders", () => {
     ["move", (d) => d.move("/a/f", "/a/g"), own],
     ["remove", (d) => d.remove("/a/f"), own],
     ["removeFolder", (d) => d.removeFolder("/a/d"), own],
+    ["purge", (d) => d.purge("/a/d"), own],
     ["link", (d) => d.link("/a/l", "/library/x"), [...own, "/library/x"]],
     ["unlink", (d) => d.unlink("/a/l"), own],
     ["setAcl", (d) => d.setAcl("/a/d", []), own],

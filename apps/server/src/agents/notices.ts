@@ -50,6 +50,9 @@ export type NoticeType =
   | "form_expired"
   // Spec §5.3: the requester's notice that a human approved its access request.
   | "access_approved"
+  // Projects spec §7: how the requester's request to delete a project ended, other than as a form's can.
+  | "deletion_approved"
+  | "deletion_withdrawn"
   // Spec (end-of-loop reminder): the hint an agent gets before it goes idle when it did work and told no one, or owes an answer.
   | "reminder"
   // B3 §8.2: a restored session's first input, with how long it was archived.
@@ -68,6 +71,8 @@ export const SESSION_PROOF_NOTICES: readonly NoticeType[] = [
   "form_declined",
   "form_expired",
   "access_approved",
+  "deletion_approved",
+  "deletion_withdrawn",
 ];
 
 /**
@@ -83,6 +88,8 @@ export const TURN_CUT_OFF =
  */
 export const TASKS_STOPPED =
   "Your background tasks stopped with the restart; start again any you still need.";
+
+const STILL_ARCHIVED = " It's still archived. Restore it if it's still needed.";
 
 /** I2 §7.3: the fixed first line of the `config_changed` notice; every following line is one change, as "- …". */
 export const CONFIG_NOTICE_HEADER = "Your configuration changed:";
@@ -222,6 +229,18 @@ export const notices = {
       "What you wrote there stays.",
     ].join(" ");
   },
+  /** As `projectRemoved`. The same words for an agent and those along with it. */
+  projectArchived(i: { name: string; by: string; folder: string; host: boolean }): string {
+    return [
+      `The project ${inline(i.name)} was archived by ${i.by}.`,
+      i.host
+        ? `Don't open ${i.folder}/ while it's archived.`
+        : `You can't read or write ${i.folder}/ now.`,
+    ].join(" ");
+  },
+  projectRestored(i: { name: string; by: string; folder: string }): string {
+    return `The project ${inline(i.name)} was restored by ${i.by}. You can read and write ${i.folder}/ again.`;
+  },
   /** As `projectAdded`: a new name, a new description, or both in one note. `name` is the one it had. */
   projectChanged(i: {
     name: string;
@@ -306,6 +325,32 @@ export const notices = {
   /** Spec §5.3: a human approved the agent's access request. `by` is the approver's mention. */
   accessApproved: (i: { by: string; capability: AccessCapability }) =>
     `${i.by} approved your request: ${i.capability === "browser" ? "your browser" : "Docker inside"} is on.`,
+  /** Projects spec §7: the project the agent asked to delete is gone. `by` is the approver's mention. */
+  deletionApproved: (i: { by: string; project: string }) =>
+    `${i.by} approved your request: the project ${inline(i.project)} is deleted.`,
+  /** As `formDeclined`. `stillArchived`: the project can still be restored. */
+  deletionDeclined: (i: {
+    by: string;
+    project: string;
+    note: string | null;
+    stillArchived: boolean;
+  }) =>
+    [
+      `${i.by} declined your request to delete the project ${inline(i.project)}.${i.stillArchived ? STILL_ARCHIVED : ""}`,
+      ...(i.note ? [`Their note, quoted: "${oneLine(i.note)}"`] : []),
+    ].join("\n"),
+  /** As `deletionDeclined`. */
+  deletionExpired: (i: { project: string; stillArchived: boolean }) =>
+    `Your request to delete the project ${inline(i.project)} expired after 24 hours with no answer.${
+      i.stillArchived ? ` You can ask again.${STILL_ARCHIVED}` : ""
+    }`,
+  /** `by`: the mention of who restored or deleted it; undefined when that isn't known. */
+  deletionWithdrawn: (i: {
+    project: string;
+    how: "restored" | "deleted";
+    by: string | undefined;
+  }) =>
+    `The project ${inline(i.project)} was ${i.how}${i.by ? ` by ${i.by}` : ""}, so your request to delete it was withdrawn.`,
   /**
    * T-11 §6.7 (Q7): passive; a start that runs without Docker inside although the setting is on, and why. `unknown` never
    * claims "no Sysbox" (proxy A1).

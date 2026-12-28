@@ -13,7 +13,8 @@ import {
   projectNameProblem,
 } from "@brownie/shared";
 import { withoutMentionLabels } from "@brownie/shared/mentions";
-import { and, asc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { storedRunner } from "../agents/config-store.ts";
 import type { OrgActionsPort } from "../chief-of-staff/org-actions.ts";
@@ -22,21 +23,28 @@ import type { AclSync } from "../drive/acl-sync.ts";
 import { type DriveClient, DriveError } from "../drive/client.ts";
 import { broughtAlong, projectsOfAgent, subjectsByProject } from "../drive/project-subjects.ts";
 import { ApiError } from "../errors.ts";
+import type { FormService } from "../forms/form-service.ts";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import {
   accessFailed,
   agentArchived,
   agentKind,
   agentNotFound,
+  archiveFailed,
   createFailed,
   descriptionLong,
   nameError,
   nameTaken,
+  projectDeleting,
+  projectNotArchived,
   projectNotFound,
+  projectPartlyDeleted,
+  restoreFailed,
   saveFailed,
 } from "./project-errors.ts";
-import type { ProjectNotes, ProjectTold } from "./project-notes.ts";
+import { assignedAgents, type ProjectNotes, type ProjectTold } from "./project-notes.ts";
 import { writeReadme } from "./project-readme.ts";
+import type { ProjectWrites } from "./project-writes.ts";
 
 const { agents, configDocuments, principals, projectAgents, projects, runners } = schema;
 
@@ -68,6 +76,8 @@ function checkedDescription(raw: string): string {
   return nothingVisible(text) ? "" : text;
 }
 
+const noneNamed = (name: string) => projectNotFound(`No project named ${cleanProjectName(name)}.`);
+
 /**
  * The one place that changes a project (projects spec §2.3, §5). What changes who has access runs as one
  * `AclSync.exclusive` job, so no other list is written between the drive and the save: access is taken away on the drive
@@ -75,7 +85,8 @@ function checkedDescription(raw: string): string {
  * project is never undone. Every statement or short transaction in a job commits by itself: nothing may hold a
  * transaction or a row lock while it waits for the queue or the drive.
  *
- * An archived project is no project here: it isn't read or changed, and only its name still counts.
+ * Only `list`, `get`, `findByName`, `archivedByName` and `folder` read an archived project, and only `restore` changes
+ * one: for the rest it is no project. Its name and its folder still count as taken.
  */
 export class ProjectService {
   constructor(
@@ -84,12 +95,18 @@ export class ProjectService {
       acl: Pick<AclSync, "attempt" | "blocked" | "exclusive" | "isTaken">;
       /** Writes a new project's README, as its creator. */
       drive: Pick<DriveClient, "as">;
+      /** Counts the README's write as a change of the project. */
+      writes: Pick<ProjectWrites, "during">;
       /** Tells the agents concerned. Never throws. Never waited for inside a job: `changed` waits for the queue. */
-      notes: Pick<ProjectNotes, "added" | "removed" | "changed">;
+      notes: Pick<ProjectNotes, "added" | "removed" | "changed" | "archived" | "restored">;
+      /** The delete of this project that runs in this process; `by` is a principal's ref. */
+      deleting: (id: string) => { startedAt: Date; by: string } | undefined;
+      /** The agents' requests to delete a project. */
+      requests?: Pick<FormService, "withdrawRestored">;
       log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
       /**
-       * These projects changed. After the job, and never for a change that did nothing. A change of an agent's projects
-       * that was saved and then undone is told too.
+       * These projects changed. After the job, and never for a change that did nothing. A change of an agent's projects,
+       * or a restore, that was saved and then undone is told too.
        */
       changed?: (ids: string[]) => void;
       /** A Chief of Staff's changes are recorded here, each once it is made. */
@@ -98,23 +115,33 @@ export class ProjectService {
   ) {}
 
   async list(): Promise<Projects> {
+    const all = await this.#read();
     return {
-      projects: await this.#read(),
+      projects: all.filter((p) => p.archived === null),
+      archived: all.filter((p) => p.archived !== null),
       everyone: { blocked: this.d.acl.blocked("everyone") },
     };
   }
 
+  /** A live or an archived project. */
   async get(id: string): Promise<Project> {
-    const { id: known } = await this.#live(id);
+    const { id: known } = await this.#stored(id);
     const [project] = await this.#read(eq(projects.id, known));
     if (!project) throw projectNotFound();
     return project;
   }
 
-  /** A live project's folder as it is stored now: its id on the drive can change (projects spec §2.3). */
-  async folder(id: string): Promise<{ id: string; folder: string; folderId: string | null }> {
-    const { id: known, folder, folderId } = await this.#live(id);
-    return { id: known, folder, folderId };
+  /**
+   * The folder of a live or an archived project, as it is stored now: its id on the drive can change (projects spec
+   * §2.3). Refuses a project whose delete has started.
+   */
+  async folder(
+    id: string,
+  ): Promise<{ id: string; folder: string; folderId: string | null; archived: boolean }> {
+    const row = await this.#stored(id);
+    if (row.deleteStartedAt) throw this.#deleteRefusal(row);
+    const { id: known, folder, folderId, archivedAt } = row;
+    return { id: known, folder, folderId, archived: archivedAt !== null };
   }
 
   /** Every live project's folder. */
@@ -125,9 +152,20 @@ export class ProjectService {
       .where(isNull(projects.archivedAt));
   }
 
+  /** A live or an archived project. */
+  async findByName(name: string): Promise<Project> {
+    return this.#named(name);
+  }
+
   async byName(name: string): Promise<Project> {
-    const [project] = await this.#read(eq(projects.nameKey, projectNameKey(name)));
-    if (!project) throw projectNotFound(`No project named ${cleanProjectName(name)}.`);
+    const project = await this.#named(name);
+    if (project.archived) throw noneNamed(name);
+    return project;
+  }
+
+  async archivedByName(name: string): Promise<Project> {
+    const project = await this.#named(name);
+    if (!project.archived) throw projectNotArchived(project.name);
     return project;
   }
 
@@ -280,6 +318,119 @@ export class ProjectService {
     return this.get(id);
   }
 
+  /**
+   * Nobody but people has access afterwards, Chiefs of Staff included. Its agents stay assigned. One that is archived
+   * already stays as it is. Requests to delete it from before its last restore are withdrawn.
+   */
+  async archive(by: Actor, id: string): Promise<Project> {
+    const { db, acl } = this.d;
+    const archived = await acl.exclusive(async (lists) => {
+      const project = await this.#stored(id);
+      if (project.archivedAt) return;
+      const agentIds = await assignedAgents(db, project.id);
+      try {
+        await lists.write(project.id, { empty: true });
+      } catch (err) {
+        throw this.#told(err, archiveFailed(project, agentIds.length > 0, err));
+      }
+      // Those that an earlier restore left open; who restored it isn't known any more. While the project is live,
+      // nobody can ask for more.
+      await this.#withdrawRequests(project.id, null);
+      // If this fails, `exclusive` puts everybody back on the list. A rename doesn't wait for the queue, so the name is
+      // the one stored now.
+      const [saved] = await db
+        .update(projects)
+        .set({ archivedAt: new Date(), archivedBy: idOf(by) })
+        .where(and(eq(projects.id, project.id), isNull(projects.archivedAt)))
+        .returning();
+      if (!saved) throw new Error("The project's archive wasn't saved.");
+      return { project: saved, agentIds };
+    });
+    if (archived) {
+      this.#changed([archived.project.id]);
+      await this.d.notes.archived(by, archived.project, archived.agentIds);
+      await this.#acted(by, "project_archived", archived.project);
+    }
+    return this.get(id);
+  }
+
+  /**
+   * Those who would have access if it had never been archived get it, as they are now. A live project stays as it is, and
+   * one whose delete has started can't be restored. The requests to delete it are withdrawn once its list is written.
+   */
+  async restore(by: Actor, id: string): Promise<Project> {
+    const { db, acl, log } = this.d;
+    /** Set once the project is saved as live, which a page may read before the save is undone. */
+    let saved: string | undefined;
+    const restored = await acl
+      .exclusive(async (lists) => {
+        const project = await this.#stored(id);
+        if (!project.archivedAt) return;
+        if (project.deleteStartedAt) throw this.#deleteRefusal(project);
+        const write = async () => {
+          try {
+            await lists.write(project.id);
+          } catch (err) {
+            throw this.#told(err, restoreFailed(project, err));
+          }
+        };
+        const agentIds = await assignedAgents(db, project.id);
+        // As in `#add`: a known block is refused before anything is saved, unless the folder has been repaired since.
+        if (acl.blocked(project.id)) await write();
+        const row = eq(projects.id, project.id);
+        const [before] = await db
+          // As text, which keeps its microseconds.
+          .select({ archivedAt: sql<string>`${projects.archivedAt}::text` })
+          .from(projects)
+          .where(row);
+        if (!before) throw projectNotFound();
+        await db.update(projects).set({ archivedAt: null, archivedBy: null }).where(row);
+        saved = project.id;
+        try {
+          await write();
+        } catch (err) {
+          // Before `exclusive` writes the list again from the database.
+          await db
+            .update(projects)
+            .set({
+              archivedAt: sql`${before.archivedAt}::timestamptz`,
+              archivedBy: project.archivedBy,
+            })
+            .where(row)
+            .catch((undo) => {
+              log.error(
+                { err: undo, cause: err, project: project.id },
+                "A project stays restored, though restoring it failed",
+              );
+              throw undo;
+            });
+          throw err;
+        }
+        // If this fails, approving one of them finds out that the project is live, and the next archive withdraws them.
+        await this.#withdrawRequests(project.id, by);
+        return { project, agentIds };
+      })
+      .catch((err) => {
+        if (saved) this.#changed([saved]);
+        throw err;
+      });
+    if (restored) {
+      this.#changed([restored.project.id]);
+      await this.d.notes.restored(by, restored.project, restored.agentIds);
+      await this.#acted(by, "project_restored", restored.project);
+    }
+    return this.get(id);
+  }
+
+  /** The open requests to delete a project that was restored. A failure is logged: what was saved stands. */
+  async #withdrawRequests(id: string, by: Actor | null): Promise<void> {
+    try {
+      await this.d.requests?.withdrawRestored(id, by);
+    } catch (err) {
+      this.d.log.error({ err, project: id }, "Withdrawing the requests to delete a project failed");
+    }
+  }
+
   /** The live projects with these ids, each once and in this order. Refuses the first id of no live project. */
   async named(ids: string[]): Promise<{ id: string; name: string }[]> {
     return (await this.#liveAll(ids)).map(({ id, name }) => ({ id, name }));
@@ -404,7 +555,7 @@ export class ProjectService {
     for (const p of removed) await this.#acted(by, "project_agents_removed", p, [ref]);
     for (const p of added) await this.#acted(by, "project_agents_added", p, [ref]);
     try {
-      return await this.#read(inArray(projects.id, ids));
+      return await this.#read(and(inArray(projects.id, ids), isNull(projects.archivedAt)));
     } catch (err) {
       this.d.log.warn({ err, projects: ids }, "Reading an agent's changed projects failed");
       return undefined;
@@ -566,7 +717,11 @@ export class ProjectService {
         .from(principals)
         .where(eq(principals.ref, by.ref));
       if (!who) throw new Error("The project's creator wasn't found.");
-      await writeReadme(this.d.drive.as(who.id), project);
+      await this.d.writes.during(project.id, async () => {
+        // Read once the write is counted, as a change of the files does.
+        if ((await this.folder(project.id)).archived) return;
+        await writeReadme(this.d.drive.as(who.id), project);
+      });
     } catch (err) {
       this.d.log.warn({ err, project: project.id }, "Writing a new project's README failed");
     }
@@ -596,15 +751,26 @@ export class ProjectService {
     return new Set(rows.map((r) => r.folder));
   }
 
-  /** The live project's row. An id of another shape is no project, not a database error. */
-  async #live(id: string): Promise<Row> {
+  /** The project's row, live or archived. An id of another shape is no project, not a database error. */
+  async #stored(id: string): Promise<Row> {
     if (!z.guid().safeParse(id).success) throw projectNotFound();
-    const [row] = await this.d.db
-      .select()
-      .from(projects)
-      .where(and(eq(projects.id, id), isNull(projects.archivedAt)));
+    const [row] = await this.d.db.select().from(projects).where(eq(projects.id, id));
     if (!row) throw projectNotFound();
     return row;
+  }
+
+  /** The live project's row. */
+  async #live(id: string): Promise<Row> {
+    const row = await this.#stored(id);
+    if (row.archivedAt) throw projectNotFound();
+    return row;
+  }
+
+  /** The project with this name, live or archived. */
+  async #named(name: string): Promise<Project> {
+    const [project] = await this.#read(eq(projects.nameKey, projectNameKey(name)));
+    if (!project) throw noneNamed(name);
+    return project;
   }
 
   /** The live projects with these ids, each once and in this order. */
@@ -661,15 +827,21 @@ export class ProjectService {
     });
   }
 
-  /** The live projects by name, each as the app and the tools see it: the same queries for one as for all. */
+  /**
+   * The live projects by name, then the archived ones, the newest archive first, each as the app and the tools see it:
+   * the same queries for one as for all.
+   */
   async #read(where?: SQL): Promise<Project[]> {
     const { db, acl } = this.d;
+    const archiver = alias(principals, "archiver");
     const rows = await db
-      .select({ project: projects, createdBy: principals.ref })
+      .select({ project: projects, createdBy: principals.ref, archivedBy: archiver.ref })
       .from(projects)
       .leftJoin(principals, eq(principals.id, projects.createdBy))
-      .where(and(isNull(projects.archivedAt), where))
-      .orderBy(asc(projects.nameKey));
+      .leftJoin(archiver, eq(archiver.id, projects.archivedBy))
+      .where(where)
+      // Descending, Postgres puts the nulls first.
+      .orderBy(desc(projects.archivedAt), asc(projects.nameKey));
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.project.id);
     const assigned = await db
@@ -688,8 +860,11 @@ export class ProjectService {
       .orderBy(asc(principals.handle));
     const along = await broughtAlong(db, unique(assigned.map((a) => a.id)));
     const subjects = await subjectsByProject(db, ids);
-    const onHost = await this.#onHost(unique([...subjects.values()].flat().map((s) => s.id)));
-    return rows.map(({ project: p, createdBy }) => ({
+    // An archived project's agents aren't among its subjects.
+    const onHost = await this.#onHost(
+      unique([...assigned, ...[...subjects.values()].flat()].map((a) => a.id)),
+    );
+    return rows.map(({ project: p, createdBy, archivedBy }) => ({
       id: p.id,
       name: p.name,
       folder: p.folder,
@@ -705,7 +880,23 @@ export class ProjectService {
       blocked: acl.blocked(p.id),
       createdBy,
       createdAt: p.createdAt.toISOString(),
+      archived: p.archivedAt ? { at: p.archivedAt.toISOString(), by: archivedBy } : null,
+      deletion: this.#deletion(p),
     }));
+  }
+
+  /** What refuses a project whose delete has started. */
+  #deleteRefusal(p: Row): ApiError {
+    return this.d.deleting(p.id) ? projectDeleting(p.name) : projectPartlyDeleted(p.name);
+  }
+
+  /** A delete that has started and doesn't run in this process has stopped, whatever stopped it. */
+  #deletion(p: Row): Project["deletion"] {
+    if (!p.deleteStartedAt) return null;
+    const running = this.d.deleting(p.id);
+    if (running)
+      return { state: "running", startedAt: running.startedAt.toISOString(), by: running.by };
+    return { state: "stopped" };
   }
 
   /** Those of the agents whose next start is on a Host runner, or whose workload is on one now. */

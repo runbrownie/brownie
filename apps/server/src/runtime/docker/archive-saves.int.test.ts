@@ -5,6 +5,7 @@ import path from "node:path";
 import Docker from "dockerode";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { makeAgentServiceHarness } from "../../agents/testing/agent-service-harness.ts";
+import { insertAgent } from "../../agents/testing/rows.ts";
 import { dockerSpec, RuntimeHarness } from "../../agents/testing/runtime-harness.ts";
 import { AclSync, orgChangeJobs } from "../../drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient } from "../../drive/client.ts";
@@ -14,6 +15,8 @@ import { MOUNT_IMAGE } from "../../drive/mount-config.ts";
 import { type DriveSocket, startDriveSocket } from "../../drive/socket-pipe.ts";
 import { driveInFolder } from "../../drive/testing/drive-in-folder.ts";
 import { DriveTokens, subjectOf } from "../../drive/tokens.ts";
+import { ProjectService } from "../../projects/project-service.ts";
+import { ProjectWrites } from "../../projects/project-writes.ts";
 import { ThisMachineConnection } from "../../runners/connection/this-machine.ts";
 import { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import {
@@ -25,14 +28,15 @@ import { DockerIsolation } from "../../runners/isolation/docker.ts";
 import { ownerDriveGeneration } from "../../runners/isolation/host-shared.ts";
 import { memoryWorkloadSubnets } from "../../runners/testing/memory-subnets.ts";
 import { sid6 } from "../../settings/team-settings.ts";
-import { testRef } from "../../test/principals.ts";
+import { seedTestUser, testRef } from "../../test/principals.ts";
 import { WorkspaceHosts } from "../workspace-host.ts";
 import { dockerodeClient } from "./client.ts";
 
 /**
  * What an agent saves while its archive stops it reaches the drive: its lists wait for its process and its mount
- * (projects spec §2.3). The real archive and lists over a real Docker workload and a real mindmount, with the gates,
- * images and cleanup of `docker.int.test.ts`; only the harness process is a fake.
+ * (projects spec §2.3). And what a project's archive closes in mounts that run already. The real archive and lists over
+ * real Docker workloads and a real mindmount, with the gates, images and cleanup of `docker.int.test.ts`; only the
+ * harness process is a fake.
  */
 
 const url = process.env.BROWNIE_DRIVE_URL;
@@ -66,10 +70,12 @@ let tokens: DriveTokens;
 let admin: DriveClient;
 let drive: DriveClient;
 let ref = "";
+/** The agents whose running mounts an archive closes, besides `h.agentId`. */
+const mounted: { ownerId: string; ownerRef: string }[] = [];
 /** A test failed: `afterAll` prints every container's logs before it removes them (CI keeps nothing else). */
 let failed = false;
 
-describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () => {
+describe.skipIf(!enabled)("Docker agents' mounts of the drive when something is archived", () => {
   beforeAll(async () => {
     tokens = new DriveTokens(driveIssuer(secret as string));
     admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
@@ -102,7 +108,8 @@ describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () 
         shareRoot: SHARE_ROOT,
       }),
       hosts,
-      refOf: async (id) => (id === h.agentId ? ref : undefined),
+      refOf: async (id) =>
+        id === h.agentId ? ref : mounted.find((o) => o.ownerId === id)?.ownerRef,
       subnets: memoryWorkloadSubnets(),
       transport: { commOf: () => "claude", binOf: () => "claude" },
       log,
@@ -154,6 +161,7 @@ describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () 
       }
     // First, while its containers and volumes still name it: this unmounts and deletes the share folder.
     await isolation?.remove(owner).catch(() => {});
+    for (const o of mounted) await isolation?.remove(o).catch(() => {});
     for (const c of await dk.listContainers({ all: true, filters: byServer }))
       await dk
         .getContainer(c.Id)
@@ -183,7 +191,8 @@ describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () 
         30_000,
       )
       .catch(() => {});
-    await admin?.removeFolder(`/agents/${ref}`).catch(() => {});
+    for (const r of [ref, ...mounted.map((o) => o.ownerRef)])
+      await admin?.removeFolder(`/agents/${r}`).catch(() => {});
     await admin?.removeFolder(ROOT).catch(() => {});
     await socket?.close();
     if (socketDir) rmSync(socketDir, { recursive: true, force: true });
@@ -249,7 +258,10 @@ describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () 
       "open.md",
       (at) => `{ { echo open; sleep 100; } | dd of=${at} bs=5 > /dev/null 2>&1 & }`,
     );
-    await new Promise((r) => setTimeout(r, 500));
+    // Each is open and written before the stop goes on, as the mount itself has it.
+    await expect
+      .poll(async () => (await inEach("open.md", (at) => `cat ${at}`)).stdout, { timeout: 10_000 })
+      .toBe("open\n".repeat(folders.length));
     const opened = () =>
       Promise.all(folders.map(async (f) => (await drive.read(`${f}/open.md`))?.body.toString()));
     const early = await opened();
@@ -265,4 +277,163 @@ describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () 
       .poll(() => Promise.all(folders.map(status)), { timeout: 20_000 })
       .toEqual([404, 404, 404]);
   }, 240_000);
+
+  test("an archived project is closed in the running mounts of its agent, what that spawned and a Chief of Staff, and open in them again once restored", async () => {
+    const [assigned, spawned, chief] = [randomUUID(), randomUUID(), randomUUID()];
+    const chiefOwner = (await seedTestUser(h.t.db, "chief-owner")).id;
+    const handle = (id: string) => `m-${id.slice(0, 8)}`;
+    await insertAgent(h.t.sql, { id: assigned, handle: handle(assigned) });
+    await insertAgent(h.t.sql, {
+      id: spawned,
+      handle: handle(spawned),
+      kind: "ephemeral",
+      reportsTo: assigned,
+    });
+    await insertAgent(h.t.sql, { id: chief, handle: handle(chief), reportsTo: chiefOwner });
+    await h.t.sql`update agents set chief_of_staff = true where id = ${chief}`;
+    const who = { assigned, spawned, chief };
+    for (const id of Object.values(who)) {
+      mounted.push({ ownerId: id, ownerRef: testRef(id) });
+      // Its start needs its own folder at the drive's root too.
+      await admin.setAcl(`/agents/${testRef(id)}`, [
+        { principal: `user:${subjectOf(id, 0)}`, write: true },
+      ]);
+    }
+    await drive.setAcl(SHARED, []);
+    await acl.syncAll();
+    const nothing = async () => {};
+    const projects = new ProjectService({
+      db: h.t.db,
+      acl,
+      drive,
+      notes: {
+        added: nothing,
+        removed: nothing,
+        changed: nothing,
+        archived: nothing,
+        restored: nothing,
+      },
+      deleting: () => undefined,
+      writes: new ProjectWrites({}),
+      log,
+    });
+    const creator = await seedTestUser(h.t.db, "or");
+    const by = { kind: "human", ref: creator.ref, handle: "or" } as const;
+    const { project } = await projects.create(by, { name: "Mounted", agentIds: [assigned] });
+    const folder = projectFolder(project.folder);
+    await drive.write(`${folder}/sub/plan.md`, Buffer.from("plan"));
+    for (const id of Object.values(who))
+      await drive.write(`${agentFolder(testRef(id))}/own.md`, Buffer.from("own"));
+
+    const at = `/home/agent/brownie${ROOT}${folder}/sub`;
+    /**
+     * The names of what worked: a listing, a read, and a write of a new file, all in this folder. Every answered probe
+     * ends with `end`.
+     */
+    const probe = (dir: string, file: string) =>
+      `ls ${dir} >/dev/null 2>&1 && echo list; cat ${dir}/plan.md >/dev/null 2>&1 && echo read; ` +
+      `{ echo x > ${dir}/${file}; } 2>/dev/null && echo write; echo end`;
+    const ALL = ["list", "read", "write", "end"];
+    const CLOSED = ["end"];
+    /** An agent's own folder, which an archive of the project leaves as it was. */
+    const OWN = ["list", "read", "end"];
+    let n = 0;
+    const agents = [];
+    for (const [name, id] of Object.entries(who)) {
+      hosts.acquire(id, id);
+      const workload = await isolation.ensure(
+        {
+          ownerId: id,
+          ownerRef: testRef(id),
+          agentId: id,
+          image: BASE_IMAGE,
+          dockerInside: "off",
+          env: {},
+          driveToken: "",
+        },
+        new AbortController().signal,
+      );
+      const run = async (cmd: string) => {
+        const { code, stdout } = await docker.execRun(workload.containerId as string, {
+          cmd: ["/bin/sh", "-c", cmd],
+          user: AGENT_USER,
+          env: ROOT_EXEC_ENV,
+        });
+        const lines = stdout.split("\n").filter(Boolean);
+        return code === 0 ? lines : [...lines, `exit ${code}`];
+      };
+      const own = `/home/agent/brownie${ROOT}${agentFolder(testRef(id))}`;
+      const ownFolder = () =>
+        run(
+          `ls ${own} >/dev/null 2>&1 && echo list; cat ${own}/own.md >/dev/null 2>&1 && echo read; echo end`,
+        );
+      /** By the folder's exact path. */
+      const byPath = (file = `${name}-${++n}`) => run(probe(at, file));
+      /** By a shell that went into the folder before anything changed, and stays there. */
+      const inside = () =>
+        run(
+          "rm -f /tmp/out; touch /tmp/ask; " +
+            "for i in $(seq 100); do [ -e /tmp/out ] && break; sleep 0.1; done; cat /tmp/out",
+        );
+      await expect.poll(() => byPath(`before-${name}`), { timeout: 15_000 }).toEqual(ALL);
+      await run(`cat > /tmp/held.sh <<'END'
+cd ${at} || exit 1
+i=0
+while :; do
+  if [ -e /tmp/ask ]; then
+    rm /tmp/ask
+    i=$((i+1))
+    { ${probe(".", `held-${name}-$i`)}; } > /tmp/out.tmp
+    mv /tmp/out.tmp /tmp/out
+  fi
+  sleep 0.1
+done
+END
+sh /tmp/held.sh </dev/null >/dev/null 2>&1 &`);
+      expect(await inside(), name).toEqual(ALL);
+      await expect.poll(ownFolder, { timeout: 15_000, message: name }).toEqual(OWN);
+      agents.push({ name, byPath, inside, ownFolder });
+    }
+    const files = async () => (await drive.list(`${folder}/sub`)).map((e) => e.name);
+    for (const { name } of agents)
+      await expect.poll(files, { timeout: 15_000 }).toContain(`before-${name}`);
+    const sidecars = async () =>
+      Promise.all(
+        mounted.map(async (o) => {
+          const [c] = await dk.listContainers({
+            filters: { name: [`${PREFIX}-${sid6(serverId)}-mount-${o.ownerRef}`] },
+          });
+          return (await dk.getContainer(c?.Id as string).inspect()).State.StartedAt;
+        }),
+      );
+    const mounts = await sidecars();
+
+    await projects.archive(by, project.id);
+    for (const { name, byPath, inside } of agents)
+      await expect
+        .poll(async () => [await inside(), await byPath()], { timeout: 20_000, message: name })
+        .toEqual([CLOSED, CLOSED]);
+    const everything = async () => (await drive.glob(folder, "**")).paths.sort();
+    const atClose = await everything();
+    expect(atClose).toContain(`${folder}/sub/plan.md`);
+    // And it stays so, in a mount that still answers: nothing that is written now arrives.
+    for (const { name, byPath, inside, ownFolder } of agents)
+      expect([await inside(), await byPath(`archived-${name}`), await ownFolder()], name).toEqual([
+        CLOSED,
+        CLOSED,
+        OWN,
+      ]);
+    await new Promise((r) => setTimeout(r, 5000));
+    expect(await everything()).toEqual(atClose);
+
+    await projects.restore(by, project.id);
+    for (const { name, byPath, inside } of agents) {
+      await expect
+        .poll(() => byPath(`restored-${name}`), { timeout: 20_000, message: name })
+        .toEqual(ALL);
+      await expect.poll(inside, { timeout: 20_000, message: name }).toEqual(ALL);
+      await expect.poll(files, { timeout: 15_000 }).toContain(`restored-${name}`);
+    }
+    expect(await sidecars()).toEqual(mounts);
+  }, 300_000);
 });

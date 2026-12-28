@@ -1,4 +1,5 @@
 import { ApiError } from "@brownie/shared";
+import type { QueryClient } from "@tanstack/react-query";
 import { CircleAlert } from "lucide-react";
 import {
   type ReactNode,
@@ -10,6 +11,8 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { visibleControls } from "@/components/untrusted-text";
+import type { FileRoot } from "@/features/files/root";
 
 const HEADING = "Can't show the files right now";
 const KEEPS_TRYING =
@@ -28,11 +31,36 @@ export function filesUnavailable(error: unknown): ApiError | undefined {
     : undefined;
 }
 
+/** The error when it says that the root's project takes no changes any more: it was archived, or its delete started. */
+export function projectClosed(error: unknown): ApiError | undefined {
+  return error instanceof ApiError &&
+    (error.code === "project_archived" ||
+      error.code === "project_deleting" ||
+      error.code === "project_partly_deleted")
+    ? error
+    : undefined;
+}
+
+/** After a change was refused with `error`: reads again what can say why, so that the page says so too. For a project's
+ *  own refusal that is the project, and then `files` only if it still has files to read. */
+export async function lookAgain(
+  qc: QueryClient,
+  root: FileRoot,
+  error: unknown,
+  files: readonly unknown[],
+) {
+  const gone = error instanceof ApiError && error.code === "project_not_found";
+  if (gone || projectClosed(error)) {
+    if (root.rereadProject && !(await root.rereadProject(qc))) return;
+  } else if (!filesUnavailable(error)) return;
+  await qc.invalidateQueries({ queryKey: files });
+}
+
 const needsRepair = (error: ApiError) => error.code === "files_blocked";
 
 /** The server's sentence, with the folder's path in it as mono. */
 function Reason({ error }: { error: ApiError }) {
-  if (!needsRepair(error)) return error.message;
+  if (!needsRepair(error)) return visibleControls(error.message);
   const [before, path, after] = error.message.split(/(shared\/\S+)/);
   return (
     <>

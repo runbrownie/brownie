@@ -85,6 +85,7 @@ test("a form request arriving late sits at its own time, under its own key, even
     outcome: null,
     blocker: null,
     resolvedBy: null,
+    deleting: null,
   };
   const next = unionEntries([msg(1), msg(2), msg(3)], [form]);
   expect(next.map(entryKey)).toEqual(["m1", "m2", "form:m2", "m3"]);

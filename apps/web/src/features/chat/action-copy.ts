@@ -88,6 +88,8 @@ export const ACTION_COPY: Readonly<Record<ActionVerb, ActionCopy>> = {
     "Removed agents from project",
     "remove agents from project",
   ),
+  project_archived: copy(Archive, "Archived project", "archive project"),
+  project_restored: copy(ArchiveRestore, "Restored project", "restore project"),
 };
 
 /** The words around the agents a project change names: "Added" @dev "to" Brownie. */

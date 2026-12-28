@@ -15,13 +15,15 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
   });
   return {
     as: (principalId) => driveInFolder(drive.as(principalId), root),
-    // `stat`, `list` and `lastChange` stay this client's own.
+    // `stat`, `list`, `lastChange`, `lastChangeId` and `glob` stay this client's own.
     within(folders) {
       return {
         ...driveInFolder(drive.within(folders.map(to)), root),
         stat: (p) => this.stat(p),
         list: (p) => this.list(p),
         lastChange: (p, ops, o) => this.lastChange(p, ops, o),
+        lastChangeId: (p, o) => this.lastChangeId(p, o),
+        glob: (p, pattern) => this.glob(p, pattern),
       };
     },
     async stat(p) {
@@ -36,15 +38,21 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
         ),
       ),
     lastChange: (p, ops, o) => drive.lastChange(to(p), ops, o),
+    lastChangeId: (p, o) => drive.lastChangeId(to(p), o),
+    glob: async (p, pattern) => {
+      const { paths, complete } = await drive.glob(to(p), pattern);
+      return { paths: paths.map(back), complete };
+    },
     read: (p) => drive.read(to(p)),
     readStream: (p) => drive.readStream(to(p)),
     write: (p, body, o) => drive.write(to(p), body, o),
     copy: (a, b, o) => drive.copy(to(a), to(b), o),
-    move: (a, b) => drive.move(to(a), to(b)),
-    remove: (p) => drive.remove(to(p)),
-    removeFolder: (p) => drive.removeFolder(to(p)),
+    move: (a, b, o) => drive.move(to(a), to(b), o),
+    remove: (p, o) => drive.remove(to(p), o),
+    removeFolder: (p, o) => drive.removeFolder(to(p), o),
+    purge: (p, o) => drive.purge(to(p), o),
     link: (p, target) => drive.link(to(p), to(target)),
-    unlink: (p) => drive.unlink(to(p)),
+    unlink: (p, o) => drive.unlink(to(p), o),
     setAcl: (p, entries) => drive.setAcl(to(p), entries),
     removeAcl: (p) => drive.removeAcl(to(p)),
     setAnchor: (p, history) => drive.setAnchor(to(p), history),

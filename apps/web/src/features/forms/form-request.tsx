@@ -11,7 +11,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, CircleAlert, Clock, Lock, Undo2, X } from "lucide-react";
 import {
-  type FocusEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -47,6 +46,7 @@ import { isCoarsePointer, isSendKey } from "@/lib/send-key";
 import { cn } from "@/lib/utils";
 import { AccessRequest } from "./access-request";
 import { notOpenOf, useAnswerForm, useDeclineForm, useFormRequest, usePickerFeed } from "./api";
+import { DeleteRequest, isDeletion } from "./delete-request";
 import {
   allSecret,
   answerBody,
@@ -84,6 +84,7 @@ import {
   Stamp,
   SwapLabel,
   stateWord,
+  useFieldInView,
 } from "./request-shell";
 
 type FormRequestProps = {
@@ -103,9 +104,10 @@ type FormRequestProps = {
 const isAccess = (r: FormRequestView): r is FormRequestView & { kind: "access" } =>
   r.kind === "access";
 
-/** One request: a form's card or an access request's, by `kind`. */
+/** One request: a form's card, an access request's or a request's to delete a project, by `kind`. */
 export function FormRequest(props: FormRequestProps) {
   const { request, ...rest } = props;
+  if (isDeletion(request)) return <DeleteRequest request={request} {...rest} />;
   return isAccess(request) ? (
     <AccessRequest request={request} {...rest} />
   ) : (
@@ -310,22 +312,7 @@ function OpenCard({
     e.preventDefault();
     formRef.current?.requestSubmit();
   };
-  // Spec §9.8: on a phone, a focused field scrolls into view above the keyboard and the composer (its scroll margin),
-  // and again when the visual viewport resizes (the keyboard opening) while focus is in the card. One listener per card.
-  const onFocus = (e: FocusEvent<HTMLFormElement>) => {
-    if (isCoarsePointer()) (e.target as HTMLElement).scrollIntoView?.({ block: "nearest" });
-  };
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const lift = () => {
-      const el = document.activeElement;
-      if (isCoarsePointer() && el instanceof HTMLElement && formRef.current?.contains(el))
-        el.scrollIntoView?.({ block: "nearest" });
-    };
-    vv.addEventListener("resize", lift);
-    return () => vv.removeEventListener("resize", lift);
-  }, []);
+  const onFocus = useFieldInView(formRef);
 
   // Call 8: on touch, Enter in a text field moves to the next field of any type (the keyboard's Next) and sends only
   // from the form's last field; on fine pointers Enter sends from any text field. An Enter confirming an IME

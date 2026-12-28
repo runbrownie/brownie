@@ -7,8 +7,13 @@ import { nameOf } from "@/features/files/paths";
 import { HeaderRefresh, useRefresh } from "@/features/files/refresh-button";
 import { FileRootProvider } from "@/features/files/root";
 import { useNarrow } from "@/features/files/use-drill";
-import { ProjectDetailsToggle, ProjectMenu } from "@/features/projects/project-menu";
-import { isProjectGone, ProjectNotFound } from "@/features/projects/project-not-found";
+import {
+  type ArchiveItem,
+  type DeleteItem,
+  ProjectDetailsToggle,
+  ProjectMenu,
+} from "@/features/projects/project-menu";
+import { isProjectGone, ProjectDeleted } from "@/features/projects/project-not-found";
 import { projectRoot } from "@/features/projects/project-root";
 import type { ProjectPanel } from "@/features/projects/use-project-panel";
 
@@ -19,12 +24,12 @@ const DETAILS_FROM_REM = 16;
 /** Below this much, Refresh moves into ⋯ too. */
 const REFRESH_FROM_REM = 12;
 
-const gone = {
+const GONE = {
   when: isProjectGone,
-  // The not-found block brings its own padding: the body's is taken back.
+  // The block brings its own padding: the body's is taken back.
   render: (
     <div className="-mx-4 -mt-6 md:-mx-6">
-      <ProjectNotFound />
+      <ProjectDeleted />
     </div>
   ),
 };
@@ -41,11 +46,16 @@ export function ProjectFiles({
   onEditDetails,
   area,
   aside,
+  archived = false,
+  gone = false,
+  closed,
+  archive,
+  remove,
 }: {
   id: string;
   name: string;
-  /** The folder's path, as people and agents know it. */
-  folder: string;
+  /** The folder's path, as people and agents know it. Not given while the folder is being deleted. */
+  folder: string | undefined;
   path: string;
   /** Under the header, across the page. */
   leadRow?: ReactNode;
@@ -57,6 +67,14 @@ export function ProjectFiles({
   area?: Ref<HTMLDivElement>;
   /** Beside the files: the details panel. */
   aside?: ReactNode;
+  /** The files can be opened, and not changed. */
+  archived?: boolean;
+  /** The project was deleted while the page showed it. */
+  gone?: boolean;
+  /** Its files are being deleted: what stands in their place. */
+  closed?: ReactNode;
+  archive?: ArchiveItem | undefined;
+  remove?: DeleteItem | undefined;
 }) {
   const title = visibleControls(name);
   const header = useRef<HTMLElement>(null);
@@ -64,13 +82,14 @@ export function ProjectFiles({
   const small = useNarrow(header, DETAILS_FROM_REM);
   const tiny = useNarrow(header, REFRESH_FROM_REM);
   return (
-    <FileRootProvider root={projectRoot({ id, label: name })}>
+    <FileRootProvider root={projectRoot({ id, label: name, archived })}>
       <FileBrowser
         path={path}
         emptyRoot={emptyRoot}
-        gone={gone}
+        gone={{ ...GONE, now: gone }}
+        closed={closed}
         area={area}
-        aside={aside}
+        aside={gone ? undefined : aside}
         header={(refresh) => {
           // FileBrowser hands no Refresh once the folder is gone: then neither the actions nor the
           // lead row are offered.
@@ -82,12 +101,15 @@ export function ProjectFiles({
                 title={title}
                 path={path}
                 folder={folder}
-                offered={offered}
+                offered={offered && !gone}
+                filesShown={closed === undefined}
                 narrow={narrow}
                 small={small}
                 tiny={tiny}
                 details={details}
                 onEditDetails={onEditDetails}
+                archive={archive}
+                remove={remove}
               />
               {offered && leadRow}
             </>
@@ -110,12 +132,17 @@ function ProjectHeader({
   tiny,
   details,
   onEditDetails,
+  filesShown,
+  archive,
+  remove,
 }: {
   headerRef: RefObject<HTMLElement | null>;
   title: string;
   path: string;
-  folder: string;
+  folder: string | undefined;
   offered: boolean;
+  /** Without files there is nothing to refresh. */
+  filesShown: boolean;
   /** No room for Upload and New folder. */
   narrow: boolean;
   /** No room for the Project details toggle. */
@@ -124,6 +151,8 @@ function ProjectHeader({
   tiny: boolean;
   details: Pick<ProjectPanel, "open" | "toggle"> | undefined;
   onEditDetails: ((from: HTMLElement | null) => void) | undefined;
+  archive: ArchiveItem | undefined;
+  remove: DeleteItem | undefined;
 }) {
   // Held here, so a refresh on its way shows wherever Refresh is.
   const refresh = useRefresh();
@@ -139,7 +168,7 @@ function ProjectHeader({
         offered && (
           <>
             {!narrow && <FileActions />}
-            {!tiny && <HeaderRefresh {...refresh} />}
+            {!tiny && filesShown && <HeaderRefresh {...refresh} />}
             {details && !small && (
               <ProjectDetailsToggle open={details.open} onToggle={details.toggle} />
             )}
@@ -147,9 +176,11 @@ function ProjectHeader({
               name={title}
               folder={folder}
               narrow={narrow}
-              refresh={tiny ? refresh : undefined}
+              refresh={tiny && filesShown ? refresh : undefined}
               onToggleDetails={small ? details?.toggle : undefined}
               onEditDetails={onEditDetails}
+              archive={archive}
+              remove={remove}
             />
           </>
         )

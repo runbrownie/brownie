@@ -110,14 +110,18 @@ export function useDeclineForm(id: string, agentRef: string) {
 /**
  * Approve an access request (spec §5.3, §5.6). No body. The response is the resolved view: `approved`, or `already_on`
  * when the setting was on already. A blocker is a 409 `cannot_approve` carrying the human line.
+ *
+ * Approve a request to delete a project (projects spec §7) with the project's name, as it was typed. The response comes
+ * once the delete runs, so the request in it is still open.
  */
 export function useApprove(id: string, agentRef: string) {
   const qc = useQueryClient();
   const settle = useSettle(id, agentRef);
   return useMutation({
-    mutationFn: () =>
+    mutationFn: (typedName: string | undefined) =>
       apiFetch(`${path(id)}/approve`, {
         method: "POST",
+        ...(typedName === undefined ? {} : { body: { name: typedName } }),
         schema: formRequestResponseSchema,
       }).then((r) => r.request),
     onSuccess: (request) => qc.setQueryData(formRequestKey(id), request),

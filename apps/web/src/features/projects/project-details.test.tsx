@@ -1,10 +1,10 @@
 import type { Project } from "@brownie/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetDrafts } from "@/features/sheets/drafts";
 import type { WsOptions } from "@/lib/ws";
-import { clearToasts } from "@/test/clear-toasts";
+import { clearToasts, toastTimersDone } from "@/test/clear-toasts";
 import { endAnimation } from "@/test/end-animation";
 import { entry, folderFile, listing } from "@/test/files-fixtures";
 import { type Handler, json, mockApi } from "@/test/mock-api";
@@ -17,6 +17,8 @@ import {
 } from "@/test/project-panel";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
+
+afterAll(toastTimersDone);
 
 const ws = vi.hoisted(() => ({ onMessage: undefined as WsOptions["onMessage"] | undefined }));
 vi.mock("@/lib/ws", () => ({
@@ -57,6 +59,8 @@ const project = (over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: refFor("or"),
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 const refusal = (status: number, code: string, message: string) => () =>
@@ -68,7 +72,7 @@ function serve(over: Partial<Project> = {}, routes: Record<string, Handler> = {}
   const read = (answer: () => Response) => () =>
     state.project ? answer() : refusal(404, "project_not_found", "Project not found.")();
   const api = mockApi({
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/p1": read(() => json(state.project)),
     [PATCH]: (body) => {
       state.project = { ...(state.project as Project), ...(body as Partial<Project>) };
@@ -641,7 +645,9 @@ test("a project deleted while its panel is open takes the panel along", async ()
   await visit();
   await openPanel("column");
   changedByOthers(state, undefined);
-  expect(await screen.findByRole("heading", { name: "Project not found." })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "This project was deleted." }),
+  ).toBeInTheDocument();
   expect(panelMode()).toBe("closed");
 });
 

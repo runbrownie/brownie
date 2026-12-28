@@ -130,8 +130,10 @@ import { type PublishPrincipal, publishPrincipal } from "./principals/principal-
 import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
+import { ProjectDelete } from "./projects/project-delete.ts";
 import { ProjectNotes } from "./projects/project-notes.ts";
 import { ProjectService } from "./projects/project-service.ts";
+import { ProjectWrites } from "./projects/project-writes.ts";
 import { Presence } from "./push/presence.ts";
 import { PushService } from "./push/push-service.ts";
 import { type PushSender, vapidSubject, webPushSender } from "./push/sender.ts";
@@ -260,6 +262,10 @@ declare module "fastify" {
     acl: AclSync;
     /** The one place that changes a project (projects spec §5). */
     projects: ProjectService;
+    /** The changes running in projects' folders, which a delete waits for. */
+    projectWrites: ProjectWrites;
+    /** Deletes archived projects for good, and knows which deletes run. */
+    projectDelete: ProjectDelete;
     chiefOfStaff: ChiefOfStaffService;
     configs: ConfigService;
     /** Whether this host's Docker lists Sysbox (spec §4), read through a 60 s cache. */
@@ -930,6 +936,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         return name === undefined ? undefined : runners.get(name)?.isolation.capabilities.sandboxed;
       },
     }),
+    // Built further down; read when an agent asks to delete a project or a person approves it.
+    deletes: () => app.projectDelete,
   });
   app.decorate("forms", forms);
   // Browser spec §4.1: one manager for every agent's browser container. Its holds read the runtimes live (built below;
@@ -1092,18 +1100,38 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     },
     log: app.log,
   });
+  app.decorate("projectWrites", new ProjectWrites({}));
   app.decorate(
     "projects",
     new ProjectService({
       db: deps.db,
       acl,
       drive,
+      writes: app.projectWrites,
       notes: projectNotes,
+      deleting: (id) => app.projectDelete.running(id),
+      requests: forms,
       log: app.log,
       changed: projectsChanged,
       actions: orgActions,
     }),
   );
+  app.decorate(
+    "projectDelete",
+    new ProjectDelete({
+      db: deps.db,
+      acl,
+      writes: app.projectWrites,
+      projects: app.projects,
+      requests: forms,
+      drive,
+      looker: aclDrive,
+      log: app.log,
+      changed: projectsChanged,
+    }),
+  );
+  // No delete runs yet: those that a request started before a crash have stopped.
+  await forms.clearApproving();
   const configChanges = new ConfigChanges({
     agents: dbConfigChangeAgents(deps.db, resolver, configStore),
     store,
@@ -1606,6 +1634,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.addHook("onClose", async () => {
     // A send still waiting for a boot that failed must not hold the agent listener open.
     router.close();
+    // Its calls to the drive end at once. A row it is removing is waited for below, before the DB closes.
+    const deletesStopped = app.projectDelete.stop();
     acl.stop();
     unwatchRunners?.();
     await push.stop();
@@ -1643,6 +1673,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await scheduler.idle();
     await skillSources.idle();
     await projectNotes.idle();
+    await deletesStopped;
   });
 
   await app.register(statusRoutes, { sql: deps.sql });
@@ -1732,6 +1763,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         runners,
         bus,
         projects: app.projects,
+        forms,
         actions: orgActions,
       },
       browsers,
@@ -1988,6 +2020,7 @@ async function listenForAgents(
         listProjectsTool({
           projects: d.org.projects,
           loadAgent: (id) => d.store.agentByIdSystem(id),
+          agentActor: (id) => agentActor(d.db, id),
           agentByRef,
           driveRootOf,
         }),

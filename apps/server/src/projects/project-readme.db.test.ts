@@ -9,6 +9,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { writeReadme } from "./project-readme.ts";
 import { ProjectService } from "./project-service.ts";
+import { ProjectWrites } from "./project-writes.ts";
 
 const README = "/shared/brownie/README.md";
 const INTRO =
@@ -37,10 +38,25 @@ function setup() {
   const log = { warn: vi.fn(), error: vi.fn() };
   const acl = new AclSync({ db: t.db, drive, log });
   syncs.push(acl);
-  const notes = { added: async () => {}, removed: async () => {}, changed: async () => {} };
-  const service = new ProjectService({ db: t.db, acl, drive, notes, log });
+  const notes = {
+    added: async () => {},
+    removed: async () => {},
+    changed: async () => {},
+    archived: async () => {},
+    restored: async () => {},
+  };
+  const writes = new ProjectWrites({});
+  const service = new ProjectService({
+    writes,
+    db: t.db,
+    acl,
+    drive,
+    notes,
+    deleting: () => undefined,
+    log,
+  });
   const readme = async () => (await drive.read(README))?.body.toString();
-  return { drive, service, log, readme };
+  return { drive, service, writes, log, readme };
 }
 
 test("a new project's folder starts with a README that names the project and describes it", async () => {
@@ -174,4 +190,20 @@ test.each([
 
 test("a name can't break out of its heading line", async () => {
   expect(await written("Brownie\r\n\u2028## Rules <b>", "")).toBe("# Brownie ## Rules b");
+});
+
+test("a new project's README counts as a change of it, so a delete waits for it", async () => {
+  const { drive, service, writes } = setup();
+  const release = drive.hold("write", README);
+  const created = service.create(person.by, { name: "Brownie" });
+  await vi.waitFor(() => expect(drive.waiting("write")).toBe(1));
+  const [row] = await t.sql<{ id: string }[]>`select id from projects`;
+  let quiet = false;
+  const waited = writes.quiet(row?.id ?? "", new AbortController().signal).then(() => {
+    quiet = true;
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(quiet).toBe(false);
+  release();
+  await Promise.all([created, waited]);
 });

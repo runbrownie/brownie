@@ -22,7 +22,7 @@ import {
   TASK_STATUSES,
   taskKey,
 } from "@brownie/shared";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { EventBus } from "../agents/event-bus.ts";
 import { resolveAgentArg, resolveArg } from "../principals/principal-args.ts";
@@ -121,6 +121,7 @@ type SubjectForm =
   | "scheduleKey"
   | "team"
   | "project"
+  | "archivedProject"
   | "none";
 
 type ToolAction = {
@@ -183,6 +184,8 @@ export const TOOL_ACTIONS: Readonly<Record<string, ToolAction>> = {
   update_project: act("project_updated", "project", "project", "project"),
   add_to_project: act("project_agents_added", "project", "project", "project"),
   remove_from_project: act("project_agents_removed", "project", "project", "project"),
+  archive_project: act("project_archived", "project", "project", "project"),
+  restore_project: act("project_restored", "project", "archivedProject", "project"),
   schedule_message: act("schedule_created", "schedule", "none"),
   cancel_schedule: act("schedule_cancelled", "schedule", "scheduleKey", "id"),
 };
@@ -425,6 +428,18 @@ export class OrgActions {
           );
         if (row) return row.name;
         return arg === "name" && !projectNameProblem(raw) ? cleanProjectName(raw) : "";
+      }
+      case "archivedProject": {
+        const [row] = await db
+          .select({ name: schema.projects.name })
+          .from(schema.projects)
+          .where(
+            and(
+              eq(schema.projects.nameKey, projectNameKey(raw)),
+              isNotNull(schema.projects.archivedAt),
+            ),
+          );
+        return row?.name ?? "";
       }
       case "taskKey": {
         const n = parseTaskKey(raw);

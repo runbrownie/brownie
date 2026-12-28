@@ -51,6 +51,8 @@ const project = (id: string, refs: string[] = [], over: Partial<Project> = {}): 
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 
@@ -162,7 +164,7 @@ beforeEach(() => {
     [`GET /api/agents/${DEV}/config`]: () => json(config),
     [`PUT /api/agents/${DEV}/configure`]: (b, u) => put(b, u),
     "GET /api/agents?": () => json({ agents, more: false, running: { count: 0 } }),
-    "GET /api/projects": () => json({ projects, everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects, archived: [], everyone: { blocked: false } }),
     "GET /api/projects/last-changes": () => json({ changes: {} }),
     "GET /api/projects/folder?": () => json({ folder: "atlas" }),
     "GET /api/settings/team": () =>
@@ -421,7 +423,7 @@ test("a read that began during the save doesn't win over its answer", async () =
   await pick("Mindmount");
   const release = hold((b) => json(saveAll(b as ConfigureAgentBody)));
   await userEvent.click(saveButton());
-  const old = json({ projects, everyone: { blocked: false } });
+  const old = json({ projects, archived: [], everyone: { blocked: false } });
   let answerOld: (r: Response) => void = () => {};
   api.on("GET /api/projects", () => new Promise((r) => (answerOld = r)));
   projectsChanged();
@@ -451,7 +453,7 @@ test.each([
     const gate = new Promise<void>((r) => (read = r));
     api.on("GET /api/projects", async () => {
       await gate;
-      return json({ projects, everyone: { blocked: false } });
+      return json({ projects, archived: [], everyone: { blocked: false } });
     });
     await userEvent.click(saveButton());
     await waitFor(() => expect(bar()).toHaveTextContent("Saved."));

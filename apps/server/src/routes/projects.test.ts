@@ -52,6 +52,10 @@ test.each([
   ["GET", "/api/projects/x"],
   ["POST", "/api/projects"],
   ["PATCH", "/api/projects/x"],
+  ["POST", "/api/projects/x/archive"],
+  ["POST", "/api/projects/x/restore"],
+  ["POST", "/api/projects/x/delete"],
+  ["GET", "/api/projects/x/file-count"],
   ["PUT", "/api/projects/x/agents/y"],
   ["DELETE", "/api/projects/x/agents/y"],
 ] as const)("%s %s answers 401 without a session and to an agent's token", async (method, url) => {
@@ -170,12 +174,88 @@ test("adding and removing an agent answer the project, with an event only when s
   expect(events).toEqual([]);
 });
 
+test("archiving and restoring answer the project, with an event only when something changed", async () => {
+  const project = await make("Iris", [dev.ref]);
+  const { id } = project;
+  const listed = async () => {
+    const { projects, archived } = (await call("GET", "")).json<Projects>();
+    return [projects, archived].map((group) => group.find((p) => p.id === id));
+  };
+
+  const res = await call("POST", `/${id}/archive`);
+  expect(res.statusCode).toBe(200);
+  const archived = res.json<Project>();
+  const by = await t.refOf("or");
+  // Its agent is on a Host runner, and can't open it now.
+  expect(project).toMatchObject({ hostAccess: true, agents: [{ host: true }] });
+  expect(archived).toEqual({
+    ...project,
+    hostAccess: false,
+    archived: { at: expect.any(String), by },
+  });
+  expect(await read(id)).toEqual(archived);
+  expect(await listed()).toEqual([undefined, archived]);
+  expect(events).toEqual([[id]]);
+  events = [];
+  expect((await call("POST", `/${id}/archive`)).json()).toEqual(archived);
+  expect(events).toEqual([]);
+
+  const restored = await call("POST", `/${id}/restore`);
+  expect(restored.statusCode).toBe(200);
+  expect(restored.json()).toEqual(project);
+  expect(await listed()).toEqual([project, undefined]);
+  expect(events).toEqual([[id]]);
+  events = [];
+  expect((await call("POST", `/${id}/restore`)).json()).toEqual(project);
+  expect(events).toEqual([]);
+});
+
+test("deleting answers 202 while it runs, and the last event comes once the project is gone", async () => {
+  const project = await make("Doomed", [dev.ref]);
+  const { id } = project;
+  expect((await call("GET", `/${id}/file-count`)).statusCode).toBe(409);
+  const archived = (await call("POST", `/${id}/archive`)).json<Project>();
+  const count = await call("GET", `/${id}/file-count`);
+  expect([count.statusCode, count.json()]).toEqual([200, { files: 1, more: false }]);
+  events = [];
+  const release = t.drive.hold("removeFolder", projectFolder("doomed"));
+
+  const wrong = await call("POST", `/${id}/delete`, { name: "doomed" });
+  expect([wrong.statusCode, wrong.json().error.code]).toEqual([422, "project_name_mismatch"]);
+  const res = await call("POST", `/${id}/delete`, { name: "Doomed" });
+
+  expect(res.statusCode).toBe(202);
+  const by = await t.refOf("or");
+  const running = {
+    ...archived,
+    deletion: { state: "running", startedAt: expect.any(String), by },
+  };
+  expect(res.json()).toEqual(running);
+  expect(await read(id)).toEqual(running);
+  expect(events).toEqual([[id]]);
+  for (const refused of [
+    await call("POST", `/${id}/delete`, { name: "Doomed" }),
+    await call("GET", `/${id}/files`),
+  ])
+    expect([refused.statusCode, refused.json().error.code]).toEqual([409, "project_deleting"]);
+
+  release();
+  await vi.waitFor(() => expect(events).toEqual([[id], [id]]));
+  expect((await call("GET", `/${id}`)).statusCode).toBe(404);
+  expect(await t.drive.stat(projectFolder("doomed"))).toBeUndefined();
+  expect((await make("Doomed")).folder).toBe("doomed");
+});
+
 test("an id that is no project's, or a ref that is no agent's, answers 404", async () => {
   const { id } = await make("Echo");
   for (const res of [
     await call("GET", `/${randomUUID()}`),
     await call("PATCH", "/nothing", { name: "Other" }),
     await call("PUT", `/${randomUUID()}/agents/${dev.ref}`),
+    await call("POST", `/${randomUUID()}/archive`),
+    await call("POST", `/${randomUUID()}/restore`),
+    await call("POST", `/${randomUUID()}/delete`, { name: "Echo" }),
+    await call("GET", `/${randomUUID()}/file-count`),
   ]) {
     expect(res.statusCode).toBe(404);
     expect(res.json().error.code).toBe("project_not_found");

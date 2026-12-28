@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { type IncomingMessage, request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { PassThrough } from "node:stream";
 import { schema } from "@brownie/db";
 import { eq, inArray } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
@@ -13,10 +16,11 @@ import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { lastChanges } from "../projects/last-changes.ts";
 import { ProjectService } from "../projects/project-service.ts";
+import { ProjectWrites } from "../projects/project-writes.ts";
 import { moveWorkload } from "../runners/move.ts";
 import { upsertThisMachineRunners } from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
-import { createTestDb } from "../test/helpers.ts";
+import { createTestDb, makeTestApp, type signUp, TEST_ORIGIN } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { AclSync, orgChangeJobs } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
@@ -80,7 +84,15 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       acl,
       drive: admin,
       // The notes are the agent runtime's, which isn't here.
-      notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+      notes: {
+        added: async () => {},
+        removed: async () => {},
+        changed: async () => {},
+        archived: async () => {},
+        restored: async () => {},
+      },
+      deleting: () => undefined,
+      writes: new ProjectWrites({}),
       log,
     });
     const creator = await seedTestUser(t.db, "or");
@@ -690,7 +702,15 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       db: w.t.db,
       acl: w.acl,
       drive: w.drive,
-      notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+      notes: {
+        added: async () => {},
+        removed: async () => {},
+        changed: async () => {},
+        archived: async () => {},
+        restored: async () => {},
+      },
+      deleting: () => undefined,
+      writes: new ProjectWrites({}),
       log,
     });
     const creator = await seedTestUser(w.t.db, "or");
@@ -811,4 +831,331 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       acl.stop();
     }
   }, 60_000);
+});
+
+/**
+ * Archive and delete (projects spec §7) through the server's own routes, on a real drive: the app runs on a drive of its
+ * own (`driveInFolder`), people call it over HTTP, and agents use their own tokens.
+ */
+describe.skipIf(!enabled)("an archived and a deleted project, against mindmount", () => {
+  const MB = 1024 * 1024;
+  const ROOT = `/int-${randomUUID().slice(0, 8)}`;
+  let port: number;
+  let whole: DriveClient;
+  let app: Awaited<ReturnType<typeof makeTestApp>>;
+  let user: Awaited<ReturnType<typeof signUp>>;
+  let drive: DriveClient;
+  let tokens: DriveTokens;
+  beforeAll(async () => {
+    tokens = new DriveTokens(driveIssuer(secret as string));
+    whole = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
+    drive = driveInFolder(whole, ROOT);
+    app = await makeTestApp({ drive });
+    await app.app.listen({ host: "127.0.0.1", port: 0 });
+    port = (app.app.server.address() as AddressInfo).port;
+    user = await app.signUpUser();
+  }, 60_000);
+  afterAll(async () => {
+    await app?.close();
+    await whole?.removeFolder(ROOT);
+  });
+
+  const headers = () => ({ cookie: user.cookie, origin: TEST_ORIGIN });
+  const get = (path: string) =>
+    app.app.inject({ method: "GET", url: `/api/projects${path}`, headers: headers() });
+  const post = (path: string, payload?: object) =>
+    app.app.inject({
+      method: "POST",
+      url: `/api/projects${path}`,
+      headers: headers(),
+      ...(payload ? { payload } : {}),
+    });
+  /** An agent's own client, on the same paths as `drive`. */
+  const as = (id: string) =>
+    driveInFolder(
+      httpDriveClient({ url: url as string, token: async () => tokens.workload(id, 0) }),
+      ROOT,
+    );
+  const status = (p: Promise<unknown>) =>
+    p.then(
+      () => 200,
+      (e) => e.status as number,
+    );
+  /** A call of the drive's API with the server's token. */
+  const api = async (route: string, body?: object) => {
+    const res = await fetch(`${url}${route}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        authorization: `Bearer ${await tokens.admin()}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body && JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`${route}: ${res.status}`);
+    return res.json();
+  };
+  /** How many past versions a purge of the path would remove. */
+  const versions = async (path: string) =>
+    (
+      (await api("/v1/history/purge", { path: `${ROOT}${path}`, dry_run: true })) as {
+        versions: number;
+      }
+    ).versions;
+
+  async function agent() {
+    const id = randomUUID();
+    await insertAgent(app.sql, { id, handle: `pr-${id.slice(0, 8)}` });
+    await app.app.acl.syncAgent(id);
+    return id;
+  }
+  /** A project with this name and one assigned agent, holding its README. */
+  async function project(name: string, assigned: string) {
+    const res = await post("", { name, agents: [testRef(assigned)] });
+    expect(res.statusCode, res.body).toBe(201);
+    const made = res.json();
+    expect(made.notAdded).toEqual([]);
+    const { id, folder } = made.project;
+    return { id: id as string, name, path: projectFolder(folder) };
+  }
+  type Made = Awaited<ReturnType<typeof project>>;
+  const archive = async (p: Made) => expect((await post(`/${p.id}/archive`)).statusCode).toBe(200);
+  const askToDelete = async (p: Made) =>
+    expect((await post(`/${p.id}/delete`, { name: p.name })).statusCode).toBe(202);
+  const deleted = (p: Made) =>
+    expect.poll(async () => (await get(`/${p.id}`)).statusCode, { timeout: 30_000 }).toBe(404);
+  const name = () => `int-${randomUUID().slice(0, 8)}`;
+
+  test("a person lists and opens an archived project's files, and the drive's list of its folder is empty", async () => {
+    const assigned = await agent();
+    const p = await project(name(), assigned);
+    try {
+      await drive.write(`${p.path}/docs/plan.md`, Buffer.from("the plan"));
+      const list = () => api(`/v1/acl?path=${encodeURIComponent(`${ROOT}${p.path}`)}`);
+      expect(await list()).toMatchObject({ explicit: true, entries: [expect.anything()] });
+      await archive(p);
+
+      expect(await list()).toMatchObject({ explicit: true, entries: [] });
+      const rows = (await get(`/${p.id}/files?as=list`)).json();
+      expect(rows.entries.map((e: { name: string }) => e.name).sort()).toEqual([
+        "README.md",
+        "docs",
+      ]);
+      const opened = await get(`/${p.id}/files/docs/plan.md`);
+      expect(opened.statusCode).toBe(200);
+      expect(opened.body).toContain("the plan");
+      expect((await get(`/${p.id}/files/docs/plan.md?as=raw`)).body).toBe("the plan");
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("a new project in a deleted project's folder has none of its files, now or at an earlier time", async () => {
+    const assigned = await agent();
+    const old = await project(name(), assigned);
+    const big = (fill: number) => Buffer.alloc(6 * MB, fill);
+    const files = ["README.md", "a.md", "big.bin", "sub/deep/big.bin", "v.md", "gone.md"];
+    const marker = `old-${randomUUID()}`;
+    await drive.write(`${old.path}/README.md`, Buffer.from(marker));
+    await drive.write(`${old.path}/a.md`, Buffer.from("a"));
+    await drive.write(`${old.path}/big.bin`, big(1));
+    await drive.write(`${old.path}/sub/deep/big.bin`, big(2));
+    for (const n of [1, 2, 3]) await drive.write(`${old.path}/v.md`, Buffer.from(`v${n}`));
+    await drive.write(`${old.path}/gone.md`, Buffer.from("gone"));
+    await new Promise((r) => setTimeout(r, 100));
+    const then = new Date();
+    await new Promise((r) => setTimeout(r, 100));
+    // The agent has access before its first call.
+    await expect.poll(() => status(as(assigned).list(old.path)), { timeout: 5000 }).toBe(200);
+    await as(assigned).remove(`${old.path}/gone.md`);
+    expect(await drive.stat(`${old.path}/gone.md`)).toBeUndefined();
+    await drive.write(`${old.path}/big.bin`, big(3));
+    const earlier = async (token: string, path: string) => {
+      const query = new URLSearchParams({ at: then.toISOString() });
+      const res = await fetch(`${url}/v1/files${ROOT}${path}?${query}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      await res.arrayBuffer();
+      return res.status;
+    };
+    // Controls: before the delete each of them was there at that time, and there are versions to remove.
+    for (const f of files)
+      expect(await earlier(await tokens.admin(), `${old.path}/${f}`), f).toBe(200);
+    expect(await versions(old.path)).toBeGreaterThan(0);
+    // The drive reads an earlier time for the server's token only: an agent's is refused, for a file it has open too.
+    expect(await earlier(tokens.workload(assigned, 0), `${old.path}/a.md`)).toBe(403);
+
+    await archive(old);
+    await askToDelete(old);
+    await deleted(old);
+    expect(await drive.stat(old.path)).toBeUndefined();
+    expect(await versions(old.path)).toBe(0);
+
+    const next = await project(old.name, assigned);
+    try {
+      expect(next.path).toBe(old.path);
+      const mine = as(assigned);
+      await expect.poll(() => status(mine.list(next.path)), { timeout: 5000 }).toBe(200);
+      await expect
+        .poll(async () => (await mine.list(next.path)).map((e) => e.name), { timeout: 5000 })
+        .toEqual(["README.md"]);
+      const readme = (await mine.read(`${next.path}/README.md`))?.body.toString();
+      expect(readme).toEqual(expect.any(String));
+      expect(readme).not.toContain(marker);
+      for (const f of files) {
+        const path = `${next.path}/${f}`;
+        if (f !== "README.md") expect(await mine.read(path), f).toBeUndefined();
+        expect(await earlier(await tokens.admin(), path), f).toBe(404);
+      }
+    } finally {
+      await drive.removeFolder(next.path);
+    }
+  }, 120_000);
+
+  test("a person's upload that started before the delete ends first: neither the old folder nor a new project has the file", async () => {
+    const assigned = await agent();
+    const old = await project(name(), assigned);
+    let received: IncomingMessage | undefined;
+    app.app.server.once("request", (r) => {
+      received = r;
+    });
+    const during = vi.spyOn(app.app.projectWrites, "during");
+    const req = request({
+      host: "127.0.0.1",
+      port,
+      method: "PUT",
+      path: `/api/projects/${old.id}/files/late.bin`,
+      headers: { ...headers(), "content-type": "application/octet-stream" },
+    });
+    const answer = new Promise<number | undefined>((resolve, reject) => {
+      req.on("error", reject);
+      req.on("response", (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode));
+      });
+    });
+    req.write(Buffer.alloc(2 * MB, 1));
+    // The upload is counted as a change of the project, and its body is being read.
+    await expect
+      .poll(() => [during.mock.calls.some(([id]) => id === old.id), received?.readableDidRead])
+      .toEqual([true, true]);
+    during.mockRestore();
+    await archive(old);
+    await askToDelete(old);
+    await new Promise((r) => setTimeout(r, 3000));
+    // The delete waits for it.
+    expect.soft((await get(`/${old.id}`)).statusCode).toBe(200);
+    expect.soft(await drive.stat(old.path)).toBeDefined();
+
+    req.end(Buffer.alloc(MB, 2));
+    expect(await answer).toBe(201);
+    await deleted(old);
+    expect(await drive.stat(`${old.path}/late.bin`)).toBeUndefined();
+    expect(await drive.stat(old.path)).toBeUndefined();
+    expect(await versions(old.path)).toBe(0);
+
+    const next = await project(old.name, assigned);
+    try {
+      expect(next.path).toBe(old.path);
+      expect((await drive.list(next.path)).map((e) => e.name).sort()).toEqual([
+        ".brownie",
+        "README.md",
+      ]);
+    } finally {
+      await drive.removeFolder(next.path);
+    }
+  }, 60_000);
+
+  test("an agent's upload that started before the archive and ends after the delete is refused, and makes no folder", async () => {
+    const assigned = await agent();
+    const p = await project(name(), assigned);
+    const mine = as(assigned);
+    await expect.poll(() => status(mine.list(p.path)), { timeout: 5000 }).toBe(200);
+    /** An upload whose first part was taken, and whose last is still to come. */
+    const streamed = async (path: string) => {
+      const body = new PassThrough();
+      let settled = false;
+      const answer = status(mine.write(path, body)).finally(() => {
+        settled = true;
+      });
+      body.write(Buffer.alloc(2 * MB, 1));
+      await expect.poll(() => body.writableLength + body.readableLength).toBe(0);
+      return { answer, settled: () => settled, end: () => body.end(Buffer.alloc(MB, 2)) };
+    };
+    // Control: the same upload with no archive goes through.
+    const control = await streamed(`${p.path}/new/control.bin`);
+    control.end();
+    expect(await control.answer).toBe(200);
+
+    const upload = await streamed(`${p.path}/new/agent.bin`);
+    await archive(p);
+    await askToDelete(p);
+    await deleted(p);
+
+    expect(upload.settled()).toBe(false);
+    upload.end();
+    expect([403, 404]).toContain(await upload.answer);
+    for (const path of [p.path, `${p.path}/new`, `${p.path}/new/agent.bin`])
+      expect(await drive.stat(path), path).toBeUndefined();
+    expect(await versions(p.path)).toBe(0);
+  }, 60_000);
+
+  test("the drive's log names the person for the folder's delete, and has one purge on the folder after its last change", async () => {
+    const assigned = await agent();
+    const p = await project(name(), assigned);
+    await expect.poll(() => status(as(assigned).list(p.path)), { timeout: 5000 }).toBe(200);
+    await as(assigned).write(`${p.path}/a.md`, Buffer.from("a"));
+    await as(assigned).write(`${p.path}/a.md`, Buffer.from("b"));
+    await archive(p);
+    await askToDelete(p);
+    await deleted(p);
+
+    const [person] = await app.sql`select id from principals where ref = ${user.user.ref}`;
+    type Row = { id: number; op: string; path?: string; actor: string };
+    const rows: Row[] = [];
+    let cursor: number | null | undefined;
+    do {
+      const at = `${ROOT}${p.path}`;
+      const query = new URLSearchParams({ path: at, recursive: "true", limit: "100" });
+      if (cursor) query.set("cursor", `${cursor}`);
+      const page = (await api(`/v1/changes?${query}`)) as {
+        changes: Row[];
+        next_cursor?: number | null;
+      };
+      rows.push(...page.changes);
+      cursor = page.next_cursor;
+    } while (cursor);
+    rows.sort((a, b) => a.id - b.id);
+
+    const folderDelete = rows.filter((r) => r.op === "delete" && r.path === `${ROOT}${p.path}`);
+    expect(folderDelete.map((r) => r.actor)).toEqual([person?.id]);
+    const last = rows.findLast((r) => r.op !== "purge");
+    const after = rows.filter((r) => r.id > (last?.id ?? 0));
+    expect(after.map(({ op, path, actor }) => ({ op, path, actor }))).toEqual([
+      { op: "purge", path: `${ROOT}${p.path}`, actor: person?.id },
+    ]);
+  }, 60_000);
+
+  test("the drive counts files at any depth and no folders, and over 1,000 it says there are more", async () => {
+    const assigned = await agent();
+    const p = await project(name(), assigned);
+    try {
+      // With its README: 1,000 files.
+      for (let i = 0; i < 999; i += 25)
+        await Promise.all(
+          Array.from({ length: Math.min(25, 999 - i) }, (_, n) =>
+            drive.write(`${p.path}/d${(i + n) % 7}/sub/f${i + n}`, Buffer.from("x")),
+          ),
+        );
+      await archive(p);
+      expect((await get(`/${p.id}/file-count`)).json()).toEqual({ files: 1000, more: false });
+      expect((await drive.glob(p.path, "**")).complete).toBe(true);
+
+      await drive.write(`${p.path}/d0/one-more`, Buffer.from("x"));
+      const { paths, complete } = await drive.glob(p.path, "**");
+      expect([paths.length, complete]).toEqual([1000, false]);
+      expect((await get(`/${p.id}/file-count`)).json()).toEqual({ files: 1000, more: true });
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 240_000);
 });

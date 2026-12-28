@@ -114,3 +114,13 @@ test("the destructive button is a fixed crimson fill in every theme, deeper unde
   expect(css).toContain("--color-destructive-solid: var(--destructive-solid);");
   expect(css).toContain("--color-destructive-solid-hover: var(--destructive-solid-hover);");
 });
+
+test("the save bar's scroll margin gives way to an element's own", () => {
+  // Utilities are in a later layer than base; a rule outside the layers would win over them.
+  const layers = [...css.matchAll(/@layer base\s*\{/g)].map((m) =>
+    blockAt(css, (m.index ?? 0) + m[0].length - 1),
+  );
+  const rules = (text: string) => text.match(/scroll-margin[a-z-]*:/g)?.length ?? 0;
+  expect(layers.join("\n")).toContain("scroll-margin-bottom: var(--page-footer-clearance, 0px);");
+  expect(rules(layers.join("\n"))).toBe(rules(css));
+});

@@ -1721,11 +1721,13 @@ const project = (id: string, over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 /** The live projects are whatever `list` holds when asked. */
 const projectsRoute = (list: Project[]) => ({
-  "GET /api/projects": () => json({ projects: list, everyone: { blocked: false } }),
+  "GET /api/projects": () => json({ projects: list, archived: [], everyone: { blocked: false } }),
 });
 const twoProjects = () => [project("brownie"), project("mindmount")];
 const projectReads = (api: { calls: { method: string; url: string }[] }) =>
@@ -1843,7 +1845,7 @@ test("Create with picks reads a failed project list again, and then goes through
   const { api, dialog } = await openPicked(() =>
     fail
       ? json({ error: { code: "internal", message: "boom" } }, 500)
-      : json({ projects: twoProjects(), everyone: { blocked: false } }),
+      : json({ projects: twoProjects(), archived: [], everyone: { blocked: false } }),
   );
   await within(dialog).findByText("Couldn't load the list.");
   fail = false;

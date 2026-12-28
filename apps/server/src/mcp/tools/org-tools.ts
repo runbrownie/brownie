@@ -20,10 +20,12 @@ import {
   type IdentityChanges,
   LIBRARY_LIST_MAX,
   listLibraryToolSchema,
+  namedProjectToolSchema,
   type Project,
   removeFromProjectToolSchema,
   removeSkillSourceToolSchema,
   renameSecretToolSchema,
+  requestProjectDeletionArgsSchema,
   shortList,
   skillSourceAddBodySchema,
   skillSourcePreviewBodySchema,
@@ -44,6 +46,7 @@ import type { EventBus } from "../../agents/event-bus.ts";
 import type { OrgActionsPort } from "../../chief-of-staff/org-actions.ts";
 import type { CredentialService } from "../../credentials/credential-service.ts";
 import { ApiError } from "../../errors.ts";
+import { FormRefusedError, type FormService } from "../../forms/form-service.ts";
 import {
   DEFAULT_KIT,
   type KitCarriers,
@@ -98,6 +101,8 @@ export type OrgToolDeps = {
   /** A refused write is recorded here (spec §6.2); the services record their own successes. */
   actions?: OrgActionsPort;
   projects: ProjectService;
+  /** A Chief of Staff's requests to delete a project. */
+  forms: Pick<FormService, "requestDeletion">;
   /** The agent at a ref, as the caller sees it. */
   agentByRef(ref: string): Promise<AgentRecord | undefined>;
   /** Where the drive is mounted on this agent's runner. */
@@ -229,6 +234,9 @@ const OWNER_GATED_TOOLS: ReadonlySet<string> = new Set([
   "update_project",
   "add_to_project",
   "remove_from_project",
+  "archive_project",
+  "restore_project",
+  "request_project_deletion",
 ]);
 
 /** Said by every kit tool that can assign a secret. */
@@ -341,7 +349,11 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
       let actor: AgentActor | undefined;
       try {
         actor = await actorOf(tctx);
-        return textResult(await fn(args, actor));
+        const result = await fn(args, actor);
+        // A sentence is answered as it is.
+        return typeof result === "string"
+          ? { content: [{ type: "text" as const, text: result }] }
+          : textResult(result);
       } catch (err) {
         return toolErrorOf(
           err,
@@ -531,6 +543,47 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
           project: await d.projects.removeAgent(actor, id, picked.id),
           warnings: picked.warning ? [picked.warning] : [],
         };
+      },
+    ),
+    projectTool(
+      "archive_project",
+      "Archive a project: its agents and Chiefs of Staff can't open its files until it is restored. Nothing is deleted.",
+      namedProjectToolSchema,
+      async ({ project }, actor) => {
+        const { id } = await d.projects.findByName(project);
+        return { project: await d.projects.archive(actor, id) };
+      },
+    ),
+    projectTool(
+      "restore_project",
+      "Restore an archived project: the same agents can open its files again.",
+      namedProjectToolSchema,
+      async ({ project }, actor) => {
+        const { id } = await d.projects.findByName(project);
+        return { project: await d.projects.restore(actor, id) };
+      },
+    ),
+    tool(
+      "request_project_deletion",
+      "Ask your person to delete an archived project for good. They approve it from chat or the Inbox. You get a notice with the answer, and can keep working.",
+      requestProjectDeletionArgsSchema,
+      async ({ project, reason }, actor) => {
+        const caller = await d.loadAgent(actor.id);
+        if (!caller) throw new OrgRefusedError("You aren't a Chief of Staff any more.");
+        let found: Project | undefined;
+        try {
+          found = await d.projects.archivedByName(project);
+          const { id, addressee } = await d.forms.requestDeletion(caller, found, reason);
+          return `Asked ${addressee} to delete the project ${inline(found.name)} (request ${id}). You get a notice with the answer; you can keep working.`;
+        } catch (err) {
+          if (err instanceof FormRefusedError) throw new OrgRefusedError(inline(err.message));
+          // A caller can't delete, so it isn't told to.
+          if (found && err instanceof ApiError && err.code === "project_partly_deleted")
+            throw new OrgRefusedError(
+              `${inline(found.name)} is partly deleted. Your person can finish it on the Projects page.`,
+            );
+          throw oneLine(err);
+        }
       },
     ),
     tool(

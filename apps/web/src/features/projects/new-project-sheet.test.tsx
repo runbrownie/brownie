@@ -1,15 +1,17 @@
 import type { Project } from "@brownie/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearDraft, hasDraft, resetDrafts } from "@/features/sheets/drafts";
 import { closeSheet, openSheet } from "@/features/sheets/sheet-store";
-import { clearToasts } from "@/test/clear-toasts";
+import { clearToasts, toastTimersDone } from "@/test/clear-toasts";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { type Handler, json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
 import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
+
+afterAll(toastTimersDone);
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -26,6 +28,8 @@ const project = (over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 const refusal = (status: number, code: string, message: string) => () =>
@@ -53,7 +57,7 @@ function serve(routes: Record<string, Handler> = {}) {
         more: false,
         running: { count: 0 },
       }),
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/last-changes": () => json({ changes: {} }),
     "GET /api/projects/p1": () => json(project()),
     "GET /api/projects/folder?": () => json({ folder: "brownie" }),

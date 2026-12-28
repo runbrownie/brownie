@@ -10,9 +10,6 @@ export function minSec(seconds: number): string {
 /** A long operation's elapsed time shows from 10 s (DESIGN: Long operations; design 4). */
 export const ELAPSED_FROM_MS = 10_000;
 
-/** The spinner beside a wait shows only once it has taken 200 ms, so a quick one never flashes it. */
-export const SPINNER_AFTER_MS = 200;
-
 /** The clock, re-read every `every` ms while given (null: read once). */
 export function useNow(every: number | null): number {
   const [now, setNow] = useState(() => Date.now());
@@ -53,14 +50,4 @@ export function useLocalDay(): number {
     return () => clearTimeout(timer);
   }, [visible]);
   return day;
-}
-
-/** Whether `ms` has passed since the caller mounted: each mount starts its own wait. */
-export function useAfter(ms: number): boolean {
-  const [done, setDone] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setDone(true), ms);
-    return () => clearTimeout(t);
-  }, [ms]);
-  return done;
 }

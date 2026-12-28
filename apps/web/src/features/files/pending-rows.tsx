@@ -9,7 +9,7 @@ import { formatSize } from "@/features/files/format";
 function Row({ row }: { row: Pending }) {
   const changes = useChanges();
   if (!changes) return null;
-  const { actions } = changes;
+  const { actions, state } = changes;
   const { status } = row;
   const percent =
     status.kind === "sending"
@@ -30,12 +30,16 @@ function Row({ row }: { row: Pending }) {
         {status.kind === "clash" && (
           // Below sm the actions take their own line under the sentence, so the name keeps its room.
           <div className="flex basis-full flex-wrap items-center gap-2 pl-6 sm:basis-auto sm:flex-nowrap sm:pl-0">
-            <Button variant="ghost" size="sm" onClick={() => actions.replace(row.id)}>
-              Replace
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => actions.keepBoth(row.id)}>
-              Keep both
-            </Button>
+            {state.canChange && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => actions.replace(row.id)}>
+                  Replace
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => actions.keepBoth(row.id)}>
+                  Keep both
+                </Button>
+              </>
+            )}
             <Button variant="ghost" size="sm" onClick={() => actions.dismiss(row.id)}>
               Skip
             </Button>

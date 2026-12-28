@@ -18,6 +18,9 @@ export type Notification = {
 
 /** Sonner's container label (it appends the hotkey hint, so select by prefix); the release check and the tests select by it, never by Sonner's default. */
 export const TOASTER_LABEL = "Toast notifications";
+/** Whether it is in a toast. A toast goes, and the focus with it. */
+export const inToaster = (el: Element | null) =>
+  !!el?.closest(`section[aria-label^="${TOASTER_LABEL}"]`);
 
 const MIN_MS = 5000;
 const PER_CHAR_MS = 60;
@@ -159,6 +162,13 @@ function show({ id, text, action, undo, durationMs }: Notification) {
 export function notify(n: Notification): void {
   if (held.length > 0 || modalOpen()) hold(n);
   else show(n);
+}
+
+/** Takes back the toast with this id, held or shown. */
+export function dismissToast(id: string): void {
+  toast.dismiss(id);
+  const at = held.findIndex((h) => h.id === id);
+  if (at >= 0) held.splice(at, 1);
 }
 
 /** Sign-out: drop every toast, held or shown (they belong to the previous user), and stop watching for the modal to close. */

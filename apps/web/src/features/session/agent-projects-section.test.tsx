@@ -31,9 +31,15 @@ const project = (name: string, agents: string[], over: Partial<Project> = {}): P
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
-const listOf = (...projects: Project[]): Projects => ({ projects, everyone: { blocked: false } });
+const listOf = (...projects: Project[]): Projects => ({
+  projects,
+  archived: [],
+  everyone: { blocked: false },
+});
 /** `n` projects of @dev, named so that the list's order is their number's. */
 const many = (n: number) =>
   listOf(

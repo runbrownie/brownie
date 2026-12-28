@@ -47,7 +47,7 @@ export function CodeTextarea({
       escArmed.current = true;
       return;
     }
-    if (e.key === "Tab" && !e.shiftKey && !escArmed.current) {
+    if (e.key === "Tab" && !e.shiftKey && !escArmed.current && !rest.readOnly) {
       e.preventDefault();
       const t = e.currentTarget;
       t.setRangeText("  ", t.selectionStart, t.selectionEnd, "end");

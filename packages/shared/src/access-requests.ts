@@ -8,7 +8,7 @@ import { z } from "zod";
 export const ACCESS_CAPABILITIES = ["browser", "docker"] as const;
 export type AccessCapability = (typeof ACCESS_CAPABILITIES)[number];
 
-export const FORM_REQUEST_KINDS = ["form", "access"] as const;
+export const FORM_REQUEST_KINDS = ["form", "access", "delete_project"] as const;
 
 /** The reason's collapse: whitespace runs become one space, trimmed, 1 to 500 characters (spec §4). */
 export const collapsed = z

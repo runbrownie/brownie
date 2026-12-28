@@ -106,6 +106,7 @@ describe("GET /api/form-requests/:id", () => {
         answers: null,
         declineNote: null,
         resolvedBy: null,
+        deleting: null,
         createdAt: expect.any(String),
         resolvedAt: null,
       },

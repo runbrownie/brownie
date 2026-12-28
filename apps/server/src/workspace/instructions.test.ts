@@ -880,6 +880,6 @@ test("the shared block lists 25 projects and counts the rest", () => {
 
 test("the Chief of Staff's instructions say what it can do with projects", () => {
   expect(build({ ...input, chiefOfStaff: { ownerName: "Or" } })).toContain(
-    "\n- You can create projects and assign agents to them. Suggest folders by domain, and create them only if your person agrees.\n",
+    "\n- You can create projects, assign agents to them, and archive and restore them. Archiving stops a project's agents from opening its files until it's restored, so archive one only when your person wants it closed or deleted. To delete one, archive it and ask with `request_project_deletion`; your person approves. Suggest folders by domain, and create them only if your person agrees.\n",
   );
 });

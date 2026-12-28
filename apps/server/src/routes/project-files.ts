@@ -20,6 +20,7 @@ import { ApiError } from "../errors.ts";
 import { DriveFiles, type FileRootSpec, parseDrivePath } from "../files/drive-files.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
 import { lastChanges } from "../projects/last-changes.ts";
+import { projectArchived } from "../projects/project-errors.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { FILE_MIME } from "../uploads/sniff.ts";
 import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
@@ -33,7 +34,8 @@ const fileParams = idParams.extend({ "*": z.string().default("") });
 /**
  * The files of a project, or of Everyone (`everyone` as the id). Any signed-in human browses and changes them, as they do
  * an agent's files, and the drive records each change as theirs. A delete happens at once and can be undone for a short
- * while, because these folders keep history. `looker`: the drive with a limit on each call, for what only looks.
+ * while, because these folders keep history. An archived project's files can only be read.
+ * `looker`: the drive with a limit on each call, for what only looks.
  */
 export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> = async (
   app,
@@ -41,9 +43,10 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
 ) => {
   const { drive } = app.library;
   /** The folder with its id as stored now, read for each request: the job that puts a folder back can store another. */
-  const root = async (id: string): Promise<FileRootSpec> => {
+  const root = async (id: string, to: "read" | "change"): Promise<FileRootSpec> => {
     if (id !== EVERYONE_ID) {
       const project = await app.projects.folder(id);
+      if (to === "change" && project.archived) throw projectArchived();
       return shared(project.id, projectFolder(project.folder), project.folderId);
     }
     const [row] = await app.db
@@ -59,8 +62,20 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     away: () => app.acl.putBack(id),
   });
   /** The files at the request's id, changed as the signed-in person. */
-  const filesOf = async (req: FastifyRequest<{ Params: { id: string } }>) =>
-    new DriveFiles(drive, await root(req.params.id), drive.as(signedInUser(req).id), looker);
+  const filesOf = async (req: FastifyRequest<{ Params: { id: string } }>, to: "read" | "change") =>
+    new DriveFiles(drive, await root(req.params.id, to), drive.as(signedInUser(req).id), looker);
+  /**
+   * Every change of the files goes through here. A project's is counted from before the project is read, so it is either
+   * counted before an archive is saved, or sees the archive (`ProjectWrites`).
+   */
+  const changing = <T>(
+    req: FastifyRequest<{ Params: { id: string } }>,
+    change: (files: DriveFiles) => Promise<T>,
+  ): Promise<T> => {
+    const run = async () => change(await filesOf(req, "change"));
+    const { id } = req.params;
+    return id === EVERYONE_ID ? run() : app.projectWrites.during(id, run);
+  };
 
   app.get(
     "/api/projects/last-changes",
@@ -101,7 +116,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
       },
       async (req, reply) => {
         const segments = parseDrivePath(req.params["*"]);
-        const files = await filesOf(req);
+        const files = await filesOf(req, "read");
         if (req.query.as === "list") return folderListingSchema.parse(await files.list(segments));
         if (req.query.as === "file") return openFileSchema.parse(await files.open(segments));
         const file = await files.raw(segments);
@@ -143,10 +158,13 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
         const { ifMatch } = req.query;
         if (ifMatch === undefined)
           throw new ApiError(400, "validation_error", "ifMatch is required to save a file.");
-        if (!Buffer.isBuffer(req.body))
+        const content = req.body;
+        if (!Buffer.isBuffer(content))
           throw new ApiError(415, "unsupported_media_type", "Send the file as text/plain.");
         return savedFileSchema.parse(
-          await (await filesOf(req)).save(segments, req.body, ifMatch === "none" ? null : ifMatch),
+          await changing(req, (files) =>
+            files.save(segments, content, ifMatch === "none" ? null : ifMatch),
+          ),
         );
       }
       if (!type.startsWith("application/octet-stream"))
@@ -161,9 +179,9 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
         throw new ApiError(413, "too_large", DRIVE_TOO_LARGE);
       }
       try {
-        const out = await (await filesOf(req)).upload(segments, bodyStream(req.raw), {
-          replace: req.query.replace === "1",
-        });
+        const out = await changing(req, (files) =>
+          files.upload(segments, bodyStream(req.raw), { replace: req.query.replace === "1" }),
+        );
         return reply.code(201).send(uploadedFileSchema.parse(out));
       } catch (e) {
         // The rest of the body may be unread: close the connection after answering.
@@ -181,14 +199,16 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     "/api/projects/:id/folders",
     { schema: { params: idParams, body: newFolderSchema } },
     async (req, reply) => {
-      const out = await (await filesOf(req)).mkdir(parseDrivePath(req.body.path));
+      const segments = parseDrivePath(req.body.path);
+      const out = await changing(req, (files) => files.mkdir(segments));
       return reply.code(201).send(out);
     },
   );
 
   /** Deletes at once; the answer carries what the undo needs, or no undo for a link. */
   app.delete("/api/projects/:id/files/*", { schema: { params: fileParams } }, async (req) => {
-    const { undo } = await (await filesOf(req)).remove(parseDrivePath(req.params["*"]));
+    const segments = parseDrivePath(req.params["*"]);
+    const { undo } = await changing(req, (files) => files.remove(segments));
     return deletedFileSchema.parse({
       undo: undo && { at: undo.at.toISOString(), undoUntil: undo.undoUntil.toISOString() },
     });
@@ -198,7 +218,8 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     "/api/projects/:id/undo",
     { schema: { params: idParams, body: undoDeleteSchema } },
     async (req, reply) => {
-      await (await filesOf(req)).undoRemove(parseDrivePath(req.body.path), new Date(req.body.at));
+      const segments = parseDrivePath(req.body.path);
+      await changing(req, (files) => files.undoRemove(segments, new Date(req.body.at)));
       return reply.code(204).send();
     },
   );

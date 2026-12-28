@@ -544,12 +544,10 @@ test.each([...ROUTES("everyone"), ["GET", "/api/projects/last-changes"] as const
   },
 );
 
-test("a project that doesn't exist, or is archived, is 404 on every route, and the drive isn't asked", async () => {
-  const archived = await makeProject(t, cookie, "Archived");
-  await t.sql`update projects set archived_at = now() where id = ${archived}`;
+test("a project that doesn't exist is 404 on every route, and the drive isn't asked", async () => {
   const looks = [vi.spyOn(t.drive, "stat"), vi.spyOn(t.drive, "list")];
   try {
-    for (const id of [randomUUID(), "nonsense", archived])
+    for (const id of [randomUUID(), "nonsense"])
       for (const [method, url] of ROUTES(id)) {
         const at = new Date().toISOString();
         const res = await t.app.inject({
@@ -570,6 +568,255 @@ test("a project that doesn't exist, or is archived, is 404 on every route, and t
     vi.restoreAllMocks();
   }
 });
+
+/** Every change of a project's files; `a.md` is there to save and to delete. */
+const CHANGES: [string, (id: string) => ReturnType<typeof call>][] = [
+  [
+    "a save",
+    (id) =>
+      call("PUT", id, `/files/a.md?ifMatch=${sha256("a")}`, { type: "text/plain", body: "b" }),
+  ],
+  [
+    "an upload",
+    (id) => call("PUT", id, "/files/new.txt", { type: "application/octet-stream", body: "b" }),
+  ],
+  [
+    "a new folder",
+    (id) => call("POST", id, "/folders", { type: "application/json", body: '{"path":"dir"}' }),
+  ],
+  ["a delete", (id) => call("DELETE", id, "/files/a.md")],
+  [
+    "an undo",
+    (id) =>
+      call("POST", id, "/undo", {
+        type: "application/json",
+        body: JSON.stringify({ path: "gone.md", at: new Date().toISOString() }),
+      }),
+  ],
+];
+const READS: [string, string][] = [
+  ["the list", "/files?as=list"],
+  ["opening a file", "/files/a.md"],
+  ["a file's bytes", "/files/a.md?as=raw"],
+  ["a download", "/files/a.md?as=raw&download=1"],
+];
+
+/** A new project with `a.md` in it. */
+async function projectWithFile(name: string): Promise<string> {
+  const id = await makeProject(t, cookie, name);
+  const res = await call("PUT", id, "/files/a.md", {
+    type: "application/octet-stream",
+    body: "a",
+  });
+  expect(res.statusCode).toBe(201);
+  return id;
+}
+
+const archive = async (id: string) =>
+  expect((await call("POST", id, "/archive")).statusCode).toBe(200);
+
+/** Whether the project has no change that runs or may still land. */
+function watchQuiet(id: string) {
+  const state = { quiet: false };
+  void t.app.projectWrites.quiet(id, new AbortController().signal).then(() => {
+    state.quiet = true;
+  });
+  return state;
+}
+
+describe("an archived project", () => {
+  let id: string;
+  beforeAll(async () => {
+    id = await projectWithFile("Shelved");
+    await archive(id);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test.each(CHANGES)("refuses %s, and the drive isn't asked", async (_, change) => {
+    const asked = [
+      vi.spyOn(t.drive, "stat"),
+      vi.spyOn(t.drive, "list"),
+      vi.spyOn(t.drive, "as"),
+      vi.spyOn(t.drive, "within"),
+    ];
+    const res = await change(id);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toEqual({
+      code: "project_archived",
+      message: "This project is archived. Restore it to change its files.",
+    });
+    for (const spy of asked) expect(spy).not.toHaveBeenCalled();
+  });
+
+  test.each(READS)("still answers %s", async (_, tail) => {
+    expect((await call("GET", id, tail)).statusCode).toBe(200);
+  });
+});
+
+describe("a project whose delete has started", () => {
+  let id: string;
+  beforeAll(async () => {
+    id = await projectWithFile("Halfway");
+    await archive(id);
+    await t.sql`update projects set delete_started_at = now() where id = ${id}`;
+  });
+
+  test.each([
+    ...CHANGES,
+    ...READS.map(([what, tail]): (typeof CHANGES)[number] => [what, (p) => call("GET", p, tail)]),
+  ])("refuses %s", async (_, ask) => {
+    const res = await ask(id);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toEqual({
+      code: "project_partly_deleted",
+      message: "Halfway was partly deleted, so it can't be restored. Delete it again to finish.",
+    });
+  });
+});
+
+/** An upload over a real connection, whose body the test sends in parts. */
+async function partUpload(id: string, name: string) {
+  if (!t.app.server.listening) await t.app.listen({ host: "127.0.0.1", port: 0 });
+  const req = request({
+    host: "127.0.0.1",
+    port: (t.app.server.address() as AddressInfo).port,
+    method: "PUT",
+    path: `/api/projects/${id}/files/${name}`,
+    headers: { cookie, "content-type": "application/octet-stream", "content-length": "6" },
+  });
+  const answer = new Promise<{ status?: number; connection?: string }>((resolve, reject) => {
+    req.on("response", (res) => {
+      res.resume();
+      resolve({ status: res.statusCode, connection: res.headers.connection });
+    });
+    req.on("error", reject);
+  });
+  return { req, answer };
+}
+
+test("an archived project answers an upload before its body has arrived, and closes the connection", async () => {
+  const id = await makeProject(t, cookie, "Early");
+  await archive(id);
+  const { req, answer } = await partUpload(id, "big.bin");
+  req.write("abc");
+  expect(await answer).toEqual({ status: 409, connection: "close" });
+  req.destroy();
+});
+
+test("an upload that is still arriving when the project is archived finishes, and is waited for until then", async () => {
+  const id = await makeProject(t, cookie, "Arriving");
+  const write = vi.spyOn(t.drive, "write");
+  try {
+    const { req, answer } = await partUpload(id, "slow.txt");
+    req.write("abc");
+    await vi.waitFor(() => expect(write).toHaveBeenCalled());
+    await archive(id);
+    const state = watchQuiet(id);
+    await wait(20);
+    expect(state.quiet).toBe(false);
+    req.end("def");
+    expect((await answer).status).toBe(201);
+    await vi.waitFor(() => expect(state.quiet).toBe(true));
+  } finally {
+    write.mockRestore();
+  }
+});
+
+test("a change is counted before its project is read", async () => {
+  const id = await makeProject(t, cookie, "Counted");
+  const read = t.app.projects.folder.bind(t.app.projects);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const folder = vi.spyOn(t.app.projects, "folder").mockImplementationOnce(async (project) => {
+    await held;
+    return read(project);
+  });
+  try {
+    const res = call("PUT", id, "/files/a.md?ifMatch=none", { type: "text/plain", body: "x" });
+    const status = res.then((r) => r.statusCode);
+    await vi.waitFor(() => expect(folder).toHaveBeenCalled());
+    const state = watchQuiet(id);
+    await wait(20);
+    expect(state.quiet).toBe(false);
+    release();
+    expect(await status).toBe(200);
+    await vi.waitFor(() => expect(state.quiet).toBe(true));
+  } finally {
+    release();
+    folder.mockRestore();
+  }
+});
+
+test("a change in Everyone isn't counted", async () => {
+  const during = vi.spyOn(t.app.projectWrites, "during");
+  try {
+    const res = await call("PUT", "everyone", "/files/uncounted.md?ifMatch=none", {
+      type: "text/plain",
+      body: "x",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(during).not.toHaveBeenCalled();
+  } finally {
+    during.mockRestore();
+  }
+});
+
+test.each([
+  ["timeout", 504],
+  ["connection_lost", 502],
+  ["drive_error", 502],
+  ["internal", 500],
+])(
+  "a save that ends with the drive's %s (%i) is waited for a minute longer",
+  async (code, status) => {
+    const id = await makeProject(t, cookie, `Unclear ${code}`);
+    const write = vi
+      .spyOn(t.drive, "write")
+      .mockRejectedValueOnce(new DriveError(status, code, "no answer"));
+    try {
+      const res = await call("PUT", id, "/files/a.md?ifMatch=none", {
+        type: "text/plain",
+        body: "x",
+      });
+      expect(res.statusCode).toBe(code === "timeout" || code === "connection_lost" ? 503 : 502);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const state = watchQuiet(id);
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(state.quiet).toBe(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(state.quiet).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      write.mockRestore();
+    }
+  },
+);
+
+test.each([
+  ["forbidden", 403, 403],
+  ["stale", 412, 409],
+])(
+  "a save that the drive refuses as %s (%i) leaves nothing to wait for",
+  async (code, status, answered) => {
+    const id = await makeProject(t, cookie, `Refused ${code}`);
+    const write = vi
+      .spyOn(t.drive, "write")
+      .mockRejectedValueOnce(new DriveError(status, code, "no"));
+    try {
+      const res = await call("PUT", id, "/files/a.md?ifMatch=none", {
+        type: "text/plain",
+        body: "x",
+      });
+      expect(res.statusCode).toBe(answered);
+      const state = watchQuiet(id);
+      await vi.waitFor(() => expect(state.quiet).toBe(true));
+    } finally {
+      write.mockRestore();
+    }
+  },
+);
 
 describe.each([
   ["a project", projectFolder("brownie")],

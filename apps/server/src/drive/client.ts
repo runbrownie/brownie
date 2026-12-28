@@ -50,12 +50,21 @@ export class DriveError extends Error {
 export const noAnswer = (e: unknown): boolean =>
   e instanceof DriveError && (e.code === "timeout" || e.code === "connection_lost");
 
+/**
+ * Whether a change on the drive that failed this way may still be carried out. Only an answer below 500 says that it
+ * won't be: a 5xx can come from a proxy, or from a drive that did it.
+ */
+export const mayLand = (e: unknown): boolean => !(e instanceof DriveError && e.status < 500);
+
 /** Whether a client made for some folders was refused a path that isn't in them. */
 export const isOutsideFolder = (e: unknown): boolean =>
   e instanceof DriveError && e.code === "outside_folder";
 
 /** The kinds of change that people make to files: a list, an anchor or a link isn't one. */
 export type FileChange = "create" | "write" | "edit" | "move" | "delete" | "restore";
+
+/** `timeoutMs`: this call's own limit, in place of the client's. Once `signal` aborts, the call fails with its reason. */
+export type CallOptions = { timeoutMs?: number; signal?: AbortSignal };
 
 export interface DriveClient {
   /** The same drive for one principal's action: what it changes there is recorded as theirs. */
@@ -74,6 +83,12 @@ export interface DriveClient {
     ops: FileChange[],
     o?: { signal?: AbortSignal },
   ): Promise<string | undefined>;
+  /** The id of the newest change of any kind in the folder, at any depth. Ids only grow. */
+  lastChangeId(path: string, o?: { signal?: AbortSignal }): Promise<number | undefined>;
+  /**
+   * The files at any depth that match, up to the drive's 1,000. `complete`: these are all. None for a missing folder.
+   */
+  glob(path: string, pattern: string): Promise<{ paths: string[]; complete: boolean }>;
   read(path: string): Promise<{ body: Buffer; etag: string } | undefined>;
   readStream(
     path: string,
@@ -91,13 +106,19 @@ export interface DriveClient {
    */
   copy(from: string, to: string, o?: { ifNoneMatch?: "*"; executable?: boolean }): Promise<void>;
   /** Never replaces anything: a taken `to` fails with 409 `already_exists`. */
-  move(from: string, to: string): Promise<void>;
+  move(from: string, to: string, o?: CallOptions): Promise<void>;
   /** A missing path is success. */
-  remove(path: string): Promise<void>;
-  /** Deletes the folder and everything in it. A missing folder is success. */
-  removeFolder(path: string): Promise<void>;
+  remove(path: string, o?: CallOptions): Promise<void>;
+  /** Deletes the folder and everything in it. A missing folder is success. Over the drive's limit: `too_large`. */
+  removeFolder(path: string, o?: CallOptions): Promise<void>;
+  /**
+   * Removes the past versions at or below the path, also those of files that are gone, and never a file's present one.
+   * `before`: only those that a change with a lower id made. A delete adds a version of its own, and no two versions have
+   * the same change. A path the drive doesn't know is success. Over the drive's limit: `too_large`.
+   */
+  purge(path: string, o?: CallOptions & { before?: number }): Promise<void>;
   link(path: string, target: string): Promise<void>;
-  unlink(path: string): Promise<void>;
+  unlink(path: string, o?: CallOptions): Promise<void>;
   /** Creates the folder when it's missing. Answers with the id of what the list was written on. */
   setAcl(path: string, entries: AclEntry[]): Promise<{ id: string }>;
   /**
@@ -110,8 +131,8 @@ export interface DriveClient {
   restore(path: string, at: Date): Promise<void>;
   /**
    * This drive with a token for `folders` only: any other path is refused (403 `outside_folder`). `stat`, `list`,
-   * `find` and `lastChange` are this client's own. `link`'s token also covers its target. It goes together with `as`, in
-   * either order.
+   * `find`, `lastChange`, `lastChangeId` and `glob` are this client's own. `link`'s token also covers its target. It
+   * goes together with `as`, in either order.
    */
   within(folders: readonly string[]): DriveClient;
 }
@@ -192,6 +213,8 @@ const failed = (e: unknown): never => {
 
 /** The most ids the drive looks up in one call. */
 const LOOKUP_MAX = 1000;
+/** The most paths it answers for one glob. */
+const GLOB_MAX = 1000;
 
 type HttpDriveOptions = {
   url: string;
@@ -221,12 +244,9 @@ function driveClient(
       json?: unknown;
       body?: Buffer | NodeJS.ReadableStream;
       headers?: Record<string, string>;
-      timeoutMs?: number;
       /** What the token covers besides the client's folders. */
       alsoCovers?: string;
-      /** Ends the call before its time limit does. */
-      signal?: AbortSignal;
-    } = {},
+    } & CallOptions = {},
   ): Promise<Response> => {
     const { alsoCovers } = init;
     const paths = limited && [...limited.folders, ...(alsoCovers ? [alsoCovers] : [])];
@@ -269,6 +289,29 @@ function driveClient(
   };
   const json = async <T>(res: Response) => (await ok(res)).json().catch(failed) as Promise<T>;
   const file = (p: string) => `/v1/files${encodePath(p)}`;
+  /** The newest change in the folder, at any depth: of this kind, or of any. */
+  const newestChange = async (
+    p: string,
+    { op, signal }: { op?: FileChange; signal?: AbortSignal },
+  ): Promise<components["schemas"]["ChangeEntry"] | undefined> => {
+    let cursor: number | null | undefined;
+    do {
+      signal?.throwIfAborted();
+      const o = {
+        recursive: "true",
+        limit: "1",
+        ...(op ? { op } : {}),
+        ...(cursor ? { cursor: `${cursor}` } : {}),
+      };
+      const res = await call("GET", `/v1/changes${query(p, o)}`, { signal });
+      const page = await json<components["schemas"]["ChangesResponse"]>(res);
+      const [change] = page.changes;
+      if (change) return change;
+      // A page can be empty though another follows.
+      cursor = page.next_cursor;
+    } while (cursor);
+    return undefined;
+  };
   /** The drive may close a long write before its answer is read: a read of the path says whether it's refused. */
   const closedWrite = async (
     p: string,
@@ -330,30 +373,26 @@ function driveClient(
     },
     async lastChange(p, ops, { signal } = {}) {
       if (limited) return limited.outer.lastChange(p, ops, { signal });
-      const newest = async (op: FileChange): Promise<string | undefined> => {
-        let cursor: number | null | undefined;
-        do {
-          signal?.throwIfAborted();
-          const o = {
-            recursive: "true",
-            limit: "1",
-            op,
-            ...(cursor ? { cursor: `${cursor}` } : {}),
-          };
-          const res = await call("GET", `/v1/changes${query(p, o)}`, { signal });
-          const page = await json<components["schemas"]["ChangesResponse"]>(res);
-          const [change] = page.changes;
-          if (change) return isoTime(change.created_at);
-          // A page can be empty though another follows.
-          cursor = page.next_cursor;
-        } while (cursor);
-        return undefined;
-      };
-      const times = await Promise.all(ops.map(newest));
-      return times
-        .filter((time) => time !== undefined)
+      const changes = await Promise.all(ops.map((op) => newestChange(p, { op, signal })));
+      return changes
+        .filter((change) => change !== undefined)
+        .map((change) => isoTime(change.created_at))
         .sort()
         .at(-1);
+    },
+    async lastChangeId(p, { signal } = {}) {
+      if (limited) return limited.outer.lastChangeId(p, { signal });
+      return (await newestChange(p, { signal }))?.id;
+    },
+    async glob(p, pattern) {
+      if (limited) return limited.outer.glob(p, pattern);
+      const res = await call("POST", "/v1/glob", { json: { path: p, pattern, limit: GLOB_MAX } });
+      if (res.status === 404) {
+        missing(res);
+        return { paths: [], complete: true };
+      }
+      const { paths, complete } = await json<components["schemas"]["GlobResponse"]>(res);
+      return { paths, complete };
     },
     async read(p) {
       const res = await call("GET", file(p));
@@ -403,16 +442,22 @@ function driveClient(
         headers["x-mindmount-executable"] = String(opts.executable);
       await ok(await call("PUT", file(to), { headers }));
     },
-    async move(from, to) {
-      await ok(await call("POST", "/v1/move", { json: { from, to } }));
+    async move(from, to, opts) {
+      await ok(await call("POST", "/v1/move", { ...opts, json: { from, to } }));
     },
-    async remove(p) {
-      const res = await call("DELETE", file(p));
+    async remove(p, opts) {
+      const res = await call("DELETE", file(p), opts);
       if (res.status === 404) missing(res);
       else await ok(res);
     },
-    async removeFolder(p) {
-      const res = await call("POST", "/v1/delete-folder", { json: { path: p } });
+    async removeFolder(p, opts) {
+      const res = await call("POST", "/v1/delete-folder", { ...opts, json: { path: p } });
+      if (res.status === 404) missing(res);
+      else await ok(res);
+    },
+    async purge(p, { before, ...opts } = {}) {
+      const json = { path: p, ...(before === undefined ? {} : { before: `${before}` }) };
+      const res = await call("POST", "/v1/history/purge", { ...opts, json });
       if (res.status === 404) missing(res);
       else await ok(res);
     },
@@ -420,8 +465,8 @@ function driveClient(
     async link(p, target) {
       await ok(await call("POST", "/v1/links", { json: { path: p, target }, alsoCovers: target }));
     },
-    async unlink(p) {
-      await ok(await call("DELETE", `/v1/links${query(p)}`));
+    async unlink(p, opts) {
+      await ok(await call("DELETE", `/v1/links${query(p)}`, opts));
     },
     async setAcl(p, entries) {
       const mapped = entries.map((e) => {

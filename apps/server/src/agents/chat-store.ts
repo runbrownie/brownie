@@ -624,8 +624,9 @@ type ActionSubject = Pick<ChatAction, "subjectKind" | "subject" | "projectId">;
  * Spec §6.2 "a subject that no longer exists": which of `actions`' subjects exist now, as `viewer` sees them, in one
  * read per kind. An agent is its ref, and an agent the viewer can't see counts as gone (so its ref links nowhere).
  * Profiles, kits and credentials are names; a secret is its display name; a source its repo or folder name
- * (not removed); a schedule (not deleted) and a task are keys; a live project is its id, or its name on a row stored
- * without one. The settings always exist (whatever the row names them); any other empty subject never does.
+ * (not removed); a schedule (not deleted) and a task are keys; a project, live or archived, whose delete hasn't
+ * started is its id, or its name on a row stored without one. The settings always exist (whatever the row names them);
+ * any other empty subject never does.
  */
 export async function existingSubjects(
   db: Db,
@@ -647,7 +648,7 @@ export async function existingSubjects(
       return n === null ? [] : [n];
     });
   const found = new Map<ActionSubjectKind, Set<string>>();
-  let liveProjects = new Set<string>();
+  let openProjects = new Set<string>();
   const put = (k: ActionSubjectKind, xs: Iterable<string>) => found.set(k, new Set(xs));
   const { profiles, projects, kits, credentials, secrets, skillSources, schedules, tasks } = schema;
   await Promise.all([
@@ -655,16 +656,16 @@ export async function existingSubjects(
       db
         .select({ id: projects.id })
         .from(projects)
-        .where(and(inArray(projects.id, [...projectIds]), isNull(projects.archivedAt)))
+        .where(and(inArray(projects.id, [...projectIds]), isNull(projects.deleteStartedAt)))
         .then((rs) => {
-          liveProjects = new Set(rs.map((r) => r.id));
+          openProjects = new Set(rs.map((r) => r.id));
         }),
     list("project").length &&
       names(
         db
           .select({ name: projects.name })
           .from(projects)
-          .where(and(inArray(projects.name, list("project")), isNull(projects.archivedAt))),
+          .where(and(inArray(projects.name, list("project")), isNull(projects.deleteStartedAt))),
       ).then((xs) => put("project", xs)),
     list("agent").length &&
       principalsByRefs(db, list("agent"), viewer).then((m) =>
@@ -749,6 +750,6 @@ export async function existingSubjects(
   return (a) =>
     a.subjectKind === "settings" ||
     (a.projectId
-      ? liveProjects.has(a.projectId)
+      ? openProjects.has(a.projectId)
       : a.subject !== "" && (found.get(a.subjectKind)?.has(a.subject) ?? false));
 }

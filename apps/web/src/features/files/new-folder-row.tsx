@@ -3,11 +3,12 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { useChanges } from "@/features/files/changes";
 
 /** The inline name row at the top of a listing: Enter creates the folder, Esc cancels. The drive's refusal of a name
- *  shows under the field and the row stays. */
+ *  shows under the field and the row stays, also once the project is archived. */
 export function NewFolderRow() {
   const changes = useChanges();
   const noteId = useId();
   if (!changes?.state.naming) return null;
+  if (!changes.state.canChange && !changes.state.naming.error) return null;
   return <NameField changes={changes} noteId={noteId} />;
 }
 

@@ -11,6 +11,7 @@ import {
   readProject,
   removeProjectAgent,
 } from "@/features/projects/api";
+import { whyRefused } from "@/features/projects/why-refused";
 
 type Kind = "add" | "remove";
 type Named = { ref: string; handle: string; name: string };
@@ -211,7 +212,9 @@ export async function changeAgent(
         undo: () => changeAgent(qc, id, "add", agent, { undo: true }),
       });
     }
-  } catch (err) {
+  } catch (refused) {
+    if (generation !== started) return;
+    const err = await whyRefused(qc, id, refused);
     if (generation !== started) return;
     // Without the server's answer the agent may have access, so a read that has it stays.
     if (kind === "add" && !had && err instanceof ApiError) {

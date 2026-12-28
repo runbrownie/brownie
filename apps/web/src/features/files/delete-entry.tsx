@@ -9,10 +9,11 @@ import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
 import { useChanges } from "@/features/files/changes";
 
-/** A row's ⋯ menu: Delete, at once. The toast that follows carries the Undo. Nothing where the root can't delete. */
+/** A row's ⋯ menu: Delete, at once. The toast that follows carries the Undo. Nothing where the root can't delete, or
+ *  takes no changes. */
 export function EntryMenu({ path, name }: { path: string; name: string }) {
   const changes = useChanges();
-  if (!changes) return null;
+  if (!changes?.state.canChange) return null;
   return (
     <div className="absolute top-0 right-1 flex h-full items-center">
       <AdaptiveMenu title={visibleControls(name)}>
@@ -38,7 +39,7 @@ export function EntryMenu({ path, name }: { path: string; name: string }) {
 /** The file strip's Delete, for the open file. */
 export function DeleteButton({ path, name }: { path: string; name: string }) {
   const changes = useChanges();
-  if (!changes) return null;
+  if (!changes?.state.canChange) return null;
   return (
     <Button
       variant="ghost"

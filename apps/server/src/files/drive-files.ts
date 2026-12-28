@@ -79,9 +79,15 @@ export const isCredentialPath = (p: string): boolean =>
 /** `p` is `dir` or below it. */
 const within = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);
 
-/** A drive's failure as the API's answer: its own messages reach the person, never a 500. */
+/**
+ * A drive's failure as the API's answer: its own messages reach the person, never a 500. The failure stays its cause,
+ * which says whether a change may still land (`mayLand`).
+ */
 export function driveFailure(e: unknown): unknown {
-  if (!(e instanceof DriveError)) return e;
+  return e instanceof DriveError ? Object.assign(apiAnswer(e), { cause: e }) : e;
+}
+
+function apiAnswer(e: DriveError): ApiError {
   switch (e.code) {
     case "name_refused":
       return new ApiError(422, "name_refused", DRIVE_NAME_REFUSED);
@@ -141,11 +147,14 @@ async function readHead(drive: DriveClient, file: string, bytes: number): Promis
 
 const notFound = () => new ApiError(404, "path_not_found", "Nothing at this path.");
 const linkOutside = () => new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
-const unreachable = () =>
-  new ApiError(
-    503,
-    "files_unreachable",
-    "The files here can't be reached right now. Try again in a few minutes.",
+const unreachable = (cause?: unknown) =>
+  Object.assign(
+    new ApiError(
+      503,
+      "files_unreachable",
+      "The files here can't be reached right now. Try again in a few minutes.",
+    ),
+    { cause },
   );
 /** Resolves when `job` does, or after the limit on a look, whichever is first; `job` goes on either way. */
 async function awaitBriefly(job: Promise<void>): Promise<void> {
@@ -284,7 +293,7 @@ export class DriveFiles {
 
   /** `driveFailure`, and in a shared folder a drive that didn't answer is `files_unreachable`. */
   private failure(e: unknown): unknown {
-    return this.isShared && noAnswer(e) ? unreachable() : driveFailure(e);
+    return this.isShared && noAnswer(e) ? unreachable(e) : driveFailure(e);
   }
 
   private refuseCredential(p: string): void {

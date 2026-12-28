@@ -22,6 +22,7 @@ import { createClaudeAdapter } from "../../harnesses/claude/index.ts";
 import { createHarnessRegistry } from "../../harnesses/registry.ts";
 import { ProjectNotes } from "../../projects/project-notes.ts";
 import { ProjectService } from "../../projects/project-service.ts";
+import { ProjectWrites } from "../../projects/project-writes.ts";
 import { ThisMachineConnection } from "../../runners/connection/this-machine.ts";
 import { ContainerManager } from "../../runners/isolation/docker/agent-container.ts";
 import {
@@ -281,7 +282,15 @@ describe.skipIf(!enabled)(
         place: async () => ({ driveRoot: isolation.paths(ref).driveRoot, host: false }),
         log,
       });
-      const service = new ProjectService({ db: t.db, acl, drive, notes: projectNotes, log });
+      const service = new ProjectService({
+        db: t.db,
+        acl,
+        drive,
+        notes: projectNotes,
+        deleting: () => undefined,
+        writes: new ProjectWrites({}),
+        log,
+      });
       const creator = await seedTestUser(t.db, "or");
       const by: Actor = { kind: "human", ref: creator.ref, handle: "or" };
       const made: { id: string; folder: string }[] = [];

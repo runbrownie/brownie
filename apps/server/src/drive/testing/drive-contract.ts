@@ -179,6 +179,28 @@ export function driveContract<D extends DriveClient>(make: () => D, options: Con
       expect(await drive.lastChange(folder, ["create"])).toBe(times[0]);
     });
 
+    test("lastChangeId grows with each change in a folder, at any depth, and with no other", async () => {
+      const { drive, root } = fresh();
+      const folder = `${root}/p`;
+      const last = () => drive.lastChangeId(folder);
+      expect(await last()).toBeUndefined();
+      const ids: number[] = [];
+      for (const change of [
+        () => drive.write(`${folder}/sub/a`, Buffer.from("one")),
+        () => drive.write(`${folder}/sub/a`, Buffer.from("two")),
+        () => drive.move(`${folder}/sub/a`, `${folder}/b`),
+        () => drive.remove(`${folder}/b`),
+      ]) {
+        await change();
+        ids.push((await last()) ?? 0);
+      }
+      expect(ids[0]).toBeGreaterThan(0);
+      expect(new Set(ids).size).toBe(4);
+      expect(ids).toEqual([...ids].sort((a, b) => a - b));
+      await drive.write(`${root}/beside`, Buffer.from("x"));
+      expect(await last()).toBe(ids[3]);
+    });
+
     test("setAcl on a missing folder creates it", async () => {
       const { drive, root } = fresh();
       await drive.setAcl(`${root}/team`, [{ principal: "user:u1", write: true }]);
@@ -416,6 +438,59 @@ export function driveContract<D extends DriveClient>(make: () => D, options: Con
       await drive.unlink(`${root}/l`);
       await expect(drive.restore(`${root}/l`, at)).rejects.toMatchObject({ status: 404 });
       expect(await drive.stat(`${root}/l`)).toBeUndefined();
+    });
+
+    test("purge removes what a file was before, and everything of a file that is gone, but not what is there", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      for (const name of ["kept", "gone"]) await drive.write(`${root}/${name}`, Buffer.from("1"));
+      const first = await drive.lastChangeId(`${root}/kept`);
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      await drive.write(`${root}/kept`, Buffer.from("2"));
+      await drive.remove(`${root}/gone`);
+
+      // Up to the first change, which stays.
+      await drive.purge(root, { before: first });
+      await drive.restore(`${root}/gone`, at);
+      await drive.remove(`${root}/gone`);
+      await drive.purge(root);
+
+      await expect(drive.restore(`${root}/gone`, at)).rejects.toMatchObject({ status: 404 });
+      await expect(drive.restore(`${root}/kept`, at)).rejects.toMatchObject({ status: 404 });
+      expect((await drive.read(`${root}/kept`))?.body.toString()).toBe("2");
+    });
+
+    test("purge before a change tells versions apart that were made right after each other", async () => {
+      const { drive, root } = fresh();
+      await drive.setAnchor(root, "on");
+      const names = ["a", "b", "c"];
+      for (const name of names) await drive.write(`${root}/${name}`, Buffer.from(name));
+      const second = await drive.lastChangeId(`${root}/b`);
+      await sleep(50);
+      const at = new Date();
+      await sleep(50);
+      for (const name of names) await drive.remove(`${root}/${name}`);
+
+      await drive.purge(root, { before: second });
+
+      await expect(drive.restore(`${root}/a`, at)).rejects.toMatchObject({ status: 404 });
+      for (const name of ["b", "c"]) {
+        await drive.restore(`${root}/${name}`, at);
+        expect((await drive.read(`${root}/${name}`))?.body.toString()).toBe(name);
+      }
+    });
+
+    test("glob finds the files at any depth and no folders, and none in a missing folder", async () => {
+      const { drive, root } = fresh();
+      await drive.setAcl(`${root}/empty`, []);
+      await drive.write(`${root}/a.md`, Buffer.from("a"));
+      await drive.write(`${root}/.hidden/deep/b.md`, Buffer.from("b"));
+      const { paths, complete } = await drive.glob(root, "**");
+      expect(paths.sort()).toEqual([`${root}/.hidden/deep/b.md`, `${root}/a.md`]);
+      expect(complete).toBe(true);
+      expect(await drive.glob(`${root}/none`, "**")).toEqual({ paths: [], complete: true });
     });
 
     test("a write to a link writes its target, and the link stays", async () => {

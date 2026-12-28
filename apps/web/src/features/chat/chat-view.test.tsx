@@ -812,6 +812,8 @@ const projectRow = (verb: ActionEntry["verb"], over: Partial<ActionEntry> = {}) 
 test.each([
   ["project_created", undefined, "Created project Brownie"],
   ["project_updated", undefined, "Updated project Brownie"],
+  ["project_archived", undefined, "Archived project Brownie"],
+  ["project_restored", undefined, "Restored project Brownie"],
   ["project_agents_added", named(QA_REF), "Added @qa to Brownie"],
   ["project_agents_removed", named(QA_REF), "Removed @qa from Brownie"],
   ["project_agents_added", named(QA_REF, PENNY), "Added @qa and @penny to Brownie"],
@@ -897,6 +899,16 @@ test("a row of a project that no longer exists still names its agents, and links
   const row = document.querySelector("[data-action-row]") as HTMLElement;
   goneName(row, "Brownie");
   expect(within(row).queryByRole("link", { name: /^Review/ })).toBeNull();
+});
+
+test.each([
+  ["project_archived", "Couldn't archive project Brownie"],
+  ["project_restored", "Couldn't restore project Brownie"],
+] as const)("a refused %s row says what it couldn't do, and links nothing", async (verb, line) => {
+  await renderActions([projectRow(verb, { failed: true, reason: "No." })]);
+  await waitFor(() => expect(actionLines()[0]).toContain(line));
+  const row = document.querySelector("[data-action-row]") as HTMLElement;
+  expect(within(row).queryByRole("link")).toBeNull();
 });
 
 test("the link at the end of a project's access row says whose agents it opens", async () => {
@@ -1568,6 +1580,7 @@ describe("a form request in the chat", () => {
     outcome: null,
     blocker: null,
     resolvedBy: null,
+    deleting: null,
     ...o,
   });
   const formApi = (current: () => FormEntry) =>

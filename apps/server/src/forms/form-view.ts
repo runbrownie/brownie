@@ -1,5 +1,11 @@
 import { type Db, schema } from "@brownie/db";
-import { accessOutcomeSchema, type FormRequestState, type FormRequestView } from "@brownie/shared";
+import {
+  accessOutcomeSchema,
+  deleteOutcomeSchema,
+  type FormRequestState,
+  type FormRequestView,
+  fileCountSchema,
+} from "@brownie/shared";
 import { type AnyColumn, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -15,9 +21,10 @@ export const dueAt = sql<Date>`(${formRequests.createdAt} + interval '24 hours')
 
 /**
  * Spec §9.7: an open request past its 24 hours, by the database's clock (never the app's). The sweep moves such a row
- * only on the Scheduler tick; until then every read and every route treats it as expired.
+ * only on the Scheduler tick; until then every read and every route treats it as expired. One whose delete runs isn't
+ * overdue, however old it is.
  */
-export const overdue = sql<boolean>`(${formRequests.state} = 'open' and ${dueAt} <= now())`;
+export const overdue = sql<boolean>`(${formRequests.state} = 'open' and ${formRequests.approvingSince} is null and ${dueAt} <= now())`;
 
 /**
  * The one effective state of a request, in SQL, for every reader (the request, the chat entry, the Inbox item and so
@@ -39,8 +46,21 @@ export const formViewColumns = {
   resolved: effective.resolvedAt,
 };
 
-/** An access request's answers hold its outcome (spec §5.4), not field answers: only a form has field answers. */
+/** The other kinds' answers hold their outcome (spec §5.4), not field answers: only a form has field answers. */
 const fieldAnswersOf = (r: FormRequestRow) => (r.kind === "form" ? r.answers : null);
+
+/** The person or agent whose name a resolved request shows. */
+const resolverOf = (r: FormRequestRow) => (r.kind === "form" ? null : r.resolvedBy);
+
+function deletingOf(r: FormRequestRow): FormRequestView["deleting"] {
+  if (r.kind !== "delete_project" || r.projectName === null) return null;
+  return {
+    projectId: r.projectId,
+    name: r.projectName,
+    outcome: deleteOutcomeSchema.safeParse(r.answers?.outcome).data ?? null,
+    files: fileCountSchema.safeParse(r.answers?.files).data ?? null,
+  };
+}
 
 /**
  * Spec §5.6: who resolved each of `ids` (principals), by principal id, as `{ ref, handle, name }` (`name`: the
@@ -108,13 +128,10 @@ export async function formViews(
         ).map((x) => [x.key, x.name] as const)
       : [],
   );
-  const by = await resolvers(db, [
-    ...new Set(
-      rows.flatMap(({ r }) => (r.kind === "access" && r.resolvedBy ? [r.resolvedBy] : [])),
-    ),
-  ]);
+  const by = await resolvers(db, [...new Set(rows.flatMap(({ r }) => resolverOf(r) ?? []))]);
   return rows.map(({ r, at, state, resolved }) => {
     const answers = fieldAnswersOf(r);
+    const resolver = resolverOf(r);
     return {
       id: r.id,
       kind: r.kind,
@@ -135,11 +152,15 @@ export async function formViews(
       createdAt: at,
       resolvedAt: resolved,
       capability: r.capability,
-      outcome: accessOutcomeSchema.safeParse(r.answers?.outcome).data ?? null,
+      outcome:
+        r.kind === "access"
+          ? (accessOutcomeSchema.safeParse(r.answers?.outcome).data ?? null)
+          : null,
       // The blocker is what approving would hit now (spec §5.6): `FormService.forAddressee` computes it for the open card.
       blocker: null,
-      // Spec §5.6: an access request's resolver; null when Brownie resolved it (or it is not resolved yet).
-      resolvedBy: (r.kind === "access" && r.resolvedBy && by.get(r.resolvedBy)) || null,
+      // Spec §5.6: null when Brownie resolved it (or it is not resolved yet).
+      resolvedBy: (resolver && by.get(resolver)) || null,
+      deleting: deletingOf(r),
     };
   });
 }

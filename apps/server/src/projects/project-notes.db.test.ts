@@ -10,6 +10,7 @@ import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { ProjectNotes } from "./project-notes.ts";
 import { ProjectService } from "./project-service.ts";
+import { ProjectWrites } from "./project-writes.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let by: Actor;
@@ -57,7 +58,15 @@ function setup() {
     },
     log,
   });
-  const service = new ProjectService({ db: t.db, acl, drive, notes, log });
+  const service = new ProjectService({
+    db: t.db,
+    acl,
+    drive,
+    notes,
+    deleting: () => undefined,
+    writes: new ProjectWrites({}),
+    log,
+  });
   /** Until every note asked for so far is written: a rename's waits for the queue and isn't waited for. */
   const told = async () => {
     await acl.attempt([]);
@@ -148,6 +157,58 @@ describe("being removed", () => {
       `${dev.mention}, whose projects you share, was removed from the project Brownie ${rest}`,
     );
     expect(await read(dev)).toHaveLength(2);
+  });
+});
+
+describe("being archived and restored", () => {
+  test("the agent, its session and its spawned agent each read it with their own path, and nobody else", async () => {
+    const { service, hosts } = setup();
+    const [dev, host, other, chief] = [await agent(), await agent(), await agent(), await agent()];
+    await t.sql`update agents set chief_of_staff = true where id = ${chief.id}`;
+    const session = await under(dev, "session");
+    const spawned = await under(session, "ephemeral");
+    hosts.add(host.id);
+    hosts.add(spawned.id);
+    const { project } = await service.create(by, {
+      name: "Brownie",
+      agentIds: [dev.id, host.id],
+    });
+    await t.sql`delete from messages`;
+
+    await service.archive(by, project.id);
+    await service.restore(by, project.id);
+
+    const docker = [
+      `The project Brownie was archived by ${me()}. You can't read or write /drive/shared/brownie/ now.`,
+      `The project Brownie was restored by ${me()}. You can read and write /drive/shared/brownie/ again.`,
+    ];
+    const onHost = [
+      `The project Brownie was archived by ${me()}. Don't open /home/x/drive/shared/brownie/ while it's archived.`,
+      `The project Brownie was restored by ${me()}. You can read and write /home/x/drive/shared/brownie/ again.`,
+    ];
+    expect(await read(dev)).toEqual(docker);
+    expect(await read(session)).toEqual(docker);
+    expect(await read(host)).toEqual(onHost);
+    expect(await read(spawned)).toEqual(onHost);
+    expect(await read(other)).toEqual([]);
+    expect(await read(chief)).toEqual([]);
+  });
+
+  test("a mention in the project's name is passed on by its ref, and a tag loses its brackets", async () => {
+    const { service } = setup();
+    const [dev, other] = [await agent(), await agent()];
+    const { project } = await service.create(by, { name: "Brownie", agentIds: [dev.id] });
+    await t.sql`delete from messages`;
+    // No name like this is accepted any more, so the row gets it directly.
+    await t.sql`update projects set name = ${`<b> ${other.mention}`} where id = ${project.id}`;
+
+    await service.archive(by, project.id);
+    await service.restore(by, project.id);
+
+    expect(await read(dev)).toEqual([
+      expect.stringMatching(`^The project b ${other.mention} was archived by ${me()}\\.`),
+      expect.stringMatching(`^The project b ${other.mention} was restored by ${me()}\\.`),
+    ]);
   });
 });
 
@@ -327,6 +388,30 @@ describe("no note", () => {
     await service.removeAgent(by, project.id, other.id);
 
     expect(await total()).toBe(1);
+  });
+
+  test("when a project without agents is archived and restored, or either one fails", async () => {
+    const { drive, service } = setup();
+    const chief = await agent();
+    await t.sql`update agents set chief_of_staff = true where id = ${chief.id}`;
+    const { project: empty } = await service.create(by, { name: "Empty" });
+    await service.archive(by, empty.id);
+    await service.restore(by, empty.id);
+    expect(await total()).toBe(0);
+
+    const dev = await agent();
+    const ids: string[] = [];
+    for (const name of ["Live", "Archived"])
+      ids.push((await service.create(by, { name, agentIds: [dev.id] })).project.id);
+    const [live = "", archived = ""] = ids;
+    await service.archive(by, archived);
+    await t.sql`delete from messages`;
+    drive.setAcl = async () => {
+      throw refused();
+    };
+    await expect(service.archive(by, live)).rejects.toThrow("Couldn't archive Live");
+    await expect(service.restore(by, archived)).rejects.toThrow("Couldn't restore Archived");
+    expect(await total()).toBe(0);
   });
 
   test("when a create's or an add's write to the drive fails", async () => {

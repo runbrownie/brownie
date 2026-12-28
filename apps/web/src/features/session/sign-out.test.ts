@@ -1,3 +1,4 @@
+import type { Project } from "@brownie/shared";
 import { act, renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import {
@@ -5,6 +6,7 @@ import {
   useAgentChanges,
   useChangesOnScreen,
 } from "@/features/projects/agent-changes";
+import { showDeleteProject, startDelete, useDeletes } from "@/features/projects/deletes";
 import { signOut } from "@/features/session/sign-out";
 import { authClient } from "@/lib/auth-client";
 import { frameToken, setFrameToken } from "@/lib/auth-transport";
@@ -75,6 +77,36 @@ test("signing out forgets the changes of a project's agents, on their way or fai
   expect(result.current.failed.size).toBe(0);
   expect(result.current.running.size).toBe(0);
   expect(result.current.said).toBe("");
+});
+
+test("signing out closes the delete dialog and forgets the deletes that run", async () => {
+  const qc = createQueryClient({ queries: { retry: false } });
+  const project: Project = {
+    id: "p1",
+    name: "Brownie",
+    folder: "brownie",
+    description: "",
+    agents: [],
+    hostAccess: false,
+    blocked: false,
+    createdBy: null,
+    createdAt: "2026-12-10T10:00:00.000Z",
+    archived: { at: "2026-12-20T10:00:00.000Z", by: null },
+    deletion: null,
+  };
+  mockApi({
+    "POST /api/projects/p1/delete": () => new Promise(() => {}),
+    "GET /api/me": () => json({ error: { code: "unauthorized", message: "no" } }, 401),
+  });
+  const { result } = renderHook(() => useDeletes());
+  act(() => showDeleteProject(project));
+  act(() => void startDelete(qc, project, "Brownie"));
+  expect(result.current.dialog?.open).toBe(true);
+  expect([...result.current.started.keys()]).toEqual(["p1"]);
+
+  await act(() => signOut(qc));
+  expect(result.current.dialog).toBeUndefined();
+  expect(result.current.started.size).toBe(0);
 });
 
 const signedOutSent = (shell: ReturnType<typeof embedShell>) =>

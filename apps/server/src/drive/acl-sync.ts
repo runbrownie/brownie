@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { type Db, schema } from "@brownie/db";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, type SQL, sql } from "drizzle-orm";
 import { liveAgent } from "../messaging/neighborhood.ts";
+import { orAborted } from "../or-aborted.ts";
 import { managerChain } from "../principals/manager-chain.ts";
 import type { AccountCarrier } from "./account-carriers.ts";
 import {
@@ -250,8 +251,11 @@ export class AclSync {
   readonly #due = new Set<WriteJob>();
   /** What was logged about a folder that isn't at its place, so each is logged once. */
   readonly #awayLogged = new Set<string>();
-  /** The blocked folders: by the key of each one's job, the id of its project or `everyone`. Boot finds them again. */
-  readonly #blockedIds = new Map<string, string>();
+  /**
+   * The blocked folders: by the key of each one's job, the id of its project or `everyone`, and the error that said so.
+   * Boot finds them again.
+   */
+  readonly #blockedIds = new Map<string, { id: string; error: FolderBlockedError }>();
   /** While a callback of `exclusive` runs: whose `blocked` changed, to tell once the rows are settled. */
   #untold: Set<string> | undefined;
   /** The `shared` job is in the queue because a shared folder isn't where it should be. */
@@ -308,7 +312,11 @@ export class AclSync {
    * `FolderBlockedError` of a job until one writes the folder's list. No other failure changes it.
    */
   blocked(id: string): boolean {
-    return [...this.#blockedIds.values()].includes(id);
+    return this.#blockError(id) !== undefined;
+  }
+
+  #blockError(id: string): FolderBlockedError | undefined {
+    return [...this.#blockedIds.values()].find((b) => b.id === id)?.error;
   }
 
   /**
@@ -430,19 +438,23 @@ export class AclSync {
 
   /**
    * Waits until no earlier write can still land on the project's folder. Never call it inside `exclusive`. It rejects
-   * when the app stops first.
+   * when the app stops first, with the signal's reason once that aborts, and with the `FolderBlockedError` while the
+   * folder is blocked.
    */
-  async whenSettled(projectId: string): Promise<void> {
-    await this.#queue;
+  async whenSettled(projectId: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+    await orAborted(this.#queue, signal);
     for (;;) {
       const [row] = await this.d.db
-        .select({ folder: projects.folder })
+        .select({ id: projects.id, folder: projects.folder })
         .from(projects)
         .where(eq(projects.id, projectId));
-      if (!row || !this.#unsettled.has(keyOf({ kind: "folder", folder: row.folder }))) return;
+      if (!row) return;
+      const blocked = this.#blockError(row.id);
+      if (blocked) throw blocked;
+      if (!this.#unsettled.has(keyOf({ kind: "folder", folder: row.folder }))) return;
       if (this.#stopped)
         throw new Error("Brownie stopped before the project's folder was settled.");
-      await new Promise<void>((resolve) => this.#waiters.push(resolve));
+      await orAborted(new Promise<void>((resolve) => this.#waiters.push(resolve)), signal);
     }
   }
 
@@ -1129,7 +1141,7 @@ export class AclSync {
     const [row] = await db.select().from(projects).where(eq(projects.folder, folder));
     // The project that was blocked is gone or being deleted: its list is never written again.
     const key = keyOf({ kind: "folder", folder });
-    if (this.#blockedIds.get(key) !== row?.id || row?.deleteStartedAt) this.#setBlocked(key);
+    if (this.#blockedIds.get(key)?.id !== row?.id || row?.deleteStartedAt) this.#setBlocked(key);
     if (!row || row.deleteStartedAt) {
       // Once it is settled, the delete may be removing the folder: a write would bring it back.
       if (row && !this.#unsettled.has(key)) return;
@@ -1169,7 +1181,7 @@ export class AclSync {
         if (noAnswer(err)) throw err;
         if (tries < TRIES && !(err instanceof NotAtPlaceError && !err.again)) continue;
         // A blocked folder's is emptied already, and has its own line in the log.
-        if (err instanceof FolderBlockedError) this.#setBlocked(keyOf(f.job), f.project.id);
+        if (err instanceof FolderBlockedError) this.#setBlocked(keyOf(f.job), f.project.id, err);
         else {
           const { path, open } = await this.#closeAway(f);
           if (path && !open)
@@ -1184,12 +1196,13 @@ export class AclSync {
     }
   }
 
-  /** The job's folder is blocked, and whose it is; without an id it isn't. */
-  #setBlocked(key: string, id?: string): void {
-    const before = this.#blockedIds.get(key);
+  /** The job's folder is blocked, whose it is and why; without these it isn't. */
+  #setBlocked(key: string, id?: string, error?: FolderBlockedError): void {
+    const before = this.#blockedIds.get(key)?.id;
+    if (id !== undefined && error) this.#blockedIds.set(key, { id, error });
+    else this.#blockedIds.delete(key);
     if (before === id) return;
-    if (id === undefined) this.#blockedIds.delete(key);
-    else this.#blockedIds.set(key, id);
+    this.#wake();
     for (const changed of [before, id]) {
       if (changed === undefined) continue;
       if (this.#untold) this.#untold.add(changed);

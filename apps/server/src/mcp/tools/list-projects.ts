@@ -1,4 +1,4 @@
-import { needsRepair, type Project } from "@brownie/shared";
+import { type Actor, actsAsHuman, needsRepair, type Project } from "@brownie/shared";
 import { agentMentionOf } from "@brownie/shared/mentions";
 import { z } from "zod";
 import { onRunner } from "../../drive/folders.ts";
@@ -48,21 +48,27 @@ export async function mentionsOf(
 
 /**
  * `list_projects`, for every agent and session. It answers from the caller's own projects alone (`ofAgent`), so it
- * never tells of another one (projects spec §2.4).
+ * never tells of another one (projects spec §2.4). A Chief of Staff of an enabled owner, which can restore them, also
+ * gets the archived projects.
  */
 export function listProjectsTool(d: {
   projects: Pick<ProjectService, "list" | "ofAgent">;
   loadAgent(id: string): Promise<AgentRecord | undefined>;
   agentByRef(ref: string): Promise<AgentRecord | undefined>;
+  /** The caller as an actor, read fresh. */
+  agentActor(id: string): Promise<Actor>;
   driveRootOf(agent: AgentRecord): Promise<string>;
 }): ToolRegistration {
   const answer = async (agentId: string) => {
     const caller = await d.loadAgent(agentId);
-    const mine = caller ? await d.projects.ofAgent(caller.id) : [];
-    if (!caller || mine.length === 0) return { projects: [] };
+    if (!caller) return { projects: [] };
+    const mine = await d.projects.ofAgent(caller.id);
+    const restores = caller.chiefOfStaff && actsAsHuman(await d.agentActor(caller.id));
+    if (mine.length === 0 && !restores) return { projects: [] };
     const driveRoot = await d.driveRootOf(caller);
     if (!caller.chiefOfStaff) return { projects: mine.map((p) => projectView(p, driveRoot)) };
-    const all = new Map((await d.projects.list()).projects.map((p) => [p.id, p]));
+    const stored = await d.projects.list();
+    const all = new Map(stored.projects.map((p) => [p.id, p]));
     const projects = [];
     for (const { id } of mine) {
       const p = all.get(id);
@@ -75,7 +81,11 @@ export function listProjectsTool(d: {
         ...(warnings.length ? { warnings } : {}),
       });
     }
-    return { projects };
+    if (!restores) return { projects };
+    const archived = stored.archived.flatMap((p) =>
+      p.archived ? [{ name: inline(p.name), day: p.archived.at.slice(0, 10) }] : [],
+    );
+    return { projects, archived };
   };
   return {
     register(server: McpServer) {
@@ -83,7 +93,7 @@ export function listProjectsTool(d: {
         "list_projects",
         {
           description:
-            "List the projects you're assigned to, with each one's folder. A Chief of Staff gets every live project.",
+            "List the projects you're assigned to, with each one's folder. A Chief of Staff gets every live project, and also the archived projects.",
           inputSchema: z.object({}),
         },
         async (_args: object, tctx: ToolContext) => textResult(await answer(callerOf(tctx))),
