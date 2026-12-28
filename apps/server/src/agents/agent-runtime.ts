@@ -430,7 +430,8 @@ const isPeer = (e: MessageEntry) => e.row.kind === "peer_joined" || e.row.kind =
  * `report_config_changed` (I7 §8.2): a report's config change is information for a manager, never work;
  * `viewport_tasks_stopped` (viewport spec §5.2): what a failed Stop and take over stopped; `handoff_expired` (browser
  * spec §11, P6): a request nobody answered in 24 hours; `docker_inside_unavailable` (T-11 §6.7, Q7): a start that runs
- * without Docker inside; a peer event: the neighborhood changed). It rides along with the next batch that has something else. The one predicate every
+ * without Docker inside; `project_changed` (projects spec §5): a note about a project; a peer event: the neighborhood
+ * changed). It rides along with the next batch that has something else. The one predicate every
  * place that counts a queued item as a reason to act uses.
  */
 const isPassive = (e: Entry): boolean =>
@@ -449,6 +450,7 @@ const isPassive = (e: Entry): boolean =>
         e.row.notice === "home_scrubbed" ||
         e.row.notice === "docker_inside_unavailable" ||
         e.row.notice === "image_updated" ||
+        e.row.notice === "project_changed" ||
         e.row.notice === "handoff_expired")));
 const kindOf = (row: MessageRow): MessageKind => row.kind as MessageKind;
 const byCreated = (a: MessageEntry, b: MessageEntry) =>

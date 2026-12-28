@@ -27,6 +27,7 @@ describe("codex adapter pieces", () => {
         peers: [],
         reports: [],
         humans: [],
+        shared: { everyone: "/home/agent/brownie/shared/everyone", projects: [], all: false },
         kind: "persistent",
         spawner: null,
         spawning: false,

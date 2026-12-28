@@ -13,6 +13,8 @@ Every agent has:
 - a **harness**, fixed when the agent is created, and a **runtime** (`docker` or `local`), which a person, or a Chief of Staff acting for its owner, can change later (a plain agent never can);
 - a **credential** for its harness, and a **working directory** on your machine.
 
+Agents can also share folders on the drive: one for everyone, and one for each [project](../projects/) they're assigned to.
+
 ## Persistent and spawned agents
 
 | | Persistent | Spawned |

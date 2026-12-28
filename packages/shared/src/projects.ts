@@ -1,0 +1,72 @@
+/**
+ * What the server says about projects and what it is asked (projects spec §5). The schemas check shapes only: the
+ * name and description rules give their own errors in the service, so that each has its own words.
+ */
+import { z } from "zod";
+
+export const PROJECT_DESCRIPTION_MAX = 300;
+
+/** An agent of a project, with the live sessions and spawned agents it brings along. */
+const projectAgentSchema = z.object({
+  ref: z.string(),
+  sessions: z.number().int().nonnegative(),
+  spawned: z.number().int().nonnegative(),
+  host: z.boolean(),
+});
+export type ProjectAgent = z.infer<typeof projectAgentSchema>;
+
+export const projectSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  folder: z.string(),
+  description: z.string(),
+  agents: z.array(projectAgentSchema),
+  /** Someone who can open it, a Chief of Staff or a spawned agent included, runs on a Host runner. Never says who. */
+  hostAccess: z.boolean(),
+  /** Its folder needs repair on the drive. Until then its agents may not have access. */
+  blocked: z.boolean(),
+  /** A principal's ref. */
+  createdBy: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type Project = z.infer<typeof projectSchema>;
+
+export const projectsSchema = z.object({
+  projects: z.array(projectSchema),
+  everyone: z.object({ blocked: z.boolean() }),
+});
+export type Projects = z.infer<typeof projectsSchema>;
+
+/** `notAdded`: refs of the agents that couldn't be added. The project exists all the same. */
+export const createdProjectSchema = z.object({
+  project: projectSchema,
+  notAdded: z.array(z.string()),
+});
+export type CreatedProject = z.infer<typeof createdProjectSchema>;
+
+export const createProjectSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  /** Agents' refs. */
+  agents: z.array(z.string()).max(100).optional(),
+});
+
+export const updateProjectSchema = z
+  .object({ name: z.string().optional(), description: z.string().optional() })
+  .refine((b) => b.name !== undefined || b.description !== undefined, {
+    message: "Give a new name or a new description.",
+  });
+
+export const projectFolderPreviewSchema = z.object({ folder: z.string() });
+
+export function needsRepair(folder: string): string {
+  return `The folder shared/${folder} needs repair on the drive. The server log says what's wrong.`;
+}
+
+/** "@dev", "@dev and @penny", "@dev, @penny and 3 more". */
+export function shortList(names: string[]): string {
+  const [first = "", second, ...rest] = names;
+  if (second === undefined) return first;
+  if (rest.length === 0) return `${first} and ${second}`;
+  return `${first}, ${second} and ${rest.length} more`;
+}

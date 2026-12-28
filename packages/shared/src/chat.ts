@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ACTION_SUBJECT_KINDS,
   ACTION_VERBS,
+  actionAgentSchema,
   actionPartsSchema,
   chatActionActorSchema,
 } from "./chat-actions.ts";
@@ -54,6 +55,7 @@ export const chatEntrySchema = z.discriminatedUnion("kind", [
     subjectExists: z.boolean(),
     effect: z.string().nullable(),
     detail: z.string().nullable(),
+    agents: z.array(actionAgentSchema).optional(),
     carrierRef: z.string().nullable().optional(),
     /** Who acted, on a session's rows (`ChatAction.actor`); absent on every other row. */
     actor: chatActionActorSchema.optional(),

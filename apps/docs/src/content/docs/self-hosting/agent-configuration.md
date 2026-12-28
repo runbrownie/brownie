@@ -15,6 +15,8 @@ mcp.json          optional, MCP servers
 
 Its files are in its own folder on the drive, `agents/<ref>/`: its notes (`AGENTS.md`), the files it shares, its own `skills/<name>/` and its harness's config and session files.
 
+Files it shares with other agents are under `shared/` on the drive: `shared/everyone/`, and one folder for each of its [projects](../../concepts/projects/). Projects aren't part of an agent's config documents.
+
 - **Config is outside the agent.** The documents are never in the agent's files. The agent can't change its persona or config; humans change it in Configure, and Chiefs of Staff with the `write_agent_file` org tool.
 - **No Brownie defaults for run settings.** An unset `model` or `effort` is the harness's own default, an unset `image` is `BROWNIE_DEFAULT_IMAGE`, and every persistent agent names its `credential` in `agent.yaml`. A Chief of Staff can change an existing agent's credential; the agent restarts when idle. Only the warm window and the loop guard are team settings (Settings → Team); an agent can override the warm window.
 - **Runtime is chosen at creation, and changed later only by a person or a Chief of Staff.** `runtime` in `agent.yaml` is resolved when the agent is created (the pick, else the profile's, else docker). A person, or a Chief of Staff acting for its owner, can change it later; a plain agent never can.

@@ -9,12 +9,15 @@ import {
   type Actor,
   type ChatAction,
   type ChatActionActor,
+  cleanProjectName,
   formatKey,
   HANDLE_PATTERN,
   NAME_PATTERN,
   normalizeRepo,
   parseKey,
   parseTaskKey,
+  projectNameKey,
+  projectNameProblem,
   stripUnsafeText,
   TASK_STATUSES,
   taskKey,
@@ -33,8 +36,12 @@ export type OrgAction = {
   subject: string;
   /** A sensitive change's sentence (spec §6.2). */
   effect?: string;
-  /** The second name a sentence needs (`ChatAction.detail`): an assignee's or target's ref, a task's new status. */
+  /** The second name a sentence needs (`ChatAction.detail`): an assignee's or target's ref, a task's new
+   *  status. */
   detail?: string;
+  /** The refs of the agents added to or removed from a project. Their handles are snapshotted when the row is
+   *  stored (`record`). */
+  agents?: string[];
   /** A kit row's one visible carrier's ref (`ChatAction.carrierRef`). */
   carrierRef?: string;
   /** A sensitive row's parts (`ChatAction`'s `change`, `object`, `target`, `count`), so a client renders it from them.
@@ -86,8 +93,8 @@ const BROADCAST: ReadonlySet<ActionVerb> = new Set([
 
 /**
  * The only verbs whose `org_action` frame may carry `detail` (a task's status, an assignee's or a schedule target's
- * ref). Fail closed: every other verb, including one added later, and every frame of a broadcast kind, sends none;
- * the stored row keeps its detail for every verb.
+ * ref). Fail closed: every other verb, including one added later,
+ * and every frame of a broadcast kind, sends none; the stored row keeps its detail for every verb.
  */
 export const FRAME_DETAIL_VERBS: ReadonlySet<ActionVerb> = new Set([
   "task_assigned",
@@ -111,6 +118,7 @@ type SubjectForm =
   | "taskKey"
   | "scheduleKey"
   | "team"
+  | "project"
   | "none";
 
 type ToolAction = {
@@ -169,6 +177,10 @@ export const TOOL_ACTIONS: Readonly<Record<string, ToolAction>> = {
     "taskKey",
     "id",
   ),
+  create_project: act("project_created", "project", "project", "name"),
+  update_project: act("project_updated", "project", "project", "project"),
+  add_to_project: act("project_agents_added", "project", "project", "project"),
+  remove_from_project: act("project_agents_removed", "project", "project", "project"),
   schedule_message: act("schedule_created", "schedule", "none"),
   cancel_schedule: act("schedule_cancelled", "schedule", "scheduleKey", "id"),
 };
@@ -292,6 +304,8 @@ export class OrgActions {
           ...(action.detail && FRAME_DETAIL_VERBS.has(action.verb)
             ? { detail: action.detail }
             : {}),
+          // Only a project's changes have them, and those go to the owner alone.
+          ...(action.agents && !BROADCAST.has(action.verb) ? { agents: action.agents } : {}),
         }) as const;
       if (!chief) {
         if ("ref" in actor && BROADCAST.has(action.verb)) this.d.bus.publishAll(frame(actor.ref));
@@ -393,6 +407,20 @@ export class OrgActions {
         return isHandle(raw) ? raw : "";
       case "name":
         return NAME_PATTERN.test(raw) ? raw : "";
+      case "project": {
+        // The live project's own name; for a create, the tried one if it is a name a project may have.
+        const [row] = await db
+          .select({ name: schema.projects.name })
+          .from(schema.projects)
+          .where(
+            and(
+              eq(schema.projects.nameKey, projectNameKey(raw)),
+              isNull(schema.projects.archivedAt),
+            ),
+          );
+        if (row) return row.name;
+        return arg === "name" && !projectNameProblem(raw) ? cleanProjectName(raw) : "";
+      }
       case "taskKey": {
         const n = parseTaskKey(raw);
         return n === null ? "" : taskKey(n);
@@ -526,6 +554,7 @@ export class OrgActions {
     const handles = await this.handlesSeenBy(owner, [
       ...(agentSubject(action) ? [action.subject] : []),
       ...(given?.kind === "agent" ? [given.ref] : []),
+      ...(action.agents ?? []),
     ]);
     const payload: ChatAction = {
       verb: action.verb,
@@ -533,6 +562,9 @@ export class OrgActions {
       subject: action.subject,
       effect: action.effect ?? null,
       detail: action.detail ?? null,
+      ...(action.agents
+        ? { agents: action.agents.map((ref) => ({ ref, handle: handles.get(ref) ?? null })) }
+        : {}),
       ...(action.carrierRef ? { carrierRef: action.carrierRef } : {}),
       handle: agentSubject(action) ? (handles.get(action.subject) ?? null) : null,
       change: action.parts?.change ?? null,

@@ -417,6 +417,27 @@ test.each([
   expect(navigate).toHaveBeenCalledWith(to);
 });
 
+test.each([
+  ["project_created", undefined, "Chief of Staff created project Brownie"],
+  ["project_updated", undefined, "Chief of Staff updated project Brownie"],
+  ["project_agents_added", ["dev"], "Chief of Staff added @dev to Brownie"],
+  ["project_agents_removed", ["dev", "a"], "Chief of Staff removed @dev and @a from Brownie"],
+  [
+    "project_agents_added",
+    ["dev", "a", "b", "c"],
+    "Chief of Staff added @dev, @a and 2 more to Brownie",
+  ],
+] as const)(
+  "a project change toasts as text with no Open, as a project has no page yet: %s %#",
+  (verb, handles, text) => {
+    const t = chiefToasts();
+    const f = frame(verb, "Brownie", "project");
+    t.onOrgAction(handles ? { ...f, agents: handles.map(refFor) } : f);
+    vi.advanceTimersByTime(2000);
+    expect(calls()).toEqual([{ id: expect.any(String), text }]);
+  },
+);
+
 // A secret's display name or a folder's name is text an agent can set: a bidi control can't reorder the toast.
 test.each([
   frame("secret_renamed", "Evil\u202E token", "secret"),

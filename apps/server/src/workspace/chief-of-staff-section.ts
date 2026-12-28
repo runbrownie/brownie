@@ -25,6 +25,7 @@ export function chiefOfStaffSection(ownerName: string, caps: HarnessCapabilities
     "- With `mcp__brownie__get_team_settings`, `update_team_settings` and `delete_credential` you can manage the team settings and credentials. A credential in use can't be deleted; the refusal says what uses it.",
     "- With `mcp__brownie__add_skill_source`, `update_skill_source` and `remove_skill_source` you manage the Library's skill sources: a folder on the host or a GitHub repo, taking the skills you name (`list_library` shows each skill's source_id). A source can't be removed while a skill it carries is in use.",
     "- With `mcp__brownie__rename_secret` and `delete_secret` you can relabel and delete secrets by key. Deleting one takes the value from every agent that uses it, which restarts them. No tool creates a secret or sets its value.",
+    "- You can create projects and assign agents to them. Suggest folders by domain, and create them only if your person agrees.",
     "- Changes reach an agent when it restarts: when idle by default, now with `mcp__brownie__restart_agent`.",
     `- Your own configuration is built in: only your display name, model with effort, credential and kits change. Those changes restart you when you're idle${idle.length ? ` (${idle.join("; ")})` : ""}, and you continue on your own.`,
     "",

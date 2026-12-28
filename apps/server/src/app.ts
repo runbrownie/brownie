@@ -58,7 +58,7 @@ import { SignInLost } from "./credentials/sign-in-lost.ts";
 import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
-import { type DriveClient, httpDriveClient } from "./drive/client.ts";
+import { type DriveClient, httpDriveClient, noAnswer } from "./drive/client.ts";
 import { checkDriveIssuer, checkDriveVersion, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
 import { DrivePrepare } from "./drive/prepare.ts";
@@ -105,6 +105,7 @@ import { startAgentListener } from "./mcp/listener.ts";
 import { createBrownieMcp } from "./mcp/server.ts";
 import { AgentTokens } from "./mcp/tokens.ts";
 import { listPeersTool } from "./mcp/tools/list-peers.ts";
+import { listProjectsTool } from "./mcp/tools/list-projects.ts";
 import { archiveTools, type OrgToolDeps, orgTools } from "./mcp/tools/org-tools.ts";
 import { readSessionTool } from "./mcp/tools/read-session.ts";
 import { replyTool } from "./mcp/tools/reply.ts";
@@ -129,6 +130,8 @@ import { type PublishPrincipal, publishPrincipal } from "./principals/principal-
 import { type AgentRecord, agentRecords, principalById } from "./principals/principal-store.ts";
 import { SYSTEM, viewerOfAgent } from "./principals/viewer.ts";
 import { ProfileIndex } from "./profiles/profile-index.ts";
+import { ProjectNotes } from "./projects/project-notes.ts";
+import { ProjectService } from "./projects/project-service.ts";
 import { Presence } from "./push/presence.ts";
 import { PushService } from "./push/push-service.ts";
 import { type PushSender, vapidSubject, webPushSender } from "./push/sender.ts";
@@ -156,6 +159,7 @@ import { messagesRoutes } from "./routes/messages.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { principalsRoutes } from "./routes/principals.ts";
 import { profilesRoutes } from "./routes/profiles.ts";
+import { projectsRoutes } from "./routes/projects.ts";
 import { pushRoutes } from "./routes/push.ts";
 import { runnerRoutes } from "./routes/runners.ts";
 import { schedulesRoutes } from "./routes/schedules.ts";
@@ -252,6 +256,8 @@ declare module "fastify" {
     /** The one change path for agent config changes: notice, image refresh, restart when idle. */
     configChanges: ConfigChanges;
     agents: AgentService;
+    /** The one place that changes a project (projects spec §5). */
+    projects: ProjectService;
     chiefOfStaff: ChiefOfStaffService;
     configs: ConfigService;
     /** Whether this host's Docker lists Sysbox (spec §4), read through a 60 s cache. */
@@ -405,7 +411,7 @@ export function loggerOptions(config: Config) {
   };
 }
 
-/** The longest any one drive call in the lists' queue may take (projects spec §2.3). */
+/** The longest any one drive call in the lists' queue, or a start's or a sign-in's list write, may take (projects spec §2.3). */
 const ACL_TIMEOUT_MS = 10_000;
 
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
@@ -445,6 +451,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
       token: (o) => driveTokens.admin(o),
       timeoutMs: ACL_TIMEOUT_MS,
     });
+  const bus = new EventBus();
+  const projectsChanged = (ids: string[]) => bus.publishAll({ type: "projects_changed", ids });
   const acl = new AclSync({
     db: deps.db,
     drive: aclDrive,
@@ -452,6 +460,8 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
+    // A project's id, or `everyone`: every read says whether it is blocked.
+    blockedChanged: (id) => projectsChanged([id]),
     googleCarriers: async () => (googleAccounts ? googleAccounts() : null),
     onAccountsSynced: () => checkAccountLinks?.(),
   });
@@ -485,7 +495,6 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await ensureHostBwn?.();
 
   const store = new EventStore(deps.db, app.log);
-  const bus = new EventBus();
   const orgActions = new OrgActions({
     db: deps.db,
     bus,
@@ -831,10 +840,14 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Runners spec §7.6: a start's files are written to the drive with a token for the agent's folder, read-only for the agent.
   const drivePrepare = new DrivePrepare({
     drive,
+    aclDrive,
     library,
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
+    rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+    onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
     hasSharedFolder: (path) => acl.hasSharedFolder(path),
+    listReachedShared: (agentId, id) => acl.listReachedShared(agentId, id),
     log: app.log,
     onSignInLost: (kind, accountKey, etag) => signInLost.raise(kind, accountKey, { etag }),
   });
@@ -984,6 +997,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     handoffs,
     browser: browsers,
     configs: configStore,
+    acl,
     sysbox: sysboxPort({ docker }),
     bus,
     prepareStart,
@@ -1066,6 +1080,30 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     loopGuard,
     attachedPaths: (agentId, rows) => app.uploads.attachedPaths(agentId, rows),
   });
+  const projectNotes = new ProjectNotes({
+    db: deps.db,
+    acl,
+    store,
+    adopt: (agentId, rowId) => runtimes.adoptNotice(agentId, rowId),
+    place: async (agentId) => {
+      const agent = await store.agentByIdSystem(agentId);
+      if (!agent) throw new Error(`There is no agent ${agentId}.`);
+      return placeOf({ db: deps.db, resolver, runtimes, runners }, agent);
+    },
+    log: app.log,
+  });
+  app.decorate(
+    "projects",
+    new ProjectService({
+      db: deps.db,
+      acl,
+      drive,
+      notes: projectNotes,
+      log: app.log,
+      changed: projectsChanged,
+      actions: orgActions,
+    }),
+  );
   const configChanges = new ConfigChanges({
     agents: dbConfigChangeAgents(deps.db, resolver, configStore),
     store,
@@ -1106,7 +1144,11 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   });
   carriers = () => reads.read(whoHasSkills);
   await acl.syncSkills();
-  await acl.syncAccounts();
+  // Only a drive that doesn't answer stops the boot. Any other failure (a refused list, a refused listing, the database)
+  // is logged by `AclSync` and tried again, and Brownie starts.
+  await acl.syncAccounts().catch((err) => {
+    if (noAnswer(err)) throw err;
+  });
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.
   const clock = deps.clock ?? (() => new Date());
   const scheduleStore = new ScheduleStore();
@@ -1227,7 +1269,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   const credentials = new CredentialService({
     db: deps.db,
     vault,
-    accounts: new ChatgptAccounts({ drive, log: app.log }),
+    accounts: new ChatgptAccounts({ drive, aclDrive, log: app.log }),
     onChatgptSignedInAgain: () => checkAccountLinks?.(),
     agyAccounts: new AgyAccounts({ drive, log: app.log }),
     onGoogleSignedIn: () => acl.syncAccounts(),
@@ -1599,6 +1641,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     await chatgptRefresh.idle();
     await scheduler.idle();
     await skillSources.idle();
+    await projectNotes.idle();
   });
 
   await app.register(statusRoutes, { sql: deps.sql });
@@ -1649,6 +1692,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   await app.register(uploadsRoutes);
   await app.register(filesRoutes);
   await app.register(teamFilesRoutes);
+  await app.register(projectsRoutes);
   await registerStatic(app, deps.webRoot, frameAncestors(clientOrigins(config)));
   // The agent listener (spec §5.3) starts before boot reconciliation: step 6 can start agents, and Claude connects to
   // its MCP servers only at startup. A bind failure fails the boot.
@@ -1685,6 +1729,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
         settings,
         runners,
         bus,
+        projects: app.projects,
         actions: orgActions,
       },
       browsers,
@@ -1800,6 +1845,25 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   return app;
 }
 
+/** Where an agent sees the drive, on the runner its workspace runs on (a session's is its parent's). */
+async function placeOf(
+  d: {
+    db: Db;
+    resolver: ConfigResolver;
+    runtimes: Pick<AgentRuntimes, "startedOf">;
+    runners: Pick<RunnerRegistry, "get">;
+  },
+  a: AgentRecord,
+): Promise<{ driveRoot: string; host: boolean }> {
+  const name = await d.resolver.runnerOf(a, d.runtimes.startedOf(workspaceOwner(a)));
+  const runner = name === undefined ? undefined : d.runners.get(name);
+  if (!runner) throw new Error("the agent's runner isn't known");
+  return {
+    driveRoot: runner.isolation.paths(await ownerRef(d.db, a)).driveRoot,
+    host: !runner.isolation.capabilities.sandboxed,
+  };
+}
+
 /**
  * Binds the agent listener (spec §5.1, §5.3) with the Brownie MCP behind it. With `BROWNIE_AGENT_PORT=0` the port
  * the OS chose becomes `config.agentPort` before any agent can start. It also answers on `BROWNIE_AGENT_SOCKET`.
@@ -1828,7 +1892,10 @@ async function listenForAgents(
     tasks: TaskService;
     schedules: ScheduleService;
     /** The services the org tools call; the caller's own row is `store.agentByIdSystem`. */
-    org: Omit<OrgToolDeps, "viewer" | "loadAgent" | "agentActor" | "facing">;
+    org: Omit<
+      OrgToolDeps,
+      "viewer" | "loadAgent" | "agentActor" | "facing" | "agentByRef" | "driveRootOf"
+    >;
     /** The `/browser` relay's manager and the agent's Browser setting (browser spec §6.4). */
     browsers: BrowserManager;
     browserOn(agentId: string): Promise<boolean>;
@@ -1860,6 +1927,10 @@ async function listenForAgents(
         !caller.terminatedAt &&
         !!started &&
         d.harnesses.get(started.harness).harnessCapabilities.sessions;
+      const agentByRef = (ref: string) => d.store.agentByRef(ref, viewer);
+      // The drive's mount on the runner this agent's workspace runs on: a session's is its parent's.
+      const driveRootOf = async (a: AgentRecord) =>
+        (await placeOf({ ...d, runners: d.org.runners }, a)).driveRoot;
       return [
         sendMessageTool(d.router, started?.harness),
         replyTool(d.router, started?.harness),
@@ -1912,6 +1983,12 @@ async function listenForAgents(
           statusOf: (a) => d.runtimes.statusOf(a),
           backgroundOf: (a) => d.runtimes.backgroundOf(a),
         }),
+        listProjectsTool({
+          projects: d.org.projects,
+          loadAgent: (id) => d.store.agentByIdSystem(id),
+          agentByRef,
+          driveRootOf,
+        }),
         readSessionTool({
           caller,
           resolve: async (want) => {
@@ -1929,6 +2006,8 @@ async function listenForAgents(
               loadAgent: (id) => d.store.agentByIdSystem(id),
               agentActor: (id) => agentActor(d.db, id),
               facing: (want) => d.store.facing(want, viewer),
+              agentByRef,
+              driveRootOf,
             })
           : []),
         ...(spawns

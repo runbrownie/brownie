@@ -8,6 +8,8 @@ import {
 } from "@brownie/shared";
 import { mentionOf } from "@brownie/shared/mentions";
 import type { BrowserPort } from "../browser/manager.ts";
+import { chiefOfStaffId } from "../chief-of-staff/chief-of-staff-service.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import type { HarnessRegistry } from "../harnesses/types.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
 import type { Forward } from "../messaging/forwarder.ts";
@@ -58,6 +60,8 @@ export interface RuntimesDeps {
    */
   configs: Pick<AgentConfigStore, "runnerOf"> &
     Partial<Pick<AgentConfigStore, "browserOf" | "dockerOf">>;
+  /** Writes the drive's lists when an owner is disabled or enabled; absent (a test): no list is written. */
+  acl?: Pick<AclSync, "attempt">;
   bus: EventBus;
   harnesses: HarnessRegistry;
   prepareStart: PrepareStart;
@@ -204,14 +208,20 @@ export class AgentRuntimes {
   /**
    * A user was disabled or enabled: their Chiefs of Staff act for them, so a disabled owner's stops (nothing starts
    * while the flag is set; its queue is kept) and an enabled owner's may start again on the next wake.
+   * The drive's lists of the Chief of Staff and what it spawned are queued first, and not waited for: a drive that
+   * hangs or a stop that takes long holds up neither. Each job reads the owner's state when it runs, and is tried again
+   * until it works.
    */
   async ownerDisabledChanged(userId: string, _disabled: boolean): Promise<void> {
     // The commit is done: nothing here may fail the disable/enable (the flag already holds it), so each step is
     // logged on failure and the rest carries on.
     const ids = await this.d.store.chiefIdsOf(userId).catch((err) => {
       this.d.log.error({ err, user: userId }, "listing a user's Chiefs of Staff failed");
-      return [] as string[];
+      // Its id follows from the owner's, so the access still goes.
+      return [chiefOfStaffId(userId)];
     });
+    for (const id of ids)
+      void this.d.acl?.attempt(orgChangeJobs(id, { reports: true, shared: true }));
     for (const id of ids) {
       try {
         const rt = await this.load(id);

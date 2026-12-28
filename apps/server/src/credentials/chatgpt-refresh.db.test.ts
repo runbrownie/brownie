@@ -320,6 +320,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
   );
   const prepare = new DrivePrepare({
     drive,
+    aclDrive: drive,
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses: createHarnessRegistry([
       createClaudeAdapter({
@@ -330,7 +331,10 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
       createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
     ]),
     generatedAcl: async () => [],
+    rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
     log: { info: log("info"), warn: log("warn") },
   });
   const link = `${codexHomeFolder("dev")}/auth.json`;
@@ -712,6 +716,7 @@ function codexStart(ref: string, accountKey: string): PrepareInput {
     peers: [],
     reports: [],
     humans: [],
+    shared: { everyone: "/home/agent/brownie/shared/everyone", projects: [], all: false },
     mcpUrl: "http://relay/mcp",
     kind: "persistent",
     spawner: null,

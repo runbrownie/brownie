@@ -88,6 +88,11 @@ export interface DriveClient {
   unlink(path: string): Promise<void>;
   /** Creates the folder when it's missing. Answers with the id of what the list was written on. */
   setAcl(path: string, entries: AclEntry[]): Promise<{ id: string }>;
+  /**
+   * What is at the path has its folder's access again. False when it has no list of its own, or nothing is there. A
+   * folder loses its id with its list, and an empty one is gone.
+   */
+  removeAcl(path: string): Promise<boolean>;
   /** Creates the folder when it's missing. */
   setAnchor(path: string, history: "on" | "off"): Promise<void>;
   restore(path: string, at: Date): Promise<void>;
@@ -382,6 +387,14 @@ function driveClient(
       });
       const res = await call("PUT", "/v1/acl", { json: { path: p, entries: mapped } });
       return { id: (await json<components["schemas"]["AclResponse"]>(res)).carrier_id };
+    },
+    async removeAcl(p) {
+      const res = await call("DELETE", `/v1/acl${query(p)}`);
+      if (res.ok) return true;
+      const err = await failure(res, limited?.folders);
+      // The drive has no code of its own for this.
+      if (err.status === 400 && err.message === "path is not an ACL carrier") return false;
+      throw err;
     },
     async setAnchor(p, history) {
       await ok(await call("PUT", "/v1/anchors", { json: { path: p, history } }));

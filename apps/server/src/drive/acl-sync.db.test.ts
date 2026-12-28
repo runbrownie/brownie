@@ -563,6 +563,29 @@ test("a config folder that is a link out of the agent's folder is logged and ski
   expect(drive.acl(agentFolder(b.ref))).toEqual([rw(b), r(a)]);
 });
 
+test("a config folder that is a link without a known target is skipped", async () => {
+  const { drive, warnings, acl } = setup();
+  const a = await agent("a");
+  const config = claudeConfigFolder(a.ref);
+  const target = `${agentFolder(a.ref)}/mine`;
+  await linkConfig(drive, config, target);
+  const codex = `${codexHomeFolder(a.ref)}/config.toml`;
+  await drive.write(codex, Buffer.from("x"));
+  const { stat } = drive;
+  drive.stat = async (p) => {
+    const found = await stat(p);
+    return found?.kind === "link" ? { ...found, linkTarget: null } : found;
+  };
+
+  await acl.syncAgent(a.id);
+
+  expect(drive.anchor(target)).toBeUndefined();
+  expect(drive.acl(`${target}/CLAUDE.md`)).toBeUndefined();
+  // The agent's other config folder has its lists.
+  expect(drive.acl(codex)).toEqual([r(a)]);
+  expect(warnings).toEqual([]);
+});
+
 test.each(["stat", "list"] as const)(
   "a refused config folder is logged and skipped, and the boot sync goes on (%s)",
   async (look) => {

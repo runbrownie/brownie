@@ -7,7 +7,7 @@ import { ev, FakeDriver } from "./agents/testing/fake-driver.ts";
 import { buildApp } from "./app.ts";
 import { DriveError } from "./drive/client.ts";
 import { DRIVE_ISSUER_MISMATCH } from "./drive/issuer.ts";
-import { ADMIN_ONLY_ROOTS, agentFolder, EVERYONE } from "./drive/layout.ts";
+import { ADMIN_ONLY_ROOTS, accountFolder, agentFolder, EVERYONE } from "./drive/layout.ts";
 import { createFakeDrive } from "./drive/testing/fake-drive.ts";
 import { kitDoc, writeKitFiles } from "./kits/testing/kit-files.ts";
 import { callTool, mcpCall } from "./mcp/testing/mcp-client.ts";
@@ -78,6 +78,23 @@ test("boot writes the drive's ACLs: Everyone keeps history and the shared roots 
   } finally {
     await t.close();
   }
+});
+
+test.each([
+  ["refuses it", new DriveError(500, "internal", "no"), true],
+  ["doesn't answer", new DriveError(504, "timeout", "no answer"), false],
+])("a ChatGPT account's list at boot: the drive %s", async (_, err, boots) => {
+  const drive = createFakeDrive();
+  const folder = accountFolder("acct");
+  await drive.setAcl(folder, []);
+  const { setAcl } = drive;
+  drive.setAcl = async (at, entries) => {
+    if (at === folder) throw err;
+    return setAcl(at, entries);
+  };
+  const boot = makeTestApp({ drive });
+  if (!boots) return expect(boot).rejects.toBe(err);
+  await (await boot).close();
 });
 
 test("boot gives / and /agents empty lists, so only the server writes directly in them", async () => {
@@ -153,6 +170,7 @@ const BASE_TOOLS = [
   "create_task",
   "get_task",
   "list_peers",
+  "list_projects",
   "list_tasks",
   "read_session",
   "reply",
@@ -314,7 +332,7 @@ test("an agent token never reaches the logs, on the agent listener or the REST A
     await callTool(url, token, "list_peers", {});
     await callTool(url, token, "send_message", { to: ["@h-dev"], body: "for the inbox" });
     await expect(callTool(url, `${token}x`, "list_peers", {})).rejects.toThrow("401");
-    for (const route of ["/api/agents", "/api/inbox", "/api/messages/nope"]) {
+    for (const route of ["/api/agents", "/api/inbox", "/api/messages/nope", "/api/projects"]) {
       const r = await t.app.inject({
         method: "GET",
         url: route,

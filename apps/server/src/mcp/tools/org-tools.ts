@@ -3,11 +3,13 @@ import {
   type AgentConfigResponse,
   actsAsHuman,
   addSkillSourceToolSchema,
+  addToProjectToolSchema,
   archiveAgentToolSchema,
   type CapabilityView,
   createAgentToolSchema,
   createKitToolSchema,
   createProfileToolSchema,
+  createProjectToolSchema,
   deleteCredentialToolSchema,
   deleteKitToolSchema,
   deleteProfileToolSchema,
@@ -18,11 +20,15 @@ import {
   type IdentityChanges,
   LIBRARY_LIST_MAX,
   listLibraryToolSchema,
+  type Project,
+  removeFromProjectToolSchema,
   removeSkillSourceToolSchema,
   renameSecretToolSchema,
+  shortList,
   skillSourceAddBodySchema,
   skillSourcePreviewBodySchema,
   updateAgentToolSchema,
+  updateProjectToolSchema,
   updateSkillSourceToolSchema,
   updateTeamSettingsToolSchema,
   writeAgentFileToolSchema,
@@ -47,10 +53,13 @@ import {
 import { joinRepoPath } from "../../library/git-fetch.ts";
 import type { LibraryIndex } from "../../library/library-index.ts";
 import type { SourcesService } from "../../library/sources-service.ts";
+import { inline } from "../../messaging/inline.ts";
 import type { AgentRecord } from "../../principals/principal-store.ts";
 import type { AgentFacing } from "../../principals/principal-text.ts";
 import type { Viewer } from "../../principals/viewer.ts";
 import type { ProfileIndex } from "../../profiles/profile-index.ts";
+import { agentNotFound } from "../../projects/project-errors.ts";
+import type { ProjectService } from "../../projects/project-service.ts";
 import type { RunnerRegistry } from "../../runners/registry.ts";
 import type { SecretService } from "../../secrets/secret-service.ts";
 import type { TeamSettings } from "../../settings/team-settings.ts";
@@ -62,6 +71,7 @@ import {
   type ToolRegistration,
   textResult,
 } from "../server.ts";
+import { mentionsOf, projectView, projectWarnings } from "./list-projects.ts";
 import { toolErrorOf } from "./org-errors.ts";
 
 export type OrgToolDeps = {
@@ -87,6 +97,11 @@ export type OrgToolDeps = {
   bus: Pick<EventBus, "publishAll">;
   /** A refused write is recorded here (spec §6.2); the services record their own successes. */
   actions?: OrgActionsPort;
+  projects: ProjectService;
+  /** The agent at a ref, as the caller sees it. */
+  agentByRef(ref: string): Promise<AgentRecord | undefined>;
+  /** Where the drive is mounted on this agent's runner. */
+  driveRootOf(agent: AgentRecord): Promise<string>;
 };
 
 type AgentActor = Extract<Actor, { kind: "agent" }>;
@@ -210,6 +225,10 @@ const OWNER_GATED_TOOLS: ReadonlySet<string> = new Set([
   "remove_skill_source",
   "rename_secret",
   "delete_secret",
+  "create_project",
+  "update_project",
+  "add_to_project",
+  "remove_from_project",
 ]);
 
 /** Said by every kit tool that can assign a secret. */
@@ -381,7 +400,123 @@ export function orgTools(d: OrgToolDeps): ToolRegistration[] {
     ...(shortPin(s.pin) ? { pin: shortPin(s.pin) } : {}),
   });
 
+  /**
+   * A project tool: what the answer's path needs is read before `run` changes anything, and a refusal that quotes a
+   * stored name is made one harmless line.
+   */
+  const projectTool = <S extends z.ZodType>(
+    name: string,
+    description: string,
+    inputSchema: S,
+    run: (
+      args: z.infer<S>,
+      actor: AgentActor,
+    ) => Promise<{ project: Project; warnings?: string[] }>,
+  ) =>
+    tool(name, description, inputSchema, async (args, actor) => {
+      const caller = await d.loadAgent(actor.id);
+      if (!caller) throw new OrgRefusedError("You aren't a Chief of Staff any more.");
+      const driveRoot = await d.driveRootOf(caller);
+      try {
+        const { project, warnings = [] } = await run(args, actor);
+        return {
+          ...projectView(project, driveRoot),
+          agents: await mentionsOf(project, d.agentByRef),
+          ...warned(...warnings, ...projectWarnings(project)),
+        };
+      } catch (err) {
+        // The refusal of angle brackets has them in its own words, and quotes nothing.
+        if (!(err instanceof ApiError) || err.code === "project_name_unlistable") throw err;
+        throw new ApiError(err.status, err.code, inline(err.message), err.extra);
+      }
+    });
+
+  /** The agents these arguments name. Each is resolved before anything is changed. */
+  const namedAgents = async (targets: string[]) => {
+    const found: { id: string; ref: string; handle: string; warning?: string }[] = [];
+    for (const target of targets) {
+      const { ref, handle, warning } = await d.agents.agentOf(target, d.viewer);
+      const row = await d.agentByRef(ref);
+      if (!row) throw agentNotFound();
+      found.push({ id: row.id, ref, handle, warning });
+    }
+    return found;
+  };
+
   return [
+    projectTool(
+      "create_project",
+      "Create a project: a shared folder on the drive for the agents assigned to it, their sessions and spawned agents, and people. `agents` assigns them at once.",
+      createProjectToolSchema,
+      async ({ name, description, agents = [] }, actor) => {
+        const picked = await namedAgents(agents);
+        const { project, notAdded } = await d.projects.create(actor, {
+          name,
+          ...(description !== undefined ? { description } : {}),
+          agentIds: picked.map((a) => a.id),
+        });
+        const missed = picked.filter((a) => notAdded.includes(a.ref));
+        const handles = [...new Set(missed.map((a) => `@${a.handle}`))];
+        return {
+          project,
+          warnings: [
+            ...picked.flatMap((a) => a.warning ?? []),
+            ...(handles.length
+              ? [
+                  `${inline(project.name)} was created, but ${shortList(handles)} couldn't be added. Add them in Project details.`,
+                ]
+              : []),
+          ],
+        };
+      },
+    ),
+    projectTool(
+      "update_project",
+      "Rename a project or change its description. Its folder keeps its name.",
+      updateProjectToolSchema,
+      async ({ project, name, description }, actor) => {
+        const { id } = await d.projects.byName(project);
+        if (name === undefined && description === undefined)
+          throw new ApiError(422, "project_no_change", "Give a new name or a new description.");
+        return {
+          project: await d.projects.update(actor, id, {
+            ...(name !== undefined ? { name } : {}),
+            ...(description !== undefined ? { description } : {}),
+          }),
+        };
+      },
+    ),
+    projectTool(
+      "add_to_project",
+      "Assign agents to a project, so they can read and write its folder. Only persistent agents can be assigned.",
+      addToProjectToolSchema,
+      async ({ project, agents }, actor) => {
+        const { id } = await d.projects.byName(project);
+        const picked = await namedAgents(agents);
+        return {
+          project: await d.projects.addAgents(
+            actor,
+            id,
+            picked.map((a) => a.id),
+          ),
+          warnings: picked.flatMap((a) => a.warning ?? []),
+        };
+      },
+    ),
+    projectTool(
+      "remove_from_project",
+      "Remove an agent from a project. Its access to the folder ends; what it wrote there stays.",
+      removeFromProjectToolSchema,
+      async ({ project, agent }, actor) => {
+        const { id } = await d.projects.byName(project);
+        const [picked] = await namedAgents([agent]);
+        if (!picked) throw agentNotFound();
+        return {
+          project: await d.projects.removeAgent(actor, id, picked.id),
+          warnings: picked.warning ? [picked.warning] : [],
+        };
+      },
+    ),
     tool(
       "list_profiles",
       "List the agent profiles: name, display name, description and whether it is valid.",

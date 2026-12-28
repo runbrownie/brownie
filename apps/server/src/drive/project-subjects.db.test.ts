@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser } from "../test/principals.ts";
-import { projectSubjects } from "./project-subjects.ts";
+import { projectSubjects, projectsOfAgent, subjectsByProject } from "./project-subjects.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 
@@ -25,10 +25,9 @@ async function agent(kind: Kind = "persistent", reportsTo?: string): Promise<str
   return id;
 }
 
-/** A Chief of Staff of its own new human (one per owner). */
-async function chief(): Promise<string> {
-  const owner = await seedTestUser(t.db, `h-${randomUUID()}`);
-  const id = await agent("persistent", owner.id);
+/** A Chief of Staff of `owner`, its own new human when omitted (one per owner). */
+async function chief(owner?: string): Promise<string> {
+  const id = await agent("persistent", owner ?? (await seedTestUser(t.db, `h-${randomUUID()}`)).id);
   await t.sql`update agents set chief_of_staff = true where id = ${id}`;
   return id;
 }
@@ -118,6 +117,18 @@ test("an archived Chief of Staff and what it spawned don't get the folder", asyn
   expect(await ids(await project())).toEqual([]);
 });
 
+test("a disabled person's Chief of Staff and what it spawned get no project, though it is assigned; another's does", async () => {
+  const owner = await seedTestUser(t.db, `h-${randomUUID()}`);
+  const c = await chief(owner.id);
+  await agent("ephemeral", c);
+  await agent("ephemeral", await agent("session", c));
+  const other = await chief();
+  const p = await project(c);
+  await t.sql`update users set disabled_at = now() where id = ${owner.id}`;
+
+  expect(await ids(p)).toEqual([other]);
+});
+
 test("an ended spawned agent gets no entry", async () => {
   const a = await agent();
   const terminated = await agent("ephemeral", a);
@@ -173,4 +184,121 @@ test("each subject has its agent's current generation", async () => {
       { id: spawned, generation: 0 },
     ].sort((x, y) => (x.id < y.id ? -1 : 1)),
   );
+});
+
+describe("both directions", () => {
+  /** One organisation with every kind of agent, and projects that some of them are assigned to. */
+  async function organisation() {
+    const manager = await agent();
+    const assigned = await agent("persistent", manager);
+    const unassigned = await agent();
+    const session = await agent("session", assigned);
+    const spawned = await agent("ephemeral", assigned);
+    const deeper = await agent("ephemeral", spawned);
+    const bySession = await agent("ephemeral", session);
+    const ended = await agent("ephemeral", assigned);
+    const belowEnded = await agent("ephemeral", ended);
+    await terminate(ended);
+    const archivedSession = await agent("session", assigned);
+    const belowArchivedSession = await agent("ephemeral", archivedSession);
+    await archive(archivedSession);
+    const ofUnassigned = await agent("ephemeral", unassigned);
+
+    const c = await chief();
+    const chiefSession = await agent("session", c);
+    const ofChief = await agent("ephemeral", c);
+    const created = await agent("persistent", c);
+    const ofCreated = await agent("ephemeral", created);
+
+    const owner = await seedTestUser(t.db, `h-${randomUUID()}`);
+    const off = await chief(owner.id);
+    const offSession = await agent("session", off);
+    const ofOff = await agent("ephemeral", offSession);
+    const createdByOff = await agent("persistent", off);
+    await t.sql`update users set disabled_at = now() where id = ${owner.id}`;
+
+    const archived = await agent();
+    const ofArchived = await agent("ephemeral", archived);
+    await archive(archived);
+
+    const one = await project(assigned, off, archived);
+    const two = await project(assigned, created, createdByOff);
+    const nobodys = await project();
+    const closed = await project(assigned);
+    await t.sql`update projects set archived_at = now() where id = ${closed}`;
+    return {
+      projects: { one, two, nobodys, closed },
+      /** Each live agent and the projects it has. */
+      has: new Map<string, string[]>([
+        [manager, []],
+        [unassigned, []],
+        [ofUnassigned, []],
+        ...[assigned, session, spawned, deeper, bySession, belowEnded, belowArchivedSession].map(
+          (id): [string, string[]] => [id, [one, two]],
+        ),
+        ...[c, chiefSession, ofChief].map((id): [string, string[]] => [id, [one, two, nobodys]]),
+        ...[created, ofCreated, createdByOff].map((id): [string, string[]] => [id, [two]]),
+        ...[off, offSession, ofOff, ofArchived].map((id): [string, string[]] => [id, []]),
+      ]),
+      sessions: [session, chiefSession, offSession],
+      ended: [ended, archivedSession, archived],
+    };
+  }
+
+  test("both directions agree: an agent is on a project's list exactly when it has the project, and a session has its owner's", async () => {
+    const org = await organisation();
+    const all = Object.values(org.projects);
+    const lists = await subjectsByProject(t.db, all);
+
+    expect([...lists.keys()].sort()).toEqual([...all].sort());
+    for (const [id, expected] of org.has) {
+      const has = (await projectsOfAgent(t.db, id)).map((p) => p.id).filter((p) => all.includes(p));
+      expect(has.sort(), id).toEqual([...expected].sort());
+      const on = all.filter((p) => lists.get(p)?.some((s) => s.id === id));
+      expect(on.sort(), id).toEqual(org.sessions.includes(id) ? [] : [...expected].sort());
+    }
+    for (const id of org.ended) {
+      expect(await projectsOfAgent(t.db, id)).toEqual([]);
+      for (const list of lists.values()) expect(list.map((s) => s.id)).not.toContain(id);
+    }
+  });
+
+  test("both stop 32 levels below the assigned agent", async () => {
+    const a = await agent();
+    const p = await project(a);
+    let last = a;
+    for (let i = 0; i < 32; i++) last = await agent("ephemeral", last);
+    const below = await agent("ephemeral", last);
+
+    expect(await ids(p)).toContain(last);
+    expect((await projectsOfAgent(t.db, last)).map((x) => x.id)).toEqual([p]);
+    expect(await ids(p)).not.toContain(below);
+    expect(await projectsOfAgent(t.db, below)).toEqual([]);
+  });
+});
+
+test("an agent's projects come by name, whatever its letters' case, with their folder and description", async () => {
+  const a = await agent();
+  for (const name of ["beta", "Alpha", "Gamma"]) {
+    const id = await project(a);
+    await t.sql`update projects set name = ${name}, name_key = ${name.toLowerCase()},
+      folder = ${`f-${name}`}, description = ${`About ${name}`} where id = ${id}`;
+  }
+
+  expect(await projectsOfAgent(t.db, a)).toEqual(
+    ["Alpha", "beta", "Gamma"].map((name) => ({
+      id: expect.any(String),
+      name,
+      folder: `f-${name}`,
+      description: `About ${name}`,
+    })),
+  );
+});
+
+test("no projects asked for: no lists; one that doesn't exist has nobody, not even a Chief of Staff", async () => {
+  await chief();
+  const gone = randomUUID();
+
+  expect(await subjectsByProject(t.db, [])).toEqual(new Map());
+  expect(await subjectsByProject(t.db, [gone])).toEqual(new Map([[gone, []]]));
 });

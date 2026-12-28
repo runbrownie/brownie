@@ -4,17 +4,22 @@ import path from "node:path";
 import { schema } from "@brownie/db";
 import { canonicalJson, type SysboxSupport } from "@brownie/shared";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { type Config, loadConfig } from "../config.ts";
 import { ConfigDocuments } from "../config-docs/documents.ts";
 import { Vault } from "../crypto/vault.ts";
+import { AclSync } from "../drive/acl-sync.ts";
+import { DriveError } from "../drive/client.ts";
 import { DrivePrepare } from "../drive/prepare.ts";
+import { createFakeDrive } from "../drive/testing/fake-drive.ts";
 import { driveOfHome } from "../drive/testing/home-drive.ts";
 import { KitIndex } from "../kits/kit-index.ts";
 import { kitDoc, writeKitFiles } from "../kits/testing/kit-files.ts";
 import { Neighborhood } from "../messaging/neighborhood.ts";
 import { type AgentRecord, agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { ProjectNotes } from "../projects/project-notes.ts";
+import { ProjectService } from "../projects/project-service.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
@@ -25,6 +30,7 @@ import { ConfigReadModel } from "./config-read-model.ts";
 import { ConfigResolver, effectiveHashInput } from "./config-resolver.ts";
 import type { AgentConfigStore } from "./config-store.ts";
 import { AgentStartError } from "./errors.ts";
+import { EventStore } from "./event-store.ts";
 import { PolicyInputs } from "./policy-inputs.ts";
 import { checkSpawner, createPrepareStart, type PrepareStart } from "./start.ts";
 import { setAgentDocs, testConfigStore } from "./testing/config-agents.ts";
@@ -77,7 +83,7 @@ async function seedAgent(o: {
   handle?: string;
   yaml: string;
   files?: Record<string, string>;
-  kind?: "persistent" | "ephemeral";
+  kind?: "persistent" | "ephemeral" | "session";
   reportsTo?: string;
   displayName?: string;
   description?: string;
@@ -94,6 +100,7 @@ async function seedAgent(o: {
     reportsTo: o.reportsTo ?? (await testManagerUserId(t.db)),
     ...(o.description ? { description: o.description } : {}),
     ...(o.descriptionBy ? { descriptionBy: o.descriptionBy } : {}),
+    ...(o.kind === "session" ? { startedBy: await testManagerUserId(t.db) } : {}),
   });
   const ref = testRef(id);
   const yaml =
@@ -106,6 +113,7 @@ async function seedAgent(o: {
 }
 
 beforeEach(async () => {
+  await t.sql`delete from projects`;
   await t.sql`delete from agents`;
   await t.sql`delete from credentials`;
   await t.sql`delete from secrets`;
@@ -134,11 +142,15 @@ beforeEach(async () => {
   const library = hostOnlyLibrary(hs, [], driveOfHome(home));
   drivePrepare = new DrivePrepare({
     drive: driveOfHome(home),
+    aclDrive: driveOfHome(home),
     // The start links a Library skill to its folder on the drive, where the Library mirrors a host skill.
     library: hostOnlyLibrary(hs, [], driveOfHome(home)),
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
+    rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   configs = testConfigStore(t.db, home, lock);
   brownieConfig = loadConfig({
@@ -166,6 +178,7 @@ beforeEach(async () => {
     kits,
     serverImage: "img:default",
     warmWindowMinutes: () => 70,
+    parentOf: async (session) => reload(session.reportsTo),
   });
   const deps = {
     db: t.db,
@@ -590,6 +603,94 @@ test.each([
 );
 
 // ---------- CLAUDE.md ----------
+
+const sharedBlockOf = (text: string) => {
+  const at = text.indexOf("## Shared files");
+  return text.slice(at, text.indexOf("\n## ", at + 1));
+};
+
+async function seedProject(name: string, agentIds: string[]) {
+  const folder = name.toLowerCase();
+  const [p] = await t.db
+    .insert(schema.projects)
+    .values({ name, nameKey: folder, folder, description: "The product." })
+    .returning();
+  for (const agentId of agentIds)
+    await t.db.insert(schema.projectAgents).values({ projectId: p?.id ?? "", agentId });
+}
+
+test("an agent reads about its own projects by their paths on its runner; another agent reads of none", async () => {
+  const other = await seedAgent({ yaml: LEAD_YAML });
+  await seedProject("Brownie", [agent.id]);
+  await prepareStart(agent, { agentToken: "tok" });
+  await prepareStart(other, { agentToken: "tok" });
+  const block = sharedBlockOf(md(agent));
+  expect(block).toContain(`- ${hostRoot(agent)}/shared/everyone/: for what the whole team needs.`);
+  expect(block).toContain(
+    `- ${hostRoot(agent)}/shared/brownie/: the project Brownie: "The product."`,
+  );
+  expect(md(other)).not.toMatch(/project|brownie\/shared\/brownie/i);
+});
+
+test("an agent whose adding failed reads of no project at its next start, and gets no note", async () => {
+  const drive = createFakeDrive();
+  const log = { warn: vi.fn(), error: vi.fn() };
+  const acl = new AclSync({ db: t.db, drive, log });
+  onTestFinished(() => acl.stop());
+  const notes = new ProjectNotes({
+    db: t.db,
+    acl,
+    store: new EventStore(t.db),
+    adopt: async () => {},
+    place: async () => ({ driveRoot: "/drive", host: false }),
+    log,
+  });
+  const service = new ProjectService({ db: t.db, acl, drive, notes, log });
+  const by = {
+    kind: "agent",
+    id: agent.id,
+    ref: testRef(agent.id),
+    handle: agent.handle,
+  } as const;
+  const { project } = await service.create(by, { name: "Website" });
+  const refuse = vi.spyOn(drive, "setAcl").mockRejectedValue(new DriveError(500, "internal", "no"));
+  await expect(service.addAgents(by, project.id, [agent.id])).rejects.toMatchObject({
+    code: "project_drive_failed",
+  });
+  await notes.idle();
+  await prepareStart(agent, { agentToken: "tok" });
+  expect(md(agent)).not.toMatch(/website/i);
+  const told = () => t.sql`select 1 from messages
+    where to_id = ${agent.id} and notice = 'project_changed'`;
+  expect(await told()).toHaveLength(0);
+
+  // The same add, once the drive takes it.
+  refuse.mockRestore();
+  await service.addAgents(by, project.id, [agent.id]);
+  await notes.idle();
+  await prepareStart(agent, { agentToken: "tok" });
+  expect(md(agent)).toContain("the project Website");
+  expect(await told()).toHaveLength(1);
+});
+
+test("a session reads about its agent's projects", async () => {
+  await seedProject("Brownie", [agent.id]);
+  const session = await seedAgent({ yaml: LEAD_YAML, reportsTo: agent.id, kind: "session" });
+  await prepareStart(agent, { agentToken: "tok" });
+  const mine = sharedBlockOf(md(agent));
+  await prepareStart(session, { agentToken: "tok" });
+  const its = sharedBlockOf(onDrive(agent, `.claude-config-${testRef(session.id)}/CLAUDE.md`));
+  expect(its).toContain("the project Brownie");
+  expect(its).toBe(mine);
+});
+
+test("a Chief of Staff reads about every project, assigned or not", async () => {
+  await t.sql`update agents set chief_of_staff = true where id = ${agent.id}`;
+  await seedProject("Brownie", []);
+  await prepareStart(await reload(agent.id), { agentToken: "tok" });
+  expect(sharedBlockOf(md(agent))).toContain("the project Brownie");
+  expect(sharedBlockOf(md(agent))).toContain("You can open every project.");
+});
 
 test("the manager is described in CLAUDE.md", async () => {
   const boss = await seedAgent({ handle: "boss", yaml: LEAD_YAML, displayName: "The Boss" });

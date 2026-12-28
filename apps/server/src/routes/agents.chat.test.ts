@@ -526,7 +526,7 @@ describe("I1 §6.3: the chat thread", () => {
     test("a chat_action row that no longer parses is skipped and the page still answers", async () => {
       const t1 = await turn(1, 10);
       await msg("user", "make a project", 0, { turnId: t1 });
-      await action(2, t1, { verb: "project_created", subjectKind: "project", subject: "old" });
+      await action(2, t1, { verb: "no_such_verb", subjectKind: "no_such_kind", subject: "old" });
       const kept = await action(3, t1);
       await msg("agent", "Done", 4);
       const p = await page();
@@ -793,6 +793,27 @@ describe("I1 §6.3: the chat thread", () => {
       });
       await s.sql`delete from credentials where name = ${credential}`;
       expect((await exists()).credential).toBe(false);
+    });
+
+    test("an old project row whose subject is no project of today's reads as gone", async () => {
+      const t1 = await turn(1, 10);
+      await msg("user", "go", 0, { turnId: t1 });
+      // Projects are found by name: an id or a made-up key matches none, and breaks no query.
+      const byId = await action(2, t1, {
+        verb: "project_created",
+        subjectKind: "project",
+        subject: randomUUID(),
+      });
+      const byKey = await action(3, t1, {
+        verb: "project_updated",
+        subjectKind: "project",
+        subject: "P-7/old key",
+      });
+      const p = (await page()) as unknown as { entries: Placed[] };
+      expect([byId, byKey].map((id) => p.entries.find((e) => e.id === id)?.subjectExists)).toEqual([
+        false,
+        false,
+      ]);
     });
 
     test("another human's chat never holds the owner's action rows", async () => {

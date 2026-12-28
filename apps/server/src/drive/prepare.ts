@@ -11,6 +11,7 @@ import { type LibraryIndex, skillProblem } from "../library/library-index.ts";
 import { AccountLostError, WorkspaceError } from "../workspace/errors.ts";
 import {
   buildInstructions,
+  type InstructionsInput,
   type ManagerRef,
   type Mentioned,
   type OrgEntry,
@@ -23,6 +24,7 @@ import {
   DRIVE_OUTSIDE_FOLDER,
   type DriveClient,
   DriveError,
+  noAnswer,
 } from "./client.ts";
 import { onRunner, removeLinkedFolder } from "./folders.ts";
 import { accountFolder, agentFolder, agyAccountFolder, kitSkillFolder } from "./layout.ts";
@@ -57,6 +59,8 @@ export interface PrepareInput {
   peers: OrgEntry[];
   reports: OrgEntry[];
   humans: OrgHuman[];
+  /** The shared folders the instructions name (`InstructionsInput.shared`). */
+  shared: InstructionsInput["shared"];
   /** The agent listener's MCP endpoint as this agent reaches it. */
   mcpUrl: string;
   kind: "persistent" | "ephemeral" | "session";
@@ -122,6 +126,12 @@ function accountFolderOf({ kind, accountKey }: PrepareInput["credential"]): stri
 /** A carried kit's bundled skill that isn't where the kit's scan found it: the start fails closed. */
 const KIT_SKILL_CHANGED = "A kit this agent carries has errors.";
 
+/** The two lists give the same access; their order doesn't matter. */
+const sameEntries = (a: AclEntry[], b: AclEntry[]): boolean => {
+  const key = (list: AclEntry[]) => JSON.stringify(list.map((e) => [e.principal, e.write]).sort());
+  return key(a) === key(b);
+};
+
 /**
  * Runners spec §7.6: what the server writes for a start, with a token for the agent's folder, into the process's
  * config folder (`/agents/<owner>/.claude-config[-<session>]`, `.codex-home[-<session>]`): the harness's settings, MCP
@@ -135,16 +145,30 @@ export class DrivePrepare {
   constructor(
     private readonly d: {
       drive: DriveClient;
+      /** The drive as `AclSync` calls it, each call with its time limit: for the start's list writes. */
+      aclDrive: Pick<DriveClient, "within">;
       /** Every listed Library skill resolves through the Library at a start (spec §6.4). */
       library: Pick<LibraryIndex, "resolveSkill">;
       harnesses: HarnessRegistry;
       /** A generated file's ACL: the owner and every manager up its chain, all read-only (`AclSync.generatedAcl`). */
       generatedAcl: (ownerId: string) => Promise<AclEntry[]>;
+      /** Queues the agent's lists, every generated file's included, to be written again (`AclSync.attempt`). */
+      rewriteAcl: (ownerId: string) => void;
+      /**
+       * A list write of the start got no answer, so it may still land: the agent's lists are written now and again a
+       * minute later (`AclSync.rewriteUnanswered`).
+       */
+      onUnansweredAcl: (ownerId: string) => void;
       /**
        * A project's or Everyone's folder is at this path, above it or below it (`AclSync.hasSharedFolder`): a start writes
        * nothing there.
        */
       hasSharedFolder: (path: string) => Promise<boolean>;
+      /**
+       * The list of a generated file was written on what has this id. When that is in a shared folder, the list is removed
+       * again (`AclSync.listReachedShared`), and the start fails.
+       */
+      listReachedShared: (ownerId: string, id: string) => Promise<boolean>;
       /**
        * What a start repaired (a ChatGPT link that went missing, `chatgpt.link_restored`), and the drive's
        * error of a start refused in the agent's folder (`start.outside_folder`).
@@ -184,6 +208,7 @@ export class DrivePrepare {
     const adapter = this.d.harnesses.get(config.harness);
     const folder = agentFolder(i.ownerRef);
     const drive = this.d.drive.within([folder]);
+    const aclDrive = this.d.aclDrive.within([folder]);
     const account = accountFolderOf(i.credential);
     const configFolder = adapter.processDir(folder, i.ref, i.owner);
     await removeLinkedFolder(drive, configFolder, configFolder);
@@ -197,10 +222,9 @@ export class DrivePrepare {
     };
     await refuseShared(configFolder);
     // What is written on a link goes to what it links to.
-    if (((await drive.stat(configFolder))?.kind ?? "dir") !== "dir")
-      throw new WorkspaceError(
-        `${relative(configFolder)} isn't a folder. Delete it and start again.`,
-      );
+    const notFolder = (at: string) =>
+      new WorkspaceError(`${relative(at)} isn't a folder. Delete it and start again.`);
+    if (((await drive.stat(configFolder))?.kind ?? "dir") !== "dir") throw notFolder(configFolder);
     // Carried from PR1: a new session's config folder triggers no ACL sync, so its anchor is written here, every start.
     await drive.setAnchor(configFolder, "off");
     const acl = await this.d.generatedAcl(i.ownerId);
@@ -224,74 +248,100 @@ export class DrivePrepare {
       // A list written on a link goes to what it links to.
       await removeLinkedFolder(drive, configFolder, inFolder);
       if ((await drive.stat(path))?.kind !== "file") throw taken();
-      await drive.setAcl(path, acl);
+      const { id } = await aclDrive.setAcl(path, acl).catch((err) => {
+        // Also when the list is still right at the end of the start: access may change before the late write lands.
+        if (noAnswer(err)) this.d.onUnansweredAcl(i.ownerId);
+        throw err;
+      });
+      if (await this.d.listReachedShared(i.ownerId, id)) {
+        const above = path.slice(0, path.lastIndexOf("/"));
+        throw (await drive.stat(above))?.kind === "link" ? notFolder(above) : taken();
+      }
       // Something put in its place meanwhile is never written through.
       await removeLinkedFolder(drive, configFolder, inFolder);
       if ((await drive.stat(path))?.kind !== "file") throw taken();
       await drive.write(path, Buffer.from(text));
     };
-    const prepared = await this.workspace(adapter, {
-      drive,
-      ...(account ? { accountDrive: this.d.drive.within([account]) } : {}),
-      agentFolder: folder,
-      configFolder,
-      driveRoot: i.driveRoot,
-      cwd: i.cwd,
-      writeGenerated,
-      skills,
-      credential: i.credential,
-      log: this.d.log ?? { info() {} },
-      handle: i.handle,
-      effective: i.effective,
-      mcpUrl: i.mcpUrl,
-      bwnPath: i.bwnPath,
-      home: i.home,
-      ...(i.realHome ? { realHome: i.realHome } : {}),
-    });
-    const notesFile = `${folder}/AGENTS.md`;
-    const notesPath = onRunner(i.driveRoot, notesFile);
-    // The notes are the agent's own file: made empty when missing, never overwritten.
-    // A link there is the agent's too: it stays, and is neither read nor written through.
-    const linked = (await drive.stat(notesFile))?.kind === "link";
-    const notes = linked ? undefined : await drive.read(notesFile);
-    if (!notes && !linked)
-      await drive.write(notesFile, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
-        if ((err as { code?: string }).code !== "stale") throw err;
+    try {
+      const prepared = await this.workspace(adapter, {
+        drive,
+        ...(account ? { accountDrive: this.d.drive.within([account]) } : {}),
+        agentFolder: folder,
+        configFolder,
+        driveRoot: i.driveRoot,
+        cwd: i.cwd,
+        writeGenerated,
+        skills,
+        credential: i.credential,
+        log: this.d.log ?? { info() {} },
+        handle: i.handle,
+        effective: i.effective,
+        mcpUrl: i.mcpUrl,
+        bwnPath: i.bwnPath,
+        home: i.home,
+        ...(i.realHome ? { realHome: i.realHome } : {}),
       });
-    // A Host runner's cwd is the agent's folder, where Codex reads AGENTS.md by itself: no copy, so nothing loads twice.
-    const inline =
-      adapter.instructions.notesBy === "inline" && i.cwd !== onRunner(i.driveRoot, folder);
-    await writeGenerated(
-      adapter.contextFile(configFolder),
-      buildInstructions(
-        {
-          self: i.self,
-          displayName: i.displayName,
-          description: i.description,
-          persona: i.effective.persona,
-          manager: i.manager,
-          workdir: i.cwd,
-          notes: {
-            path: notesPath,
-            ...(inline ? { text: notes?.body.toString("utf8") ?? "" } : {}),
+      const notesFile = `${folder}/AGENTS.md`;
+      const notesPath = onRunner(i.driveRoot, notesFile);
+      // The notes are the agent's own file: made empty when missing, never overwritten.
+      // A link there is the agent's too: it stays, and is neither read nor written through.
+      const linked = (await drive.stat(notesFile))?.kind === "link";
+      const notes = linked ? undefined : await drive.read(notesFile);
+      if (!notes && !linked)
+        await drive.write(notesFile, Buffer.alloc(0), { ifNoneMatch: "*" }).catch((err) => {
+          if ((err as { code?: string }).code !== "stale") throw err;
+        });
+      // A Host runner's cwd is the agent's folder, where Codex reads AGENTS.md by itself: no copy, so nothing loads twice.
+      const inline =
+        adapter.instructions.notesBy === "inline" && i.cwd !== onRunner(i.driveRoot, folder);
+      await writeGenerated(
+        adapter.contextFile(configFolder),
+        buildInstructions(
+          {
+            self: i.self,
+            displayName: i.displayName,
+            description: i.description,
+            persona: i.effective.persona,
+            manager: i.manager,
+            workdir: i.cwd,
+            notes: {
+              path: notesPath,
+              ...(inline ? { text: notes?.body.toString("utf8") ?? "" } : {}),
+            },
+            secretNames: i.secretNames,
+            peers: i.peers,
+            reports: i.reports,
+            humans: i.humans,
+            kind: i.kind,
+            spawner: i.spawner,
+            spawning: i.spawning,
+            scheduling: i.scheduling ?? null,
+            descriptionWrittenBy: i.descriptionWrittenBy,
+            browser: i.browser === true,
+            fromImage: i.fromImage,
+            chiefOfStaff: i.chiefOfStaff,
+            shared: i.shared,
           },
-          secretNames: i.secretNames,
-          peers: i.peers,
-          reports: i.reports,
-          humans: i.humans,
-          kind: i.kind,
-          spawner: i.spawner,
-          spawning: i.spawning,
-          scheduling: i.scheduling ?? null,
-          descriptionWrittenBy: i.descriptionWrittenBy,
-          browser: i.browser === true,
-          fromImage: i.fromImage,
-          chiefOfStaff: i.chiefOfStaff,
-        },
-        { label: adapter.label, caps: adapter.harnessCapabilities, ...adapter.instructions },
-      ),
+          { label: adapter.label, caps: adapter.harnessCapabilities, ...adapter.instructions },
+        ),
+      );
+      return prepared;
+    } finally {
+      // Also after a start that failed: what it wrote until then has the list.
+      await this.rewriteIfChanged(i.ownerId, acl);
+    }
+  }
+
+  /**
+   * The start wrote `acl` on its files outside `AclSync`'s queue, so after an org change or a disable meanwhile it may
+   * have put an old list over the new one. It is over now: a change from here on writes its lists after it.
+   */
+  private async rewriteIfChanged(ownerId: string, acl: AclEntry[]): Promise<void> {
+    const same = await this.d.generatedAcl(ownerId).then(
+      (now) => sameEntries(now, acl),
+      () => false,
     );
-    return prepared;
+    if (!same) this.d.rewriteAcl(ownerId);
   }
 
   /** The harness's part of the start; a lost sign-in found there is told before the start fails. */

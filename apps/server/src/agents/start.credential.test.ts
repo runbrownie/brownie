@@ -343,10 +343,14 @@ describe("a start refused by the drive", () => {
     const lost: string[] = [];
     const prepare = new DrivePrepare({
       drive,
+      aclDrive: drive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses,
       generatedAcl: async () => [],
+      rewriteAcl: () => {},
+      onUnansweredAcl: () => {},
       hasSharedFolder: async () => false,
+      listReachedShared: async () => false,
       log: silentLog,
       onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
     });

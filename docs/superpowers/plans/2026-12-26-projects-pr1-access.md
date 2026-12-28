@@ -38,7 +38,7 @@ The rules (§3.1), which the signatures don't determine:
 - `projectNameKey`: `cleanProjectName`, then drop every `\p{Default_Ignorable_Code_Point}`, then NFKC, `toLowerCase()`, NFKC again, runs of white space to one space, trim.
 - `projectNameProblem`, in this order: `empty`; `long` (more than 40 code points); `invisible` (any `\p{Cc}`, `\p{Cf}`, `\p{Co}`, `\p{Cs}`, `\p{Zl}`, `\p{Zp}`, `\p{Default_Ignorable_Code_Point}` or U+2800, after taking out U+200C, U+200D, U+FE0E and U+FE0F; an unassigned code point is accepted); `no_letters` (the key has no `\p{L}` or `\p{N}`); `everyone` (the key is `everyone`).
 - `projectFolderOf`: from the key; each run of characters other than `\p{L}\p{N}\p{M}` becomes `-`; none at the ends; cut between graphemes (`Intl.Segmenter`) at 200 bytes, then the suffix.
-- `typedNameMatches`: both sides in NFC, trimmed, without default-ignorable characters, compared exactly.
+- `typedNameMatches`: both sides without default-ignorable characters, then as `cleanProjectName` (NFC, any run of white space one space, trimmed), compared exactly.
 
 - [ ] **Step 1: Write the failing tests.**
 

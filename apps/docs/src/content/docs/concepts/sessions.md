@@ -5,7 +5,7 @@ description: An agent keeps its main conversation and can start other sessions, 
 
 An agent has one **main** session and can have other **sessions**. Start one when a topic will take its own conversation. Main stays free for other work.
 
-A session is a separate conversation of the same agent. It works in the agent's workspace, with its files and its settings, and it reports to the agent.
+A session is a separate conversation of the same agent. It works in the agent's workspace, with its files and its settings, and it reports to the agent. It can open the same [projects](../projects/) as the agent.
 
 ## Starting a session
 

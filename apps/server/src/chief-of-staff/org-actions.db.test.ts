@@ -608,6 +608,7 @@ const RECORDS_NO_ROW: Record<string, string> = {
   list_org_resources: "a read",
   list_peers: "a read",
   list_profiles: "a read",
+  list_projects: "a read",
   read_session: "a read",
   list_schedules: "a read",
   list_tasks: "a read",
